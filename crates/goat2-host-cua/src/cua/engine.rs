@@ -86,8 +86,10 @@ use super::overlay::{
     host_cursor_key, overlay_app_label,
 };
 use super::private_mode::{
-    CapturePrivacyVerdict, DisplayMaskPolicy, evaluate_capture_privacy,
-    extract_secure_redact_rects, is_private_mode_enabled_from_env, scrub_secure_elements_in_tree,
+    CapturePrivacyVerdict, DEFAULT_REDACT_MARGIN_PX, DisplayMaskPolicy, RedactCoordSpace,
+    RedactRect, evaluate_capture_privacy, extract_existing_redact_rects,
+    extract_secure_redact_rects, has_focused_secure_element, is_private_mode_enabled_from_env,
+    is_secure_role_or_subrole, redact_image_bytes, scrub_secure_elements_in_tree,
 };
 use super::refusal_routing::{
     RecoveryAction, RefusalTier, SafeRefusalCode, classify_refusal_tier, pass_through_guidance,
@@ -936,6 +938,9 @@ pub struct CuaAppEngine {
     /// keeps the overlay redacted (`build_overlay_show_command` returns `None`) and forces a clean
     /// driver restart on the next call so a late helper capture never paints the overlay.
     capture_cancel_dirty: Arc<std::sync::atomic::AtomicBool>,
+    /// Cross-OS secure-input signal updated by helpers/drivers (essential on Windows/Linux where
+    /// macOS `IsSecureEventInputEnabled()` is unavailable, and additive on macOS).
+    driver_secure_input_active: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
     secure_input_override: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
@@ -1289,6 +1294,206 @@ fn secure_refusal() -> AppError {
     )
 }
 
+fn redaction_failed_refusal(reason: &str) -> AppError {
+    tracing::warn!(
+        target: "goat2_host::cua::engine",
+        reason,
+        "refusing screenshot: pixel redaction failed closed"
+    );
+    let mut err = AppError::new(
+        "secure_input_active",
+        "redaction_failed: sensitive fields could not be redacted from the screenshot; image dropped.",
+        Effect::NotSent,
+    )
+    .with_next_step(
+        "Re-observe the window or wait until sensitive fields are hidden, then try again.",
+    );
+    if let Some(detail) = SafeRefusalCode::parse("redaction_failed") {
+        err = err.with_detail(detail);
+    }
+    err
+}
+
+fn screenshot_redact_coord_space(
+    metadata: &Value,
+    shot_basis: Option<super::desktop::frames::Rect>,
+) -> Option<RedactCoordSpace> {
+    let region = metadata.get("region").and_then(Value::as_object);
+    let width = region
+        .and_then(|r| r.get("width"))
+        .and_then(Value::as_f64)
+        .or_else(|| shot_basis.map(|b| b.w))?;
+    let height = region
+        .and_then(|r| r.get("height"))
+        .and_then(Value::as_f64)
+        .or_else(|| shot_basis.map(|b| b.h))?;
+    (width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0).then_some(
+        RedactCoordSpace::WindowPoints {
+            window_width: width,
+            window_height: height,
+        },
+    )
+}
+
+fn push_unique_redact_rect(out: &mut Vec<RedactRect>, rect: RedactRect) {
+    if rect.is_empty() {
+        return;
+    }
+    let already_present = out.iter().any(|existing| {
+        (existing.x - rect.x).abs() < 0.5
+            && (existing.y - rect.y).abs() < 0.5
+            && (existing.width - rect.width).abs() < 0.5
+            && (existing.height - rect.height).abs() < 0.5
+    });
+    if !already_present {
+        out.push(rect);
+    }
+}
+
+/// Extracts secure-element redaction rects from a screenshot capture reply (`capture == true`),
+/// converting screen-absolute `elements[].frame` coordinates into window-local logical points
+/// relative to `map["window_bounds"]` / `map["region"]` / `shot_basis`, failing closed via
+/// `basis_unknown_with_secure` when the window origin is missing, invalid, or resized.
+fn extract_capture_reply_secure_state(
+    map: &mut Map<String, Value>,
+    shot_basis: Option<super::desktop::frames::Rect>,
+) -> (Vec<RedactRect>, bool, bool) {
+    let _ = scrub_secure_elements_in_tree(map);
+    let focused_secure = has_focused_secure_element(map);
+    let mut rects = Vec::new();
+    let mut basis_unknown_with_secure = false;
+    let raw_element_rects = extract_secure_redact_rects(map);
+    if !raw_element_rects.is_empty() {
+        let origin = map
+            .get("window_bounds")
+            .and_then(super::desktop::frames::bounds_of)
+            .or_else(|| {
+                map.get("region")
+                    .and_then(super::desktop::frames::bounds_of)
+            })
+            .or(shot_basis);
+        let valid_origin = origin.filter(|o| {
+            o.x.is_finite()
+                && o.y.is_finite()
+                && o.w.is_finite()
+                && o.h.is_finite()
+                && o.w > 0.0
+                && o.h > 0.0
+        });
+        if let Some(orig) = valid_origin {
+            if shot_basis
+                .is_some_and(|sb| (orig.w - sb.w).abs() > 1.0 || (orig.h - sb.h).abs() > 1.0)
+            {
+                basis_unknown_with_secure = true;
+            } else {
+                for r in raw_element_rects {
+                    push_unique_redact_rect(
+                        &mut rects,
+                        RedactRect {
+                            x: r.x - orig.x,
+                            y: r.y - orig.y,
+                            width: r.width,
+                            height: r.height,
+                        },
+                    );
+                }
+            }
+        } else {
+            basis_unknown_with_secure = true;
+        }
+    }
+    for existing in extract_existing_redact_rects(map) {
+        push_unique_redact_rect(&mut rects, existing);
+    }
+    (rects, focused_secure, basis_unknown_with_secure)
+}
+
+/// Collects window-local secure-element redaction rects (and focused-secure / unknown-basis flags)
+/// from the bound window's active observation tree and cached element frames.
+fn collect_bound_window_secure_state(
+    bound: Option<&BoundWindow>,
+    shot_basis: Option<super::desktop::frames::Rect>,
+) -> (Vec<RedactRect>, bool, bool) {
+    let Some(bound) = bound else {
+        return (Vec::new(), false, false);
+    };
+    let mut rects = Vec::new();
+    let mut focused_secure = false;
+    let mut basis_unknown_with_secure = false;
+    let same_size = |orig: super::desktop::frames::Rect, shot: super::desktop::frames::Rect| {
+        (orig.w - shot.w).abs() <= 1.0 && (orig.h - shot.h).abs() <= 1.0
+    };
+
+    if let Some(kept) = bound.last_tree.as_ref()
+        && Some(kept.base.as_str()) == bound.observation_id.as_deref()
+    {
+        if has_focused_secure_element(&kept.state) {
+            focused_secure = true;
+        }
+        let raw_rects = extract_secure_redact_rects(&kept.state);
+        if !raw_rects.is_empty() {
+            let tree_origin = kept
+                .state
+                .get("window_bounds")
+                .and_then(super::desktop::frames::bounds_of)
+                .or(bound.frames_basis)
+                .or(shot_basis);
+            if let Some(origin) = tree_origin {
+                if shot_basis.is_some_and(|sb| !same_size(origin, sb)) {
+                    basis_unknown_with_secure = true;
+                } else {
+                    for r in raw_rects {
+                        push_unique_redact_rect(
+                            &mut rects,
+                            RedactRect {
+                                x: r.x - origin.x,
+                                y: r.y - origin.y,
+                                width: r.width,
+                                height: r.height,
+                            },
+                        );
+                    }
+                }
+            } else {
+                basis_unknown_with_secure = true;
+            }
+        }
+    }
+
+    if let (Some(frames), Some(elements)) =
+        (bound.frames.as_ref(), bound.elements_by_token.as_ref())
+    {
+        for (token, placed) in frames.iter() {
+            let Some(elem) = elements.get(token) else {
+                continue;
+            };
+            if !is_secure_role_or_subrole(&elem.role, &elem.subrole) {
+                continue;
+            }
+            let origin = placed.window.or(bound.frames_basis).or(shot_basis);
+            if let Some(origin) = origin {
+                if shot_basis.is_some_and(|sb| !same_size(origin, sb)) {
+                    basis_unknown_with_secure = true;
+                } else {
+                    push_unique_redact_rect(
+                        &mut rects,
+                        RedactRect {
+                            x: placed.frame.x - origin.x,
+                            y: placed.frame.y - origin.y,
+                            width: placed.frame.w,
+                            height: placed.frame.h,
+                        },
+                    );
+                }
+            } else {
+                basis_unknown_with_secure = true;
+            }
+        }
+    }
+
+    (rects, focused_secure, basis_unknown_with_secure)
+}
+
 /// Watches secure input for the whole length of a capture: a thread polls it every 5 ms from
 /// before the driver is asked until the watch is read (or dropped with a cancelled call), so a
 /// secure field focused for a moment between the checks before and after still drops the frame.
@@ -1300,6 +1505,7 @@ struct SecureWatch {
 impl SecureWatch {
     const POLL: Duration = Duration::from_millis(5);
 
+    #[cfg(test)]
     fn start(probe: fn() -> bool) -> Self {
         Self::start_with(probe)
     }
@@ -2044,6 +2250,7 @@ impl CuaAppEngine {
             ready: Arc::new(std::sync::Mutex::new(None)),
             active_kill: Arc::new(std::sync::Mutex::new(None)),
             capture_cancel_dirty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            driver_secure_input_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(test)]
             secure_input_override: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(test)]
@@ -2788,6 +2995,14 @@ impl CuaAppEngine {
             };
             let _ = self.report_embedded_daemon_human_input(at, kind);
         }
+        if let Some(secure_active) = structured
+            .get("secureInput")
+            .or_else(|| structured.get("secure_input_active"))
+            .or_else(|| structured.get("secureField"))
+            .and_then(Value::as_bool)
+        {
+            self.set_helper_secure_input_active(secure_active);
+        }
         stopped
     }
 
@@ -3411,6 +3626,20 @@ impl CuaAppEngine {
         synced && self.cursor_config().effective_enabled()
     }
 
+    /// Updates the cross-OS helper/driver-reported secure-input signal (essential on Windows/Linux
+    /// where macOS `IsSecureEventInputEnabled()` is unavailable, and additive on macOS).
+    pub fn set_helper_secure_input_active(&self, active: bool) {
+        let prev = self
+            .driver_secure_input_active
+            .swap(active, std::sync::atomic::Ordering::SeqCst);
+        if prev != active {
+            if active {
+                self.suppress_overlay_for_privacy("secure_input");
+            }
+            self.live_frames_signal.bump();
+        }
+    }
+
     fn is_secure_input_active(&self) -> bool {
         #[cfg(test)]
         if self
@@ -3419,35 +3648,47 @@ impl CuaAppEngine {
         {
             return true;
         }
-        secure_input_active()
+        self.driver_secure_input_active
+            .load(std::sync::atomic::Ordering::Acquire)
+            || secure_input_active()
     }
 
     /// The secure input check as a shareable probe for drop guards that outlive this borrow.
     fn secure_input_probe(&self) -> Arc<dyn Fn() -> bool + Send + Sync> {
+        let driver_flag = self.driver_secure_input_active.clone();
         #[cfg(test)]
         {
             let flag = self.secure_input_override.clone();
             Arc::new(move || {
-                flag.load(std::sync::atomic::Ordering::Acquire) || secure_input_active()
+                flag.load(std::sync::atomic::Ordering::Acquire)
+                    || driver_flag.load(std::sync::atomic::Ordering::Acquire)
+                    || secure_input_active()
             })
         }
         #[cfg(not(test))]
         {
-            Arc::new(secure_input_active)
+            Arc::new(move || {
+                driver_flag.load(std::sync::atomic::Ordering::Acquire) || secure_input_active()
+            })
         }
     }
 
     fn start_secure_watch(&self) -> SecureWatch {
+        let driver_flag = self.driver_secure_input_active.clone();
         #[cfg(test)]
         {
             let flag = self.secure_input_override.clone();
             SecureWatch::start_with(move || {
-                flag.load(std::sync::atomic::Ordering::Acquire) || secure_input_active()
+                flag.load(std::sync::atomic::Ordering::Acquire)
+                    || driver_flag.load(std::sync::atomic::Ordering::Acquire)
+                    || secure_input_active()
             })
         }
         #[cfg(not(test))]
         {
-            SecureWatch::start(secure_input_active)
+            SecureWatch::start_with(move || {
+                driver_flag.load(std::sync::atomic::Ordering::Acquire) || secure_input_active()
+            })
         }
     }
 
@@ -5609,16 +5850,50 @@ impl CuaAppEngine {
                             .insert((ctx.thread.clone(), pid32, overlay_window_id), rect);
                     }
                 }
-                let redact_rects = if let Some(map) = value.as_object_mut() {
-                    let _ = scrub_secure_elements_in_tree(map);
-                    let rects = extract_secure_redact_rects(map);
-                    if !rects.is_empty() {
-                        map.insert("redactRects".into(), json!(rects));
+                let shot_basis = inner.bound.get(&key).and_then(|b| {
+                    b.latest_screenshot
+                        .as_ref()
+                        .map(|s| s.basis)
+                        .or(b.window_bounds)
+                        .or(b.frames_basis)
+                });
+                let mut focused_secure = false;
+                let mut basis_unknown_with_secure = false;
+                let mut redact_rects = if let Some(map) = value.as_object_mut() {
+                    if capture {
+                        let (reply_rects, reply_focused, reply_basis_unknown) =
+                            extract_capture_reply_secure_state(map, shot_basis);
+                        focused_secure |= reply_focused;
+                        basis_unknown_with_secure |= reply_basis_unknown;
+                        reply_rects
+                    } else {
+                        let _ = scrub_secure_elements_in_tree(map);
+                        if has_focused_secure_element(map) {
+                            focused_secure = true;
+                        }
+                        let mut rects = extract_secure_redact_rects(map);
+                        for existing in extract_existing_redact_rects(map) {
+                            push_unique_redact_rect(&mut rects, existing);
+                        }
+                        rects
                     }
-                    rects
                 } else {
                     Vec::new()
                 };
+                if capture {
+                    let (bound_rects, bound_focused, bound_basis_unknown) =
+                        collect_bound_window_secure_state(inner.bound.get(&key), shot_basis);
+                    focused_secure |= bound_focused;
+                    basis_unknown_with_secure |= bound_basis_unknown;
+                    for rect in bound_rects {
+                        push_unique_redact_rect(&mut redact_rects, rect);
+                    }
+                }
+                if !redact_rects.is_empty()
+                    && let Some(map) = value.as_object_mut()
+                {
+                    map.insert("redactRects".into(), json!(redact_rects));
+                }
                 if !capture {
                     return Ok(AppReply {
                         value,
@@ -5627,10 +5902,11 @@ impl CuaAppEngine {
                     });
                 }
                 // No picture while secure input is on, sampled every 5 ms for the whole capture,
-                // or when the observed window is private/incognito or excluded by DisplayMaskPolicy.
-                let saw_secure = watch
-                    .take()
-                    .is_none_or(|w| w.finish(|| self.is_secure_input_active()));
+                // or when a secure/password field is focused or the window is private/excluded.
+                let saw_secure = focused_secure
+                    || watch
+                        .take()
+                        .is_none_or(|w| w.finish(|| self.is_secure_input_active()));
                 match evaluate_capture_privacy(
                     &mask_policy,
                     overlay_pid,
@@ -5638,38 +5914,7 @@ impl CuaAppEngine {
                     observed_title.as_deref(),
                     saw_secure,
                 ) {
-                    CapturePrivacyVerdict::Allowed => {
-                        if let Some(guard) = capture_overlay.take() {
-                            if let Some(reason) =
-                                self.capture_restore_blocker(capture_safety_generation)
-                            {
-                                guard.suppress(reason);
-                            } else if let Some(live_driver) = inner.driver.as_ref() {
-                                let restored =
-                                    guard.finish_and_send(|| self.cursor_config(), live_driver);
-                                if !restored
-                                    && !self
-                                        .overlay_hub_wired
-                                        .load(std::sync::atomic::Ordering::Acquire)
-                                {
-                                    self.show_overlay_for_with_point(
-                                        live_driver,
-                                        Some(&ctx.thread),
-                                        Some(ctx.run_id.as_str()),
-                                        overlay_window_id,
-                                        overlay_pid,
-                                        &app,
-                                        "thinking",
-                                        None,
-                                        None,
-                                        None,
-                                    );
-                                }
-                            } else {
-                                guard.disarm_without_restore();
-                            }
-                        }
-                    }
+                    CapturePrivacyVerdict::Allowed => {}
                     CapturePrivacyVerdict::Refused {
                         code: "appNotApproved",
                         ..
@@ -5690,22 +5935,121 @@ impl CuaAppEngine {
                         return Err(secure_refusal());
                     }
                 }
-                let _ = &redact_rects;
-                let image = outcome.image.as_ref().and_then(|(picture, _)| {
+                let image = if let Some((picture, metadata)) = outcome.image.as_ref() {
                     let mime_type = crate::screen::app_port::APP_IMAGE_MIME_TYPES
                         .into_iter()
-                        .find(|m| *m == picture.mime_type)?;
-                    use base64::Engine as _;
-                    let bytes = base64::engine::general_purpose::STANDARD
-                        .decode(&picture.data_base64)
-                        .ok()?;
-                    let image_ref = value.get("imageRef")?.as_str()?.to_owned();
-                    Some(AppImage {
-                        image_ref,
-                        mime_type,
-                        bytes,
-                    })
-                });
+                        .find(|m| *m == picture.mime_type);
+                    let decoded = mime_type.and_then(|mime| {
+                        use base64::Engine as _;
+                        base64::engine::general_purpose::STANDARD
+                            .decode(&picture.data_base64)
+                            .ok()
+                            .map(|bytes| (mime, bytes))
+                    });
+                    if redact_rects.is_empty() && !basis_unknown_with_secure {
+                        decoded.and_then(|(mime_type, bytes)| {
+                            let image_ref = value.get("imageRef")?.as_str()?.to_owned();
+                            Some(AppImage {
+                                image_ref,
+                                mime_type,
+                                bytes,
+                            })
+                        })
+                    } else {
+                        // Server-side pixel blackout for every secure/password region; fail closed
+                        // (drop image with structured refusal) on any decode/bounds/encode failure.
+                        if basis_unknown_with_secure {
+                            if let Some(guard) = capture_overlay.take() {
+                                guard.suppress("redaction_failed");
+                            }
+                            return Err(redaction_failed_refusal("window_basis_unknown"));
+                        }
+                        let Some((mime_type, raw_bytes)) = decoded else {
+                            if let Some(guard) = capture_overlay.take() {
+                                guard.suppress("redaction_failed");
+                            }
+                            return Err(redaction_failed_refusal("invalid_image_payload"));
+                        };
+                        let Some(coord_space) = screenshot_redact_coord_space(metadata, shot_basis)
+                        else {
+                            if let Some(guard) = capture_overlay.take() {
+                                guard.suppress("redaction_failed");
+                            }
+                            return Err(redaction_failed_refusal("missing_window_bounds"));
+                        };
+                        if picture.width == 0 || picture.height == 0 {
+                            if let Some(guard) = capture_overlay.take() {
+                                guard.suppress("redaction_failed");
+                            }
+                            return Err(redaction_failed_refusal("invalid_image_dimensions"));
+                        }
+                        let redacted_bytes = match redact_image_bytes(
+                            &raw_bytes,
+                            mime_type,
+                            &redact_rects,
+                            coord_space,
+                            Some((picture.width, picture.height)),
+                            DEFAULT_REDACT_MARGIN_PX,
+                        ) {
+                            Ok(bytes) => bytes,
+                            Err(err) => {
+                                tracing::warn!(
+                                    target: "goat2_host::cua::engine",
+                                    reason = err.reason_code(),
+                                    "dropping screenshot: server-side pixel redaction failed"
+                                );
+                                if let Some(guard) = capture_overlay.take() {
+                                    guard.suppress("redaction_failed");
+                                }
+                                return Err(redaction_failed_refusal(err.reason_code()));
+                            }
+                        };
+                        let Some(image_ref) = value
+                            .get("imageRef")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                        else {
+                            if let Some(guard) = capture_overlay.take() {
+                                guard.suppress("redaction_failed");
+                            }
+                            return Err(redaction_failed_refusal("missing_image_ref"));
+                        };
+                        Some(AppImage {
+                            image_ref,
+                            mime_type,
+                            bytes: redacted_bytes,
+                        })
+                    }
+                } else {
+                    None
+                };
+                if let Some(guard) = capture_overlay.take() {
+                    if let Some(reason) = self.capture_restore_blocker(capture_safety_generation) {
+                        guard.suppress(reason);
+                    } else if let Some(live_driver) = inner.driver.as_ref() {
+                        let restored = guard.finish_and_send(|| self.cursor_config(), live_driver);
+                        if !restored
+                            && !self
+                                .overlay_hub_wired
+                                .load(std::sync::atomic::Ordering::Acquire)
+                        {
+                            self.show_overlay_for_with_point(
+                                live_driver,
+                                Some(&ctx.thread),
+                                Some(ctx.run_id.as_str()),
+                                overlay_window_id,
+                                overlay_pid,
+                                &app,
+                                "thinking",
+                                None,
+                                None,
+                                None,
+                            );
+                        }
+                    } else {
+                        guard.disarm_without_restore();
+                    }
+                }
                 if image.is_none()
                     && let Some(map) = value.as_object_mut()
                 {
@@ -5749,7 +6093,7 @@ impl CuaAppEngine {
                 "Bind the window again with screen.app(...).",
             )
         })?;
-        let (pid, window_id, source_snapshot_id, fresh_frame) = {
+        let (pid, window_id, bundle_id, source_snapshot_id, shot_basis, fresh_frame) = {
             let Some(bound) = inner.bound.get(&key) else {
                 return Err(not_sent(
                     "stale_reference",
@@ -5759,8 +6103,54 @@ impl CuaAppEngine {
             };
             let fresh =
                 bound.connection_generation == generation && bound.latest_screenshot.is_some();
-            (bound.pid, bound.window_id, bound.snapshot_id.clone(), fresh)
+            let shot_basis = bound
+                .latest_screenshot
+                .as_ref()
+                .map(|s| s.basis)
+                .or(bound.window_bounds)
+                .or(bound.frames_basis);
+            (
+                bound.pid,
+                bound.window_id,
+                bound.bundle_id.clone(),
+                bound.snapshot_id.clone(),
+                shot_basis,
+                fresh,
+            )
         };
+        let mask_policy = DisplayMaskPolicy::default_security(is_private_mode_enabled_from_env())
+            .with_allowed_pids(u32::try_from(pid).ok());
+        let (bound_secure_rects, bound_focused_secure, bound_basis_unknown) =
+            collect_bound_window_secure_state(inner.bound.get(&key), shot_basis);
+        match evaluate_capture_privacy(
+            &mask_policy,
+            pid,
+            bundle_id.as_deref(),
+            None,
+            bound_focused_secure || self.is_secure_input_active(),
+        ) {
+            CapturePrivacyVerdict::Allowed => {}
+            CapturePrivacyVerdict::Refused {
+                code: "appNotApproved",
+                ..
+            } => {
+                self.suppress_overlay_for_privacy("app_excluded");
+                return Err(not_sent(
+                    "app_excluded",
+                    "This window is excluded from screen capture by privacy mask policy.",
+                    "Capture only approved, non-excluded application windows.",
+                ));
+            }
+            CapturePrivacyVerdict::Refused { .. } => {
+                self.suppress_overlay_for_privacy("secure_input");
+                return Err(secure_refusal());
+            }
+        }
+        if !bound_secure_rects.is_empty() || bound_basis_unknown {
+            // Driver's cached backing frame is unredacted; refuse cached_zoom fail-closed rather
+            // than returning an unredacted crop over a window containing secure fields.
+            return Err(redaction_failed_refusal("cached_zoom_secure_window"));
+        }
         if !fresh_frame {
             return Err(not_sent(
                 "screenshot_required",
@@ -20033,5 +20423,441 @@ select.select([sys.stdin], [], [], 60)
         let derr = driver_error(&env, Some("list_apps"), None)
             .expect("driver_error must treat personStop with isError=false as hard stop");
         assert_eq!(derr.code, "stopped_by_person");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn observe_screenshot_blacks_out_secure_field_pixels_at_retina_2x_and_jpeg_downscale() {
+        use base64::Engine as _;
+        let dir = tempfile::Builder::new()
+            .prefix("cua-redact-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let mode_file = dir.path().join("mode");
+        std::fs::write(&mode_file, "png2x").unwrap();
+
+        // 2x Retina PNG (200x160 px for a 100x80 pt window at screen origin (100, 50)).
+        let mut rgba = vec![0u8; 200 * 160 * 4];
+        for px in rgba.chunks_exact_mut(4) {
+            px.copy_from_slice(&[230, 210, 190, 255]);
+        }
+        let png_bytes =
+            super::super::private_mode::encode_png_rgba(200, 160, &rgba).expect("encode test png");
+        let png_b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+
+        // 1.5x downscaled JPEG (150x120 px for the same 100x80 pt window).
+        let mut rgb = vec![0u8; 150 * 120 * 3];
+        for px in rgb.chunks_exact_mut(3) {
+            px.copy_from_slice(&[220, 40, 40]);
+        }
+        let jpeg_bytes =
+            super::super::private_mode::encode_jpeg_rgb(150, 120, &rgb).expect("encode test jpeg");
+        let jpeg_b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg_bytes);
+
+        // Corrupt PNG: valid 24-byte IHDR header (200x160) so driver::image_size succeeds,
+        // followed by corrupt IDAT payload so pixel redaction MUST fail closed.
+        let mut corrupt_png = png_bytes[..33].to_vec();
+        corrupt_png.extend_from_slice(b"\x00\x00\x00\x04IDATbad!\x00\x00\x00\x00");
+        let corrupt_b64 = base64::engine::general_purpose::STANDARD.encode(&corrupt_png);
+
+        let extra = format!(
+            r#"
+        if name == "get_window_state":
+            mode = open({mode_path:?}).read().strip()
+            if args.get("include_screenshot"):
+                if mode == "png2x":
+                    send({{"jsonrpc":"2.0","id":req_id,"result":{{
+                        "content":[{{"type":"text","text":"window"}},{{"type":"image","mimeType":"image/png","data":{png_b64:?}}}],
+                        "structuredContent":{{
+                            "pid":42,"window_id":7,"window_title":"Vault Form","snapshot_id":"snap-r1",
+                            "window_bounds":{{"x":100,"y":50,"width":100,"height":80}},
+                            "screenshot_width":200,"screenshot_height":160,"screenshot_scale":2.0
+                        }},
+                        "isError":False
+                    }}}})
+                elif mode == "jpeg15x":
+                    send({{"jsonrpc":"2.0","id":req_id,"result":{{
+                        "content":[{{"type":"text","text":"window"}},{{"type":"image","mimeType":"image/jpeg","data":{jpeg_b64:?}}}],
+                        "structuredContent":{{
+                            "pid":42,"window_id":7,"window_title":"Vault Form","snapshot_id":"snap-r1",
+                            "window_bounds":{{"x":100,"y":50,"width":100,"height":80}},
+                            "screenshot_width":150,"screenshot_height":120,"screenshot_scale":2.0
+                        }},
+                        "isError":False
+                    }}}})
+                elif mode == "corrupt":
+                    send({{"jsonrpc":"2.0","id":req_id,"result":{{
+                        "content":[{{"type":"text","text":"window"}},{{"type":"image","mimeType":"image/png","data":{corrupt_b64:?}}}],
+                        "structuredContent":{{
+                            "pid":42,"window_id":7,"window_title":"Vault Form","snapshot_id":"snap-r1",
+                            "window_bounds":{{"x":100,"y":50,"width":100,"height":80}},
+                            "screenshot_width":200,"screenshot_height":160,"screenshot_scale":2.0
+                        }},
+                        "isError":False
+                    }}}})
+            else:
+                focused_pw = (mode == "focused_password")
+                send({{"jsonrpc":"2.0","id":req_id,"result":ok_result({{
+                    "pid":42,"window_id":7,"window_title":"Vault Form",
+                    "window_bounds":{{"x":100,"y":50,"width":100,"height":80}},
+                    "tree_markdown":"- [0] AXWindow \"Vault Form\"\n  - [1] AXSecureTextField \"Secret\"\n  - [2] AXTextField \"Note\"",
+                    "elements_complete":True,"snapshot_id":"snap-r1",
+                    "elements":[
+                        {{"element_index":0,"element_token":"t0","role":"AXWindow","label":"Vault Form","frame":{{"x":100,"y":50,"w":100,"h":80}}}},
+                        {{"element_index":1,"element_token":"t1","parent_index":0,"role":"AXSecureTextField","is_password":True,"focused":focused_pw,"label":"Secret","value":"hunter2","frame":{{"x":120,"y":70,"w":20,"h":10}}}},
+                        {{"element_index":2,"element_token":"t2","parent_index":0,"role":"AXTextField","label":"Note","value":"hello","frame":{{"x":105,"y":55,"w":40,"h":10}}}}
+                    ]
+                }})}})
+            handled = True
+"#,
+            mode_path = mode_file.display().to_string(),
+        );
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
+        let exe = write_fake_mcp_executable(dir.path(), "redact-driver", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+        let engine = CuaAppEngine::new(Some(launch), None, desk);
+
+        let _bound = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            ),
+        )
+        .await
+        .expect("bind");
+        let make_ctx = |call_id: u64| {
+            let mut ctx = bound_ctx();
+            ctx.call_id = call_id;
+            ctx
+        };
+
+        // 1. Observe tree: learns unfocused AXSecureTextField at screen (120, 70, 20, 10)
+        //    -> window-local (20, 20, 20, 10).
+        let obs = engine
+            .call(make_ctx(2), AppMethod::GetWindowState, json!({}))
+            .await
+            .expect("observe");
+        assert!(obs.image.is_none());
+
+        // 2. Screenshot (2x Retina PNG): window-local (20,20,20,10) -> pixels [40..80) x [40..60),
+        //    expanded by DEFAULT_REDACT_MARGIN_PX (4) -> [36..84) x [36..64).
+        let png_reply = engine
+            .call(make_ctx(3), AppMethod::Screenshot, json!({}))
+            .await
+            .expect("2x png screenshot must succeed with pixel redaction");
+        assert_eq!(
+            png_reply.value["redactRects"].as_array().map(Vec::len),
+            Some(1)
+        );
+        let png_img = png_reply.image.expect("redacted png AppImage");
+        assert_eq!(png_img.mime_type, "image/png");
+        let (pw, ph, pixels) = super::super::private_mode::decode_png_rgba(&png_img.bytes)
+            .expect("decode redacted png");
+        assert_eq!((pw, ph), (200, 160));
+        for y in 36..64 {
+            for x in 36..84 {
+                let idx = ((y * pw + x) * 4) as usize;
+                assert_eq!(
+                    &pixels[idx..idx + 4],
+                    &[0, 0, 0, 255],
+                    "Retina 2x PNG pixel ({x},{y}) inside secret field must be opaque black"
+                );
+            }
+        }
+        // Outside margin must remain untouched.
+        assert_eq!(
+            &pixels[(10 * 200 + 10) * 4..(10 * 200 + 10) * 4 + 4],
+            &[230, 210, 190, 255]
+        );
+        assert_eq!(
+            &pixels[(50 * 200 + 35) * 4..(50 * 200 + 35) * 4 + 4],
+            &[230, 210, 190, 255]
+        );
+
+        // 3. Screenshot (1.5x downscaled JPEG): window-local (20,20,20,10) -> pixels [30..60) x [30..45).
+        std::fs::write(&mode_file, "jpeg15x").unwrap();
+        let jpeg_reply = engine
+            .call(make_ctx(4), AppMethod::Screenshot, json!({}))
+            .await
+            .expect("1.5x jpeg screenshot must succeed with pixel redaction");
+        let jpeg_img = jpeg_reply.image.expect("redacted jpeg AppImage");
+        assert_eq!(jpeg_img.mime_type, "image/jpeg");
+        let (jw, jh, jpixels) = super::super::private_mode::decode_jpeg_rgb(&jpeg_img.bytes)
+            .expect("decode redacted jpeg");
+        assert_eq!((jw, jh), (150, 120));
+        for y in 30..45 {
+            for x in 30..60 {
+                let idx = ((y * jw + x) * 3) as usize;
+                assert_eq!(
+                    (jpixels[idx], jpixels[idx + 1], jpixels[idx + 2]),
+                    (0, 0, 0),
+                    "Downscaled 1.5x JPEG pixel ({x},{y}) inside secret field must be pure black"
+                );
+            }
+        }
+        assert!(
+            jpixels[(8 * 150 + 8) * 3] >= 180,
+            "surrounding JPEG pixels must stay intact"
+        );
+
+        // 4. cached_zoom on a window with known secure fields MUST fail closed rather than
+        //    returning an unredacted crop from the driver's raw backing frame.
+        let zoom_err = engine
+            .call(
+                make_ctx(9),
+                AppMethod::Screenshot,
+                json!({"cached_zoom": true, "x1": 10, "y1": 10, "x2": 50, "y2": 50}),
+            )
+            .await
+            .expect_err("cached_zoom over secure window must fail closed");
+        assert_eq!(zoom_err.code(), "secure_input_active");
+        assert_eq!(
+            zoom_err.detail().map(|d| d.as_str()),
+            Some("redaction_failed")
+        );
+
+        // 5. Fail-closed on corrupt image payload when redact_rects is non-empty:
+        //    image MUST be dropped with structured secure_input_active / redaction_failed refusal.
+        std::fs::write(&mode_file, "corrupt").unwrap();
+        let err = engine
+            .call(make_ctx(5), AppMethod::Screenshot, json!({}))
+            .await
+            .expect_err("corrupt image with non-empty redact_rects must fail closed");
+        assert_eq!(err.code(), "secure_input_active");
+        assert_eq!(
+            err.detail().map(|d| d.as_str()),
+            Some("redaction_failed"),
+            "structured refusal detail must report redaction_failed, got {:?}",
+            err.detail()
+        );
+        assert!(
+            err.message().contains("redaction_failed"),
+            "{}",
+            err.message()
+        );
+
+        // 5. Cross-OS helper secure-input signal blocks screenshot even when macOS HIToolbox is off.
+        std::fs::write(&mode_file, "png2x").unwrap();
+        engine.set_helper_secure_input_active(true);
+        let helper_err = engine
+            .call(make_ctx(6), AppMethod::Screenshot, json!({}))
+            .await
+            .expect_err("helper secure_input signal must block screenshot cross-platform");
+        assert_eq!(helper_err.code(), "secure_input_active");
+        engine.set_helper_secure_input_active(false);
+
+        // 6. Focused password field (is_password: true, focused: true) blocks screenshot cross-platform.
+        std::fs::write(&mode_file, "focused_password").unwrap();
+        let _ = engine
+            .call(make_ctx(7), AppMethod::GetWindowState, json!({}))
+            .await
+            .expect("observe with focused password field succeeds with scrubbed tree");
+        std::fs::write(&mode_file, "png2x").unwrap();
+        let focused_err = engine
+            .call(make_ctx(8), AppMethod::Screenshot, json!({}))
+            .await
+            .expect_err("focused secure/password field in active tree must block screenshot");
+        assert_eq!(focused_err.code(), "secure_input_active");
+    }
+
+    #[test]
+    fn capture_reply_elements_with_nonzero_screen_origin_convert_to_window_local_and_fail_closed() {
+        // Window at non-zero screen origin (500, 300), size 400x300 pt, 2x Retina (800x600 px).
+        // Password field at screen (550, 350, 80, 20) -> window-local (50, 50, 80, 20)
+        // -> 2x pixels [100..260) x [100..140), with 4px margin -> [96..264) x [96..144).
+        let shot_basis = super::super::desktop::frames::Rect {
+            x: 500.0,
+            y: 300.0,
+            w: 400.0,
+            h: 300.0,
+        };
+        let mut reply_map = json!({
+            "window_bounds": {"x": 500, "y": 300, "width": 400, "height": 300},
+            "elements": [
+                {"role": "AXSecureTextField", "value": "topsecret", "frame": {"x": 550, "y": 350, "w": 80, "h": 20}}
+            ]
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let (rects, focused, basis_unknown) =
+            extract_capture_reply_secure_state(&mut reply_map, Some(shot_basis));
+        assert!(!focused);
+        assert!(!basis_unknown);
+        assert_eq!(reply_map["elements"][0]["value"], "[redacted]");
+        assert_eq!(
+            rects,
+            vec![RedactRect {
+                x: 50.0,
+                y: 50.0,
+                width: 80.0,
+                height: 20.0,
+            }]
+        );
+
+        let mut rgba = vec![0u8; 800 * 600 * 4];
+        for px in rgba.chunks_exact_mut(4) {
+            px.copy_from_slice(&[200, 220, 240, 255]);
+        }
+        let raw_png =
+            super::super::private_mode::encode_png_rgba(800, 600, &rgba).expect("encode png");
+        let redacted = redact_image_bytes(
+            &raw_png,
+            "image/png",
+            &rects,
+            RedactCoordSpace::WindowPoints {
+                window_width: 400.0,
+                window_height: 300.0,
+            },
+            Some((800, 600)),
+            DEFAULT_REDACT_MARGIN_PX,
+        )
+        .expect("redaction must succeed");
+        let (pw, ph, pixels) =
+            super::super::private_mode::decode_png_rgba(&redacted).expect("decode png");
+        assert_eq!((pw, ph), (800, 600));
+        // Spot-check interior & corners of [96..264) x [96..144) are opaque black.
+        for (x, y) in [(96u32, 96u32), (180, 120), (263, 143)] {
+            let idx = ((y * pw + x) * 4) as usize;
+            assert_eq!(
+                &pixels[idx..idx + 4],
+                &[0, 0, 0, 255],
+                "pixel ({x},{y}) inside shifted Retina 2x secret box must be black"
+            );
+        }
+        // Outside margin must remain untouched.
+        for (x, y) in [(95u32, 120u32), (264, 120), (10, 10), (700, 500)] {
+            let idx = ((y * pw + x) * 4) as usize;
+            assert_eq!(&pixels[idx..idx + 4], &[200, 220, 240, 255]);
+        }
+
+        // Unknown window origin with secure element must fail closed (basis_unknown == true).
+        let mut no_origin_map = json!({
+            "elements": [
+                {"role": "AXSecureTextField", "frame": {"x": 550, "y": 350, "w": 80, "h": 20}}
+            ]
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let (no_origin_rects, _, no_origin_unknown) =
+            extract_capture_reply_secure_state(&mut no_origin_map, None);
+        assert!(no_origin_rects.is_empty());
+        assert!(no_origin_unknown);
+
+        // Resized window between element bounds and shot_basis must fail closed.
+        let mut resized_map = json!({
+            "window_bounds": {"x": 500, "y": 300, "width": 500, "height": 300},
+            "elements": [
+                {"role": "AXSecureTextField", "frame": {"x": 550, "y": 350, "w": 80, "h": 20}}
+            ]
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let (resized_rects, _, resized_unknown) =
+            extract_capture_reply_secure_state(&mut resized_map, Some(shot_basis));
+        assert!(resized_rects.is_empty());
+        assert!(resized_unknown);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn observe_screenshot_with_inline_elements_at_nonzero_screen_origin_blacks_out_exact_pixels()
+     {
+        use base64::Engine as _;
+        let dir = tempfile::Builder::new()
+            .prefix("cua-redact-inline-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let log = dir.path().join("calls.jsonl");
+
+        // 2x Retina PNG (200x160 px) for a 100x80 pt window at non-zero screen origin (500, 300).
+        let mut rgba = vec![0u8; 200 * 160 * 4];
+        for px in rgba.chunks_exact_mut(4) {
+            px.copy_from_slice(&[210, 230, 250, 255]);
+        }
+        let png_bytes =
+            super::super::private_mode::encode_png_rgba(200, 160, &rgba).expect("encode test png");
+        let png_b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+
+        let extra = format!(
+            r#"
+        if name == "get_window_state":
+            send({{"jsonrpc":"2.0","id":req_id,"result":{{
+                "content":[{{"type":"text","text":"window"}},{{"type":"image","mimeType":"image/png","data":{png_b64:?}}}],
+                "structuredContent":{{
+                    "pid":42,"window_id":7,"window_title":"Vault Inline","snapshot_id":"snap-inline-1",
+                    "window_bounds":{{"x":500,"y":300,"width":100,"height":80}},
+                    "screenshot_width":200,"screenshot_height":160,"screenshot_scale":2.0,
+                    "tree_markdown":"- [0] AXWindow \"Vault Inline\"\n  - [1] AXSecureTextField \"Secret\"",
+                    "elements_complete":True,
+                    "elements":[
+                        {{"element_index":0,"element_token":"t0","role":"AXWindow","label":"Vault Inline","frame":{{"x":500,"y":300,"w":100,"h":80}}}},
+                        {{"element_index":1,"element_token":"t1","parent_index":0,"role":"AXSecureTextField","label":"Secret","value":"pw","frame":{{"x":520,"y":320,"w":20,"h":10}}}}
+                    ]
+                }},
+                "isError":False
+            }}}})
+            handled = True
+"#
+        );
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
+        let exe = write_fake_mcp_executable(dir.path(), "inline-redact-driver", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+        let engine = CuaAppEngine::new(Some(launch), None, desk);
+
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            ),
+        )
+        .await
+        .expect("bind");
+
+        // Call Screenshot directly WITHOUT a prior GetWindowState so elements + image arrive in
+        // the same observe reply on a non-zero screen origin (500, 300).
+        let reply = engine
+            .call(bound_ctx(), AppMethod::Screenshot, json!({}))
+            .await
+            .expect("screenshot with inline elements must redact accurately");
+        let img = reply.image.expect("redacted AppImage");
+        let (pw, ph, pixels) =
+            super::super::private_mode::decode_png_rgba(&img.bytes).expect("decode redacted png");
+        assert_eq!((pw, ph), (200, 160));
+        // Screen (520,320,20,10) - origin (500,300) = window-local (20,20,20,10)
+        // * 2x = [40..80) x [40..60), + 4px margin = [36..84) x [36..64).
+        for y in 36..64 {
+            for x in 36..84 {
+                let idx = ((y * pw + x) * 4) as usize;
+                assert_eq!(
+                    &pixels[idx..idx + 4],
+                    &[0, 0, 0, 255],
+                    "inline-elements Retina 2x pixel ({x},{y}) must be opaque black"
+                );
+            }
+        }
+        assert_eq!(
+            &pixels[(10 * 200 + 10) * 4..(10 * 200 + 10) * 4 + 4],
+            &[210, 230, 250, 255]
+        );
     }
 }

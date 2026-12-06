@@ -269,8 +269,18 @@ enum HelperSafety {
     expectedWindowId: Int? = nil,
     ownerBundleId: String? = nil,
     privateMode: Bool = !privateModeDisabled,
+    sessionInfo: [String: Any]? = nil,
     isOwnedByHost: (Int) -> Bool
   ) -> String? {
+    if let sessionRefusal = frameSessionRefusal(sessionInfo: sessionInfo) {
+      return sessionRefusal
+    }
+    if isBlockedApp(
+      bundleId: ownerBundleId,
+      extraBlocked: Set(DisplayMaskPolicy.defaultExcludedBundleIds))
+    {
+      return "appNotApproved"
+    }
     guard let windowInfo else { return "windowGone" }
     if let expectedWindowId,
       let listedId = (windowInfo[kCGWindowNumber as String] as? Int)
@@ -287,6 +297,53 @@ enum HelperSafety {
     guard ownerPid == expectedPid else { return "windowGone" }
     if privateMode,
       isPrivateBrowsingTitle(windowInfo[kCGWindowName as String] as? String, bundleId: ownerBundleId)
+    {
+      return "private"
+    }
+    return nil
+  }
+
+  /// Unconditional session-level frame capture refusal (enforced regardless of `privateModeEnabled`).
+  /// Screen lock refuses as `"paused"`; OS secure event input (`kCGSSessionSecureInputPID`) from
+  /// any process refuses as `"private"`, matching Rust `live_frames::frame_gate`.
+  static func frameSessionRefusal(sessionInfo: [String: Any]?) -> String? {
+    if isScreenLocked(sessionInfo) { return "paused" }
+    if sessionSecureInputPid(sessionInfo) != nil { return "private" }
+    return nil
+  }
+
+  /// Pure pre-capture / window-lookup refusal gate for `Frames.swift`.
+  /// Host-owned windows, blocked apps (`DisplayMaskPolicy.defaultExcludedBundleIds`), unapproved
+  /// apps, screen lock, OS secure event input, and focused secure fields are ALL enforced
+  /// unconditionally regardless of `privateModeEnabled`.
+  static func frameWindowRefusal(
+    ownerBundleId: String?,
+    approvedApps: [String]?,
+    isOwnedByHost: Bool,
+    sessionInfo: [String: Any]?,
+    focus: FocusedSecureField,
+    targetPid: Int,
+    windowTitle: String?,
+    privateModeEnabled: Bool
+  ) -> String? {
+    if isOwnedByHost
+      || isBlockedApp(
+        bundleId: ownerBundleId,
+        extraBlocked: Set(DisplayMaskPolicy.defaultExcludedBundleIds))
+    {
+      return "appNotApproved"
+    }
+    if !isApprovedApp(bundleId: ownerBundleId ?? "", approvedApps: approvedApps) {
+      return "appNotApproved"
+    }
+    if let sessionRefusal = frameSessionRefusal(sessionInfo: sessionInfo) {
+      return sessionRefusal
+    }
+    if isPrivate(focus, targetPid: targetPid) {
+      return "private"
+    }
+    if privateModeEnabled,
+      isPrivateBrowsingTitle(windowTitle, bundleId: ownerBundleId)
     {
       return "private"
     }

@@ -331,6 +331,117 @@ struct HelperSafetyTests {
         expectedPid: 42, expectedWindowId: 9, ownerBundleId: "com.apple.Safari", privateMode: false,
         isOwnedByHost: { _ in false }) == nil)
 
+    // Unconditional fail-closed frame guards (P0-1): blocked apps, screen lock, and session secure
+    // input refuse capture even when privateModeEnabled == false or approvedApps == nil.
+    check(
+      "frameSessionRefusal refuses locked screen as paused",
+      HelperSafety.frameSessionRefusal(sessionInfo: [HelperSafety.sessionScreenLockedKey: true]) == "paused"
+        && HelperSafety.frameSessionRefusal(sessionInfo: [HelperSafety.sessionScreenLockedKey: NSNumber(value: 1)]) == "paused")
+    check(
+      "frameSessionRefusal refuses active sessionSecureInputPid as private",
+      HelperSafety.frameSessionRefusal(sessionInfo: [HelperSafety.sessionSecureInputPidKey: 99]) == "private")
+    check(
+      "frameSessionRefusal allows unlocked session without secure input",
+      HelperSafety.frameSessionRefusal(sessionInfo: [:]) == nil
+        && HelperSafety.frameSessionRefusal(sessionInfo: nil) == nil)
+
+    for blockedBundle in [
+      "com.apple.SecurityAgent",
+      "com.apple.keychainaccess",
+      "com.apple.LocalAuthentication.UIAgent",
+      "com.apple.passwords",
+      "com.1password.1password",
+      "com.bitwarden.desktop",
+      "org.keepassxc.keepassxc",
+    ] {
+      check(
+        "frameWindowRefusal blocks \(blockedBundle) even when privateModeEnabled is false and approvedApps is nil",
+        HelperSafety.frameWindowRefusal(
+          ownerBundleId: blockedBundle,
+          approvedApps: nil,
+          isOwnedByHost: false,
+          sessionInfo: [:],
+          focus: .none,
+          targetPid: 42,
+          windowTitle: "Vault",
+          privateModeEnabled: false) == "appNotApproved")
+    }
+    check(
+      "frameWindowRefusal blocks locked screen even when privateModeEnabled is false",
+      HelperSafety.frameWindowRefusal(
+        ownerBundleId: "com.apple.Notes",
+        approvedApps: nil,
+        isOwnedByHost: false,
+        sessionInfo: [HelperSafety.sessionScreenLockedKey: true],
+        focus: .none,
+        targetPid: 42,
+        windowTitle: "Notes",
+        privateModeEnabled: false) == "paused")
+    check(
+      "frameWindowRefusal blocks active sessionSecureInputPid (even from another pid) when privateModeEnabled is false",
+      HelperSafety.frameWindowRefusal(
+        ownerBundleId: "com.apple.Notes",
+        approvedApps: nil,
+        isOwnedByHost: false,
+        sessionInfo: [HelperSafety.sessionSecureInputPidKey: 999],
+        focus: .none,
+        targetPid: 42,
+        windowTitle: "Notes",
+        privateModeEnabled: false) == "private")
+    check(
+      "frameWindowRefusal blocks private browsing title under default privateModeEnabled",
+      HelperSafety.frameWindowRefusal(
+        ownerBundleId: "com.apple.Safari",
+        approvedApps: nil,
+        isOwnedByHost: false,
+        sessionInfo: [:],
+        focus: .none,
+        targetPid: 42,
+        windowTitle: "Bank — Private Browsing",
+        privateModeEnabled: HelperSafety.isPrivateModeEnabled(environment: [:])) == "private")
+    check(
+      "frameWindowRefusal refuses nil ownerBundleId when an explicit approvedApps allowlist is active",
+      HelperSafety.frameWindowRefusal(
+        ownerBundleId: nil,
+        approvedApps: ["com.apple.Safari"],
+        isOwnedByHost: false,
+        sessionInfo: [:],
+        focus: .none,
+        targetPid: 42,
+        windowTitle: "Unnamed",
+        privateModeEnabled: false) == "appNotApproved")
+    check(
+      "frameWindowRefusal allows ordinary approved window when unlocked and no secure input",
+      HelperSafety.frameWindowRefusal(
+        ownerBundleId: "com.apple.Notes",
+        approvedApps: ["com.apple.notes"],
+        isOwnedByHost: false,
+        sessionInfo: [:],
+        focus: .none,
+        targetPid: 42,
+        windowTitle: "Notes",
+        privateModeEnabled: true) == nil)
+    check(
+      "post-capture check unconditionally blocks defaultExcludedBundleIds even when privateMode is false",
+      HelperSafety.postCaptureWindowRefusal(
+        windowInfo: [kCGWindowNumber as String: 9, kCGWindowOwnerPID as String: 42],
+        expectedPid: 42, expectedWindowId: 9, ownerBundleId: "com.1password.1password",
+        privateMode: false, sessionInfo: [:], isOwnedByHost: { _ in false }) == "appNotApproved")
+    check(
+      "post-capture check unconditionally refuses locked screen even when privateMode is false",
+      HelperSafety.postCaptureWindowRefusal(
+        windowInfo: [kCGWindowNumber as String: 9, kCGWindowOwnerPID as String: 42],
+        expectedPid: 42, expectedWindowId: 9, ownerBundleId: "com.apple.Notes",
+        privateMode: false, sessionInfo: [HelperSafety.sessionScreenLockedKey: true],
+        isOwnedByHost: { _ in false }) == "paused")
+    check(
+      "post-capture check unconditionally refuses sessionSecureInputPid even when privateMode is false",
+      HelperSafety.postCaptureWindowRefusal(
+        windowInfo: [kCGWindowNumber as String: 9, kCGWindowOwnerPID as String: 42],
+        expectedPid: 42, expectedWindowId: 9, ownerBundleId: "com.apple.Notes",
+        privateMode: false, sessionInfo: [HelperSafety.sessionSecureInputPidKey: 777],
+        isOwnedByHost: { _ in false }) == "private")
+
     // Shared hello greeting features (service mode + --mcp mode must both satisfy GOAT 2's host check).
     let withFrames = HelperSafety.helloGreeting(
       protocolVersion: 1, pid: 123, bundleId: "si.goat.goat2.nightly.computer-use",

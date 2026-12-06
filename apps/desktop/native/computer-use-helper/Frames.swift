@@ -121,11 +121,25 @@ final class FrameCapture {
     privateModeOverride = nil
   }
 
+  private func currentSessionInfo() -> [String: Any]? {
+    CGSessionCopyCurrentDictionary() as? [String: Any]
+  }
+
   private func tick(_ target: FrameTarget, framesId: Int) {
     guard self.framesId == framesId, !busy.contains(target.key) else { return }
-    // Before anything else, so no grant or lookup is ever spent on GOAT's own windows.
-    if goatOwns(pid: target.pid, bundleId: nil) {
+    // Before anything else, so no grant or lookup is ever spent on GOAT's own or blocked windows.
+    let targetBundleId =
+      NSRunningApplication(processIdentifier: pid_t(clamping: target.pid))?.bundleIdentifier
+    if goatOwns(pid: target.pid, bundleId: targetBundleId)
+      || HelperSafety.isBlockedApp(
+        bundleId: targetBundleId,
+        extraBlocked: Set(DisplayMaskPolicy.defaultExcludedBundleIds))
+    {
       return unavailable(target, "appNotApproved", framesId: framesId)
+    }
+    // Screen lock and OS secure event input always refuse capture regardless of privateModeEnabled.
+    if let sessionRefusal = HelperSafety.frameSessionRefusal(sessionInfo: currentSessionInfo()) {
+      return unavailable(target, sessionRefusal, framesId: framesId)
     }
     if !CGPreflightScreenCaptureAccess() {
       return unavailable(target, "screenRecordingNotGranted", framesId: framesId)
@@ -153,19 +167,18 @@ final class FrameCapture {
           self.busy.remove(target.key)
           return self.unavailable(target, "windowGone", framesId: framesId)
         }
-        if self.goatOwns(pid: target.pid, bundleId: owner.bundleIdentifier)
-          || HelperSafety.isBlockedApp(
-            bundleId: owner.bundleIdentifier,
-            extraBlocked: Set(DisplayMaskPolicy.defaultExcludedBundleIds))
-          || !HelperSafety.isApprovedApp(bundleId: owner.bundleIdentifier, approvedApps: target.apps)
+        if let refusal = HelperSafety.frameWindowRefusal(
+          ownerBundleId: owner.bundleIdentifier,
+          approvedApps: target.apps,
+          isOwnedByHost: self.goatOwns(pid: target.pid, bundleId: owner.bundleIdentifier),
+          sessionInfo: self.currentSessionInfo(),
+          focus: focusedSecureField(),
+          targetPid: target.pid,
+          windowTitle: window.title,
+          privateModeEnabled: self.privateModeEnabled)
         {
           self.busy.remove(target.key)
-          return self.unavailable(target, "appNotApproved", framesId: framesId)
-        }
-        // Focus can move into a secret field or private window while the window was looked up.
-        if self.isPrivate(target, title: window.title, bundleId: owner.bundleIdentifier) {
-          self.busy.remove(target.key)
-          return self.unavailable(target, "private", framesId: framesId)
+          return self.unavailable(target, refusal, framesId: framesId)
         }
         self.capture(window, target, bundleId: owner.bundleIdentifier, framesId: framesId)
       }
@@ -176,10 +189,12 @@ final class FrameCapture {
     HelperSafety.isPrivateModeEnabled(override: privateModeOverride)
   }
 
-  /// A confirmed secure text field focused in the target app always refuses capture (matching
-  /// Rust `evaluate_capture_privacy`). When private mode is enabled, private browsing titles also
-  /// refuse capture. Unreadable AX focus (`.unknown`) never falsely blocks live frames.
+  /// A confirmed secure text field focused in the target app or active OS session secure input
+  /// always refuses capture (matching Rust `evaluate_capture_privacy`). When private mode is
+  /// enabled, private browsing titles also refuse capture. Unreadable AX focus (`.unknown`) never
+  /// falsely blocks live frames.
   private func isPrivate(_ target: FrameTarget, title: String? = nil, bundleId: String? = nil) -> Bool {
+    if HelperSafety.sessionSecureInputPid(currentSessionInfo()) != nil { return true }
     if HelperSafety.isPrivate(focusedSecureField(), targetPid: target.pid) { return true }
     guard privateModeEnabled else { return false }
     if HelperSafety.isPrivateBrowsingTitle(title, bundleId: bundleId) { return true }
@@ -197,7 +212,11 @@ final class FrameCapture {
         // A replaced request's capture neither clears the new one's busy flag nor says anything.
         guard self.framesId == framesId else { return }
         self.busy.remove(target.key)
-        // And once more as it is sent: a secret field focused or private title during capture drops it.
+        // Re-check session lock, OS secure input, focused secret field, blocked apps, and window
+        // ownership after capture so any mid-capture privacy transition drops the frame.
+        if let sessionRefusal = HelperSafety.frameSessionRefusal(sessionInfo: self.currentSessionInfo()) {
+          return self.unavailable(target, sessionRefusal, framesId: framesId)
+        }
         if self.isPrivate(target, title: window.title, bundleId: bundleId) {
           return self.unavailable(target, "private", framesId: framesId)
         }
@@ -226,6 +245,7 @@ final class FrameCapture {
       expectedWindowId: target.windowId,
       ownerBundleId: bundleId,
       privateMode: self.privateModeEnabled,
+      sessionInfo: self.currentSessionInfo(),
       isOwnedByHost: { ownerPid in
         self.goatOwns(pid: ownerPid, bundleId: nil)
       })
