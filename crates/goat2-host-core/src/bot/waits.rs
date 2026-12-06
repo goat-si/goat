@@ -135,7 +135,7 @@ fn resolve_caller(host: &Host, caller: &Caller) -> Result<WaitCaller, SurfaceRes
     })
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Fingerprint {
     exists: bool,
@@ -185,7 +185,7 @@ struct WaitsFile {
     pending_wakes: Vec<PendingWake>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct WaitsState {
     entries: Vec<WaitEntry>,
     pending: Vec<PendingWake>,
@@ -194,6 +194,8 @@ pub(crate) struct WaitsState {
     allow_loopback: bool,
     #[cfg(test)]
     race_hook: Option<fn(&Host)>,
+    #[cfg(test)]
+    fence_refused: bool,
 }
 
 #[allow(clippy::needless_update)] // Test-only state fields need the default update.
@@ -256,6 +258,17 @@ pub(crate) fn start(host: &Host) {
             Err(err) => tracing::warn!(%err, "bot waits could not be loaded"),
         }
     }
+    drop(state);
+    let host = host.clone();
+    let tracked = host.clone();
+    let task = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_millis(LOCAL_POLL_MS));
+        loop {
+            interval.tick().await;
+            tick_once(&host, chrono::Utc::now()).await;
+        }
+    });
+    tracked.track(&task);
 }
 
 pub(crate) fn flush(host: &Host) {
@@ -781,7 +794,11 @@ pub(crate) async fn wait_until(
         saw_text: probed.saw_text.unwrap_or(false),
         baseline: probed.fingerprint,
         process_start_id: probed.start_id,
-        backoff_ms: if probed.error.is_some() { 60000 } else { 0 },
+        backoff_ms: if poll_seconds == 60 {
+            URL_POLL_BASE_MS
+        } else {
+            0
+        },
         next_poll_at: (now + chrono::Duration::seconds(poll_seconds)).to_rfc3339(),
         last_error: probed.error,
     };
@@ -1213,5 +1230,616 @@ mod integration_tests {
             "not_found"
         );
         host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn matched_wait_is_durable_while_fenced() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, caller) = fixture(dir.path()).await;
+        let missing = dir.path().join("later");
+        let wait = value(wait_until(&host, &caller, args(&missing, None)).await);
+        let id = wait["waitId"].as_str().unwrap().to_owned();
+        host.inner.bot.waits.lock().unwrap().fence_refused = true;
+        fs::write(&missing, b"ready").unwrap();
+        let now = chrono::Utc::now() + chrono::Duration::seconds(10);
+        tick_once(&host, now).await;
+        let persisted_wake = {
+            let state = host.inner.bot.waits.lock().unwrap();
+            assert!(state.entries.is_empty());
+            assert_eq!(state.pending.len(), 1);
+            assert_eq!(state.pending[0].reason, "matched");
+            assert_eq!(state.pending[0].attempts, 1);
+            state.pending[0].clone()
+        };
+        assert!(
+            fs::read_to_string(dir.path().join("bot-waits.json"))
+                .unwrap()
+                .contains(&id)
+        );
+        host.inner.bot.waits.lock().unwrap().fence_refused = false;
+        tick_once(&host, now + chrono::Duration::minutes(2)).await;
+        // Simulate a crash after input acceptance but before removing the durable outbox row.
+        {
+            let mut state = host.inner.bot.waits.lock().unwrap();
+            assert!(state.pending.is_empty());
+            state.pending.push(persisted_wake);
+            save(&dir.path().join("bot-waits.json"), &state).unwrap();
+        }
+        tick_once(&host, now + chrono::Duration::minutes(3)).await;
+        assert!(host.inner.bot.waits.lock().unwrap().pending.is_empty());
+        let key = format!("bot-wait:{id}:matched");
+        let count = host.store().read_after(&caller.thread_id, 0).unwrap().into_iter().filter(|line| matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(a) if a.client_request_id == key)).count();
+        assert_eq!(count, 1);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn human_input_with_same_key_does_not_hide_system_wake() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, caller) = fixture(dir.path()).await;
+        let path = dir.path().join("later");
+        let wait = value(wait_until(&host, &caller, args(&path, None)).await);
+        let key = format!("bot-wait:{}:matched", wait["waitId"].as_str().unwrap());
+        crate::api::WsHost::command(
+            &host,
+            ClientFrame::SendInput {
+                machine: None,
+                context_records: None,
+                req_id: "collision".into(),
+                client_request_id: key.clone(),
+                thread_id: caller.thread_id.clone(),
+                text: "human input".into(),
+                mode: InputMode::Followup,
+                attachments: None,
+                workspace_strategy: None,
+                model_override: None,
+            },
+        )
+        .await
+        .unwrap();
+        fs::write(&path, b"ready").unwrap();
+        tick_once(&host, chrono::Utc::now() + chrono::Duration::seconds(10)).await;
+        let system_count = host.store().read_after(&caller.thread_id, 0).unwrap().into_iter().filter(|line| matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(a) if a.client_request_id == key && matches!(a.from, goat2_contracts::InputSource::System))).count();
+        assert_eq!(system_count, 1);
+        host.shutdown().await;
+    }
+
+    async fn mock_server() -> (
+        String,
+        Arc<std::sync::Mutex<String>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let reply = Arc::new(std::sync::Mutex::new(response("200 OK", "", "absent")));
+        let shared = reply.clone();
+        let task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let shared = shared.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    if stream.read(&mut buf).await.is_ok() {
+                        let response = shared.lock().unwrap().clone();
+                        let _ = stream.write_all(response.as_bytes()).await;
+                    }
+                });
+            }
+        });
+        (format!("http://{addr}/"), reply, task)
+    }
+
+    fn response(status: &str, headers: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn url_args(url: String, missing: bool) -> BotWaitUntilArgs {
+        let condition = if missing {
+            WaitCondition::UrlMissing {
+                url,
+                text: "needle".into(),
+            }
+        } else {
+            WaitCondition::UrlContains {
+                url,
+                text: "needle".into(),
+            }
+        };
+        BotWaitUntilArgs {
+            condition,
+            ttl_seconds: None,
+            label: None,
+            client_request_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_url_waits_until_text_has_been_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, caller) = fixture(dir.path()).await;
+        let (url, reply, server) = mock_server().await;
+        {
+            let mut state = host.inner.bot.waits.lock().unwrap();
+            state.allow_loopback = true;
+            state.fence_refused = true;
+        }
+        let wait = value(wait_until(&host, &caller, url_args(url, true)).await);
+        assert_eq!(wait["sawText"], false);
+        let now = chrono::Utc::now();
+        tick_once(&host, now + chrono::Duration::seconds(65)).await;
+        assert!(!host.inner.bot.waits.lock().unwrap().entries[0].saw_text);
+        *reply.lock().unwrap() = response("200 OK", "", "needle");
+        tick_once(&host, now + chrono::Duration::seconds(130)).await;
+        assert!(host.inner.bot.waits.lock().unwrap().entries[0].saw_text);
+        *reply.lock().unwrap() = response("200 OK", "", "absent");
+        tick_once(&host, now + chrono::Duration::seconds(195)).await;
+        {
+            let state = host.inner.bot.waits.lock().unwrap();
+            assert!(state.entries.is_empty());
+            assert_eq!(state.pending[0].reason, "matched");
+        }
+        server.abort();
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn blocked_addresses_and_redirects_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, caller) = fixture(dir.path()).await;
+        for url in ["http://169.254.169.254/", "http://[::ffff:127.0.0.1]/"] {
+            assert_eq!(
+                reason(wait_until(&host, &caller, url_args(url.into(), false)).await),
+                "ssrf_blocked"
+            );
+        }
+        let (url, reply, server) = mock_server().await;
+        {
+            let mut state = host.inner.bot.waits.lock().unwrap();
+            state.allow_loopback = true;
+            state.fence_refused = true;
+        }
+        value(wait_until(&host, &caller, url_args(url, false)).await);
+        *reply.lock().unwrap() = response("302 Found", "Location: http://169.254.169.254/\r\n", "");
+        tick_once(&host, chrono::Utc::now() + chrono::Duration::seconds(65)).await;
+        assert_eq!(
+            host.inner.bot.waits.lock().unwrap().pending[0].reason,
+            "ssrf_blocked"
+        );
+        server.abort();
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn url_errors_back_off_and_success_resets() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, caller) = fixture(dir.path()).await;
+        let (url, reply, server) = mock_server().await;
+        host.inner.bot.waits.lock().unwrap().allow_loopback = true;
+        *reply.lock().unwrap() = response("503 Unavailable", "", "");
+        value(wait_until(&host, &caller, url_args(url, false)).await);
+        assert_eq!(
+            host.inner.bot.waits.lock().unwrap().entries[0].backoff_ms,
+            60_000
+        );
+        {
+            let state = host.inner.bot.waits.lock().unwrap();
+            let entry = &state.entries[0];
+            let created = chrono::DateTime::parse_from_rfc3339(&entry.created_at).unwrap();
+            let next = chrono::DateTime::parse_from_rfc3339(&entry.next_poll_at).unwrap();
+            assert_eq!((next - created).num_seconds(), 60);
+        }
+        let now = chrono::Utc::now();
+        tick_once(&host, now + chrono::Duration::seconds(65)).await;
+        assert_eq!(
+            host.inner.bot.waits.lock().unwrap().entries[0].backoff_ms,
+            120_000
+        );
+        assert_next_poll(&host, now + chrono::Duration::seconds(65), 120);
+        *reply.lock().unwrap() = response("429 Too Many Requests", "Retry-After: 600\r\n", "");
+        tick_once(&host, now + chrono::Duration::seconds(190)).await;
+        assert_eq!(
+            host.inner.bot.waits.lock().unwrap().entries[0].backoff_ms,
+            600_000
+        );
+        assert_next_poll(&host, now + chrono::Duration::seconds(190), 600);
+        tick_once(&host, now + chrono::Duration::seconds(795)).await;
+        assert_eq!(
+            host.inner.bot.waits.lock().unwrap().entries[0].backoff_ms,
+            900_000
+        );
+        assert_next_poll(&host, now + chrono::Duration::seconds(795), 900);
+        *reply.lock().unwrap() = response("200 OK", "", "absent");
+        tick_once(&host, now + chrono::Duration::seconds(1700)).await;
+        assert_eq!(
+            host.inner.bot.waits.lock().unwrap().entries[0].backoff_ms,
+            60_000
+        );
+        assert_next_poll(&host, now + chrono::Duration::seconds(1700), 60);
+        *reply.lock().unwrap() = response("503 Unavailable", "", "");
+        tick_once(&host, now + chrono::Duration::seconds(1765)).await;
+        assert_next_poll(&host, now + chrono::Duration::seconds(1765), 120);
+        server.abort();
+        host.shutdown().await;
+    }
+
+    fn assert_next_poll(host: &Host, now: Now, seconds: i64) {
+        let state = host.inner.bot.waits.lock().unwrap();
+        let next = chrono::DateTime::parse_from_rfc3339(&state.entries[0].next_poll_at).unwrap();
+        assert_eq!(
+            (next.with_timezone(&chrono::Utc) - now).num_seconds(),
+            seconds
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_wake_survives_restart_and_is_delivered_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, caller) = fixture(dir.path()).await;
+        let path = dir.path().join("later");
+        let wait = value(wait_until(&host, &caller, args(&path, None)).await);
+        let id = wait["waitId"].as_str().unwrap().to_owned();
+        host.inner.bot.waits.lock().unwrap().fence_refused = true;
+        fs::write(&path, b"ready").unwrap();
+        let now = chrono::Utc::now() + chrono::Duration::seconds(10);
+        tick_once(&host, now).await;
+        {
+            let mut state = host.inner.bot.waits.lock().unwrap();
+            state.pending[0].next_attempt_at = chrono::Utc::now().to_rfc3339();
+        }
+        host.shutdown().await;
+        drop(host);
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let fake = Arc::new(crate::engine::fake::FakeEngine::new(
+            crate::engine::fake::FakeScript {
+                auto_finish: false,
+                ..Default::default()
+            },
+        ));
+        let host = Host::open(
+            crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            fake,
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if host.inner.bot.waits.lock().unwrap().pending.is_empty() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("startup ticker delivered pending wake");
+        tick_once(&host, chrono::Utc::now() + chrono::Duration::seconds(2)).await;
+        let key = format!("bot-wait:{id}:matched");
+        let count = host.store().read_after(&caller.thread_id, 0).unwrap().into_iter().filter(|line| matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(a) if a.client_request_id == key)).count();
+        assert_eq!(count, 1);
+        host.shutdown().await;
+    }
+}
+
+const LOCAL_POLL_MS: u64 = 5_000;
+const URL_POLL_BASE_MS: u64 = 60_000;
+const URL_BACKOFF_MAX_MS: u64 = 900_000;
+const MAX_CONCURRENT_URL_PROBES: usize = 4;
+const WAKE_RETRY_MIN_MS: u64 = 30_000;
+const WAKE_RETRY_MAX_MS: u64 = 1_800_000;
+
+type Now = chrono::DateTime<chrono::Utc>;
+
+fn due(when: &str, now: Now) -> bool {
+    chrono::DateTime::parse_from_rfc3339(when).is_ok_and(|date| date <= now)
+}
+
+fn persist_mutation(host: &Host, state: &mut WaitsState, before: WaitsState) -> bool {
+    match save(&host.options().data_dir.join("bot-waits.json"), state) {
+        Ok(()) => true,
+        Err(err) => {
+            *state = before;
+            tracing::warn!(%err, "bot waits could not be saved");
+            false
+        }
+    }
+}
+
+fn fire(host: &Host, id: &str, reason: &str, now: Now) {
+    let mut state = host.inner.bot.waits.lock().expect("waits lock");
+    let Some(index) = state.entries.iter().position(|entry| entry.wait_id == id) else {
+        return;
+    };
+    let before = state.clone();
+    let entry = state.entries.remove(index);
+    state.pending.push(PendingWake {
+        wait_id: entry.wait_id,
+        bot_id: entry.bot_id,
+        thread: entry.thread,
+        reason: reason.into(),
+        kind: condition_kind(&entry.condition).into(),
+        label: entry.label,
+        attempts: 0,
+        next_attempt_at: now.to_rfc3339(),
+    });
+    persist_mutation(host, &mut state, before);
+}
+
+async fn poll_entry(
+    host: &Host,
+    entry: WaitEntry,
+    now: Now,
+    semaphore: std::sync::Arc<tokio::sync::Semaphore>,
+    policy: super::waits_ssrf::SsrfPolicy,
+) {
+    use super::waits_ssrf::FetchOutcome;
+    if due(&entry.expires_at, now) {
+        fire(host, &entry.wait_id, "expired", now);
+        return;
+    }
+    if !due(&entry.next_poll_at, now) {
+        return;
+    }
+    match &entry.condition {
+        WaitCondition::UrlContains { url, text } | WaitCondition::UrlMissing { url, text } => {
+            let Ok(_permit) = semaphore.acquire().await else {
+                return;
+            };
+            let result = super::waits_ssrf::fetch(url, policy).await;
+            match result {
+                FetchOutcome::Blocked { .. } => fire(host, &entry.wait_id, "ssrf_blocked", now),
+                FetchOutcome::Ok {
+                    body, truncated, ..
+                } => {
+                    let found = body.contains(text);
+                    let matched = match &entry.condition {
+                        WaitCondition::UrlContains { .. } => found,
+                        WaitCondition::UrlMissing { .. } => !found && !truncated && entry.saw_text,
+                        _ => false,
+                    };
+                    if matched {
+                        fire(host, &entry.wait_id, "matched", now);
+                        return;
+                    }
+                    let mut state = host.inner.bot.waits.lock().expect("waits lock");
+                    let Some(index) = state
+                        .entries
+                        .iter()
+                        .position(|e| e.wait_id == entry.wait_id)
+                    else {
+                        return;
+                    };
+                    let before = state.clone();
+                    let current = &mut state.entries[index];
+                    if matches!(entry.condition, WaitCondition::UrlMissing { .. }) && found {
+                        current.saw_text = true;
+                    }
+                    current.backoff_ms = URL_POLL_BASE_MS;
+                    current.last_error = None;
+                    current.next_poll_at = (now
+                        + chrono::Duration::milliseconds(URL_POLL_BASE_MS as i64))
+                    .to_rfc3339();
+                    persist_mutation(host, &mut state, before);
+                }
+                FetchOutcome::Http {
+                    status,
+                    retry_after,
+                } => update_url_error(
+                    host,
+                    &entry.wait_id,
+                    now,
+                    format!("HTTP {status}"),
+                    retry_after,
+                ),
+                FetchOutcome::Network { error } => {
+                    update_url_error(host, &entry.wait_id, now, error, None)
+                }
+            }
+        }
+        _ => {
+            let result = probe(host, policy, &entry.condition, &entry.thread).await;
+            let matched = match &entry.condition {
+                WaitCondition::FileChanged { .. } => result
+                    .fingerprint
+                    .as_ref()
+                    .zip(entry.baseline.as_ref())
+                    .is_some_and(|(current, baseline)| current != baseline),
+                WaitCondition::ProcessGone { .. } => {
+                    result.error.is_none()
+                        && process_is_gone(entry.process_start_id, result.start_id)
+                }
+                _ => result.satisfied,
+            };
+            if matched {
+                fire(host, &entry.wait_id, "matched", now);
+                return;
+            }
+            let mut state = host.inner.bot.waits.lock().expect("waits lock");
+            let Some(index) = state
+                .entries
+                .iter()
+                .position(|e| e.wait_id == entry.wait_id)
+            else {
+                return;
+            };
+            let before = state.clone();
+            state.entries[index].last_error = result.error;
+            state.entries[index].next_poll_at =
+                (now + chrono::Duration::milliseconds(LOCAL_POLL_MS as i64)).to_rfc3339();
+            persist_mutation(host, &mut state, before);
+        }
+    }
+}
+
+fn update_url_error(
+    host: &Host,
+    id: &str,
+    now: Now,
+    reason: String,
+    retry_after: Option<std::time::Duration>,
+) {
+    let mut state = host.inner.bot.waits.lock().expect("waits lock");
+    let Some(index) = state.entries.iter().position(|entry| entry.wait_id == id) else {
+        return;
+    };
+    let before = state.clone();
+    let entry = &mut state.entries[index];
+    let retry = retry_after
+        .map(|d| d.as_millis().min(u128::from(URL_BACKOFF_MAX_MS)) as u64)
+        .unwrap_or(0)
+        .clamp(0, URL_BACKOFF_MAX_MS);
+    let next = if entry.backoff_ms == 0 {
+        URL_POLL_BASE_MS
+    } else {
+        entry.backoff_ms.saturating_mul(2).min(URL_BACKOFF_MAX_MS)
+    }
+    .max(if retry > 0 {
+        retry.max(URL_POLL_BASE_MS)
+    } else {
+        0
+    });
+    entry.backoff_ms = next;
+    entry.last_error = Some(reason.chars().take(160).collect());
+    entry.next_poll_at = (now + chrono::Duration::milliseconds(next as i64)).to_rfc3339();
+    persist_mutation(host, &mut state, before);
+}
+
+async fn deliver(host: &Host, wake: PendingWake, now: Now) {
+    use crate::core::actor::{Msg, NewInput};
+    use goat2_contracts::{InputMode, InputSource};
+    if host.store().card(&wake.thread).is_none()
+        || host
+            .bot(&wake.bot_id)
+            .is_none_or(|bot| bot.archived_at.is_some())
+    {
+        let mut state = host.inner.bot.waits.lock().expect("waits lock");
+        if let Some(index) = state.pending.iter().position(|w| w.wait_id == wake.wait_id) {
+            let before = state.clone();
+            state.pending.remove(index);
+            if persist_mutation(host, &mut state, before) {
+                tracing::info!(wait_id = %wake.wait_id, "dropped wait wake for missing thread or archived bot");
+            }
+        }
+        return;
+    }
+    #[cfg(test)]
+    let refused = host
+        .inner
+        .bot
+        .waits
+        .lock()
+        .expect("waits lock")
+        .fence_refused;
+    #[cfg(not(test))]
+    let refused = false;
+    let allowed = if refused {
+        false
+    } else {
+        super::output_allowed(host, &wake.thread).await.is_ok()
+    };
+    let success = if allowed {
+        let label = wake
+            .label
+            .as_deref()
+            .filter(|label| !label.contains('?') && !label.contains('@'))
+            .map(|label| {
+                let clean: String = label
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .take(80)
+                    .collect();
+                format!(", {clean}")
+            })
+            .unwrap_or_default();
+        let input = NewInput {
+            caller_run: None,
+            from: InputSource::System,
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+            text: format!(
+                "Wait {} ({}{}) ended: {}.",
+                wake.wait_id, wake.kind, label, wake.reason
+            ),
+            attachments: Vec::new(),
+            context_records: Vec::new(),
+            mode: Some(InputMode::Followup),
+            client_request_id: format!("bot-wait:{}:{}", wake.wait_id, wake.reason),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            model_override: None,
+        };
+        crate::core::commands::ask(host, &wake.thread, |tx| Msg::Input(input, tx))
+            .await
+            .is_ok()
+    } else {
+        false
+    };
+    let mut state = host.inner.bot.waits.lock().expect("waits lock");
+    let Some(index) = state.pending.iter().position(|w| w.wait_id == wake.wait_id) else {
+        return;
+    };
+    let before = state.clone();
+    if success {
+        state.pending.remove(index);
+    } else {
+        let current = &mut state.pending[index];
+        current.attempts = current.attempts.saturating_add(1);
+        let delay = WAKE_RETRY_MIN_MS
+            .saturating_mul(
+                1u64.checked_shl(current.attempts.min(63))
+                    .unwrap_or(u64::MAX),
+            )
+            .min(WAKE_RETRY_MAX_MS);
+        current.next_attempt_at = (now + chrono::Duration::milliseconds(delay as i64)).to_rfc3339();
+    }
+    persist_mutation(host, &mut state, before);
+}
+
+pub(crate) async fn tick_once(host: &Host, now: Now) {
+    use futures_util::future::join_all;
+    let _tick = host.inner.bot.waits_tick.lock().await;
+    let (entries, policy) = {
+        let state = host.inner.bot.waits.lock().expect("waits lock");
+        if !state.loaded {
+            return;
+        }
+        #[cfg(test)]
+        let policy = if state.allow_loopback {
+            super::waits_ssrf::SsrfPolicy::AllowLoopbackForTests
+        } else {
+            super::waits_ssrf::SsrfPolicy::Strict
+        };
+        #[cfg(not(test))]
+        let policy = super::waits_ssrf::SsrfPolicy::Strict;
+        (state.entries.clone(), policy)
+    };
+    let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_URL_PROBES));
+    join_all(
+        entries
+            .into_iter()
+            .map(|entry| poll_entry(host, entry, now, semaphore.clone(), policy)),
+    )
+    .await;
+    let wakes = {
+        host.inner
+            .bot
+            .waits
+            .lock()
+            .expect("waits lock")
+            .pending
+            .iter()
+            .filter(|wake| due(&wake.next_attempt_at, now))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    for wake in wakes {
+        deliver(host, wake, now).await;
     }
 }
