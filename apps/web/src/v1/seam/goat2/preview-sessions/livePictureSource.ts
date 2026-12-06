@@ -441,12 +441,13 @@ export interface LiveDeviceFrame {
 
 const DEVICE_PREVIEW_INTERVAL_MS = 1_500;
 const DEVICE_PREVIEW_MAX_FAILURES = 3;
+export const DEVICE_PREVIEW_FETCH_TIMEOUT_MS = 10_000;
+const EMPTY_LIVE_DEVICE_FRAME: LiveDeviceFrame | null = null;
 
 interface DeviceFrameBucket {
   readonly key: string;
   readonly target: LiveDevicePreviewTarget;
   readonly listeners: Set<() => void>;
-  readonly subscribe: (listener: () => void) => () => void;
   frame: LiveDeviceFrame | null;
   timer: ReturnType<typeof setTimeout> | null;
   abort: AbortController | null;
@@ -524,13 +525,38 @@ async function pollDeviceOnce(bucket: DeviceFrameBucket, gen: number): Promise<v
   }
   const token = hostAuthToken();
   const req = buildDevicePreviewScreenshotRequest(httpBase, bucket.target);
-  const abort = typeof AbortController === "function" ? new AbortController() : null;
-  bucket.abort = abort;
+  const outerAbort = typeof AbortController === "function" ? new AbortController() : null;
+  bucket.abort = outerAbort;
+  const requestAbort = typeof AbortController === "function" ? new AbortController() : null;
+  let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearTimeoutTimer = () => {
+    if (timeoutTimer !== null) {
+      clearTimeout(timeoutTimer);
+      timeoutTimer = null;
+    }
+  };
+  const onOuterAbort = () => {
+    clearTimeoutTimer();
+    requestAbort?.abort(outerAbort?.signal.reason);
+  };
+  if (outerAbort && requestAbort) {
+    if (outerAbort.signal.aborted) {
+      requestAbort.abort(outerAbort.signal.reason);
+    } else {
+      outerAbort.signal.addEventListener("abort", onOuterAbort, { once: true });
+    }
+  }
+  if (requestAbort && !requestAbort.signal.aborted) {
+    timeoutTimer = setTimeout(() => {
+      timeoutTimer = null;
+      requestAbort.abort(new Error("Device preview screenshot request timed out"));
+    }, DEVICE_PREVIEW_FETCH_TIMEOUT_MS);
+  }
   try {
     const response = await fetch(req.url, {
       method: req.method,
       ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
-      ...(abort ? { signal: abort.signal } : {}),
+      ...(requestAbort ? { signal: requestAbort.signal } : {}),
     });
     if (!bucket.running || bucket.generation !== gen) return;
     if (!response.ok) {
@@ -572,16 +598,21 @@ async function pollDeviceOnce(bucket: DeviceFrameBucket, gen: number): Promise<v
       notifyDeviceBucket(bucket);
     }
   } finally {
-    if (bucket.abort === abort) bucket.abort = null;
+    clearTimeoutTimer();
+    outerAbort?.signal.removeEventListener("abort", onOuterAbort);
+    if (bucket.abort === outerAbort) bucket.abort = null;
   }
   scheduleDevicePoll(bucket, gen);
 }
 
-function getDeviceFrameBucket(target: LiveDevicePreviewTarget): DeviceFrameBucket {
-  const key = deviceFrameKey(target);
+function subscribeDeviceFrame(
+  key: string,
+  target: LiveDevicePreviewTarget,
+  listener: () => void,
+): () => void {
   let bucket = deviceFrameBuckets.get(key);
   if (!bucket) {
-    const created: DeviceFrameBucket = {
+    bucket = {
       key,
       target,
       listeners: new Set(),
@@ -591,31 +622,43 @@ function getDeviceFrameBucket(target: LiveDevicePreviewTarget): DeviceFrameBucke
       running: false,
       consecutiveFailures: 0,
       generation: 0,
-      subscribe: (listener) => {
-        created.listeners.add(listener);
-        if (!created.running) {
-          created.running = true;
-          const gen = ++created.generation;
-          void pollDeviceOnce(created, gen);
-        }
-        return () => {
-          created.listeners.delete(listener);
-          if (created.listeners.size === 0) {
-            stopDeviceBucket(created);
-            deviceFrameBuckets.delete(key);
-          }
-        };
-      },
     };
-    deviceFrameBuckets.set(key, created);
-    bucket = created;
+    deviceFrameBuckets.set(key, bucket);
   }
-  return bucket;
+  bucket.listeners.add(listener);
+  if (!bucket.running) {
+    bucket.running = true;
+    const gen = ++bucket.generation;
+    void pollDeviceOnce(bucket, gen);
+  }
+  return () => {
+    bucket.listeners.delete(listener);
+    if (bucket.listeners.size === 0) {
+      stopDeviceBucket(bucket);
+      if (deviceFrameBuckets.get(key) === bucket) {
+        deviceFrameBuckets.delete(key);
+      }
+    }
+  };
+}
+
+function createDeviceFrameSubscriber(
+  key: string,
+  target: LiveDevicePreviewTarget,
+): (listener: () => void) => () => void {
+  const snapshotTarget: LiveDevicePreviewTarget = {
+    deviceId: target.deviceId,
+    hostId: target.hostId,
+    platform: target.platform,
+    physical: target.physical,
+  };
+  return (listener) => subscribeDeviceFrame(key, snapshotTarget, listener);
 }
 
 /**
  * Streams live portrait device screenshots for a visible local device preview card via
- * `useSyncExternalStore` (0 useEffect hooks; aborts and revokes blob URLs on unmount/hide).
+ * `useSyncExternalStore` (0 useEffect hooks; pure render/snapshot reads without mutating
+ * module state before commit; aborts and revokes blob URLs on unmount/hide).
  */
 export function useLiveDeviceFrame(
   target: LiveDevicePreviewTarget | null,
@@ -628,11 +671,23 @@ export function useLiveDeviceFrame(
     (target.hostId === undefined || target.hostId === "local")
       ? target
       : null;
-  const bucket = activeTarget ? getDeviceFrameBucket(activeTarget) : null;
+  const key = activeTarget ? deviceFrameKey(activeTarget) : null;
+  const [subState, setSubState] = useState<{
+    readonly key: string | null;
+    readonly subscribe: (listener: () => void) => () => void;
+  }>(() => ({
+    key,
+    subscribe: activeTarget && key !== null ? createDeviceFrameSubscriber(key, activeTarget) : noopSubscribe,
+  }));
+  let subscribe = subState.subscribe;
+  if (subState.key !== key) {
+    subscribe = activeTarget && key !== null ? createDeviceFrameSubscriber(key, activeTarget) : noopSubscribe;
+    setSubState({ key, subscribe });
+  }
   return useSyncExternalStore(
-    bucket ? bucket.subscribe : noopSubscribe,
-    () => (bucket ? bucket.frame : null),
-    () => null,
+    subscribe,
+    () => (key !== null ? (deviceFrameBuckets.get(key)?.frame ?? EMPTY_LIVE_DEVICE_FRAME) : EMPTY_LIVE_DEVICE_FRAME),
+    () => EMPTY_LIVE_DEVICE_FRAME,
   );
 }
 
@@ -642,4 +697,9 @@ export function resetLiveDeviceFramesForTests(): void {
     stopDeviceBucket(bucket);
   }
   deviceFrameBuckets.clear();
+}
+
+/** Read-only count of active module-level device frame buckets for unit tests. */
+export function getLiveDeviceFrameBucketCountForTests(): number {
+  return deviceFrameBuckets.size;
 }

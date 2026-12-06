@@ -1,16 +1,21 @@
 // @vitest-environment jsdom
-import { act, StrictMode } from "react";
+import { act, Component, StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { describe, expect, it, vi } from "vitest";
+import { renderToString } from "react-dom/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentCursorSnapshot, PreviewFrameEvent, PreviewFrameNoPicture } from "@goat2/contracts-rs";
 import type { HostClient } from "../../../../host/client.ts";
 import {
   CURSOR_CLOCK_SKEW_TOLERANCE_MS,
   extractWindowIdFromTargetId,
+  getLiveDeviceFrameBucketCountForTests,
   isCursorFreshForFrame,
   pairLiveFrameCursor,
+  resetLiveDeviceFramesForTests,
   useLiveDesktopFrame,
+  useLiveDeviceFrame,
   useObservedCursorTimestamp,
+  type LiveDevicePreviewTarget,
 } from "./livePictureSource.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -281,6 +286,268 @@ describe("useLiveDesktopFrame", () => {
     } finally {
       await act(async () => root.unmount());
       nowSpy.mockRestore();
+    }
+  });
+});
+
+class CatchBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  override state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  override render() {
+    return this.state.failed ? <span>caught</span> : this.props.children;
+  }
+}
+
+describe("useLiveDeviceFrame render purity & pollDeviceOnce fetch timeout (W9 P2-6)", () => {
+  afterEach(() => {
+    resetLiveDeviceFramesForTests();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("never mutates module-level deviceFrameBuckets during SSR or aborted/throwing renders, and cleans up on last unsubscribe", async () => {
+    function DeviceProbe({ target, watching = true }: { target: LiveDevicePreviewTarget; watching?: boolean }) {
+      const frame = useLiveDeviceFrame(target, watching);
+      return <span data-src={frame?.src ?? "empty"} />;
+    }
+
+    function ThrowingSibling(): ReactNode {
+      throw new Error("abort render before commit");
+    }
+
+    // 1. SSR renderToString must be 100% pure (zero bucket insertion).
+    expect(getLiveDeviceFrameBucketCountForTests()).toBe(0);
+    const html = renderToString(<DeviceProbe target={{ deviceId: "ssr-dev-1", platform: "ios" }} watching />);
+    expect(html).toContain('data-src="empty"');
+    expect(getLiveDeviceFrameBucketCountForTests()).toBe(0);
+
+    // 2. Discarded/throwing render caught by ErrorBoundary must not leak a bucket.
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <CatchBoundary>
+            <DeviceProbe target={{ deviceId: "aborted-dev-1", platform: "android" }} watching />
+            <ThrowingSibling />
+          </CatchBoundary>,
+        );
+      });
+      expect(container.textContent).toBe("caught");
+      expect(getLiveDeviceFrameBucketCountForTests()).toBe(0);
+    } finally {
+      await act(async () => root.unmount());
+      errSpy.mockRestore();
+    }
+  });
+
+  it("keeps live device subscription stable across re-renders under StrictMode and shares/cleans up bucket across concurrent mounts", async () => {
+    const prevHost = window.goat2Host;
+    const prevFetch = globalThis.fetch;
+    const prevCreateObjectURL = URL.createObjectURL;
+    const prevRevokeObjectURL = URL.revokeObjectURL;
+    window.goat2Host = { wsUrl: "ws://127.0.0.1:49201/ws", token: "tok" };
+
+    let fetchCount = 0;
+    globalThis.fetch = vi.fn(async () => {
+      fetchCount += 1;
+      return new Response(new Uint8Array([137, 80, 78, 71]), {
+        status: 200,
+        headers: { "content-type": "image/png" },
+      });
+    }) as typeof fetch;
+    let urlCounter = 0;
+    URL.createObjectURL = vi.fn(() => `blob:dev-frame-${++urlCounter}`);
+    const revokeObjectURL = vi.fn();
+    URL.revokeObjectURL = revokeObjectURL;
+
+    function DeviceProbe({ label, second = false }: { label: string; second?: boolean }) {
+      const f1 = useLiveDeviceFrame({ deviceId: "SIM-STABLE", platform: "ios", physical: false }, true);
+      return (
+        <div>
+          <span data-label={label} data-src={f1?.src ?? "empty"} />
+          {second ? <SecondSubscriber /> : null}
+        </div>
+      );
+    }
+    function SecondSubscriber() {
+      const f2 = useLiveDeviceFrame({ deviceId: "SIM-STABLE", platform: "ios", physical: false }, true);
+      return <span data-second={f2?.src ?? "empty"} />;
+    }
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(<StrictMode><DeviceProbe label="v1" second /></StrictMode>);
+      });
+      await vi.waitFor(() => {
+        expect(container.querySelector("[data-label]")?.getAttribute("data-src")).toMatch(/^blob:dev-frame-/);
+      });
+      expect(getLiveDeviceFrameBucketCountForTests()).toBe(1);
+      const countAfterFirstFrame = fetchCount;
+      const revokesAfterFirstFrame = revokeObjectURL.mock.calls.length;
+
+      // Re-rendering with a new target object literal for the same device must NOT churn/revoke/refetch.
+      await act(async () => {
+        root.render(<StrictMode><DeviceProbe label="v2" second /></StrictMode>);
+      });
+      expect(fetchCount).toBe(countAfterFirstFrame);
+      expect(revokeObjectURL.mock.calls.length).toBe(revokesAfterFirstFrame);
+      expect(getLiveDeviceFrameBucketCountForTests()).toBe(1);
+
+      // Removing one of two subscribers keeps the bucket alive.
+      await act(async () => {
+        root.render(<StrictMode><DeviceProbe label="v3" second={false} /></StrictMode>);
+      });
+      expect(getLiveDeviceFrameBucketCountForTests()).toBe(1);
+      expect(revokeObjectURL.mock.calls.length).toBe(revokesAfterFirstFrame);
+
+      // Switching target deviceId and watching on the same mounted component tears down old bucket and creates new one.
+      function SwitchProbe({ deviceId, watching = true }: { deviceId: string; watching?: boolean }) {
+        const frame = useLiveDeviceFrame({ deviceId, platform: "ios", physical: false }, watching);
+        return <span data-switch-src={frame?.src ?? "empty"} />;
+      }
+      await act(async () => {
+        root.render(<StrictMode><SwitchProbe deviceId="SIM-A" watching /></StrictMode>);
+      });
+      await vi.waitFor(() => {
+        expect(container.querySelector("[data-switch-src]")?.getAttribute("data-switch-src")).toMatch(/^blob:dev-frame-/);
+      });
+      const simASrc = container.querySelector("[data-switch-src]")?.getAttribute("data-switch-src");
+      expect(getLiveDeviceFrameBucketCountForTests()).toBe(1);
+
+      await act(async () => {
+        root.render(<StrictMode><SwitchProbe deviceId="SIM-B" watching /></StrictMode>);
+      });
+      await vi.waitFor(() => {
+        const nextSrc = container.querySelector("[data-switch-src]")?.getAttribute("data-switch-src");
+        expect(nextSrc).toMatch(/^blob:dev-frame-/);
+        expect(nextSrc).not.toBe(simASrc);
+      });
+      expect(getLiveDeviceFrameBucketCountForTests()).toBe(1);
+      expect(revokeObjectURL).toHaveBeenCalledWith(simASrc);
+
+      // Toggling watching=false tears down bucket immediately, and watching=true re-subscribes cleanly.
+      await act(async () => {
+        root.render(<StrictMode><SwitchProbe deviceId="SIM-B" watching={false} /></StrictMode>);
+      });
+      expect(getLiveDeviceFrameBucketCountForTests()).toBe(0);
+      expect(container.querySelector("[data-switch-src]")?.getAttribute("data-switch-src")).toBe("empty");
+
+      await act(async () => {
+        root.render(<StrictMode><SwitchProbe deviceId="SIM-B" watching /></StrictMode>);
+      });
+      await vi.waitFor(() => {
+        expect(container.querySelector("[data-switch-src]")?.getAttribute("data-switch-src")).toMatch(/^blob:dev-frame-/);
+      });
+      expect(getLiveDeviceFrameBucketCountForTests()).toBe(1);
+
+      // Unmounting leaves zero active buckets.
+      await act(async () => root.unmount());
+      expect(getLiveDeviceFrameBucketCountForTests()).toBe(0);
+      expect(revokeObjectURL.mock.calls.length).toBeGreaterThan(revokesAfterFirstFrame);
+    } finally {
+      window.goat2Host = prevHost;
+      globalThis.fetch = prevFetch;
+      URL.createObjectURL = prevCreateObjectURL;
+      URL.revokeObjectURL = prevRevokeObjectURL;
+    }
+  });
+
+  it("aborts hung pollDeviceOnce fetches after 10s, retries cleanly, and honors outer abort on unmount", async () => {
+    vi.useFakeTimers();
+    const prevHost = window.goat2Host;
+    const prevFetch = globalThis.fetch;
+    const prevCreateObjectURL = URL.createObjectURL;
+    const prevRevokeObjectURL = URL.revokeObjectURL;
+    window.goat2Host = { wsUrl: "ws://127.0.0.1:49201/ws", token: "tok" };
+
+    const signals: Array<AbortSignal | undefined> = [];
+    let callNum = 0;
+    globalThis.fetch = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      callNum += 1;
+      const sig = init?.signal ?? undefined;
+      signals.push(sig);
+      if (callNum === 1 || callNum === 3) {
+        return new Promise<Response>((_resolve, reject) => {
+          const onAbort = () => reject(new Error("aborted"));
+          if (sig?.aborted) {
+            onAbort();
+            return;
+          }
+          sig?.addEventListener("abort", onAbort, { once: true });
+        });
+      }
+      return Promise.resolve(
+        new Response(new Uint8Array([137, 80, 78, 71]), {
+          status: 200,
+          headers: { "content-type": "image/png" },
+        }),
+      );
+    }) as typeof fetch;
+    URL.createObjectURL = vi.fn(() => "blob:recovered-frame");
+    URL.revokeObjectURL = vi.fn();
+
+    function Probe() {
+      const frame = useLiveDeviceFrame({ deviceId: "SIM-HANG", platform: "ios", physical: false }, true);
+      return <span data-src={frame?.src ?? "empty"} />;
+    }
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(<Probe />);
+      });
+      expect(signals).toHaveLength(1);
+      expect(signals[0]?.aborted).toBe(false);
+
+      // Still pending at 9,999ms.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(9_999);
+      });
+      expect(signals[0]?.aborted).toBe(false);
+      expect(signals).toHaveLength(1);
+
+      // Hits 10,000ms per-request timeout -> aborts hung fetch cleanly.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(signals[0]?.aborted).toBe(true);
+
+      // Retries after poll interval (1,500ms) and renders recovered frame.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_500);
+      });
+      expect(signals).toHaveLength(2);
+      expect(container.querySelector("span")?.getAttribute("data-src")).toBe("blob:recovered-frame");
+
+      // Next poll starts and hangs (call #3); unmounting immediately aborts via outer signal with no further retries.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_500);
+      });
+      expect(signals).toHaveLength(3);
+      expect(signals[2]?.aborted).toBe(false);
+
+      await act(async () => {
+        root.unmount();
+      });
+      expect(signals[2]?.aborted).toBe(true);
+      expect(getLiveDeviceFrameBucketCountForTests()).toBe(0);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      expect(signals).toHaveLength(3);
+    } finally {
+      window.goat2Host = prevHost;
+      globalThis.fetch = prevFetch;
+      URL.createObjectURL = prevCreateObjectURL;
+      URL.revokeObjectURL = prevRevokeObjectURL;
     }
   });
 });
