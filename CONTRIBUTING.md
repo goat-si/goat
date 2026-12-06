@@ -79,4 +79,4 @@ UI changes under `apps/web/`, `apps/desktop/`, `apps/mobile/`, `packages/bot-fac
 
 Do not disclose undisclosed vulnerabilities, secrets, or exploit steps in a public issue, PR, or tracked file. Follow [`MAINTAINERS.md#security-reports`](./MAINTAINERS.md#security-reports) for private reporting and pre-disclosure handling.
 
-Workflow changes run actionlint and zizmor on pull requests. Nightly security jobs scan Pen with gosec and govulncheck, Rust advisories with cargo-deny, and Git history with gitleaks. Findings fail their jobs and appear in Actions. Rust license and ban policies are not yet enabled; the workspace has a large dependency graph and needs a reviewed policy first. CODEOWNERS requests review but does not itself enforce approval.
+Workflow changes run actionlint on pull requests and pushes to goat2. CODEOWNERS requests review; approval enforcement is decided through repository rulesets.
