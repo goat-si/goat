@@ -559,6 +559,26 @@ describe("bot user.notified multi-bubble projection and dedup", () => {
   ): LogLine =>
     line(seq, at(seq), { type: "user.notified", runId, kind, text, ...(source ? { source } : {}) });
 
+  it("keeps the reply's timeline row id when it stops streaming and the run's user.notified mirror arrives (no end-of-reply remount)", () => {
+    // Engines finish an assistant_message under its streamed item id (codex/claude: message_id = item id), and the host's
+    // last_answer mirror of the same text is deduped, so web never swaps the bubble's key as mobile once did.
+    const head: LogLine[] = [accepted(1, "i-1", "Summarize the release"), started(2, "r-1", ["i-1"])];
+    const done = line(3, at(3), { type: "item.completed", runId: "r-1", engineLocator: null, item: item("t", "r-1", "msg-a", at(3), { type: "assistant_message", messageId: "msg-a", text: "All green.", streaming: false }) });
+    const rowIds = (lines: LogLine[], streaming: Record<string, string>) => {
+      const p = projectGoat2Thread({ threadId: "t", lines, streaming, isBotThread: true });
+      expect(p.undecodable).toEqual([]);
+      const rows = deriveMessagesTimelineRows({ timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({ visibleTurnItems: p.visibleTurnItems, optimisticMessages: [] }),
+        isWorking: false, turnDiffSummaries: [], supportsConversationRollback: false });
+      return rows.flatMap((r) => (r.kind === "message" && r.message.role === "assistant" ? [r.id] : []));
+    };
+    const streaming = rowIds(head, { "msg-a": "All gr" });
+    const completed = rowIds([...head, done], {});
+    const mirrored = rowIds([...head, done, notified(4, "r-1", "result", "All green.", "fallback"), finished(5, "r-1")], {});
+    expect(streaming).toHaveLength(1);
+    expect(completed).toEqual(streaming);
+    expect(mirrored).toEqual(streaming);
+  });
+
   it("projects 2-3 sequential user.notified lines on a bot thread as distinct assistant_message bubbles", () => {
     const lines: LogLine[] = [
       accepted(1, "i-1", "Draft a reply to the launch thread"),

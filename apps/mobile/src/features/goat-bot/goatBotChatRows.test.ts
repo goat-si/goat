@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { GoatBotRow } from "@goat/client-runtime/goatBot";
 
-import { goatBotChatRows } from "./goatBotChatRows";
+import { goatBotChatRows, goatBotRenderKey, goatBotVisualScope } from "./goatBotChatRows";
+
+it("keeps the list key and visual scope through reply completion", () => {
+  const streaming = { kind: "bot", id: "stream", renderKey: "run-reply:1" };
+  const finished = { kind: "bot", id: "user-notified:2", renderKey: "run-reply:1" };
+  expect(goatBotRenderKey(streaming)).toBe(goatBotRenderKey(finished));
+  expect(goatBotVisualScope(streaming)).toBe(goatBotVisualScope(finished));
+});
 
 const at = "2026-11-11T02:00:00Z";
 const bot = (id: string, first: boolean, groupPosition: "single" | "first" | "middle" | "last") =>

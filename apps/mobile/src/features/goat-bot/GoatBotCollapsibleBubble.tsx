@@ -39,18 +39,18 @@ export function GoatBotCollapsibleBubble(props: {
     streaming: props.streaming,
   });
 
-  if (!collapsible) return <>{props.children}</>;
-
-  const collapsed = !expanded;
+  const collapsed = collapsible && !expanded;
   const fadeClass =
     props.fadeSurface === "screen"
       ? "absolute inset-x-0 bottom-0 h-10 bg-linear-to-b from-screen/0 to-screen"
       : "absolute inset-x-0 bottom-0 h-10 bg-linear-to-b from-goat-bot-message/0 to-goat-bot-message";
 
   return (
+    // One tree whether or not the reply folds (owner 2026-12-06): a long reply that stops streaming only gains the clip
+    // style, the fade and the toggle, so its markdown (and any live visual in it) is never remounted.
     <View>
       <View
-        testID="goat-bot-collapsible-clip"
+        testID={collapsible ? "goat-bot-collapsible-clip" : undefined}
         style={collapsed ? { maxHeight: GOAT_BOT_COLLAPSE_MAX_HEIGHT, overflow: "hidden" } : undefined}
       >
         {props.children}
@@ -62,7 +62,7 @@ export function GoatBotCollapsibleBubble(props: {
           />
         ) : null}
       </View>
-      <Pressable
+      {collapsible ? <Pressable
         accessibilityRole="button"
         accessibilityLabel={expanded ? "Show less" : "Show more"}
         accessibilityState={{ expanded }}
@@ -72,7 +72,7 @@ export function GoatBotCollapsibleBubble(props: {
         <Text className="font-goat-medium text-foreground-muted" style={label}>
           {expanded ? "Show less" : "Show more"}
         </Text>
-      </Pressable>
+      </Pressable> : null}
     </View>
   );
 }

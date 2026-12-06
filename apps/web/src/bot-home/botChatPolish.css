@@ -328,7 +328,13 @@
   pointer-events: auto;
 }
 
-/* Long-bubble in-place fade & Show more / Show less toggle (inset surface fade keeps zero gradients) */
+/* Long bubbles fold in place (owner 2026-12-06): the toggle lives inside the bubble's bottom edge, on its fade, so no
+   box floats between the bubble and Copy / Reply. The foldable bubble keeps 34px at its foot for the toggle (folded or
+   open); the fold slot, v1's next sibling, pulls up into it. The fade is an inset shadow in the bubble's own surface
+   token, so it matches in light and dark themes and keeps zero gradients. */
+[data-bot-polish] [data-bot-calm-timeline] [data-timeline-row-kind="message"][data-message-role="assistant"] > :not([data-bot-slot]) > [data-thread-find-text][data-bot-foldable="true"] {
+  padding-bottom: 34px;
+}
 [data-bot-polish] [data-bot-calm-timeline] [data-thread-find-text][data-bot-folded="true"] {
   max-height: 18rem;
   overflow: hidden;
@@ -336,16 +342,38 @@
 }
 [data-bot-polish] [data-bot-calm-timeline] [data-thread-find-text][data-bot-folded="true"]::after {
   bottom: 0;
-  box-shadow: inset 0 -32px 24px -8px var(--goat2-surface-subtle, #F7F7F8);
+  /* A solid strip under the toggle, then a soft fade above it, both in the bubble's surface. */
+  box-shadow: inset 0 -34px 0 0 var(--goat2-surface-subtle, #F7F7F8), inset 0 -88px 36px -20px var(--goat2-surface-subtle, #F7F7F8);
   content: "";
-  height: 44px;
+  height: 96px;
   inset-inline: 0;
   pointer-events: none;
   position: absolute;
 }
 [data-bot-polish] [data-bot-slot="fold"] {
   display: flex;
-  margin-top: 6px;
+  margin-top: -32px;
+  padding: 0 0 6px 6px;
+  position: relative;
+  z-index: 1;
+}
+[data-bot-polish] .bot-polish-button.bot-fold-toggle {
+  border-radius: 9999px;
+  color: var(--goat2-muted, #5D5D5D);
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+}
+[data-bot-polish] .bot-polish-button.bot-fold-toggle:hover {
+  background: var(--goat2-surface-muted, #F3F3F3);
+  border-color: transparent;
+  color: var(--goat2-ink, #0D0D0D);
+}
+.bot-fold-chevron {
+  transition: transform 120ms ease-out;
+}
+.bot-fold-toggle[aria-expanded="true"] .bot-fold-chevron {
+  transform: rotate(180deg);
 }
 
 /* goat-viz in the bot chat: a bubble holding a live visual (LiveVisualFrame), a chart (ChartJsonCard) or an embedded
@@ -562,6 +590,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .bot-polish-button,
+  .bot-fold-chevron,
   .bot-starter-chip,
   .bot-active-work-pill,
   [data-bot-polish] [data-bot-slot="actions"] {

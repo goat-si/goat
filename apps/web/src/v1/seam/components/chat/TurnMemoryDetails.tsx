@@ -10,14 +10,25 @@ import { BrainIcon, ChevronRightIcon } from "../../../components/solar";
 import { Badge } from "../../../components/ui/badge";
 import { Spinner } from "../../../components/ui/spinner";
 import type { TimelineRow } from "../../../components/chat/timelineRowContext";
-import { useTimelineThreadId } from "../../goat2/timeline/threadContext.ts";
+import { TurnMemoryHiddenContext, useTimelineThreadId } from "../../goat2/timeline/threadContext.ts";
 import { WorkLogRow, WorkLogDetails } from "../../../components/chat/WorkLog";
 import { createTurnMemoryViewScheduler, turnMemoryKey } from "./turnMemoryViewScheduler.ts";
 import { findHistoryAddress } from "../../goat2/timeline/hostItems.ts";
 import { threadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { recallActivity } from "./recallActivity.ts";
-export { useOptionalHostClient, useTimelineThreadId, createTurnMemoryViewScheduler };
+export { useTimelineThreadId, createTurnMemoryViewScheduler, TurnMemoryHiddenContext };
 export { selectTimelineMemoryKeys } from "./turnMemoryVisibility.ts";
+
+/**
+ * The host client the timeline's memory receipts use (MessagesTimeline imports it as useOptionalHostClient): none where
+ * turn memory is hidden, so the lifted timeline starts no receipt scheduler and asks the host for nothing it won't show.
+ */
+function useTurnMemoryHostClient() {
+  const hidden = useContext(TurnMemoryHiddenContext);
+  const client = useOptionalHostClient();
+  return hidden ? null : client;
+}
+export { useTurnMemoryHostClient as useOptionalHostClient };
 
 export type TurnMemoryEntryKind = "recalled" | "provided" | "read" | "write" | "forgotten";
 
@@ -326,6 +337,11 @@ function summaryKey(group: MemoryGroup, count: number): WebTranslationKey {
 }
 
 export function UserMessageTurnMemory({ row }: { readonly row: Extract<TimelineRow, { kind: "message" }> }) {
+  if (useContext(TurnMemoryHiddenContext)) return null;
+  return <TurnMemoryGroups row={row} />;
+}
+
+function TurnMemoryGroups({ row }: { readonly row: Extract<TimelineRow, { kind: "message" }> }) {
   const t = useWebT();
   const [open, setOpen] = useState<ReadonlySet<MemoryGroup>>(() => new Set());
   const client = useOptionalHostClient();

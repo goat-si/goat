@@ -22,6 +22,12 @@ export const TimelineCopyToComposerContext = createContext<((text: string) => vo
 /** Optional known git-repository status for the active timeline workspace. */
 export const TimelineIsGitRepoContext = createContext<boolean | null>(null);
 export const TimelineCheckpointPendingContext = createContext<"hidden" | "checking" | "error" | null>(null);
+/**
+ * True where the timeline shows no turn memory: the bot chat (V1ThreadTimeline variant "bot", owner 2026-12-06: the
+ * "Recalled N memories" bar is not shown in the web bot chat; the bot's Library keeps its Memory card). Coding threads
+ * leave it false. Read by TurnMemoryDetails.tsx.
+ */
+export const TurnMemoryHiddenContext = createContext(false);
 
 export function useTimelineThreadId(): string | null {
   return useContext(TimelineThreadContext);

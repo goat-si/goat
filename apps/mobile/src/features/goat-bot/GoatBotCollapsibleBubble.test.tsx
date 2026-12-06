@@ -140,3 +140,12 @@ it("tightens grouped bot row gap to 4px and softens touching inner-left corners 
   });
   expect(goatBotGroupedCornerStyle("last")).toEqual({ borderTopLeftRadius: 6 });
 });
+
+it("preserves the child when streaming finishes", async () => {
+  const view = await draw(<GoatBotCollapsibleBubble text={LONG_TEXT} streaming><input defaultValue="original" /></GoatBotCollapsibleBubble>);
+  const child = view.container.querySelector("input")!;
+  child.value = "edited";
+  await view.rerender(<GoatBotCollapsibleBubble text={LONG_TEXT} streaming={false}><input defaultValue="original" /></GoatBotCollapsibleBubble>);
+  expect(view.container.querySelector("input")).toBe(child);
+  expect(view.container.querySelector("input")?.value).toBe("edited");
+});

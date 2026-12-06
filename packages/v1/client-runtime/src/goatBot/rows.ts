@@ -197,6 +197,12 @@ export type GoatBotRow =
   | {
       readonly kind: "bot";
       readonly id: string;
+      /**
+       * The list key and live-visual scope a client draws this reply under: `run-reply:<runId>:<n>` for the run's n-th
+       * reply, so the streaming assistant text and the `user-notified:<seq>` bubble that replaces it at the run's end
+       * keep one key (no remount flash), and earlier replies of the run never change theirs. The item id otherwise.
+       */
+      readonly renderKey?: string;
       readonly text: string;
       readonly createdAt: string;
       readonly tone: GoatBotBotTone;
@@ -326,6 +332,14 @@ export const GOAT_BOT_READING_LIMIT_MS = 90_000;
 /** A quiet stretch this long gets a centered time stamp, like a new day does. */
 const GOAT_BOT_STAMP_GAP_MS = 15 * 60 * 1000;
 const NO_OPTIONS: ReadonlyArray<string> = [];
+
+/** Text openings only the host writes for what another thread sent (remote reports, an agent's cross-thread send). */
+const CROSS_THREAD_OPENINGS = ["<remote_reports>", "[GOAT: the agent in GOAT thread "];
+
+function crossThreadText(text: string): boolean {
+  const start = text.trimStart();
+  return CROSS_THREAD_OPENINGS.some((opening) => start.startsWith(opening));
+}
 
 interface GoatBotQuestionState {
   readonly revision: number;
@@ -546,6 +560,8 @@ export function buildGoatBotTimeline(input: {
   const userReadMeta = new Map<string, { readonly runId: string | null; readonly unaccepted: boolean }>();
   const botReadMeta = new Map<string, { readonly runId: string | null; readonly replyToKey: string | null }>();
   const committed: UngroupedRow[] = [];
+  // How many replies of each run are in the chat so far (renderKey).
+  const runReplies = new Map<string, number>();
   // Requests the person made in this view, so a task's reply to one of them is part of it.
   const mainInputs = new Set<string>();
   const committedRequestKeys = new Set<string>();
@@ -556,6 +572,9 @@ export function buildGoatBotTimeline(input: {
 
   for (const { item } of input.visibleTurnItems) {
     if (item.type === "user_message") {
+      // What another thread sent the bot (a child's report, a cross-thread send, the host's framed remote reports or a
+      // linked machine's agent send) is never the person's bubble in the bot chat (owner 2026-12-06; web botChatRows.ts).
+      if (item.createdBy === "agent" || item.senderThreadId != null || crossThreadText(item.text)) continue;
       if (item.text.trim().length === 0 && item.attachments.length === 0) continue;
       const presentation = input.readers.message(item);
       if (presentation?.requestKey) {
@@ -669,9 +688,12 @@ export function buildGoatBotTimeline(input: {
         runId: item.runId,
         replyToKey: presentation?.replyToKey ?? null,
       });
+      const replyIndex = item.runId ? (runReplies.get(item.runId) ?? 0) : 0;
+      if (item.runId) runReplies.set(item.runId, replyIndex + 1);
       committed.push({
         kind: "bot",
         id: item.id,
+        renderKey: item.runId ? `run-reply:${item.runId}:${replyIndex}` : item.id,
         text: item.text,
         createdAt: itemCreatedAt(item),
         tone,

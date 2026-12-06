@@ -132,7 +132,7 @@ import {
 } from "./GoatBotUnreadMarker";
 import { useGoatBotNewBelow } from "./useGoatBotNewBelow";
 import { type MobileBotHomeFocus, useGoatBotEventTargets } from "./useGoatBotEventTargets";
-import { goatBotChatRows } from "./goatBotChatRows";
+import { goatBotChatRows, goatBotRenderKey, goatBotVisualScope } from "./goatBotChatRows";
 import { goatBotComposerBottomPadding } from "./goatBotComposerInsets";
 import {
   GOAT_BOT_AT_END_FRACTION,
@@ -151,7 +151,7 @@ import { GoatBotReplyExecutionCaption } from "./GoatBotModelDock";
 import { useGoatBotScreenModelPolicy } from "./useGoatBotScreenModelPolicy";
 import type { GoatBotScreenProps, ThreadSelection } from "./goatBotScreenProps";
 
-const rowKey = (item: GoatBotChatItem) => item.id;
+const rowKey = (item: GoatBotChatItem) => goatBotRenderKey(item);
 type TaskRow = Extract<GoatBotRow, { kind: "task" }>;
 type ListMetrics = Parameters<typeof goatBotFooterInView>[0];
 // How far a touch on the chat may move and still count as a tap, as in a coding thread's feed.
@@ -327,7 +327,7 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
         environmentId={props.environmentId ?? null}
         onSelectThread={props.onSelectThread}
         streaming={props.streaming}
-        visualScopeId={`goat-bot:${row.id}`}
+        visualScopeId={goatBotVisualScope(row)}
         onVisualFollowUp={props.canSend ? (prompt) => void (prompt.trim() && props.onSend(prompt.trim())) : undefined}
       />
     ) : (

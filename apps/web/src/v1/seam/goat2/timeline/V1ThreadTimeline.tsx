@@ -56,9 +56,7 @@ import { composerDraftKeyForThread, setComposerDraftText } from "../composer/com
 import { runProjectScriptInDrawer, setProjectScriptRunError } from "../terminal/projectScriptRun.ts";
 import { useChildCardsForThread, type ThreadMachineProviders } from "./childSubagentRows.ts";
 import { installTimelineHost, installTimelineThreadScope } from "./hostItems.ts";
-import {
-  type ConversationSubagentCandidate,
-} from "./conversationLinks.ts";
+import { type ConversationSubagentCandidate } from "./conversationLinks.ts";
 import { timelineBodyPropsEqual, useStableTimelineProps, type V1ThreadTimelineBodyProps } from "./stableTimelineProps.ts";
 import {
   TimelineConversationLinkContext,
@@ -68,6 +66,7 @@ import {
   TimelineProjectedItemsContext,
   TimelineThreadContext,
   TimelineWorkspaceContext,
+  TurnMemoryHiddenContext,
 } from "./threadContext.ts";
 import { createDecodeCache, projectGoat2Lines, qualifyHistoryId, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
 import { createForkHistoryProjection, qualifyForkDiffSummaries, resolveForkRun, useHistoryAddresses, useInheritedHistory } from "./forkHistoryProjection.ts";
@@ -819,7 +818,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
 
   return (
     // P3-R / Wave 2C / G25-5 / Wave B-2: rows that load a thread's kept files, workspace assets, item support, or conversation:// links read context here.
-    <TimelineThreadContext.Provider value={threadId}>
+    <TimelineThreadContext.Provider value={threadId}><TurnMemoryHiddenContext value={variant === "bot"}>
       <TimelineWorkspaceContext.Provider value={cwd ?? null}>
         <TimelineCheckpointPendingContext.Provider value={checkpointPending}>
         <TimelineIsGitRepoContext.Provider value={isGitRepoProp === false ? false : hostCheckpoints.loaded && !checkpointLoadError ? hostCheckpoints.isGitRepo : null}>
@@ -995,6 +994,6 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
         </TimelineIsGitRepoContext.Provider>
         </TimelineCheckpointPendingContext.Provider>
       </TimelineWorkspaceContext.Provider>
-    </TimelineThreadContext.Provider>
+    </TurnMemoryHiddenContext></TimelineThreadContext.Provider>
   );
 }, timelineBodyPropsEqual);

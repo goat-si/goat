@@ -1,0 +1,203 @@
+// @vitest-environment jsdom
+// Owner 2026-12-06 (Bot Chat screenshot): the web bot chat shows neither what other threads sent the bot ("Sent from
+// another thread" bubbles holding <remote_reports> or a child's report) nor the turn's "Recalled N memories" bar.
+// A coding thread keeps both. Driven through the real BotChat / ThreadColumn and the lifted v1 timeline.
+import { act, createElement } from "react";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+// jsdom has no layout, so the virtualized list draws every row (as BotChatPolish.test.tsx does).
+vi.mock("@legendapp/list/react", () => ({
+  LegendList: (props: {
+    readonly data: ReadonlyArray<unknown>;
+    readonly renderItem: (info: { readonly item: unknown; readonly index: number }) => unknown;
+    readonly keyExtractor?: (item: unknown, index: number) => string;
+    readonly ListFooterComponent?: unknown;
+    readonly className?: string;
+    readonly ref?: { current: unknown } | ((value: unknown) => void);
+  }) => {
+    const { createElement: h, Fragment, useLayoutEffect } = require("react");
+    useLayoutEffect(() => {
+      const handle = {
+        scrollToEnd: () => {}, scrollToIndex: () => {}, scrollToOffset: () => {}, getScrollableNode: () => null,
+        getState: () => ({ listen: () => () => {}, scroll: 0, scrollLength: 0, contentLength: 0, isAtEnd: true }),
+      };
+      if (typeof props.ref === "function") props.ref(handle);
+      else if (props.ref) props.ref.current = handle;
+    }, [props.ref]);
+    return h("div", { className: props.className, "data-mock-legend-list": "" },
+      props.data.map((item, index) => h(Fragment, { key: props.keyExtractor ? props.keyExtractor(item, index) : String(index) }, props.renderItem({ item, index }))),
+      typeof props.ListFooterComponent === "function" ? h(props.ListFooterComponent) : (props.ListFooterComponent ?? null));
+  },
+}));
+
+import { BotChat } from "../App.tsx";
+import { ThreadColumn } from "../threads/ThreadMode.tsx";
+import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
+import type { LogLine } from "../host/wire.ts";
+import { botRow, connectedClient, installTimelineDomShims, makeBotCard, mountWithHost, threadSubId, type BotChatTestTransport } from "./botChatTestHarness.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+const THREAD = "t-bot-clean";
+let teardown: Array<() => void> = [];
+
+afterEach(() => {
+  for (const fn of teardown.reverse()) fn();
+  teardown = [];
+  document.body.innerHTML = "";
+});
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+const at = (seq: number) => new Date(Date.UTC(2026, 11, 6, 0, 0, seq)).toISOString();
+
+/** Emits the lines after the card's applied seq (1), as a live host would. */
+function emitLines(transport: BotChatTestTransport, threadId: string, lines: LogLine[]) {
+  const subId = threadSubId(transport);
+  const shifted = lines.map((line) => ({ ...line, seq: line.seq + 1 }));
+  for (const line of shifted) transport.emit({ type: "thread_event", subId, threadId, line });
+  transport.emit({ type: "thread_caught_up", subId, threadId, cursor: { epoch: "e1", seq: shifted.at(-1)?.seq ?? 0 } });
+}
+
+const accepted = (seq: number, inputId: string, text: string, from: { kind: "user" } | { kind: "child"; threadId: string } | { kind: "system" } = { kind: "user" }) =>
+  makeLine(seq, at(seq), { type: "input.accepted", inputId, from, mode: "followup", text, clientRequestId: "c-" + inputId } as never);
+const started = (seq: number, runId: string, inputIds: string[]) =>
+  makeLine(seq, at(seq), { type: "run.started", runId, inputIds, generation: 1, engineRef: null } as never);
+const finished = (seq: number, runId: string) => makeLine(seq, at(seq), { type: "run.finished", runId, outcome: "completed" } as never);
+const answer = (seq: number, runId: string, id: string, text: string) =>
+  makeLine(seq, at(seq), { type: "item.completed", runId, engineLocator: null, item: makeItem(THREAD, runId, id, at(seq), { type: "assistant_message", messageId: id, text, streaming: false }) } as never);
+
+const REMOTE_REPORTS = "<remote_reports>\n\nReports from threads this thread launched, delivered since your last turn.\n\n> Lane B finished: 12 tests pass.\n\n</remote_reports>";
+
+describe("web bot chat leaves out what other threads sent the bot", () => {
+  it("draws no bubble for a child's <remote_reports> wake or an agent's cross-thread send, and keeps the person's message and the bot's reply", async () => {
+    teardown.push(installTimelineDomShims());
+    const card = makeBotCard(THREAD);
+    const { transport, client } = connectedClient(card);
+    const mounted = mountWithHost(client, createElement(BotChat, { bot: botRow(card), onOpenTask: vi.fn() }));
+    teardown.push(mounted.unmount);
+    await flush();
+    act(() => emitLines(transport, THREAD, [
+      accepted(1, "i1", "Ship the release when lanes finish."),
+      started(2, "r1", ["i1"]),
+      answer(3, "r1", "a1", "On it."),
+      finished(4, "r1"),
+      accepted(5, "i2", REMOTE_REPORTS, { kind: "child", threadId: "t-lane-b" }),
+      started(6, "r2", ["i2"]),
+      makeLine(7, at(7), { type: "item.completed", runId: "r2", engineLocator: null, item: makeItem(THREAD, "r2", "u-agent", at(7), {
+        type: "user_message", messageId: "m-agent", text: "Lane C says the build is green.", createdBy: "agent", senderThreadId: "t-lane-c",
+        creationSource: "mcp", inputIntent: "turn_start", attachments: [] }) } as never),
+      answer(8, "r2", "a2", "Both lanes are green; releasing now."),
+      finished(9, "r2"),
+    ]));
+    await flush();
+    const text = mounted.host.textContent ?? "";
+    expect(text).toContain("Ship the release when lanes finish.");
+    expect(text).toContain("Both lanes are green; releasing now.");
+    expect(text).not.toContain("remote_reports");
+    expect(text).not.toContain("Lane B finished");
+    expect(text).not.toContain("Lane C says the build is green.");
+    expect(text).not.toContain("Sent from another thread");
+    expect(mounted.host.querySelector('[data-user-message-attribution="agent"]')).toBeNull();
+  });
+});
+
+const memoryRun = (threadId: string): LogLine[] => [
+  accepted(1, "i1", "What did we decide about deploys?"),
+  started(2, "r1", ["i1"]),
+  makeLine(3, at(3), { type: "item.completed", runId: "r1", engineLocator: null, item: makeItem(threadId, "r1", "mem-1", at(3), {
+    type: "dynamic_tool", toolName: "memory_search", input: { query: "deploy policy" }, output: null }) } as never),
+];
+
+describe("web bot chat leaves out the turn memory bar", () => {
+  it("shows no Recalled N memories row in the bot chat", async () => {
+    teardown.push(installTimelineDomShims());
+    const card = makeBotCard(THREAD);
+    const { transport, client } = connectedClient(card);
+    const mounted = mountWithHost(client, createElement(BotChat, { bot: botRow(card), onOpenTask: vi.fn() }));
+    teardown.push(mounted.unmount);
+    await flush();
+    act(() => emitLines(transport, THREAD, memoryRun(THREAD)));
+    await flush();
+    expect(mounted.host.textContent).toContain("What did we decide about deploys?");
+    expect(mounted.host.querySelector("[data-bot-calm-timeline]")).not.toBeNull();
+    expect(mounted.host.querySelector("[data-turn-memory]")).toBeNull();
+    expect(mounted.host.textContent).not.toContain("Recalled");
+    // No receipt is asked for a bar the bot chat never shows.
+    expect(JSON.stringify(transport.sent)).not.toContain("memory_turn_receipt");
+  });
+
+  it("still shows it in a coding thread", async () => {
+    teardown.push(installTimelineDomShims());
+    const card = makeBotCard("t-coding", { kind: "thread", botId: null } as never);
+    const { transport, client } = connectedClient(card);
+    const mounted = mountWithHost(client, createElement(ThreadColumn, { card, onStarted: vi.fn() } as never));
+    teardown.push(mounted.unmount);
+    await flush();
+    act(() => emitLines(transport, "t-coding", memoryRun("t-coding")));
+    await flush();
+    expect(mounted.host.textContent).toContain("What did we decide about deploys?");
+    expect(mounted.host.querySelector('[data-turn-memory="recalled"]')?.textContent).toContain("Recalled 1 memory");
+  });
+});
+
+
+describe("web bot chat Show more / Show less (owner 2026-12-06 polish)", () => {
+  it("is a borderless ghost toggle with a 12px chevron tucked on the bubble's bottom edge, keeping aria-expanded", async () => {
+    teardown.push(installTimelineDomShims());
+    const card = makeBotCard(THREAD);
+    const { transport, client } = connectedClient(card);
+    const mounted = mountWithHost(client, createElement(BotChat, { bot: botRow(card), onOpenTask: vi.fn() }));
+    teardown.push(mounted.unmount);
+    await flush();
+    const longText = Array.from({ length: 16 }, (_, i) => `Line ${i + 1}: the release lane finished its checks.`).join("\n");
+    act(() => emitLines(transport, THREAD, [answer(1, "r1", "msg-long", longText)]));
+    await flush();
+    const row = mounted.host.querySelector<HTMLElement>('[data-timeline-row-kind="message"][data-message-id="msg-long"]')!;
+    const bubble = row.querySelector<HTMLElement>("[data-thread-find-text]")!;
+    const slot = bubble.nextElementSibling as HTMLElement;
+    expect(slot.dataset.botSlot).toBe("fold");
+    const toggle = slot.querySelector<HTMLButtonElement>("button[data-bot-fold-toggle]")!;
+    expect(toggle.dataset.variant).toBe("ghost");
+    expect(toggle.classList.contains("bot-fold-toggle")).toBe(true);
+    const chevron = toggle.querySelector<SVGElement>('.bot-fold-chevron svg[data-bot-icon="chevron-down"]')!;
+    expect(chevron.getAttribute("width")).toBe("12");
+    expect(chevron.getAttribute("aria-hidden")).toBe("true");
+    expect(toggle.textContent).toBe("Show more");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    act(() => toggle.click());
+    await flush();
+    const open = row.querySelector<HTMLButtonElement>("button[data-bot-fold-toggle]")!;
+    expect(open.textContent).toBe("Show less");
+    expect(open.getAttribute("aria-expanded")).toBe("true");
+    expect(bubble.dataset.botFoldable).toBe("true");
+  });
+
+  it("styles it inside the bubble: reserved foot, pulled-up slot, borderless pill, turning chevron, reduced motion", () => {
+    const css = readFileSync(path.join(import.meta.dirname, "botChatPolish.css"), "utf8");
+    const rule = (selector: string) => {
+      const at = css.indexOf(selector + " {");
+      if (at < 0) throw new Error("no rule " + selector);
+      return css.slice(at, css.indexOf("}", at));
+    };
+    expect(rule('> [data-thread-find-text][data-bot-foldable="true"]')).toContain("padding-bottom: 34px");
+    expect(rule('[data-bot-polish] [data-bot-slot="fold"]')).toContain("margin-top: -32px");
+    const toggle = rule("[data-bot-polish] .bot-polish-button.bot-fold-toggle");
+    expect(toggle).toContain("border-radius: 9999px");
+    expect(toggle).not.toContain("border-color: var(--goat2-border-strong");
+    expect(rule("[data-bot-polish] .bot-polish-button.bot-fold-toggle:hover")).toContain("border-color: transparent");
+    expect(rule(".bot-fold-chevron")).toContain("transition: transform 120ms ease-out");
+    expect(rule('.bot-fold-toggle[aria-expanded="true"] .bot-fold-chevron')).toContain("rotate(180deg)");
+    expect(css).toMatch(/prefers-reduced-motion: reduce\) \{[^}]*\.bot-fold-chevron/s);
+    // The fade is the bubble's own surface token (both themes), with a solid strip under the toggle.
+    expect(rule('[data-thread-find-text][data-bot-folded="true"]::after')).toContain("inset 0 -34px 0 0 var(--goat2-surface-subtle");
+  });
+});
+
