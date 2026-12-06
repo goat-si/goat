@@ -42,6 +42,11 @@ export const layerEnvironmentOwnedDataCleanup = Layer.succeed(
           }),
           settle("composer-errors", () => clearThreadComposerErrorsForEnvironment(environmentId)),
           settle("pen-direct-addrs", () => forgetPenDirectAddrsForEnvironment(environmentId)),
+          settle("pen-push", async () => {
+            const { forgetPenPushEnvironment } =
+              await import("../features/agent-awareness/penPushRuntime");
+            await forgetPenPushEnvironment(environmentId);
+          }),
           Effect.ignore(mobileThreadTriageOutboxStore.clearEnvironment(environmentId)),
         ],
         { concurrency: "unbounded", discard: true },

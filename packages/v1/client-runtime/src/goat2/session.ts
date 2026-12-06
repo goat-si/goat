@@ -986,6 +986,16 @@ export const makeGoat2RpcSession = (
             yield* write(() =>
               service.noteMachineSession(target.nodeId, target.phoneKeyRef, h.phoneId),
             );
+            const notePushTarget = service.notePushTarget;
+            if (notePushTarget !== undefined) {
+              yield* Effect.tryPromise(() =>
+                notePushTarget(h.environmentId, target.phoneKeyRef, h.push ?? null),
+              ).pipe(
+                Effect.catch((cause) =>
+                  Effect.logWarning("Could not hand the machine's push target over", cause),
+                ),
+              );
+            }
           }),
         ),
         Effect.catch(() => Effect.void),

@@ -29,7 +29,27 @@ const cleanText = (value: unknown): string | undefined => {
 const u32 = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 0xffffffff;
 const isValidPhoneScope = (value: unknown): value is string =>
   typeof value === "string" && value.includes(":") && PHONE_SCOPE.test(value);
-export function decodePhoneHello(value: unknown): PhoneHello | undefined {
+/**
+ * Where the phone registers its native push token for this machine (Pen `/v1/push/devices`). Additive and
+ * absent-only on the host; read tolerantly here: a malformed value is dropped and the hello is still accepted.
+ * The mobile push registrar validates the URL scheme and account id before using it.
+ */
+export interface PhoneHelloPush {
+  readonly baseUrl: string;
+  readonly accountId: string;
+}
+export type DecodedPhoneHello = PhoneHello & { readonly push?: PhoneHelloPush };
+
+const MAX_PUSH_FIELD = 2048;
+function decodePhoneHelloPush(value: unknown): PhoneHelloPush | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const { baseUrl, accountId } = value as Record<string, unknown>;
+  if (typeof baseUrl !== "string" || typeof accountId !== "string") return undefined;
+  if (baseUrl.length === 0 || accountId.length === 0 || baseUrl.length > MAX_PUSH_FIELD || accountId.length > MAX_PUSH_FIELD) return undefined;
+  return { baseUrl, accountId };
+}
+
+export function decodePhoneHello(value: unknown): DecodedPhoneHello | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const v = value as Record<string, unknown>;
   if (v.type !== "phone_hello") return undefined;
@@ -60,6 +80,7 @@ export function decodePhoneHello(value: unknown): PhoneHello | undefined {
     }
     scopes = parsed;
   }
+  const push = decodePhoneHelloPush(v.push);
   return {
     type: "phone_hello",
     environmentId: v.environmentId,
@@ -73,5 +94,6 @@ export function decodePhoneHello(value: unknown): PhoneHello | undefined {
     },
     ...(trustLevel !== undefined ? { trustLevel } : {}),
     ...(scopes !== undefined ? { scopes } : {}),
+    ...(push !== undefined ? { push } : {}),
   };
 }

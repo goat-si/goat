@@ -1,6 +1,8 @@
 import { ChannelAttentionTarget } from "@goat/contracts/channel-bot-attention";
 import * as Schema from "effect/Schema";
 
+import { type Doorbell, doorbellFromNotification } from "./doorbell";
+
 const decodeBotAttentionTarget = Schema.is(ChannelAttentionTarget);
 
 export function botAttentionTargetFromResponse(response: unknown): ChannelAttentionTarget | null {
@@ -115,10 +117,25 @@ export function routeAgentNotificationResponseOnce(input: {
   readonly response: unknown;
   readonly navigate: (deepLink: string) => void;
   readonly resolveBotTarget?: (target: ChannelAttentionTarget) => Promise<string | null>;
+  /** Where a tapped Pen push doorbell opens (see doorbellTapRoute). */
+  readonly routeDoorbell?: (doorbell: Doorbell) => Promise<string | null>;
 }): void | Promise<void> {
   const responseId = identifierFromNotificationResponse(input.response);
   if (responseId && input.handledResponseIds.has(responseId)) {
     return;
+  }
+  const doorbell = doorbellFromNotification(input.response);
+  if (doorbell !== null && input.routeDoorbell !== undefined) {
+    if (responseId) rememberResponse(input.handledResponseIds, responseId);
+    return input
+      .routeDoorbell(doorbell)
+      .then((link) => {
+        if (link !== null) input.navigate(link);
+      })
+      .catch((cause) => {
+        if (responseId) input.handledResponseIds.delete(responseId);
+        throw cause;
+      });
   }
   const target = botAttentionTargetFromResponse(input.response);
   if (target !== null && input.resolveBotTarget !== undefined) {

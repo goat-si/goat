@@ -32,6 +32,63 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("doorbell taps", () => {
+  it("routes a doorbell through routeDoorbell once per response id", async () => {
+    const navigate = vi.fn();
+    const handledResponseIds = new Set<string>();
+    const routeDoorbell = vi.fn(async () => "/threads/env-1/thread-1");
+    const response = responseWithData(
+      { v: 1, kind: "bot_reply", eventId: "ev", environmentId: "env-1", threadId: "thread-1" },
+      "doorbell-1",
+    );
+    await routeAgentNotificationResponseOnce({ handledResponseIds, response, navigate, routeDoorbell });
+    await routeAgentNotificationResponseOnce({ handledResponseIds, response, navigate, routeDoorbell });
+    expect(routeDoorbell).toHaveBeenCalledTimes(1);
+    expect(routeDoorbell).toHaveBeenCalledWith(expect.objectContaining({ kind: "bot_reply", eventId: "ev" }));
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(navigate).toHaveBeenCalledWith("/threads/env-1/thread-1");
+  });
+
+  it("never uses the doorbell's ids as a legacy thread deep link", async () => {
+    const navigate = vi.fn();
+    await routeAgentNotificationResponseOnce({
+      handledResponseIds: new Set(),
+      response: responseWithData({ v: 1, kind: "needs_you", eventId: "ev", environmentId: "env-1", threadId: "t" }),
+      navigate,
+      routeDoorbell: async () => "/decisions",
+    });
+    expect(navigate).toHaveBeenCalledWith("/decisions");
+    expect(navigate).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not navigate when routeDoorbell answers null (a newer tap or an unmounted screen)", async () => {
+    const navigate = vi.fn();
+    await routeAgentNotificationResponseOnce({
+      handledResponseIds: new Set(),
+      response: responseWithData({ v: 1, kind: "needs_you", eventId: "ev" }, "doorbell-3"),
+      navigate,
+      routeDoorbell: async () => null,
+    });
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("forgets the response id when routing fails so a retry can route it", async () => {
+    const handledResponseIds = new Set<string>();
+    const response = responseWithData({ v: 1, kind: "needs_you", eventId: "ev" }, "doorbell-2");
+    await expect(
+      routeAgentNotificationResponseOnce({
+        handledResponseIds,
+        response,
+        navigate: vi.fn(),
+        routeDoorbell: async () => {
+          throw new Error("catalog");
+        },
+      }),
+    ).rejects.toThrow("catalog");
+    expect(handledResponseIds.has("doorbell-2")).toBe(false);
+  });
+});
+
 describe("consumeLastAgentNotificationResponse", () => {
   it("reports routing failures before clearing the response", async () => {
     const cause = new Error("notification routing unavailable");

@@ -1,7 +1,7 @@
 import { resolveBotAttentionDecision } from "@goat/client-runtime/goatBot";
 import { serverEnvironment } from "../../state/server";
 import { RegistryContext } from "@effect/atom-react";
-import { MAIN_BOT_ID } from "@goat/contracts";
+import { EnvironmentId, MAIN_BOT_ID } from "@goat/contracts";
 import { type ChannelAttentionTarget } from "@goat/contracts/channel-bot-attention";
 import { channelEnvironment } from "../../state/channels";
 import { environmentCatalog } from "../../connection/catalog";
@@ -13,11 +13,19 @@ import { useContext, useEffect, useLayoutEffect, useRef } from "react";
 import * as Notifications from "expo-notifications";
 import { mobileGoatBotHomeEnvironmentIdAtom } from "../../state/goatBotHomeEnvironment";
 import { useLinkTo, type NavigationState } from "@react-navigation/native";
+import { AppState, Platform } from "react-native";
 
+import { useFormattingLocale } from "../../i18n/safeGT";
 import { setAndroidThreadOnScreen } from "./androidNotifications";
+import { type Doorbell, doorbellTapRoute } from "./doorbell";
 import { foregroundNotificationBehavior } from "./foregroundNotificationBehavior";
 import { routeAgentNotificationResponseOnce, threadDeepLinkOnScreen } from "./notificationPayload";
 import { consumeLastAgentNotificationResponse } from "./notificationResponseConsumer";
+import { notePushChannelsReady, startPenPushRegistration } from "./penPushRuntime";
+import { ensureGoatPushChannels } from "./pushChannels";
+
+// A cold-start tap may come before the paired machines load; past this the doorbell opens its fallback screen.
+const DOORBELL_CATALOG_WAIT_MS = 5_000;
 
 function screenTask(state: NavigationState): ReactNavigation.RootParamList["GoatBot"] | undefined {
   const route = state.routes[state.index];
@@ -35,6 +43,7 @@ export function useAgentNotificationNavigation(
   const linkTo = useLinkTo();
   const handledResponseIds = useRef(new Set<string>());
   const deepLinkOnScreen = useRef<string | null>(null);
+  const locale = useFormattingLocale();
   useLayoutEffect(() => {
     activeTask.current = screenTask(navigationState);
     const thread = threadDeepLinkOnScreen(pathname);
@@ -45,12 +54,29 @@ export function useAgentNotificationNavigation(
   useEffect(() => {
     Notifications.setNotificationHandler({
       handleNotification: (notification) =>
-        Promise.resolve(foregroundNotificationBehavior(notification, deepLinkOnScreen.current)),
+        Promise.resolve(
+          foregroundNotificationBehavior(
+            notification,
+            deepLinkOnScreen.current,
+            AppState.currentState === "active",
+          ),
+        ),
     });
     return () => {
       Notifications.setNotificationHandler(null);
     };
   }, []);
+
+  useEffect(() => {
+    const channels = ensureGoatPushChannels(Platform.OS, locale, Notifications).then((ok) => {
+      if (!ok && Platform.OS === "android") console.warn("Could not set up the GOAT push channels");
+      return ok;
+    });
+    // Android 13+ shows the notification permission prompt only once a channel exists.
+    notePushChannelsReady(channels);
+  }, [locale]);
+
+  useEffect(() => startPenPushRegistration(), []);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Keep one native alert reader per connected environment.
   useEffect(
@@ -124,12 +150,47 @@ export function useAgentNotificationNavigation(
       );
       return currentTap !== tap || lifetime.signal.aborted ? null : href;
     };
+    const readCatalog = () => registry.get(environmentCatalog.catalogValueAtom);
+    const doorbellTap = { current: 0 };
+    const routeDoorbell = async (doorbell: Doorbell) => {
+      doorbellTap.current += 1;
+      const tap = doorbellTap.current;
+      const catalog = await new Promise<ReturnType<typeof readCatalog>>((resolve) => {
+        const timer = setTimeout(() => finish(readCatalog()), DOORBELL_CATALOG_WAIT_MS);
+        let unsubscribe: (() => void) | undefined;
+        let done = false;
+        function finish(value: ReturnType<typeof readCatalog>) {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          unsubscribe?.();
+          lifetime.signal.removeEventListener("abort", onAbort);
+          resolve(value);
+        }
+        function onAbort() {
+          finish(readCatalog());
+        }
+        lifetime.signal.addEventListener("abort", onAbort, { once: true });
+        unsubscribe = registry.subscribe(environmentCatalog.catalogValueAtom, (value) => {
+          if (value.isReady) finish(value);
+        });
+        const now = readCatalog();
+        if (now.isReady) finish(now);
+      });
+      // A newer tap or leaving the screen tree wins over this one.
+      if (tap !== doorbellTap.current || lifetime.signal.aborted) return null;
+      return doorbellTapRoute(doorbell, {
+        isKnownEnvironment: (environmentId) =>
+          catalog.isReady && catalog.entries.has(EnvironmentId.make(environmentId)),
+      });
+    };
     const handleResponse = (response: Notifications.NotificationResponse) =>
       routeAgentNotificationResponseOnce({
         handledResponseIds: handledResponseIds.current,
         response,
         navigate: linkTo,
         resolveBotTarget,
+        routeDoorbell,
       });
 
     const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
