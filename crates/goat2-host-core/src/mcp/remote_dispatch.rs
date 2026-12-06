@@ -4958,7 +4958,7 @@ async fn handle_remote_list(
         process_generation: 0,
         kind: ThreadKind::Bot,
     };
-    host.thread_list(&caller, args).await
+    host.thread_list_peer_authorized(&caller, args).await
 }
 
 #[derive(Default, Serialize, Deserialize)]
