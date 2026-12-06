@@ -2,20 +2,53 @@
 import { ListIcon, SquareIcon } from "../../../components/solar/index.tsx";
 import { useWebT } from "../../../../i18n/index.ts";
 import { useComputerUseSessions } from "./useComputerUseSessions.ts";
-import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
+import { isPreviewStackShown, usePreviewSessionStack } from "./previewSessionStackStore.ts";
 
 export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string }) {
   const t = useWebT();
-  const { cards, stopped, client } = useComputerUseSessions();
-  const shown = usePreviewSessionStack((s) => s.shown[threadId] !== false);
+  const { cards, desktopActive, stopped, client } = useComputerUseSessions();
+  const shown = usePreviewSessionStack((s) => isPreviewStackShown(s, threadId));
   const hidden = usePreviewSessionStack((s) => s.hidden[threadId] ?? EMPTY);
   const setShown = usePreviewSessionStack((s) => s.setShown);
   const own = cards.filter((card) => card.threadId === threadId);
-  const canStop = !stopped && cards.some((card) => card.kind === "desktop" && card.status !== "stopped");
+  const hasDesktopActive =
+    !stopped &&
+    (desktopActive ?? cards.some((card) => card.kind === "desktop" && card.status !== "stopped"));
+  const activeBrowserThreadIds = [
+    ...new Set(
+      cards
+        .filter(
+          (card): card is typeof card & { readonly threadId: string } =>
+            card.kind === "browser" &&
+            card.status !== "stopped" &&
+            typeof card.threadId === "string" &&
+            card.threadId.length > 0,
+        )
+        .map((card) => card.threadId),
+    ),
+  ];
+  const hasActiveBrowser = activeBrowserThreadIds.length > 0;
+  const canStop = hasDesktopActive || hasActiveBrowser;
+  const stopLabel = hasActiveBrowser
+    ? t("previewSessions.stopAllSessions")
+    : t("previewSessions.stopAll");
+  const stopHint = hasActiveBrowser
+    ? t("previewSessions.stopAllSessionsHint")
+    : t("previewSessions.stopAllHint");
+  const handleStopAll = () => {
+    if (hasDesktopActive && client) {
+      void Promise.resolve(client.stopComputerUse("Stopped by user")).catch(() => {});
+    }
+    if (hasActiveBrowser && client && typeof client.command === "function") {
+      for (const activeThreadId of activeBrowserThreadIds) {
+        void Promise.resolve(client.command({ type: "stop_thread", threadId: activeThreadId })).catch(() => {});
+      }
+    }
+  };
   const pressed = shown && !own.some((card) => hidden.includes(card.id));
   if (!own.length && !canStop) return null;
   return <span className="flex shrink-0 items-center gap-1" data-agent-screen-controls="">
-    {canStop && <button type="button" className="flex size-7 items-center justify-center rounded-lg text-destructive hover:bg-accent" aria-label={t("previewSessions.stopAll")} title={t("previewSessions.stopAllHint")} onClick={() => { void client?.stopComputerUse("Stopped by user"); }}><SquareIcon className="size-3.5 fill-current" /></button>}
+    {canStop && <button type="button" data-agent-screen-stop-all="" className="flex size-7 items-center justify-center rounded-lg text-destructive hover:bg-accent" aria-label={stopLabel} title={stopHint} onClick={handleStopAll}><SquareIcon className="size-3.5 fill-current" /></button>}
     {own.length > 0 && <button type="button" data-agent-screen-toggle="" className="flex size-7 items-center justify-center rounded-lg hover:bg-accent" aria-label={t("previewSessions.title")} aria-pressed={pressed} title={t(pressed ? "previewSessions.hide" : "previewSessions.show")} onClick={() => setShown(threadId, !pressed)}><ListIcon className="size-4" /></button>}
   </span>;
 }

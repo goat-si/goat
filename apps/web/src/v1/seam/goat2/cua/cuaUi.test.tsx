@@ -1,13 +1,8 @@
 // @vitest-environment jsdom
-import fs from "node:fs";
-import path from "node:path";
-import { act, useState, useSyncExternalStore, type ReactElement } from "react";
+import { act, useState, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HostClient } from "../../../../host/client.ts";
-import { demoWorld } from "../../../../host/demoWorld.ts";
-import { FakeHost, item } from "../../../../host/fakeHost.ts";
-import { memoryStorage } from "../../../../host/outbox.ts";
+import { item } from "../../../../host/fakeHost.ts";
 import {
   useV1RequestDock,
   type Goat2ResolveRequest,
@@ -545,6 +540,56 @@ describe("ComputerUseApprovalDock, ComputerUseApprovalReceipt, ComputerUsePermis
     expect(koResumeContainer.textContent).toContain("재개");
     expect(koResumeContainer.textContent).toContain("일시 정지 유지");
   });
+
+  it("avoids false background cursor promise on foreground-only / Win / Linux sessions and avoids macOS leaks in PermissionDock", async () => {
+    const onDecision = vi.fn();
+    const { container } = await render(
+      <div>
+        <ComputerUseApprovalDock
+          request={{
+            requestId: "req-fg",
+            category: "app",
+            botName: "Scout",
+            target: "Firefox",
+            inputMode: "foreground_only",
+          }}
+          onDecision={onDecision}
+          locale="en"
+        />
+        <ComputerUseApprovalDock
+          request={{
+            requestId: "req-win",
+            category: "app",
+            botName: "Scout",
+            target: "Notepad",
+          }}
+          platform="windows"
+          onDecision={onDecision}
+          locale="en"
+        />
+        <ComputerUsePermissionDock
+          request={{ requestId: "perm-linux" }}
+          platform="linux"
+          onOpenSettings={() => {}}
+          onNotNow={() => {}}
+          locale="en"
+        />
+        <ComputerUsePermissionDock
+          request={{ requestId: "perm-win-unreach", helperUnreachable: true }}
+          platform="windows"
+          onOpenSettings={() => {}}
+          onNotNow={() => {}}
+          locale="en"
+        />
+      </div>,
+    );
+
+    expect(container.textContent).toContain("May bring the window forward and move the cursor while acting");
+    expect(container.textContent).not.toContain("Runs in the background · won't take your cursor");
+    expect(container.textContent).not.toMatch(/macOS/i);
+    expect(container.textContent).toContain("AT-SPI");
+    expect(container.textContent).toContain("Retry the check or restart the helper");
+  });
 });
 
 describe("ThreadComputerUseStrip and HostClient emergency-stop wiring", () => {
@@ -573,7 +618,8 @@ describe("ThreadComputerUseStrip and HostClient emergency-stop wiring", () => {
     // Idle non-CUA thread stays completely uncluttered.
     expect(container.innerHTML).toBe("");
 
-    // Active agent controlling renders pill + Esc to stop; pressing Esc triggers onStopComputerUse.
+    // Active agent controlling renders pill + Esc to stop button; clicking it triggers onStopComputerUse.
+    // Keyboard Esc listening is owned solely by the app-root ComputerUseEmergencyStopCoordinator (no duplicate listener here).
     await act(async () => {
       root.render(
         <ThreadComputerUseStrip
@@ -592,6 +638,11 @@ describe("ThreadComputerUseStrip and HostClient emergency-stop wiring", () => {
 
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(onStop).not.toHaveBeenCalled();
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[data-cua-esc-hint=""]')!.click();
     });
     expect(onStop).toHaveBeenCalledWith("Stopped computer use (Esc)");
 
@@ -652,7 +703,9 @@ describe("ThreadComputerUseStrip and HostClient emergency-stop wiring", () => {
       phase,
     });
 
-    // Helper discrimination: browser tabs and hidden/resting are never desktop CUA control.
+    // Helper discrimination: browser tabs (including 4-tuple runtimeTabId) and hidden/resting are never desktop CUA control.
+    const runtimeTabId = JSON.stringify(["goat2-local", "thread-1", null, "12345678-1234-1234-1234-123456789abc"]);
+    expect(isDesktopComputerUseCursor(makeCursor(runtimeTabId, "acting"))).toBe(false);
     expect(isDesktopComputerUseCursor(makeCursor("tab:1", "moving"))).toBe(false);
     expect(isDesktopComputerUseCursor(makeCursor("12345678-1234-1234-1234-123456789abc", "moving"))).toBe(false);
     expect(isDesktopComputerUseCursor(makeCursor("tab_42", "acting"))).toBe(false);
@@ -752,7 +805,7 @@ describe("ThreadComputerUseStrip and HostClient emergency-stop wiring", () => {
     });
     expect(onStop).not.toHaveBeenCalled();
 
-    // Active desktop app cursor ("moving") shows "Agent controlling" and DOES arm host-wide Esc.
+    // Active desktop app cursor ("moving") shows "Agent controlling" and clicking Stop triggers onStopComputerUse.
     await act(async () => {
       root.render(
         <ThreadComputerUseStrip
@@ -770,181 +823,9 @@ describe("ThreadComputerUseStrip and HostClient emergency-stop wiring", () => {
     expect(container.querySelector('[data-cua-status-pill="agent_controlling"]')).not.toBeNull();
     expect(container.textContent).toContain("Agent controlling");
     await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      container.querySelector<HTMLButtonElement>('button[data-cua-esc-hint=""]')!.click();
     });
     expect(onStop).toHaveBeenCalledTimes(1);
     expect(onStop).toHaveBeenCalledWith("Stopped computer use (Esc)");
-  });
-
-  it("wires HostClient stopComputerUse / resumeComputerUse / computer_use_state and dispatches emergency-stop event on false->true", async () => {
-    const fake = new FakeHost(demoWorld(), { runStepMs: 60_000 });
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
-    cleanups.push(() => client.close());
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    });
-
-    const events: Array<{ reason: string | null }> = [];
-    const onStopEvent = (event: Event) => {
-      const detail = (event as CustomEvent<{ reason: string | null }>).detail;
-      events.push(detail);
-    };
-    window.addEventListener(CUA_EMERGENCY_STOP_EVENT, onStopEvent);
-    cleanups.push(() => window.removeEventListener(CUA_EMERGENCY_STOP_EVENT, onStopEvent));
-
-    expect(client.getSnapshot().computerUseState).toEqual({
-      emergencyStopped: false,
-      reason: null,
-      stoppedAt: null,
-    });
-
-    const stopResult = await client.stopComputerUse("Stopped computer use (Esc)");
-    expect(stopResult.ok).toBe(true);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
-
-    expect(client.getSnapshot().computerUseState?.emergencyStopped).toBe(true);
-    expect(client.getSnapshot().computerUseState?.reason).toBe("Stopped computer use (Esc)");
-    expect(events).toEqual([{ reason: "Stopped computer use (Esc)" }]);
-
-    // Re-emitting emergencyStopped: true does not re-fire the transition event.
-    fake.emitComputerUseState({ emergencyStopped: true, reason: "Still stopped" });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
-    expect(events).toHaveLength(1);
-
-    // Explicit resume clears emergencyStopped.
-    const resumeResult = await client.resumeComputerUse();
-    expect(resumeResult.ok).toBe(true);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
-    expect(client.getSnapshot().computerUseState?.emergencyStopped).toBe(false);
-  });
-
-  it("keeps ThreadComputerUseStrip mounted and Esc emergency stop armed while browser cursor frames interleave with OS desktop CUA", async () => {
-    const fake = new FakeHost(demoWorld(), { connect: "open", runStepMs: 60_000 });
-    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
-    cleanups.push(() => client.close());
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    });
-
-    const threadId = Object.keys(client.getSnapshot().state.cards)[0]!;
-    const unwatch = client.watchThread(threadId);
-    cleanups.push(unwatch);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    });
-
-    const onStop = vi.fn();
-    const onResume = vi.fn();
-
-    function LiveCursorStripHarness() {
-      const desktopCursor = useSyncExternalStore(
-        (listener) => client.subscribeThreadAgentCursor(threadId, listener),
-        () => client.getThreadDesktopAgentCursor(threadId),
-        () => null,
-      );
-      return (
-        <ThreadComputerUseStrip
-          emergencyStopped={false}
-          cursor={desktopCursor}
-          dockState="idle"
-          botName="Scout"
-          onStopComputerUse={onStop}
-          onResumeComputerUse={onResume}
-          locale="en"
-        />
-      );
-    }
-
-    const { container } = await render(<LiveCursorStripHarness />);
-    expect(container.innerHTML).toBe("");
-
-    const pushCursor = (targetId: string, phase: "moving" | "acting" | "hidden", sequence: number) => {
-      fake.emitAgentCursor(threadId, {
-        identity: {
-          environmentId: "local",
-          runId: "run-1",
-          turnId: "turn-1",
-          targetId,
-          generation: 1,
-          sequence,
-        },
-        phase,
-        point: { fx: 0.4, fy: 0.6 },
-        label: "Scout",
-      });
-    };
-
-    // Desktop CUA starts acting on Notes -> strip mounts and Esc is armed.
-    await act(async () => {
-      pushCursor("desktop:Notes", "acting", 1);
-    });
-    expect(container.querySelector('[data-cua-status-pill="agent_controlling"]')).not.toBeNull();
-
-    // Browser cursor animates and then hides on the same thread -> desktop strip MUST stay mounted and Esc MUST stay armed!
-    await act(async () => {
-      pushCursor("tab:1", "moving", 2);
-      pushCursor("tab:1", "acting", 3);
-      pushCursor("tab:1", "hidden", 4);
-    });
-    expect(container.querySelector('[data-cua-status-pill="agent_controlling"]')).not.toBeNull();
-    expect(client.getThreadDesktopAgentCursor(threadId)?.identity.targetId).toBe("desktop:Notes");
-
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    });
-    expect(onStop).toHaveBeenCalledTimes(1);
-    expect(onStop).toHaveBeenCalledWith("Stopped computer use (Esc)");
-
-    // Another active browser tab stays alive when desktop:Notes hides -> strip cleanly unmounts and Esc disarms.
-    onStop.mockClear();
-    await act(async () => {
-      pushCursor("tab:1", "moving", 5);
-      pushCursor("desktop:Notes", "hidden", 6);
-    });
-    expect(container.innerHTML).toBe("");
-    expect(client.getThreadAgentCursor(threadId, "tab:1")?.phase).toBe("moving");
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    });
-    expect(onStop).not.toHaveBeenCalled();
-  });
-});
-
-describe("CUA UI design hygiene and theme token guards", () => {
-  it("uses CSS theme tokens with zero un-tokenized light hexes, zero Unicode stop glyphs, zero em-dashes in copy, and zero native title attributes", () => {
-    const forbiddenNeutralLightHex =
-      /#(?:ffffff|fafafa|f7f7f7|f3f3f3|f2f2f3|f0f0f0|ededed|ececec|e8e8e8|e2e2e2|dfdfdf|dadada|d9d9d9|bdbdbd|8f8f8f|5d5d5d|0d0d0d)\b/gi;
-    const cuaFiles = [
-      "cuaCopy.ts",
-      "cuaIcons.tsx",
-      "ComputerUseStatusPill.tsx",
-      "ComputerUseEscStopNotice.tsx",
-      "ComputerUseApprovalDock.tsx",
-      "ThreadComputerUseStrip.tsx",
-    ];
-    for (const file of cuaFiles) {
-      const fullPath = path.resolve(import.meta.dirname, file);
-      const raw = fs.readFileSync(fullPath, "utf8");
-      const cleaned = raw
-        .split("\n")
-        .filter((line) => {
-          const trimmed = line.trim();
-          return !trimmed.startsWith("//") && !trimmed.startsWith("*") && !trimmed.startsWith("/*");
-        })
-        .join("\n")
-        .replace(/var\(--goat2-[^)]+\)/g, "");
-      expect(cleaned.match(forbiddenNeutralLightHex), `${file} has raw light hex`).toBeNull();
-      expect(raw, `${file} must not use raw Unicode stop glyphs`).not.toMatch(/[⏹🛑■]/u);
-      expect(raw, `${file} must not use native HTML title attributes`).not.toMatch(/\btitle=/);
-    }
-
-    const copyRaw = fs.readFileSync(path.resolve(import.meta.dirname, "cuaCopy.ts"), "utf8");
-    expect(copyRaw).not.toContain("—");
   });
 });

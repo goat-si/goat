@@ -22,6 +22,17 @@ import {
 export type { ComputerUseApprovalCategory, ComputerUseReceiptDecision };
 
 export type ComputerUseApprovalDecision = "allow_once" | "always_allow" | "deny";
+export type ComputerUseApprovalInputMode = "background" | "foreground_only" | "mixed";
+export type ComputerUseDockPlatform = "macos" | "windows" | "linux" | "unknown";
+
+function resolveDockPlatform(explicit?: ComputerUseDockPlatform): ComputerUseDockPlatform | undefined {
+  if (explicit) return explicit;
+  const desktopPlatform = typeof window !== "undefined" ? window.goat2Desktop?.platform : undefined;
+  if (desktopPlatform === "darwin") return "macos";
+  if (desktopPlatform === "win32") return "windows";
+  if (desktopPlatform === "linux") return "linux";
+  return undefined;
+}
 
 export interface ComputerUseApprovalRequestView {
   readonly requestId: string;
@@ -34,6 +45,8 @@ export interface ComputerUseApprovalRequestView {
   readonly detail?: string | null;
   /** Whether "Always allow" is offered (defaults to true for app/site/bring_to_front, false for sensitive_action). */
   readonly allowAlways?: boolean;
+  /** Input mode reported by the host; foreground_only/mixed never promises background cursor-free execution. */
+  readonly inputMode?: ComputerUseApprovalInputMode | null;
   /** Total queued approvals including this one. */
   readonly pendingCount?: number;
 }
@@ -43,6 +56,7 @@ export interface ComputerUseApprovalDockProps {
   readonly disabled?: boolean;
   readonly responding?: boolean;
   readonly onDecision: (requestId: string, decision: ComputerUseApprovalDecision) => void;
+  readonly platform?: ComputerUseDockPlatform;
   readonly locale?: CuaLocale;
 }
 
@@ -119,9 +133,11 @@ export function ComputerUseApprovalDock({
   disabled = false,
   responding = false,
   onDecision,
+  platform,
   locale,
 }: ComputerUseApprovalDockProps) {
   const copy = useCuaCopy(locale);
+  const resolvedPlatform = resolveDockPlatform(platform);
   const botName = request.botName.trim().length > 0 ? request.botName.trim() : "GOAT";
   const target = request.target.trim().length > 0 ? request.target.trim() : webT("cua.target.desktop", undefined, copy.locale);
   const isDisabled = disabled || responding;
@@ -137,12 +153,21 @@ export function ComputerUseApprovalDock({
     ...(request.actionLabel !== undefined ? { actionLabel: request.actionLabel } : {}),
   });
 
+  const isForegroundSession =
+    request.inputMode === "foreground_only" ||
+    request.inputMode === "mixed" ||
+    (request.category === "app" &&
+      request.inputMode !== "background" &&
+      (resolvedPlatform === "windows" || resolvedPlatform === "linux"));
+
   const subcopy =
     request.category === "bring_to_front"
       ? copy.approvalDock.bringToFrontSubcopy
       : request.category === "sensitive_action"
         ? copy.approvalDock.sensitiveSubcopy
-        : copy.approvalDock.screenSubcopy;
+        : isForegroundSession
+          ? copy.approvalDock.foregroundSubcopy
+          : copy.approvalDock.screenSubcopy;
 
   const extraCount =
     typeof request.pendingCount === "number" && request.pendingCount > 1
@@ -373,6 +398,7 @@ export interface ComputerUsePermissionDockProps {
   readonly onOpenSettings: () => void;
   readonly onNotNow: (requestId: string) => void;
   readonly onCheckAgain?: () => void;
+  readonly platform?: ComputerUseDockPlatform;
   readonly locale?: CuaLocale;
 }
 
@@ -387,9 +413,11 @@ export function ComputerUsePermissionDock({
   onOpenSettings,
   onNotNow,
   onCheckAgain,
+  platform,
   locale,
 }: ComputerUsePermissionDockProps) {
   const copy = useCuaCopy(locale);
+  const resolvedPlatform = resolveDockPlatform(platform);
   const isDisabled = disabled || responding;
   const unreachable = request.helperUnreachable === true;
 
@@ -397,8 +425,8 @@ export function ComputerUsePermissionDock({
     ? copy.permissionDock.helperUnreachableHeadline
     : copy.permissionDock.headline;
   const summary = unreachable
-    ? copy.permissionDock.helperUnreachableSummary
-    : copy.permissionDock.summary(request.missingPermissions);
+    ? copy.permissionDock.helperUnreachableSummaryForPlatform(resolvedPlatform)
+    : copy.permissionDock.summary(request.missingPermissions, resolvedPlatform);
 
   return (
     <div

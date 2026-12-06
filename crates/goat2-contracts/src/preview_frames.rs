@@ -53,9 +53,30 @@ pub enum PreviewFrameMime {
     ImageJpeg,
 }
 
+/// Legacy cursor phase paired with a live preview frame (v1 `PreviewSessionLegacyCursor`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum PreviewFrameCursorPhase {
+    Acting,
+    Resting,
+}
+
+/// Legacy cursor position paired with a live preview frame at `captured_at`
+/// (v1 `PreviewSessionLegacyCursor`, `packages/contracts/src/previewSession.ts:20-24`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewFrameCursor {
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64", range(max = 9007199254740991u64))]
+    pub window_id: u64,
+    pub point: crate::AgentCursorPoint,
+    pub phase: PreviewFrameCursorPhase,
+}
+
 /// One live preview update on a `subscribe_preview_frames` subscription.
 /// Matches v1 `PreviewSessionFrameEvent` (`packages/contracts/src/previewSession.ts:159-186`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum PreviewFrameEvent {
     #[serde(rename_all = "camelCase")]
@@ -108,6 +129,33 @@ pub enum PreviewFrameEvent {
         #[ts(optional, as = "Option<u64>")]
         #[schemars(with = "u64", range(max = 9007199254740991u64))]
         age_ms: Option<u64>,
+        /// Optional legacy cursor position paired with this frame at `captured_at`.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "PreviewFrameCursor")]
+        cursor: Option<PreviewFrameCursor>,
+        /// Optional full agent cursor snapshot paired with this frame at `captured_at`.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::AgentCursorSnapshot")]
+        cursor_state: Option<crate::AgentCursorSnapshot>,
+        /// Optional captured desktop window identifier for multi-card frame-cursor pairing.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "crate::serde_util::safe_u64_nonnull"
+        )]
+        #[ts(optional, as = "Option<u64>")]
+        #[schemars(with = "u64", range(max = 9007199254740991u64))]
+        window_id: Option<u64>,
     },
     #[serde(rename_all = "camelCase")]
     Unavailable { reason: PreviewFrameNoPicture },

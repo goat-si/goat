@@ -32,7 +32,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use base64::Engine as _;
 use goat2_contracts::{
-    PreviewFrameEvent, PreviewFrameMime, PreviewFrameNoPicture, ThreadId, limits,
+    AgentCursorPhase, AgentCursorSnapshot, PreviewFrameCursor, PreviewFrameEvent, PreviewFrameMime,
+    PreviewFrameNoPicture, ThreadId, limits,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -407,10 +408,72 @@ pub fn admit_frame(
                 data: data.clone(),
                 captured_at: Some(final_captured_at),
                 age_ms,
+                cursor: None,
+                cursor_state: None,
+                window_id: (*window_id != 0).then_some(*window_id),
             })
         }
         HelperFrameMessage::SourceExited { .. } => None,
     }
+}
+
+/// Pairs an optional cursor snapshot with an admitted live preview frame when the cursor belongs
+/// to the same desktop window and was observed at or before `captured_at` (`cursor_at_ms > captured_at`
+/// is rejected as post-capture; `cursor_at_ms <= captured_at` reflects the cursor at capture time).
+pub fn pair_frame_cursor(
+    event: &mut PreviewFrameEvent,
+    candidate_window_id: Option<u64>,
+    cursor_at_ms: Option<u64>,
+    legacy_cursor: Option<PreviewFrameCursor>,
+    snapshot: Option<AgentCursorSnapshot>,
+) {
+    let PreviewFrameEvent::Frame {
+        captured_at,
+        cursor,
+        cursor_state,
+        window_id,
+        ..
+    } = event
+    else {
+        return;
+    };
+    if snapshot.as_ref().is_some_and(|state| {
+        matches!(
+            state.phase,
+            AgentCursorPhase::Hidden | AgentCursorPhase::Yielded
+        )
+    }) {
+        return;
+    }
+    if let (Some(frame_win), Some(cand_win)) = (*window_id, candidate_window_id)
+        && frame_win != cand_win
+    {
+        return;
+    }
+    if let (Some(frame_at), Some(cand_at)) = (*captured_at, cursor_at_ms)
+        && cand_at > frame_at
+    {
+        return;
+    }
+    if let Some(c) = legacy_cursor
+        && window_id.is_none_or(|frame_win| frame_win == c.window_id)
+    {
+        *cursor = Some(c);
+    }
+    if let Some(state) = snapshot {
+        *cursor_state = Some(state);
+    }
+}
+
+/// Host-observed active desktop cursor snapshot available for pairing with an admitted live
+/// preview frame on the host wall clock (`wall_ms()`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveFrameCursorCandidate {
+    pub window_id: Option<u64>,
+    /// Host wall-clock epoch ms (`wall_ms()`) when this cursor state was observed.
+    pub cursor_at_ms: Option<u64>,
+    pub legacy_cursor: Option<PreviewFrameCursor>,
+    pub snapshot: Option<AgentCursorSnapshot>,
 }
 
 /// Paces frames so the long-run rate stays at most one per `interval_ms`, carrying up to half an
@@ -453,6 +516,11 @@ pub trait LiveControlProvider: Send + Sync {
     fn target_viewport_size(&self, _watch: &PreviewFrameWatch) -> Option<(u32, u32)> {
         None
     }
+    /// Optional active desktop cursor candidate for pairing with an admitted live frame on the
+    /// single host wall clock via [`pair_frame_cursor`].
+    fn target_cursor(&self, _watch: &PreviewFrameWatch) -> Option<LiveFrameCursorCandidate> {
+        None
+    }
 }
 
 /// Capture backend producing frames for requested window targets (real macOS helper or test fake).
@@ -471,6 +539,6 @@ pub trait FrameCaptureSource: Send + Sync {
     async fn stop(&self);
 }
 
-pub(super) fn wall_ms() -> u64 {
+pub(crate) fn wall_ms() -> u64 {
     hub::wall_ms()
 }

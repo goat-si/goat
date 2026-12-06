@@ -128,15 +128,30 @@ export function subscribeHostAgentCursorSettings(client: HostClient): () => void
 }
 
 /**
- * Synchronizes a freshly persisted HostSettings snapshot into the client's cursor preferences
- * store immediately so overlays react without waiting for an extra round-trip.
+ * Synchronizes a HostSettings snapshot (or optimistic cursor patch) into both the HostClient's
+ * cursor preferences bridge and the local fallback preferences store so all overlays and hooks
+ * stay unified without waiting for an extra round-trip.
  */
 export function syncHostAgentCursorSettings(
-  client: HostClient,
-  settings: HostSettings | null,
-): void {
-  const bridge = getOrCreateBridge(client);
-  applyBridgeHostSettings(bridge, settings);
+  client: HostClient | null | undefined,
+  settings: Partial<HostSettings> | null,
+): AgentCursorSettings {
+  if (settings === null) {
+    return client ? getHostAgentCursorSettings(client) : getAgentCursorSettings();
+  }
+  const resolved = resolveComputerUseCursorSettings(settings as HostSettings);
+  const syncedLocal = updateAgentCursorSettings({
+    showAgentCursor: resolved.showAgentCursor,
+    nameLabel: resolved.cursorNameLabel,
+    windowBorder: resolved.cursorWindowBorder,
+    reduceMotion: "system",
+  });
+  if (client) {
+    const bridge = getOrCreateBridge(client);
+    applyBridgeHostSettings(bridge, settings as HostSettings);
+    return bridge.current;
+  }
+  return syncedLocal;
 }
 
 /** Reads the latest resolved cursor preferences for a HostClient (defaults when unset/offline). */

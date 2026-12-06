@@ -15624,6 +15624,9 @@ mod tests {
                 data: "/9j/4AAQ".into(),
                 captured_at: Some(1_000),
                 age_ms: Some(2),
+                cursor: None,
+                cursor_state: None,
+                window_id: None,
             },
         };
         let private = HostFrame::PreviewFrame {
@@ -15682,6 +15685,9 @@ mod tests {
                 data: "/9j/4AAQ".into(),
                 captured_at: Some(1_000),
                 age_ms: Some(2),
+                cursor: None,
+                cursor_state: None,
+                window_id: None,
             },
         };
         let frame2 = HostFrame::PreviewFrame {
@@ -15697,6 +15703,9 @@ mod tests {
                 data: "/9j/4AAQ".into(),
                 captured_at: Some(2_000),
                 age_ms: Some(3),
+                cursor: None,
+                cursor_state: None,
+                window_id: None,
             },
         };
         // First put schedules a wakeup; second put overwrites in place without another wakeup.
@@ -15730,6 +15739,9 @@ mod tests {
                 data: "/9j/4AAQ".into(),
                 captured_at: Some(3_000),
                 age_ms: Some(1),
+                cursor: None,
+                cursor_state: None,
+                window_id: None,
             },
         };
         let stopped_refusal = HostFrame::PreviewFrame {

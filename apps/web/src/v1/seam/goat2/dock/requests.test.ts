@@ -593,6 +593,47 @@ describe("dockRequests", () => {
     });
   });
 
+  it("extracts Windows/Linux permission requirements and forwards inputMode on CUA approvals", () => {
+    const d = dockRequests(
+      [
+        {
+          requestId: "cua_win_perm",
+          runId: "r1",
+          itemId: null,
+          kind: "approval",
+          summary: "Windows security prompt active",
+          context: "Blocked by UAC secure desktop and UI Automation helper missing.",
+          at: T,
+        },
+        {
+          requestId: "cua_linux_perm",
+          runId: "r1",
+          itemId: null,
+          kind: "approval",
+          summary: "Linux desktop setup required",
+          context: "Enable AT-SPI (toolkit-accessibility) and approve the Wayland desktop portal.",
+          at: T,
+        },
+        {
+          requestId: "cua_fg_app",
+          runId: "r1",
+          itemId: null,
+          kind: "approval",
+          summary: "Allow GOAT to use Firefox?",
+          computerUseApp: { app: "Firefox" },
+          inputMode: "foreground_only",
+          at: T,
+        } as never,
+      ],
+      {},
+    );
+
+    expect(d.computerUsePermissions).toHaveLength(2);
+    expect(d.computerUsePermissions[0]?.missingPermissions).toBe("Windows security prompt (UAC), Windows UI Automation");
+    expect(d.computerUsePermissions[1]?.missingPermissions).toBe("Wayland desktop portal, AT-SPI accessibility");
+    expect(d.computerUseApprovals.get("cua_fg_app")?.inputMode).toBe("foreground_only");
+  });
+
   it("docks HostDesk item-less 'Paused, you used the screen' cua_ requests as live computerUseResumes without marking unloaded", () => {
     const d = dockRequests(
       [

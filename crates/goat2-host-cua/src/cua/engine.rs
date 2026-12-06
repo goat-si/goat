@@ -7485,6 +7485,21 @@ impl super::live_frames::LiveControlProvider for EngineLiveControlProvider {
             bounds.h.round().clamp(1.0, 16_384.0) as u32,
         ))
     }
+
+    fn target_cursor(
+        &self,
+        watch: &super::live_frames::PreviewFrameWatch,
+    ) -> Option<super::live_frames::LiveFrameCursorCandidate> {
+        if self.0.current_overlay_suppression().is_some() {
+            return None;
+        }
+        let target = self.0.resolve_live_target(watch)?;
+        self.0
+            .overlay_bridge
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .live_cursor_for(&watch.thread_id, target.window_id)
+    }
 }
 
 struct EngineDesktopLiveControlProvider(Arc<CuaAppEngine>);

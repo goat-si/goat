@@ -59,6 +59,7 @@ export interface CuaCopyCatalog {
       readonly actionLabel?: string | null;
     }) => string;
     readonly screenSubcopy: string;
+    readonly foregroundSubcopy: string;
     readonly bringToFrontSubcopy: string;
     readonly sensitiveSubcopy: string;
     readonly allowOnce: string;
@@ -74,11 +75,12 @@ export interface CuaCopyCatalog {
   };
   readonly permissionDock: {
     readonly headline: string;
-    readonly summary: (missingPermissions?: string | null) => string;
+    readonly summary: (missingPermissions?: string | null, platform?: "macos" | "windows" | "linux" | "unknown") => string;
     readonly openSettings: string;
     readonly notNow: string;
     readonly helperUnreachableHeadline: string;
     readonly helperUnreachableSummary: string;
+    readonly helperUnreachableSummaryForPlatform: (platform?: "macos" | "windows" | "linux" | "unknown") => string;
     readonly checkAgain: string;
   };
   readonly resumeDock: {
@@ -172,6 +174,7 @@ function buildCuaCopy(locale: CuaLocale): CuaCopyCatalog {
         }
       },
       screenSubcopy: tr("cua.approvalDock.screenSubcopy"),
+      foregroundSubcopy: tr("cua.approvalDock.foregroundSubcopy"),
       bringToFrontSubcopy: tr("cua.approvalDock.bringToFrontSubcopy"),
       sensitiveSubcopy: tr("cua.approvalDock.sensitiveSubcopy"),
       allowOnce: tr("cua.approvalDock.allowOnce"),
@@ -183,14 +186,23 @@ function buildCuaCopy(locale: CuaLocale): CuaCopyCatalog {
     },
     permissionDock: {
       headline: tr("cua.permissionDock.headline"),
-      summary: (missingPermissions) =>
-        missingPermissions && missingPermissions.trim().length > 0
-          ? tr("cua.permissionDock.summaryWithPermissions", { permissions: missingPermissions.trim() })
-          : tr("cua.permissionDock.summary"),
+      summary: (missingPermissions, platform) => {
+        if (missingPermissions && missingPermissions.trim().length > 0) {
+          return tr("cua.permissionDock.summaryWithPermissions", { permissions: missingPermissions.trim() });
+        }
+        if (platform === "windows") return tr("cua.permissionDock.summaryWindows");
+        if (platform === "linux") return tr("cua.permissionDock.summaryLinux");
+        if (platform === "unknown") return tr("cua.permissionDock.summaryGeneric");
+        return tr("cua.permissionDock.summary");
+      },
       openSettings: tr("cua.permissionDock.openSettings"),
       notNow: tr("cua.permissionDock.notNow"),
       helperUnreachableHeadline: tr("cua.permissionDock.helperUnreachableHeadline"),
       helperUnreachableSummary: tr("cua.permissionDock.helperUnreachableSummary"),
+      helperUnreachableSummaryForPlatform: (platform) =>
+        platform === "windows" || platform === "linux" || platform === "unknown"
+          ? tr("cua.permissionDock.helperUnreachableSummaryGeneric")
+          : tr("cua.permissionDock.helperUnreachableSummary"),
       checkAgain: tr("cua.permissionDock.checkAgain"),
     },
     resumeDock: {

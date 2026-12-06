@@ -48,13 +48,15 @@ it("remeasures a Details portal mounted, resized and removed after the stack", a
 
 it("delivers desktop Escape to the production stop control across card states", async () => {
   const { PreviewSessionCards } = await import("./PreviewSessionStack.tsx");
+  const { useEscEmergencyStop } = await import("../cua/ComputerUseEscStopNotice.tsx");
   const { ThreadComputerUseStrip } = await import("../cua/ThreadComputerUseStrip.tsx");
   const { usePreviewSessionStack } = await import("./previewSessionStackStore.ts");
   const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
   const card = { id: "safety", threadId: "safety-thread", target: "Calendar", thread: "Thread", status: "working" as const, kind: "desktop" as const };
   let stops = 0;
   function View({ hidden, height, cards }: { hidden: boolean; height: number; cards: boolean }) {
-    return <><ThreadComputerUseStrip emergencyStopped={false} cursorPhase="acting" cursorTargetId="native-app" onStopComputerUse={() => { stops++; }} onResumeComputerUse={() => {}} /><div data-agent-screen-stack-position hidden={hidden} style={{ height, overflow: "hidden" }}><PreviewSessionCards threadId="safety-thread" cards={cards ? [card] : []} stopped={false} onStop={() => {}} onTakeOver={() => {}} onResume={() => {}} /></div></>;
+    useEscEmergencyStop({ active: true, capture: true, onEmergencyStop: (source) => { if (source === "keyboard") stops++; } });
+    return <><ThreadComputerUseStrip emergencyStopped={false} cursorPhase="acting" cursorTargetId="native-app" onStopComputerUse={() => { stops++; }} onResumeComputerUse={() => {}} /><div data-agent-screen-stack-position hidden={hidden} style={{ height, overflow: "hidden" }}><PreviewSessionCards threadId="safety-thread" cards={cards ? [card] : []} desktopActive stopped={false} onStop={() => {}} onTakeOver={() => {}} onResume={() => {}} /></div></>;
   }
   const render = async (hidden: boolean, height: number, cards = true) => { await act(async () => root.render(<View hidden={hidden} height={height} cards={cards} />)); };
   const click = async (label: string) => { await act(async () => host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click()); };

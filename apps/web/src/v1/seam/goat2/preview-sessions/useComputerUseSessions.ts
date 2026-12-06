@@ -1,8 +1,8 @@
 import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { isKnownTurnItem, type ScreenCellImageRef, type ScreenTargetLabel } from "@goat2/contracts-rs";
-import { isBrowserTabCursorTargetId } from "../../../../host/agentCursor.ts";
+import { extractBrowserTabIdFromCursorTargetId, isBrowserTabCursorTargetId } from "../../../../host/agentCursor.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
-import { emptyState, type HostState } from "../../../../host/store.ts";
+import { deriveThread, emptyState, type HostState } from "../../../../host/store.ts";
 import { changedCardKeys, isPublishedReplacement } from "../../../../host/cardRevisions.ts";
 import { threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -136,11 +136,67 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
     if (!view) continue;
     const images = screenCellImagesByToolItem(view.lines);
     const latestImages = new Map<string, ScreenCellImageRef>();
-    const add = (target: ScreenTargetLabel, image?: ScreenCellImageRef, tabId?: string) => {
+    const openHandoff = deriveThread(view).openRequests.find((req) => req.kind === "handoff");
+    const handoffReason = openHandoff
+      ? (openHandoff.handoff?.title.trim() || openHandoff.summary.trim() || undefined)
+      : undefined;
+    const add = (
+      target: ScreenTargetLabel,
+      image?: ScreenCellImageRef,
+      tabId?: string,
+      status: PreviewCard["status"] = "working",
+    ) => {
       if ((target.kind !== "app" && target.kind !== "tab") || !target.label) return;
-      const id = JSON.stringify([card.id, card.activeRunId, target.kind, target.bundleId ?? target.label, tabId ?? ""]);
-      const previous = result.get(id);
-      result.set(id, { id, threadId: card.id, target: target.label, thread: card.title, status: "working", kind: target.kind === "tab" ? "browser" : "desktop", runId, ...(target.bundleId ? { bundleId: target.bundleId } : {}), ...(image ? { imageRef: image } : previous?.imageRef ? { imageRef: previous.imageRef } : {}), ...(tabId ? { tabId } : {}) });
+      let resolvedBundleId = target.bundleId;
+      let mergedPrevious: PreviewCard | undefined;
+      if (target.kind === "app") {
+        const labelOnlyId = JSON.stringify([card.id, card.activeRunId, "app", target.label, tabId ?? ""]);
+        if (resolvedBundleId) {
+          const withoutBundle = result.get(labelOnlyId);
+          if (withoutBundle && !withoutBundle.bundleId) {
+            mergedPrevious = withoutBundle;
+            result.delete(labelOnlyId);
+          }
+        } else {
+          const existingWithBundle = [...result.values()].find(
+            (entry) =>
+              entry.threadId === card.id &&
+              entry.runId === runId &&
+              entry.kind === "desktop" &&
+              entry.target === target.label &&
+              entry.bundleId !== undefined,
+          );
+          if (existingWithBundle) {
+            resolvedBundleId = existingWithBundle.bundleId;
+            mergedPrevious = existingWithBundle;
+          }
+        }
+      }
+      const id = JSON.stringify([card.id, card.activeRunId, target.kind, resolvedBundleId ?? target.label, tabId ?? ""]);
+      const previous = result.get(id) ?? mergedPrevious;
+      const fallbackImage =
+        image ??
+        previous?.imageRef ??
+        latestImages.get(JSON.stringify([target.kind, resolvedBundleId ?? target.label])) ??
+        latestImages.get(JSON.stringify([target.kind, target.label]));
+      const effectiveStatus: PreviewCard["status"] = openHandoff
+        ? "waiting"
+        : status === "working" || previous?.status === "working"
+          ? "working"
+          : status;
+      result.set(id, {
+        id,
+        threadId: card.id,
+        target: target.label,
+        thread: card.title,
+        status: effectiveStatus,
+        kind: target.kind === "tab" ? "browser" : "desktop",
+        runId,
+        ...(resolvedBundleId ? { bundleId: resolvedBundleId } : {}),
+        ...(fallbackImage ? { imageRef: fallbackImage } : {}),
+        ...(tabId ? { tabId } : previous?.tabId ? { tabId: previous.tabId } : {}),
+        ...(handoffReason ? { handoffReason } : {}),
+      });
     };
     for (const line of view.lines) {
       if (line.type !== "item.completed" || line.runId !== card.activeRunId || !isKnownTurnItem(line.item)) continue;
@@ -151,32 +207,87 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
       // A cell containing several targets does not say which target an image shows.
       const image = targetList.length === 1 ? images.get(item.id)?.images.at(-1) : undefined;
       for (const target of targetList) {
-        const key = JSON.stringify([target.kind, target.bundleId ?? target.label]);
-        if (image) latestImages.set(key, image);
-        if (Number.isFinite(age) && age >= 0 && age <= RECENT_MS) add(target, image);
+        if (image) {
+          latestImages.set(JSON.stringify([target.kind, target.bundleId ?? target.label]), image);
+          latestImages.set(JSON.stringify([target.kind, target.label]), image);
+        }
+        // Completed cells retain a dimmed post-step preview ("stopped" unless waiting on handoff)
+        // rather than falsely claiming the agent is still "working" on that surface.
+        if (Number.isFinite(age) && age >= 0 && age <= RECENT_MS) add(target, image, undefined, "stopped");
       }
     }
+    const unresolvedRunningIds: string[] = [];
     for (const item of Object.values(view.running)) {
       if (!isKnownTurnItem(item) || item.type !== "dynamic_tool" || !item.toolName || !SCREEN_TOOL.test(item.toolName)) continue;
       const running = item.outputMeta?.screenRun?.targets ?? [];
       const identified = running.filter((target) => (target.kind === "app" || target.kind === "tab") && target.label);
-      for (const target of identified) add(target, latestImages.get(JSON.stringify([target.kind, target.bundleId ?? target.label])));
-      if (!identified.length) {
-        const id = JSON.stringify([card.id, card.activeRunId, "unresolved", item.id]);
-        result.set(id, { id, threadId: card.id, target: "", thread: card.title, status: "working", kind: "unresolved" });
+      for (const target of identified) {
+        add(
+          target,
+          latestImages.get(JSON.stringify([target.kind, target.bundleId ?? target.label])) ??
+            latestImages.get(JSON.stringify([target.kind, target.label])),
+          undefined,
+          "working",
+        );
       }
+      if (!identified.length) unresolvedRunningIds.push(item.id);
+    }
+    // DF-501: suppress "unresolved" fallback card whenever this thread & run already has a resolved
+    // desktop or browser card, and emit at most one unresolved placeholder when no target is known yet.
+    const hasResolvedForRun = [...result.values()].some(
+      (entry) =>
+        entry.threadId === card.id &&
+        entry.runId === runId &&
+        (entry.kind === "desktop" || entry.kind === "browser"),
+    );
+    const firstUnresolvedId = unresolvedRunningIds[0];
+    if (!hasResolvedForRun && firstUnresolvedId !== undefined) {
+      const id = JSON.stringify([card.id, card.activeRunId, "unresolved", firstUnresolvedId]);
+      result.set(id, {
+        id,
+        threadId: card.id,
+        target: "",
+        thread: card.title,
+        status: openHandoff ? "waiting" : "working",
+        kind: "unresolved",
+        runId,
+        ...(handoffReason ? { handoffReason } : {}),
+      });
     }
     // Cursor target IDs do not carry an authoritative kind or call identity. Only
-    // enrich an already identified browser card; never resolve a running call from it.
+    // enrich an already identified browser card or update live status; never resolve a running call from it.
     for (const cursor of cursors) {
-      if (cursor.threadId !== card.id || cursor.runId !== card.activeRunId || cursor.phase === "hidden" || cursor.phase === "resting" || !isBrowserTabCursorTargetId(cursor.targetId)) continue;
-      const tabId = cursor.targetId.replace(/^(?:tab|browser|page|webview)[:_-]/i, "");
+      if (cursor.threadId !== card.id || cursor.runId !== card.activeRunId || cursor.phase === "hidden" || cursor.phase === "resting") continue;
+      if (!isBrowserTabCursorTargetId(cursor.targetId)) {
+        const nextStatus: PreviewCard["status"] =
+          openHandoff || cursor.needsYou ? "waiting" : "working";
+        for (const entry of result.values()) {
+          if (entry.threadId === card.id && entry.runId === runId && entry.kind === "desktop") {
+            result.set(entry.id, { ...entry, status: nextStatus });
+          }
+        }
+        continue;
+      }
+      const tabId = extractBrowserTabIdFromCursorTargetId(cursor.targetId);
+      if (!tabId) continue;
       const parts = cursor.label?.replace(/^GOAT\s*[·—-]\s*/i, "").split(/\s*·\s*/);
       const label = parts && parts.length > 1 ? parts[0] : undefined;
-      const existing = [...result.values()].filter((entry) => entry.threadId === card.id && entry.kind === "browser" && label && entry.target === label);
-      if (existing.length === 1) {
-        const found = existing[0]!;
-        result.set(found.id, { ...found, tabId });
+      const browserCards = [...result.values()].filter((entry) => entry.threadId === card.id && entry.kind === "browser");
+      const byLabel = label ? browserCards.filter((entry) => entry.target === label) : [];
+      const singleBrowserCard = browserCards.length === 1 ? browserCards[0] : undefined;
+      const matched =
+        byLabel.length === 1
+          ? byLabel
+          : singleBrowserCard && !singleBrowserCard.tabId && (!label || !label.includes("."))
+            ? [singleBrowserCard]
+            : [];
+      const found = matched.length === 1 ? matched[0] : undefined;
+      if (found) {
+        result.set(found.id, {
+          ...found,
+          tabId,
+          status: openHandoff || cursor.needsYou ? "waiting" : "working",
+        });
       }
     }
   }
@@ -310,6 +421,12 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
           kind: "browser",
           tabId: session.tabId,
         });
+      }
+      // Once a live browser session exists for this thread, suppress any unresolved fallback placeholder.
+      for (let i = cards.length - 1; i >= 0; i -= 1) {
+        if (cards[i]?.threadId === session.threadId && cards[i]?.kind === "unresolved") {
+          cards.splice(i, 1);
+        }
       }
     }
   }

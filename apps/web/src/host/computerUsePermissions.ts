@@ -8,6 +8,26 @@ import { hostStatusBotModelPolicy, type ComputerUseHelperSource, type ComputerUs
 // never reads as granted, and optional additive fields reject null or mismatched wire types.
 export type { ComputerUseHelperSource, ComputerUsePermissions };
 
+export type ComputerUseDisplayServer = "x11" | "xwayland" | "wayland" | "win32" | "quartz" | "headless";
+export type ComputerUseInputMode = "background" | "foreground_only" | "mixed";
+export type PlatformPreflightStatus = "ready" | "action_needed" | "waiting" | "limited" | "unavailable";
+
+export interface PlatformPreflightItem {
+  readonly id: string;
+  readonly status: PlatformPreflightStatus;
+  readonly title: string;
+  readonly detail: string;
+  readonly copyCommand?: string;
+  readonly action?: "install_driver" | "repair_driver" | "reconnect_helper" | "verify_capture" | "open_os_settings";
+}
+
+export type ComputerUsePermissionsPayload = ComputerUsePermissions & {
+  readonly displayServer?: ComputerUseDisplayServer | string;
+  readonly inputMode?: ComputerUseInputMode | string;
+  readonly driverVersion?: string | null;
+  readonly preflightItems?: ReadonlyArray<PlatformPreflightItem>;
+};
+
 type Command = (body: CommandBody) => Promise<CommandResult>;
 /** Sent only while host_status.computerUsePermissions is true (P3-U's host handler sets it). */
 export async function readComputerUsePermissions(enabled: boolean, command: Command): Promise<ComputerUsePermissions | null> {
@@ -16,16 +36,43 @@ export async function readComputerUsePermissions(enabled: boolean, command: Comm
   if (!result.ok) throw new Error(result.error?.message ?? "Could not check permissions.");
   const value = (result.value as { computerUsePermissions?: unknown } | undefined)?.computerUsePermissions;
   const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
-  const pane = (v: unknown) => record(v) && typeof v.url === "string" && v.url.length > 0 && typeof v.name === "string" && v.name.length > 0;
+  const strictPane = (v: unknown) => record(v) && typeof v.url === "string" && v.url.length > 0 && typeof v.name === "string" && v.name.length > 0;
+  const optionalPane = (v: unknown) => v === undefined || v === null || (record(v) && typeof v.url === "string" && typeof v.name === "string");
+  const isMac = record(value) && value.platform === "macos";
+  const panesField = !record(value)
+    ? null
+    : isMac
+      ? !record(value.panes)
+        ? "panes"
+        : !strictPane(value.panes.accessibility)
+          ? "panes.accessibility"
+          : !strictPane(value.panes.screenRecording)
+            ? "panes.screenRecording"
+            : null
+      : value.panes === undefined || value.panes === null
+        ? null
+        : !record(value.panes)
+          ? "panes"
+          : !optionalPane(value.panes.accessibility)
+            ? "panes.accessibility"
+            : !optionalPane(value.panes.screenRecording)
+              ? "panes.screenRecording"
+              : null;
+  const validPreflightItem = (v: unknown): boolean =>
+    record(v) &&
+    typeof v.id === "string" &&
+    typeof v.status === "string" &&
+    typeof v.title === "string" &&
+    typeof v.detail === "string" &&
+    (v.copyCommand === undefined || typeof v.copyCommand === "string") &&
+    (v.action === undefined || typeof v.action === "string");
   const field = !record(value) ? "computerUsePermissions"
     : typeof value.platform !== "string" ? "platform"
     : typeof value.state !== "string" ? "state"
     : typeof value.accessibility !== "string" ? "accessibility"
     : typeof value.screenRecording !== "string" ? "screenRecording"
     : !(value.nextStep === null || typeof value.nextStep === "string") ? "nextStep"
-    : !record(value.panes) ? "panes"
-    : !pane(value.panes.accessibility) ? "panes.accessibility"
-    : !pane(value.panes.screenRecording) ? "panes.screenRecording"
+    : panesField !== null ? panesField
     : value.grantee !== undefined && (!record(value.grantee) || typeof value.grantee.name !== "string" || typeof value.grantee.bundleId !== "string") ? "grantee"
     : value.enabled !== undefined && typeof value.enabled !== "boolean" ? "enabled"
     : value.helperSource !== undefined && typeof value.helperSource !== "string" ? "helperSource"
@@ -33,6 +80,10 @@ export async function readComputerUsePermissions(enabled: boolean, command: Comm
     : value.showInFinderPath !== undefined && typeof value.showInFinderPath !== "string" ? "showInFinderPath"
     : value.needsRestart !== undefined && typeof value.needsRestart !== "boolean" ? "needsRestart"
     : value.diagnosticReason !== undefined && typeof value.diagnosticReason !== "string" ? "diagnosticReason"
+    : value.displayServer !== undefined && typeof value.displayServer !== "string" ? "displayServer"
+    : value.inputMode !== undefined && typeof value.inputMode !== "string" ? "inputMode"
+    : value.driverVersion !== undefined && value.driverVersion !== null && typeof value.driverVersion !== "string" ? "driverVersion"
+    : value.preflightItems !== undefined && (!Array.isArray(value.preflightItems) || !value.preflightItems.every(validPreflightItem)) ? "preflightItems"
     : typeof value.checkedAt !== "number" || !Number.isSafeInteger(value.checkedAt) || value.checkedAt < 0 ? "checkedAt" : null;
   if (field) {
     console.error(`Invalid computer-use permissions response: ${field}`, result.reqId ? { reqId: result.reqId } : undefined);
@@ -175,7 +226,7 @@ export class HostCapabilityFeed {
     if (this.statusFeed !== null) return false;
     if (!this.subId || !("subId" in frame) || frame.subId !== this.subId) return false;
     if (frame.type === "host_status") this.set(frame);
-    else if (frame.type === "error") this.set(null);
+    else if (frame.type === "error") this.set(null, true);
     return true;
   }
   private subscribe() {
@@ -185,7 +236,7 @@ export class HostCapabilityFeed {
   }
   private set(value: null | HostCapabilityFrame, errored = false) {
     this.enabled = {
-      computerUsePermissions: value === null ? null : value.computerUsePermissions === true,
+      computerUsePermissions: value === null ? (errored ? false : null) : value.computerUsePermissions === true,
       computerUseApps: value === null ? null : value.computerUseApps === true,
       desktopApps: value === null ? null : value.desktopApps === true,
       keepAwakeWhileAgentsWork: value === null ? null : value.keepAwakeWhileAgentsWork === true,

@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useClient } from "../host/HostProvider.tsx";
 import { readComputerUsePermissions, type ComputerUsePermissions } from "../host/computerUsePermissions.ts";
-import { resolvePermissionGuideTarget } from "../host/computerUseViewModel.ts";
+import { resolveComputerUsePlatform, resolvePermissionGuideTarget } from "../host/computerUseViewModel.ts";
 import { useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 import { INK, MUTED, text } from "../providers/ui.tsx";
 import type { Goat2DesktopBridge } from "../env.d.ts";
@@ -45,7 +45,40 @@ export function closeActiveGuideIfGranted(
   void window.goat2Desktop?.closePermissionGuide?.().catch(() => {});
 }
 
-export const permissionsAvailable = () => typeof window !== "undefined" && window.goat2Desktop?.platform === "darwin";
+export const permissionsAvailable = () => {
+  if (typeof window === "undefined") return false;
+  const platform = window.goat2Desktop?.platform;
+  return platform === "darwin" || platform === "win32" || platform === "linux";
+};
+
+const WINDOWS_DEFAULT_URIS = {
+  accessibility: "ms-settings:easeofaccess",
+  capture: "ms-settings:privacy-graphics",
+  notifications: "ms-settings:notifications",
+  microphone: "ms-settings:privacy-microphone",
+} as const;
+
+const WINDOWS_SETTINGS_URI_ALLOWLIST: ReadonlySet<string> = new Set([
+  "ms-settings:easeofaccess",
+  "ms-settings:easeofaccess-narrator",
+  "ms-settings:privacy-graphics",
+  "ms-settings:privacy-graphics-captureprogrammatic",
+  "ms-settings:notifications",
+  "ms-settings:privacy-microphone",
+]);
+
+export function resolveWindowsSettingsUri(
+  hostUrl: string | null | undefined,
+  fallback: string,
+): string {
+  if (typeof hostUrl === "string" && !/[\u0000-\u001f\u007f]/.test(hostUrl)) {
+    const normalized = hostUrl.trim().toLowerCase();
+    if (WINDOWS_SETTINGS_URI_ALLOWLIST.has(normalized)) {
+      return normalized;
+    }
+  }
+  return fallback;
+}
 export function grantLabel(value: ComputerUsePermissions["accessibility"] | undefined): string {
   return webT(
     value === "granted"
@@ -104,6 +137,8 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
   const [grants, setGrants] = useState<ComputerUsePermissions | null>(null);
   const [notification, setNotification] = useState<NotificationPermission | undefined>();
   const [error, setError] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
   const grantsRef = useRef<ComputerUsePermissions | null>(null);
   grantsRef.current = grants;
   const activeGuideRef = useRef<ActiveGuideState | null>(null);
@@ -113,6 +148,10 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
     return () => {
       pollEpochRef.current += 1;
       activeGuideRef.current = null;
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
       stop();
     };
   }, [client]);
@@ -203,7 +242,98 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
       });
   };
   if (!permissionsAvailable()) return null;
-  return <div data-settings-page="permissions" style={{ background: "var(--goat2-canvas, white)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
+  const platform = resolveComputerUsePlatform(window.goat2Desktop?.platform, grants?.platform);
+  const canCopyClipboard =
+    typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function";
+  const copyText = (id: string, value: string) => {
+    const writeText = typeof navigator !== "undefined" ? navigator.clipboard?.writeText : undefined;
+    if (!writeText) return;
+    void writeText
+      .call(navigator.clipboard, value)
+      .then(() => {
+        setCopiedId(id);
+        if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = window.setTimeout(() => {
+          setCopiedId(null);
+          copiedTimerRef.current = null;
+        }, 2000);
+      })
+      .catch(() => {});
+  };
+  const hasMacOnlyOpenSystemSettings = typeof window.goat2Desktop?.openSystemSettings === "function";
+  const windowsRows: ReadonlyArray<{
+    readonly id: string;
+    readonly title: string;
+    readonly description: string;
+    readonly status: string | null;
+    readonly uri: string;
+  }> = [
+    {
+      id: "accessibility",
+      title: t("settings.permissions.windows.accessibility.title"),
+      description: t("settings.permissions.windows.accessibility.description"),
+      status: grantLabel(grants?.accessibility),
+      uri: resolveWindowsSettingsUri(grants?.panes?.accessibility?.url, WINDOWS_DEFAULT_URIS.accessibility),
+    },
+    {
+      id: "capture",
+      title: t("settings.permissions.windows.capture.title"),
+      description: t("settings.permissions.windows.capture.description"),
+      status: grantLabel(grants?.screenRecording),
+      uri: resolveWindowsSettingsUri(grants?.panes?.screenRecording?.url, WINDOWS_DEFAULT_URIS.capture),
+    },
+    {
+      id: "notifications",
+      title: t("settings.permissions.row.notifications.title"),
+      description: t("settings.permissions.windows.notifications.description"),
+      status: notificationLabel(notification),
+      uri: WINDOWS_DEFAULT_URIS.notifications,
+    },
+    {
+      id: "microphone",
+      title: t("settings.permissions.row.microphone.title"),
+      description: t("settings.permissions.windows.microphone.description"),
+      status: null,
+      uri: WINDOWS_DEFAULT_URIS.microphone,
+    },
+  ];
+  const linuxRows: ReadonlyArray<{
+    readonly id: string;
+    readonly title: string;
+    readonly description: string;
+    readonly status: string | null;
+    readonly command: string;
+  }> = [
+    {
+      id: "atspi",
+      title: t("settings.permissions.linux.atspi.title"),
+      description: t("settings.permissions.linux.atspi.description"),
+      status: grantLabel(grants?.accessibility),
+      command: "gsettings set org.gnome.desktop.interface toolkit-accessibility true",
+    },
+    {
+      id: "capture",
+      title: t("settings.permissions.linux.capture.title"),
+      description: t("settings.permissions.linux.capture.description"),
+      status: grantLabel(grants?.screenRecording),
+      command: "setsid xcompmgr >/dev/null 2>&1 &",
+    },
+    {
+      id: "notifications",
+      title: t("settings.permissions.row.notifications.title"),
+      description: t("settings.permissions.linux.notifications.description"),
+      status: notificationLabel(notification),
+      command: "gnome-control-center notifications",
+    },
+    {
+      id: "microphone",
+      title: t("settings.permissions.row.microphone.title"),
+      description: t("settings.permissions.linux.microphone.description"),
+      status: null,
+      command: "gnome-control-center sound",
+    },
+  ];
+  return <div data-settings-page="permissions" data-permissions-platform={platform} style={{ background: "var(--goat2-canvas, white)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
     <div style={{ boxSizing: "border-box", width: "100%", maxWidth: 1180, padding: "28px 36px 48px" }}>
       <h1 style={{ ...text(20, INK, 600), margin: "0 0 16px" }}>{t("settings.permissions.title")}</h1>
       {onOpenComputerUse && <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, padding: "10px 14px", marginBottom: 14, background: "var(--goat2-surface-subtle, #FAFAFA)", border: "1px solid var(--goat2-border, #ECECEC)", borderRadius: 10 }}>
@@ -212,10 +342,10 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
       </div>}
       {error && <p role="alert" style={text(13, MUTED)}>{error}</p>}
       {grants?.enabled === false && <p data-permissions-disabled="" style={text(13, MUTED)}>{t("settings.permissions.disabled")}</p>}
-      {grants?.needsRestart === true && <p role="status" data-permissions-restart="" style={text(13, "var(--goat2-status-warn, #C27A0E)")}>{t("settings.permissions.restartRequired", { app: grants.grantee?.name ?? "GOAT 2" })}</p>}
+      {grants?.needsRestart === true && <p role="status" data-permissions-restart="" style={text(13, "var(--goat2-status-warn, #C27A0E)")}>{platform === "macos" ? t("settings.permissions.restartRequired", { app: grants.grantee?.name ?? "GOAT 2" }) : t("settings.computerUse.summary.restartGeneric")}</p>}
       {grants?.diagnosticReason?.trim() && <p role="status" data-permissions-diagnostic="" style={text(12, MUTED)}>{t("settings.permissions.helperDiagnostic", { reason: grants.diagnosticReason.trim() })}</p>}
       {grants?.nextStep?.trim() && <p style={text(13, MUTED)}>{grants.nextStep}</p>}
-      {rows.map(({ pane, titleKey, descriptionKey }) => {
+      {platform === "macos" ? rows.map(({ pane, titleKey, descriptionKey }) => {
         const title = t(titleKey);
         const description = descriptionKey ? t(descriptionKey) : null;
         const status = pane === "accessibility" ? grantLabel(grants?.accessibility) : pane === "screen-recording" ? grantLabel(grants?.screenRecording) : pane === "notifications" ? notificationLabel(notification) : null;
@@ -225,7 +355,66 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
           {(pane === "accessibility" || pane === "screen-recording") && <button type="button" aria-label={t("settings.permissions.openGuideAria", { permission: title })} disabled={!window.goat2Desktop?.openPermissionGuide} onClick={() => openGuide(pane)} style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}>{t("settings.permissions.openGuide")}</button>}
           <button type="button" aria-label={t("settings.permissions.openSettingsAria", { permission: title })} disabled={!window.goat2Desktop?.openSystemSettings} onClick={() => open(pane)} style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}>{t("settings.permissions.openSettings")}</button>
         </div>;
-      })}
+      }) : platform === "windows" ? (
+        <div data-permissions-windows="" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <p style={{ ...text(12, MUTED), margin: "0 0 6px" }}>{t("settings.permissions.windows.subtitle")}</p>
+          {windowsRows.map((row) => (
+            <div key={row.id} data-permissions-row={row.id} data-os-settings-uri={row.uri} style={{ display: "flex", alignItems: "center", gap: 16, padding: "12px 0", borderBottom: "1px solid var(--goat2-line, #eee)", flexWrap: "wrap" }}>
+              <div style={{ flex: "1 1 240px", minWidth: 0, display: "flex", flexDirection: "column", gap: 3 }}>
+                <div style={text(13, INK, 500)}>{row.title}</div>
+                <div style={text(12, MUTED)}>{row.description}</div>
+                {row.status ? <div style={text(12, MUTED)}>{row.status}</div> : null}
+                <code style={{ ...text(11, MUTED), fontFamily: "var(--font-mono, ui-monospace, monospace)", overflowWrap: "anywhere" }}>{row.uri}</code>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                {!hasMacOnlyOpenSystemSettings ? (
+                  <a
+                    href={row.uri}
+                    data-permissions-deeplink={row.id}
+                    style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", textDecoration: "none", ...text(12, INK, 500) }}
+                  >
+                    {t("settings.permissions.windows.openSettings")}
+                  </a>
+                ) : null}
+                {canCopyClipboard ? (
+                  <button
+                    type="button"
+                    data-permissions-copy-uri={row.id}
+                    onClick={() => copyText(row.id, row.uri)}
+                    style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}
+                  >
+                    {copiedId === row.id ? t("settings.permissions.windows.copiedUri") : t("settings.permissions.windows.copyUri")}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div data-permissions-linux="" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <p style={{ ...text(12, MUTED), margin: "0 0 6px" }}>{t("settings.permissions.linux.subtitle")}</p>
+          {linuxRows.map((row) => (
+            <div key={row.id} data-permissions-row={row.id} style={{ display: "flex", alignItems: "center", gap: 16, padding: "12px 0", borderBottom: "1px solid var(--goat2-line, #eee)", flexWrap: "wrap" }}>
+              <div style={{ flex: "1 1 240px", minWidth: 0, display: "flex", flexDirection: "column", gap: 3 }}>
+                <div style={text(13, INK, 500)}>{row.title}</div>
+                <div style={text(12, MUTED)}>{row.description}</div>
+                {row.status ? <div style={text(12, MUTED)}>{row.status}</div> : null}
+                <code data-permissions-command={row.id} style={{ ...text(11, MUTED), fontFamily: "var(--font-mono, ui-monospace, monospace)", overflowWrap: "anywhere" }}>{row.command}</code>
+              </div>
+              {canCopyClipboard ? (
+                <button
+                  type="button"
+                  data-permissions-copy-command={row.id}
+                  onClick={() => copyText(row.id, row.command)}
+                  style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", flexShrink: 0, ...text(12, INK, 500) }}
+                >
+                  {copiedId === row.id ? t("settings.computerUse.readiness.copiedCommand") : t("settings.computerUse.readiness.copyCommand")}
+                </button>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   </div>;
 }

@@ -146,6 +146,7 @@ it("keeps an unlabeled hung call stoppable until target metadata resolves, witho
   unmount = () => { act(() => root.unmount()); container.remove(); };
   await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}><PreviewSessionStack onOpenThread={() => {}} /></HostProvider>));
   expect(container.textContent).toContain("Screen activity");
+  expect(container.textContent).not.toContain("Use Stop in the thread composer to end the turn.");
   expect(container.querySelector('[aria-label="Take over"]')).toBeNull();
   expect(container.querySelector('[aria-label="Resume"]')).toBeNull();
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Stop"]')!.click());
@@ -165,32 +166,73 @@ it("keeps an unlabeled hung call stoppable until target metadata resolves, witho
 });
 
 
-it("keeps each unresolved current call stoppable after a browser call completes", async () => {
+it("suppresses duplicate unresolved fallback cards once a thread already has a resolved card, and deduplicates 4-tuple runtimeTabId browser cards", async () => {
   const at = new Date().toISOString();
   const state = emptyState();
   state.cards.t = { ...thread_card__example, id: "t", title: "Thread", activeRunId: "run", status: "running", archivedAt: null, fenced: null, machine: null } as never;
   const browser = item("t", "run", "browser-call", at, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [{ kind: "tab", label: "example.test" }] } } });
-  const desktop = item("t", "run", "desktop-call", at, { type: "dynamic_tool", toolName: "goat_screen_run" });
-  state.threads.t = { ...emptyThread("t", null), lines: [line(1, at, { type: "item.completed", runId: "run", engineLocator: null, item: browser })], running: { "desktop-call": desktop } };
-  const cursors = [{ threadId: "t", targetId: "native-app", phase: "acting", runId: "run" }];
-  expect(collectComputerUseSessions(state, cursors, Date.now()).map(c => c.kind)).toEqual(["browser", "unresolved"]);
-  state.threads.t.running["second-call"] = { ...desktop, id: "second-call" };
-  const simultaneous = collectComputerUseSessions(state, cursors, Date.now());
-  expect(simultaneous.map(c => c.kind)).toEqual(["browser", "unresolved", "unresolved"]);
-  expect(new Set(simultaneous.map(c => c.id)).size).toBe(3);
-  delete state.threads.t.running["second-call"];
-  const client = { setDocumentHidden: () => {}, getSnapshot: () => ({ state, connection: "open", computerUseState: { emergencyStopped: false } }), subscribe: () => () => {}, watchThread: () => () => {}, subscribeAgentCursor: () => () => {}, subscribeAgentCursorReset: () => () => {}, command: vi.fn().mockResolvedValue({ ok: true }), stopComputerUse: vi.fn(), resumeComputerUse: vi.fn() };
-  const snapshot = client.getSnapshot(); client.getSnapshot = () => snapshot;
+  const running = item("t", "run", "next-call", at, { type: "dynamic_tool", toolName: "goat_screen_run" });
+  state.threads.t = { ...emptyThread("t", null), lines: [line(1, at, { type: "item.completed", runId: "run", engineLocator: null, item: browser })], running: { "next-call": running } };
+  const runtimeTabId = JSON.stringify([GOAT2_ENVIRONMENT_ID, "t", null, "tab-uuid-1"]);
+  const cursors = [{ threadId: "t", targetId: runtimeTabId, label: "GOAT · example.test · acting", phase: "acting", runId: "run" }];
+  const collected = collectComputerUseSessions(state, cursors, Date.now());
+  expect(collected.map((c) => c.kind)).toEqual(["browser"]);
+  expect(collected[0]?.tabId).toBe("tab-uuid-1");
+
+  // Two simultaneous unresolved calls on a thread with NO resolved card yet collapse to at most 1 placeholder.
+  state.threads.t.lines = [];
+  state.threads.t.running["second-call"] = { ...running, id: "second-call" };
+  const noResolvedYet = collectComputerUseSessions(state, [], Date.now());
+  expect(noResolvedYet.map((c) => c.kind)).toEqual(["unresolved"]);
+
+  // Restore resolved browser card and mount stack + agentBrowserSessions + EmergencyStopCoordinator:
+  // 4-tuple runtimeTabId cursor must merge into 1 browser card and NOT arm desktop Escape stop.
+  state.threads.t = { ...emptyThread("t", null), lines: [line(1, at, { type: "item.completed", runId: "run", engineLocator: null, item: browser })], running: { "next-call": running } };
+  let onCursor: ((ev: { threadId: string; snapshot: { identity: { targetId: string; runId: string }; phase: string; label?: string } }) => void) | undefined;
+  const client = {
+    setDocumentHidden: () => {},
+    getSnapshot: () => ({ state, connection: "open", computerUseState: { emergencyStopped: false } }),
+    subscribe: () => () => {},
+    watchThread: () => () => {},
+    subscribeAgentCursor: (fn: typeof onCursor) => { onCursor = fn; return () => { onCursor = undefined; }; },
+    subscribeAgentCursorReset: () => () => {},
+    command: vi.fn().mockResolvedValue({ ok: true }),
+    stopComputerUse: vi.fn().mockResolvedValue({ ok: true }),
+    resumeComputerUse: vi.fn().mockResolvedValue({ ok: true }),
+  };
+  const snapshot = client.getSnapshot();
+  client.getSnapshot = () => snapshot;
   const container = document.createElement("div"); document.body.append(container);
   const root = createRoot(container);
-  unmount = () => { act(() => root.unmount()); container.remove(); };
-  await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}><PreviewSessionStack onOpenThread={() => {}} /></HostProvider>));
-  const unresolved = [...container.querySelectorAll("article")].find(a => a.textContent?.includes("Screen activity"))!;
-  expect(unresolved).toBeDefined();
-  expect(unresolved.textContent).not.toMatch(/escape/i);
-  expect(unresolved.querySelector('[aria-label="Take over"]')).toBeNull();
-  await act(async () => unresolved.querySelector<HTMLButtonElement>('[aria-label="Stop"]')!.click());
-  expect(client.command).toHaveBeenCalledWith({ type: "stop_thread", threadId: "t" });
+  unmount = () => {
+    act(() => root.unmount());
+    container.remove();
+    useAgentBrowserSessions.getState().close(runtimeTabId);
+  };
+  await act(async () => root.render(
+    <HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}>
+      <ComputerUseEmergencyStopCoordinator />
+      <PreviewSessionStack threadId="t" onOpenThread={() => {}} />
+    </HostProvider>,
+  ));
+  await act(async () => {
+    onCursor?.({ threadId: "t", snapshot: { identity: { targetId: runtimeTabId, runId: "run" }, phase: "acting", label: "GOAT · example.test · acting" } });
+    useAgentBrowserSessions.getState().open({
+      environmentId: GOAT2_ENVIRONMENT_ID,
+      threadId: "t",
+      tabId: "tab-uuid-1",
+      runtimeTabId,
+      url: "https://example.test/page",
+    });
+  });
+  expect(container.querySelectorAll("article")).toHaveLength(1);
+  expect(container.textContent).toContain("example.test");
+  expect(container.textContent).not.toContain("Screen activity");
+
+  // Pressing Escape must NOT trigger host-wide desktop stopComputerUse for a 4-tuple browser cursor.
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
   expect(client.stopComputerUse).not.toHaveBeenCalled();
 });
 

@@ -12035,6 +12035,37 @@
         }
       ]
     },
+    "PreviewFrameCursor": {
+      "description": "Legacy cursor position paired with a live preview frame at `captured_at`\n(v1 `PreviewSessionLegacyCursor`, `packages/contracts/src/previewSession.ts:20-24`).",
+      "properties": {
+        "phase": {
+          "$ref": "#/$defs/PreviewFrameCursorPhase"
+        },
+        "point": {
+          "$ref": "#/$defs/AgentCursorPoint"
+        },
+        "windowId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "windowId",
+        "point",
+        "phase"
+      ],
+      "type": "object"
+    },
+    "PreviewFrameCursorPhase": {
+      "description": "Legacy cursor phase paired with a live preview frame (v1 `PreviewSessionLegacyCursor`).",
+      "enum": [
+        "acting",
+        "resting"
+      ],
+      "type": "string"
+    },
     "PreviewFrameEvent": {
       "description": "One live preview update on a `subscribe_preview_frames` subscription.\nMatches v1 `PreviewSessionFrameEvent` (`packages/contracts/src/previewSession.ts:159-186`).",
       "oneOf": [
@@ -12053,6 +12084,14 @@
               "maximum": 9007199254740991,
               "minimum": 0,
               "type": "integer"
+            },
+            "cursor": {
+              "$ref": "#/$defs/PreviewFrameCursor",
+              "description": "Optional legacy cursor position paired with this frame at `captured_at`."
+            },
+            "cursorState": {
+              "$ref": "#/$defs/AgentCursorSnapshot",
+              "description": "Optional full agent cursor snapshot paired with this frame at `captured_at`."
             },
             "data": {
               "description": "Base64-encoded JPEG image bytes (decoded <= 256 KiB).",
@@ -12097,6 +12136,13 @@
               "format": "uint32",
               "maximum": 960,
               "minimum": 1,
+              "type": "integer"
+            },
+            "windowId": {
+              "description": "Optional captured desktop window identifier for multi-card frame-cursor pairing.",
+              "format": "uint64",
+              "maximum": 9007199254740991,
+              "minimum": 0,
               "type": "integer"
             }
           },

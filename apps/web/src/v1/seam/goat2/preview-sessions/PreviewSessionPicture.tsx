@@ -7,7 +7,7 @@ import {
   type PreviewFrameNoPicture,
 } from "@goat2/contracts-rs";
 import { GlobeIcon, LockIcon, MonitorIcon, MousePointerClickIcon } from "../../../components/solar/index.tsx";
-import { useWebT } from "../../../../i18n/index.ts";
+import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useAssetUrls } from "../../assets/assetUrls.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -48,6 +48,14 @@ const REASON_KEY: Record<Exclude<PreviewFrameNoPicture, "private">, `previewSess
   captureFailed: "previewSessions.reason.captureFailed",
 };
 
+function reasonTranslationKey(reason: Exclude<PreviewFrameNoPicture, "private">): WebTranslationKey {
+  if (reason === "screenRecordingNotGranted") {
+    const desktopPlatform = typeof window !== "undefined" ? window.goat2Desktop?.platform : undefined;
+    if (desktopPlatform === "win32") return "previewSessions.reason.screenRecordingNotGrantedWindows";
+    if (desktopPlatform === "linux") return "previewSessions.reason.screenRecordingNotGrantedLinux";
+  }
+  return REASON_KEY[reason];
+}
 function useFrameStale(frame: LiveFrame | null): boolean {
   const [staleFrame, setStaleFrame] = useState<LiveFrame | null>(null);
   const alreadyStale = frame !== null && (frame.ageMs ?? 0) > PREVIEW_FRAME_STALE_MS;
@@ -96,11 +104,21 @@ export function Placeholder({ icon, text, dimmed }: { readonly icon: keyof typeo
 }
 
 /**
- * `agentCursor`: draw the card's run's app cursor over the live picture (v1 PreviewSessionThumbnail.tsx:262-268). The
- * host's app cursor names a window, not the card's app, so the stack asks for it only on a thread's one live app card;
- * a card without its run draws none.
+ * `agentCursor`: draw the card's run's app cursor over the live picture (v1 PreviewSessionThumbnail.tsx:262-268).
+ * Pairs `frame.cursorState` / `frame.cursor` directly when carried on the frame, or falls back to the window-scoped
+ * live cursor stream with `cursorAt < capturedAt` freshness checking so multi-card live frames work accurately.
  */
-export function PreviewSessionPicture({ card, stopped = false, agentCursor = false }: { readonly card: PreviewCard; readonly stopped?: boolean; readonly agentCursor?: boolean }) {
+export function PreviewSessionPicture({
+  card,
+  stopped = false,
+  agentCursor = false,
+  allowUnscopedCursor = true,
+}: {
+  readonly card: PreviewCard;
+  readonly stopped?: boolean;
+  readonly agentCursor?: boolean;
+  readonly allowUnscopedCursor?: boolean;
+}) {
   const t = useWebT();
   const client = useOptionalHostClient();
   const visible = useDocumentVisible();
@@ -134,14 +152,21 @@ export function PreviewSessionPicture({ card, stopped = false, agentCursor = fal
     || (sameCardMemory !== null && sameCardMemory.disconnectEpoch !== disconnectEpoch)
     || (currentLive === null && wasPreviewCardDisconnected(card.id));
   const liveNow = disconnected ? null : currentLive;
-  if (reason === "private") {
-    markPreviewCardPrivate(card.id);
-  } else if (disconnected && (sameCardMemory?.lastLive !== null || currentLive !== null)) {
-    markPreviewCardDisconnected(card.id);
-  } else if (liveNow !== null) {
-    clearPreviewCardPrivate(card.id);
-    clearPreviewCardDisconnected(card.id);
-  }
+  const shouldMarkPrivate = reason === "private";
+  const shouldMarkDisconnected =
+    !shouldMarkPrivate && disconnected && (sameCardMemory?.lastLive !== null || currentLive !== null);
+  const shouldClearMarkers = !shouldMarkPrivate && !shouldMarkDisconnected && liveNow !== null;
+  // oxlint-disable-next-line goat/react-effect-budget -- persists card privacy/disconnect markers outside render for StrictMode safety
+  useEffect(() => {
+    if (shouldMarkPrivate) {
+      markPreviewCardPrivate(card.id);
+    } else if (shouldMarkDisconnected) {
+      markPreviewCardDisconnected(card.id);
+    } else if (shouldClearMarkers) {
+      clearPreviewCardPrivate(card.id);
+      clearPreviewCardDisconnected(card.id);
+    }
+  }, [card.id, shouldMarkPrivate, shouldMarkDisconnected, shouldClearMarkers]);
   // Clear retained JPEGs on document hide, WS disconnect/teardown, or Private lock so pre-hide
   // or pre-disconnect pixels never resurrect when a card stops or reconnects before a fresh frame.
   const nextLastLive = !visible || reason === "private" || disconnected
@@ -193,8 +218,18 @@ export function PreviewSessionPicture({ card, stopped = false, agentCursor = fal
             data-live-frame="true"
             className={`size-full object-contain ${isStopped ? "opacity-50 grayscale" : ""}`}
           />
-          {agentCursor && liveNow !== null && !isStopped && card.kind === "desktop" && card.threadId && card.runId ? (
-            <AppPictureAgentCursor threadId={card.threadId} runId={card.runId} />
+          {agentCursor &&
+          liveNow !== null &&
+          !isStopped &&
+          card.kind === "desktop" &&
+          card.threadId &&
+          (card.runId || liveFrame?.cursorState || liveFrame?.cursor) ? (
+            <AppPictureAgentCursor
+              threadId={card.threadId}
+              runId={card.runId ?? ""}
+              frame={liveFrame}
+              allowUnscopedFallback={allowUnscopedCursor && Boolean(card.runId)}
+            />
           ) : null}
         </FittedScreen>
         {stale ? (
@@ -211,17 +246,23 @@ export function PreviewSessionPicture({ card, stopped = false, agentCursor = fal
 
   // Actionable live-capture refusals replace the placeholder with v1's exact explanation.
   if (reason !== undefined && reason !== "unsupported" && reason !== "windowUnknown") {
-    return <Placeholder icon="monitor" text={isStopped ? undefined : t(REASON_KEY[reason])} dimmed={isStopped} />;
+    return <Placeholder icon="monitor" text={isStopped ? undefined : t(reasonTranslationKey(reason))} dimmed={isStopped} />;
   }
 
   // Once a card has been private or its live WebSocket tore down, never fall back to a stale
   // screen-cell image until a fresh non-private live frame arrives.
   if (!nextHadPrivate && !nextDisconnected && fallbackSrc) {
-    return <img src={fallbackSrc} alt={card.target} className="h-full w-full object-contain" />;
+    return (
+      <img
+        src={fallbackSrc}
+        alt={card.target}
+        className={`h-full w-full object-contain ${isStopped ? "opacity-50 grayscale" : ""}`}
+      />
+    );
   }
 
   if (reason !== undefined) {
-    return <Placeholder icon="monitor" text={isStopped ? undefined : t(REASON_KEY[reason])} dimmed={isStopped} />;
+    return <Placeholder icon="monitor" text={isStopped ? undefined : t(reasonTranslationKey(reason))} dimmed={isStopped} />;
   }
 
   if (nextHadPrivate) {

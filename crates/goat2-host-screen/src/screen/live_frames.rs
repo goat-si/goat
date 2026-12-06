@@ -1029,6 +1029,9 @@ fn validate_live_frame_value(
         data: data.to_owned(),
         captured_at: Some(captured_at),
         age_ms: Some(age_ms),
+        cursor: None,
+        cursor_state: None,
+        window_id: None,
     })
 }
 

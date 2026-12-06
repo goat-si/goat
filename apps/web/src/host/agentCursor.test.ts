@@ -5,6 +5,8 @@ import type { ConnectionState, Transport } from "./transport.ts";
 import type { ClientFrame, HostFrame } from "./wire.ts";
 import { noteBrowserOwner, notePersonInput, reloadPersonHoldsForTests, usePersonHeldBrowserTabs } from "../v1/seam/goat2/browser/personHold.ts";
 import {
+  extractBrowserTabIdFromCursorTargetId,
+  extractRuntimeTabId,
   isBrowserTabCursorTargetId,
   isDesktopComputerUseCursor,
   selectPrimaryDesktopAgentCursor,
@@ -45,6 +47,24 @@ class ScriptedTransport implements Transport {
 
 describe("HostClient multi-target agent_cursor tracking & desktop cursor selection", () => {
   it("classifies browser tab vs desktop CUA cursor targets and prioritizes active desktop phases", () => {
+    const runtimeTuple = JSON.stringify(["goat2-local", "thread-1", null, "12345678-1234-1234-1234-123456789abc"]);
+    const runtimeWithEpoch = JSON.stringify(["tab", "thread-1", "epoch-7", "tab-42"]);
+    expect(extractRuntimeTabId(runtimeTuple)).toBe("12345678-1234-1234-1234-123456789abc");
+    expect(extractRuntimeTabId(runtimeWithEpoch)).toBe("tab-42");
+    expect(extractRuntimeTabId('["only","three",null]')).toBeNull();
+    expect(extractRuntimeTabId('["env","thread",123,"tab"]')).toBeNull();
+    expect(extractRuntimeTabId('["env","thread",null,""]')).toBeNull();
+    expect(extractRuntimeTabId("[not-json")).toBeNull();
+
+    expect(extractBrowserTabIdFromCursorTargetId(runtimeTuple)).toBe("12345678-1234-1234-1234-123456789abc");
+    expect(extractBrowserTabIdFromCursorTargetId("tab:tab-9")).toBe("tab-9");
+    expect(extractBrowserTabIdFromCursorTargetId("12345678-1234-1234-1234-123456789abc")).toBe(
+      "12345678-1234-1234-1234-123456789abc",
+    );
+    expect(extractBrowserTabIdFromCursorTargetId("desktop:Notes")).toBeNull();
+
+    expect(isBrowserTabCursorTargetId(runtimeTuple)).toBe(true);
+    expect(isBrowserTabCursorTargetId(runtimeWithEpoch)).toBe(true);
     expect(isBrowserTabCursorTargetId("tab:1")).toBe(true);
     expect(isBrowserTabCursorTargetId("browser:main")).toBe(true);
     expect(isBrowserTabCursorTargetId("webview:2")).toBe(true);
@@ -67,6 +87,8 @@ describe("HostClient multi-target agent_cursor tracking & desktop cursor selecti
       ...extra,
     });
 
+    expect(isDesktopComputerUseCursor(mkSnap(runtimeTuple, "acting"))).toBe(false);
+    expect(isDesktopComputerUseCursor(mkSnap(runtimeWithEpoch, "moving"))).toBe(false);
     expect(isDesktopComputerUseCursor(mkSnap("tab:1", "moving"))).toBe(false);
     expect(isDesktopComputerUseCursor(mkSnap("desktop:Notes", "resting"))).toBe(false);
     expect(isDesktopComputerUseCursor(mkSnap("desktop:Notes", "hidden"))).toBe(false);
@@ -77,8 +99,10 @@ describe("HostClient multi-target agent_cursor tracking & desktop cursor selecti
     const acting = mkSnap("desktop:Notes", "acting");
     const needsYou = mkSnap("desktop:Calendar", "yielded", { needsYou: true });
     const browser = mkSnap("tab:1", "moving");
+    const runtimeBrowser = mkSnap(runtimeTuple, "acting");
 
-    expect(selectPrimaryDesktopAgentCursor([browser, yielded])?.identity.targetId).toBe("desktop:Safari");
+    expect(selectPrimaryDesktopAgentCursor([runtimeBrowser])).toBeNull();
+    expect(selectPrimaryDesktopAgentCursor([runtimeBrowser, browser, yielded])?.identity.targetId).toBe("desktop:Safari");
     expect(selectPrimaryDesktopAgentCursor([yielded, locked])?.identity.targetId).toBe("desktop:Mail");
     expect(selectPrimaryDesktopAgentCursor([locked, acting, yielded])?.identity.targetId).toBe("desktop:Notes");
     expect(selectPrimaryDesktopAgentCursor([acting, needsYou])?.identity.targetId).toBe("desktop:Calendar");

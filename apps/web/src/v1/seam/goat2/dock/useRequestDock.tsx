@@ -740,6 +740,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
                 actionLabel: cuaApprovalMeta.actionLabel,
                 detail: cuaApprovalMeta.detail,
                 allowAlways: cuaApprovalMeta.allowAlways,
+                ...(cuaApprovalMeta.inputMode !== undefined ? { inputMode: cuaApprovalMeta.inputMode } : {}),
                 pendingCount: queue.length > 1 ? 1 : dock.approvals.length,
               }}
               disabled={disabled}

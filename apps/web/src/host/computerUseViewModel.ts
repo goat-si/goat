@@ -8,6 +8,11 @@ import type {
 } from "@goat2/contracts-rs";
 import type { DesktopPermissionGuideTarget } from "../env.d.ts";
 import { getWebLocale, webT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
+import type {
+  ComputerUsePermissionsPayload,
+  PlatformPreflightItem,
+  PlatformPreflightStatus,
+} from "./computerUsePermissions.ts";
 import type { CommandBody, CommandResult } from "./wire.ts";
 
 export type ComputerUsePlatformKind = "macos" | "linux" | "windows" | "unknown";
@@ -107,6 +112,10 @@ export interface ComputerUseHelperStatusView {
   readonly enabled: boolean | null;
   readonly needsRestart: boolean;
   readonly diagnosticReason: string | null;
+  readonly displayServer: string | null;
+  readonly inputMode: "background" | "foreground_only" | "mixed" | null;
+  readonly driverVersion: string | null;
+  readonly preflightItems: ReadonlyArray<PlatformPreflightItem>;
   readonly healthLabel: string;
   readonly healthTone: ComputerUseHealthTone;
   readonly statusSummary: string;
@@ -115,6 +124,8 @@ export interface ComputerUseHelperStatusView {
 }
 
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u;
+const WINDOWS_DRIVE_PATH_PATTERN = /^[A-Za-z]:[\\/]/;
+const WINDOWS_FORBIDDEN_PATH_CHARS = /[<>"|?*]/;
 const HELPER_UNREACHABLE_HINT =
   /helper\s+(?:did\s+not|didn't)\s+(?:answer|respond)|helper[_\s-]+unreachable|helper\s+timed\s*out|no\s+response\s+from\s+(?:the\s+)?helper/i;
 
@@ -140,16 +151,36 @@ export function isHelperUnreachable(permissions: ComputerUsePermissions | null):
   return HELPER_UNREACHABLE_HINT.test(diagnostic) || HELPER_UNREACHABLE_HINT.test(nextStep);
 }
 
-/**
- * Validates a local path before offering "Show in Finder".
- * Mirrors desktop `externalLauncher.ts` safety checks (absolute POSIX path, no UNC/flag prefix, no control chars).
- */
-export function isSafeRevealPath(value: string | null | undefined): value is string {
-  if (typeof value !== "string") return false;
-  if (value.length === 0 || CONTROL_CHAR_PATTERN.test(value)) return false;
+function isSafePosixRevealPath(value: string): boolean {
   if (!value.startsWith("/") || value.startsWith("//") || value.startsWith("-")) return false;
   if (value.split("/").includes("..")) return false;
   return true;
+}
+
+function isSafeWindowsRevealPath(value: string): boolean {
+  if (!WINDOWS_DRIVE_PATH_PATTERN.test(value)) return false;
+  // Reject UNC-like prefixes, alternate data streams (extra colons after drive letter), and shell/reserved chars.
+  const rest = value.slice(2);
+  if (rest.includes(":") || WINDOWS_FORBIDDEN_PATH_CHARS.test(rest)) return false;
+  if (rest.split(/[\\/]/).includes("..")) return false;
+  return true;
+}
+
+/**
+ * Validates a local file path before offering "Show in Finder / Explorer / Files".
+ * Accepts safe absolute POSIX paths (`/...`) and Windows drive paths (`C:\...` / `C:/...`),
+ * rejecting UNC paths (`//...`, `\\...`), relative paths, flag prefixes, traversal (`..`),
+ * control characters, and Windows reserved/shell metacharacters.
+ */
+export function isSafeRevealPath(
+  value: string | null | undefined,
+  platform?: ComputerUsePlatformKind,
+): value is string {
+  if (typeof value !== "string") return false;
+  if (value.length === 0 || CONTROL_CHAR_PATTERN.test(value)) return false;
+  if (platform === "windows") return isSafeWindowsRevealPath(value);
+  if (platform === "macos" || platform === "linux") return isSafePosixRevealPath(value);
+  return isSafePosixRevealPath(value) || isSafeWindowsRevealPath(value);
 }
 
 /**
@@ -161,12 +192,12 @@ export function resolvePermissionGuideTarget(
   permissions: ComputerUsePermissions | null,
 ): DesktopPermissionGuideTarget | undefined {
   const helperPath = readTrimmedString(permissions?.helperPath);
-  if (isSafeRevealPath(helperPath) && helperPath.endsWith(".app")) {
+  if (isSafeRevealPath(helperPath, "macos") && helperPath.endsWith(".app")) {
     const name = readTrimmedString(permissions?.grantee?.name);
     return name ? { bundlePath: helperPath, name } : { bundlePath: helperPath };
   }
   const showInFinderPath = readTrimmedString(permissions?.showInFinderPath);
-  if (isSafeRevealPath(showInFinderPath) && showInFinderPath.endsWith(".app")) {
+  if (isSafeRevealPath(showInFinderPath, "macos") && showInFinderPath.endsWith(".app")) {
     const name = readTrimmedString(permissions?.grantee?.name);
     return name ? { bundlePath: showInFinderPath, name } : { bundlePath: showInFinderPath };
   }
@@ -290,8 +321,15 @@ function deriveHealth(
   readinessKind: ComputerUseReadinessKind,
   permissions: ComputerUsePermissions | null,
   capability: boolean | null | undefined,
+  permissionsError: string | null,
   locale: WebLocale,
 ): { label: string; tone: ComputerUseHealthTone } {
+  if (permissions === null && permissionsError) {
+    return { label: webT("settings.computerUse.health.checkFailed", undefined, locale), tone: "danger" };
+  }
+  if (permissions === null && capability === null) {
+    return { label: webT("settings.computerUse.status.hostOffline", undefined, locale), tone: "muted" };
+  }
   switch (readinessKind) {
     case "disabled":
       return { label: webT("settings.computerUse.health.disabled", undefined, locale), tone: "muted" };
@@ -320,21 +358,60 @@ function deriveHealth(
   }
 }
 
+/**
+ * Resolves the status badge for an individual permission row (Accessibility / Screen Recording)
+ * so check failures and offline hosts are surfaced distinctly instead of misleading "Not granted" / "Not checked yet".
+ */
+export function deriveComputerUseGrantStatus(
+  value: ComputerUsePermissions["accessibility"] | undefined,
+  context?: {
+    readonly permissionsError?: string | null;
+    readonly capability?: boolean | null;
+  },
+): {
+  readonly labelKey: WebTranslationKey;
+  readonly tone: ComputerUseHealthTone;
+} {
+  if (value === "granted") return { labelKey: "settings.computerUse.grant.allowed", tone: "ready" };
+  if (value === "missing") return { labelKey: "settings.computerUse.grant.notAllowed", tone: "warn" };
+  if (value === undefined && readTrimmedString(context?.permissionsError) !== null) {
+    return { labelKey: "settings.computerUse.health.checkFailed", tone: "danger" };
+  }
+  if (value === undefined && context?.capability === null) {
+    return { labelKey: "settings.computerUse.status.hostOffline", tone: "muted" };
+  }
+  return { labelKey: "settings.permissions.grant.unknown", tone: "muted" };
+}
+
 function deriveStatusSummary(input: {
   readonly readinessKind: ComputerUseReadinessKind;
   readonly isSharedHelper: boolean;
   readonly needsRestart: boolean;
+  readonly platform: ComputerUsePlatformKind;
+  readonly capability: boolean | null | undefined;
+  readonly permissionsError: string | null;
+  readonly hasPermissions: boolean;
   readonly locale: WebLocale;
 }): string {
-  const { locale } = input;
+  const { locale, platform } = input;
+  if (!input.hasPermissions && input.permissionsError) {
+    return webT("settings.computerUse.summary.checkFailed", undefined, locale);
+  }
+  if (!input.hasPermissions && input.capability === null) {
+    return webT("settings.computerUse.summary.hostOffline", undefined, locale);
+  }
   if (input.readinessKind === "disabled") {
     return webT("settings.computerUse.summary.disabled", undefined, locale);
   }
   if (input.readinessKind === "helper_unreachable") {
-    return webT("settings.computerUse.summary.unreachable", undefined, locale);
+    return platform === "windows" || platform === "linux"
+      ? webT("settings.computerUse.summary.unreachableGeneric", undefined, locale)
+      : webT("settings.computerUse.summary.unreachable", undefined, locale);
   }
   if (input.needsRestart) {
-    return webT("settings.computerUse.summary.restart", undefined, locale);
+    return platform === "windows" || platform === "linux"
+      ? webT("settings.computerUse.summary.restartGeneric", undefined, locale)
+      : webT("settings.computerUse.summary.restart", undefined, locale);
   }
   if (input.readinessKind === "ready") {
     return input.isSharedHelper
@@ -342,12 +419,24 @@ function deriveStatusSummary(input: {
       : webT("settings.computerUse.summary.ready", undefined, locale);
   }
   if (input.readinessKind === "permission_missing") {
+    if (platform === "windows") {
+      return webT("settings.computerUse.summary.permissionMissingWindows", undefined, locale);
+    }
+    if (platform === "linux") {
+      return webT("settings.computerUse.summary.permissionMissingLinux", undefined, locale);
+    }
     return webT("settings.computerUse.summary.permissionMissing", undefined, locale);
   }
   if (input.readinessKind === "identity_unverified") {
     return webT("settings.computerUse.summary.identityUnverified", undefined, locale);
   }
   if (input.readinessKind === "driver_unavailable") {
+    if (platform === "windows") {
+      return webT("settings.computerUse.summary.driverUnavailableWindows", undefined, locale);
+    }
+    if (platform === "linux") {
+      return webT("settings.computerUse.summary.driverUnavailableLinux", undefined, locale);
+    }
     return webT("settings.computerUse.summary.driverUnavailable", undefined, locale);
   }
   return webT("settings.computerUse.summary.waiting", undefined, locale);
@@ -362,11 +451,26 @@ export function deriveComputerUseHelperStatus(
     readonly capability?: boolean | null;
     /** Authoritative master toggle override (from HostSettings.computerUseEnabled) when available. */
     readonly enabled?: boolean | null;
+    /** Active target platform when known, used to avoid macOS copy leaks on Windows/Linux. */
+    readonly platform?: ComputerUsePlatformKind;
+    /** Latest permissions poll error, if any. */
+    readonly permissionsError?: string | null;
     /** Language of the labels; defaults to the active web language. */
     readonly locale?: WebLocale;
   },
 ): ComputerUseHelperStatusView {
   const locale = options?.locale ?? getWebLocale();
+  const extended = permissions as ComputerUsePermissionsPayload | null;
+  const resolvedPlatform: ComputerUsePlatformKind =
+    options?.platform ??
+    (permissions?.platform === "windows"
+      ? "windows"
+      : permissions?.platform === "linux"
+        ? "linux"
+        : permissions?.platform === "macos"
+          ? "macos"
+          : "unknown");
+  const permissionsError = readTrimmedString(options?.permissionsError);
   const name = readTrimmedString(permissions?.grantee?.name);
   const bundleId = readTrimmedString(permissions?.grantee?.bundleId);
 
@@ -383,13 +487,21 @@ export function deriveComputerUseHelperStatus(
     typeof options?.enabled === "boolean" ? options.enabled : permissionsEnabled;
   const needsRestart = permissions?.needsRestart === true;
   const diagnosticReason = readTrimmedString(permissions?.diagnosticReason);
+  const displayServer = readTrimmedString(extended?.displayServer);
+  const rawInputMode = extended?.inputMode;
+  const inputMode: "background" | "foreground_only" | "mixed" | null =
+    rawInputMode === "background" || rawInputMode === "foreground_only" || rawInputMode === "mixed"
+      ? rawInputMode
+      : null;
+  const driverVersion = readTrimmedString(extended?.driverVersion ?? undefined);
+  const preflightItems = Array.isArray(extended?.preflightItems) ? extended.preflightItems : [];
 
   const fromContract = classifySourceFromContract(permissions?.helperSource);
   const fromGrantee = classifySourceFromGrantee(name, bundleId);
   const source = fromContract ? fromContract.source : fromGrantee.source;
   const sourceBadge = fromContract
     ? webT(fromContract.badge, undefined, locale)
-    : permissions === null && options?.capability !== false
+    : permissions === null && options?.capability === true && !permissionsError
       ? webT("settings.computerUse.source.checking", undefined, locale)
       : webT(fromGrantee.badge, undefined, locale);
   const isSharedHelper = fromContract ? fromContract.isSharedHelper : fromGrantee.isSharedHelper;
@@ -398,11 +510,15 @@ export function deriveComputerUseHelperStatus(
   const readinessKind = deriveReadinessKind(permissions, options?.capability, effectiveEnabled);
   const helperUnreachable = readinessKind === "helper_unreachable";
   const permissionMissing = readinessKind === "permission_missing";
-  const health = deriveHealth(readinessKind, permissions, options?.capability, locale);
+  const health = deriveHealth(readinessKind, permissions, options?.capability, permissionsError, locale);
   const statusSummary = deriveStatusSummary({
     readinessKind,
     isSharedHelper,
     needsRestart,
+    platform: resolvedPlatform,
+    capability: options?.capability,
+    permissionsError,
+    hasPermissions: permissions !== null,
     locale,
   });
 
@@ -421,6 +537,10 @@ export function deriveComputerUseHelperStatus(
     enabled: permissionsEnabled,
     needsRestart,
     diagnosticReason,
+    displayServer,
+    inputMode,
+    driverVersion,
+    preflightItems,
     healthLabel: health.label,
     healthTone: health.tone,
     statusSummary,
@@ -477,6 +597,140 @@ export function cuaWaitingHint(input: {
   return input.isHelperApp
     ? webT("settings.computerUse.waitingHint.helperApp", { name: input.name }, locale)
     : webT("settings.computerUse.waitingHint.app", { name: input.name }, locale);
+}
+
+export interface PlatformReadinessChecklist {
+  readonly items: ReadonlyArray<PlatformPreflightItem>;
+  readonly tips: ReadonlyArray<string>;
+}
+
+function grantToPreflightStatus(
+  grant: ComputerUsePermissions["accessibility"] | undefined,
+  state: ComputerUsePermissions["state"] | undefined,
+): PlatformPreflightStatus {
+  if (grant === "granted") return "ready";
+  if (grant === "missing") return "action_needed";
+  if (state === "ready") return "ready";
+  if (state === "driver_unavailable") return "unavailable";
+  return "waiting";
+}
+
+/**
+ * Derives structured Windows or Linux readiness items and troubleshooting tips from host permissions.
+ * Prefers host-supplied `preflightItems` when available and falls back to accurate OS-specific checks
+ * covering Windows (Session 0, UI Automation, UAC, UIPI, Smart App Control) and Linux
+ * (X11/XWayland/Wayland, AT-SPI, desktop portal, compositor, foreground input).
+ */
+export function derivePlatformReadinessChecklist(
+  platform: "windows" | "linux",
+  permissions: ComputerUsePermissions | null,
+  locale: WebLocale = getWebLocale(),
+): PlatformReadinessChecklist {
+  const extended = permissions as ComputerUsePermissionsPayload | null;
+  const hostItems = Array.isArray(extended?.preflightItems) && extended.preflightItems.length > 0
+    ? extended.preflightItems
+    : null;
+
+  if (platform === "windows") {
+    const diagText = `${permissions?.diagnosticReason ?? ""} ${permissions?.nextStep ?? ""}`;
+    const isSession0 = /session\s*0/i.test(diagText);
+    const isUac = /\buac\b|secure[\s_-]?desktop|winlogon/i.test(diagText);
+    const items: ReadonlyArray<PlatformPreflightItem> = hostItems ?? [
+      {
+        id: "session",
+        status: isSession0
+          ? "unavailable"
+          : isUac
+            ? "waiting"
+            : permissions?.state === "ready"
+              ? "ready"
+              : permissions?.state === "driver_unavailable"
+                ? "unavailable"
+                : "waiting",
+        title: webT("settings.computerUse.windows.sessionTitle", undefined, locale),
+        detail: webT("settings.computerUse.windows.sessionDetail", undefined, locale),
+      },
+      {
+        id: "uia_helper",
+        status: permissions?.state === "driver_unavailable"
+          ? "unavailable"
+          : grantToPreflightStatus(permissions?.accessibility, permissions?.state),
+        title: webT("settings.computerUse.windows.uiaTitle", undefined, locale),
+        detail: webT("settings.computerUse.windows.uiaDetail", undefined, locale),
+      },
+      {
+        id: "capture",
+        status: grantToPreflightStatus(permissions?.screenRecording, permissions?.state),
+        title: webT("settings.computerUse.windows.captureTitle", undefined, locale),
+        detail: webT("settings.computerUse.windows.captureDetail", undefined, locale),
+      },
+      {
+        id: "input",
+        status: extended?.inputMode === "background" ? "ready" : "limited",
+        title: webT("settings.computerUse.windows.inputTitle", undefined, locale),
+        detail: webT("settings.computerUse.windows.inputDetail", undefined, locale),
+      },
+    ];
+    return {
+      items,
+      tips: [
+        webT("settings.computerUse.windows.tipUac", undefined, locale),
+        webT("settings.computerUse.windows.tipUipi", undefined, locale),
+        webT("settings.computerUse.windows.tipSession0", undefined, locale),
+        webT("settings.computerUse.windows.tipSmartAppControl", undefined, locale),
+      ],
+    };
+  }
+
+  const diagText = `${permissions?.diagnosticReason ?? ""} ${permissions?.nextStep ?? ""}`;
+  const isHeadless = extended?.displayServer === "headless" || /headless|no\s+display|xdg_runtime_dir/i.test(diagText);
+  const atspiStatus = grantToPreflightStatus(permissions?.accessibility, permissions?.state);
+  const captureStatus = grantToPreflightStatus(permissions?.screenRecording, permissions?.state);
+  const items: ReadonlyArray<PlatformPreflightItem> = hostItems ?? [
+    {
+      id: "display_server",
+      status: isHeadless
+        ? "action_needed"
+        : permissions?.state === "ready"
+          ? "ready"
+          : permissions?.state === "driver_unavailable"
+            ? "unavailable"
+            : "waiting",
+      title: webT("settings.computerUse.linux.sessionTitle", undefined, locale),
+      detail: webT("settings.computerUse.linux.sessionDetail", undefined, locale),
+    },
+    {
+      id: "atspi",
+      status: atspiStatus,
+      title: webT("settings.computerUse.linux.atspiTitle", undefined, locale),
+      detail: webT("settings.computerUse.linux.atspiDetail", undefined, locale),
+      copyCommand: "gsettings set org.gnome.desktop.interface toolkit-accessibility true",
+    },
+    {
+      id: "capture",
+      status: captureStatus,
+      title: webT("settings.computerUse.linux.captureTitle", undefined, locale),
+      detail: webT("settings.computerUse.linux.captureDetail", undefined, locale),
+      ...(extended?.displayServer === "x11"
+        ? { copyCommand: "setsid xcompmgr >/dev/null 2>&1 &" }
+        : {}),
+    },
+    {
+      id: "input",
+      status: extended?.inputMode === "background" ? "ready" : "limited",
+      title: webT("settings.computerUse.linux.inputTitle", undefined, locale),
+      detail: webT("settings.computerUse.linux.inputDetail", undefined, locale),
+    },
+  ];
+  return {
+    items,
+    tips: [
+      webT("settings.computerUse.linux.tipAtspi", undefined, locale),
+      webT("settings.computerUse.linux.tipWaylandPortal", undefined, locale),
+      webT("settings.computerUse.linux.tipGnomeWinrects", undefined, locale),
+      webT("settings.computerUse.linux.tipX11Compositor", undefined, locale),
+    ],
+  };
 }
 
 /** Non-macOS platform guidance for Linux, Windows, and browser sessions. */

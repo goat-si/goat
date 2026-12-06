@@ -2,10 +2,11 @@
 
 use goat2_contracts::screen_relay::{ScreenRelayTabId, ScreenTabRef, ScreenTabRequest};
 use goat2_contracts::{
-    ClientFrame, HostFrame, LiveViewControlState, LiveViewController, LiveViewHistoryDirection,
+    AgentCursorOwner, AgentCursorPhase, AgentCursorPoint, AgentCursorSnapshot, ClientFrame,
+    HostFrame, LiveViewControlState, LiveViewController, LiveViewHistoryDirection,
     LiveViewInputEvent, LiveViewInputText, LiveViewKeyAction, LiveViewMouseAction,
-    LiveViewMouseButton, PreviewFrameEvent, PreviewFrameMime, PreviewFrameNoPicture,
-    PreviewFrameSurface, ThreadId, codegen, limits,
+    LiveViewMouseButton, PreviewFrameCursor, PreviewFrameCursorPhase, PreviewFrameEvent,
+    PreviewFrameMime, PreviewFrameNoPicture, PreviewFrameSurface, RunId, ThreadId, codegen, limits,
 };
 use serde_json::json;
 
@@ -171,6 +172,9 @@ fn preview_frame_host_events_match_v1_wire_shapes() {
             data: "/9j/4AAQ".into(),
             captured_at: Some(1_700_000_000_000),
             age_ms: Some(18),
+            cursor: None,
+            cursor_state: None,
+            window_id: None,
         },
     };
     let wire = serde_json::to_value(&frame).expect("serialize");
@@ -222,8 +226,8 @@ fn preview_frame_host_events_match_v1_wire_shapes() {
         assert_eq!(decoded, unavailable);
     }
 
-    // Absent-only frame timing fields reject explicit null to match the generated schema.
-    for key in ["capturedAt", "ageMs"] {
+    // Absent-only frame timing and paired cursor fields reject explicit null to match the generated schema.
+    for key in ["capturedAt", "ageMs", "cursor", "cursorState", "windowId"] {
         let mut bad = json!({
             "type": "preview_frame",
             "subId": "pf-1",
@@ -243,6 +247,60 @@ fn preview_frame_host_events_match_v1_wire_shapes() {
             "event.{key}: null must be rejected"
         );
     }
+
+    // Additive paired cursor, cursorState, and windowId round-trip cleanly and validate against schema.
+    let paired = HostFrame::PreviewFrame {
+        sub_id: "pf-2".into(),
+        thread_id: ThreadId::new("t-1"),
+        event: PreviewFrameEvent::Frame {
+            seq: 8,
+            width: 480,
+            height: 300,
+            viewport_width: None,
+            viewport_height: None,
+            mime: PreviewFrameMime::ImageJpeg,
+            data: "/9j/4AAQ".into(),
+            captured_at: Some(1_700_000_000_500),
+            age_ms: Some(12),
+            cursor: Some(PreviewFrameCursor {
+                window_id: 42,
+                point: AgentCursorPoint { fx: 0.25, fy: 0.75 },
+                phase: PreviewFrameCursorPhase::Acting,
+            }),
+            cursor_state: Some(AgentCursorSnapshot {
+                identity: AgentCursorOwner {
+                    environment_id: "local".into(),
+                    run_id: RunId::new("run-1"),
+                    turn_id: "turn-1".into(),
+                    target_id: "window:42".into(),
+                    generation: 2,
+                    sequence: 5,
+                },
+                phase: AgentCursorPhase::Acting,
+                point: Some(AgentCursorPoint { fx: 0.25, fy: 0.75 }),
+                label: Some("Notes".into()),
+                needs_you: Some(false),
+            }),
+            window_id: Some(42),
+        },
+    };
+    let paired_wire = serde_json::to_value(&paired).expect("serialize paired frame");
+    assert_eq!(paired_wire["event"]["windowId"], 42);
+    assert_eq!(paired_wire["event"]["cursor"]["windowId"], 42);
+    assert_eq!(paired_wire["event"]["cursor"]["phase"], "acting");
+    assert_eq!(
+        paired_wire["event"]["cursorState"]["identity"]["targetId"],
+        "window:42"
+    );
+    let host_validator =
+        jsonschema::validator_for(&codegen::schema_value::<HostFrame>()).expect("host schema");
+    assert!(
+        host_validator.is_valid(&paired_wire),
+        "schema rejected paired frame: {paired_wire}"
+    );
+    let paired_back: HostFrame =
+        serde_json::from_value(paired_wire).expect("deserialize paired frame");
+    assert_eq!(paired_back, paired);
 }
 
 #[test]

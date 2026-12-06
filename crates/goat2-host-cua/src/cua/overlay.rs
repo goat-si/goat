@@ -15,10 +15,14 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use goat2_contracts::{AgentCursorOwner, AgentCursorPhase, AgentCursorPoint, ThreadId};
+use goat2_contracts::{
+    AgentCursorOwner, AgentCursorPhase, AgentCursorPoint, AgentCursorSnapshot, PreviewFrameCursor,
+    PreviewFrameCursorPhase, ThreadId,
+};
 use serde_json::{Value, json};
 
 use super::cursor_sync::{HostCursorConfig, HostCursorEmitter, HostCursorFrame};
+use super::live_frames::LiveFrameCursorCandidate;
 use crate::cursor::{CursorHideReason, CursorPhaseEvent};
 
 /// Canonical per-target key used for cross-OS daemon `host_cursor_frame` / `host_cursor_forget`.
@@ -156,6 +160,9 @@ pub struct NativeOverlayBridge {
     /// Pending cross-OS daemon cursor keys that must be released via `host_cursor_forget` after
     /// `unbind_target`, `unbind_thread`, `unbind_run`, `end_turn`, or suppression/emergency stop.
     pending_cursor_forgets: Vec<String>,
+    /// Latest host-clock-stamped desktop cursor snapshot per `(thread_id, window_id)` for
+    /// single-clock pairing inside `LiveFramesHub::deliver`.
+    live_cursors: HashMap<(ThreadId, u64), LiveFrameCursorCandidate>,
 }
 
 impl NativeOverlayBridge {
@@ -187,9 +194,19 @@ impl NativeOverlayBridge {
     /// never interrupts its `McpNativeSession`). Also queues `host_cursor_forget` for this target.
     pub fn unbind_target(&mut self, thread_id: &ThreadId, target_id: &str) -> Option<Value> {
         let key = (thread_id.clone(), target_id.to_owned());
-        let had_binding = self.bindings.remove(&key).is_some();
+        let removed_window = self.bindings.remove(&key).map(|b| b.window_id);
+        let had_binding = removed_window.is_some();
         self.active_tools.remove(&key);
         self.target_order.retain(|entry| entry != &key);
+        if let Some(win_id) = removed_window {
+            let still_bound = self
+                .bindings
+                .iter()
+                .any(|((t, _), b)| t == thread_id && b.window_id == win_id);
+            if !still_bound {
+                self.live_cursors.remove(&(thread_id.clone(), win_id));
+            }
+        }
         let was_active = self
             .active
             .as_ref()
@@ -219,6 +236,7 @@ impl NativeOverlayBridge {
         self.bindings.retain(|(t, _), _| t != thread_id);
         self.active_tools.retain(|(t, _), _| t != thread_id);
         self.target_order.retain(|(t, _)| t != thread_id);
+        self.live_cursors.retain(|(t, _), _| t != thread_id);
         for k in unbound_keys {
             self.push_cursor_forget(k);
         }
@@ -281,6 +299,12 @@ impl NativeOverlayBridge {
     /// launch-only, or post-screenshot overlays with no active phase entry). Uses `reason: "idle"`
     /// so the shared macOS helper does not terminate its `McpNativeSession`.
     pub fn unbind_run(&mut self, run_id: &str) -> Option<Value> {
+        self.live_cursors.retain(|_, candidate| {
+            candidate
+                .snapshot
+                .as_ref()
+                .is_none_or(|snap| snap.identity.run_id.as_str() != run_id)
+        });
         if let Some(active) = self
             .active
             .as_ref()
@@ -308,6 +332,13 @@ impl NativeOverlayBridge {
         self.owner_order.retain(|k| k.turn_id != turn_id);
         self.turn_active.retain(|k, _| k.turn_id != turn_id);
         self.turn_order.retain(|k| k.turn_id != turn_id);
+        self.live_cursors.retain(|(t, _), candidate| {
+            t != thread_id
+                || candidate
+                    .snapshot
+                    .as_ref()
+                    .is_none_or(|snap| snap.identity.turn_id != turn_id)
+        });
         let matches_active = self.active.as_ref().is_some_and(|a| {
             &a.thread_id == thread_id && a.identity.as_ref().is_none_or(|id| id.turn_id == turn_id)
         });
@@ -335,6 +366,22 @@ impl NativeOverlayBridge {
         self.capturing = 0;
         self.visible_on_helper = false;
         self.pending_cursor_forgets.clear();
+        self.live_cursors.clear();
+    }
+
+    /// Returns the latest active host-clock-stamped cursor candidate for `(thread_id, window_id)`
+    /// unless a safety suppression is holding the overlay hidden.
+    pub fn live_cursor_for(
+        &self,
+        thread_id: &ThreadId,
+        window_id: u64,
+    ) -> Option<LiveFrameCursorCandidate> {
+        if self.suppressed.is_some() {
+            return None;
+        }
+        self.live_cursors
+            .get(&(thread_id.clone(), window_id))
+            .cloned()
     }
 
     /// Drains cursor keys queued for `host_cursor_forget` on daemon-backed transports (Windows,
@@ -533,6 +580,8 @@ impl NativeOverlayBridge {
                         .is_none_or(|active_id| same_owner(active_id, identity))
             });
             self.record_scoped(identity, true);
+            self.live_cursors
+                .remove(&(event.thread_id.clone(), binding.window_id));
             if is_currently_shown {
                 self.active = None;
                 self.visible_on_helper = false;
@@ -578,6 +627,33 @@ impl NativeOverlayBridge {
                     .is_some_and(|active_id| !same_owner(active_id, identity))
             });
         self.record_scoped(identity, false);
+        if !event.overlay_only {
+            let observed_at_ms = super::live_frames::wall_ms();
+            let snapshot = AgentCursorSnapshot {
+                identity: identity.clone(),
+                phase: phase.clone(),
+                point: carried_point,
+                label: event.snapshot.label.clone(),
+                needs_you: event.snapshot.needs_you,
+            };
+            let legacy_cursor = carried_point.map(|point| PreviewFrameCursor {
+                window_id: binding.window_id,
+                point,
+                phase: match phase {
+                    AgentCursorPhase::Resting => PreviewFrameCursorPhase::Resting,
+                    _ => PreviewFrameCursorPhase::Acting,
+                },
+            });
+            self.live_cursors.insert(
+                (event.thread_id.clone(), binding.window_id),
+                LiveFrameCursorCandidate {
+                    window_id: Some(binding.window_id),
+                    cursor_at_ms: Some(observed_at_ms),
+                    legacy_cursor,
+                    snapshot: Some(snapshot),
+                },
+            );
+        }
         if is_other_run_overlay_toggle {
             if let Some(active) = self.active.as_mut() {
                 active.overlay_enabled = event.overlay_enabled;

@@ -201,3 +201,134 @@ it("uses one exact expiry timer only for recent completed targets and prunes cur
     expect(watchThread).toHaveBeenCalledTimes(1);
   } finally { await act(async () => root.unmount()); }
 });
+
+it("classifies 4-tuple runtimeTabId cursors as browser tabs without arming desktop control and extracts tabId for deduplication", () => {
+  const at = "2026-12-03T00:00:00.000Z";
+  const state = emptyState();
+  state.cards.t = { ...thread_card__example, id: "t", title: "Web task", activeRunId: "r", status: "running", archivedAt: null, fenced: null, machine: null } as never;
+  const browserCall = item("t", "r", "call", at, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+    outputMeta: { screenRun: { targets: [{ kind: "tab", label: "example.com" }] } },
+  });
+  state.threads.t = {
+    ...emptyThread("t", null),
+    lines: [line(1, at, { type: "item.completed", runId: "r", engineLocator: null, item: browserCall })],
+    running: {},
+  };
+  const runtimeTabId = JSON.stringify(["goat2-local", "t", null, "12345678-1234-1234-1234-123456789abc"]);
+  const cursors = [{ threadId: "t", runId: "r", targetId: runtimeTabId, label: "GOAT · example.com · acting", phase: "acting" }];
+
+  expect(hasActiveDesktopControl(state, cursors)).toBe(false);
+  const sessions = collectComputerUseSessions(state, cursors, Date.parse(at) + 1_000);
+  expect(sessions).toHaveLength(1);
+  expect(sessions[0]?.kind).toBe("browser");
+  expect(sessions[0]?.tabId).toBe("12345678-1234-1234-1234-123456789abc");
+});
+
+it("suppresses unresolved fallback cards when a resolved card exists and merges desktop cards when bundleId arrives later", () => {
+  const at = "2026-12-03T00:00:00.000Z";
+  const state = emptyState();
+  state.cards.t = { ...thread_card__example, id: "t", title: "Calc task", activeRunId: "r", status: "running", archivedAt: null, fenced: null, machine: null } as never;
+  const img = { attachmentId: "img-1", mimeType: "image/png", width: 100, height: 100, byteLen: 10 };
+  const call1 = item("t", "r", "call-1", at, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+    outputMeta: { screenRun: { targets: [{ kind: "app", label: "Calculator" }] } },
+  });
+  const cell1 = item("t", "r", "cell-1", at, {
+    type: "screen_cell",
+    cellStatus: "completed",
+    action: "observe",
+    durationMs: 1,
+    images: [img],
+  });
+  const runningUnresolved = item("t", "r", "call-2", at, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+  });
+  state.threads.t = {
+    ...emptyThread("t", null),
+    lines: [
+      line(1, at, { type: "item.completed", runId: "r", engineLocator: null, item: call1 }),
+      line(2, at, { type: "item.completed", runId: "r", engineLocator: null, item: cell1 }),
+    ],
+    running: { "call-2": runningUnresolved },
+  };
+
+  // Unresolved running call must not emit a duplicate "Screen activity" card when Calculator is already resolved.
+  const whileRunning = collectComputerUseSessions(state, [], Date.parse(at) + 1_000);
+  expect(whileRunning).toHaveLength(1);
+  expect(whileRunning[0]?.kind).toBe("desktop");
+  expect(whileRunning[0]?.target).toBe("Calculator");
+
+  // Later cell arrives with bundleId for the same Calculator label -> merged into 1 desktop card preserving imageRef.
+  const at2 = "2026-12-03T00:00:01.000Z";
+  const call2WithBundle = item("t", "r", "call-2", at2, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+    outputMeta: { screenRun: { targets: [{ kind: "app", label: "Calculator", bundleId: "com.apple.calculator" }] } },
+  });
+  state.threads.t = {
+    ...state.threads.t,
+    lines: [
+      ...state.threads.t.lines,
+      line(3, at2, { type: "item.completed", runId: "r", engineLocator: null, item: call2WithBundle }),
+    ],
+    running: {},
+  };
+  const afterBundle = collectComputerUseSessions(state, [], Date.parse(at) + 2_000);
+  expect(afterBundle).toHaveLength(1);
+  expect(afterBundle[0]?.bundleId).toBe("com.apple.calculator");
+  expect(afterBundle[0]?.imageRef?.attachmentId).toBe("img-1");
+  // Completed cell with no active running tool call or cursor must not falsely report "working" (DF-506).
+  expect(afterBundle[0]?.status).toBe("stopped");
+});
+
+it("marks completed-only screen cells as stopped, running cells as working, and surfaces waiting handoffReason (DF-506, DF-509)", () => {
+  const at = "2026-12-03T00:00:00.000Z";
+  const state = emptyState();
+  state.cards.t = { ...thread_card__example, id: "t", title: "Notes task", activeRunId: "r", status: "running", archivedAt: null, fenced: null, machine: null } as never;
+  const completedCall = item("t", "r", "call-1", at, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+    outputMeta: { screenRun: { targets: [{ kind: "app", label: "Notes", bundleId: "com.apple.Notes" }] } },
+  });
+  state.threads.t = {
+    ...emptyThread("t", null),
+    lines: [line(1, at, { type: "item.completed", runId: "r", engineLocator: null, item: completedCall })],
+    running: {},
+  };
+
+  // Completed cell with no running call -> stopped (dimmed post-step state).
+  const completedOnly = collectComputerUseSessions(state, [], Date.parse(at) + 1_000);
+  expect(completedOnly).toHaveLength(1);
+  expect(completedOnly[0]?.status).toBe("stopped");
+
+  // Running call on the same target -> working.
+  state.threads.t = { ...state.threads.t, running: { "call-2": { ...completedCall, id: "call-2" } } };
+  const whileRunning = collectComputerUseSessions(state, [], Date.parse(at) + 1_000);
+  expect(whileRunning[0]?.status).toBe("working");
+
+  // Open handoff request -> waiting + handoffReason attached.
+  state.threads.t = {
+    ...state.threads.t,
+    lines: [
+      ...state.threads.t.lines,
+      line(2, at, {
+        type: "request.opened",
+        runId: "r",
+        requestId: "req-h1",
+        kind: "handoff",
+        summary: "Finish 2FA sign-in",
+        handoff: {
+          title: "Complete 2FA in Notes",
+          reason: "auth",
+        },
+      } as never),
+    ],
+  };
+  const waiting = collectComputerUseSessions(state, [], Date.parse(at) + 1_000);
+  expect(waiting[0]?.status).toBe("waiting");
+  expect(waiting[0]?.handoffReason).toBe("Complete 2FA in Notes");
+});

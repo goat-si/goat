@@ -4,6 +4,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   PREVIEW_FRAME_MAX_WIDTH,
   PREVIEW_FRAME_MIN_INTERVAL_MS,
+  type AgentCursorSnapshot,
   type PreviewFrameEvent,
 } from "@goat2/contracts-rs";
 import type { PreviewSessionFrameEvent } from "@goat/contracts";
@@ -153,4 +154,166 @@ export function useLiveDesktopFrame(
   }, [client, subKey, cardId, threadId, bundleId, label, maxWidth, frameIntervalMs]);
 
   return subKey !== null && state.subKey === subKey && state.client === client ? state.event : null;
+}
+
+export type LiveDesktopFrame = Extract<PreviewFrameEvent, { type: "frame" }>;
+
+/**
+ * Extracts a numeric desktop window id from a cursor `targetId` (e.g. `"window:42"`, `"win:42"`, or `"42"`).
+ * Returns `null` when the target id does not encode a numeric window identifier.
+ */
+export function extractWindowIdFromTargetId(targetId: string | null | undefined): number | null {
+  if (typeof targetId !== "string") return null;
+  const trimmed = targetId.trim();
+  if (trimmed.length === 0) return null;
+  const match = /^(?:(?:window|win)[:_-])?(\d+)$/i.exec(trimmed);
+  if (!match?.[1]) return null;
+  const parsed = Number(match[1]);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+/**
+ * Minor negative client-vs-host clock skew tolerance (in ms) when comparing browser-observed
+ * cursor timestamps against host `frame.capturedAt`.
+ */
+export const CURSOR_CLOCK_SKEW_TOLERANCE_MS = 250;
+
+/** Whether a cursor phase represents an active (visible) cursor rather than hidden/yielded. */
+export function isActiveCursorPhase(
+  phase: AgentCursorSnapshot["phase"] | null | undefined,
+): boolean {
+  return phase !== undefined && phase !== null && phase !== "hidden" && phase !== "yielded";
+}
+
+/**
+ * Freshness gate for pairing an unpaired fallback cursor with a captured frame:
+ * - Rejects `hidden` / `yielded` phases explicitly.
+ * - Keeps stationary active cursors visible across consecutive frames while phase is active
+ *   (not `hidden`/`yielded`), instead of dropping them when `frame.capturedAt` advances.
+ * - When evaluating raw client-vs-host timestamps without an active phase, tolerates minor
+ *   negative client-vs-host clock skew (`CURSOR_CLOCK_SKEW_TOLERANCE_MS`, 250ms) rather than
+ *   enforcing a strict `cursorAt >= capturedAt` browser-vs-host wall-clock check.
+ */
+export function isCursorFreshForFrame(
+  cursorAt: number | null | undefined,
+  capturedAt: number | null | undefined,
+  options?: {
+    readonly phase?: AgentCursorSnapshot["phase"] | null | undefined;
+    readonly skewToleranceMs?: number | undefined;
+  },
+): boolean {
+  if (options?.phase === "hidden" || options?.phase === "yielded") {
+    return false;
+  }
+  if (isActiveCursorPhase(options?.phase)) {
+    return true;
+  }
+  if (
+    typeof cursorAt === "number" &&
+    Number.isFinite(cursorAt) &&
+    typeof capturedAt === "number" &&
+    Number.isFinite(capturedAt)
+  ) {
+    const toleranceMs =
+      typeof options?.skewToleranceMs === "number" &&
+      Number.isFinite(options.skewToleranceMs) &&
+      options.skewToleranceMs >= 0
+        ? options.skewToleranceMs
+        : CURSOR_CLOCK_SKEW_TOLERANCE_MS;
+    return cursorAt + toleranceMs >= capturedAt;
+  }
+  return true;
+}
+
+/**
+ * Pairs a live desktop preview frame with its authoritative agent cursor snapshot:
+ * 1. Prefer host-paired `frame.cursorState` (or synthesized legacy `frame.cursor`) captured at `capturedAt`.
+ * 2. Otherwise fall back to the live cursor stream while active (tolerating minor negative
+ *    client-vs-host skew and keeping stationary active cursors visible across consecutive frames)
+ *    and matching `frame.windowId` (enabling accurate multi-card desktop live frames without a single-card cap).
+ */
+export function pairLiveFrameCursor(input: {
+  readonly frame: LiveDesktopFrame | null;
+  readonly fallbackCursor: AgentCursorSnapshot | null;
+  readonly fallbackCursorAt?: number | null | undefined;
+  readonly threadId: string;
+  readonly runId: string;
+  readonly allowUnscopedFallback?: boolean | undefined;
+}): AgentCursorSnapshot | null {
+  const { frame, fallbackCursor, fallbackCursorAt, threadId, runId, allowUnscopedFallback = true } = input;
+  if (frame === null) return null;
+
+  if (frame.cursorState) {
+    if (frame.cursorState.phase === "hidden" || frame.cursorState.phase === "yielded") {
+      return null;
+    }
+    if (
+      frame.windowId !== undefined &&
+      extractWindowIdFromTargetId(frame.cursorState.identity.targetId) !== null &&
+      extractWindowIdFromTargetId(frame.cursorState.identity.targetId) !== frame.windowId
+    ) {
+      return null;
+    }
+    return frame.cursorState;
+  }
+
+  if (frame.cursor) {
+    if (frame.windowId !== undefined && frame.cursor.windowId !== frame.windowId) {
+      return null;
+    }
+    return {
+      identity: {
+        environmentId: threadId,
+        runId,
+        turnId: "",
+        targetId: `window:${frame.cursor.windowId}`,
+        generation: 1,
+        sequence: frame.seq,
+      },
+      phase: frame.cursor.phase,
+      point: frame.cursor.point,
+    };
+  }
+
+  if (fallbackCursor === null) return null;
+  if (fallbackCursor.phase === "hidden" || fallbackCursor.phase === "yielded") return null;
+
+  if (!isCursorFreshForFrame(fallbackCursorAt, frame.capturedAt, { phase: fallbackCursor.phase })) {
+    return null;
+  }
+
+  const cursorWindowId = extractWindowIdFromTargetId(fallbackCursor.identity.targetId);
+  if (frame.windowId !== undefined) {
+    if (cursorWindowId !== null) {
+      return cursorWindowId === frame.windowId ? fallbackCursor : null;
+    }
+    return allowUnscopedFallback ? fallbackCursor : null;
+  }
+
+  return allowUnscopedFallback ? fallbackCursor : null;
+}
+
+/**
+ * Tracks when the latest live cursor snapshot reference was first observed (via effect, zero render-time mutation).
+ * Paired with `isCursorFreshForFrame`, minor negative client-vs-host clock skew is tolerated and
+ * stationary active cursors remain visible across consecutive frames until hidden or yielded.
+ */
+export function useObservedCursorTimestamp(snapshot: AgentCursorSnapshot | null): number | null {
+  const [tracked, setTracked] = useState<{
+    readonly snapshot: AgentCursorSnapshot | null;
+    readonly observedAt: number | null;
+  }>({ snapshot: null, observedAt: null });
+
+  // oxlint-disable-next-line goat/react-effect-budget -- records observation wall time for external live cursor snapshots
+  useEffect(() => {
+    setTracked((prev) => {
+      if (prev.snapshot === snapshot) return prev;
+      if (snapshot === null || !isActiveCursorPhase(snapshot.phase)) {
+        return { snapshot, observedAt: null };
+      }
+      return { snapshot, observedAt: Date.now() };
+    });
+  }, [snapshot]);
+
+  return tracked.snapshot === snapshot ? tracked.observedAt : null;
 }

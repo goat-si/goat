@@ -516,6 +516,8 @@ export type * from "./PlanStep.ts";
 export type * from "./PlanStepStatus.ts";
 export type * from "./PlanningCapabilities.ts";
 export type * from "./PreparationFailureReason.ts";
+export type * from "./PreviewFrameCursor.ts";
+export type * from "./PreviewFrameCursorPhase.ts";
 export type * from "./PreviewFrameEvent.ts";
 export type * from "./PreviewFrameMime.ts";
 export type * from "./PreviewFrameNoPicture.ts";

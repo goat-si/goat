@@ -20,7 +20,7 @@ use super::super::private_mode::DisplayMaskPolicy;
 use super::{
     CaptureTarget, FrameCaptureSource, FrameGate, HelperFrameMessage, LiveControlProvider,
     PreviewFrameWatch, RECONCILE_MS, RETRY_MS, ViewerAsk, admit_frame, frame_gate, pace,
-    plan_frames,
+    pair_frame_cursor, plan_frames,
 };
 
 pub use goat2_host_screen::screen::live_frames::LiveStateSignal;
@@ -751,11 +751,24 @@ impl LiveFramesHub {
             return;
         };
 
-        let viewport_size = if matches!(event, PreviewFrameEvent::Frame { .. }) {
-            self.provider.target_viewport_size(&sample_watch)
+        let (viewport_size, cursor_candidate) = if matches!(event, PreviewFrameEvent::Frame { .. })
+        {
+            (
+                self.provider.target_viewport_size(&sample_watch),
+                self.provider.target_cursor(&sample_watch),
+            )
         } else {
-            None
+            (None, None)
         };
+        if let Some(candidate) = cursor_candidate {
+            pair_frame_cursor(
+                &mut event,
+                candidate.window_id,
+                candidate.cursor_at_ms,
+                candidate.legacy_cursor,
+                candidate.snapshot,
+            );
+        }
 
         let mut st = self.state.lock().expect("live frames hub state");
         // Final synchronous fence right before fan-out: if control state or active_frames_id

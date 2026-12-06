@@ -3,7 +3,14 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
-import { PermissionsSettingsMain, grantLabel, notificationLabel, watchVisiblePermissions } from "./PermissionsPage.tsx";
+import {
+  PermissionsSettingsMain,
+  grantLabel,
+  notificationLabel,
+  permissionsAvailable,
+  resolveWindowsSettingsUri,
+  watchVisiblePermissions,
+} from "./PermissionsPage.tsx";
 import { readComputerUsePermissions, HostCapabilityFeed } from "../host/computerUsePermissions.ts";
 
 const validPermissions = {
@@ -58,6 +65,44 @@ describe("permissions", () => {
     expect(log.mock.calls[0]?.[0]).toContain("checkedAt");
     expect(log.mock.calls[1]?.[0]).toContain("nextStep");
     expect(log.mock.calls[2]?.[0]).toContain("panes");
+  });
+  it("accepts valid Windows and Linux payloads without macOS panes while still rejecting malformed non-object panes", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const winNoPanes = {
+      platform: "windows",
+      state: "ready",
+      accessibility: "granted",
+      screenRecording: "granted",
+      nextStep: null,
+      helperPath: "C:\\Users\\jun\\.goat2\\bin\\cua-driver.exe",
+      checkedAt: 1730000000000,
+    };
+    const linuxNullPanes = {
+      platform: "linux",
+      state: "permission_missing",
+      accessibility: "missing",
+      screenRecording: "granted",
+      nextStep: "Enable AT-SPI accessibility.",
+      panes: null,
+      displayServer: "wayland",
+      inputMode: "foreground_only",
+      checkedAt: 1730000000001,
+    };
+    const winMsSettingsPane = {
+      ...winNoPanes,
+      panes: {
+        accessibility: { url: "ms-settings:easeofaccess", name: "Accessibility" },
+        screenRecording: { url: "", name: "" },
+      },
+    };
+    expect(await readComputerUsePermissions(true, vi.fn().mockResolvedValue({ ok: true, value: { computerUsePermissions: winNoPanes } }))).toEqual(winNoPanes);
+    expect(await readComputerUsePermissions(true, vi.fn().mockResolvedValue({ ok: true, value: { computerUsePermissions: linuxNullPanes } }))).toEqual(linuxNullPanes);
+    expect(await readComputerUsePermissions(true, vi.fn().mockResolvedValue({ ok: true, value: { computerUsePermissions: winMsSettingsPane } }))).toEqual(winMsSettingsPane);
+    expect(log).not.toHaveBeenCalled();
+
+    const badLinuxPanes = { ...linuxNullPanes, panes: "invalid" };
+    expect(await readComputerUsePermissions(true, vi.fn().mockResolvedValue({ ok: true, value: { computerUsePermissions: badLinuxPanes } }))).toBeNull();
+    expect(log).toHaveBeenCalledTimes(1);
   });
   it("renders future grants and states safely and shows the next step", async () => {
     command.mockReset();
@@ -332,6 +377,199 @@ describe("permissions", () => {
 
     await act(async () => root.unmount());
     el.remove();
+  });
+
+  it("marks computerUsePermissions false on HostCapabilityFeed error frame", () => {
+    const send = vi.fn();
+    const seen: (boolean | null)[] = [];
+    const feed = new HostCapabilityFeed(send, () => "err-sub");
+    feed.onOpen();
+    const stop = feed.watch((v) => seen.push(v));
+    feed.onFrame({ type: "error", subId: "err-sub", code: "internal", message: "failed" } as never);
+    expect(seen).toEqual([null, false]);
+    stop();
+  });
+
+  it("renders OS-accurate Windows ms-settings: deep-links and Linux setup guidance without macOS copy leaks (WL-312)", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+
+    // Plain browser (no desktop bridge) -> unavailable.
+    delete (window as { goat2Desktop?: unknown }).goat2Desktop;
+    expect(permissionsAvailable()).toBe(false);
+
+    // 1. Windows desktop: surfaces ms-settings: deep-links and respects host pane URLs.
+    command.mockReset();
+    watch.mockImplementation((cb) => { cb(true); return () => {}; });
+    command.mockResolvedValue({
+      ok: true,
+      value: {
+        computerUsePermissions: {
+          platform: "windows",
+          state: "ready",
+          accessibility: "granted",
+          screenRecording: "granted",
+          nextStep: null,
+          panes: {
+            accessibility: { url: "ms-settings:easeofaccess-narrator", name: "Accessibility" },
+            screenRecording: { url: "ms-settings:privacy-graphics-captureprogrammatic", name: "Capture" },
+          },
+          checkedAt: 1730000000000,
+        },
+      },
+    });
+    Object.defineProperty(window, "goat2Desktop", { configurable: true, value: { platform: "win32" } });
+    expect(permissionsAvailable()).toBe(true);
+    const winEl = document.createElement("div");
+    document.body.append(winEl);
+    const winRoot = createRoot(winEl);
+    await act(async () => {
+      winRoot.render(<PermissionsSettingsMain />);
+      await Promise.resolve();
+    });
+    expect(winEl.querySelector('[data-permissions-windows=""]')).not.toBeNull();
+    expect(winEl.querySelector('[data-permissions-deeplink="accessibility"]')?.getAttribute("href")).toBe(
+      "ms-settings:easeofaccess-narrator",
+    );
+    expect(winEl.querySelector('[data-permissions-deeplink="capture"]')?.getAttribute("href")).toBe(
+      "ms-settings:privacy-graphics-captureprogrammatic",
+    );
+    expect(winEl.querySelector('[data-permissions-deeplink="notifications"]')?.getAttribute("href")).toBe(
+      "ms-settings:notifications",
+    );
+    expect(winEl.querySelector('[data-permissions-deeplink="microphone"]')?.getAttribute("href")).toBe(
+      "ms-settings:privacy-microphone",
+    );
+    expect(winEl.textContent).not.toMatch(/Full Disk Access|Input Monitoring|Open guide|macOS/i);
+    await act(async () => {
+      winEl.querySelector<HTMLButtonElement>('[data-permissions-copy-uri="accessibility"]')?.click();
+    });
+    expect(writeText).toHaveBeenCalledWith("ms-settings:easeofaccess-narrator");
+    await act(async () => winRoot.unmount());
+    winEl.remove();
+
+    // 2. Linux desktop: surfaces AT-SPI / Wayland / X11 setup commands with copy buttons.
+    writeText.mockClear();
+    command.mockReset();
+    command.mockResolvedValue({
+      ok: true,
+      value: {
+        computerUsePermissions: {
+          platform: "linux",
+          state: "permission_missing",
+          accessibility: "missing",
+          screenRecording: "granted",
+          nextStep: "Enable AT-SPI toolkit accessibility.",
+          panes: null,
+          checkedAt: 1730000000001,
+        },
+      },
+    });
+    Object.defineProperty(window, "goat2Desktop", { configurable: true, value: { platform: "linux" } });
+    expect(permissionsAvailable()).toBe(true);
+    const linEl = document.createElement("div");
+    document.body.append(linEl);
+    const linRoot = createRoot(linEl);
+    await act(async () => {
+      linRoot.render(<PermissionsSettingsMain />);
+      await Promise.resolve();
+    });
+    expect(linEl.querySelector('[data-permissions-linux=""]')).not.toBeNull();
+    expect(linEl.textContent).toContain("AT-SPI");
+    expect(linEl.textContent).toContain("gsettings set org.gnome.desktop.interface toolkit-accessibility true");
+    expect(linEl.textContent).toContain("setsid xcompmgr");
+    expect(linEl.textContent).not.toMatch(/Full Disk Access|Input Monitoring|Automation|System Settings/i);
+    await act(async () => {
+      linEl.querySelector<HTMLButtonElement>('[data-permissions-copy-command="atspi"]')?.click();
+    });
+    expect(writeText).toHaveBeenCalledWith("gsettings set org.gnome.desktop.interface toolkit-accessibility true");
+    await act(async () => linRoot.unmount());
+    linEl.remove();
+  });
+
+  it("enforces exact lowercase Windows ms-settings: allowlist and never calls macOS-only openSystemSettings on win32 Electron", async () => {
+    // 1. Direct allowlist checks: exact safe URIs pass (lowercased), control chars & non-allowlisted URIs fall back.
+    expect(resolveWindowsSettingsUri("ms-settings:easeofaccess", "ms-settings:easeofaccess")).toBe("ms-settings:easeofaccess");
+    expect(resolveWindowsSettingsUri("  MS-SETTINGS:EaseOfAccess-Narrator  ", "ms-settings:easeofaccess")).toBe(
+      "ms-settings:easeofaccess-narrator",
+    );
+    expect(resolveWindowsSettingsUri("MS-SETTINGS:Privacy-Graphics-CaptureProgrammatic", "ms-settings:privacy-graphics")).toBe(
+      "ms-settings:privacy-graphics-captureprogrammatic",
+    );
+    expect(resolveWindowsSettingsUri("ms-settings:notifications", "ms-settings:easeofaccess")).toBe("ms-settings:notifications");
+    expect(resolveWindowsSettingsUri("ms-settings:privacy-microphone", "ms-settings:easeofaccess")).toBe("ms-settings:privacy-microphone");
+    expect(resolveWindowsSettingsUri("ms-settings:windowsupdate", "ms-settings:easeofaccess")).toBe("ms-settings:easeofaccess");
+    expect(resolveWindowsSettingsUri("ms-settings:easeofaccess?extra=1", "ms-settings:easeofaccess")).toBe("ms-settings:easeofaccess");
+    expect(resolveWindowsSettingsUri("ms-settings:easeofaccess\n", "ms-settings:privacy-graphics")).toBe("ms-settings:privacy-graphics");
+    expect(resolveWindowsSettingsUri("ms-settings:easeofaccess\u0000", "ms-settings:privacy-graphics")).toBe("ms-settings:privacy-graphics");
+    expect(resolveWindowsSettingsUri("javascript:alert(1)", "ms-settings:easeofaccess")).toBe("ms-settings:easeofaccess");
+
+    // 2. Electron on Windows exposes macOS-only openSystemSettings (which always returns false on win32):
+    //    PermissionsSettingsMain must NOT invoke it or trigger "Could not open System Settings",
+    //    and must fall back safely to copy-URI guidance + allowlisted URIs.
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const openSystemSettings = vi.fn().mockResolvedValue(false);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    Object.defineProperty(window, "goat2Desktop", {
+      configurable: true,
+      value: { platform: "win32", openSystemSettings },
+    });
+    command.mockReset();
+    watch.mockImplementation((cb) => { cb(true); return () => {}; });
+    command.mockResolvedValue({
+      ok: true,
+      value: {
+        computerUsePermissions: {
+          platform: "windows",
+          state: "ready",
+          accessibility: "granted",
+          screenRecording: "granted",
+          nextStep: null,
+          panes: {
+            accessibility: { url: "ms-settings:windowsupdate", name: "Disallowed" },
+            screenRecording: { url: "MS-SETTINGS:Privacy-Graphics-CaptureProgrammatic", name: "Capture" },
+          },
+          checkedAt: 1730000000000,
+        },
+      },
+    });
+
+    const el = document.createElement("div");
+    document.body.append(el);
+    const root = createRoot(el);
+    try {
+      await act(async () => {
+        root.render(<PermissionsSettingsMain />);
+        await Promise.resolve();
+      });
+
+      expect(el.querySelector('[data-permissions-windows=""]')).not.toBeNull();
+      // Disallowed host URI falls back to safe default; allowlisted mixed-case URI is normalized to lowercase.
+      expect(el.querySelector('[data-permissions-row="accessibility"]')?.getAttribute("data-os-settings-uri")).toBe(
+        "ms-settings:easeofaccess",
+      );
+      expect(el.querySelector('[data-permissions-row="capture"]')?.getAttribute("data-os-settings-uri")).toBe(
+        "ms-settings:privacy-graphics-captureprogrammatic",
+      );
+      // No dead Open Settings link that invokes macOS-only openSystemSettings.
+      expect(el.querySelector('[data-permissions-deeplink="accessibility"]')).toBeNull();
+      expect(el.querySelector('[data-permissions-deeplink="capture"]')).toBeNull();
+      // Copy URI button works cleanly without triggering any alert or calling openSystemSettings.
+      const copyBtn = el.querySelector<HTMLButtonElement>('[data-permissions-copy-uri="capture"]');
+      expect(copyBtn).not.toBeNull();
+      await act(async () => {
+        copyBtn!.click();
+      });
+      expect(writeText).toHaveBeenCalledWith("ms-settings:privacy-graphics-captureprogrammatic");
+      expect(openSystemSettings).not.toHaveBeenCalled();
+      expect(el.querySelector('[role="alert"]')).toBeNull();
+      expect(el.textContent).not.toContain("Could not open System Settings");
+    } finally {
+      await act(async () => root.unmount());
+      el.remove();
+    }
   });
 
 });

@@ -385,7 +385,7 @@ describe("Settings > Computer use > Cursor", () => {
       reduceMotion: "system",
     });
 
-    // Successful toggle updates local browser cursor settings immediately.
+    // Successful toggle updates BOTH local and HostClient cursor stores immediately (unified syncHostAgentCursorSettings).
     const showToggle = container.querySelector<HTMLButtonElement>(
       'button[role="switch"][aria-label="Show agent cursor"]',
     );
@@ -393,11 +393,13 @@ describe("Settings > Computer use > Cursor", () => {
       showToggle!.click();
     });
     expect(getAgentCursorSettings().showAgentCursor).toBe(false);
+    expect(getHostAgentCursorSettings(client).showAgentCursor).toBe(false);
     await flush();
     expect(updateSpy).toHaveBeenCalledTimes(1);
     expect(getAgentCursorSettings().showAgentCursor).toBe(false);
+    expect(getHostAgentCursorSettings(client).showAgentCursor).toBe(false);
 
-    // Failed write rolls back local browser cursor settings to last server value.
+    // Failed write rolls back BOTH local and HostClient cursor stores to last server value.
     const borderToggle = container.querySelector<HTMLButtonElement>(
       'button[role="switch"][aria-label="Window border"]',
     );
@@ -406,5 +408,6 @@ describe("Settings > Computer use > Cursor", () => {
     });
     await flush();
     expect(getAgentCursorSettings().windowBorder).toBe(true);
+    expect(getHostAgentCursorSettings(client).windowBorder).toBe(true);
   });
 });

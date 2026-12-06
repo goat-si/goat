@@ -1,6 +1,6 @@
 // Unified Allowed Apps & Revoke card for Settings > Computer use (C5-47).
 // Strictly gated on `host_status.computerUseApps`: sends zero commands when false/null,
-// scans a bounded window of recent conversations (plus an optional thread selector),
+// scans all non-archived local conversations with bounded concurrency,
 // and revokes per-thread Always-allow grants via `revoke_computer_use_app`.
 import { useEffect, useRef, useState } from "react";
 import type { ComputerUseApp, ThreadCard, ThreadId } from "@goat2/contracts-rs";
@@ -9,8 +9,7 @@ import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { useWebT, webT } from "../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 
-const MAX_AUTO_SCAN_THREADS = 12;
-const AUTO_SCAN_COUNT: number = MAX_AUTO_SCAN_THREADS;
+const SCAN_BATCH_CONCURRENCY = 8;
 
 interface ThreadAppsEntry {
   readonly threadId: ThreadId;
@@ -53,8 +52,12 @@ function threadLabel(card: ThreadCard): string {
 
 export function ComputerUseAllowedAppsCard({
   onOpenThread,
+  isAllEnvironments = false,
+  localLabel,
 }: {
   readonly onOpenThread?: (threadId: ThreadId) => void;
+  readonly isAllEnvironments?: boolean;
+  readonly localLabel?: string;
 }) {
   const t = useWebT();
   const client = useClient();
@@ -63,7 +66,6 @@ export function ComputerUseAllowedAppsCard({
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [entries, setEntries] = useState<ReadonlyArray<ThreadAppsEntry>>([]);
-  const [selectedExtraThreadId, setSelectedExtraThreadId] = useState<string>("");
   const [reloadNonce, setReloadNonce] = useState(0);
   const [revokingKey, setRevokingKey] = useState<string | null>(null);
   const [revokeError, setRevokeError] = useState<string | null>(null);
@@ -88,12 +90,7 @@ export function ComputerUseAllowedAppsCard({
   const sortedCards = Object.values(cards)
     .filter((card) => card.archivedAt === null && card.machine == null)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const autoScanCards = sortedCards.slice(0, MAX_AUTO_SCAN_THREADS);
-  const extraCard =
-    selectedExtraThreadId.length > 0 && !autoScanCards.some((card) => card.id === selectedExtraThreadId)
-      ? sortedCards.find((card) => card.id === selectedExtraThreadId) ?? null
-      : null;
-  const targetCards = extraCard ? [extraCard, ...autoScanCards] : autoScanCards;
+  const targetCards = sortedCards;
   const targetKey = targetCards.map((card) => card.id).sort().join("|");
 
   // oxlint-disable-next-line goat/react-effect-budget -- Loads per-thread Always-allow apps via C5-47 when capability or target thread set changes.
@@ -103,7 +100,6 @@ export function ComputerUseAllowedAppsCard({
       setLoading(false);
       setLoadError(null);
       setRevokeError(null);
-      setSelectedExtraThreadId("");
       setEntries([]);
       return;
     }
@@ -119,27 +115,41 @@ export function ComputerUseAllowedAppsCard({
     setLoadError(null);
 
     const snapshotTargets = targetCards.map((card) => ({ id: card.id, title: threadLabel(card) }));
-    void Promise.all(
-      snapshotTargets.map(async (target) => {
-        try {
-          const result = await readComputerUseApps(true, target.id, (body) => client.command(body));
-          if (result === null || result.apps.length === 0) return { ok: true as const, entry: null };
-          return {
-            ok: true as const,
-            entry: { threadId: target.id, title: target.title, apps: result.apps },
-          };
-        } catch (err: unknown) {
-          return {
-            ok: false as const,
-            error: err instanceof Error ? err.message : webT("settings.computerUse.allowedApps.loadError"),
-          };
+    const scanAll = async () => {
+      type ScanOutcome =
+        | { readonly ok: true; readonly entry: ThreadAppsEntry | null }
+        | { readonly ok: false; readonly error: string };
+      const results: ScanOutcome[] = new Array(snapshotTargets.length);
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < snapshotTargets.length && !cancelled) {
+          const idx = cursor++;
+          const target = snapshotTargets[idx];
+          if (!target) continue;
+          try {
+            const result = await readComputerUseApps(true, target.id, (body) => client.command(body));
+            results[idx] =
+              result === null || result.apps.length === 0
+                ? { ok: true, entry: null }
+                : { ok: true, entry: { threadId: target.id, title: target.title, apps: result.apps } };
+          } catch (err: unknown) {
+            results[idx] = {
+              ok: false,
+              error: err instanceof Error ? err.message : webT("settings.computerUse.allowedApps.loadError"),
+            };
+          }
         }
-      }),
-    ).then((results) => {
+      };
+      const workerCount = Math.min(SCAN_BATCH_CONCURRENCY, snapshotTargets.length);
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      return results;
+    };
+    void scanAll().then((results) => {
       if (cancelled || !mountedRef.current || loadSeqRef.current !== seq) return;
       const nextEntries: ThreadAppsEntry[] = [];
       let firstError: string | null = null;
       for (const item of results) {
+        if (!item) continue;
         if (item.ok) {
           if (item.entry !== null) nextEntries.push(item.entry);
         } else if (firstError === null) {
@@ -190,8 +200,6 @@ export function ComputerUseAllowedAppsCard({
     }
   };
 
-  const overflowCards = sortedCards.slice(MAX_AUTO_SCAN_THREADS);
-
   return (
     <section aria-label={t("settings.computerUse.allowedApps.title")} data-cua-allowed-apps="" style={cardStyle}>
       <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
@@ -213,6 +221,14 @@ export function ComputerUseAllowedAppsCard({
         ) : null}
       </div>
 
+      {isAllEnvironments ? (
+        <p data-cua-allowed-apps-local-note="" style={{ ...text(12, FAINT), margin: 0 }}>
+          {t("settings.computerUse.allowedApps.localScopeNote", {
+            machine: localLabel || t("settings.scope.thisMachine"),
+          })}
+        </p>
+      ) : null}
+
       {capability !== true ? (
         <p style={{ ...text(12, MUTED), margin: 0 }}>
           {capability === false
@@ -221,39 +237,6 @@ export function ComputerUseAllowedAppsCard({
         </p>
       ) : (
         <>
-          {overflowCards.length > 0 ? (
-            <label style={{ display: "flex", alignItems: "center", gap: 8, ...text(12, MUTED) }}>
-              <span>{t("settings.computerUse.allowedApps.inspectOlder")}</span>
-              <select
-                aria-label={t("settings.computerUse.allowedApps.inspectOlder")}
-                value={selectedExtraThreadId}
-                onChange={(e) => setSelectedExtraThreadId(e.target.value)}
-                style={{
-                  backgroundColor: "var(--goat2-surface, #FFFFFF)",
-                  color: INK,
-                  border: "1px solid var(--goat2-border-strong, #DADADA)",
-                  borderRadius: 6,
-                  padding: "4px 8px",
-                  maxWidth: 260,
-                  ...text(12, INK),
-                }}
-              >
-                <option value="">
-                  {t(
-                    AUTO_SCAN_COUNT === 1
-                      ? "settings.computerUse.allowedApps.recentOne"
-                      : "settings.computerUse.allowedApps.recentOther",
-                    { count: AUTO_SCAN_COUNT },
-                  )}
-                </option>
-                {overflowCards.map((card) => (
-                  <option key={card.id} value={card.id}>
-                    {threadLabel(card)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : null}
 
           {loadError ? (
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>

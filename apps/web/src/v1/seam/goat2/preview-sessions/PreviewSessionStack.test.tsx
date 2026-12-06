@@ -7,6 +7,7 @@ const localMachine = vi.hoisted(() => ({ name: null as string | null }));
 vi.mock("../browser/localMachineName", () => ({ useLocalMachineName: () => localMachine.name }));
 
 import { PreviewSessionCards, type PreviewCard } from "./PreviewSessionStack.tsx";
+import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { useEscEmergencyStop } from "../cua/ComputerUseEscStopNotice.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -189,4 +190,52 @@ it("says on a browser card which engine drives the tab and on which machine; a d
   await act(async () => browserArticle?.querySelector<HTMLButtonElement>('[aria-label="Pin"]')?.click());
   await act(async () => root.render(<PreviewSessionCards {...props} cards={[]} />));
   expect(container.querySelector("article [data-browser-engine-pill]")?.textContent).toBe("in GOAT browser · mac-studio");
+});
+
+it("isolates pinned cards per thread in previewSessionStackStore and restores per-state TONE and handoffReason (DF-506, DF-509)", async () => {
+  usePreviewSessionStack.setState({ shown: {}, hidden: {}, expanded: {}, pinned: {}, narrow: false });
+  const cardA: PreviewCard = {
+    id: "app-a",
+    threadId: "thread-a",
+    target: "Notes",
+    bundleId: "com.apple.Notes",
+    thread: "Thread A",
+    status: "waiting",
+    kind: "desktop",
+    handoffReason: "Approve sign-in prompt in Notes",
+  };
+  const cardB: PreviewCard = {
+    id: "app-b",
+    threadId: "thread-b",
+    target: "Calculator",
+    thread: "Thread B",
+    status: "working",
+    kind: "desktop",
+  };
+
+  await act(async () => root.render(<PreviewSessionCards {...props} threadId="thread-a" cards={[cardA]} />));
+  expect(container.querySelector('[data-status-tone="waiting"]')?.className).toContain("bg-amber-500");
+  expect(container.querySelector('[data-handoff-reason]')?.textContent).toContain("Approve sign-in prompt in Notes");
+  expect(container.querySelector('[data-card-app-icon="desktop"]')).not.toBeNull();
+
+  // Pin cardA on thread-a.
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Pin"]')?.click());
+  expect(Object.keys(usePreviewSessionStack.getState().pinned["thread-a"] ?? {})).toEqual(["app-a"]);
+
+  // Switching to thread-b must NOT show thread-a's pinned card.
+  await act(async () => root.render(<PreviewSessionCards {...props} threadId="thread-b" cards={[cardB]} />));
+  expect(container.querySelectorAll("article")).toHaveLength(1);
+  expect(container.textContent).toContain("Calculator");
+  expect(container.textContent).not.toContain("Notes");
+  expect(container.querySelector('[data-status-tone="working"]')?.className).toContain("bg-emerald-500");
+
+  // Returning to thread-a after turn ends preserves cardA in dimmed stopped state.
+  await act(async () => root.render(<PreviewSessionCards {...props} threadId="thread-a" cards={[]} />));
+  expect(container.querySelectorAll("article")).toHaveLength(1);
+  expect(container.textContent).toContain("Notes");
+  expect(container.textContent).toContain("Stopped");
+  expect(container.querySelector('[data-status-tone="stopped"]')?.className).toContain("bg-muted-foreground/60");
+  await act(async () => {
+    usePreviewSessionStack.setState({ shown: {}, hidden: {}, expanded: {}, pinned: {}, narrow: false });
+  });
 });
