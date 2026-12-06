@@ -2577,6 +2577,27 @@ pub(crate) async fn resolve_direct_driver_with_ops(
     }
 }
 
+/// Formats an honest diagnostic when a host executable running outside a `.app` bundle (for
+/// example a standalone or service binary such as `~/.local/bin/goat2-host`) has neither a
+/// configured helper nor a direct `cua-driver` binary.
+pub(crate) fn format_non_bundled_driver_missing_diagnostic(
+    host_exe: &Path,
+    provision_reason: Option<&str>,
+) -> String {
+    let exe_name = host_exe
+        .file_name()
+        .and_then(OsStr::to_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("goat2-host");
+    let base = format!(
+        "{exe_name} is running outside a GOAT 2 app bundle, so no bundled Computer Use helper is available here."
+    );
+    match provision_reason.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(detail) => format!("{base} Direct driver lookup also failed: {detail}"),
+        None => base,
+    }
+}
+
 /// Resolves the active computer use helper (and direct driver when unpackaged) using the
 /// process-global stat-fingerprint cache (`DF-102`).
 pub(crate) async fn resolve_launch_cached(
@@ -2670,7 +2691,7 @@ pub(crate) async fn resolve_launch_cached(
             let (direct_driver, diagnostic_reason) = if helper.is_some() {
                 (None, None)
             } else {
-                resolve_direct_driver_with_ops(
+                let (direct_driver, provision_reason) = resolve_direct_driver_with_ops(
                     data_dir,
                     host_exe_path,
                     driver_env,
@@ -2678,7 +2699,16 @@ pub(crate) async fn resolve_launch_cached(
                     super::provision::auto_install_enabled_from_env(),
                     &super::provision::SystemProvisionOps,
                 )
-                .await
+                .await;
+                let diagnostic_reason = if direct_driver.is_none() {
+                    Some(format_non_bundled_driver_missing_diagnostic(
+                        host_exe_path,
+                        provision_reason.as_deref(),
+                    ))
+                } else {
+                    provision_reason
+                };
+                (direct_driver, diagnostic_reason)
             };
             (
                 CachedLaunchResolution {
@@ -3757,6 +3787,14 @@ pub(crate) async fn resolve_packaged_helper_with_preverified(
                 Err(message) => notes.push(message),
             }
         } else {
+            // Legacy opt-in managed-copy path (`GOAT2_FORCE_MANAGED_HELPER_COPY=1`): retained
+            // strictly for explicit opt-in/headless fallback; default DF-703 packaged hosts run
+            // `HelperSource::Bundled` in-place above and never fall through here.
+            tracing::warn!(
+                target: "goat2_host::cua::helper",
+                env = FORCE_MANAGED_HELPER_COPY_ENV,
+                "legacy managed helper copy opt-in enabled; prefer DF-703 in-place bundled helper"
+            );
             match install_managed_helper_with_preverified(
                 &install_input,
                 installer_ops,
@@ -3786,18 +3824,9 @@ pub(crate) async fn resolve_packaged_helper_with_preverified(
                             diagnostic_reason,
                         };
                     }
-                    // Unexpected missing executable after install: fall back to bundled helper.
-                    notes.push(
-                        "installed helper executable was missing; fell back to bundled helper"
-                            .into(),
-                    );
-                    return HelperResolution {
-                        helper: Some(HelperApp {
-                            source: HelperSource::Bundled,
-                            ..bundled
-                        }),
-                        diagnostic_reason: Some(notes.join("; ")),
-                    };
+                    // Managed copy lost its executable: fail closed unless bundled source itself
+                    // verifies cleanly, never falling back blindly.
+                    notes.push("installed helper executable was missing".into());
                 }
                 HelperInstallResult::Unusable { message } => notes.push(message),
             }
@@ -6239,5 +6268,26 @@ for line in sys.stdin:
             "Developer ID bundled fast-path must fail closed when cdhash is invalid"
         );
         assert!(resolution.diagnostic_reason.is_some());
+    }
+
+    #[tokio::test]
+    async fn non_bundled_host_exe_reports_honest_outside_app_bundle_diagnostic() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let fake_host = dir.path().join(".local/bin/goat2-host");
+        std::fs::create_dir_all(fake_host.parent().unwrap()).unwrap();
+        std::fs::write(&fake_host, b"#!/bin/sh\n").unwrap();
+
+        let resolved = resolve_launch_cached(&data, Some(&fake_host), None, None, false).await;
+        assert!(resolved.helper.helper.is_none());
+        assert!(resolved.direct_driver.is_none());
+        let reason = resolved
+            .helper
+            .diagnostic_reason
+            .expect("non-bundled host without driver must emit diagnostic_reason");
+        assert!(
+            reason.contains("outside a GOAT 2 app bundle"),
+            "expected honest outside-app-bundle diagnostic, got: {reason}"
+        );
     }
 }

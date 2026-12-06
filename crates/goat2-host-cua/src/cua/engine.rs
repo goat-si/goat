@@ -37,9 +37,10 @@ use crate::cursor::{
 
 use super::approvals::{AppAnswer, AppApprovals, AppVerdict};
 use super::cursor_sync::{
-    HostCursorConfig, HostCursorEmitter, capture_with_hidden_cursor, emit_host_cursor_frame,
-    forget_all_host_cursors, forget_host_cursor, start_driver_cursor_session, sync_driver_cursor,
-    with_cursor_session,
+    HostCursorConfig, HostCursorEmitter, capture_with_hidden_cursor_for, emit_host_cursor_frame,
+    forget_all_host_cursors, forget_host_cursor, host_cursor_session_for_generation,
+    is_session_dead_envelope, start_driver_cursor_session_for, sync_driver_cursor_for,
+    with_cursor_session_for,
 };
 use super::desktop::bound::{
     BoundWindow, apply_input_forwarding, driver_versions_for_input, normalize_input_forwarding,
@@ -292,6 +293,21 @@ pub struct EmergencyStopReport {
     pub halted_threads: Vec<ThreadId>,
 }
 
+/// Outcome of attempting to recover a live driver whose host session ended (`DF-704`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionRecoveryOutcome {
+    /// Envelope did not report a dead session (or reported a protocol error like
+    /// `session_required` / `transport_lease_required` excluded from session-dead recovery).
+    NotSessionDead,
+    /// `start_session` succeeded on the existing transport and cursor state was re-synced.
+    RevivedOnExistingTransport,
+    /// Revival failed AND no other thread had an in-flight call, so the cached driver was dropped.
+    RecycledDriver,
+    /// Revival failed while another thread had an in-flight call (drain guard); driver recycle
+    /// was deferred until drained.
+    DeferredRecycleInFlight,
+}
+
 /// Live observer invoked whenever host-wide emergency stop state transitions.
 pub type ControlStateObserver = Arc<dyn Fn(goat2_contracts::ComputerUseControlState) + Send + Sync>;
 
@@ -310,6 +326,9 @@ struct Inner {
     /// True after any driver call timed out: never replay mutations, and recycle the driver
     /// connection on the next call (bumping `generation` and retiring stale reads/snapshots).
     timeout_suspect: bool,
+    /// `DF-704` Step 2 drain guard: true when in-place `start_session` revival failed while
+    /// another thread had an in-flight call on the cached driver, deferring recycle until drained.
+    session_recycle_pending: bool,
     /// Number of settled driver calls answered by the current driver generation.
     answered_calls_in_generation: u64,
     /// Consecutive driver drops or startup failures with zero answered calls.
@@ -1842,17 +1861,23 @@ impl Drop for CuaAppEngine {
 struct ObserveVia<'a> {
     engine: &'a CuaAppEngine,
     driver: &'a CuaDriver,
+    session: String,
     timed_out: std::sync::atomic::AtomicBool,
     settled: std::sync::atomic::AtomicU64,
+    session_revived: std::sync::atomic::AtomicBool,
+    session_dead_unrevived: std::sync::atomic::AtomicBool,
 }
 
 impl<'a> ObserveVia<'a> {
-    fn new(engine: &'a CuaAppEngine, driver: &'a CuaDriver) -> Self {
+    fn new(engine: &'a CuaAppEngine, driver: &'a CuaDriver, session: String) -> Self {
         Self {
             engine,
             driver,
+            session,
             timed_out: std::sync::atomic::AtomicBool::new(false),
             settled: std::sync::atomic::AtomicU64::new(0),
+            session_revived: std::sync::atomic::AtomicBool::new(false),
+            session_dead_unrevived: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -1868,10 +1893,14 @@ impl<'a> ObserveVia<'a> {
             .dispatch_embedded_daemon_signals_for_driver(self.driver, envelope)
     }
 
-    fn snapshot(&self) -> (bool, u64) {
+    fn snapshot(&self) -> (bool, u64, bool, bool) {
         (
             self.timed_out.load(std::sync::atomic::Ordering::Acquire),
             self.settled.load(std::sync::atomic::Ordering::Acquire),
+            self.session_revived
+                .load(std::sync::atomic::Ordering::Acquire),
+            self.session_dead_unrevived
+                .load(std::sync::atomic::Ordering::Acquire),
         )
     }
 
@@ -1895,19 +1924,41 @@ impl ObserveDriver for ObserveVia<'_> {
         args: Value,
         deadline_ms: i64,
     ) -> Result<EnvelopeReply, Box<ScreenRunError>> {
-        let reply = self
+        let forwarded = with_cursor_session_for(args, &self.session);
+        let deadline = instant_of(deadline_ms);
+        let mut reply = self
             .driver
-            .call_envelope(
-                "get_window_state",
-                with_cursor_session(args),
-                instant_of(deadline_ms),
-            )
+            .call_envelope("get_window_state", forwarded.clone(), deadline)
             .await;
         if self.note_reply(&reply.envelope) {
             return Err(Box::new(fail(
                 "stopped_by_person",
                 "Stopped computer use (Esc).",
             )));
+        }
+        if !is_driver_connection_lost(&reply.envelope) && is_session_dead_envelope(&reply.envelope)
+        {
+            if self
+                .engine
+                .revive_session_on_driver(self.driver, &self.session, deadline)
+                .await
+            {
+                self.session_revived
+                    .store(true, std::sync::atomic::Ordering::Release);
+                reply = self
+                    .driver
+                    .call_envelope("get_window_state", forwarded, deadline)
+                    .await;
+                if self.note_reply(&reply.envelope) {
+                    return Err(Box::new(fail(
+                        "stopped_by_person",
+                        "Stopped computer use (Esc).",
+                    )));
+                }
+            } else {
+                self.session_dead_unrevived
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
         }
         Ok(reply)
     }
@@ -1916,15 +1967,40 @@ impl ObserveDriver for ObserveVia<'_> {
         pid: u64,
         deadline_ms: i64,
     ) -> Result<EnvelopeReply, Box<ScreenRunError>> {
-        let reply = self
+        let deadline = instant_of(deadline_ms);
+        let mut reply = self
             .driver
-            .call_envelope("list_windows", json!({"pid": pid}), instant_of(deadline_ms))
+            .call_envelope("list_windows", json!({"pid": pid}), deadline)
             .await;
         if self.note_reply(&reply.envelope) {
             return Err(Box::new(fail(
                 "stopped_by_person",
                 "Stopped computer use (Esc).",
             )));
+        }
+        if !is_driver_connection_lost(&reply.envelope) && is_session_dead_envelope(&reply.envelope)
+        {
+            if self
+                .engine
+                .revive_session_on_driver(self.driver, &self.session, deadline)
+                .await
+            {
+                self.session_revived
+                    .store(true, std::sync::atomic::Ordering::Release);
+                reply = self
+                    .driver
+                    .call_envelope("list_windows", json!({"pid": pid}), deadline)
+                    .await;
+                if self.note_reply(&reply.envelope) {
+                    return Err(Box::new(fail(
+                        "stopped_by_person",
+                        "Stopped computer use (Esc).",
+                    )));
+                }
+            } else {
+                self.session_dead_unrevived
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
         }
         Ok(reply)
     }
@@ -1941,7 +2017,10 @@ struct LaunchVia<'a> {
     engine: &'a CuaAppEngine,
     driver: &'a CuaDriver,
     generation: u64,
+    session: String,
     deadline: tokio::time::Instant,
+    session_revived: std::sync::atomic::AtomicBool,
+    session_dead_unrevived: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait]
@@ -1959,9 +2038,9 @@ impl super::desktop::launch::LaunchDriver for LaunchVia<'_> {
         let forwarded = if matches!(tool, "list_apps" | "list_windows" | "check_permissions") {
             args
         } else {
-            with_cursor_session(args)
+            with_cursor_session_for(args, &self.session)
         };
-        let reply = self
+        let mut reply = self
             .driver
             .call_envelope(tool, forwarded.clone(), self.deadline)
             .await;
@@ -1973,6 +2052,35 @@ impl super::desktop::launch::LaunchDriver for LaunchVia<'_> {
                 "stopped_by_person",
                 "Stopped computer use (Esc).",
             )));
+        }
+        if !is_driver_connection_lost(&reply.envelope)
+            && is_session_dead_envelope(&reply.envelope)
+            && !driver_outcome_safety(Some(tool), &reply.envelope, Some(&forwarded)).possible_commit
+        {
+            if self
+                .engine
+                .revive_session_on_driver(self.driver, &self.session, self.deadline)
+                .await
+            {
+                self.session_revived
+                    .store(true, std::sync::atomic::Ordering::Release);
+                reply = self
+                    .driver
+                    .call_envelope(tool, forwarded.clone(), self.deadline)
+                    .await;
+                if self
+                    .engine
+                    .dispatch_embedded_daemon_signals_for_driver(self.driver, &reply.envelope)
+                {
+                    return Err(Box::new(fail(
+                        "stopped_by_person",
+                        "Stopped computer use (Esc).",
+                    )));
+                }
+            } else {
+                self.session_dead_unrevived
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
         }
         if let Some(error) = driver_error(&reply.envelope, Some(tool), Some(&forwarded)) {
             return Err(Box::new(error));
@@ -2026,10 +2134,11 @@ impl super::desktop::wait::WaitDriver for UnlockedWaitVia<'_> {
                 "The person is currently controlling this app from live view.",
             )));
         }
+        let session = host_cursor_session_for_generation(self.initial_generation);
         let forwarded = if tool == "list_windows" {
             args
         } else {
-            with_cursor_session(args)
+            with_cursor_session_for(args, &session)
         };
         let Ok(mut inner) = tokio::time::timeout_at(self.deadline, self.engine.inner.lock()).await
         else {
@@ -2067,10 +2176,10 @@ impl super::desktop::wait::WaitDriver for UnlockedWaitVia<'_> {
                 "The computer use driver connection was lost during waitFor.",
             )));
         }
-        let reply = driver
+        let mut reply = driver
             .call_envelope(tool, forwarded.clone(), self.deadline)
             .await;
-        let person_stopped = self
+        let mut person_stopped = self
             .engine
             .dispatch_embedded_daemon_signals(&inner, &reply.envelope);
         CuaAppEngine::record_driver_call_outcome(&mut inner, &reply.envelope);
@@ -2081,6 +2190,34 @@ impl super::desktop::wait::WaitDriver for UnlockedWaitVia<'_> {
                 .is_some_and(CuaDriver::is_connection_lost)
         {
             self.engine.handle_driver_drop_locked(&mut inner).await;
+        } else if !person_stopped
+            && self
+                .engine
+                .recover_dead_session_locked(
+                    &mut inner,
+                    &reply.envelope,
+                    Some(self.thread),
+                    self.deadline,
+                )
+                .await
+                == SessionRecoveryOutcome::RevivedOnExistingTransport
+            && let Some(live_driver) = inner.driver.as_ref()
+        {
+            reply = live_driver
+                .call_envelope(tool, forwarded.clone(), self.deadline)
+                .await;
+            person_stopped = self
+                .engine
+                .dispatch_embedded_daemon_signals(&inner, &reply.envelope);
+            CuaAppEngine::record_driver_call_outcome(&mut inner, &reply.envelope);
+            if is_driver_connection_lost(&reply.envelope)
+                || inner
+                    .driver
+                    .as_ref()
+                    .is_some_and(CuaDriver::is_connection_lost)
+            {
+                self.engine.handle_driver_drop_locked(&mut inner).await;
+            }
         }
         drop(inner);
         if person_stopped {
@@ -2227,6 +2364,7 @@ impl CuaAppEngine {
                 pending_approvals: HashSet::new(),
                 unconfirmed_stop_fence: false,
                 timeout_suspect: false,
+                session_recycle_pending: false,
                 answered_calls_in_generation: 0,
                 zero_rt_consecutive_crashes: 0,
                 crash_loop_cooldown_until: None,
@@ -3519,13 +3657,51 @@ impl CuaAppEngine {
     /// signature/driver/protocol verification on every use so user-writable helper bundles can
     /// never be swapped or go stale after host boot.
     async fn resolve_launch(&self, busy: bool) -> Option<DriverLaunch> {
+        self.resolve_launch_with_diagnostic(busy).await.0
+    }
+
+    /// Resolves the current launch target and any diagnostic reason explaining why resolution
+    /// failed.
+    async fn resolve_launch_with_diagnostic(
+        &self,
+        busy: bool,
+    ) -> (Option<DriverLaunch>, Option<String>) {
         if let Some(data_dir) = &self.data_dir {
-            DriverLaunch::resolve_for_host(data_dir, data_dir.join("cua"), busy)
-                .await
-                .0
+            DriverLaunch::resolve_for_host(data_dir, data_dir.join("cua"), busy).await
         } else {
-            self.launch.clone()
+            (self.launch.clone(), None)
         }
+    }
+
+    /// Formats the `computer_use_driver_missing` error with an honest diagnostic when the host
+    /// executable runs outside a GOAT 2 `.app` bundle (for example a standalone or service binary
+    /// such as `~/.local/bin/goat2-host`).
+    pub(crate) fn missing_driver_error(
+        host_exe: Option<&std::path::Path>,
+        diagnostic_reason: Option<&str>,
+        has_data_dir: bool,
+    ) -> AppError {
+        if let Some(reason) = diagnostic_reason.map(str::trim).filter(|s| !s.is_empty()) {
+            tracing::warn!(
+                target: "goat2_host::cua::engine",
+                diagnostic_reason = reason,
+                "computer use driver resolution failed"
+            );
+        }
+        if has_data_dir
+            && host_exe.is_some_and(|exe| super::driver::enclosing_bundle(exe).is_none())
+        {
+            return not_sent(
+                "computer_use_driver_missing",
+                "goat2-host is running outside a GOAT 2 app bundle, so no bundled Computer Use helper or driver is available.",
+                "Launch the bundled GOAT 2 app (or stop the standalone/service goat2-host so GOAT 2 starts its bundled host), or configure GOAT2_CUA_HELPER / GOAT2_CUA_DRIVER.",
+            );
+        }
+        not_sent(
+            "computer_use_driver_missing",
+            "This build has no computer use driver.",
+            "Install a GOAT 2 build that includes computer use.",
+        )
     }
 
     /// Resolves the probe launch target dynamically for real hosts.
@@ -3903,15 +4079,27 @@ impl CuaAppEngine {
             return;
         }
         if let Some(driver) = inner.driver.as_ref() {
+            let session = host_cursor_session_for_generation(inner.generation);
             let sync_deadline = deadline.min(tokio::time::Instant::now() + Duration::from_secs(3));
-            let outcome = sync_driver_cursor(
+            let outcome = sync_driver_cursor_for(
                 driver,
                 &driver_cursor_config(driver, &desired),
+                &session,
                 sync_deadline,
             )
             .await;
             if outcome.transport_lost {
                 self.handle_driver_drop_locked(inner).await;
+            } else if outcome.session_dead {
+                let dead_env = json!({
+                    "result": {
+                        "isError": true,
+                        "structuredContent": {"code": "session_ended"}
+                    }
+                });
+                let _ = self
+                    .recover_dead_session_locked(inner, &dead_env, None, sync_deadline)
+                    .await;
             } else {
                 self.sync_overlay_settings();
                 if outcome.settled_for_cache() {
@@ -3945,11 +4133,32 @@ impl CuaAppEngine {
             let Some(driver) = inner.driver.as_ref() else {
                 return true;
             };
+            let session = host_cursor_session_for_generation(inner.generation);
             let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-            let outcome =
-                sync_driver_cursor(driver, &driver_cursor_config(driver, &desired), deadline).await;
+            let outcome = sync_driver_cursor_for(
+                driver,
+                &driver_cursor_config(driver, &desired),
+                &session,
+                deadline,
+            )
+            .await;
             if outcome.transport_lost {
                 self.handle_driver_drop_locked(&mut inner).await;
+                return false;
+            }
+            if outcome.session_dead {
+                let dead_env = json!({
+                    "result": {
+                        "isError": true,
+                        "structuredContent": {"code": "session_ended"}
+                    }
+                });
+                let recovered = self
+                    .recover_dead_session_locked(&mut inner, &dead_env, None, deadline)
+                    .await;
+                if recovered == SessionRecoveryOutcome::RevivedOnExistingTransport {
+                    continue;
+                }
                 return false;
             }
             if outcome.settled_for_cache() {
@@ -4154,6 +4363,7 @@ impl CuaAppEngine {
         *self.ready.lock().expect("ready cache") = None;
         self.record_zero_rt_crash(inner);
         inner.timeout_suspect = false;
+        inner.session_recycle_pending = false;
         self.overlay_bridge
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -4350,12 +4560,162 @@ impl CuaAppEngine {
         let _ = self.guide.set(guide);
     }
 
+    /// True when any thread other than `current_thread` (or any thread at all when
+    /// `current_thread` is `None`) currently has an in-flight computer-use call (`DF-704` Step 2
+    /// drain guard).
+    fn has_other_thread_in_flight(&self, current_thread: Option<&ThreadId>) -> bool {
+        let threads = self
+            .in_flight_threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match current_thread {
+            Some(tid) => threads
+                .iter()
+                .any(|(other, count)| other != tid && *count > 0),
+            None => {
+                !threads.is_empty()
+                    || self
+                        .in_flight_calls
+                        .load(std::sync::atomic::Ordering::Acquire)
+                        > 0
+            }
+        }
+    }
+
+    /// `DF-704` Step 1: attempts to revive a dead session label on an existing live driver
+    /// transport by re-issuing `start_session` followed by cursor settings sync.
+    async fn revive_session_on_driver(
+        &self,
+        driver: &CuaDriver,
+        session: &str,
+        deadline: tokio::time::Instant,
+    ) -> bool {
+        let revive_deadline = (tokio::time::Instant::now() + Duration::from_secs(3)).min(deadline);
+        if tokio::time::Instant::now() >= revive_deadline || driver.is_connection_lost() {
+            return false;
+        }
+        let desired_cursor = self.cursor_config();
+        let start_out =
+            start_driver_cursor_session_for(driver, &desired_cursor, session, revive_deadline)
+                .await;
+        if !start_out.ok || start_out.transport_lost || driver.is_connection_lost() {
+            return false;
+        }
+        let sync_out = sync_driver_cursor_for(
+            driver,
+            &driver_cursor_config(driver, &desired_cursor),
+            session,
+            revive_deadline,
+        )
+        .await;
+        if sync_out.transport_lost || sync_out.session_dead || driver.is_connection_lost() {
+            return false;
+        }
+        self.sync_overlay_settings();
+        tracing::info!(
+            target: "goat2_host::cua::engine",
+            session = %session,
+            "revived dead CUA driver session in-place via start_session (DF-704)"
+        );
+        true
+    }
+
+    /// `DF-704` Step 2: after in-place revival fails, recycles the cached driver ONLY when no
+    /// other thread has an in-flight call (drain guard); otherwise defers recycle until drained.
+    async fn apply_unrevived_session_dead_locked(
+        &self,
+        inner: &mut Inner,
+        current_thread: Option<&ThreadId>,
+    ) -> SessionRecoveryOutcome {
+        inner.cursor_synced = None;
+        if inner
+            .driver
+            .as_ref()
+            .is_some_and(CuaDriver::is_connection_lost)
+        {
+            self.handle_driver_drop_locked(inner).await;
+            return SessionRecoveryOutcome::RecycledDriver;
+        }
+        if !self.has_other_thread_in_flight(current_thread) {
+            tracing::warn!(
+                target: "goat2_host::cua::engine",
+                generation = inner.generation,
+                "DF-704: start_session revival failed and no other thread is in flight; recycling cached driver"
+            );
+            self.handle_driver_drop_locked(inner).await;
+            SessionRecoveryOutcome::RecycledDriver
+        } else {
+            tracing::warn!(
+                target: "goat2_host::cua::engine",
+                generation = inner.generation,
+                "DF-704: start_session revival failed while another thread is in flight; deferring driver recycle until drained"
+            );
+            inner.session_recycle_pending = true;
+            SessionRecoveryOutcome::DeferredRecycleInFlight
+        }
+    }
+
+    /// `DF-704` Steps 1–4 unified dead-session recovery:
+    /// - Step 3: returns `NotSessionDead` immediately for any non-dead code (strictly excluding
+    ///   protocol errors `session_required` / `transport_lease_required` and `session_revoked`).
+    /// - Step 1: re-issues `start_session` on the existing transport with `goat-host-<generation>`.
+    /// - Step 2: only recycles the cached driver if revival fails AND no other thread is in flight.
+    async fn recover_dead_session_locked(
+        &self,
+        inner: &mut Inner,
+        envelope: &Value,
+        current_thread: Option<&ThreadId>,
+        deadline: tokio::time::Instant,
+    ) -> SessionRecoveryOutcome {
+        if !is_session_dead_envelope(envelope) {
+            return SessionRecoveryOutcome::NotSessionDead;
+        }
+        if is_driver_connection_lost(envelope)
+            || inner.driver.is_none()
+            || inner
+                .driver
+                .as_ref()
+                .is_some_and(CuaDriver::is_connection_lost)
+        {
+            self.handle_driver_drop_locked(inner).await;
+            return SessionRecoveryOutcome::RecycledDriver;
+        }
+        inner.cursor_synced = None;
+        let session = host_cursor_session_for_generation(inner.generation);
+        let desired_cursor = self.cursor_config();
+        let revived = {
+            let driver = inner.driver.as_ref().expect("checked above");
+            self.revive_session_on_driver(driver, &session, deadline)
+                .await
+        };
+        if revived {
+            inner.session_recycle_pending = false;
+            inner.cursor_synced = Some((inner.generation, desired_cursor));
+            return SessionRecoveryOutcome::RevivedOnExistingTransport;
+        }
+        self.apply_unrevived_session_dead_locked(inner, current_thread)
+            .await
+    }
+
     /// The running driver, restarted when the apps it must admit changed. A restart retires every
     /// bound window's driver-held reads and pushes the host's pinned cursor policy to the driver.
     async fn driver<'a>(
         &self,
         inner: &'a mut Inner,
         admit_app: Option<&str>,
+        deadline: tokio::time::Instant,
+    ) -> Result<&'a CuaDriver, AppError> {
+        self.driver_for_thread(inner, admit_app, None, deadline)
+            .await
+    }
+
+    /// Like [Self::driver], passing `current_thread` so deferred `DF-704` dead-session recycles
+    /// honor the per-thread drain guard.
+    async fn driver_for_thread<'a>(
+        &self,
+        inner: &'a mut Inner,
+        admit_app: Option<&str>,
+        current_thread: Option<&ThreadId>,
         deadline: tokio::time::Instant,
     ) -> Result<&'a CuaDriver, AppError> {
         if inner.unconfirmed_stop_fence || inner.retain_alive_unconfirmed_stops() {
@@ -4376,7 +4736,8 @@ impl CuaAppEngine {
         let capture_dirty = self
             .capture_cancel_dirty
             .load(std::sync::atomic::Ordering::Acquire);
-        let recycling_suspect = inner.timeout_suspect;
+        let recycling_suspect = inner.timeout_suspect
+            || (inner.session_recycle_pending && !self.has_other_thread_in_flight(current_thread));
         #[allow(clippy::unnecessary_unwrap)]
         if inner.driver.is_some()
             && !capture_dirty
@@ -4387,11 +4748,16 @@ impl CuaAppEngine {
             let sync_key = (inner.generation, desired_cursor.clone());
             if inner.cursor_synced.as_ref() != Some(&sync_key) {
                 let d = inner.driver.as_ref().expect("checked");
+                let session = host_cursor_session_for_generation(inner.generation);
                 let sync_deadline =
                     (tokio::time::Instant::now() + Duration::from_secs(3)).min(deadline);
-                let out =
-                    sync_driver_cursor(d, &driver_cursor_config(d, &desired_cursor), sync_deadline)
-                        .await;
+                let out = sync_driver_cursor_for(
+                    d,
+                    &driver_cursor_config(d, &desired_cursor),
+                    &session,
+                    sync_deadline,
+                )
+                .await;
                 if out.transport_lost
                     || inner
                         .driver
@@ -4406,6 +4772,37 @@ impl CuaAppEngine {
                         && tokio::time::Instant::now() < until
                     {
                         return Err(Self::crash_loop_error());
+                    }
+                } else if out.session_dead {
+                    let dead_env = json!({
+                        "result": {
+                            "isError": true,
+                            "structuredContent": {"code": "session_ended"}
+                        }
+                    });
+                    match self
+                        .recover_dead_session_locked(inner, &dead_env, current_thread, deadline)
+                        .await
+                    {
+                        SessionRecoveryOutcome::RevivedOnExistingTransport
+                        | SessionRecoveryOutcome::DeferredRecycleInFlight => {
+                            if inner.driver.is_some() {
+                                return Ok(inner.driver.as_ref().expect("checked"));
+                            }
+                        }
+                        SessionRecoveryOutcome::RecycledDriver
+                        | SessionRecoveryOutcome::NotSessionDead => {
+                            if inner.unconfirmed_stop_fence
+                                || inner.retain_alive_unconfirmed_stops()
+                            {
+                                return Err(Self::driver_stop_unconfirmed_error());
+                            }
+                            if let Some(until) = inner.crash_loop_cooldown_until
+                                && tokio::time::Instant::now() < until
+                            {
+                                return Err(Self::crash_loop_error());
+                            }
+                        }
                     }
                 } else {
                     self.sync_overlay_settings();
@@ -4434,6 +4831,7 @@ impl CuaAppEngine {
             }
             inner.cursor_synced = None;
             inner.timeout_suspect = false;
+            inner.session_recycle_pending = false;
             self.overlay_bridge
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -4457,6 +4855,7 @@ impl CuaAppEngine {
             return Err(Self::driver_stop_unconfirmed_error());
         } else {
             inner.timeout_suspect = false;
+            inner.session_recycle_pending = false;
             self.capture_cancel_dirty
                 .store(false, std::sync::atomic::Ordering::SeqCst);
         }
@@ -4480,17 +4879,17 @@ impl CuaAppEngine {
         let cold_resolve_started = std::time::Instant::now();
         // Re-resolve and cryptographically verify the helper immediately before spawning it.
         self.startup_phase.set(DriverStartupPhase::Resolve);
-        let launch = tokio::time::timeout_at(
+        let (launch, diagnostic_reason) = tokio::time::timeout_at(
             deadline,
-            self.resolve_launch(super::driver::is_helper_busy()),
+            self.resolve_launch_with_diagnostic(super::driver::is_helper_busy()),
         )
         .await
         .map_err(|_| late())?;
         let Some(launch) = launch else {
-            return Err(not_sent(
-                "computer_use_driver_missing",
-                "This build has no computer use driver.",
-                "Install a GOAT 2 build that includes computer use.",
+            return Err(Self::missing_driver_error(
+                std::env::current_exe().ok().as_deref(),
+                diagnostic_reason.as_deref(),
+                self.data_dir.is_some(),
             ));
         };
         let transport = self.effective_transport(&launch);
@@ -4552,7 +4951,9 @@ impl CuaAppEngine {
 
         inner.generation += 1;
         inner.timeout_suspect = false;
+        inner.session_recycle_pending = false;
         inner.answered_calls_in_generation = 0;
+        let session = host_cursor_session_for_generation(inner.generation);
         self.cursor_emitter.lock().await.on_reconnect();
         self.startup_phase.set(DriverStartupPhase::SessionInit);
         // Initialize the host cursor session (`start_session`) before any cursor is drawn, then
@@ -4560,7 +4961,9 @@ impl CuaAppEngine {
         // completes on a live transport so older drivers lacking an optional cursor tool do not
         // repeat setup calls on every subsequent app call.
         let sync_deadline = (tokio::time::Instant::now() + Duration::from_secs(3)).min(deadline);
-        let start_out = start_driver_cursor_session(&driver, &desired_cursor, sync_deadline).await;
+        let start_out =
+            start_driver_cursor_session_for(&driver, &desired_cursor, &session, sync_deadline)
+                .await;
         if start_out.transport_lost {
             let confirmed = Self::shutdown_driver_cancel_safe(
                 &self.active_kill,
@@ -4600,9 +5003,10 @@ impl CuaAppEngine {
             self.record_zero_rt_crash(inner);
             return Err(late());
         }
-        let sync_out = sync_driver_cursor(
+        let sync_out = sync_driver_cursor_for(
             &driver,
             &driver_cursor_config(&driver, &desired_cursor),
+            &session,
             sync_deadline,
         )
         .await;
@@ -5001,8 +5405,10 @@ impl CuaAppEngine {
             .and_then(Value::as_u64)
             .filter(|pid| tool == "list_windows" && *pid > 0);
         let no_admitted_apps = inner.admitted.is_empty();
-        let driver = self.driver(inner, None, ctx.deadline).await?;
-        let (reply, used_filter, host_filter_pid) = match requested_pid {
+        let driver = self
+            .driver_for_thread(inner, None, Some(&ctx.thread), ctx.deadline)
+            .await?;
+        let (mut reply, used_filter, host_filter_pid) = match requested_pid {
             // cua-driver scopes `list_windows({ pid })` to `resources.apps` in the capability
             // manifest, while unfiltered `list_windows({})` uses `resources.desktop.display`.
             // When no app is admitted yet (or the target PID's app is not yet admitted), query
@@ -5042,7 +5448,7 @@ impl CuaAppEngine {
                 (reply, empty, None)
             }
         };
-        let person_stopped = self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
+        let mut person_stopped = self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
         Self::record_driver_call_outcome(inner, &reply.envelope);
         if is_driver_connection_lost(&reply.envelope)
             || inner
@@ -5051,6 +5457,31 @@ impl CuaAppEngine {
                 .is_some_and(CuaDriver::is_connection_lost)
         {
             self.handle_driver_drop_locked(inner).await;
+        } else if !person_stopped
+            && self
+                .recover_dead_session_locked(
+                    inner,
+                    &reply.envelope,
+                    Some(&ctx.thread),
+                    ctx.deadline,
+                )
+                .await
+                == SessionRecoveryOutcome::RevivedOnExistingTransport
+            && let Some(live_driver) = inner.driver.as_ref()
+        {
+            reply = live_driver
+                .call_envelope(tool, used_filter.clone(), ctx.deadline)
+                .await;
+            person_stopped = self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
+            Self::record_driver_call_outcome(inner, &reply.envelope);
+            if is_driver_connection_lost(&reply.envelope)
+                || inner
+                    .driver
+                    .as_ref()
+                    .is_some_and(CuaDriver::is_connection_lost)
+            {
+                self.handle_driver_drop_locked(inner).await;
+            }
         }
         if person_stopped {
             return Err(Self::emergency_stopped_error());
@@ -5231,12 +5662,12 @@ impl CuaAppEngine {
                 "Pass window_id from screen.discover(), with or without a name.",
             )
         })?;
-        let apps = self
-            .driver(inner, None, ctx.deadline)
+        let mut apps = self
+            .driver_for_thread(inner, None, Some(&ctx.thread), ctx.deadline)
             .await?
             .call_envelope("list_apps", json!({}), ctx.deadline)
             .await;
-        let person_stopped = self.dispatch_embedded_daemon_signals(inner, &apps.envelope);
+        let mut person_stopped = self.dispatch_embedded_daemon_signals(inner, &apps.envelope);
         Self::record_driver_call_outcome(inner, &apps.envelope);
         if is_driver_connection_lost(&apps.envelope)
             || inner
@@ -5245,6 +5676,26 @@ impl CuaAppEngine {
                 .is_some_and(CuaDriver::is_connection_lost)
         {
             self.handle_driver_drop_locked(inner).await;
+        } else if !person_stopped
+            && self
+                .recover_dead_session_locked(inner, &apps.envelope, Some(&ctx.thread), ctx.deadline)
+                .await
+                == SessionRecoveryOutcome::RevivedOnExistingTransport
+            && let Some(live_driver) = inner.driver.as_ref()
+        {
+            apps = live_driver
+                .call_envelope("list_apps", json!({}), ctx.deadline)
+                .await;
+            person_stopped = self.dispatch_embedded_daemon_signals(inner, &apps.envelope);
+            Self::record_driver_call_outcome(inner, &apps.envelope);
+            if is_driver_connection_lost(&apps.envelope)
+                || inner
+                    .driver
+                    .as_ref()
+                    .is_some_and(CuaDriver::is_connection_lost)
+            {
+                self.handle_driver_drop_locked(inner).await;
+            }
         }
         if person_stopped {
             return Err(Self::emergency_stopped_error());
@@ -5355,6 +5806,38 @@ impl CuaAppEngine {
                 .is_some_and(CuaDriver::is_connection_lost)
         {
             self.handle_driver_drop_locked(inner).await;
+        } else if !person_stopped
+            && self
+                .recover_dead_session_locked(
+                    inner,
+                    &windows.envelope,
+                    Some(&ctx.thread),
+                    ctx.deadline,
+                )
+                .await
+                == SessionRecoveryOutcome::RevivedOnExistingTransport
+            && let Some(live_driver) = inner.driver.as_ref()
+        {
+            windows = live_driver
+                .call_envelope(
+                    "list_windows",
+                    if bundle_filtered {
+                        filter.clone().unwrap_or_else(|| json!({}))
+                    } else {
+                        json!({})
+                    },
+                    ctx.deadline,
+                )
+                .await;
+            person_stopped = self.dispatch_embedded_daemon_signals(inner, &windows.envelope);
+            if is_driver_connection_lost(&windows.envelope)
+                || inner
+                    .driver
+                    .as_ref()
+                    .is_some_and(CuaDriver::is_connection_lost)
+            {
+                self.handle_driver_drop_locked(inner).await;
+            }
         }
         Self::record_driver_call_outcome(inner, &windows.envelope);
         if person_stopped {
@@ -5527,7 +6010,8 @@ impl CuaAppEngine {
         if let Ok(pid32) = u32::try_from(target_pid) {
             self.promote_live_target(&ctx.thread, pid32, target_window_id);
         }
-        self.driver(inner, Some(&app), ctx.deadline).await?;
+        self.driver_for_thread(inner, Some(&app), Some(&ctx.thread), ctx.deadline)
+            .await?;
         let generation = inner.generation;
         let empty = Map::new();
         let args_map = args.as_object().unwrap_or(&empty);
@@ -5680,9 +6164,14 @@ impl CuaAppEngine {
             self.pause_cursor_target_by_key(&key, CursorHideReason::Capture);
             capture_guard.mark_capture_started();
             let mut evict_bound = false;
-            let via = ObserveVia::new(self, driver);
-            let captured =
-                capture_with_hidden_cursor(driver, restore_cursor, ctx.deadline, || async {
+            let session = host_cursor_session_for_generation(generation);
+            let via = ObserveVia::new(self, driver, session.clone());
+            let captured = capture_with_hidden_cursor_for(
+                driver,
+                &session,
+                restore_cursor,
+                ctx.deadline,
+                || async {
                     run_observe(&via, &mut deps, bound, &call, args)
                         .await
                         .map_err(|error| {
@@ -5692,10 +6181,15 @@ impl CuaAppEngine {
                             }
                             app_error(&error.error)
                         })
-                })
-                .await;
-            let (timed_out, settled) = via.snapshot();
+                },
+            )
+            .await;
+            let (timed_out, settled, session_revived, session_dead_unrevived) = via.snapshot();
             ObserveVia::apply_stats(inner, timed_out, settled);
+            if session_revived {
+                inner.session_recycle_pending = false;
+                inner.cursor_synced = None;
+            }
             match captured {
                 Ok(outcome) => {
                     if !outcome.restore_ok {
@@ -5759,6 +6253,27 @@ impl CuaAppEngine {
                             self.capture_cancel_dirty
                                 .store(true, std::sync::atomic::Ordering::SeqCst);
                         }
+                    } else if session_dead_unrevived {
+                        capture_guard.suppress("capture_error");
+                        let _ = self
+                            .apply_unrevived_session_dead_locked(inner, Some(&ctx.thread))
+                            .await;
+                    } else if capture_err.session_dead {
+                        capture_guard.suppress("capture_error");
+                        let dead_env = json!({
+                            "result": {
+                                "isError": true,
+                                "structuredContent": {"code": "session_ended"}
+                            }
+                        });
+                        let _ = self
+                            .recover_dead_session_locked(
+                                inner,
+                                &dead_env,
+                                Some(&ctx.thread),
+                                ctx.deadline,
+                            )
+                            .await;
                     } else {
                         // Capture errored before evaluate_capture_privacy returned Allowed;
                         // never resurrect the overlay, and mark the driver dirty when the
@@ -5792,10 +6307,20 @@ impl CuaAppEngine {
                     None,
                 );
             }
-            let via = ObserveVia::new(self, driver);
+            let session = host_cursor_session_for_generation(generation);
+            let via = ObserveVia::new(self, driver, session);
             let res = run_observe(&via, &mut deps, bound, &call, args).await;
-            let (timed_out, settled) = via.snapshot();
+            let (timed_out, settled, session_revived, session_dead_unrevived) = via.snapshot();
             ObserveVia::apply_stats(inner, timed_out, settled);
+            if session_revived {
+                inner.session_recycle_pending = false;
+                inner.cursor_synced = None;
+            }
+            if session_dead_unrevived {
+                let _ = self
+                    .apply_unrevived_session_dead_locked(inner, Some(&ctx.thread))
+                    .await;
+            }
             if let Err(error) = &res
                 && error.evict_target
             {
@@ -6224,14 +6749,15 @@ impl CuaAppEngine {
         if let (Some(map), Some(snap)) = (zoom_args.as_object_mut(), source_snapshot_id) {
             map.insert("source_snapshot_id".into(), json!(snap));
         }
+        let session = host_cursor_session_for_generation(inner.generation);
         let Some(driver) = inner.driver.as_ref() else {
             return Err(Self::driver_unavailable_error());
         };
-        let forwarded = with_cursor_session(zoom_args);
-        let reply = driver
+        let forwarded = with_cursor_session_for(zoom_args, &session);
+        let mut reply = driver
             .call_envelope("zoom", forwarded.clone(), ctx.deadline)
             .await;
-        let person_stopped = self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
+        let mut person_stopped = self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
         Self::record_driver_call_outcome(inner, &reply.envelope);
         if is_driver_connection_lost(&reply.envelope)
             || inner
@@ -6240,6 +6766,31 @@ impl CuaAppEngine {
                 .is_some_and(CuaDriver::is_connection_lost)
         {
             self.handle_driver_drop_locked(inner).await;
+        } else if !person_stopped
+            && self
+                .recover_dead_session_locked(
+                    inner,
+                    &reply.envelope,
+                    Some(&ctx.thread),
+                    ctx.deadline,
+                )
+                .await
+                == SessionRecoveryOutcome::RevivedOnExistingTransport
+            && let Some(live_driver) = inner.driver.as_ref()
+        {
+            reply = live_driver
+                .call_envelope("zoom", forwarded.clone(), ctx.deadline)
+                .await;
+            person_stopped = self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
+            Self::record_driver_call_outcome(inner, &reply.envelope);
+            if is_driver_connection_lost(&reply.envelope)
+                || inner
+                    .driver
+                    .as_ref()
+                    .is_some_and(CuaDriver::is_connection_lost)
+            {
+                self.handle_driver_drop_locked(inner).await;
+            }
         }
         if person_stopped {
             return Err(Self::emergency_stopped_error());
@@ -6305,7 +6856,8 @@ impl CuaAppEngine {
         if let Ok(pid32) = u32::try_from(target_pid) {
             self.promote_live_target(&ctx.thread, pid32, target_window_id);
         }
-        self.driver(inner, Some(&app), ctx.deadline).await?;
+        self.driver_for_thread(inner, Some(&app), Some(&ctx.thread), ctx.deadline)
+            .await?;
         let key = Self::bound_key(ctx).expect("bound above");
         let empty = Map::new();
         let args_map = args.as_object().unwrap_or(&empty);
@@ -6759,7 +7311,8 @@ impl CuaAppEngine {
             ));
         };
         self.approved(inner, ctx, &bundle_id).await?;
-        self.driver(inner, Some(&bundle_id), ctx.deadline).await?;
+        self.driver_for_thread(inner, Some(&bundle_id), Some(&ctx.thread), ctx.deadline)
+            .await?;
         let need = need_for("launch_app", args, Some(&bundle_id));
         let now = now_ms();
         self.gate(inner, ctx, &need, now).await?;
@@ -6775,6 +7328,7 @@ impl CuaAppEngine {
         for bound in inner.bound.values_mut() {
             bound.browser_surface.clear();
         }
+        let session = host_cursor_session_for_generation(inner.generation);
         let Some(driver) = inner.driver.as_ref() else {
             return Err(Self::driver_unavailable_error());
         };
@@ -6782,7 +7336,10 @@ impl CuaAppEngine {
             engine: self,
             driver,
             generation: inner.generation,
+            session,
             deadline: ctx.deadline,
+            session_revived: std::sync::atomic::AtomicBool::new(false),
+            session_dead_unrevived: std::sync::atomic::AtomicBool::new(false),
         };
         let mut bound_window = None;
         let platform = if cfg!(target_os = "macos") {
@@ -6790,7 +7347,7 @@ impl CuaAppEngine {
         } else {
             std::env::consts::OS
         };
-        let launched = match super::desktop::launch::make_launch(
+        let launch_res = super::desktop::launch::make_launch(
             &via,
             platform,
             &launch_args(&bundle_id, args),
@@ -6801,8 +7358,18 @@ impl CuaAppEngine {
                 value
             },
         )
-        .await
-        {
+        .await;
+        let launch_revived = via
+            .session_revived
+            .load(std::sync::atomic::Ordering::Acquire);
+        let launch_dead_unrevived = via
+            .session_dead_unrevived
+            .load(std::sync::atomic::Ordering::Acquire);
+        if launch_revived {
+            inner.session_recycle_pending = false;
+            inner.cursor_synced = None;
+        }
+        let launched = match launch_res {
             Ok(launched) => launched,
             Err(e) => {
                 if inner
@@ -6811,6 +7378,10 @@ impl CuaAppEngine {
                     .is_some_and(CuaDriver::is_connection_lost)
                 {
                     self.handle_driver_drop_locked(inner).await;
+                } else if launch_dead_unrevived {
+                    let _ = self
+                        .apply_unrevived_session_dead_locked(inner, Some(&ctx.thread))
+                        .await;
                 }
                 return Err(app_error(&e));
             }
@@ -6946,7 +7517,8 @@ impl CuaAppEngine {
         if let Ok(pid32) = u32::try_from(target_pid) {
             self.promote_live_target(&ctx.thread, pid32, target_window_id);
         }
-        self.driver(inner, Some(&app), ctx.deadline).await?;
+        self.driver_for_thread(inner, Some(&app), Some(&ctx.thread), ctx.deadline)
+            .await?;
         let key = Self::bound_key(ctx).expect("bound above");
         let empty = Map::new();
         let tracker_key = (ctx.thread.clone(), ctx.cell_id.clone());
@@ -7636,7 +8208,8 @@ impl CuaAppEngine {
         } else {
             None
         };
-        let forwarded = with_cursor_session(forwarded);
+        let session = host_cursor_session_for_generation(inner.generation);
+        let forwarded = with_cursor_session_for(forwarded, &session);
         if let Some(map) = forwarded.as_object() {
             self.emit_daemon_pointer_cursor(
                 driver,
@@ -7649,11 +8222,11 @@ impl CuaAppEngine {
             )
             .await;
         }
-        let reply = driver
+        let mut reply = driver
             .call_envelope(tool, forwarded.clone(), ctx.deadline)
             .await;
         drop(span);
-        let person_stopped = self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
+        let mut person_stopped = self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
         Self::record_driver_call_outcome(inner, &reply.envelope);
         let mut driver_dropped = false;
         if is_driver_connection_lost(&reply.envelope)
@@ -7667,6 +8240,50 @@ impl CuaAppEngine {
                 guard.disarm();
             }
             self.handle_driver_drop_locked(inner).await;
+        } else if !person_stopped && is_session_dead_envelope(&reply.envelope) {
+            let outcome = self
+                .recover_dead_session_locked(
+                    inner,
+                    &reply.envelope,
+                    Some(&ctx.thread),
+                    ctx.deadline,
+                )
+                .await;
+            match outcome {
+                SessionRecoveryOutcome::RevivedOnExistingTransport => {
+                    if !driver_outcome_safety(Some(tool), &reply.envelope, Some(&forwarded))
+                        .possible_commit
+                        && let Some(live_driver) = inner.driver.as_ref()
+                    {
+                        reply = live_driver
+                            .call_envelope(tool, forwarded.clone(), ctx.deadline)
+                            .await;
+                        person_stopped =
+                            self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
+                        Self::record_driver_call_outcome(inner, &reply.envelope);
+                        if is_driver_connection_lost(&reply.envelope)
+                            || inner
+                                .driver
+                                .as_ref()
+                                .is_some_and(CuaDriver::is_connection_lost)
+                        {
+                            driver_dropped = true;
+                            if let Some(guard) = acting_guard.as_mut() {
+                                guard.disarm();
+                            }
+                            self.handle_driver_drop_locked(inner).await;
+                        }
+                    }
+                }
+                SessionRecoveryOutcome::RecycledDriver => {
+                    driver_dropped = true;
+                    if let Some(guard) = acting_guard.as_mut() {
+                        guard.disarm();
+                    }
+                }
+                SessionRecoveryOutcome::DeferredRecycleInFlight
+                | SessionRecoveryOutcome::NotSessionDead => {}
+            }
         }
         if person_stopped && driver_error(&reply.envelope, Some(tool), Some(&forwarded)).is_none() {
             if let Some(guard) = acting_guard.as_mut() {
@@ -7820,13 +8437,15 @@ impl CuaAppEngine {
             .or_else(|| args_map.get("timeoutMs"))
             .and_then(Value::as_u64)
             .map(|ms| ms.clamp(100, 10_000));
-        let apps_reply = {
-            let driver = self.driver(inner, None, ctx.deadline).await?;
+        let mut apps_reply = {
+            let driver = self
+                .driver_for_thread(inner, None, Some(&ctx.thread), ctx.deadline)
+                .await?;
             driver
                 .call_envelope("list_apps", json!({}), ctx.deadline)
                 .await
         };
-        let person_stopped = self.dispatch_embedded_daemon_signals(inner, &apps_reply.envelope);
+        let mut person_stopped = self.dispatch_embedded_daemon_signals(inner, &apps_reply.envelope);
         if is_driver_connection_lost(&apps_reply.envelope)
             || inner
                 .driver
@@ -7834,6 +8453,30 @@ impl CuaAppEngine {
                 .is_some_and(CuaDriver::is_connection_lost)
         {
             self.handle_driver_drop_locked(inner).await;
+        } else if !person_stopped
+            && self
+                .recover_dead_session_locked(
+                    inner,
+                    &apps_reply.envelope,
+                    Some(&ctx.thread),
+                    ctx.deadline,
+                )
+                .await
+                == SessionRecoveryOutcome::RevivedOnExistingTransport
+            && let Some(live_driver) = inner.driver.as_ref()
+        {
+            apps_reply = live_driver
+                .call_envelope("list_apps", json!({}), ctx.deadline)
+                .await;
+            person_stopped = self.dispatch_embedded_daemon_signals(inner, &apps_reply.envelope);
+            if is_driver_connection_lost(&apps_reply.envelope)
+                || inner
+                    .driver
+                    .as_ref()
+                    .is_some_and(CuaDriver::is_connection_lost)
+            {
+                self.handle_driver_drop_locked(inner).await;
+            }
         }
         if person_stopped {
             return Err(Self::emergency_stopped_error());
@@ -7908,13 +8551,16 @@ impl CuaAppEngine {
             pid
         } else {
             let sys_args = json!({"operation": "system"});
-            let sys_reply = {
-                let driver = self.driver(inner, None, ctx.deadline).await?;
+            let mut sys_reply = {
+                let driver = self
+                    .driver_for_thread(inner, None, Some(&ctx.thread), ctx.deadline)
+                    .await?;
                 driver
                     .call_envelope("menu_bar_extras", sys_args.clone(), ctx.deadline)
                     .await
             };
-            let person_stopped = self.dispatch_embedded_daemon_signals(inner, &sys_reply.envelope);
+            let mut person_stopped =
+                self.dispatch_embedded_daemon_signals(inner, &sys_reply.envelope);
             if is_driver_connection_lost(&sys_reply.envelope)
                 || inner
                     .driver
@@ -7922,6 +8568,30 @@ impl CuaAppEngine {
                     .is_some_and(CuaDriver::is_connection_lost)
             {
                 self.handle_driver_drop_locked(inner).await;
+            } else if !person_stopped
+                && self
+                    .recover_dead_session_locked(
+                        inner,
+                        &sys_reply.envelope,
+                        Some(&ctx.thread),
+                        ctx.deadline,
+                    )
+                    .await
+                    == SessionRecoveryOutcome::RevivedOnExistingTransport
+                && let Some(live_driver) = inner.driver.as_ref()
+            {
+                sys_reply = live_driver
+                    .call_envelope("menu_bar_extras", sys_args.clone(), ctx.deadline)
+                    .await;
+                person_stopped = self.dispatch_embedded_daemon_signals(inner, &sys_reply.envelope);
+                if is_driver_connection_lost(&sys_reply.envelope)
+                    || inner
+                        .driver
+                        .as_ref()
+                        .is_some_and(CuaDriver::is_connection_lost)
+                {
+                    self.handle_driver_drop_locked(inner).await;
+                }
             }
             if person_stopped {
                 return Err(Self::emergency_stopped_error());
@@ -7956,13 +8626,15 @@ impl CuaAppEngine {
             list_args.insert("timeout_ms".into(), json!(ms));
         }
         let list_val = Value::Object(list_args);
-        let reply = {
-            let driver = self.driver(inner, None, ctx.deadline).await?;
+        let mut reply = {
+            let driver = self
+                .driver_for_thread(inner, None, Some(&ctx.thread), ctx.deadline)
+                .await?;
             driver
                 .call_envelope("menu_bar_extras", list_val.clone(), ctx.deadline)
                 .await
         };
-        let person_stopped = self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
+        let mut person_stopped = self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
         Self::record_driver_call_outcome(inner, &reply.envelope);
         if is_driver_connection_lost(&reply.envelope)
             || inner
@@ -7971,6 +8643,31 @@ impl CuaAppEngine {
                 .is_some_and(CuaDriver::is_connection_lost)
         {
             self.handle_driver_drop_locked(inner).await;
+        } else if !person_stopped
+            && self
+                .recover_dead_session_locked(
+                    inner,
+                    &reply.envelope,
+                    Some(&ctx.thread),
+                    ctx.deadline,
+                )
+                .await
+                == SessionRecoveryOutcome::RevivedOnExistingTransport
+            && let Some(live_driver) = inner.driver.as_ref()
+        {
+            reply = live_driver
+                .call_envelope("menu_bar_extras", list_val.clone(), ctx.deadline)
+                .await;
+            person_stopped = self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
+            Self::record_driver_call_outcome(inner, &reply.envelope);
+            if is_driver_connection_lost(&reply.envelope)
+                || inner
+                    .driver
+                    .as_ref()
+                    .is_some_and(CuaDriver::is_connection_lost)
+            {
+                self.handle_driver_drop_locked(inner).await;
+            }
         }
         if person_stopped {
             return Err(Self::emergency_stopped_error());
@@ -8041,7 +8738,8 @@ impl CuaAppEngine {
         if let Ok(pid32) = u32::try_from(target_pid) {
             self.promote_live_target(&ctx.thread, pid32, target_window_id);
         }
-        self.driver(inner, Some(&app), ctx.deadline).await?;
+        self.driver_for_thread(inner, Some(&app), Some(&ctx.thread), ctx.deadline)
+            .await?;
         let key = Self::bound_key(ctx).expect("bound above");
         let empty = Map::new();
         let args_map = args.as_object().unwrap_or(&empty);
@@ -8126,7 +8824,8 @@ impl CuaAppEngine {
         if let Ok(pid32) = u32::try_from(target_pid) {
             self.promote_live_target(&ctx.thread, pid32, target_window_id);
         }
-        self.driver(inner, Some(&app), ctx.deadline).await?;
+        self.driver_for_thread(inner, Some(&app), Some(&ctx.thread), ctx.deadline)
+            .await?;
         if inner.driver.is_none() {
             return Err(Self::driver_unavailable_error());
         }
@@ -9752,7 +10451,12 @@ impl super::live_control::DesktopLiveControlProvider for EngineDesktopLiveContro
         // Pass original-case `driver_app_id` so mixed-case macOS bundle IDs (`com.apple.TextEdit`)
         // match `inner.admitted` without triggering a spurious driver restart or wiping elements.
         if let Err(err) = engine
-            .driver(&mut inner, Some(&target.driver_app_id), deadline)
+            .driver_for_thread(
+                &mut inner,
+                Some(&target.driver_app_id),
+                Some(thread_id),
+                deadline,
+            )
             .await
         {
             return Err(LiveViewControlError::new(
@@ -9779,6 +10483,7 @@ impl super::live_control::DesktopLiveControlProvider for EngineDesktopLiveContro
             owner: thread_id.as_str().to_owned(),
             call: call_key,
         };
+        let session = host_cursor_session_for_generation(inner.generation);
         let Some(driver) = inner.driver.as_ref() else {
             drop(span);
             return Err(LiveViewControlError::new(
@@ -9786,10 +10491,12 @@ impl super::live_control::DesktopLiveControlProvider for EngineDesktopLiveContro
                 "Computer use driver is unavailable.",
             ));
         };
-        let forwarded = with_cursor_session(args);
-        let reply = driver.call_envelope(tool, forwarded, deadline).await;
+        let forwarded = with_cursor_session_for(args, &session);
+        let mut reply = driver
+            .call_envelope(tool, forwarded.clone(), deadline)
+            .await;
         drop(span);
-        let person_stopped = engine.dispatch_embedded_daemon_signals(&inner, &reply.envelope);
+        let mut person_stopped = engine.dispatch_embedded_daemon_signals(&inner, &reply.envelope);
 
         if is_driver_connection_lost(&reply.envelope)
             || inner
@@ -9808,6 +10515,28 @@ impl super::live_control::DesktopLiveControlProvider for EngineDesktopLiveContro
                 "not_available",
                 "Computer use driver disconnected.",
             ));
+        } else if !person_stopped
+            && engine
+                .recover_dead_session_locked(&mut inner, &reply.envelope, Some(thread_id), deadline)
+                .await
+                == SessionRecoveryOutcome::RevivedOnExistingTransport
+            && !driver_outcome_safety(Some(tool), &reply.envelope, Some(&forwarded)).possible_commit
+            && let Some(live_driver) = inner.driver.as_ref()
+        {
+            reply = live_driver.call_envelope(tool, forwarded, deadline).await;
+            person_stopped = engine.dispatch_embedded_daemon_signals(&inner, &reply.envelope);
+            if is_driver_connection_lost(&reply.envelope)
+                || inner
+                    .driver
+                    .as_ref()
+                    .is_some_and(CuaDriver::is_connection_lost)
+            {
+                engine.handle_driver_drop_locked(&mut inner).await;
+                return Err(LiveViewControlError::new(
+                    "not_available",
+                    "Computer use driver disconnected.",
+                ));
+            }
         }
         if person_stopped || engine.is_emergency_stopped() {
             return Err(LiveViewControlError::new(
@@ -13066,13 +13795,14 @@ for req_id, name, args in iter_requests():
         );
         assert_eq!(count("list_apps"), 2);
 
+        let expected_session = super::super::cursor_sync::host_cursor_session_for_generation(1);
         let start_call = logged
             .iter()
             .find(|e| e["tool"].as_str() == Some("start_session"))
             .unwrap();
         assert_eq!(
             start_call["args"]["session"].as_str(),
-            Some(super::super::cursor_sync::HOST_CURSOR_SESSION)
+            Some(expected_session.as_str())
         );
         for cursor_tool in [
             "set_agent_cursor_theme",
@@ -13086,8 +13816,8 @@ for req_id, name, args in iter_requests():
                 .unwrap();
             assert_eq!(
                 entry["args"]["session"].as_str(),
-                Some(super::super::cursor_sync::HOST_CURSOR_SESSION),
-                "{cursor_tool} must carry host session"
+                Some(expected_session.as_str()),
+                "{cursor_tool} must carry generation-scoped host session"
             );
         }
     }
@@ -13540,8 +14270,13 @@ for req_id, name, args in iter_requests():
             );
         }
 
-        // Every cursor control, observe, click, and launch call must share HOST_CURSOR_SESSION
-        // and never split across `"mcp-implicit"`.
+        // Every cursor control, observe, click, and launch call must use the active driver
+        // generation's scoped host session (`goat-host-<gen>`) and never split across
+        // `"mcp-implicit"`. `bind_app` starts generation 1 for `list_apps`, then admits TextEdit
+        // and starts generation 2 (`goat-host-2`) for observe/screenshot/click/launch.
+        let gen1_session = super::super::cursor_sync::host_cursor_session_for_generation(1);
+        let gen2_session = super::super::cursor_sync::host_cursor_session_for_generation(2);
+        let allowed_sessions = [gen1_session.as_str(), gen2_session.as_str()];
         let session_tools = [
             "start_session",
             "set_agent_cursor_theme",
@@ -13564,11 +14299,18 @@ for req_id, name, args in iter_requests():
                     Value::Bool(true),
                     "{tool} must carry explicit session: {entry}"
                 );
-                assert_eq!(
-                    entry["session"].as_str(),
-                    Some(super::super::cursor_sync::HOST_CURSOR_SESSION),
-                    "{tool} must use HOST_CURSOR_SESSION, never mcp-implicit: {entry}"
-                );
+                let session = entry["session"].as_str().unwrap_or("");
+                if matches!(tool, "get_window_state" | "click" | "launch_app") {
+                    assert_eq!(
+                        session, gen2_session,
+                        "{tool} must share generation 2 host session, never mcp-implicit: {entry}"
+                    );
+                } else {
+                    assert!(
+                        allowed_sessions.contains(&session),
+                        "{tool} must use generation-scoped host session, never mcp-implicit: {entry}"
+                    );
+                }
             }
         }
 
@@ -21132,5 +21874,368 @@ read line
         assert_eq!(reply.value["refusal"]["windowScope"], "same_window");
         assert_eq!(reply.value["refusal"]["idleMs"], 180);
         assert_eq!(reply.value["refusal"]["retryAfterMs"], 1500);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn df704_session_ended_revives_via_start_session_with_generation_scoped_label() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let state_file = dir.path().join("state.json");
+        let extra = format!(
+            r#"
+        state_path = {state_file:?}
+        def load_state():
+            if os.path.exists(state_path):
+                with open(state_path) as sf:
+                    return json.load(sf)
+            return {{"starts": 0, "list_apps": 0}}
+        def save_state(st):
+            with open(state_path, "w") as sf:
+                json.dump(st, sf)
+        if name == "start_session":
+            st = load_state()
+            st["starts"] += 1
+            save_state(st)
+            send({{"jsonrpc": "2.0", "id": req_id, "result": ok_result({{"session": args.get("session", "")}})}})
+            handled = True
+        elif name == "list_apps":
+            st = load_state()
+            st["list_apps"] += 1
+            save_state(st)
+            if st["list_apps"] == 2 and st["starts"] < 2:
+                send({{"jsonrpc": "2.0", "id": req_id, "result": err_result({{"status": "refused", "effect": "refused", "refusal": {{"code": "session_ended"}}}}, "session ended")}})
+                handled = True
+"#
+        );
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
+        let exe = write_fake_mcp_executable(dir.path(), "fake-driver-df704-revive", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let engine = CuaAppEngine::new(Some(launch), None, Arc::new(Desk::default()));
+
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(startup_ctx(), AppMethod::ListApps, json!({})),
+        )
+        .await
+        .expect("first list_apps succeeds");
+        let gen1 = engine.inner.lock().await.generation;
+
+        // Second list_apps hits `session_ended` -> Step 1 must revive via `start_session` on the
+        // existing transport (same generation) with `goat-host-1` and recover cleanly!
+        let _ = engine
+            .call(ctx(None, None), AppMethod::ListApps, json!({}))
+            .await
+            .expect("DF-704: session_ended must revive via start_session and succeed");
+        let gen2 = engine.inner.lock().await.generation;
+        assert_eq!(
+            gen2, gen1,
+            "DF-704 Step 1: successful revival must reuse existing driver generation"
+        );
+
+        let logged: Vec<Value> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let start_sessions: Vec<&str> = logged
+            .iter()
+            .filter(|e| e["tool"].as_str() == Some("start_session"))
+            .filter_map(|e| e["args"]["session"].as_str())
+            .collect();
+        assert_eq!(
+            start_sessions,
+            vec!["goat-host-1", "goat-host-1"],
+            "DF-704 Step 1 + Step 4: startup and revival must use generation-scoped label goat-host-1"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn df704_session_ended_recycles_driver_when_revival_fails_and_no_other_thread_in_flight()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let state_file = dir.path().join("state.json");
+        let extra = format!(
+            r#"
+        state_path = {state_file:?}
+        def load_state():
+            if os.path.exists(state_path):
+                with open(state_path) as sf:
+                    return json.load(sf)
+            return {{"starts": 0, "list_apps": 0}}
+        def save_state(st):
+            with open(state_path, "w") as sf:
+                json.dump(st, sf)
+        if name == "start_session":
+            st = load_state()
+            st["starts"] += 1
+            save_state(st)
+            # Initial startup (1st) and post-recycle startup (3rd) succeed; in-place revival (2nd) fails.
+            if st["starts"] == 2:
+                send({{"jsonrpc": "2.0", "id": req_id, "result": err_result({{"status": "refused", "effect": "refused", "refusal": {{"code": "session_ended"}}}}, "cannot revive")}})
+                handled = True
+        elif name == "list_apps":
+            st = load_state()
+            st["list_apps"] += 1
+            save_state(st)
+            if st["list_apps"] == 2:
+                send({{"jsonrpc": "2.0", "id": req_id, "result": err_result({{"status": "refused", "effect": "refused", "refusal": {{"code": "session_ended"}}}}, "session ended")}})
+                handled = True
+"#
+        );
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
+        let exe = write_fake_mcp_executable(dir.path(), "fake-driver-df704-recycle", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let engine = CuaAppEngine::new(Some(launch), None, Arc::new(Desk::default()));
+
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(startup_ctx(), AppMethod::ListApps, json!({})),
+        )
+        .await
+        .expect("first list_apps succeeds");
+        let gen1 = engine.inner.lock().await.generation;
+
+        // Second call hits session_ended and revival start_session fails -> Step 2 drops cached driver.
+        let err = engine
+            .call(ctx(None, None), AppMethod::ListApps, json!({}))
+            .await
+            .expect_err("revival failure returns refusal so caller retries");
+        assert_eq!(
+            err.recovery_action(),
+            Some("retry"),
+            "DF-704 Step 4: session_ended must advise retry, not stop"
+        );
+        assert!(
+            engine.inner.lock().await.driver.is_none(),
+            "DF-704 Step 2: failed revival with no other thread in flight must recycle cached driver"
+        );
+
+        // Next call spawns generation 2 with session label `goat-host-2` and succeeds!
+        let _ = engine
+            .call(startup_ctx(), AppMethod::ListApps, json!({}))
+            .await
+            .expect("call after recycle succeeds on fresh driver");
+        let gen2 = engine.inner.lock().await.generation;
+        assert_eq!(gen2, gen1 + 1, "driver generation must bump after recycle");
+
+        let logged: Vec<Value> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let start_sessions: Vec<&str> = logged
+            .iter()
+            .filter(|e| e["tool"].as_str() == Some("start_session"))
+            .filter_map(|e| e["args"]["session"].as_str())
+            .collect();
+        assert_eq!(
+            start_sessions,
+            vec!["goat-host-1", "goat-host-1", "goat-host-2"],
+            "DF-704 Step 4: recycled driver must receive fresh generation-scoped session goat-host-2"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn df704_drain_guard_defers_driver_recycle_while_another_thread_is_in_flight() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let state_file = dir.path().join("state.json");
+        let extra = format!(
+            r#"
+        state_path = {state_file:?}
+        def load_state():
+            if os.path.exists(state_path):
+                with open(state_path) as sf:
+                    return json.load(sf)
+            return {{"starts": 0, "list_apps": 0}}
+        def save_state(st):
+            with open(state_path, "w") as sf:
+                json.dump(st, sf)
+        if name == "start_session":
+            st = load_state()
+            st["starts"] += 1
+            save_state(st)
+            if st["starts"] == 2:
+                send({{"jsonrpc": "2.0", "id": req_id, "result": err_result({{"status": "refused", "effect": "refused", "refusal": {{"code": "session_ended"}}}}, "cannot revive")}})
+                handled = True
+        elif name == "list_apps":
+            st = load_state()
+            st["list_apps"] += 1
+            save_state(st)
+            if st["list_apps"] == 2:
+                send({{"jsonrpc": "2.0", "id": req_id, "result": err_result({{"status": "refused", "effect": "refused", "refusal": {{"code": "session_ended"}}}}, "session ended")}})
+                handled = True
+"#
+        );
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
+        let exe = write_fake_mcp_executable(dir.path(), "fake-driver-df704-drain", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let engine = CuaAppEngine::new(Some(launch), None, Arc::new(Desk::default()));
+
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(startup_ctx(), AppMethod::ListApps, json!({})),
+        )
+        .await
+        .expect("first list_apps succeeds");
+        let gen1 = engine.inner.lock().await.generation;
+
+        // Simulate another thread having an active in-flight call on this engine.
+        let other_guard = InFlightGuard::enter(
+            &engine.in_flight_calls,
+            &engine.in_flight_threads,
+            ThreadId("thread-other".into()),
+            engine.activity_handle(),
+        );
+
+        let _err = engine
+            .call(ctx(None, None), AppMethod::ListApps, json!({}))
+            .await
+            .expect_err("revival failed");
+        assert!(
+            engine.inner.lock().await.driver.is_some(),
+            "DF-704 Step 2 drain guard: must NOT drop cached driver while another thread is in flight"
+        );
+        assert_eq!(engine.inner.lock().await.generation, gen1);
+
+        // Once the other thread finishes, the next call recycles cleanly to generation 2.
+        drop(other_guard);
+        let _ = engine
+            .call(startup_ctx(), AppMethod::ListApps, json!({}))
+            .await
+            .expect("call after drain completes recycles cleanly to generation 2");
+        assert_eq!(engine.inner.lock().await.generation, gen1 + 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn df704_protocol_errors_session_required_and_transport_lease_required_never_revive_or_recycle()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let state_file = dir.path().join("state.json");
+        let extra = format!(
+            r#"
+        state_path = {state_file:?}
+        def load_state():
+            if os.path.exists(state_path):
+                with open(state_path) as sf:
+                    return json.load(sf)
+            return {{"list_apps": 0}}
+        def save_state(st):
+            with open(state_path, "w") as sf:
+                json.dump(st, sf)
+        if name == "list_apps":
+            st = load_state()
+            st["list_apps"] += 1
+            save_state(st)
+            if st["list_apps"] == 2:
+                send({{"jsonrpc": "2.0", "id": req_id, "result": err_result({{"status": "refused", "effect": "refused", "refusal": {{"code": "session_required"}}}}, "session required")}})
+                handled = True
+            elif st["list_apps"] == 3:
+                send({{"jsonrpc": "2.0", "id": req_id, "result": err_result({{"status": "refused", "effect": "refused", "refusal": {{"code": "transport_lease_required"}}}}, "lease required")}})
+                handled = True
+"#
+        );
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
+        let exe = write_fake_mcp_executable(dir.path(), "fake-driver-df704-proto", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let engine = CuaAppEngine::new(Some(launch), None, Arc::new(Desk::default()));
+
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(startup_ctx(), AppMethod::ListApps, json!({})),
+        )
+        .await
+        .expect("first list_apps succeeds");
+        let gen1 = engine.inner.lock().await.generation;
+
+        let _ = engine
+            .call(ctx(None, None), AppMethod::ListApps, json!({}))
+            .await
+            .expect_err("session_required must return error without reviving");
+        assert!(engine.inner.lock().await.driver.is_some());
+        assert_eq!(engine.inner.lock().await.generation, gen1);
+
+        let _ = engine
+            .call(ctx(None, None), AppMethod::ListApps, json!({}))
+            .await
+            .expect_err("transport_lease_required must return error without reviving");
+        assert!(engine.inner.lock().await.driver.is_some());
+        assert_eq!(engine.inner.lock().await.generation, gen1);
+
+        let logged: Vec<Value> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let start_count = logged
+            .iter()
+            .filter(|e| e["tool"].as_str() == Some("start_session"))
+            .count();
+        assert_eq!(
+            start_count, 1,
+            "DF-704 Step 3: session_required and transport_lease_required must NEVER trigger start_session revival or driver recycle"
+        );
+    }
+
+    #[test]
+    fn non_bundled_service_host_missing_driver_error_explains_outside_app_bundle() {
+        let standalone = std::path::Path::new("/Users/example/.local/bin/goat2-host");
+        let err = CuaAppEngine::missing_driver_error(Some(standalone), None, true);
+        assert_eq!(err.code(), "computer_use_driver_missing");
+        assert_eq!(err.effect(), Effect::NotSent);
+        assert!(
+            err.message().contains("outside a GOAT 2 app bundle"),
+            "expected honest outside-app-bundle message, got: {}",
+            err.message()
+        );
+        assert!(
+            !err.message()
+                .contains("This build has no computer use driver."),
+            "non-bundled host must not emit misleading build-has-no-driver text"
+        );
+
+        let with_detail = CuaAppEngine::missing_driver_error(
+            Some(standalone),
+            Some(
+                "goat2-host is running outside a GOAT 2 app bundle, so no bundled Computer Use helper is available here.",
+            ),
+            true,
+        );
+        assert_eq!(with_detail.code(), "computer_use_driver_missing");
+        assert!(
+            with_detail
+                .message()
+                .contains("outside a GOAT 2 app bundle")
+        );
+
+        // Synthetic test engine (no data_dir, no diagnostic) preserves default message.
+        let synthetic = CuaAppEngine::missing_driver_error(None, None, false);
+        assert_eq!(synthetic.code(), "computer_use_driver_missing");
+        assert_eq!(
+            synthetic.message(),
+            "This build has no computer use driver."
+        );
     }
 }

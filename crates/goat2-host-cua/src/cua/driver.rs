@@ -4607,11 +4607,17 @@ impl CuaDriver {
                 )
             }
             DriverBackend::EmbeddedDaemon(daemon) => {
+                let session_id = arguments
+                    .get("session")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| HOST_CURSOR_SESSION.to_owned());
                 let req = DaemonRequest {
                     method: "call".into(),
                     name: Some(tool.to_owned()),
                     args: Some(Value::Object(arguments)),
-                    session_id: Some(HOST_CURSOR_SESSION.to_owned()),
+                    session_id: Some(session_id),
                     observation_origin: Some(DaemonObservationOrigin::Direct),
                 };
                 let deadline = tokio::time::Instant::now() + CALL_TIMEOUT;
@@ -5208,11 +5214,17 @@ impl CuaDriver {
                 )
             }
             DriverBackend::EmbeddedDaemon(daemon) => {
+                let session_id = arguments
+                    .get("session")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| HOST_CURSOR_SESSION.to_owned());
                 let req = DaemonRequest {
                     method: "call".into(),
                     name: Some(tool.to_owned()),
                     args: Some(Value::Object(arguments)),
-                    session_id: Some(HOST_CURSOR_SESSION.to_owned()),
+                    session_id: Some(session_id),
                     observation_origin: Some(DaemonObservationOrigin::Direct),
                 };
                 let mut eof_rx = daemon.eof_rx.clone();

@@ -497,9 +497,10 @@ fn build_forwarded_input(
             forwarded.remove("delivery_mode");
         }
         forwarded.insert("pid".into(), json!(bound.pid));
-        if element_token.is_none() {
-            forwarded.insert("window_id".into(), json!(bound.window_id));
-        }
+        // DF-201-R1: always forward `bound.window_id` alongside `element_token` so cua-driver's
+        // cross-window guard (`conflicting_element_target`) fires instead of silently targeting
+        // another window of the same PID.
+        forwarded.insert("window_id".into(), json!(bound.window_id));
     }
     forwarded
 }
@@ -1104,5 +1105,63 @@ mod settle_planning_tests {
         );
         apply_foreground_delivery("set_value", &mut fg_sv, fg_args.as_object().unwrap(), true);
         assert_eq!(fg_sv["delivery_mode"], "foreground");
+    }
+
+    #[test]
+    fn set_value_and_right_click_always_forward_window_id_with_element_token() {
+        let mut bound = BoundWindow::new(json!({}), 42, 7002, "com.apple.TextEdit".into());
+        bound.target_id = "win-2".into();
+        bound.control_id = "control".into();
+
+        let sv_args = json!({"value": "hello win 2"});
+        let sv = build_forwarded_input(
+            "set_value",
+            sv_args.as_object().unwrap(),
+            &bound,
+            Some("tok-win2-textarea"),
+            None,
+        );
+        assert_eq!(sv["pid"], 42);
+        assert_eq!(sv["element_token"], "tok-win2-textarea");
+        assert_eq!(
+            sv.get("window_id"),
+            Some(&json!(7002)),
+            "DF-201-R1: set_value must always forward bound.window_id alongside element_token: {sv:?}"
+        );
+
+        let rc_args = json!({});
+        let rc = build_forwarded_input(
+            "right_click",
+            rc_args.as_object().unwrap(),
+            &bound,
+            Some("tok-win2-textarea"),
+            None,
+        );
+        assert_eq!(rc["pid"], 42);
+        assert_eq!(rc["element_token"], "tok-win2-textarea");
+        assert_eq!(
+            rc.get("window_id"),
+            Some(&json!(7002)),
+            "DF-201-R1: right_click must always forward bound.window_id alongside element_token: {rc:?}"
+        );
+
+        let prep_args = json!({"elementRef": {"id": 1}, "value": "hello win 2"});
+        let prepared = prepare_desktop_input(
+            "set_value",
+            prep_args.as_object().unwrap(),
+            &mut bound,
+            &|_, _| Some("tok-win2-textarea".into()),
+            None,
+            DriverVersions::default(),
+        )
+        .expect("prepare_desktop_input for set_value");
+        assert_eq!(prepared.forwarded["pid"], 42);
+        assert_eq!(prepared.forwarded["element_token"], "tok-win2-textarea");
+        assert_eq!(
+            prepared.forwarded.get("window_id"),
+            Some(&json!(7002)),
+            "DF-201-R1: prepared set_value must always include window_id: {:?}",
+            prepared.forwarded
+        );
     }
 }

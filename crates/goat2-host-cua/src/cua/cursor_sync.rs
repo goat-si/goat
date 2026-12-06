@@ -30,8 +30,72 @@ use serde_json::Value;
 use super::driver::{CuaDriver, EnvelopeReply, is_driver_connection_lost};
 use crate::screen::app_port::{AppError, Effect};
 
-/// Host-owned driver cursor session label passed on `start_session` and all cursor tool calls.
+/// Host-owned driver cursor session prefix/default label passed on `start_session` and all cursor
+/// tool calls. Live engine generations scope this to `goat-host-<generation>` (`DF-704`).
 pub const HOST_CURSOR_SESSION: &str = "goat-host";
+
+/// Returns the generation-scoped host cursor session label (`goat-host-<generation>`).
+/// Generation `0` falls back to `HOST_CURSOR_SESSION` (`"goat-host"`).
+pub fn host_cursor_session_for_generation(generation: u64) -> String {
+    if generation == 0 {
+        HOST_CURSOR_SESSION.to_owned()
+    } else {
+        format!("{HOST_CURSOR_SESSION}-{generation}")
+    }
+}
+
+/// Strictly bounded list of driver refusal codes representing a dead/ended host session that may
+/// be revived via `start_session` (or, if revival fails and no other thread is in flight, recycled).
+///
+/// `DF-704` Step 3: strictly excludes protocol errors (`session_required`,
+/// `transport_lease_required`) — recycling on protocol errors risks infinite loops — and security
+/// revocations (`session_revoked`).
+pub const SESSION_DEAD_CODES: &[&str] = &[
+    "session_ended",
+    "session_not_started",
+    "session_unavailable",
+];
+
+/// True when `code` is in [SESSION_DEAD_CODES] (case-insensitive).
+pub fn is_session_dead_code(code: &str) -> bool {
+    let lower = code.trim().to_ascii_lowercase();
+    SESSION_DEAD_CODES.contains(&lower.as_str())
+}
+
+/// True ONLY when a driver error/refusal envelope reports a true dead-session code from
+/// [SESSION_DEAD_CODES]. Protocol errors (`session_required`, `transport_lease_required`) and
+/// security revocations (`session_revoked`) always return `false`.
+pub fn is_session_dead_envelope(envelope: &Value) -> bool {
+    let result_obj = envelope.get("result").and_then(Value::as_object);
+    let is_result_error = result_obj
+        .and_then(|r| r.get("isError"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    let has_rpc_error = envelope.get("error").is_some();
+    if !is_result_error && !has_rpc_error {
+        return false;
+    }
+    let payload = result_obj
+        .and_then(extract_result_json_object)
+        .or_else(|| {
+            envelope
+                .get("error")
+                .and_then(|e| e.get("data"))
+                .filter(|v| v.is_object())
+                .cloned()
+        })
+        .or_else(|| envelope.get("error").filter(|v| v.is_object()).cloned());
+    let Some(obj) = payload.as_ref().and_then(Value::as_object) else {
+        return false;
+    };
+    let code = obj
+        .get("refusal")
+        .and_then(Value::as_object)
+        .and_then(|r| r.get("code"))
+        .and_then(Value::as_str)
+        .or_else(|| obj.get("code").and_then(Value::as_str));
+    code.is_some_and(is_session_dead_code)
+}
 /// Host-pinned native cursor theme identifier. Agents cannot override this theme.
 pub const HOST_CURSOR_THEME_ID: &str = "goat.default";
 /// Host-pinned native cursor trajectory style. Agents cannot override motion style.
@@ -121,8 +185,13 @@ impl HostCursorConfig {
 /// Builds the typed `start_session` payload so cursor theme, motion, and badge are applied before
 /// the native cursor is ever drawn.
 pub fn start_session_input(config: &HostCursorConfig) -> StartSessionInput {
+    start_session_input_for(config, HOST_CURSOR_SESSION)
+}
+
+/// Like [start_session_input], scoped to an explicit session label (`goat-host-<generation>`).
+pub fn start_session_input_for(config: &HostCursorConfig, session: &str) -> StartSessionInput {
     StartSessionInput {
-        session: Some(HOST_CURSOR_SESSION.to_owned()),
+        session: Some(session.to_owned()),
         capture_scope: None,
         cursor_theme: Some(CursorThemeSelection {
             theme_id: config.theme_id().to_owned(),
@@ -141,17 +210,33 @@ pub fn start_session_input(config: &HostCursorConfig) -> StartSessionInput {
 
 /// Builds the typed `set_agent_cursor_theme` input for the host cursor session.
 pub fn cursor_theme_input(config: &HostCursorConfig) -> SetAgentCursorThemeInput {
+    cursor_theme_input_for(config, HOST_CURSOR_SESSION)
+}
+
+/// Like [cursor_theme_input], scoped to an explicit session label.
+pub fn cursor_theme_input_for(
+    config: &HostCursorConfig,
+    session: &str,
+) -> SetAgentCursorThemeInput {
     SetAgentCursorThemeInput {
-        session: HOST_CURSOR_SESSION.to_owned(),
+        session: session.to_owned(),
         theme_id: config.theme_id().to_owned(),
         reduced_motion: CursorReducedMotion::Auto,
     }
 }
 
 /// Builds the typed `set_agent_cursor_motion` input for the host cursor session.
-pub fn cursor_motion_input(_config: &HostCursorConfig) -> SetAgentCursorMotionInput {
+pub fn cursor_motion_input(config: &HostCursorConfig) -> SetAgentCursorMotionInput {
+    cursor_motion_input_for(config, HOST_CURSOR_SESSION)
+}
+
+/// Like [cursor_motion_input], scoped to an explicit session label.
+pub fn cursor_motion_input_for(
+    _config: &HostCursorConfig,
+    session: &str,
+) -> SetAgentCursorMotionInput {
     SetAgentCursorMotionInput {
-        session: HOST_CURSOR_SESSION.to_owned(),
+        session: session.to_owned(),
         style: Some(CursorMotionStyle::SignatureArc),
         timing: Some(CursorMotionTiming::Steady),
         effects: None,
@@ -169,16 +254,29 @@ pub fn cursor_motion_input(_config: &HostCursorConfig) -> SetAgentCursorMotionIn
 
 /// Builds the typed `set_agent_cursor_badge` input for the host cursor session.
 pub fn cursor_badge_input(config: &HostCursorConfig) -> SetAgentCursorBadgeInput {
+    cursor_badge_input_for(config, HOST_CURSOR_SESSION)
+}
+
+/// Like [cursor_badge_input], scoped to an explicit session label.
+pub fn cursor_badge_input_for(
+    config: &HostCursorConfig,
+    session: &str,
+) -> SetAgentCursorBadgeInput {
     SetAgentCursorBadgeInput {
-        session: HOST_CURSOR_SESSION.to_owned(),
+        session: session.to_owned(),
         show_session_label: config.show_session_label(),
     }
 }
 
 /// Builds the typed `set_agent_cursor_enabled` input for the host cursor session.
 pub fn cursor_enabled_input(enabled: bool) -> SetAgentCursorEnabledInput {
+    cursor_enabled_input_for(enabled, HOST_CURSOR_SESSION)
+}
+
+/// Like [cursor_enabled_input], scoped to an explicit session label.
+pub fn cursor_enabled_input_for(enabled: bool, session: &str) -> SetAgentCursorEnabledInput {
     SetAgentCursorEnabledInput {
-        session: HOST_CURSOR_SESSION.to_owned(),
+        session: session.to_owned(),
         enabled,
     }
 }
@@ -186,10 +284,15 @@ pub fn cursor_enabled_input(enabled: bool) -> SetAgentCursorEnabledInput {
 /// Ensures a forwarded driver tool argument object carries `"session": HOST_CURSOR_SESSION`
 /// when `"session"` is absent, so input, launch, observe, and cursor control calls all operate
 /// on the same host cursor session. Non-object values are returned untouched.
-pub fn with_cursor_session(mut args: Value) -> Value {
+pub fn with_cursor_session(args: Value) -> Value {
+    with_cursor_session_for(args, HOST_CURSOR_SESSION)
+}
+
+/// Like [with_cursor_session], using an explicit generation-scoped session label.
+pub fn with_cursor_session_for(mut args: Value, session: &str) -> Value {
     if let Some(map) = args.as_object_mut() {
         map.entry("session")
-            .or_insert_with(|| Value::String(HOST_CURSOR_SESSION.to_owned()));
+            .or_insert_with(|| Value::String(session.to_owned()));
     }
     args
 }
@@ -213,6 +316,8 @@ pub struct CursorSyncOutcome {
     /// agent cursor overlay can exist in the process).
     pub overlay_unavailable: bool,
     pub transport_lost: bool,
+    /// True when any cursor RPC returned a dead-session refusal from [SESSION_DEAD_CODES].
+    pub session_dead: bool,
 }
 
 impl CursorSyncOutcome {
@@ -224,7 +329,7 @@ impl CursorSyncOutcome {
     /// or proven unavailable for the lifetime of this driver process) so callers should cache it
     /// instead of re-sending failing cursor RPCs on every call.
     pub fn settled_for_cache(self) -> bool {
-        (self.enabled_ok || self.overlay_unavailable) && !self.transport_lost
+        (self.enabled_ok || self.overlay_unavailable) && !self.transport_lost && !self.session_dead
     }
 }
 
@@ -256,6 +361,8 @@ pub struct CursorCaptureError {
     pub error: AppError,
     pub transport_lost: bool,
     pub restore_ok: bool,
+    /// True when the cursor hide/restore call failed with a dead-session code from [SESSION_DEAD_CODES].
+    pub session_dead: bool,
 }
 
 /// Minimal port for dispatching cursor control tools to a driver (mocked in unit tests).
@@ -418,7 +525,17 @@ pub async fn start_driver_cursor_session(
     config: &HostCursorConfig,
     deadline: tokio::time::Instant,
 ) -> CursorStartOutcome {
-    let args = serde_json::to_value(start_session_input(config))
+    start_driver_cursor_session_for(port, config, HOST_CURSOR_SESSION, deadline).await
+}
+
+/// Like [start_driver_cursor_session], scoped to an explicit session label (`goat-host-<gen>`).
+pub async fn start_driver_cursor_session_for(
+    port: &dyn DriverCursorPort,
+    config: &HostCursorConfig,
+    session: &str,
+    deadline: tokio::time::Instant,
+) -> CursorStartOutcome {
+    let args = serde_json::to_value(start_session_input_for(config, session))
         .expect("StartSessionInput serializes to JSON");
     let reply = port
         .call_cursor_tool(StartSessionInput::TOOL_NAME, args, deadline)
@@ -437,7 +554,17 @@ pub async fn sync_driver_cursor(
     config: &HostCursorConfig,
     deadline: tokio::time::Instant,
 ) -> CursorSyncOutcome {
-    let theme_args = serde_json::to_value(cursor_theme_input(config))
+    sync_driver_cursor_for(port, config, HOST_CURSOR_SESSION, deadline).await
+}
+
+/// Like [sync_driver_cursor], scoped to an explicit session label (`goat-host-<generation>`).
+pub async fn sync_driver_cursor_for(
+    port: &dyn DriverCursorPort,
+    config: &HostCursorConfig,
+    session: &str,
+    deadline: tokio::time::Instant,
+) -> CursorSyncOutcome {
+    let theme_args = serde_json::to_value(cursor_theme_input_for(config, session))
         .expect("SetAgentCursorThemeInput serializes to JSON");
     let theme = port
         .call_cursor_tool(SetAgentCursorThemeInput::TOOL_NAME, theme_args, deadline)
@@ -450,6 +577,18 @@ pub async fn sync_driver_cursor(
             enabled_ok: false,
             overlay_unavailable: false,
             transport_lost: true,
+            session_dead: false,
+        };
+    }
+    if is_session_dead_envelope(&theme.envelope) {
+        return CursorSyncOutcome {
+            theme_ok: false,
+            motion_ok: false,
+            badge_ok: false,
+            enabled_ok: false,
+            overlay_unavailable: false,
+            transport_lost: false,
+            session_dead: true,
         };
     }
     if is_cursor_overlay_facility_unavailable(&theme.envelope) {
@@ -460,10 +599,11 @@ pub async fn sync_driver_cursor(
             enabled_ok: false,
             overlay_unavailable: true,
             transport_lost: false,
+            session_dead: false,
         };
     }
 
-    let motion_args = serde_json::to_value(cursor_motion_input(config))
+    let motion_args = serde_json::to_value(cursor_motion_input_for(config, session))
         .expect("SetAgentCursorMotionInput serializes to JSON");
     let motion = port
         .call_cursor_tool(SetAgentCursorMotionInput::TOOL_NAME, motion_args, deadline)
@@ -476,6 +616,18 @@ pub async fn sync_driver_cursor(
             enabled_ok: false,
             overlay_unavailable: false,
             transport_lost: true,
+            session_dead: false,
+        };
+    }
+    if is_session_dead_envelope(&motion.envelope) {
+        return CursorSyncOutcome {
+            theme_ok: is_settled_ok(&theme.envelope),
+            motion_ok: false,
+            badge_ok: false,
+            enabled_ok: false,
+            overlay_unavailable: false,
+            transport_lost: false,
+            session_dead: true,
         };
     }
     if is_cursor_overlay_facility_unavailable(&motion.envelope) {
@@ -486,10 +638,11 @@ pub async fn sync_driver_cursor(
             enabled_ok: false,
             overlay_unavailable: true,
             transport_lost: false,
+            session_dead: false,
         };
     }
 
-    let badge_args = serde_json::to_value(cursor_badge_input(config))
+    let badge_args = serde_json::to_value(cursor_badge_input_for(config, session))
         .expect("SetAgentCursorBadgeInput serializes to JSON");
     let badge = port
         .call_cursor_tool(SetAgentCursorBadgeInput::TOOL_NAME, badge_args, deadline)
@@ -502,6 +655,18 @@ pub async fn sync_driver_cursor(
             enabled_ok: false,
             overlay_unavailable: false,
             transport_lost: true,
+            session_dead: false,
+        };
+    }
+    if is_session_dead_envelope(&badge.envelope) {
+        return CursorSyncOutcome {
+            theme_ok: is_settled_ok(&theme.envelope),
+            motion_ok: is_settled_ok(&motion.envelope),
+            badge_ok: false,
+            enabled_ok: false,
+            overlay_unavailable: false,
+            transport_lost: false,
+            session_dead: true,
         };
     }
     if is_cursor_overlay_facility_unavailable(&badge.envelope) {
@@ -512,11 +677,15 @@ pub async fn sync_driver_cursor(
             enabled_ok: false,
             overlay_unavailable: true,
             transport_lost: false,
+            session_dead: false,
         };
     }
 
-    let enabled_args = serde_json::to_value(cursor_enabled_input(config.effective_enabled()))
-        .expect("SetAgentCursorEnabledInput serializes to JSON");
+    let enabled_args = serde_json::to_value(cursor_enabled_input_for(
+        config.effective_enabled(),
+        session,
+    ))
+    .expect("SetAgentCursorEnabledInput serializes to JSON");
     let enabled = port
         .call_cursor_tool(
             SetAgentCursorEnabledInput::TOOL_NAME,
@@ -525,6 +694,7 @@ pub async fn sync_driver_cursor(
         )
         .await;
     let transport_lost = is_driver_connection_lost(&enabled.envelope);
+    let session_dead = is_session_dead_envelope(&enabled.envelope);
     CursorSyncOutcome {
         theme_ok: is_settled_ok(&theme.envelope),
         motion_ok: is_settled_ok(&motion.envelope),
@@ -532,6 +702,7 @@ pub async fn sync_driver_cursor(
         enabled_ok: is_settled_ok(&enabled.envelope),
         overlay_unavailable: is_cursor_overlay_facility_unavailable(&enabled.envelope),
         transport_lost,
+        session_dead,
     }
 }
 
@@ -541,7 +712,16 @@ pub async fn confirm_cursor_hidden(
     port: &dyn DriverCursorPort,
     deadline: tokio::time::Instant,
 ) -> Result<CursorHideConfirmation, CursorCaptureError> {
-    let args = serde_json::to_value(cursor_enabled_input(false))
+    confirm_cursor_hidden_for(port, HOST_CURSOR_SESSION, deadline).await
+}
+
+/// Like [confirm_cursor_hidden], scoped to an explicit session label (`goat-host-<generation>`).
+pub async fn confirm_cursor_hidden_for(
+    port: &dyn DriverCursorPort,
+    session: &str,
+    deadline: tokio::time::Instant,
+) -> Result<CursorHideConfirmation, CursorCaptureError> {
+    let args = serde_json::to_value(cursor_enabled_input_for(false, session))
         .expect("SetAgentCursorEnabledInput serializes to JSON");
     let reply = port
         .call_cursor_tool(SetAgentCursorEnabledInput::TOOL_NAME, args, deadline)
@@ -552,6 +732,7 @@ pub async fn confirm_cursor_hidden(
         }
         CursorHideConfirmation::Unconfirmed => {
             let transport_lost = is_driver_connection_lost(&reply.envelope);
+            let session_dead = is_session_dead_envelope(&reply.envelope);
             let status = reply
                 .envelope
                 .get("status")
@@ -575,6 +756,7 @@ pub async fn confirm_cursor_hidden(
             tracing::warn!(
                 target: "goat2_host::cua::cursor_sync",
                 transport_lost,
+                session_dead,
                 status,
                 ?is_error,
                 ?refusal_code,
@@ -585,6 +767,7 @@ pub async fn confirm_cursor_hidden(
                 error: cursor_hide_unconfirmed_error(),
                 transport_lost,
                 restore_ok: true,
+                session_dead,
             })
         }
     }
@@ -604,13 +787,36 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<T, AppError>>,
 {
-    let hide_state = confirm_cursor_hidden(port, deadline).await?;
+    capture_with_hidden_cursor_for(
+        port,
+        HOST_CURSOR_SESSION,
+        restore_enabled,
+        deadline,
+        capture_fn,
+    )
+    .await
+}
+
+/// Like [capture_with_hidden_cursor], scoped to an explicit session label (`goat-host-<gen>`).
+pub async fn capture_with_hidden_cursor_for<T, F, Fut>(
+    port: &dyn DriverCursorPort,
+    session: &str,
+    restore_enabled: bool,
+    deadline: tokio::time::Instant,
+    capture_fn: F,
+) -> Result<CursorCaptureOutcome<T>, CursorCaptureError>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<T, AppError>>,
+{
+    let hide_state = confirm_cursor_hidden_for(port, session, deadline).await?;
     let outcome = capture_fn().await;
     let mut restore_transport_lost = false;
     let mut restore_ok = true;
+    let mut restore_session_dead = false;
     if restore_enabled && hide_state == CursorHideConfirmation::Hidden {
         let restore_deadline = tokio::time::Instant::now() + CURSOR_RESTORE_TIMEOUT;
-        let args = serde_json::to_value(cursor_enabled_input(true))
+        let args = serde_json::to_value(cursor_enabled_input_for(true, session))
             .expect("SetAgentCursorEnabledInput serializes to JSON");
         let restored = port
             .call_cursor_tool(
@@ -620,11 +826,13 @@ where
             )
             .await;
         restore_transport_lost = is_driver_connection_lost(&restored.envelope);
+        restore_session_dead = is_session_dead_envelope(&restored.envelope);
         if !is_settled_ok(&restored.envelope) {
             restore_ok = false;
             tracing::warn!(
                 target: "goat2_host::cua::cursor_sync",
                 transport_lost = restore_transport_lost,
+                session_dead = restore_session_dead,
                 "failed to restore native agent cursor after screenshot capture"
             );
         }
@@ -639,6 +847,7 @@ where
             error,
             transport_lost: restore_transport_lost,
             restore_ok,
+            session_dead: restore_session_dead,
         }),
     }
 }
@@ -1740,5 +1949,66 @@ mod tests {
             *transport.forgotten.lock().unwrap(),
             vec!["t1:win:7".to_owned()]
         );
+    }
+
+    #[test]
+    fn df704_session_dead_codes_and_generation_scoped_session_labels() {
+        assert_eq!(host_cursor_session_for_generation(0), "goat-host");
+        assert_eq!(host_cursor_session_for_generation(1), "goat-host-1");
+        assert_eq!(host_cursor_session_for_generation(42), "goat-host-42");
+
+        for dead in [
+            "session_ended",
+            "session_not_started",
+            "session_unavailable",
+            "SESSION_ENDED",
+        ] {
+            assert!(
+                is_session_dead_code(dead),
+                "{dead} must be dead-session code"
+            );
+            let env = json!({
+                "status": "settled",
+                "result": {
+                    "isError": true,
+                    "structuredContent": {
+                        "status": "refused",
+                        "refusal": {"code": dead}
+                    }
+                }
+            });
+            assert!(is_session_dead_envelope(&env), "{dead} envelope must match");
+        }
+
+        // Step 3: protocol errors and security revocations must NEVER be classified as dead sessions.
+        for excluded in [
+            "session_required",
+            "transport_lease_required",
+            "session_revoked",
+            "pointer_busy",
+        ] {
+            assert!(
+                !is_session_dead_code(excluded),
+                "{excluded} must be excluded from SESSION_DEAD_CODES"
+            );
+            let env = json!({
+                "status": "settled",
+                "result": {
+                    "isError": true,
+                    "structuredContent": {
+                        "status": "refused",
+                        "refusal": {"code": excluded}
+                    }
+                }
+            });
+            assert!(
+                !is_session_dead_envelope(&env),
+                "{excluded} envelope must NOT match is_session_dead_envelope"
+            );
+        }
+
+        // Non-error settled envelope must never match even if payload mentions code.
+        let ok_env = settled(json!({"code": "session_ended"}));
+        assert!(!is_session_dead_envelope(&ok_env));
     }
 }

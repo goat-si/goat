@@ -54,6 +54,7 @@ import {
   webContents,
 } from "electron";
 import { HostSupervisor, type HostState } from "./hostSupervisor.ts";
+import { inspectCliShims } from "./cliShim.ts";
 import { readHostRecord } from "./hostAttach.ts";
 import { installDesktopSystemWake } from "./app/DesktopSystemWake.ts";
 import { installDesktopTray } from "./tray/DesktopTray.ts";
@@ -498,13 +499,33 @@ const passkeyBridgeServer = new PasskeyBridgeServer({
   log,
 });
 
+const expectedHostVersion = shippedHostVersion();
+let cliShimDiagnosticLogged = false;
+function logCliShimDiagnostics(state?: HostState): void {
+  if (!app.isPackaged || process.platform === "win32" || cliShimDiagnosticLogged) return;
+  cliShimDiagnosticLogged = true;
+  try {
+    const report = inspectCliShims({
+      bundledBinDir: join(process.resourcesPath, "bin"),
+      homeDir: homedir(),
+      expectedVersion: expectedHostVersion,
+      runningServiceHost: state?.mode === "attached" && state.owner === "service",
+    });
+    for (const diagnostic of report.diagnostics) {
+      log(`cli-shim: ${diagnostic}`);
+    }
+  } catch (error) {
+    log(`cli-shim: inspection failed: ${String(error)}`);
+  }
+}
+
 let runningWorkAdapterRef: ReturnType<typeof createHostRunningWorkAdapter> | null = null;
 const supervisor = new HostSupervisor({
   command: hostBinary,
   env: hostEnv,
   cwd: DATA_DIR,
   dataDir: DATA_DIR,
-  expectedVersion: shippedHostVersion(),
+  expectedVersion: expectedHostVersion,
   autoReplaceOwnerId: hostEnv.GOAT2_APP_OWNER_ID ?? "",
   healthUrl: (announce) => `http://127.0.0.1:${announce.port ?? HOST_PORT}/health`,
   getPasskeyBridgeConnection: () => passkeyBridgeServer.getConnection(),
@@ -512,6 +533,7 @@ const supervisor = new HostSupervisor({
   log,
   onState: (state) => {
     updateTitles(state);
+    if (hostReady(state)) logCliShimDiagnostics(state);
     if (hostReady(state) || hostGaveUp(state)) loadWindows();
     if (hostReady(state)) reloadStaleWindows(hostKey(state));
     screenRelay.update(screenRelayTarget(state));

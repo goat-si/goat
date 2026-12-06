@@ -154,6 +154,13 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
             playbook: None,
             recovery_action: RecoveryAction::Retry,
         },
+        "session_ended" | "session_not_started" | "session_unavailable" => PassThroughGuidance {
+            reason: "The computer use session expired and is being recovered; nothing was sent.",
+            next_step: "Re-observe the window and retry the step.",
+            next_call: Some("await app.observe()"),
+            playbook: None,
+            recovery_action: RecoveryAction::Retry,
+        },
         "pointer_busy" | "desktop_pointer_busy" => PassThroughGuidance {
             reason: "The pointer is currently busy; nothing was sent.",
             next_step: "Wait briefly (or retryAfterMs if given), observe, and retry.",
@@ -374,6 +381,9 @@ pub fn recovery_action_for_refusal_code(code: Option<&str>) -> RecoveryAction {
             | "hit_test_unstable"
             | "temporary_unavailable"
             | "session_cleanup_pending"
+            | "session_ended"
+            | "session_not_started"
+            | "session_unavailable"
             | "lock_timeout"
             | "ax_timeout"
             | "uia_timeout",
@@ -423,7 +433,6 @@ pub fn recovery_action_for_refusal_code(code: Option<&str>) -> RecoveryAction {
             | "no_display"
             | "xdg_runtime_dir_invalid"
             | "computer_use_unavailable"
-            | "session_ended"
             | "session_revoked"
             | "unauthorized_peer"
             | "lease_root_unavailable"
@@ -843,6 +852,41 @@ mod tests {
                     .as_object()
             ),
             None
+        );
+    }
+
+    #[test]
+    fn session_ended_routes_to_retry_not_stop_while_session_revoked_stays_stop() {
+        for dead_code in [
+            "session_ended",
+            "session_not_started",
+            "session_unavailable",
+        ] {
+            assert_eq!(
+                classify_refusal_tier(Some(dead_code), "unavailable"),
+                RefusalTier::PassThrough,
+                "{dead_code} must be Tier 2 PassThrough"
+            );
+            assert_eq!(
+                recovery_action_for_refusal_code(Some(dead_code)),
+                RecoveryAction::Retry,
+                "DF-704: recoverable {dead_code} must route to Retry, not Stop"
+            );
+            assert_eq!(
+                pass_through_guidance(dead_code).recovery_action,
+                RecoveryAction::Retry,
+                "DF-704: pass_through_guidance({dead_code}) must suggest Retry"
+            );
+        }
+        assert_eq!(
+            classify_refusal_tier(Some("session_revoked"), "unavailable"),
+            RefusalTier::HardBlock,
+            "session_revoked must remain Tier 1 HardBlock"
+        );
+        assert_eq!(
+            recovery_action_for_refusal_code(Some("session_revoked")),
+            RecoveryAction::Stop,
+            "session_revoked must remain Stop"
         );
     }
 }
