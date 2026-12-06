@@ -1,7 +1,7 @@
 # lane P3-R (goat2_timeline_render): timeline additions on lane F's lift (docs/lanes/PART3.md P3-R)
 apps/web/src/components/settings/ToolCallVisibilityRow.tsx
 # GOAT 2 adaptations: rowsFilter after row derivation; owner 2026-12-03 viewport-bounded turn-memory receipts use timeline viewport measurements (docs/PROVENANCE.md).
-adapted:apps/web/src/components/chat/MessagesTimeline.tsx 8e0715ec9226520761484d22c959ce52c2837cf5cd3c07648cde2211ddfd742e
+adapted:apps/web/src/components/chat/MessagesTimeline.tsx eeb9b595bd124d2fa626a2e138ea9714adf70ec77b104f862d5a554fb14ce607
 # GOAT 2 adaptation (lane F, owner P1 2026-12-01): a failed output read renders through seam OutputLoadError (v1's red line, or a calm muted line for output an older run never kept); one import + one line each, outputPanels.test.ts; checkpoint safety port: the inspector Roll back renders through seam CheckpointRollbackButton (one import + one block)
 adapted:apps/web/src/components/chat/V2ItemInspector.tsx 92035e5abca0a6b2eba4c348eb2c5ecfc8db74f72536f6b1c9223531f55a2c0e
 adapted:apps/web/src/components/chat/CommandOutputPanel.tsx c8e0bef88ba3a44419b2ee488056ea324db8107119c82631fc201ee7e6f31cd2
