@@ -36,6 +36,8 @@ export interface MobileBotApprovalProps {
 export type MobileBotApprovalSlot = ComponentType<MobileBotApprovalProps>;
 
 const MAX_APPROVAL_DETAILS = 4;
+// The heading of an approval the bot's own conversation asked for, before its thread shell loads.
+const OWN_THREAD_TITLE = "this chat";
 
 function verifiedHostEnvironments(
   snapshot: HubNodesSnapshot,
@@ -83,6 +85,13 @@ export default function MobileBotApprovals(props: MobileBotApprovalProps) {
           }
           return hostEnvironments.get(host) ?? null;
         };
+        // Bot Home (no task chosen) also answers approvals the bot's own thread asked for, with or without tasks;
+        // they show first, outside the cap on worker details, and replace any task's pointer at the same thread.
+        const own =
+          taskId === undefined && canOpen(environmentId)
+            ? scopeThreadRef(environmentId, threadId)
+            : null;
+        const ownKey = own === null ? null : threadKey(own);
         for (const chip of taskObservation === undefined ? chips.values() : [taskObservation]) {
           if (taskId !== undefined && chip.taskId !== taskId) continue;
           const worker = chip.worker;
@@ -158,7 +167,17 @@ export default function MobileBotApprovals(props: MobileBotApprovalProps) {
             if (readable) detailReads.set(key, { thread, title: child.title, requests: null });
           }
         }
+        if (ownKey !== null) {
+          workers.delete(ownKey);
+          detailReads.delete(ownKey);
+        }
         const approvals: ChildThreadApproval[] = [];
+        if (own !== null) {
+          const title = get(environmentThreadShells.threadShellAtom(own))?.title || OWN_THREAD_TITLE;
+          for (const approval of get(environmentThreadDetails.pendingRequestsAtom(own))
+            ?.approvals ?? [])
+            approvals.push({ thread: own, title, approval });
+        }
         for (const { thread, title, requests } of [...detailReads.values()].slice(
           0,
           MAX_APPROVAL_DETAILS,

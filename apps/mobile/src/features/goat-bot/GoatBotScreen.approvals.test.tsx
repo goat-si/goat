@@ -377,3 +377,128 @@ it.each([
     }
   },
 );
+
+// The bot's own conversation can ask for approval itself (Computer Use, a command, a tool), with no
+// task running at all: the card shows above the composer and answers the bot's own thread.
+const cuaApproval = {
+  requestId: "cua-approval",
+  requestKind: "permission",
+  responseCapability: "live",
+  createdAt: at,
+  appName: "Calendar",
+  detail: "computer_use wants to control com.apple.iCal",
+  options: [
+    { decision: "accept", label: "Allow once" },
+    { decision: "acceptForSession", label: "Always allow" },
+    { decision: "decline", label: "Decline" },
+  ],
+};
+
+async function showOwnConversation(options: {
+  readonly taskChips?: ReadonlyMap<ChannelTaskId, ChannelTaskChip>;
+  readonly taskId?: ChannelTaskId;
+  readonly environmentId?: string;
+}) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  setupTaskNavigation();
+  appAtomRegistry.set(canOperate, true);
+  fixture.respond.mockReset().mockResolvedValue({ _tag: "Success" });
+  threadReads.shells.push({ environmentId: "main", id: "bot", title: "GOAT", source: {} });
+  threadReads.approvals.set("main\u0000bot", [cuaApproval]);
+  Object.assign(screenSession, {
+    supportsTaskThreads: true,
+    environmentId: options.environmentId ?? "main",
+    threadId: "bot",
+    taskChips: options.taskChips ?? new Map(),
+  });
+  const view = await render(
+    <RegistryContext value={appAtomRegistry}>
+      <GoatBotScreen visible taskId={options.taskId} approvalCards={MobileBotApprovals} />
+    </RegistryContext>,
+  );
+  const buttons = () => [...view.container.querySelectorAll("button")];
+  return {
+    view,
+    buttons,
+    labelled: (label: string) => buttons().filter((button) => button.textContent === label),
+    cleanup: async () => {
+      threadReads.approvals.clear();
+      threadReads.shells.length = 0;
+      await view.unmount();
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
+it.each([
+  ["Allow once", "accept"],
+  ["Always allow", "acceptForSession"],
+  ["Decline", "decline"],
+] as const)(
+  "shows the bot's own approval with no task running, and %s answers the bot's own thread",
+  async (label, decision) => {
+    const shown = await showOwnConversation({});
+    try {
+      expect(shown.view.container.textContent).toContain("Approval from GOAT");
+      expect(shown.view.container.textContent).toContain("Calendar");
+      expect(shown.view.container.textContent).toContain("com.apple.iCal");
+      expect(shown.view.container.textContent).not.toContain("waiting");
+      expect(
+        shown.buttons().some((button) => button.getAttribute("aria-label")?.startsWith("Open worker")),
+      ).toBe(false);
+      const button = shown.labelled(label);
+      expect(button).toHaveLength(1);
+      expect(button[0]?.disabled).toBe(false);
+      await act(async () => button[0]?.click());
+      expect(fixture.respond).toHaveBeenCalledExactlyOnceWith({
+        environmentId: "main",
+        input: { threadId: "bot", requestId: "cua-approval", decision },
+      });
+    } finally {
+      await shown.cleanup();
+    }
+  },
+);
+
+it("shows the bot's own approval once when a task also points at the bot's thread", async () => {
+  const pointing = decodeChip({
+    ...chip,
+    worker: { environmentId: "main", threadId: "bot" },
+    observed: {
+      pullRequests: [],
+      needsYou: [
+        { kind: "approval", since: at, approval: { requestId: "cua-approval", threadId: "bot" } },
+      ],
+    },
+  });
+  const shown = await showOwnConversation({ taskChips: new Map([[taskId, pointing]]) });
+  try {
+    expect(shown.labelled("Always allow")).toHaveLength(1);
+    expect(
+      shown.buttons().some((button) => button.getAttribute("aria-label")?.startsWith("Open worker")),
+    ).toBe(false);
+  } finally {
+    await shown.cleanup();
+  }
+});
+
+it("leaves the bot's own approval off a task screen", async () => {
+  const quiet = decodeChip({ ...chip, observed: { pullRequests: [], needsYou: [] } });
+  const shown = await showOwnConversation({ taskChips: new Map([[taskId, quiet]]), taskId });
+  try {
+    expect(shown.labelled("Always allow")).toHaveLength(0);
+    expect(shown.view.container.textContent).not.toContain("Calendar");
+  } finally {
+    await shown.cleanup();
+  }
+});
+
+it("shows no own approval while the bot's computer is offline", async () => {
+  threadReads.approvals.set("offline\u0000bot", [cuaApproval]);
+  const shown = await showOwnConversation({ environmentId: "offline" });
+  try {
+    expect(shown.labelled("Always allow")).toHaveLength(0);
+  } finally {
+    await shown.cleanup();
+  }
+});
