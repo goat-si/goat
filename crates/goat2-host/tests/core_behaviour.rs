@@ -9241,10 +9241,12 @@ async fn an_agent_ask_in_the_start_window_then_a_crash_keeps_the_input() {
     );
 }
 
-/// Lane P3-V stage 0: handoff_take_over is checked against the open request, then refused as
-/// not available until a screen owner (P3-B tab, P3-U desktop) is in the host.
+/// `handoff_take_over` validates thread, open request, and kind (failing closed), yields active
+/// agent control for the thread while keeping the handoff request open, returns the structured
+/// takeover result, remains repeatable with the same `clientRequestId`, and reserves the key
+/// against conflicts.
 #[tokio::test]
-async fn handoff_take_over_checks_the_request_and_is_not_available_yet() {
+async fn handoff_take_over_checks_the_request_and_yields_control() {
     let t = setup(manual()).await;
     let id = start_user_thread(&t, "handoff", None).await;
     let open =
@@ -9282,7 +9284,7 @@ async fn handoff_take_over_checks_the_request_and_is_not_available_yet() {
         .append(
             &id,
             vec![
-                open("handoff:1", RequestKind::Handoff, Some(card)),
+                open("handoff:1", RequestKind::Handoff, Some(card.clone())),
                 open("question:1", RequestKind::Question, None),
             ],
         )
@@ -9292,6 +9294,7 @@ async fn handoff_take_over_checks_the_request_and_is_not_available_yet() {
         client_request_id: key.into(),
         thread_id,
         request_id: request_id.into(),
+        machine: None,
     };
     let reason = |frame| async { t.host.command(frame).await.unwrap_err().reason };
     assert_eq!(
@@ -9306,16 +9309,49 @@ async fn handoff_take_over_checks_the_request_and_is_not_available_yet() {
         reason(take(id.clone(), "question:1", "k3")).await,
         "invalid_request"
     );
+    let took = t
+        .host
+        .command(take(id.clone(), "handoff:1", "k4"))
+        .await
+        .expect("open handoff should take over cleanly");
     assert_eq!(
-        reason(take(id.clone(), "handoff:1", "k4")).await,
-        "not_available"
+        took.handoff_take_over,
+        Some(goat2_contracts::HandoffTakeOverResult {
+            request_id: "handoff:1".into(),
+            target: Some(card.target.clone()),
+            taken_over: true,
+        })
     );
-    // Nothing was written for any of them.
+    assert!(took.deduped.is_none());
+    // Nothing was written to the thread log: the open handoff stays open until resolved.
     assert_eq!(count(&t, &id, "request.resolved"), 0);
-    // Not deduped: the same clientRequestId is checked again, before and after the request closes.
+    // Repeatable & not deduped: the same clientRequestId runs afresh while open, and fails closed
+    // once the request closes.
+    let repeated = t
+        .host
+        .command(take(id.clone(), "handoff:1", "k4"))
+        .await
+        .expect("repeat while still open succeeds afresh");
+    assert!(repeated.deduped.is_none());
+    assert_eq!(repeated.handoff_take_over, took.handoff_take_over);
+    // Naming a disconnected remote machine fails closed (never falls back to local thread).
+    let remote_err = t
+        .host
+        .command(ClientFrame::HandoffTakeOver {
+            req_id: "r".into(),
+            client_request_id: "k-remote".into(),
+            thread_id: id.clone(),
+            request_id: "handoff:1".into(),
+            machine: Some(goat2_contracts::MachineRef {
+                node_id: "disconnected-peer".into(),
+                name: "Disconnected Peer".into(),
+            }),
+        })
+        .await
+        .unwrap_err();
     assert_eq!(
-        reason(take(id.clone(), "handoff:1", "k4")).await,
-        "not_available"
+        remote_err.reason, "peer_unreachable",
+        "disconnected remote machine must fail closed with peer_unreachable: {remote_err:?}"
     );
     t.host
         .store()
@@ -9370,6 +9406,7 @@ async fn a_take_over_repeat_at_capacity_keeps_other_cached_replies() {
         client_request_id: "take".into(),
         thread_id: id.clone(),
         request_id: "handoff:none".into(),
+        machine: None,
     };
     let _ = t.host.command(take.clone()).await;
     // The start, the pin and the take over hold three entries; fill to exactly 4,096.

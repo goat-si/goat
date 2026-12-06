@@ -700,7 +700,12 @@ machine?: MachineRef, expectedLatestRunId?: RunId, } | { "type": "unsettle_threa
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
  */
-machine?: MachineRef, } | { "type": "handoff_take_over", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, } | { "type": "snooze_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+machine?: MachineRef, } | { "type": "handoff_take_over", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId,
+/**
+ * The thread's machine when it runs on another one: this host forwards the command there
+ * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+ */
+machine?: MachineRef, } | { "type": "snooze_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
@@ -734,7 +739,15 @@ machine?: MachineRef, } | { "type": "delete_thread", reqId: string, clientReques
 /**
  * Machine that owns the thread; omitted for this host.
  */
-machine?: MachineRef, } | { "type": "list_delete_receipts", reqId: string, clientRequestId: string, } | { "type": "restore_deleted_thread", reqId: string, clientRequestId: string, receiptId: string, } | { "type": "purge_delete_receipt", reqId: string, clientRequestId: string, receiptId: string, } | { "type": "forget_machine", reqId: string, clientRequestId: string, nodeId: string, } | { "type": "trust_machine", reqId: string, clientRequestId: string, penNodeId: string, deviceId: string, } | { "type": "computer_use_permissions", reqId: string, clientRequestId: string, } | { "type": "list_computer_use_apps", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "list_desktop_apps", reqId: string, clientRequestId: string, threadId?: ThreadId, } | { "type": "revoke_computer_use_app", reqId: string, clientRequestId: string, threadId: ThreadId, app: string, } | { "type": "stop_computer_use", reqId: string, clientRequestId: string, reason?: string, } | { "type": "resume_computer_use", reqId: string, clientRequestId: string, } | { "type": "create_phone_invite", reqId: string, clientRequestId: string, } | { "type": "answer_phone_pairing", reqId: string, clientRequestId: string, pairingId: string, accept: boolean, } | { "type": "cancel_phone_invite", reqId: string, clientRequestId: string, inviteId: string, } | { "type": "remove_phones", reqId: string, clientRequestId: string, phoneIds: Array<string>, } | { "type": "archive_thread", reqId: string, clientRequestId: string, threadId: ThreadId, archived: boolean,
+machine?: MachineRef, } | { "type": "list_delete_receipts", reqId: string, clientRequestId: string, } | { "type": "restore_deleted_thread", reqId: string, clientRequestId: string, receiptId: string, } | { "type": "purge_delete_receipt", reqId: string, clientRequestId: string, receiptId: string, } | { "type": "forget_machine", reqId: string, clientRequestId: string, nodeId: string, } | { "type": "trust_machine", reqId: string, clientRequestId: string, penNodeId: string, deviceId: string, } | { "type": "computer_use_permissions", reqId: string, clientRequestId: string, } | { "type": "list_computer_use_apps", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "list_desktop_apps", reqId: string, clientRequestId: string, threadId?: ThreadId, } | { "type": "revoke_computer_use_app", reqId: string, clientRequestId: string, threadId: ThreadId, app: string, } | { "type": "stop_computer_use", reqId: string, clientRequestId: string, reason?: string,
+/**
+ * Target machine when stopping computer use on another linked peer instead of this host.
+ */
+machine?: MachineRef, } | { "type": "resume_computer_use", reqId: string, clientRequestId: string,
+/**
+ * Target machine when resuming computer use on another linked peer instead of this host.
+ */
+machine?: MachineRef, } | { "type": "create_phone_invite", reqId: string, clientRequestId: string, } | { "type": "answer_phone_pairing", reqId: string, clientRequestId: string, pairingId: string, accept: boolean, } | { "type": "cancel_phone_invite", reqId: string, clientRequestId: string, inviteId: string, } | { "type": "remove_phones", reqId: string, clientRequestId: string, phoneIds: Array<string>, } | { "type": "archive_thread", reqId: string, clientRequestId: string, threadId: ThreadId, archived: boolean,
 /**
  * Machine that owns the thread; omitted for this host. Forwarded like `delete_thread`'s.
  */

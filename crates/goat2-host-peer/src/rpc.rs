@@ -570,6 +570,9 @@ fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "turn",
             "undo",
         ],
+        Some("handoff_take_over") => &["type", "reqId", "clientRequestId", "threadId", "requestId"],
+        Some("stop_computer_use") => &["type", "reqId", "clientRequestId", "reason"],
+        Some("resume_computer_use") => &["type", "reqId", "clientRequestId"],
         // ui_thread_control.secret_answers/1: the value stays out of every error text below.
         Some("answer_secret_request") => &[
             "type",
@@ -1297,6 +1300,30 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(!error.contains("CANARY"), "{error}");
+        }
+    }
+
+    #[test]
+    fn handoff_take_over_and_cua_stop_resume_peer_rpc_frames_are_closed() {
+        for frame in [
+            json!({"type":"handoff_take_over", "reqId":"r1", "clientRequestId":"c1", "threadId":"t1", "requestId":"h1"}),
+            json!({"type":"stop_computer_use", "reqId":"r2", "clientRequestId":"c2", "reason":"Remote stop"}),
+            json!({"type":"stop_computer_use", "reqId":"r3", "clientRequestId":"c3"}),
+            json!({"type":"resume_computer_use", "reqId":"r4", "clientRequestId":"c4"}),
+        ] {
+            let valid = json!({"reqId":"r", "body":{"op":"ui_thread_control", "frame": frame}});
+            assert!(
+                serde_json::from_value::<PeerRpcRequest>(valid.clone()).is_ok(),
+                "peer RPC must accept {valid}"
+            );
+            for field in ["machine", "unexpected"] {
+                let mut invalid = valid.clone();
+                invalid["body"]["frame"][field] = json!({"nodeId":"x", "name":"x"});
+                assert!(
+                    serde_json::from_value::<PeerRpcRequest>(invalid).is_err(),
+                    "peer RPC must reject {field} on {valid}"
+                );
+            }
         }
     }
 }

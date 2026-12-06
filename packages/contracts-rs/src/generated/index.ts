@@ -285,6 +285,7 @@ export type * from "./GuestShareStatus.ts";
 export type * from "./HandoffPending.ts";
 export type * from "./HandoffStatus.ts";
 export type * from "./HandoffStrategy.ts";
+export type * from "./HandoffTakeOverResult.ts";
 export type * from "./HandoffTarget.ts";
 export type * from "./HandoffTargetKnown.ts";
 export type * from "./HandoffTargetUnknown.ts";

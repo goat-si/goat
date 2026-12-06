@@ -2222,6 +2222,10 @@
           "$ref": "#/$defs/GoalControlResult",
           "description": "Result of `goal_control`: updated native thread goal and clear flag."
         },
+        "handoffTakeOver": {
+          "$ref": "#/$defs/HandoffTakeOverResult",
+          "description": "Result of `handoff_take_over`. Absent-only; null is invalid."
+        },
         "identity": {
           "$ref": "#/$defs/MachineIdentity",
           "description": "Result of `identity_read` and `identity_set`."
@@ -6838,6 +6842,26 @@
           "type": "string"
         }
       ]
+    },
+    "HandoffTakeOverResult": {
+      "additionalProperties": false,
+      "description": "Result of `handoff_take_over` once active agent control on the thread has yielded to the person.",
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "takenOver": {
+          "type": "boolean"
+        },
+        "target": {
+          "$ref": "#/$defs/HandoffTarget"
+        }
+      },
+      "required": [
+        "requestId",
+        "takenOver"
+      ],
+      "type": "object"
     },
     "HandoffTarget": {
       "anyOf": [

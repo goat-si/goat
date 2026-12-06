@@ -1746,7 +1746,11 @@ fn box_handle_merge_back_inner<'a>(
     }
     if matches!(
         frame,
-        Command::MergeBack { .. } | Command::MemoryTurnReceipt { .. }
+        Command::MergeBack { .. }
+            | Command::MemoryTurnReceipt { .. }
+            | Command::HandoffTakeOver { .. }
+            | Command::StopComputerUse { .. }
+            | Command::ResumeComputerUse { .. }
     ) && goat2_host_peer::thread_commands::thread_command_machine(&frame).is_some()
     {
         return Box::pin(route_merge_receipts(
@@ -3200,22 +3204,28 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
         ..
     } = &frame
     {
-        let reply = handoff_take_over(host, thread_id, request_id);
-        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
-        // Only a new reservation may evict: an identical repeat never changes eviction order
-        // beyond the LRU touch above.
-        dedupe.insert_if_absent(
-            key,
-            DedupeEntry {
-                args: Some(args),
-                rebuilt: None,
-                reply: reply.clone(),
-                rerun: true,
-            },
-        );
-        drop(dedupe);
+        let thread_id = thread_id.clone();
+        let request_id = request_id.clone();
+        {
+            let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+            // Only a new reservation may evict: an identical repeat never changes eviction order
+            // beyond the LRU touch above. Reserve before releasing command_lock so a concurrent
+            // call with the same key and different arguments is still refused as a conflict.
+            dedupe.insert_if_absent(
+                key,
+                DedupeEntry {
+                    args: Some(args),
+                    rebuilt: None,
+                    reply: Err(command_error(
+                        Reason::NotAvailable,
+                        "handoff take over reservation",
+                    )),
+                    rerun: true,
+                },
+            );
+        }
         drop(guard);
-        return reply;
+        return handoff_take_over(host, &thread_id, &request_id).await;
     }
     // Reserve uncertain outcomes durably before any Git or forge mutation.
     if git_receipt || pr_write || client_settings_receipt {
@@ -11735,36 +11745,55 @@ async fn native_app_icon_url(host: &Host, app: goat2_contracts::NativeAppIconRef
     }
 }
 
-/// `handoff_take_over`: the thread, an open request and its kind are checked here; the take over
-/// itself goes to the lane that owns the tab (P3-B) or desktop (P3-U), which this host build does
-/// not have yet.
-#[allow(clippy::result_large_err)]
-fn handoff_take_over(
+/// `handoff_take_over`: validates the thread, open request, and `Handoff` kind (failing closed),
+/// yields any active agent screen/cursor/device automation for the thread while keeping the open
+/// handoff request open until the person resolves it, and returns the structured takeover result.
+async fn handoff_take_over(
     host: &Host,
     thread_id: &goat2_contracts::ThreadId,
     request_id: &goat2_contracts::RequestId,
 ) -> CommandReply {
-    let fold = host.inner.store.fold(thread_id).ok_or_else(|| {
-        command_error(
-            Reason::ThreadNotFound,
-            format!("thread {thread_id} not found"),
-        )
-    })?;
-    let request = fold
-        .open_requests
-        .iter()
-        .find(|q| q.request_id == *request_id)
-        .ok_or_else(|| command_error(Reason::RequestNotFound, "request is not open"))?;
-    if request.kind != goat2_contracts::RequestKind::Handoff {
-        return Err(command_error(
-            Reason::InvalidRequest,
-            "only a handoff request can be taken over",
-        ));
+    let target = {
+        let fold = host.inner.store.fold(thread_id).ok_or_else(|| {
+            command_error(
+                Reason::ThreadNotFound,
+                format!("thread {thread_id} not found"),
+            )
+        })?;
+        let request = fold
+            .open_requests
+            .iter()
+            .find(|q| q.request_id == *request_id)
+            .ok_or_else(|| command_error(Reason::RequestNotFound, "request is not open"))?;
+        if request.kind != goat2_contracts::RequestKind::Handoff {
+            return Err(command_error(
+                Reason::InvalidRequest,
+                "only a handoff request can be taken over",
+            ));
+        }
+        request.handoff.as_ref().map(|h| h.target.clone())
+    };
+    // Cancel any in-flight screen cell and hide active browser/desktop cursor phases for the
+    // thread so the person takes clean control without triggering a host-wide emergency stop.
+    host.inner.screen.cancel(thread_id.as_str());
+    if let Some(engine) = host.inner.opts.app_engine.as_ref() {
+        engine.clear_thread_cursors(thread_id.as_str());
     }
-    Err(command_error(
-        Reason::NotAvailable,
-        "taking over an agent's screen is not available in this host build yet",
-    ))
+    if matches!(
+        target.as_ref(),
+        Some(goat2_contracts::HandoffTarget::Unknown(u))
+            if matches!(u.kind(), "phone" | "device")
+    ) {
+        host.inner.devices.release_thread(thread_id.as_str()).await;
+    }
+    Ok(CommandValue {
+        handoff_take_over: Some(goat2_contracts::HandoffTakeOverResult {
+            request_id: request_id.clone(),
+            target,
+            taken_over: true,
+        }),
+        ..CommandValue::default()
+    })
 }
 
 impl Host {

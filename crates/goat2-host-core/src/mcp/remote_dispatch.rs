@@ -6008,6 +6008,15 @@ fn boxed_ui_thread_control<'a>(
             }
             | goat2_contracts::ClientFrame::MemoryTurnReceipt {
                 client_request_id, ..
+            }
+            | goat2_contracts::ClientFrame::HandoffTakeOver {
+                client_request_id, ..
+            }
+            | goat2_contracts::ClientFrame::StopComputerUse {
+                client_request_id, ..
+            }
+            | goat2_contracts::ClientFrame::ResumeComputerUse {
+                client_request_id, ..
             } => {
                 *client_request_id = peer_workspace_request_id(&peer.node_id, client_request_id);
             }

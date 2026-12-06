@@ -4683,16 +4683,15 @@ pub enum ClientFrame {
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
     },
-    /// A person takes over the tab or desktop an open `handoff` request holds (lane P3-V stage 0,
-    /// v1 `PreviewHandoffs.ts` opening transition, :341-355). Repeatable and state-free: it writes
-    /// no log line, never replays a cached reply (each call is checked afresh) and changes nothing
-    /// in GOAT 2; its `clientRequestId` is reserved with its arguments, so another command reusing
-    /// it is `idempotency_conflict`. The
-    /// host routes it to the lane that owns the target; handing the screen back is
-    /// `resolve_request {outcome: accept}`. Answered by `command_result`: ok, or the existing
-    /// command reasons: `thread_not_found` (no such thread), `request_not_found` (no such request,
-    /// or one that is no longer open: answered, expired, withdrawn), `invalid_request` (an open
-    /// request of another kind), `not_available` (no screen owner in this host build yet).
+    /// A person takes over the tab or desktop an open `handoff` request holds (v1
+    /// `PreviewHandoffs.ts` opening transition, :341-355). Repeatable and state-free: it writes
+    /// no log line, never replays a cached reply (each call is checked afresh), and yields active
+    /// agent screen/device control for the thread while keeping the handoff request open; its
+    /// `clientRequestId` is reserved with its arguments, so another command reusing it is
+    /// `idempotency_conflict`. Handing the screen back is `resolve_request {outcome: accept}`.
+    /// Answered by `command_result` with `value.handoffTakeOver`, or the existing command reasons:
+    /// `thread_not_found`, `request_not_found`, `invalid_request`, or `not_available` (disconnected
+    /// remote machine).
     #[serde(deserialize_with = "closed_handoff_take_over")]
     #[schemars(extend("additionalProperties" = false))]
     HandoffTakeOver {
@@ -4704,6 +4703,16 @@ pub enum ClientFrame {
         client_request_id: String,
         thread_id: ThreadId,
         request_id: crate::ids::RequestId,
+        /// The thread's machine when it runs on another one: this host forwards the command there
+        /// (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     #[serde(deserialize_with = "closed_snooze_thread")]
     #[schemars(extend("additionalProperties" = false))]
@@ -5055,8 +5064,8 @@ pub enum ClientFrame {
         app: String,
     },
     /// Person-only UI command: immediately halts all active computer-use sessions and leases on
-    /// this host until a person explicitly resumes computer use. Refused on agent, MCP, and peer
-    /// surfaces.
+    /// this host (or on `machine`, when forwarded by an owner-trusted full peer) until a person
+    /// explicitly resumes computer use. Refused on agent, MCP, and non-full-peer surfaces.
     #[serde(deserialize_with = "closed_stop_computer_use")]
     #[schemars(extend("additionalProperties" = false))]
     StopComputerUse {
@@ -5078,9 +5087,19 @@ pub enum ClientFrame {
             regex(pattern = r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]+$")
         )]
         reason: Option<String>,
+        /// Target machine when stopping computer use on another linked peer instead of this host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
-    /// Person-only UI command: explicitly resumes computer use on this host after an emergency
-    /// stop. Refused on agent, MCP, and peer surfaces.
+    /// Person-only UI command: explicitly resumes computer use on this host (or on `machine`,
+    /// when forwarded by an owner-trusted full peer) after an emergency stop. Refused on agent,
+    /// MCP, phone, and non-full-peer surfaces.
     #[serde(deserialize_with = "closed_resume_computer_use")]
     #[schemars(extend("additionalProperties" = false))]
     ResumeComputerUse {
@@ -5090,6 +5109,15 @@ pub enum ClientFrame {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
+        /// Target machine when resuming computer use on another linked peer instead of this host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// "Pair a device" (R-D; R-E's Settings > Machines): a new Pen service invite for this machine, answered by
     /// command_result with value.phoneInvite {inviteId, qr, expiresAt}. It replaces this machine's live invite (one
@@ -7513,6 +7541,22 @@ pub struct StorageMeasurement {
     pub recoverable_bytes: Option<u64>,
 }
 
+/// Result of `handoff_take_over` once active agent control on the thread has yielded to the person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HandoffTakeOverResult {
+    pub request_id: RequestId,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::HandoffTarget")]
+    pub target: Option<crate::HandoffTarget>,
+    pub taken_over: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandValue {
@@ -7694,6 +7738,15 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::ComputerUseControlState")]
     pub computer_use_state: Option<crate::ComputerUseControlState>,
+    /// Result of `handoff_take_over`. Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "HandoffTakeOverResult")]
+    pub handoff_take_over: Option<HandoffTakeOverResult>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -10730,15 +10783,17 @@ closed_frame!(closed_revoke_computer_use_app, (String, String, ThreadId, String)
     thread_id: ThreadId,
     #[serde(deserialize_with = "crate::computer_use_permissions::read_app")] app: String
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.app));
-closed_frame!(closed_stop_computer_use, (String, String, Option<String>), {
+closed_frame!(closed_stop_computer_use, (String, String, Option<String>, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
-    #[serde(default, deserialize_with = "crate::computer_use_permissions::read_control_reason_opt")] reason: Option<String>
-}, |r: Raw| (r.req_id, r.client_request_id, r.reason));
-closed_frame!(closed_resume_computer_use, (String, String), {
+    #[serde(default, deserialize_with = "crate::computer_use_permissions::read_control_reason_opt")] reason: Option<String>,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.reason, r.machine));
+closed_frame!(closed_resume_computer_use, (String, String, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
-    #[serde(deserialize_with = "client_frame_id")] client_request_id: String
-}, |r: Raw| (r.req_id, r.client_request_id));
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.machine));
 closed_frame!(closed_computer_use_permissions, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String
 }, |r: Raw| (r.req_id, r.client_request_id));
@@ -11014,9 +11069,9 @@ closed_frame!(closed_settle_thread, (String, String, ThreadId, Option<crate::Mac
 closed_frame!(closed_unsettle_thread, (String, String, ThreadId, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine));
-closed_frame!(closed_handoff_take_over, (String, String, ThreadId, crate::ids::RequestId), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, request_id: crate::ids::RequestId
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.request_id));
+closed_frame!(closed_handoff_take_over, (String, String, ThreadId, crate::ids::RequestId, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, request_id: crate::ids::RequestId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.request_id, r.machine));
 closed_frame!(closed_snooze_thread, (String, String, ThreadId, Option<crate::MachineRef>, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
     #[serde(deserialize_with = "valid_snooze_timestamp")]
