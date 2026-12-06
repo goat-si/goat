@@ -463,6 +463,118 @@ pub fn closed(host: &Host, card: &ThreadCard) -> Result<Vec<DecisionItem>, Inbox
     Ok(out)
 }
 
+/// Projects open requests (`card.needs_you`) from reachable remote peers in `hub` into
+/// wire-clamped `DecisionItem`s carrying authoritative `machine` attribution. Unreachable or
+/// detached peers are skipped so offline peers degrade gracefully without stalling local inbox
+/// delivery (`B-F08`).
+pub fn remote_inbox_items(hub: &goat2_mesh::remote::RemoteCards) -> Vec<DecisionItem> {
+    let answer = hub.answer(None);
+    let mut out = Vec::new();
+    for machine_answer in answer.machines {
+        if !machine_answer.reachable {
+            continue;
+        }
+        let cards: Vec<&ThreadCard> = machine_answer
+            .changes
+            .iter()
+            .filter_map(|change| match change {
+                goat2_mesh::cards::CardChange::Changed(card) => Some(card.as_ref()),
+                goat2_mesh::cards::CardChange::Removed { .. } => None,
+            })
+            .collect();
+        let by_id: std::collections::HashMap<&ThreadId, &ThreadCard> =
+            cards.iter().map(|card| (&card.id, *card)).collect();
+        let node_slug: String = machine_answer
+            .machine
+            .node_id
+            .chars()
+            .map(|ch| if ch == ':' { '-' } else { ch })
+            .take(64)
+            .collect();
+        for card in cards {
+            let Some(needs) = card.needs_you.as_ref() else {
+                continue;
+            };
+            let durable = needs.kind == RequestKind::Decision;
+            let prefix = if durable { "decision" } else { "pending" };
+            let kind_slug: String = needs
+                .kind
+                .as_str()
+                .chars()
+                .map(|ch| if ch == ':' { '-' } else { ch })
+                .take(32)
+                .collect();
+            let id = format!("{prefix}:{}:remote-{node_slug}-{kind_slug}", card.id);
+            let parent = card
+                .parent
+                .as_ref()
+                .and_then(|parent| by_id.get(&parent.thread_id).copied());
+            let at = card
+                .needs_you_at
+                .clone()
+                .unwrap_or_else(|| card.updated_at.clone());
+            let title = if needs.summary.trim().is_empty() {
+                card.title.clone()
+            } else {
+                needs.summary.clone()
+            };
+            let mut item = DecisionItem {
+                machine: Some((*machine_answer.machine).clone()),
+                kind: Some(needs.kind.clone()),
+                bot_id: card
+                    .bot_id
+                    .clone()
+                    .or_else(|| parent.and_then(|p| p.bot_id.clone())),
+                counted: needs.kind != RequestKind::UsageLimit,
+                dock: None,
+                id,
+                source: if durable {
+                    DecisionSource::Decision
+                } else {
+                    DecisionSource::PendingRequest
+                },
+                from: DecisionFrom {
+                    thread_id: Some(card.id.clone()),
+                    thread_title: Some(card.title.clone()),
+                    parent_thread_id: card.parent.as_ref().map(|p| p.thread_id.clone()),
+                    parent_thread_title: parent.map(|p| p.title.clone()),
+                },
+                title,
+                context: String::new(),
+                options: Vec::new(),
+                recommended: None,
+                expires_at: None,
+                status: DecisionStatus::Open,
+                answer: None,
+                answered_by: None,
+                answered_by_label: None,
+                created_at: at.clone(),
+                updated_at: at,
+                human_required: human_required(&needs.kind),
+                routed_to: Some(DecisionRoute::Person),
+                escalation: None,
+                pending: None,
+                truncated: true,
+            };
+            item.clamp_for_wire();
+            item.truncated = true;
+            out.push(item);
+        }
+    }
+    out
+}
+
+/// Replaces any previously merged remote items in `items` with the current reachable remote peer
+/// snapshot from `hub` and sorts newest-first (`created_at desc, id asc`).
+pub fn merge_remote_inbox_items(
+    items: &mut Vec<DecisionItem>,
+    hub: &goat2_mesh::remote::RemoteCards,
+) {
+    items.retain(|item| item.machine.is_none());
+    items.extend(remote_inbox_items(hub));
+    items.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
+}
+
 /// Every open item the person may see (the inbox, v1 DecisionFeed), newest first (v1
 /// decisionOrder: createdAt desc, then id). Lane E's subscribe_inbox serves it; it changes with
 /// card updates and with [watch]. Blocking: it reads every card's fold and, for threads with open
@@ -490,8 +602,12 @@ pub fn inbox(host: &Host) -> Result<InboxRead, InboxError> {
             Err(e) => return Err(e),
         }
     }
-    read.items
-        .sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
+    if let Some(links) = host.inner.remote_links.get() {
+        merge_remote_inbox_items(&mut read.items, &links.hub());
+    } else {
+        read.items
+            .sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
+    }
     Ok(read)
 }
 
@@ -1133,5 +1249,167 @@ mod tests {
                 "decision:t:e",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn inbox_merges_remote_peer_cards_with_machine_attribution_and_skips_unreachable_peers() {
+        use goat2_contracts::{BotId, Epoch, MachineRef, NeedsYou, ParentRef};
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+
+        // Append one local open Approval request on the default bot thread.
+        let local_tid = host.bots_snapshot()[0].session_thread_id.clone();
+        let mut local_req = opened("req-local-1", None, "it-1");
+        local_req.item_id = None;
+        local_req.summary = "Approve local deploy".into();
+        local_req.opened_at = Some("2026-12-06T10:00:00Z".into());
+        host.store()
+            .append(&local_tid, vec![LogEvent::RequestOpened(local_req)])
+            .unwrap();
+
+        // Attach RemoteLinks with two remote peers: peer-a (reachable) and peer-b (offline).
+        let links = crate::remote_links::RemoteLinks::new();
+        host.inner.remote_links.set(links.clone()).ok();
+        let hub = links.hub();
+
+        let peer_a = MachineRef {
+            node_id: "node-alpha".into(),
+            name: "Alpha Box".into(),
+        };
+        let peer_b = MachineRef {
+            node_id: "node-beta".into(),
+            name: "Beta Box".into(),
+        };
+
+        let card_json =
+            include_str!("../../../goat2-contracts/tests/fixtures/thread_card/example.json");
+        let make_remote_card = |id: &str, title: &str, seq: u64| -> ThreadCard {
+            let mut c: ThreadCard = serde_json::from_str(card_json).unwrap();
+            c.id = ThreadId::new(id);
+            c.title = title.into();
+            c.card_seq = seq;
+            c.updated_at = "2026-12-06T09:00:00Z".into();
+            c.needs_you = None;
+            c.needs_you_at = None;
+            c.parent = None;
+            c.bot_id = None;
+            c
+        };
+
+        let mut feed_a = hub.attach(peer_a.clone()).unwrap();
+        let mut parent_a = make_remote_card("thr-remote-parent", "Alpha Parent Bot", 1);
+        parent_a.bot_id = Some(BotId::new("bot-alpha"));
+        let mut worker_a = make_remote_card("thr-remote-worker", "Alpha Worker", 2);
+        worker_a.parent = Some(ParentRef {
+            thread_id: parent_a.id.clone(),
+            by_item_id: goat2_contracts::ItemId::new("call-1"),
+        });
+        worker_a.needs_you = Some(NeedsYou {
+            kind: RequestKind::Approval,
+            summary: "Approve remote build".into(),
+        });
+        worker_a.needs_you_at = Some("2099-01-01T12:00:00Z".into());
+
+        let mut decision_a = make_remote_card("thr-remote-dec", "Alpha Release", 3);
+        decision_a.needs_you = Some(NeedsYou {
+            kind: RequestKind::Decision,
+            summary: "Pick rollout wave".into(),
+        });
+        decision_a.needs_you_at = Some("2099-01-01T11:00:00Z".into());
+
+        let mut usage_a = make_remote_card("thr-remote-usage", "Alpha Quota", 4);
+        usage_a.needs_you = Some(NeedsYou {
+            kind: RequestKind::UsageLimit,
+            summary: "Quota hit".into(),
+        });
+        usage_a.needs_you_at = Some("2020-01-01T09:30:00Z".into());
+
+        let idle_a = make_remote_card("thr-remote-idle", "Alpha Idle", 5);
+
+        feed_a.apply(|p| {
+            let mut out = Vec::new();
+            for c in [parent_a, worker_a, decision_a, usage_a, idle_a] {
+                out.extend(p.changed(c));
+            }
+            out.extend(p.caught_up(Epoch::new("ep-a"), 5));
+            (out, ())
+        });
+
+        let mut feed_b = hub.attach(peer_b.clone()).unwrap();
+        let mut offline_b = make_remote_card("thr-beta-1", "Beta Task", 1);
+        offline_b.needs_you = Some(NeedsYou {
+            kind: RequestKind::Secret,
+            summary: "Enter Beta token".into(),
+        });
+        offline_b.needs_you_at = Some("2099-01-01T13:00:00Z".into());
+        feed_b.apply(|p| {
+            let mut out = p.changed(offline_b);
+            out.extend(p.caught_up(Epoch::new("ep-b"), 1));
+            (out, ())
+        });
+        // Mark peer-b unreachable/disconnected: must degrade gracefully without breaking local or
+        // peer-a items.
+        feed_b.set_reachable(false);
+
+        let read = inbox(&host).expect("inbox read succeeds with offline peer");
+        // Expect 4 items ordered newest-first: worker_a (12:00), decision_a (11:00),
+        // local (10:00), usage_a (09:30). Idle and offline peer-b excluded.
+        assert_eq!(read.items.len(), 4, "{:#?}", read.items);
+        assert_eq!(read.items[0].machine.as_ref(), Some(&peer_a));
+        assert_eq!(read.items[0].title, "Approve remote build");
+        assert_eq!(read.items[0].kind, Some(RequestKind::Approval));
+        assert!(read.items[0].human_required);
+        assert!(read.items[0].counted);
+        assert_eq!(read.items[0].routed_to, Some(DecisionRoute::Person));
+        assert_eq!(
+            read.items[0].from.parent_thread_title.as_deref(),
+            Some("Alpha Parent Bot")
+        );
+        assert_eq!(read.items[0].bot_id, Some(BotId::new("bot-alpha")));
+        assert!(read.items[0].truncated);
+
+        assert_eq!(read.items[1].machine.as_ref(), Some(&peer_a));
+        assert_eq!(read.items[1].source, DecisionSource::Decision);
+        assert!(!read.items[1].human_required);
+        assert!(read.items[1].counted);
+
+        assert_eq!(read.items[2].machine, None);
+        assert_eq!(read.items[2].title, "Approve local deploy");
+
+        assert_eq!(read.items[3].machine.as_ref(), Some(&peer_a));
+        assert_eq!(read.items[3].kind, Some(RequestKind::UsageLimit));
+        assert!(!read.items[3].counted);
+
+        // Bringing peer-b back online surfaces its Secret request immediately.
+        feed_b.set_reachable(true);
+        let read_online = inbox(&host).unwrap();
+        assert_eq!(read_online.items.len(), 5);
+        assert_eq!(read_online.items[0].machine.as_ref(), Some(&peer_b));
+        assert_eq!(read_online.items[0].kind, Some(RequestKind::Secret));
+        assert!(read_online.items[0].human_required);
+
+        // Dropping feed_b (peer left mesh) cleanly removes peer-b's items.
+        drop(feed_b);
+        let read_left = inbox(&host).unwrap();
+        assert_eq!(read_left.items.len(), 4);
+        assert!(
+            read_left
+                .items
+                .iter()
+                .all(|i| i.machine.as_ref() != Some(&peer_b))
+        );
+
+        host.shutdown().await;
     }
 }

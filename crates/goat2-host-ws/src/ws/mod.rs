@@ -2359,8 +2359,9 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 subs.remove(&sub_id);
                                 match app.host.watch_inbox() {
                                     Some(rx) => {
+                                        let remote_cards = app.host.remote_cards();
                                         let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let accept = accept_parts == Some(true); let wires=app.inbox_wires.clone();
-                                        let handle=tokio::spawn(async move { inbox(rx,tx,id,accept,wires).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+                                        let handle=tokio::spawn(async move { inbox_with_remote(rx,remote_cards,tx,id,accept,wires).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
@@ -3251,14 +3252,163 @@ fn inbox_frame(
 /// Memory: the list's JSON is built once per snapshot for every subscription ([InboxWires]), and
 /// each queued frame shares it ([Outgoing::Inbox]): many subscriptions to a large inbox hold one
 /// copy of it, not one each.
+/// Projects open requests (`card.needs_you`) from reachable remote peers in `hub` into
+/// wire-clamped `DecisionItem`s with authoritative `machine` attribution (`B-F08`).
+fn remote_inbox_items_from_cards(hub: &RemoteCards) -> Vec<goat2_contracts::DecisionItem> {
+    let answer = hub.answer(None);
+    let mut out = Vec::new();
+    for machine_answer in answer.machines {
+        if !machine_answer.reachable {
+            continue;
+        }
+        let cards: Vec<&goat2_contracts::ThreadCard> = machine_answer
+            .changes
+            .iter()
+            .filter_map(|change| match change {
+                CardChange::Changed(card) => Some(card.as_ref()),
+                CardChange::Removed { .. } => None,
+            })
+            .collect();
+        let by_id: HashMap<&ThreadId, &goat2_contracts::ThreadCard> =
+            cards.iter().map(|card| (&card.id, *card)).collect();
+        let node_slug: String = machine_answer
+            .machine
+            .node_id
+            .chars()
+            .map(|ch| if ch == ':' { '-' } else { ch })
+            .take(64)
+            .collect();
+        for card in cards {
+            let Some(needs) = card.needs_you.as_ref() else {
+                continue;
+            };
+            let durable = needs.kind == goat2_contracts::RequestKind::Decision;
+            let prefix = if durable { "decision" } else { "pending" };
+            let kind_slug: String = needs
+                .kind
+                .as_str()
+                .chars()
+                .map(|ch| if ch == ':' { '-' } else { ch })
+                .take(32)
+                .collect();
+            let id = format!("{prefix}:{}:remote-{node_slug}-{kind_slug}", card.id);
+            let parent = card
+                .parent
+                .as_ref()
+                .and_then(|parent| by_id.get(&parent.thread_id).copied());
+            let at = card
+                .needs_you_at
+                .clone()
+                .unwrap_or_else(|| card.updated_at.clone());
+            let title = if needs.summary.trim().is_empty() {
+                card.title.clone()
+            } else {
+                needs.summary.clone()
+            };
+            let human_required = matches!(
+                needs.kind,
+                goat2_contracts::RequestKind::Approval
+                    | goat2_contracts::RequestKind::Signin
+                    | goat2_contracts::RequestKind::Secret
+                    | goat2_contracts::RequestKind::Handoff
+                    | goat2_contracts::RequestKind::Unknown(_)
+            );
+            let mut item = goat2_contracts::DecisionItem {
+                machine: Some((*machine_answer.machine).clone()),
+                kind: Some(needs.kind.clone()),
+                bot_id: card
+                    .bot_id
+                    .clone()
+                    .or_else(|| parent.and_then(|p| p.bot_id.clone())),
+                counted: needs.kind != goat2_contracts::RequestKind::UsageLimit,
+                dock: None,
+                id,
+                source: if durable {
+                    goat2_contracts::DecisionSource::Decision
+                } else {
+                    goat2_contracts::DecisionSource::PendingRequest
+                },
+                from: goat2_contracts::DecisionFrom {
+                    thread_id: Some(card.id.clone()),
+                    thread_title: Some(card.title.clone()),
+                    parent_thread_id: card.parent.as_ref().map(|p| p.thread_id.clone()),
+                    parent_thread_title: parent.map(|p| p.title.clone()),
+                },
+                title,
+                context: String::new(),
+                options: Vec::new(),
+                recommended: None,
+                expires_at: None,
+                status: goat2_contracts::DecisionStatus::Open,
+                answer: None,
+                answered_by: None,
+                answered_by_label: None,
+                created_at: at.clone(),
+                updated_at: at,
+                human_required,
+                routed_to: Some(goat2_contracts::DecisionRoute::Person),
+                escalation: None,
+                pending: None,
+                truncated: true,
+            };
+            item.clamp_for_wire();
+            item.truncated = true;
+            out.push(item);
+        }
+    }
+    out
+}
+
+/// Merges the local inbox snapshot with live remote peer items from `remote_cards`. Preserves the
+/// original `Arc` (and `InboxWires` zero-copy wire cache) when no remote peer items exist.
+fn merge_inbox_with_remote(
+    local: &crate::core::inbox_feed::InboxItems,
+    remote_cards: Option<&Arc<RemoteCards>>,
+) -> crate::core::inbox_feed::InboxItems {
+    let Some(hub) = remote_cards else {
+        return local.clone();
+    };
+    let remote = remote_inbox_items_from_cards(hub);
+    if remote.is_empty() && local.items.iter().all(|item| item.machine.is_none()) {
+        return local.clone();
+    }
+    let mut items: Vec<goat2_contracts::DecisionItem> = local
+        .items
+        .iter()
+        .filter(|item| item.machine.is_none())
+        .cloned()
+        .collect();
+    items.extend(remote);
+    items.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
+    Arc::new(crate::core::inbox_feed::InboxList {
+        items,
+        unreadable: local.unreadable.clone(),
+    })
+}
+
+#[cfg(test)]
 async fn inbox(
+    rx: tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxState>,
+    tx: Tx,
+    sub_id: String,
+    accept_parts: bool,
+    wires: Arc<InboxWires>,
+) {
+    inbox_with_remote(rx, None, tx, sub_id, accept_parts, wires).await;
+}
+
+async fn inbox_with_remote(
     mut rx: tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxState>,
+    remote_cards: Option<Arc<RemoteCards>>,
     tx: Tx,
     sub_id: String,
     accept_parts: bool,
     wires: Arc<InboxWires>,
 ) {
     let full = tx.unbounded();
+    // Subscribe to remote card events BEFORE reading the initial snapshot so no peer change is
+    // missed between initial merge and the select loop.
+    let mut remote_rx = remote_cards.as_ref().map(|hub| hub.subscribe());
     let mut last: Option<crate::core::inbox_feed::InboxItems> = None;
     // The wire form of `last`, held (never read) so other subscriptions sending it share it
     // ([InboxWires]).
@@ -3273,7 +3423,7 @@ async fn inbox(
             tx.wait_drained().await;
         }
         let state = rx.borrow_and_update().clone();
-        let items = match state {
+        let local_items = match state {
             Ok(items) => {
                 unreadable = false;
                 items
@@ -3301,6 +3451,7 @@ async fn inbox(
                 continue;
             }
         };
+        let items = merge_inbox_with_remote(&local_items, remote_cards.as_ref());
         if last
             .as_ref()
             .is_none_or(|sent| !Arc::ptr_eq(sent, &items) && **sent != *items)
@@ -3404,8 +3555,35 @@ async fn inbox(
             last = Some(items);
             _last_wire = wire_cell;
         }
-        if rx.changed().await.is_err() {
-            return;
+        match remote_rx.as_mut() {
+            Some(remote) => {
+                tokio::select! {
+                    changed = rx.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                    }
+                    event = remote.recv() => {
+                        match event {
+                            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {
+                                // Coalesce any immediately queued remote card updates into one merge.
+                                while matches!(
+                                    remote.try_recv(),
+                                    Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_))
+                                ) {}
+                            }
+                            Err(broadcast::error::RecvError::Closed) => {
+                                remote_rx = None;
+                            }
+                        }
+                    }
+                }
+            }
+            None => {
+                if rx.changed().await.is_err() {
+                    return;
+                }
+            }
         }
     }
 }
@@ -13250,6 +13428,136 @@ mod tests {
         let back = read(&mut ws).await;
         assert_eq!(back["type"], "inbox");
         assert_eq!(inbox_ids(&back), ["small"]);
+    }
+
+    /// `subscribe_inbox` merges remote peer items from `RemoteCards` with accurate `machine`
+    /// attribution, refreshes live on peer card changes, drops items when a peer goes unreachable
+    /// or leaves without blocking local inbox delivery, and suppresses duplicate frames on
+    /// non-inbox remote card churn (B-F08).
+    #[tokio::test]
+    async fn subscribe_inbox_merges_remote_peers_live_and_degrades_gracefully_when_offline() {
+        let (_dir, host, url) = setup().await;
+        host.serves_inbox
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+
+        // Seed one local inbox item.
+        let mut local_item = decision("decision:t:local-1", "Local approval");
+        local_item.created_at = "2026-12-06T10:00:00Z".into();
+        local_item.updated_at = "2026-12-06T10:00:00Z".into();
+        let _ = host
+            .inbox
+            .send_replace(Ok(Arc::new(vec![local_item.clone()].into())));
+
+        // Attach a remote peer hub with one reachable peer and one offline peer.
+        let hub = RemoteCards::new(std::num::NonZeroUsize::new(1000).unwrap());
+        *host.remote.lock().unwrap() = Some(hub.clone());
+
+        let peer_a: MachineRef =
+            serde_json::from_value(json!({"nodeId": "node-alpha", "name": "Alpha"})).unwrap();
+        let peer_b: MachineRef =
+            serde_json::from_value(json!({"nodeId": "node-beta", "name": "Beta"})).unwrap();
+
+        let card_json =
+            include_str!("../../../goat2-contracts/tests/fixtures/thread_card/example.json");
+        let make_card = |id: &str, title: &str, seq: u64| -> ThreadCard {
+            let mut c: ThreadCard = serde_json::from_str(card_json).unwrap();
+            c.id = ThreadId::new(id);
+            c.title = title.into();
+            c.card_seq = seq;
+            c.updated_at = "2026-12-06T09:00:00Z".into();
+            c.needs_you = None;
+            c.needs_you_at = None;
+            c.parent = None;
+            c.bot_id = None;
+            c
+        };
+
+        let mut feed_a = hub.attach(peer_a.clone()).unwrap();
+        let mut card_a = make_card("thr-alpha-1", "Alpha Thread", 1);
+        card_a.needs_you = Some(goat2_contracts::NeedsYou {
+            kind: goat2_contracts::RequestKind::Approval,
+            summary: "Run remote migration".into(),
+        });
+        card_a.needs_you_at = Some("2026-12-06T12:00:00Z".into());
+        feed_a.apply(|p| {
+            let mut out = p.changed(card_a.clone());
+            out.extend(p.caught_up(Epoch::new("ep-a"), 1));
+            (out, ())
+        });
+
+        // Peer B starts offline/unreachable — must NOT block or break initial SubscribeInbox.
+        let mut feed_b = hub.attach(peer_b.clone()).unwrap();
+        let mut card_b = make_card("thr-beta-1", "Beta Thread", 1);
+        card_b.needs_you = Some(goat2_contracts::NeedsYou {
+            kind: goat2_contracts::RequestKind::Handoff,
+            summary: "Take over Beta browser".into(),
+        });
+        card_b.needs_you_at = Some("2026-12-06T13:00:00Z".into());
+        feed_b.apply(|p| {
+            let mut out = p.changed(card_b.clone());
+            out.extend(p.caught_up(Epoch::new("ep-b"), 1));
+            (out, ())
+        });
+        feed_b.set_reachable(false);
+
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"subscribe_inbox","subId":"in"})).await;
+
+        let first = read(&mut ws).await;
+        assert_eq!(first["type"], "inbox", "{first}");
+        let items = first["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2, "expected remote alpha + local: {first}");
+        assert_eq!(items[0]["machine"]["nodeId"], "node-alpha");
+        assert_eq!(items[0]["machine"]["name"], "Alpha");
+        assert_eq!(items[0]["title"], "Run remote migration");
+        assert_eq!(items[0]["kind"], "approval");
+        assert_eq!(items[0]["humanRequired"], true);
+        assert_eq!(items[0]["counted"], true);
+        assert_eq!(items[0]["routedTo"], "person");
+        assert_eq!(items[0]["truncated"], true);
+        assert!(items[1].get("machine").is_none());
+        assert_eq!(items[1]["id"], "decision:t:local-1");
+
+        // Non-inbox remote card churn (no needs_you) must NOT push a redundant inbox frame.
+        let idle_a = make_card("thr-alpha-idle", "Alpha Idle", 2);
+        feed_a.apply(|p| (p.changed(idle_a), ()));
+        assert!(
+            inbox_frames_before_a_command(&mut ws, "idle-check")
+                .await
+                .is_empty(),
+            "unrelated remote card update must not emit duplicate inbox frame"
+        );
+
+        // Bringing Peer B online pushes a live inbox update including Beta's handoff.
+        feed_b.set_reachable(true);
+        let second = read(&mut ws).await;
+        assert_eq!(second["type"], "inbox", "{second}");
+        let items2 = second["items"].as_array().unwrap();
+        assert_eq!(items2.len(), 3, "{second}");
+        assert_eq!(items2[0]["machine"]["nodeId"], "node-beta");
+        assert_eq!(items2[0]["kind"], "handoff");
+
+        // Peer A resolves its open ask live -> disappears from SubscribeInbox immediately.
+        let mut resolved_a = card_a;
+        resolved_a.card_seq = 3;
+        resolved_a.needs_you = None;
+        resolved_a.needs_you_at = None;
+        feed_a.apply(|p| (p.changed(resolved_a), ()));
+        let third = read(&mut ws).await;
+        assert_eq!(third["type"], "inbox", "{third}");
+        let items3 = third["items"].as_array().unwrap();
+        assert_eq!(items3.len(), 2, "{third}");
+        assert_eq!(items3[0]["machine"]["nodeId"], "node-beta");
+        assert!(items3[1].get("machine").is_none());
+
+        // Peer B leaves the mesh -> local inbox stays intact and continues delivering updates.
+        drop(feed_b);
+        let fourth = read(&mut ws).await;
+        assert_eq!(fourth["type"], "inbox", "{fourth}");
+        let items4 = fourth["items"].as_array().unwrap();
+        assert_eq!(items4.len(), 1, "{fourth}");
+        assert!(items4[0].get("machine").is_none());
+        assert_eq!(items4[0]["id"], "decision:t:local-1");
     }
 
     /// C5-20: `subscribe_inbox` with `acceptParts: true` splits snapshots exceeding 1 MiB into
