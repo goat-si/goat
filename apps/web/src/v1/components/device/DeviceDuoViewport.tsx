@@ -92,14 +92,16 @@ export function DeviceDuoViewport(props: {
         });
         viewer.setScreen(screenRef.current);
         viewer.setHingePreview(previewRef.current);
+        const cover = createCanvasFrameSink(viewer.sources[1], () => viewer.frameUpdated(1));
+        const inner = createCanvasFrameSink(viewer.sources[3], () => viewer.frameUpdated(3));
         client.setDuoPanels({
           onScreen(next) {
             screenRef.current = next;
             interactionRef.current?.end();
             viewer.setScreen(next);
           },
-          cover: createCanvasFrameSink(viewer.sources[1], () => viewer.frameUpdated(1)),
-          inner: createCanvasFrameSink(viewer.sources[3], () => viewer.frameUpdated(3)),
+          cover,
+          inner,
         });
         const pinch = createDuoPinch({
           angle: () =>
@@ -130,6 +132,8 @@ export function DeviceDuoViewport(props: {
             pinchRef.current = null;
             onControlRejectedListener(null);
             client.setDuoPanels(null);
+            cover.dispose?.();
+            inner.dispose?.();
             for (const id of [1, 3] as const) {
               viewer.sources[id].width = viewer.sources[id].height = 0;
             }

@@ -7,7 +7,7 @@ const localMachine = vi.hoisted(() => ({ name: null as string | null }));
 vi.mock("../browser/localMachineName", () => ({ useLocalMachineName: () => localMachine.name }));
 
 import { BrowserEnginePill } from "../browser/BrowserEnginePill.tsx";
-import { PreviewSessionCards, type PreviewCard } from "./PreviewSessionStack.tsx";
+import { PreviewSessionCards, resumePhysicalDevice, type PreviewCard } from "./PreviewSessionStack.tsx";
 import { DEVICE_CARD_EXPANDED_WIDTH, DEVICE_CARD_WIDTH_PX, deviceSessionsToPreviewCards } from "./DevicePreviewCard.tsx";
 import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { useEscEmergencyStop } from "../cua/ComputerUseEscStopNotice.tsx";
@@ -19,6 +19,17 @@ afterEach(() => { act(() => root.render(null)); vi.restoreAllMocks(); localMachi
 
 const card: PreviewCard = { id: "app", target: "Notes", thread: "Draft", status: "working", kind: "desktop" };
 const props = { cards: [card], stopped: false, onStop: vi.fn(), onTakeOver: vi.fn(), onResume: vi.fn() };
+
+it("does not send Android waitAuth resume to the iOS endpoint", async () => {
+  const resume = vi.fn().mockResolvedValue({});
+  const refresh = vi.fn();
+  const android: PreviewCard = { ...card, kind: "device", deviceId: "android-1", devicePhysical: true, devicePlatform: "android" };
+  await resumePhysicalDevice(android, resume, refresh);
+  expect(resume).not.toHaveBeenCalled();
+  expect(refresh).toHaveBeenCalledTimes(1);
+  await resumePhysicalDevice({ ...android, devicePlatform: "ios" }, resume, refresh);
+  expect(resume).toHaveBeenCalledTimes(1);
+});
 
 it("shows compact cards, expands, pins a stopped session, and removes it when unpinned", async () => {
   await act(async () => root.render(<PreviewSessionCards {...props} />));
@@ -44,18 +55,18 @@ it("sends stop and takeover separately and offers resume while stopped", async (
   expect(props.onResume).toHaveBeenCalled();
 });
 
-it("keeps the latest screenshot while control is paused", async () => {
+it("wipes the latest screenshot while control is paused", async () => {
   const picture = { ...card, image: "https://example.test/screen.png" };
   await act(async () => root.render(<PreviewSessionCards {...props} cards={[picture]} stopped />));
-  expect(container.querySelector("img")?.getAttribute("src")).toBe(picture.image);
+  expect(container.querySelector("img")).toBeNull();
   expect(container.textContent).toContain("Paused, you’re in control");
 });
 
-it("masks a browser screenshot with no thread identity", async () => {
+it("shows a browser picture with no thread identity", async () => {
   const browser: PreviewCard = { id: "tab", target: "example.test", thread: "Draft", status: "working", kind: "browser", image: "https://example.test/screen.png" };
   await act(async () => root.render(<PreviewSessionCards {...props} cards={[browser]} />));
-  expect(container.querySelector('[data-browser-card-mask="unknown"]')).not.toBeNull();
-  expect(container.querySelector("img")).toBeNull();
+  expect(container.querySelector('[data-browser-card-mask="unknown"]')).toBeNull();
+  expect(container.querySelector("img")?.getAttribute("src")).toBe(browser.image);
 });
 
 it("makes controls focusable and Escape collapses without invoking actions when desktop emergency stop is inactive", async () => {

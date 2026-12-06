@@ -4,6 +4,7 @@ import type { HostFrame } from "./frames.ts";
 import { applyBrowserOwnerFrame, emptyBrowserOwners, subscribeBrowserOwners } from "./browserOwners.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { makeGoat2Wire } from "./wire.ts";
+import { encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 
 const owner = (who: string, sequence: number): HostFrame => ({
   type: "browser_tab_owner", subId: "s", threadId: "t", tabId: "tab", generation: 1,
@@ -12,6 +13,22 @@ const owner = (who: string, sequence: number): HostFrame => ({
 const caught = (ownerEpoch?: string): HostFrame => ({ type: "browser_tab_owners_caught_up", subId: "s", threadId: "t", ...(ownerEpoch ? { ownerEpoch } : {}) } as HostFrame);
 
 describe("browser owner projection", () => {
+  it("routes remote owner replay to the selected machine and thread", async () => {
+    const host = makeHostDouble();
+    const values = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      yield* wire.hello;
+      const fiber = yield* Effect.forkChild(Stream.runCollect(subscribeBrowserOwners(wire, { threadId: encodeRemoteMachineThreadId("node-1", "t") }).pipe(Stream.take(3))));
+      yield* Effect.yieldNow;
+      const sub = host.sent.find((frame) => frame.type === "subscribe_thread");
+      expect(sub).toMatchObject({ threadId: "t", machine: { nodeId: "node-1" } });
+      if (!sub || !("subId" in sub)) throw new Error("missing browser owner subscription");
+      host.push({ ...owner("person", 1), subId: sub.subId });
+      host.push({ ...caught("epoch"), subId: sub.subId });
+      return Array.from(yield* Fiber.join(fiber));
+    })));
+    expect(values.at(-1)).toMatchObject({ ready: true, tabs: { tab: { owner: "person" } } });
+  });
   it("requires an epoch-bearing replay barrier, ignores stale owners and fences on lag", () => {
     let state = applyBrowserOwnerFrame(emptyBrowserOwners("Mac"), owner("agent", 2));
     expect(state.ready).toBe(false);

@@ -37,7 +37,6 @@ import {
   noteExplicitBrowserTakeover,
   setDesktopExplicitHumanTakeover,
   useExplicitTakeoverTabs,
-  useThreadHold,
 } from "../browser/personHold.ts";
 import { AGENT_CARDS_SCROLL_ATTRIBUTE, NativeBrowserPicture } from "./NativeBrowserPicture.tsx";
 import { useDocumentVisible } from "./livePictureSource.ts";
@@ -58,6 +57,7 @@ export interface PreviewCard {
   readonly target: string;
   readonly thread: string;
   readonly status: "working" | "waiting" | "paused" | "stopped";
+  readonly keepLive?: boolean;
   readonly kind: "desktop" | "browser" | "device" | "unresolved";
   readonly image?: string;
   readonly imageRef?: ScreenCellImageRef;
@@ -72,6 +72,16 @@ export interface PreviewCard {
   readonly runId?: string;
   /** What the agent said it needs from a person while waiting on a handoff request. */
   readonly handoffReason?: string;
+}
+
+export function resumePhysicalDevice(card: PreviewCard, resume: typeof devicePhysicalResume, refresh: () => void) {
+  if (card.devicePlatform === "android") {
+    refresh();
+    return;
+  }
+  if (card.devicePlatform === "ios" && card.devicePhysical && card.deviceId) {
+    return resume({ udid: card.deviceId }, GOAT2_ENVIRONMENT_ID);
+  }
 }
 
 const STATUS_TONE: Record<PreviewCard["status"], string> = {
@@ -263,18 +273,12 @@ interface CardsProps {
 /**
  * A card's picture. A browser tab this window hosts shows its own webview over the picture (GOAT 1 AgentScreenCard.tsx
  * :550-563 @916b5ccc1b2); when a hosted browser tab cannot be shown, its fallback is a globe, not an unverified screenshot. A card
- * is a passive view and never shows a page a person drives, including when expanded. Unlike v1 :253-259, the
- * desktop's human-input events have no window identity, so an expanded card cannot identify the person's window.
- * The mask does not depend on the tab being drawn here or the session running (v1 masks on the owner alone): a browser
- * card whose tab this window does not host (a screen_run card with only a screenshot, a hibernated or closed tab) has
- * unknown ownership, so it fails closed while a person holds any browser tab of its thread (personHold.ts).
- * A window that could not know who held what (personHold.ts) says so in the mask.
+ * remains visible regardless of who controls the page; private capture events still mask pixels.
  */
 function CardPicture({ card, stopped, large, controls, agentCursor, allowUnscopedCursor, onDeviceShieldClick }: { readonly card: PreviewCard; readonly stopped: boolean; readonly large: boolean; readonly controls: (layer: { readonly overWebview: boolean }) => ReactNode; readonly agentCursor: boolean; readonly allowUnscopedCursor: boolean; readonly onDeviceShieldClick?: (() => void) | undefined }) {
   const t = useWebT();
   const browser = card.kind === "browser";
   const hosted = useGoat2HostedBrowserTab(browser ? card.threadId : undefined, browser ? card.tabId : undefined);
-  const threadHold = useThreadHold(browser ? card.threadId : undefined);
   const visible = useDocumentVisible();
   const layoutVersion = useContext(AgentStackLayoutContext);
   const browserFallback = (
@@ -295,10 +299,6 @@ function CardPicture({ card, stopped, large, controls, agentCursor, allowUnscope
       </TimelineThreadContext.Provider>
     </div>
   );
-  const mask = !browser ? null : hosted ? (hosted.overlay?.controller === "human" ? "person" : hosted.hold) : card.threadId === undefined ? "unknown" : threadHold;
-  if (mask) {
-    return <><div data-browser-card-mask={mask} className="flex size-full items-center justify-center overflow-hidden"><Placeholder icon={mask === "person" ? "person" : "lock"} text={t(mask === "person" ? "previewSessions.personInControl" : "previewSessions.ownershipUnknown")} /></div>{controls({ overWebview: false })}</>;
-  }
   if (hosted && card.status !== "stopped") {
     return <NativeBrowserPicture hosted={hosted} live={visible} layoutVersion={`${layoutVersion}|${large ? "large" : "card"}`} controls={controls} fallback={browserFallback} />;
   }
@@ -373,7 +373,7 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
     ...cards.filter((card) => !hidden.includes(card.id)),
     ...pinnedValues
       .filter((card) => (!threadId || card.threadId === threadId) && !hidden.includes(card.id) && !cards.some((active) => active.id === card.id))
-      .map((card) => ({ ...card, status: "stopped" as const })),
+      .map((card) => ({ ...card, status: "stopped" as const, keepLive: false })),
   ];
   if (!visible.length) return null;
   return (
@@ -603,7 +603,7 @@ export function PreviewSessionCards({ cards, stopped, desktopActive, dockedHidde
             >
               <CardPicture
                 card={card}
-                stopped={stopped || card.status === "stopped"}
+                stopped={stopped}
                 large={large}
                 controls={controls}
                 agentCursor={card.kind === "desktop" && card.threadId !== undefined}
@@ -624,7 +624,7 @@ const EMPTY_PINNED: Readonly<Record<string, PreviewCard>> = {};
 export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (threadId: string) => void; readonly threadId?: string }) {
   const t = useWebT();
   const { cards, desktopActive: hostDesktopActive, stopped, client } = useComputerUseSessions();
-  const { state: deviceState } = useDeviceState(GOAT2_ENVIRONMENT_ID);
+  const { state: deviceState, refresh: refreshDevices } = useDeviceState(GOAT2_ENVIRONMENT_ID);
   const ref = threadId ? scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) : null;
   const panelOpen = useRightPanelStore((state) => ref ? selectThreadRightPanelState(state.byThreadKey, ref).isOpen : false);
   const shown = usePreviewSessionStack((state) => isPreviewStackShown(state, threadId));
@@ -743,11 +743,7 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
       return;
     }
     if (card?.kind === "device") {
-      if (card.devicePhysical && card.deviceId) {
-        void Promise.resolve(
-          devicePhysicalResume({ udid: card.deviceId }, GOAT2_ENVIRONMENT_ID),
-        ).catch(reportResumeError);
-      }
+      void Promise.resolve().then(() => resumePhysicalDevice(card, devicePhysicalResume, refreshDevices)).catch(reportResumeError);
       return;
     }
     const targetThreadId = card?.threadId ?? threadId;

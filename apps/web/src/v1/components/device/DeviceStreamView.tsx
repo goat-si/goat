@@ -8,7 +8,8 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
-import { renewDeviceHubAccess, useDeviceHubAccess } from "~/state/device";
+import { devicePhysicalStopAllStreams, renewDeviceHubAccess, useDeviceHubAccess } from "~/state/device";
+import { useWebT } from "~/seam/goat2/device/webI18n";
 import { resolveDeviceShape } from "@goat/client-runtime/device/shape-profile";
 import { deviceKeyboard, deviceModel } from "./deviceModels";
 import { fitDeviceFrame } from "./deviceFrameLayout";
@@ -101,6 +102,9 @@ export function DeviceStreamView(props: {
   /** Lets a parent read this view's own stream state, such as its screen size. */
   readonly viewId?: string;
 }) {
+  const t = useWebT();
+  const [resettingStream, setResettingStream] = useState(false);
+  const [resetFailed, setResetFailed] = useState(false);
   const model = deviceModel(props.platform, props.deviceName ?? "");
   const isDuo = model?.id === "iphone-duo";
   const [presentation, setPresentation] = useState<"phone" | "flat">(() => props.allowPhoneView ? "phone" : "flat");
@@ -137,6 +141,7 @@ export function DeviceStreamView(props: {
   const { status, detail, hasFrame, screen, mjpegUrl, mjpegGeneration, duoControl } =
     session?.state ?? IDLE_DEVICE_STREAM_STATE;
   const inputState = session?.state.input ?? IDLE_DEVICE_STREAM_STATE.input;
+  const streamError = session?.state.streamError;
   const phoneUnavailable = session?.state.phoneUnavailable ?? false;
   const foldAngle = useAtomValue(androidFoldViewAtom(deviceScreenKey(props.environmentId, props.hostId, props.deviceId))).angle;
   const attachMjpegImage = (image: HTMLImageElement | null) => {
@@ -179,11 +184,9 @@ export function DeviceStreamView(props: {
 
   // Fit the frame in both dimensions; pinned CSS height plus a width clamp distorts aspect-ratio.
   const [host, setHost] = useState({ width: 0, height: 0 });
-  const pointerRect = useRef<DOMRect | null>(null);
   const hostRef = (element: HTMLDivElement | null) => {
     if (!element) return;
     const update = () => {
-      pointerRect.current = null;
       const rect = element.getBoundingClientRect();
       setHost((current) =>
         current.width === rect.width && current.height === rect.height
@@ -247,7 +250,7 @@ export function DeviceStreamView(props: {
     };
   }, [client, inputState.connected]);
   const normalizedPoint = (event: React.PointerEvent<HTMLElement>) => {
-    const rect = pointerRect.current ?? (pointerRect.current = event.currentTarget.getBoundingClientRect());
+    const rect = event.currentTarget.getBoundingClientRect();
     const x = (event.clientX - rect.left) / rect.width;
     const y = (event.clientY - rect.top) / rect.height;
     return { x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) };
@@ -305,7 +308,6 @@ export function DeviceStreamView(props: {
     if (pointer?.id !== event.pointerId) return;
     activePointer.current = null;
     const { x, y } = event.type === "lostpointercapture" ? pointer : normalizedPoint(event);
-    pointerRect.current = null;
     client?.sendTouch("end", x, y);
   };
 
@@ -522,7 +524,6 @@ export function DeviceStreamView(props: {
               return;
             endWheelGesture();
             event.currentTarget.setPointerCapture(event.pointerId);
-            pointerRect.current = event.currentTarget.getBoundingClientRect();
             const ime = imeInputRef.current;
             if (ime) ime.focus({ preventScroll: true });
             else (event.currentTarget.closest('[role="application"]') as HTMLElement | null)?.focus();
@@ -633,6 +634,11 @@ export function DeviceStreamView(props: {
             </span>
           </div>
         ) : null}
+        {inputState.detail === "control_disabled" ? (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center p-2">
+            <span className="rounded-md bg-background/85 px-2 py-1 text-xs text-muted-foreground [html:lang(ko)_&]:break-keep">{t("deviceUi.controlDisabled")}</span>
+          </div>
+        ) : null}
         {retainingCanvasFrame ? (
           // Shown only once the device has been silent for two seconds.
           <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center p-2 transition-opacity delay-2000 duration-0 starting:opacity-0">
@@ -647,22 +653,27 @@ export function DeviceStreamView(props: {
               name={props.deviceName ?? "Device"}
               description={props.deviceDescription ?? ""}
               stage="stream"
-              message={status === "error" ? (detail ?? "Stream failed.") : "Connecting video…"}
+              message={status === "error" ? (streamError ? `${t(streamError.code === "sensor_conflict_9022" ? "deviceUi.sensorBusy" : "deviceUi.streamError")} (${streamError.code}: ${streamError.message})` : (detail ?? "Stream failed.")) : "Connecting video…"}
               error={status === "error"}
             >
               {status === "error" ? (
                 <Button
                   size="sm"
                   variant="outline"
+                  disabled={resettingStream}
                   onClick={() => {
-                    // An expired ticket surfaces as unauthorized on restart and
-                    // refreshes access, which starts a new session.
-                    session?.reconnect();
+                    if (streamError?.code !== "sensor_conflict_9022") { session?.reconnect(); return; }
+                    setResettingStream(true); setResetFailed(false);
+                    void devicePhysicalStopAllStreams({udid: props.deviceId}, props.environmentId)
+                      .then(() => session?.reconnect())
+                      .catch(() => setResetFailed(true))
+                      .finally(() => setResettingStream(false));
                   }}
                 >
-                  Reconnect
+                  {streamError?.code === "sensor_conflict_9022" ? t("deviceUi.resetStream") : "Reconnect"}
                 </Button>
               ) : null}
+              {resetFailed ? <p role="alert" className="text-xs text-muted-foreground [html:lang(ko)_&]:break-keep">{t("deviceUi.resetStreamFailed")}</p> : null}
             </DeviceLoadingView>
           </div>
         ) : null}

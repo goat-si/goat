@@ -1,7 +1,7 @@
 import type { AgentCursorSnapshot } from "@goat2/contracts-rs";
 import { Effect, Stream } from "effect";
 import type { HostFrame } from "./frames.ts";
-import { decodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
+import { wireThread } from "./remoteThreadIdentity.ts";
 import type { Goat2Wire } from "./threadMethod.ts";
 
 type OwnerFrame = Extract<HostFrame, { type: "browser_tab_owner" }>;
@@ -50,15 +50,15 @@ export function applyBrowserOwnerFrame(state: BrowserOwnersState, frame: HostFra
   return state;
 }
 
-/** This is a separate thread subscription; remote routes remain masked until they relay owners. */
+/** Subscribe through the selected machine using the remote thread's wire identity. */
 export function subscribeBrowserOwners(wire: Goat2Wire, input: { readonly threadId: string }) {
   return Stream.unwrap(wire.hello.pipe(Effect.map((hello) => {
     const initial = emptyBrowserOwners(hello.label);
-    if (decodeRemoteMachineThreadId(input.threadId)) return Stream.succeed(initial);
-    return wire.subscribe({ type: "subscribe_thread", ...wireThread(input.threadId, wire), after: null, compactWindow: true }).pipe(
+    const target = wireThread(input.threadId, wire);
+    return wire.subscribe({ type: "subscribe_thread", ...target, after: null, compactWindow: true }).pipe(
       Stream.filter((frame) => frame.type === "error"
         ? frame.code === "owner_stream_lagged"
-        : "threadId" in frame && frame.threadId === input.threadId && (frame.type === "thread_reset" || frame.type === "browser_tab_owner" || frame.type === "browser_tab_owners_caught_up" || frame.type === "agent_cursor")),
+        : "threadId" in frame && frame.threadId === target.threadId && (frame.type === "thread_reset" || frame.type === "browser_tab_owner" || frame.type === "browser_tab_owners_caught_up" || frame.type === "agent_cursor")),
       Stream.scan(() => initial, applyBrowserOwnerFrame),
       Stream.catch(() => Stream.succeed(initial)),
     );

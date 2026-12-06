@@ -85,7 +85,10 @@ export function threadDevicePreviews(state: DeviceServiceState | null, threadId:
       const host = state?.hosts.find((candidate) => candidate.id === session.hostId);
       const physical = device?.physical === true;
       const kind = devicePreviewKind(session.platform, physical);
-      const capabilities = devicePreviewCapabilities(kind);
+      const capabilities = {
+        ...devicePreviewCapabilities(kind),
+        ...(device === undefined ? { canShutdown: false } : {}),
+      };
       return {
         key: JSON.stringify([session.hostId, session.deviceId]),
         session,

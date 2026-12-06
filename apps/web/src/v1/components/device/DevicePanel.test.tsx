@@ -1,0 +1,82 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DeviceHostId, DeviceId, EnvironmentId, ThreadId, type DeviceServiceState } from "@goat/contracts";
+import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
+import { resetDeviceStateStoreForTests } from "../../seam/state/device";
+import { DevicePanel } from "./DevicePanel";
+import { V1Boundary } from "../../seam/goat2/surfaces";
+vi.mock("~/state/session", async (original) => ({ ...await original<typeof import("../../seam/state/session")>(), useEnvironmentScope: () => true }));
+const mock = vi.hoisted(() => ({ state: null as unknown }));
+vi.mock("~/state/device", async (original) => {
+  const actual = await original<typeof import("../../seam/state/device")>();
+  return { ...actual, useDeviceState: () => ({ state: mock.state, loaded: true, error: null, refresh: vi.fn() }), useThreadDeviceProjectId: () => undefined };
+});
+const env = EnvironmentId.make("goat2-local"), hostId = DeviceHostId.make("local"), deviceId = DeviceId.make("test-device"), threadId = ThreadId.make("test-thread");
+function state(platform: "ios" | "android" = "ios"): DeviceServiceState {
+  return { hosts: [{ id: hostId, kind: "local", label: "Local", platforms: [{ platform, available: true }], hubInstalled: true, agentDeviceInstalled: false }], hostStatus: "ready", hostStatuses: { [hostId]: { status: "ready" } }, devices: [{ hostId, id: deviceId, platform, name: "Test phone", version: "1", booted: true, physical: true, waitAuth: { reason: "Unlock phone" } } as DeviceServiceState["devices"][number]], sessions: [{ threadId, hostId, deviceId, platform, openedAt: "2026-01-01T00:00:00Z" }], onboardingCompleted: true, agentAccessEnabled: false, hubBasePath: "/api/device-hub", revision: 1 };
+}
+class FakeEventSource { addEventListener() {} close() {} }
+const originalFetch = globalThis.fetch, originalEventSource = globalThis.EventSource;
+afterEach(() => { resetDeviceStateStoreForTests(); globalThis.fetch = originalFetch; globalThis.EventSource = originalEventSource; delete window.goat2Host; document.body.innerHTML = ""; });
+async function mount(value: DeviceServiceState, expected: string) {
+  mock.state = value;
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  window.goat2Host = { wsUrl: "ws://127.0.0.1:49201/ws", token: "test-token" };
+  globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+  const calls: string[] = [];
+  globalThis.fetch = vi.fn(async (url) => { calls.push(String(url)); return new Response(JSON.stringify(value), { status: 200, headers: { "Content-Type": "application/json" } }); }) as typeof fetch;
+  const container = document.createElement("div"); document.body.append(container);
+  const root = createRoot(container);
+  await act(async () => { root.render(createElement(V1Boundary, null, createElement(AppAtomRegistryProvider, null, createElement(DevicePanel, { mode: "inline", threadRef: scopeThreadRef(env, threadId), surface: { id: "device-test", kind: "device" }, visible: true, onDismissSetup: () => {} })))); });
+  await vi.waitFor(() => expect(document.body.textContent).toContain(expected));
+  return { container, root, calls };
+}
+describe("DevicePanel auth and discovery", () => {
+  it("reopens a dismissed authorization prompt", async () => {
+    const { container, root } = await mount(state(), "Action needed on Test phone");
+    await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click(); });
+    const button = [...container.querySelectorAll("button")].find((item) => item.textContent?.includes("Action needed on Test phone"));
+    expect(button).toBeDefined();
+    await act(async () => { button!.click(); });
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+    await act(async () => root.unmount());
+  });
+  it("does not invoke iOS actions for Android authorization", async () => {
+    const { container, root, calls } = await mount(state("android"), "Action needed on Test phone");
+    const resume = [...container.querySelectorAll("button")].find((item) => item.textContent === "Resume")!;
+    await act(async () => { resume.click(); });
+    expect(calls.filter((url) => url.includes("physical-ios"))).toEqual([]);
+    expect(calls.some((url) => url.includes("/api/device/list"))).toBe(true);
+    const takeover = [...container.querySelectorAll("button")].find((item) => item.textContent === "Take over manually")!;
+    await act(async () => { takeover.click(); });
+    expect(calls.filter((url) => url.includes("physical-ios"))).toEqual([]);
+    await act(async () => root.unmount());
+  });
+  it("names incomplete discovery platforms", async () => {
+    const value = state();
+    const { container, root } = await mount({ ...value, hostStatuses: { [hostId]: { status: "ready", incompletePlatforms: ["android"] } } }, "Action needed on Test phone");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Android");
+    await act(async () => root.unmount());
+  });
+  it("shows connected physical devices before onboarding is completed", async () => {
+    const value = state();
+    const { container, root } = await mount({ ...value, onboardingCompleted: false }, "Action needed on Test phone");
+    expect(container.textContent).toContain("Test phone");
+    await act(async () => root.unmount());
+  });
+  it("shows an active session before onboarding when the device is absent", async () => {
+    const value = state();
+    const { container, root } = await mount({ ...value, devices: [], onboardingCompleted: false }, "Agent access");
+    expect(container.textContent).not.toContain("Device support");
+    await act(async () => root.unmount());
+  });
+  it.each(["empty", "disabled"] as const)("shows setup when %s", async (kind) => {
+    const value = state();
+    const { root } = await mount({ ...value, onboardingCompleted: false, ...(kind === "empty" ? { devices: [], sessions: [] } : { hostStatus: "disabled" as const }) }, "Device support");
+    await act(async () => root.unmount());
+  });
+});
+

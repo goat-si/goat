@@ -88,7 +88,6 @@ export function DevicePanel(props: {
   const pause = useAtomCommand(deviceEnvironment.physicalPause, { reportFailure: false });
   const resume = useAtomCommand(deviceEnvironment.physicalResume, { reportFailure: false });
   const canConfigure = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
-  const [dismissedAuthKey, setDismissedAuthKey] = useState<string | null>(null);
   const [runtimeAuthPending, setRuntimeAuthPending] = useState<"resume" | "takeover" | "stop" | null>(null);
   const [runtimeAuthError, setRuntimeAuthError] = useState<string | null>(null);
   const navigate = useNavigate();
@@ -175,9 +174,9 @@ export function DevicePanel(props: {
     waitAuthDevice && waitAuthMeta?.waitAuth
       ? `${deviceKey(waitAuthDevice)}\u0000${waitAuthMeta.waitAuth.threadId ?? threadId}\u0000${waitAuthMeta.waitAuth.reason}`
       : null;
-  if (dismissedAuthKey !== null && waitAuthKey !== dismissedAuthKey) {
-    setDismissedAuthKey(null);
-  }
+  const waitAuthReason = waitAuthMeta?.waitAuth?.reason;
+  // The dismissal lives in DismissibleAuthPrompt keyed by waitAuthKey: a changed request, or the same request
+  // returning after it cleared, mounts a fresh prompt, so no state is reset during render or in an effect.
 
   const grouped = groupDevices(state);
   const stoppable = state.devices.filter(
@@ -337,7 +336,7 @@ export function DevicePanel(props: {
       : [];
   });
 
-  if (loaded && (!state.onboardingCompleted || hostDisabled)) {
+  if (loaded && (hostDisabled || (!state.onboardingCompleted && !state.devices.some((device) => device.physical) && sessions.length === 0))) {
     return (
       <Dialog
         open={props.visible}
@@ -391,26 +390,34 @@ export function DevicePanel(props: {
               {stopError}
             </DeviceNotice>
           ) : null}
-          {waitAuthDevice && waitAuthMeta?.waitAuth && waitAuthKey !== dismissedAuthKey ? (
+          {waitAuthDevice && waitAuthMeta && waitAuthReason !== undefined && waitAuthKey ? (
+            <DismissibleAuthPrompt key={waitAuthKey} reopenLabel={t("deviceUi.reopenAuth", { device: waitAuthDevice.name })}>
+              {(dismiss) => (
             <div className="border-b p-3">
               <DeviceRuntimeAuthCard
                 deviceName={waitAuthDevice.name}
                 platform={waitAuthDevice.platform}
                 transport={waitAuthMeta.transport}
-                reason={waitAuthMeta.waitAuth.reason}
+                reason={waitAuthReason}
                 canOperate={canConfigure}
                 pendingAction={runtimeAuthPending}
                 error={runtimeAuthError}
-                onDismiss={() => setDismissedAuthKey(waitAuthKey)}
+                onDismiss={dismiss}
                 onResume={async () => {
                   setRuntimeAuthPending("resume");
                   setRuntimeAuthError(null);
-                  const result = await resume({ environmentId, input: { udid: waitAuthDevice.id } }).finally(() =>
+                  const result = await (waitAuthDevice.platform === "android"
+                    ? list({ environmentId, input: {} })
+                    : resume({ environmentId, input: { udid: waitAuthDevice.id } })).finally(() =>
                     setRuntimeAuthPending(null),
                   );
                   if (result._tag === "Failure") setRuntimeAuthError(formatEnvironmentQueryError(result.cause));
                 }}
                 onTakeOver={async () => {
+                  if (waitAuthDevice.platform === "android") {
+                    setRuntimeAuthError(t("deviceUi.androidTakeoverUnavailable"));
+                    return;
+                  }
                   setRuntimeAuthPending("takeover");
                   setRuntimeAuthError(null);
                   const result = await pause({ environmentId, input: { udid: waitAuthDevice.id } }).finally(() =>
@@ -430,6 +437,8 @@ export function DevicePanel(props: {
                 }}
               />
             </div>
+              )}
+            </DismissibleAuthPrompt>
           ) : null}
           {loaded && !activeDevice ? (
             <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 text-xs">
@@ -759,6 +768,21 @@ export function DevicePanel(props: {
   );
 }
 
+/** Holds one wait-for-authorization request's dismissal; its parent keys it by the request so a new request starts undismissed. */
+function DismissibleAuthPrompt(props: { readonly reopenLabel: string; readonly children: (dismiss: () => void) => ReactNode }) {
+  const [dismissed, setDismissed] = useState(false);
+  if (dismissed) {
+    return (
+      <div className="border-b px-3 py-2">
+        <Button variant="outline" size="sm" onClick={() => setDismissed(false)}>
+          {props.reopenLabel}
+        </Button>
+      </div>
+    );
+  }
+  return props.children(() => setDismissed(true));
+}
+
 function DeviceNotice(props: {
   readonly tone: "warning" | "error";
   readonly onDismiss: () => void;
@@ -804,6 +828,9 @@ function DeviceDiscoveryWarning(props: {
     <DeviceNotice tone="warning" onDismiss={() => setDismissed(true)}>
       <p className="font-medium">{props.label}</p>
       <p>{props.detail}</p>
+      {props.incomplete.length > 0 ? (
+        <p>{props.incomplete.map((platform) => platform === "ios" ? "iOS" : "Android").join(", ")}</p>
+      ) : null}
     </DeviceNotice>
   );
 }

@@ -59,3 +59,12 @@ it("records closed tabs for immediate eviction and clears them if the same tabId
   });
   expect(isAgentBrowserTabClosed(useAgentBrowserSessions.getState().closedTabs, "thread-1", "tab-1")).toBe(false);
 });
+
+it("scopes a host close event to its thread, including a tab not yet opened locally", () => {
+  const runtimeTabId = JSON.stringify(["goat2-local", "thread-2", null, "tab-1"]);
+  useAgentBrowserSessions.getState().open({ environmentId: "goat2-local", threadId: "thread-2", tabId: "tab-1", runtimeTabId, url: null });
+  useAgentBrowserSessions.getState().close("tab-1", "thread-1");
+  expect(isAgentBrowserTabClosed(useAgentBrowserSessions.getState().closedTabs, "thread-1", "tab-1")).toBe(true);
+  expect(isAgentBrowserTabClosed(useAgentBrowserSessions.getState().closedTabs, "thread-2", "tab-1")).toBe(false);
+  expect(useAgentBrowserSessions.getState().sessions[runtimeTabId]).toBeDefined();
+});

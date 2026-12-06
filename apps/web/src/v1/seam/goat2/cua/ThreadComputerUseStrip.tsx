@@ -47,8 +47,6 @@ export interface ThreadComputerUseStripProps {
   readonly className?: string;
 }
 
-const DEFAULT_ESC_STOP_REASON = "Stopped computer use (Esc)";
-
 export { isBrowserTabCursorTargetId, isDesktopComputerUseCursor };
 
 export function deriveThreadComputerUseStatus(input: ThreadComputerUseStatusInput): {
@@ -108,7 +106,8 @@ export function deriveThreadComputerUseStatus(input: ThreadComputerUseStatusInpu
 }
 
 export function hasActiveComputerUseStrip(input: ThreadComputerUseStatusInput): boolean {
-  return deriveThreadComputerUseStatus(input).status !== null;
+  const status = deriveThreadComputerUseStatus(input).status;
+  return status !== null && status !== "agent_controlling";
 }
 
 const ATTACHED_CAP_STYLE: CSSProperties = {
@@ -157,7 +156,6 @@ export function ThreadComputerUseStrip({
   dockState = "idle",
   hasActiveDockDrawer = false,
   botName,
-  onStopComputerUse,
   onResumeComputerUse,
   onReturnToBot,
   onResumePause,
@@ -166,11 +164,9 @@ export function ThreadComputerUseStrip({
   className,
 }: ThreadComputerUseStripProps) {
   const copy = useCuaCopy(locale);
-  const [stopping, setStopping] = useState(false);
   const [resuming, setResuming] = useState(false);
   const [returning, setReturning] = useState(false);
   const returningRef = useRef(false);
-  const stopSeqRef = useRef(0);
   const resumeSeqRef = useRef(0);
   const returnSeqRef = useRef(0);
 
@@ -182,18 +178,6 @@ export function ThreadComputerUseStrip({
     cursorNeedsYou,
     dockState,
   });
-
-  const handleStop = (reason: string = DEFAULT_ESC_STOP_REASON) => {
-    if (stopping) return;
-    const seq = stopSeqRef.current + 1;
-    stopSeqRef.current = seq;
-    setStopping(true);
-    void Promise.resolve(onStopComputerUse(reason)).finally(() => {
-      if (stopSeqRef.current === seq) {
-        setStopping(false);
-      }
-    });
-  };
 
   const handleResume = () => {
     if (resuming) return;
@@ -223,7 +207,7 @@ export function ThreadComputerUseStrip({
       });
   };
 
-  if (derived.status === null) {
+  if (derived.status === null || derived.status === "agent_controlling") {
     return null;
   }
 
@@ -300,11 +284,8 @@ export function ThreadComputerUseStrip({
         attached
         hideDuplicateActions={hasActiveDockDrawer}
         pausedByHumanInput={derived.pausedByHumanInput}
-        busy={stopping || resuming || returning}
+        busy={resuming || returning}
         {...(botName !== undefined ? { botName } : {})}
-        {...(derived.status === "agent_controlling"
-          ? { onStop: () => handleStop(DEFAULT_ESC_STOP_REASON) }
-          : {})}
         {...(onReturnToBot ? { onReturnToBot: handleReturnToBot } : {})}
         {...(onResumePause && !hasActiveDockDrawer ? { onResume: onResumePause } : {})}
         {...(onOpenSettings && !hasActiveDockDrawer ? { onOpenSettings } : {})}

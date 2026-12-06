@@ -204,6 +204,22 @@ describe("deviceStreamSessionAtom direct GPU sink and idle reclamation", () => {
     session.stream.sendTouch("end", 0.5, 0.2);
     session.stream.sendText("안녕하세요");
     session.stream.pressButton("home");
+    session.stream.pressButton("power");
+    session.stream.pressButton("volumeUp");
+    session.stream.pressButton("volumeDown");
+    expect(streamMock.physicalAct).toHaveBeenCalledWith({udid:"00008130-ABCD", command:{type:"button",name:"lock"}});
+    expect(streamMock.physicalAct).toHaveBeenCalledWith({udid:"00008130-ABCD", command:{type:"button",name:"volume-up"}});
+    expect(streamMock.physicalAct).toHaveBeenCalledWith({udid:"00008130-ABCD", command:{type:"button",name:"volume-down"}});
+    streamMock.hevcOptions?.onStreamError?.({code:"sensor_conflict_9022",message:"busy"});
+    expect(registry.get(atom).state.streamError).toEqual({code:"sensor_conflict_9022",message:"busy"});
+    await Promise.resolve();
+    streamMock.physicalAct.mockRejectedValueOnce(new Error("403 control_disabled"));
+    session.stream.sendText("test");
+    await vi.waitFor(() => expect(registry.get(atom).state.input).toEqual({connected:true, detail:"control_disabled"}));
+    streamMock.physicalAct.mockRejectedValueOnce(new Error("Control is disabled"));
+    session.stream.sendText("test again");
+    await Promise.resolve(); await Promise.resolve();
+    expect(registry.get(atom).state.input).toEqual({connected:true, detail:"control_disabled"});
 
     expect(streamMock.physicalAct).toHaveBeenCalledWith({
       udid: "00008130-ABCD",

@@ -619,7 +619,7 @@ describe("ThreadComputerUseStrip and HostClient emergency-stop wiring", () => {
     // Idle non-CUA thread stays completely uncluttered.
     expect(container.innerHTML).toBe("");
 
-    // Active agent controlling renders pill + Esc to stop button; clicking it triggers onStopComputerUse.
+    // Normal agent control does not mount the strip.
     // Keyboard Esc listening is owned solely by the app-root ComputerUseEmergencyStopCoordinator (no duplicate listener here).
     await act(async () => {
       root.render(
@@ -634,18 +634,12 @@ describe("ThreadComputerUseStrip and HostClient emergency-stop wiring", () => {
         />,
       );
     });
-    expect(container.querySelector('[data-cua-status-pill="agent_controlling"]')).not.toBeNull();
-    expect(container.textContent).toContain("Esc to stop");
+    expect(container.querySelector('[data-cua-thread-strip]')).toBeNull();
 
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
     expect(onStop).not.toHaveBeenCalled();
-
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('button[data-cua-esc-hint=""]')!.click();
-    });
-    expect(onStop).toHaveBeenCalledWith("Stopped computer use (Esc)");
 
     // Yielded cursor shows You're controlling + Return to Scout.
     await act(async () => {
@@ -806,7 +800,7 @@ describe("ThreadComputerUseStrip and HostClient emergency-stop wiring", () => {
     });
     expect(onStop).not.toHaveBeenCalled();
 
-    // Active desktop app cursor ("moving") shows "Agent controlling" and clicking Stop triggers onStopComputerUse.
+    // Normal desktop control does not mount the strip.
     await act(async () => {
       root.render(
         <ThreadComputerUseStrip
@@ -821,13 +815,8 @@ describe("ThreadComputerUseStrip and HostClient emergency-stop wiring", () => {
         />,
       );
     });
-    expect(container.querySelector('[data-cua-status-pill="agent_controlling"]')).not.toBeNull();
-    expect(container.textContent).toContain("Agent controlling");
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('button[data-cua-esc-hint=""]')!.click();
-    });
-    expect(onStop).toHaveBeenCalledTimes(1);
-    expect(onStop).toHaveBeenCalledWith("Stopped computer use (Esc)");
+    expect(container.querySelector('[data-cua-thread-strip]')).toBeNull();
+    expect(onStop).not.toHaveBeenCalled();
   });
 
   it("suppresses duplicate Resume and Open settings buttons when hasActiveDockDrawer is true", async () => {

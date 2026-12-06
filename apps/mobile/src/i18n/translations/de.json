@@ -2267,5 +2267,6 @@
   "49566d9951d1116a": "Hoch",
   "0b648faed7ce7f29": "Verbunden über {via}",
   "ce74703192803c21": "Verbunden über {via} ({offline} offline)",
-  "7f598566d781f81f": "Zu {name} wechseln"
+  "7f598566d781f81f": "Zu {name} wechseln",
+  "8392259b2d126add": "Geräteaktion konnte nicht gesendet werden. Versuche es erneut."
 }

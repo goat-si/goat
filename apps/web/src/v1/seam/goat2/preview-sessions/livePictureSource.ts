@@ -1,6 +1,7 @@
 // Adapted from GOAT 1 apps/web/src/components/preview/sessions/PreviewSessionThumbnail.tsx:28-36,225-245
 // and apps/web/src/state/previewSessions.ts:25-46 @916b5ccc1b2.
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 import {
   PREVIEW_FRAME_MAX_WIDTH,
   PREVIEW_FRAME_MIN_INTERVAL_MS,
@@ -18,6 +19,24 @@ const MAX_PRIVATE_CARDS = 256;
 const privateCards = new Set<string>();
 /** Remembers desktop cards whose live WebSocket disconnected (e.g. mid-send cancel on Stop/Private). */
 const disconnectedCards = new Set<string>();
+const stoppedRuns = new Map<string, string | undefined>();
+
+export function markPreviewRunStopped(cardId: string, runId: string | undefined): void {
+  stoppedRuns.delete(cardId);
+  if (stoppedRuns.size >= MAX_PRIVATE_CARDS) {
+    const oldest = stoppedRuns.keys().next().value;
+    if (oldest !== undefined) stoppedRuns.delete(oldest);
+  }
+  stoppedRuns.set(cardId, runId);
+}
+
+export function wasPreviewRunStopped(cardId: string, runId: string | undefined): boolean {
+  return stoppedRuns.has(cardId) && stoppedRuns.get(cardId) === runId;
+}
+
+export function clearPriorPreviewRunStop(cardId: string, runId: string | undefined): void {
+  if (stoppedRuns.has(cardId) && stoppedRuns.get(cardId) !== runId) stoppedRuns.delete(cardId);
+}
 
 function addBounded(set: Set<string>, cardId: string): void {
   if (set.has(cardId)) return;
@@ -562,9 +581,10 @@ async function pollDeviceOnce(bucket: DeviceFrameBucket, gen: number): Promise<v
     if (!response.ok) {
       bucket.consecutiveFailures += 1;
       if (bucket.consecutiveFailures >= DEVICE_PREVIEW_MAX_FAILURES && bucket.frame !== null) {
-        revokeObjectUrl(bucket.frame.src);
+        const oldUrl = bucket.frame.src;
         bucket.frame = null;
-        notifyDeviceBucket(bucket);
+        flushSync(() => notifyDeviceBucket(bucket));
+        revokeObjectUrl(oldUrl);
       }
       scheduleDevicePoll(bucket, gen);
       return;
@@ -573,8 +593,7 @@ async function pollDeviceOnce(bucket: DeviceFrameBucket, gen: number): Promise<v
     const bytes = await response.arrayBuffer();
     if (!bucket.running || bucket.generation !== gen) return;
     if (bytes.byteLength === 0) {
-      scheduleDevicePoll(bucket, gen);
-      return;
+      throw new Error("Device preview screenshot response was empty");
     }
     const blob = new Blob([bytes], { type: contentType.startsWith("image/") ? contentType : "image/png" });
     const nextUrl = typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
@@ -587,15 +606,17 @@ async function pollDeviceOnce(bucket: DeviceFrameBucket, gen: number): Promise<v
     const prevUrl = bucket.frame?.src;
     bucket.consecutiveFailures = 0;
     bucket.frame = { src: nextUrl, capturedAt: Date.now() };
+    // Commit the new image before invalidating the URL still used by the old DOM.
+    flushSync(() => notifyDeviceBucket(bucket));
     revokeObjectUrl(prevUrl);
-    notifyDeviceBucket(bucket);
   } catch {
     if (!bucket.running || bucket.generation !== gen) return;
     bucket.consecutiveFailures += 1;
     if (bucket.consecutiveFailures >= DEVICE_PREVIEW_MAX_FAILURES && bucket.frame !== null) {
-      revokeObjectUrl(bucket.frame.src);
+      const oldUrl = bucket.frame.src;
       bucket.frame = null;
-      notifyDeviceBucket(bucket);
+      flushSync(() => notifyDeviceBucket(bucket));
+      revokeObjectUrl(oldUrl);
     }
   } finally {
     clearTimeoutTimer();

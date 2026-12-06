@@ -243,6 +243,38 @@ describe("PhysicalIosDevicePreview and multi-kind device routing (C-F02)", () =>
     expect(mapPhysicalIosTap(10, 10, 0, 400)).toBeNull();
   });
 
+  it.each(["http", "network"])("shows %s action failure, retains the screenshot, and clears on success", async (failure) => {
+    const pngBytes = new Uint8Array([137, 80, 78, 71]).buffer;
+    let fail = true;
+    mocks.fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        if (fail && failure === "network") throw new Error("network down");
+        return new Response("", { status: fail ? 503 : 200 });
+      }
+      return new Response(pngBytes, { status: 200, headers: { "content-type": "image/png" } });
+    });
+    const ref = createRef<DeviceStreamRef>();
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(<PhysicalIosDevicePreview ref={ref} httpBase="https://mac.local:4040" deviceId="phone" authToken={null} credentials={false} background="#000" onInputConnected={vi.fn(async () => {})} />);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const image = container.querySelector('[data-testid="physical-ios-device-image"]');
+      expect(image?.getAttribute("src")).toBe("data:image/png;base64,iVBORw==");
+      await act(async () => { ref.current?.home(); await Promise.resolve(); });
+      expect(container.querySelector('[data-testid="physical-ios-action-error"]')?.textContent).toContain("Could not send device action");
+      expect(container.querySelector('[data-testid="physical-ios-device-image"]')?.getAttribute("src")).toBe(image?.getAttribute("src"));
+      fail = false;
+      await act(async () => { ref.current?.appSwitcher(); await Promise.resolve(); });
+      expect(container.querySelector('[data-testid="physical-ios-action-error"]')).toBeNull();
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
   it("polls physical iOS screenshot frames and posts PhysicalActionRequest payloads to /act", async () => {
     const pngBytes = new Uint8Array([137, 80, 78, 71]).buffer;
     mocks.fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {

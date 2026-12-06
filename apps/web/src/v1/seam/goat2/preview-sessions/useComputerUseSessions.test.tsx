@@ -306,6 +306,7 @@ it("marks completed-only screen cells as stopped, running cells as working, and 
   const completedOnly = collectComputerUseSessions(state, [], Date.parse(at) + 1_000);
   expect(completedOnly).toHaveLength(1);
   expect(completedOnly[0]?.status).toBe("stopped");
+  expect(completedOnly[0]?.keepLive).toBe(true);
 
   // Running call on the same target -> working.
   state.threads.t = { ...state.threads.t, running: { "call-2": { ...completedCall, id: "call-2" } } };

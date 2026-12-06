@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId } from "@goat/contracts";
+import type { BrowserOwnerEvent } from "../../../../host/client.ts";
 
 type AgentTabListener = (
   request:
@@ -109,6 +110,40 @@ it("updates useAgentBrowserSessions URL immediately on bridge.onStateChange navi
     });
     expect(useAgentBrowserSessions.getState().sessions[runtimeTabId]).toBeUndefined();
     expect(isAgentBrowserTabClosed(useAgentBrowserSessions.getState().closedTabs, "t-nav", "tab-1")).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it("evicts a browser tab on a host closed-owner event without affecting other tabs", async () => {
+  let ownerListener: ((event: BrowserOwnerEvent) => void) | undefined;
+  const state = emptyState();
+  const client = {
+    setDocumentHidden: () => {},
+    getSnapshot: () => ({ state, connection: "open" }),
+    subscribe: () => () => {},
+    subscribeAgentCursor: () => () => {},
+    subscribeAgentCursorReset: () => () => {},
+    subscribeBrowserOwners: (fn: (event: BrowserOwnerEvent) => void) => { ownerListener = fn; return () => {}; },
+    watchSettings: () => () => {},
+  };
+  const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t-close"));
+  const runtimeTabId = goat2RuntimeTabId(threadRef, "tab-1");
+  const otherId = goat2RuntimeTabId(threadRef, "tab-2");
+  for (const [tabId, id] of [["tab-1", runtimeTabId], ["tab-2", otherId]] as const) {
+    useAgentBrowserSessions.getState().open({ environmentId: GOAT2_ENVIRONMENT_ID, threadId: "t-close", tabId, runtimeTabId: id, url: "https://example.test/" });
+  }
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: true, build: null } as never}><Goat2BrowserHost /></HostProvider>));
+    expect(ownerListener).toBeDefined();
+    await act(async () => ownerListener?.({ type: "browser_tab_owner", subId: "s", threadId: "t-close", tabId: runtimeTabId, generation: 1, sequence: 1, owner: "unknown", closed: true }));
+    expect(useAgentBrowserSessions.getState().sessions[runtimeTabId]).toBeUndefined();
+    expect(isAgentBrowserTabClosed(useAgentBrowserSessions.getState().closedTabs, "t-close", "tab-1")).toBe(true);
+    expect(useAgentBrowserSessions.getState().sessions[otherId]).toBeDefined();
   } finally {
     await act(async () => root.unmount());
     container.remove();

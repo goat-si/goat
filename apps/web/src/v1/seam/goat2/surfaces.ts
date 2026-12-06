@@ -404,6 +404,8 @@ export const ComputerUseStatusPill: typeof Api.ComputerUseStatusPill = ComputerU
 export const ComputerUseApprovalReceipt: typeof Api.ComputerUseApprovalReceipt = ComputerUseApprovalReceiptComp;
 export const ComputerUseEscStopHistoryLine: typeof Api.ComputerUseEscStopHistoryLine = ComputerUseEscStopHistoryLineComp;
 export const useEscEmergencyStop: typeof Api.useEscEmergencyStop = useEscEmergencyStopFn;
+import { DeviceSystemCoordinator as DeviceSystemCoordinatorComp } from "./device/DeviceSystemCoordinator.tsx";
+export const DeviceSystemCoordinator: typeof Api.DeviceSystemCoordinator = DeviceSystemCoordinatorComp;
 import { ComputerUseEmergencyStopCoordinator as ComputerUseEmergencyStopCoordinatorComp } from "./preview-sessions/ComputerUseEmergencyStopCoordinator.tsx";
 export const ComputerUseEmergencyStopCoordinator: typeof Api.ComputerUseEmergencyStopCoordinator = ComputerUseEmergencyStopCoordinatorComp;
 

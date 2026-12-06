@@ -116,11 +116,11 @@ describe('HEVC framing', () => {
 
 function setup(support: (config: VideoDecoderConfig) => boolean = () => true) {
   let socket!: FakeSocket, decoder!: FakeDecoder, callback: FrameRequestCallback | undefined;
-  const fallback = vi.fn(), present = vi.fn(() => true), cancel = vi.fn();
+  const fallback = vi.fn(), onStreamError = vi.fn(), present = vi.fn(() => true), cancel = vi.fn();
   class FakeSocket {
     binaryType = ''; onmessage: ((e: {data: unknown}) => void) | null = null; onerror = null; onclose = null; onopen = null; close = vi.fn();
     constructor() { socket = this; }
-    send(data: ArrayBuffer | Blob) { this.onmessage?.({ data }); }
+    send(data: ArrayBuffer | Blob | string) { this.onmessage?.({ data }); }
   }
   class FakeDecoder {
     static isConfigSupported = vi.fn(async (config: VideoDecoderConfig) => ({ supported: support(config), config }));
@@ -129,15 +129,97 @@ function setup(support: (config: VideoDecoderConfig) => boolean = () => true) {
     constructor(public init: VideoDecoderInit) { decoder = this; }
   }
   class FakeChunk { constructor(public init: EncodedVideoChunkInit) {} }
-  const client = createHevcStreamClient({url: 'ws://test', sink: {present}, onFallback: fallback,
+  const client = createHevcStreamClient({url: 'ws://test', sink: {present}, onFallback: fallback, onStreamError,
     WebSocket: FakeSocket as unknown as typeof WebSocket, VideoDecoder: FakeDecoder as unknown as typeof VideoDecoder,
     EncodedVideoChunk: FakeChunk as unknown as typeof EncodedVideoChunk,
     requestAnimationFrame: (cb) => { callback = cb; return 1; }, cancelAnimationFrame: cancel });
   client.start();
-  return { client, get socket() { return socket; }, get decoder() { return decoder; }, fallback, present, cancel, runFrame: () => callback?.(0) };
+  return { client, get socket() { return socket; }, get decoder() { return decoder; }, fallback, onStreamError, present, cancel, runFrame: () => callback?.(0) };
 }
 
 describe('HEVC stream client', () => {
+  it('rejects a GHEV frame with an unsupported version in the decoder path without decoding it', async () => {
+    const t = setup();
+    t.socket.send(Uint8Array.of(71,72,69,86,2,0,0,0,0,0,0,0,0,0,0,1,...new Uint8Array(au(vps,sps,pps,key))).buffer);
+    await tick();
+    expect(parseGhevFrame(Uint8Array.of(71,72,69,86,2,0,0,0,0,0,0,0,0,0,0,1))).toBeNull();
+    expect(t.decoder).toBeUndefined();
+    t.client.stop();
+  });
+  it('waits for a keyframe after a GHEV discontinuity', async () => {
+    const t = setup();
+    const config = buildHevcDecoderConfigurationRecord({vps,sps,pps});
+    const packet = (flags: number, n: Uint8Array, description?: Uint8Array) => Uint8Array.of(71,72,69,86,1,flags,0,0,0,0,0,0,0,0,0,42,...(description ? [0,0,0,description.length,...description] : []),0,0,0,n.length,...n).buffer;
+    t.socket.send(packet(11,key,config)); await tick();
+    t.socket.send(packet(12,delta)); await tick();
+    t.socket.send(packet(8,delta)); await tick();
+    expect(t.decoder.decode).toHaveBeenCalledTimes(1);
+    t.socket.send(packet(9,key)); await tick();
+    expect(t.decoder.decode).toHaveBeenCalledTimes(2);
+    t.client.stop();
+  });
+  it('retries disconnected sockets with bounded backoff and stops retrying when stopped', () => {
+    vi.useFakeTimers();
+    try {
+      const sockets: Array<{onclose: ((e: unknown) => void) | null; close: () => void}> = [];
+      class Socket { binaryType = ''; onmessage = null; onerror = null; onclose: ((e: unknown) => void) | null = null; onopen = null; close() {} constructor() { sockets.push(this); } }
+      const client = createHevcStreamClient({url:'ws://test',sink:{present:()=>true},onFallback:vi.fn(),WebSocket:Socket as unknown as typeof WebSocket,requestAnimationFrame:()=>1,cancelAnimationFrame:()=>{}});
+      client.start(); sockets[0]!.onclose?.({});
+      vi.advanceTimersByTime(499); expect(sockets).toHaveLength(1);
+      vi.advanceTimersByTime(1); expect(sockets).toHaveLength(2);
+      sockets[1]!.onclose?.({}); vi.advanceTimersByTime(999); expect(sockets).toHaveLength(2);
+      vi.advanceTimersByTime(1); expect(sockets).toHaveLength(3);
+      sockets[2]!.onclose?.({}); client.stop(); vi.advanceTimersByTime(30000); expect(sockets).toHaveLength(3);
+    } finally { vi.useRealTimers(); }
+  });
+  it('caps retries and recovers on visibility after exhaustion', () => {
+    vi.useFakeTimers();
+    const originalDocument = globalThis.document;
+    let visible = 'visible'; const listeners = new Set<() => void>();
+    Object.defineProperty(globalThis,'document',{configurable:true,value:{get visibilityState(){return visible;},addEventListener:(_:string,fn:()=>void)=>listeners.add(fn),removeEventListener:(_:string,fn:()=>void)=>listeners.delete(fn)}});
+    const sockets: Array<{onclose: ((e: unknown) => void) | null}> = [];
+    class Socket { binaryType=''; onmessage=null; onerror=null; onclose: ((e:unknown)=>void)|null=null; onopen=null; close(){} constructor(){sockets.push(this);} }
+    try {
+      const client=createHevcStreamClient({url:'ws://test',sink:{present:()=>true},onFallback:vi.fn(),WebSocket:Socket as unknown as typeof WebSocket,requestAnimationFrame:()=>1,cancelAnimationFrame:()=>{}});
+      client.start();
+      for(let i=0;i<9;i++){ sockets[i]!.onclose?.({}); vi.advanceTimersByTime(8000); }
+      expect(sockets).toHaveLength(9); expect(listeners.size).toBe(1);
+      client.stop(); client.start(); sockets[9]!.onclose?.({}); vi.advanceTimersByTime(500); expect(sockets).toHaveLength(11);
+      sockets[10]!.onclose?.({});
+      visible='hidden'; for(const fn of listeners)fn(); visible='visible'; for(const fn of listeners)fn();
+      expect(sockets).toHaveLength(12);
+      client.stop(); expect(listeners.size).toBe(0);
+      client.start(); sockets[12]!.onclose?.({}); vi.advanceTimersByTime(500); expect(sockets).toHaveLength(14);
+      client.stop();
+    } finally {Object.defineProperty(globalThis,'document',{configurable:true,value:originalDocument});vi.useRealTimers();}
+  });
+  it('surfaces structured websocket errors', () => {
+    const t = setup();
+    t.socket.send(JSON.stringify({ok: false, code: 'sensor_conflict_9022', message: 'busy'}));
+    expect(t.onStreamError).toHaveBeenCalledWith({code: 'sensor_conflict_9022', message: 'busy'});
+    t.client.stop();
+  });
+  it('configures the inline GHEV hvcC and decodes subsequent length-prefixed frames', async () => {
+    const t = setup();
+    const config = buildHevcDecoderConfigurationRecord({vps,sps,pps});
+    const header = (flags: number) => [71,72,69,86,1,flags,0,0,0,0,0,0,0,0,0,42];
+    const prefix = (data: Uint8Array) => [0,0,0,data.length,...data];
+    t.socket.send(Uint8Array.of(...header(11), ...prefix(config), ...prefix(key)).buffer);
+    await tick();
+    expect(t.decoder.configure.mock.calls[0]![0].description).toEqual(config);
+    t.socket.send(Uint8Array.of(...header(8), ...prefix(delta)).buffer);
+    await tick();
+    expect(t.decoder.decode).toHaveBeenCalledTimes(2);
+    t.client.stop();
+  });
+  it('decodes GHEV annexb frames from the physical device bridge', async () => {
+    const t = setup();
+    const header = Uint8Array.of(71,72,69,86,1,3,0,0,0,0,0,0,0,0,0,42);
+    t.socket.send(Uint8Array.of(...header, ...new Uint8Array(au(vps,sps,pps,key))).buffer);
+    await tick();
+    expect(t.decoder.decode).toHaveBeenCalledTimes(1);
+    t.client.stop();
+  });
   it('configures hvcC, decodes length prefixes, caps queue and cleans up', async () => {
     const t = setup(); t.socket.send(au(vps,sps,pps,key)); await tick();
     expect(t.decoder.configure.mock.calls[0]![0]).toMatchObject({codec: 'hev1.1.6.L120.90', hardwareAcceleration: 'prefer-hardware', description: expect.any(Uint8Array)});

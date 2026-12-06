@@ -277,6 +277,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
         target: target.label,
         thread: card.title,
         status: effectiveStatus,
+        keepLive: true,
         kind: target.kind === "tab" ? "browser" : "desktop",
         runId,
         ...(resolvedBundleId ? { bundleId: resolvedBundleId } : {}),

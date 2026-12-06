@@ -664,6 +664,7 @@ export const devicePhysicalPairWifi = (input: { udid: string; enabled?: boolean 
 export const devicePhysicalControlMode = (input: { udid: string; allowControl: boolean }, env?: EnvironmentId) => physicalMutation(input.udid, "control-mode", { allowControl: input.allowControl }, env);
 export const devicePhysicalPause = (input: { udid: string }, env?: EnvironmentId) => physicalMutation(input.udid, "pause", {}, env);
 export const devicePhysicalResume = (input: { udid: string }, env?: EnvironmentId) => physicalMutation(input.udid, "resume", {}, env);
+export const devicePhysicalStopAllStreams = (input: { udid: string }, env?: EnvironmentId) => physicalMutation(input.udid, "stop-all-streams", {}, env);
 
 export const deviceEnvironment = {
   adbPair: makeDeviceCommand("device.adbPair", (env, input: { address: string; pairingCode: string }) => deviceAdbPair(input, env)),

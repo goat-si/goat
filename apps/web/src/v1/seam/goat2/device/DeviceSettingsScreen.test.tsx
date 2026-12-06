@@ -244,6 +244,8 @@ describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
 
   it("auto-discovers physical iOS & Android devices in Devices settings and opens DeviceAuthModal on the matching tab", async () => {
     let physicalCalls = 0;
+    let iosControl = false;
+    const controlRequests: boolean[] = [];
     const served = makeState({
       agentAccessEnabled: true,
       devices: [
@@ -252,10 +254,15 @@ describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
         { hostId: "local", id: "192.168.1.42:40123", platform: "android", name: "Pixel 9 Pro", version: "Android 15", booted: true, physical: true },
       ],
     });
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith("/api/device-hub/ticket")) {
         return Response.json({ ticket: "t", expiresAtMs: 0, expiresInSecs: 60 });
+      }
+      if (url.endsWith("/api/device/physical-ios/00008130-IOS/control-mode")) {
+        iosControl = (JSON.parse(String(init?.body)) as { allowControl: boolean }).allowControl;
+        controlRequests.push(iosControl);
+        return Response.json({});
       }
       if (url.endsWith("/api/device/physical-ios/devices")) {
         physicalCalls += 1;
@@ -271,8 +278,9 @@ describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
               pairedWifi: false,
               locked: true,
               paused: false,
-              allowControl: false,
+              allowControl: iosControl,
             },
+            { udid: "OTHER", name: "Other iPhone", transport: "usb", pairedWifi: false, allowControl: false },
           ],
         });
       }
@@ -300,6 +308,15 @@ describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
     expect(androidRow.querySelector('[data-physical-device-transport="wifi"]')?.textContent).toBe("Wi-Fi");
     expect(androidRow.querySelector('[data-physical-device-status="control-allowed"]')?.textContent).toContain("Control allowed");
 
+    // Control is independently toggleable on physical iOS rows.
+    const control = [...iosRow.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("Control: Off"));
+    expect(control).toBeDefined();
+    await act(async () => control!.click());
+    await vi.waitFor(() => expect(controlRequests).toEqual([true]));
+    await vi.waitFor(() => expect(iosRow.textContent).toContain("Control: On"));
+    await act(async () => [...iosRow.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("Control: On"))!.click());
+    await vi.waitFor(() => expect(controlRequests).toEqual([true, false]));
+
     // Clicking the Android row button opens DeviceAuthModal focused on the Android tab.
     await act(async () => {
       androidRow.querySelector<HTMLButtonElement>("button")?.click();
@@ -317,11 +334,12 @@ describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
       closeBtn?.click();
     });
     await act(async () => {
-      iosRow.querySelector<HTMLButtonElement>("button")?.click();
+      [...iosRow.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("Manage"))?.click();
     });
     await vi.waitFor(() => {
       const selectedTab = document.body.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]');
       expect(selectedTab?.textContent).toBe("iPhone · iPad");
+      expect(document.body.querySelector<HTMLSelectElement>("select")?.value).toBe("00008130-IOS");
     });
   });
 
@@ -368,6 +386,20 @@ describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
     expect(remoteContainer.querySelector("[data-device-settings-remote]")?.textContent).toContain("mac-studio");
     expect(remoteContainer.querySelector("[data-physical-devices-list]")).toBeNull();
     expect(physicalFetches).toBe(0);
+  });
+
+  it("does not report physical Apple ready when discovery fails", async () => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/device-hub/ticket")) return Response.json({ ticket: "t", expiresAtMs: 0, expiresInSecs: 60 });
+      if (url.endsWith("/api/device/physical-ios/devices")) return new Response("unavailable", { status: 503 });
+      return Response.json(makeState({ devices: [] }));
+    }) as typeof fetch;
+    const container = mountScreen();
+    await vi.waitFor(() => expect(container.querySelector("[data-physical-devices-error]")).not.toBeNull());
+    const row = [...container.querySelectorAll("#device-platform-support div")].find((el) => el.textContent?.startsWith("Physical iPhone & iPad"));
+    expect(row?.textContent).not.toContain("USB / Wi-Fi ready");
+    expect(row?.textContent).toContain("Not detected");
   });
 
   it("renders opt-in Block sensitive apps toggle defaulting OFF and sends blockSensitiveApps via /api/device/configure", async () => {

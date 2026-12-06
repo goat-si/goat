@@ -506,7 +506,8 @@ describe("Interactive Live View & Browser Live Frames (X-P0-2)", () => {
 
     expect(container.querySelector("img")?.getAttribute("src")).toBe("data:image/jpeg;base64,AAAA");
 
-    // Transition to stopped: retained last frame remains visible cleanly with 0 StrictMode errors.
+    // Transition to stopped: an explicitly stopped card wipes its retained frame (no stale pixels after Stop),
+    // still with 0 StrictMode render-phase errors.
     await act(async () => {
       root.render(
         <StrictMode>
@@ -517,7 +518,7 @@ describe("Interactive Live View & Browser Live Frames (X-P0-2)", () => {
       );
     });
 
-    expect(container.querySelector("img")?.getAttribute("src")).toBe("data:image/jpeg;base64,AAAA");
+    expect(container.querySelector('img[src="data:image/jpeg;base64,AAAA"]')).toBeNull();
     expect(errorSpy).not.toHaveBeenCalled();
   });
 });

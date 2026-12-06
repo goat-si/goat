@@ -13,6 +13,7 @@ vi.mock("../../state/session", () => ({ usePreparedConnection: () => Option.none
 vi.mock("../../state/goat2PhoneCapabilities", () => ({ useGoat2BrowserOwners: () => data.state }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: (props: { name: string }) => <span>{props.name === "cursorarrow" ? "Agent cursor" : ""}</span> }));
 vi.mock("./PreviewStreamWebView", () => ({ PreviewStreamWebView: () => null }));
+vi.mock("./useGoat2LiveView", () => ({ useGoat2LiveView: () => ({ frame: null, unavailableReason: null }) }));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({ useAppearancePreferences: () => ({ themeVariables: { "--color-sheet-solid": "white" } }) }));
 
 import { createNativeMemoryHarness, renderNative } from "../../testing/memoryNativeHarness";
@@ -25,16 +26,16 @@ const owner = (value: string) => ({ type: "browser_tab_owner", threadId: "t", ta
 const cursor = { identity: { targetId: runtimeTabId, generation: 1, sequence: 1 }, phase: "moving", point: { fx: 0.5, fy: 0.5 } };
 const state = (ready: boolean, value?: string) => ({ ready, epoch: ready ? "epoch" : null, machine: "Mac", tabs: value ? { [runtimeTabId]: owner(value) } : {}, cursors: { [runtimeTabId]: cursor } });
 
-it("masks a GOAT 2 browser until owner replay is complete", async () => {
+it("shows a browser placeholder while owner replay is incomplete", async () => {
   data.state = state(false);
   const harness = createNativeMemoryHarness();
   const view = renderNative(harness, card());
   try {
     await view.render();
-    expect(view.container.textContent).toContain("Hidden: GOAT can't tell yet who is using this page");
+    expect(view.container.textContent).toContain("Browser");
     data.state = state(true);
     await view.rerender(card());
-    expect(view.container.textContent).toContain("Hidden: GOAT can't tell yet who is using this page");
+    expect(view.container.textContent).toContain("Browser");
   } finally { await view.unmount(); harness.dispose(); }
 });
 
@@ -46,7 +47,7 @@ it("does not create a browser card in a thread without browser activity", async 
   finally { await view.unmount(); harness.dispose(); }
 });
 
-it("keeps a previously observed tab masked after the connection is lost", async () => {
+it("keeps a browser placeholder after the connection is lost", async () => {
   data.state = state(true, "agent");
   const harness = createNativeMemoryHarness();
   const view = renderNative(harness, card(true, false));
@@ -54,7 +55,7 @@ it("keeps a previously observed tab masked after the connection is lost", async 
     await view.render();
     expect(view.container.textContent).toContain("Browser");
     await view.rerender(card(false, false));
-    expect(view.container.textContent).toContain("Hidden: GOAT can't tell yet who is using this page");
+    expect(view.container.textContent).toContain("Browser");
     expect(view.container.textContent).not.toContain("Example");
   } finally { await view.unmount(); harness.dispose(); }
 });
@@ -92,7 +93,7 @@ it("keeps the browser engine and machine visible as separate pill labels", async
   } finally { await view.unmount(); harness.dispose(); }
 });
 
-it("shows the agent placeholder and cursor, and masks person, unknown and disconnect", async () => {
+it("shows the agent cursor and keeps person, unknown and disconnect visible", async () => {
   data.state = state(true, "agent");
   const harness = createNativeMemoryHarness();
   const view = renderNative(harness, card());
@@ -104,16 +105,16 @@ it("shows the agent placeholder and cursor, and masks person, unknown and discon
     expect(view.container.textContent).toContain("in GOAT browser · Mac");
     expect(view.container.textContent).toContain("Agent cursor");
     await view.rerender(card(false));
-    expect(view.container.textContent).toContain("Hidden: GOAT can't tell yet who is using this page");
+    expect(view.container.textContent).toContain("Browser");
     expect(view.container.textContent).not.toContain("Example");
     await view.rerender(card());
     data.state = { ...state(true, "agent"), cursors: { other: cursor } };
     await view.rerender(card());
     expect(view.container.textContent).not.toContain("Agent cursor");
-    for (const [next, reason] of [[state(true, "person"), "A person is in control"], [state(true, "unknown"), "Hidden: GOAT can't tell yet who is using this page"], [state(false, "agent"), "Hidden: GOAT can't tell yet who is using this page"]] as const) {
+    for (const next of [state(true, "person"), state(true, "unknown"), state(false, "agent")] as const) {
       data.state = next;
       await view.rerender(card());
-      expect(view.container.textContent).toContain(reason);
+      expect(view.container.textContent).toContain("Browser");
       expect(view.container.textContent).not.toContain("Example");
       expect(view.container.textContent).not.toContain("https://example.test/");
       expect(view.container.textContent).not.toContain("Agent cursor");
@@ -121,7 +122,7 @@ it("shows the agent placeholder and cursor, and masks person, unknown and discon
   } finally { await view.unmount(); harness.dispose(); }
 });
 
-it("invokes onOpen(tabId) when tapping an agent-owned tab and never opens masked tabs", async () => {
+it("invokes onOpen(tabId) when tapping agent- and person-owned tabs", async () => {
   const onOpen = vi.fn();
   data.state = state(true, "agent");
   const harness = createNativeMemoryHarness();
@@ -156,9 +157,9 @@ it("invokes onOpen(tabId) when tapping an agent-owned tab and never opens masked
         hasBrowserWork
       />,
     );
-    expect(view.container.textContent).toContain("A person is in control");
-    expect(view.container.querySelector('[aria-label="Open live view"]')).toBeNull();
-    expect(onOpen).not.toHaveBeenCalled();
+    expect(view.container.textContent).toContain("Browser");
+    await view.click("Open live view");
+    expect(onOpen).toHaveBeenCalledWith(runtimeTabId);
   } finally {
     await view.unmount();
     harness.dispose();

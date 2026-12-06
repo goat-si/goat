@@ -36,6 +36,7 @@ import type { DeviceControls } from "./useDeviceControls";
 
 export function DeviceControlsRail(props: {
   platform: DevicePlatform;
+  physical?: boolean;
   hostKind: DeviceHostSummary["kind"] | undefined;
   handle: DeviceStreamHandle | null;
   view: DeviceViewControls;
@@ -53,7 +54,7 @@ export function DeviceControlsRail(props: {
   const popupSide = "left";
   const settings = controls.detail?.settings;
   const inputDisabled = !handle?.inputConnected;
-  const runsHostCommands = props.hostKind === "local" || props.hostKind === "ssh";
+  const runsHostCommands = !props.physical && (props.hostKind === "local" || props.hostKind === "ssh");
   const nextAppearance = settings?.appearance === "dark" ? "light" : "dark";
   return (
     <aside
@@ -62,6 +63,13 @@ export function DeviceControlsRail(props: {
       className="pointer-events-none absolute inset-y-0 right-0 z-10 flex w-14 flex-col items-center gap-2 overflow-y-auto [justify-content:safe_center] py-3 pr-2 [scrollbar-width:none]"
     >
       <div className="pointer-events-auto flex shrink-0 flex-col items-center gap-1 overflow-y-auto rounded-full border border-border/50 bg-background p-2 shadow-sm [scrollbar-width:none]">
+        {props.physical ? <>
+          <RailButton tooltipSide={popupSide} label={t("deviceUi.lockWake")} disabled={inputDisabled} onClick={() => handle?.pressButton("power")}><Power /></RailButton>
+          {props.platform === "ios" ? <>
+            <RailButton tooltipSide={popupSide} label={t("deviceUi.volumeUp")} disabled={inputDisabled} onClick={() => handle?.pressButton("volumeUp")}>+</RailButton>
+            <RailButton tooltipSide={popupSide} label={t("deviceUi.volumeDown")} disabled={inputDisabled} onClick={() => handle?.pressButton("volumeDown")}>−</RailButton>
+          </> : null}
+        </> : null}
         <RailButton
           tooltipSide={popupSide}
           label={t("deviceUi.home")}
@@ -222,11 +230,11 @@ export function DeviceControlsRail(props: {
               <X />
               {t("deviceUi.closePanel")}
             </MenuItem>
-            <MenuSeparator />
+            {!props.physical && <><MenuSeparator />
             <MenuItem variant="destructive" onClick={props.onPowerOff}>
               <Power />
               {t("deviceUi.powerOff")}
-            </MenuItem>
+            </MenuItem></>}
           </MenuPopup>
         </Menu>
         <RailDivider />

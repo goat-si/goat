@@ -29,6 +29,7 @@ export interface DeviceStreamState {
   readonly input: { readonly connected: boolean; readonly detail?: string };
   readonly duoControl: DuoControlState;
   readonly phoneUnavailable: boolean;
+  readonly streamError?: { readonly code: string; readonly message: string } | null;
 }
 
 export interface DeviceStreamSession {
@@ -115,6 +116,7 @@ function createPhysicalIosStreamClient(
     readonly onScreen: (screen: DeviceScreenSize) => void;
     readonly onUnauthorized: () => void;
     readonly onInputConnected: (connected: boolean, detail?: string) => void;
+    readonly onStreamError: (error: { code: string; message: string }) => void;
   },
 ): DeviceStreamClient {
   let stopped = true;
@@ -149,6 +151,7 @@ function createPhysicalIosStreamClient(
     url: buildPhysicalIosHevcUrl(key.access, key.deviceId),
     sink: trackedSink,
     framing: "annexb",
+    onStreamError(error) { if (!stopped) callbacks.onStreamError(error); },
     onFallback(reason, detail) {
       if (stopped) return;
       const hadFrame = streaming;
@@ -176,6 +179,10 @@ function createPhysicalIosStreamClient(
       .catch((cause: unknown) => {
         if (stopped) return;
         const message = cause instanceof Error ? cause.message : "Physical device input failed.";
+        if (/control_disabled|control is disabled/iu.test(message) || (typeof cause === "object" && cause !== null && "code" in cause && cause.code === "control_disabled")) {
+          callbacks.onInputConnected(true, "control_disabled");
+          return;
+        }
         if (/\b401\b|unauthorized/iu.test(message)) {
           callbacks.onUnauthorized();
         }
@@ -245,7 +252,7 @@ function createPhysicalIosStreamClient(
       dispatchCommand({ type: "typeText", text });
     },
     pressButton(button: DeviceHardwareButton) {
-      const name = button === "home" ? "home" : button === "power" ? "lock" : null;
+      const name = button === "home" ? "home" : button === "power" ? "lock" : button === "volumeUp" ? "volume-up" : button === "volumeDown" ? "volume-down" : null;
       if (name) dispatchCommand({ type: "button", name });
     },
     rotate() {},
@@ -309,12 +316,13 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
       key.physical && key.platform === "ios"
         ? createPhysicalIosStreamClient(key, frameSink, {
             onStatus: (status, detail) =>
-              update({ status, detail, ...(status === "streaming" ? { hasFrame: true } : {}) }),
+              update({ status, detail, ...(status === "streaming" ? { hasFrame: true, streamError: null } : {}) }),
             onScreen: (screen) => {
               get.set(screenAtom, screen);
               update({ screen });
             },
             onUnauthorized: () => refreshDeviceHubAccess(key.environmentId),
+            onStreamError: (streamError) => update({ streamError, status: "error" }),
             onInputConnected: (connected, detail) =>
               update({ input: { connected, ...(detail ? { detail } : {}) } }),
           })
@@ -357,7 +365,7 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
       markPhoneUnavailable: () => update({ phoneUnavailable: true }),
       reconnect: () => {
         client.stop();
-        update({ phoneUnavailable: false });
+        update({ phoneUnavailable: false, streamError: null });
         if (key.physical && key.platform === "ios") {
           refreshDeviceHubAccess(key.environmentId);
         }

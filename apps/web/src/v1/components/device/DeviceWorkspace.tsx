@@ -50,13 +50,14 @@ export function DeviceWorkspace(props: {
   const [axOverlay, setAxOverlay] = useState(false);
   const [screenshotPending, setScreenshotPending] = useState(false);
   const [screenshotError, setScreenshotError] = useState<string | null>(null);
-  const [physicalPending, setPhysicalPending] = useState<"pause" | "resume" | "takeover" | null>(null);
+  const [physicalPending, setPhysicalPending] = useState<"pause" | "resume" | "takeover" | "enable" | "disconnect" | null>(null);
   const [physicalError, setPhysicalError] = useState<string | null>(null);
   // A capture always finishes, even if the panel hides or closes meanwhile; the user asked for it.
   const capturing = useRef(false);
   const access = useDeviceHubAccess(props.environmentId, props.device.hostId);
   const canConfigure = useEnvironmentScope(props.environmentId, AuthSettingsWriteScope);
   const pausePhysical = useAtomCommand(deviceEnvironment.physicalPause, { reportFailure: false });
+  const disconnect = useAtomCommand(deviceEnvironment.adbDisconnect, { reportFailure: false });
   const resumePhysical = useAtomCommand(deviceEnvironment.physicalResume, { reportFailure: false });
   const controlModePhysical = useAtomCommand(deviceEnvironment.physicalControlMode, {
     reportFailure: false,
@@ -66,26 +67,28 @@ export function DeviceWorkspace(props: {
   const physicalMeta = props.device.physical ? readDevicePhysicalMeta(props.device) : null;
   const isPhysicalIos = props.device.physical === true && props.device.platform === "ios";
   // Physical iOS devices use CoreDevice endpoints rather than simulator host detail/action RPCs.
-  const runsHostCommands = !isPhysicalIos && (props.hostKind === "local" || props.hostKind === "ssh");
+  const runsHostCommands = !props.device.physical && (props.hostKind === "local" || props.hostKind === "ssh");
   const controls = useDeviceControls({
     ...props,
     access,
     visible: activeVisible && runsHostCommands,
   });
   const hostControlsError = runsHostCommands ? controls.error : null;
-  const runPhysicalControl = async (action: "pause" | "resume" | "takeover") => {
+  const runPhysicalControl = async (action: "pause" | "resume" | "takeover" | "enable" | "disconnect") => {
     if (!canConfigure || physicalPending !== null) return;
     setPhysicalPending(action);
     setPhysicalError(null);
     try {
       const result =
-        action === "pause"
+        action === "disconnect"
+          ? await disconnect({ environmentId: props.environmentId, input: { address: props.device.id } })
+          : action === "pause"
           ? await pausePhysical({ environmentId: props.environmentId, input: { udid: props.device.id } })
           : action === "resume"
             ? await resumePhysical({ environmentId: props.environmentId, input: { udid: props.device.id } })
             : await controlModePhysical({
                 environmentId: props.environmentId,
-                input: { udid: props.device.id, allowControl: false },
+                input: { udid: props.device.id, allowControl: action === "enable" },
               });
       if (result._tag === "Failure") {
         setPhysicalError(formatEnvironmentQueryError(result.cause));
@@ -163,6 +166,11 @@ export function DeviceWorkspace(props: {
               ) : null}
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
+              {physicalMeta?.allowControl === false ? (
+                <Button size="xs" variant="outline" disabled={!canConfigure || physicalPending !== null} onClick={() => void runPhysicalControl("enable")}>
+                  {t("deviceUi.enableControl")}
+                </Button>
+              ) : null}
               {physicalMeta?.paused === true ? (
                 <Button
                   size="xs"
@@ -196,6 +204,11 @@ export function DeviceWorkspace(props: {
               )}
             </div>
           </div>
+        ) : props.device.physical && props.device.platform === "android" ? (
+          <div data-physical-control-bar="" className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-background px-3 text-xs">
+            <span>{t("deviceUi.physical")}{physicalMeta?.transport ? ` · ${physicalMeta.transport === "usb" ? t("settings.deviceSettings.transportUsb") : t("settings.deviceSettings.transportWifi")}` : ""}</span>
+            {physicalMeta?.wirelessAdb ? <Button size="xs" variant="outline" disabled={!canConfigure || physicalPending !== null} onClick={() => void runPhysicalControl("disconnect")}>{t("deviceUi.disconnect")}</Button> : null}
+          </div>
         ) : null}
         {screenshotError || physicalError || (hostControlsError && !toolsOpen) ? (
           <p role="alert" className="px-3 py-2 text-xs text-destructive">
@@ -217,6 +230,7 @@ export function DeviceWorkspace(props: {
             renderControls={(view) => (
               <DeviceControlsRail
                 platform={props.device.platform}
+                physical={props.device.physical}
                 hostKind={runsHostCommands ? props.hostKind : undefined}
                 handle={view.handle}
                 view={view}

@@ -1,5 +1,4 @@
-// Browser cards are visible only with current ownership from the local host. Desktop input masks
-// immediately, while the host's ordered record catches up to that input.
+// Track ordered ownership and explicit takeover separately from preview visibility.
 import { create } from "zustand";
 import type { BrowserOwnerEvent } from "../../../../host/client.ts";
 
@@ -131,24 +130,4 @@ export function clearDesktopExplicitHumanTakeover(
   return setDesktopExplicitHumanTakeover(runtimeTabId, false, onError);
 }
 
-export type HoldReason = "person" | "unknown";
-function tabHold(state: HoldState, tabId: string): HoldReason | null {
-  if (state.local[tabId] || state.owners[tabId]?.owner === "person") return "person";
-  const owner = state.owners[tabId];
-  return owner && state.ready.has(owner.threadId) && owner.owner === "agent" ? null : "unknown";
-}
-function threadHold(state: HoldState, threadId: string): HoldReason | null {
-  if (Object.values(state.local).some((hold) => hold.threadId === threadId)) return "person";
-  const owners = Object.values(state.owners).filter((owner) => owner.threadId === threadId);
-  if (owners.some((owner) => owner.owner === "person")) return "person";
-  // The host does not yet know whether it has heard every live tab after a desktop reattach.
-  // A screenshot-only card cannot establish a complete inventory, so it remains masked.
-  return "unknown";
-}
-export function useTabHold(runtimeTabId: string | null): HoldReason | null {
-  return usePersonHeldBrowserTabs((state) => runtimeTabId === null ? null : tabHold(state, runtimeTabId));
-}
-export function useThreadHold(threadId: string | undefined): HoldReason | null {
-  return usePersonHeldBrowserTabs((state) => threadId === undefined ? null : threadHold(state, threadId));
-}
 export function reloadPersonHoldsForTests(): void { usePersonHeldBrowserTabs.setState(EMPTY); }

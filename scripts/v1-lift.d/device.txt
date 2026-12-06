@@ -27,12 +27,12 @@ apps/web/src/components/ui/discovery-list.tsx
 
 # Web device components & helpers (verbatim):
 apps/web/src/components/device/DeviceLoadingView.tsx
-adapted:apps/web/src/components/device/DeviceDuoViewport.tsx a078ccd0fadffbd11015e33d99696d304ba0f7f73944598dfb22ef942a77aa84  # reclaim panel canvases on unmount
+adapted:apps/web/src/components/device/DeviceDuoViewport.tsx d07b307ec6fba481981ab2ffd4b4a677406b52c1bb0dabc24d43914ec9b5b866  # reclaim panel canvases on unmount
 apps/web/src/components/device/DeviceDuoControls.tsx
 apps/web/src/components/device/DeviceDuoGlyph.tsx
 apps/web/src/components/device/DeviceAndroidFoldControls.tsx
-apps/web/src/components/device/DeviceToolsPanel.tsx
-apps/web/src/components/device/DeviceOwnership.tsx
+adapted:apps/web/src/components/device/DeviceToolsPanel.tsx 8699557819f91169adec5fe057c5e53b7908d808c23adc58f1a306524c770b4a  # localized strings (descriptive i18n keys)
+adapted:apps/web/src/components/device/DeviceOwnership.tsx 038849ea0b04faf25bf064107c5fe2c4aaca5576be32bcc7c5bae82eb3008eb3  # localized strings (descriptive i18n keys)
 adapted:apps/web/src/components/device/DeviceHostUpdates.tsx 737fabd460afc9e2bfc5483410e4314b60fc3aa226b1fedec2f30cde81b91761  # localize host status and keep internal details in diagnostics
 apps/web/src/components/device/deviceHubApi.ts
 apps/web/src/components/device/deviceHubAtoms.ts
@@ -41,7 +41,7 @@ apps/web/src/components/device/useDeviceControls.ts
 
 # Client-runtime device adaptations (L1 SOTA stream/WebGL/model parity):
 adapted:packages/client-runtime/src/device/shapeProfile.ts 583a217a855a5a92c90f517f299865568159a11499ed72e20292d6a79bece57b  # recognize physical iOS product identifiers
-adapted:packages/client-runtime/src/device/stream.ts 20509b75bf71881d9eae16aceebd3e33dae95310e612922193805d2d98abaf4d  # prefer-hardware decode, 1-slot VideoFrame mailbox, bounded GOP replay on hardware reclaim, visibility pause & full timer/abort cleanup
+adapted:packages/client-runtime/src/device/stream.ts 0d2eb0ea1cdf2d6c9912bc6bcc686e1dd9e31cbaa667de71973a71668de85826  # prefer-hardware decode, 1-slot VideoFrame mailbox, bounded GOP replay on hardware reclaim, visibility pause & full timer/abort cleanup
 adapted:packages/client-runtime/src/device/frame.ts d65a1ab50164ef4b3f4cd32778e27eef3a5e80e0f8a04f301c6d2a073a365ae5  # zero-copy WebGL2 adaptive downscaling renderer + fallback chain + visibility/VRAM reclamation
 adapted:packages/client-runtime/src/device/model.ts 495f844ac433febb7740dc6cbd0c7cca7e33dbe8caf7b5bc5d2aa9780d27c680  # map GOAT Dev iPhone, iPhone Air, and modern iPhone 14+ simulators
 adapted:packages/client-runtime/src/device/phoneViewer.ts 55effdeaddb7434963ef325d418740138c6ee26dcddf88ba6189b0974097d3c6  # high-performance WebGL, direct texSubImage2D GPU upload, WebGL2/2D FBO flush, full material & WEBGL_lose_context reclamation
@@ -50,15 +50,15 @@ adapted:packages/client-runtime/src/device/phoneScene.ts 10e8c6a7a51594eea7ca404
 
 # Web device component adaptations (W2-L2 tablet and fold parity, L1 3D and idle reclamation):
 adapted:apps/web/src/components/device/phoneTrackpad.ts a39eca361cd9f50e905390059f3161b7998ee57f7b2dbe660b2745a8904ca575  # avoid per-wheel getBoundingClientRect when clientWidth/Height present
-adapted:apps/web/src/components/device/DevicePhoneViewport.tsx a8fe4a82982edfa2c769eaea645946e3d29927cd6b847f92264df74ed1340ddc  # preloadPhoneViewer, directFrameSink wiring, cached pointerdown DOMRect
-adapted:apps/web/src/components/device/DeviceWorkspace.tsx e3590b70966f7ba1a6e87e91e3f0e2c2e695bb0a9b98826b235587fbb276cf70  # onOpenSettings wiring, useDocumentVisible idle pause, physical iOS simulator-RPC guard
-adapted:apps/web/src/components/device/DeviceControlsRail.tsx 2aabad3c135f349aa28a0f3fb79940c6eca1f4e9a7fbe2f1d8b1e833c33f005f  # Device settings item in More device actions menu
+adapted:apps/web/src/components/device/DevicePhoneViewport.tsx d13c97de8842a92b12e0a0d15e8046e319a81f7629a4c8fe7374df2c935f7ecf  # preloadPhoneViewer, directFrameSink wiring, cached pointerdown DOMRect
+adapted:apps/web/src/components/device/DeviceWorkspace.tsx 1c87c2cf169cb686fe625eeaa0b126ec200c28a73e5dc8c4d68c334e14c6f518  # onOpenSettings wiring, useDocumentVisible idle pause, physical iOS simulator-RPC guard
+adapted:apps/web/src/components/device/DeviceControlsRail.tsx bbcd3a5515f85fcc4a225db87b98c095f1ded7ee7cca23aaf570411003023031  # Device settings item in More device actions menu; physical devices: no Power off, Lock/Wake and volume buttons
 adapted:apps/web/src/components/device/deviceFrameLayout.ts d4c4a5e21b497d23124d2fc55b9d7d80c2743fe78252299992e5977c3420904b  # optional 5th padding parameter preserving 4-arg contract
-adapted:apps/web/src/components/device/deviceStreamSession.ts fc07a07eee5ecb321d92889db68e39aadee1cf4a3139ec29a4a44ba9259e695f  # setDirectFrameSink GPU bypass + finalizer canvas reclamation
+adapted:apps/web/src/components/device/deviceStreamSession.ts 5be26f645ef9c7cd2883b94e4cc67922fcc0b72dfcfffbce6844a262142c7128  # setDirectFrameSink GPU bypass + finalizer canvas reclamation
 adapted:apps/web/src/components/device/mountDeviceViewer.ts f33ead54e4c385193fb2a419be98786ec563f31c132371aab54bf10d2a1f641b  # goat2Desktop.onTrackpadScrollEnd bridge + directFrameSink wiring
 adapted:apps/web/src/components/device/deviceModels.ts be5ea6743582286e74565da1db7de06f33ebea00e0673be0aa35f5e4f5b827d6  # W2-L2 iPhone, iPad, Duo and Magic Keyboard assets
-adapted:apps/web/src/components/device/DeviceStreamView.tsx f8701eab86f1c161d4adf22a3e77cce87c0b4d7af9e539937495a0f8820fc777  # 3D default, framed flat bezel, viewer preload, cached pointer rect, useDocumentVisible reclamation
+adapted:apps/web/src/components/device/DeviceStreamView.tsx 428ecf4faf79367638d1bd8f1214ae939b293a8d5e0fab943ce375086345be7e  # 3D default, framed flat bezel, viewer preload, cached pointer rect, useDocumentVisible reclamation
 adapted:apps/web/src/components/device/DeviceSetup.tsx 758740019a363ea19a5ff58e67a8448df24f64b7c1840f4c7f50137a1158144d  # Stage 1 Local Mac iOS Simulator setup
-adapted:apps/web/src/components/device/DevicePanel.tsx 719b3c5e0ca8e81182a40f8f13795bafd5e002e4a37ed7d4fc25b955588f2ed4  # mode="embedded" shell, hide Agent access bar when activeDevice streaming, Device settings menu link
+adapted:apps/web/src/components/device/DevicePanel.tsx 595428911303de0ad42c669f7596cc78779fc6fadd26fc59738903f2fdcb772b  # mode="embedded" shell, hide Agent access bar when activeDevice streaming, Device settings menu link
 
 adapted:packages/client-runtime/src/device/duoViewer.ts 2dc850d6617cc7876911c8b79dddac3aa477f42ce6595a355301bd0da835dc41  # reclaim duo scene materials, surface canvases & WEBGL_lose_context on disposal

@@ -7,10 +7,10 @@ import { V1Boundary } from "../../V1Boundary.tsx";
 import { Goat2BrowserHost } from "../browser/Goat2BrowserHost.tsx";
 
 /** Loaded in a separate iframe realm so the second card has its own ownership store. */
-export function mountSecondWindow(threadId: string) {
+export function mountSecondWindow(threadId: string, client: HostClient) {
   const root = createRoot(document.body);
   const card: PreviewCard = { id: "second", threadId, target: "second.test", thread: "Browse", status: "working", kind: "browser", image: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==" };
-  root.render(<PreviewSessionCards cards={[card]} stopped={false} onStop={() => undefined} onTakeOver={() => undefined} onResume={() => undefined} />);
+  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: true, build: null }}><V1Boundary><PreviewSessionCards cards={[card]} stopped={false} onStop={() => undefined} onTakeOver={() => undefined} onResume={() => undefined} /></V1Boundary></HostProvider>);
   return { noteBrowserOwner, close: () => root.unmount() };
 }
 

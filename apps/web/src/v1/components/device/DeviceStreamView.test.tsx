@@ -52,7 +52,8 @@ const mockState = vi.hoisted(() => ({
       screen: { width: number; height: number; orientation: "portrait" | "portrait_upside_down" | "landscape_left" | "landscape_right"; supportsHingeAngle?: boolean } | null;
       mjpegUrl: string | null;
       mjpegGeneration: number;
-      input: { connected: boolean };
+      input: { connected: boolean; detail?: string };
+      streamError?: {code:string;message:string} | null;
       duoControl: { pending: boolean; requested: null; error: null };
       phoneUnavailable: boolean;
     };
@@ -197,6 +198,52 @@ function makeDeviceState(active: boolean): DeviceServiceState {
 }
 
 describe("DeviceStreamView & DevicePanel parity", () => {
+  it("shows a read-only hint without disabling the rail", async () => {
+    mockState.session = makeSession({input:{connected:true,detail:"control_disabled"}});
+    let controls: DeviceViewControls | undefined;
+    const host=document.createElement("div"); document.body.append(host); const root=createRoot(host);
+    await act(async()=>root.render(createElement(AppAtomRegistryProvider,null,createElement(DeviceStreamView,{environmentId:ENV_ID,platform:"ios",deviceId:DEVICE_ID,physical:true,hostId:HOST_ID,visible:true,renderControls:(value)=>{controls=value;return null;}}))));
+    expect(host.textContent).toContain("Input is disabled because control is off.");
+    expect(controls?.handle?.inputConnected).toBe(true);
+    await act(async()=>root.unmount());
+  });
+  it("recomputes the screen rectangle during a pointer gesture", async () => {
+    mockState.session = makeSession();
+    const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0,0,100,100));
+    await act(async()=>root.render(createElement(AppAtomRegistryProvider,null,createElement(DeviceStreamView,{environmentId:ENV_ID,platform:"ios",deviceId:DEVICE_ID,hostId:HOST_ID,visible:true}))));
+    const screen = host.querySelector<HTMLElement>("[data-device-screen]")!;
+    screen.setPointerCapture = vi.fn();
+    const pointer = (type:string,x:number) => { const e = new MouseEvent(type,{bubbles:true,button:0,clientX:x,clientY:50}); Object.defineProperty(e,"pointerId",{value:1}); return e; };
+    await act(async()=>screen.dispatchEvent(pointer("pointerdown",50)));
+    rect.mockReturnValue(new DOMRect(25,0,100,100));
+    await act(async()=>screen.dispatchEvent(pointer("pointermove",50)));
+    expect(mockState.session.stream.sendTouch).toHaveBeenCalledWith("move",0.25,0.5);
+    rect.mockRestore(); await act(async()=>root.unmount());
+  });
+  it("shows a reset action for a physical sensor conflict and posts before reconnecting", async () => {
+    mockState.session = makeSession({status:"error", streamError:{code:"sensor_conflict_9022",message:"busy"}});
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ok:true}), {status:200,headers:{"Content-Type":"application/json"}}));
+    const host=document.createElement("div"); document.body.append(host); const root=createRoot(host);
+    await act(async()=>{root.render(createElement(AppAtomRegistryProvider,null,createElement(DeviceStreamView,{environmentId:ENV_ID,platform:"ios",deviceId:DEVICE_ID,physical:true,hostId:HOST_ID,visible:true})));});
+    const button=[...host.querySelectorAll("button")].find(b=>b.textContent?.includes("Reset stream"));
+    expect(button).toBeDefined();
+    await act(async()=>{button!.click(); await Promise.resolve(); await Promise.resolve();});
+    expect(fetchSpy.mock.calls.some(([url])=>String(url).includes(`/api/device/physical-ios/${DEVICE_ID}/stop-all-streams`))).toBe(true);
+    expect(mockState.session.reconnect).toHaveBeenCalled();
+    await act(async()=>root.unmount()); fetchSpy.mockRestore();
+  });
+  it("keeps the stream error visible when reset fails", async () => {
+    mockState.session = makeSession({status:"error",streamError:{code:"sensor_conflict_9022",message:"busy"}});
+    const fetchSpy=vi.spyOn(globalThis,"fetch").mockResolvedValue(new Response("failure",{status:500}));
+    const host=document.createElement("div");document.body.append(host);const root=createRoot(host);
+    await act(async()=>root.render(createElement(AppAtomRegistryProvider,null,createElement(DeviceStreamView,{environmentId:ENV_ID,platform:"ios",deviceId:DEVICE_ID,physical:true,hostId:HOST_ID,visible:true}))));
+    const button=[...host.querySelectorAll("button")].find(b=>b.textContent?.includes("Reset stream"))!;
+    await act(async()=>{button.click(); await Promise.resolve(); await Promise.resolve();});
+    await vi.waitFor(()=>expect(host.textContent).toContain("Could not reset the stream. Try again."));
+    expect(mockState.session.reconnect).not.toHaveBeenCalled();
+    await act(async()=>root.unmount());fetchSpy.mockRestore();
+  });
   const originalFetch = globalThis.fetch;
   const originalEventSource = globalThis.EventSource;
   const originalResizeObserver = globalThis.ResizeObserver;
@@ -266,7 +313,7 @@ describe("DeviceStreamView & DevicePanel parity", () => {
     await act(async () => { root.unmount(); });
   });
 
-  it("defaults to 3D phone view with resolved GOAT Dev iPhone model, falls back to framed flat bezel, and caches pointer rect during drag", async () => {
+  it("defaults to 3D phone view with resolved GOAT Dev iPhone model, falls back to framed flat bezel, and reads pointer rect during drag", async () => {
     let latestControls: DeviceViewControls | null = null;
     const host = document.createElement("div");
     document.body.append(host);
@@ -321,7 +368,7 @@ describe("DeviceStreamView & DevicePanel parity", () => {
     const screenEl = host.querySelector<HTMLElement>("[data-device-screen]")!;
     expect(Number.parseInt(screenEl.style.borderRadius, 10)).toBeGreaterThan(0);
 
-    // Drag across flat screen: getBoundingClientRect is read once on pointerdown, not on every pointermove.
+    // Drag across flat screen: each pointer event reads its current rectangle.
     screenEl.setPointerCapture = vi.fn();
     rectSpy.mockClear();
     await act(async () => {
@@ -338,7 +385,7 @@ describe("DeviceStreamView & DevicePanel parity", () => {
         new MouseEvent("pointerup", { bubbles: true, clientX: 220, clientY: 375 }),
       );
     });
-    expect(rectSpy).toHaveBeenCalledTimes(1);
+    expect(rectSpy).toHaveBeenCalledTimes(4);
     expect(mockState.session?.stream.sendTouch).toHaveBeenCalledWith("begin", 0.5, 0.5);
     expect(mockState.session?.stream.sendTouch).toHaveBeenCalledWith("end", expect.any(Number), expect.any(Number));
 

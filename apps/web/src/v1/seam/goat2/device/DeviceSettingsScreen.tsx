@@ -154,7 +154,9 @@ function DeviceSettingsControls({ projectTitles }: { readonly projectTitles: Pro
   const configure = useAtomCommand(deviceEnvironment.configure, { reportFailure: false });
   const list = useAtomCommand(deviceEnvironment.list, { reportFailure: false });
   const physicalList = useAtomCommand(deviceEnvironment.physicalList, { reportFailure: false });
-  const [modal, setModal] = useState<{ open: boolean; tab: "apple" | "android"; seq: number }>({
+  const physicalControlMode = useAtomCommand(deviceEnvironment.physicalControlMode, { reportFailure: false });
+  const [controlPending, setControlPending] = useState<string | null>(null);
+  const [modal, setModal] = useState<{ open: boolean; tab: "apple" | "android"; seq: number; deviceId?: string }>({
     open: false,
     tab: "apple",
     seq: 0,
@@ -209,8 +211,8 @@ function DeviceSettingsControls({ projectTitles }: { readonly projectTitles: Pro
     };
   }, [canDiscoverPhysical, environmentId]);
 
-  const openModal = (tab: "apple" | "android") => {
-    setModal((prev) => ({ open: true, tab, seq: prev.seq + 1 }));
+  const openModal = (tab: "apple" | "android", deviceId?: string) => {
+    setModal((prev) => ({ open: true, tab, seq: prev.seq + 1, ...(deviceId !== undefined ? { deviceId } : {}) }));
   };
 
   const handleModalOpenChange = (open: boolean) => {
@@ -218,6 +220,17 @@ function DeviceSettingsControls({ projectTitles }: { readonly projectTitles: Pro
     if (!open && canDiscoverPhysical) {
       void refreshPhysical();
     }
+  };
+
+  const toggleControl = async (device: PhysicalDeviceRow) => {
+    if (!canConfigure || device.allowControl === null || controlPending !== null) return;
+    setControlPending(device.id);
+    setSaveError(null);
+    try {
+      const result = await physicalControlMode({ environmentId, input: { udid: device.id, allowControl: !device.allowControl } });
+      if (result._tag === "Failure") setSaveError(formatEnvironmentQueryError(result.cause));
+      else await refreshPhysical();
+    } finally { setControlPending(null); }
   };
 
   const refreshAll = () => {
@@ -300,7 +313,7 @@ function DeviceSettingsControls({ projectTitles }: { readonly projectTitles: Pro
       <SettingsRow id="device-support" title={t("settings.deviceSettings.supportTitle")} description={t("settings.deviceSettings.supportDescription")}
         status={<div className="space-y-1">{badge(status, enabled && state.hostStatus === "ready", !!loadError || state.hostStatus === "failed")}{loadError && <p role="alert" className="text-destructive"><HostErrorText message={loadError} /></p>}{failedDetail && <p role="alert" className="text-destructive">{failedDetail}</p>}</div>}
         control={<Switch className="relative before:absolute before:inset-1/2 before:size-6 before:-translate-x-1/2 before:-translate-y-1/2" checked={enabled} disabled={!canConfigure || !loaded || busy || pending !== null} aria-label={t("settings.deviceSettings.supportTitle")} onCheckedChange={(checked) => void update("hub", checked ? { enableDeviceSupport: true, onboardingCompleted: true } : { enableDeviceSupport: false, enableAgentDeviceAccess: false })} />} />
-      {enabled && <SettingsRow id="device-platform-support" title={t("settings.deviceSettings.platformTitle")} status={<div className="space-y-2">{platformRow(t("settings.deviceSettings.iosSimulators"), platformSetupStatus(state, "ios").ready, iosCount)}{platformRow(t("settings.deviceSettings.androidDevices"), platformSetupStatus(state, "android").ready, androidCount)}<div className="flex items-center justify-between gap-3"><span className="flex items-center gap-2"><SmartphoneIcon className="size-3.5 shrink-0" />{t("settings.deviceSettings.physicalApple")}</span>{badge(physicalCount ? t("settings.deviceSettings.connected", { count: physicalCount }) : t("settings.deviceSettings.physicalReady"), true)}</div></div>}
+      {enabled && <SettingsRow id="device-platform-support" title={t("settings.deviceSettings.platformTitle")} status={<div className="space-y-2">{platformRow(t("settings.deviceSettings.iosSimulators"), platformSetupStatus(state, "ios").ready, iosCount)}{platformRow(t("settings.deviceSettings.androidDevices"), platformSetupStatus(state, "android").ready, androidCount)}<div className="flex items-center justify-between gap-3"><span className="flex items-center gap-2"><SmartphoneIcon className="size-3.5 shrink-0" />{t("settings.deviceSettings.physicalApple")}</span>{badge(physicalCount ? t("settings.deviceSettings.connected", { count: physicalCount }) : physicalLoadState === "ready" && state.hostStatus === "ready" ? t("settings.deviceSettings.physicalReady") : t("settings.deviceSettings.notDetected"), physicalLoadState === "ready" && state.hostStatus === "ready", physicalLoadState === "error")}</div></div>}
         control={<div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={busy || pending !== null} onClick={refreshAll}><RefreshCwIcon className="size-3.5 shrink-0" />{pending === "check" ? t("settings.deviceSettings.checking") : t("settings.deviceSettings.refresh")}</Button><Button size="sm" className="bg-foreground text-background hover:bg-foreground/90 border-foreground" disabled={!canConfigure || !enabled || busy || pending !== null} onClick={() => openModal("apple")}><PlusIcon className="size-3.5 shrink-0" />{t("settings.deviceSettings.connectPhysical")}</Button></div>} />}
       {enabled && (
         <div data-physical-devices-list="" className="border-t border-border/60">
@@ -350,14 +363,17 @@ function DeviceSettingsControls({ projectTitles }: { readonly projectTitles: Pro
                           </div>
                         </div>
                       </div>
+                      <div className="flex flex-wrap gap-2">
                       <Button
                         size="sm"
                         variant="outline"
                         disabled={!canConfigure || busy || pending !== null}
-                        onClick={() => openModal(modalTab)}
+                        onClick={() => openModal(modalTab, device.id)}
                       >
                         {actionLabel}
                       </Button>
+                      {device.platform === "ios" && device.allowControl !== null && <Button size="sm" variant="outline" disabled={!canConfigure || busy || pending !== null || controlPending !== null} onClick={() => void toggleControl(device)}>{t(device.allowControl ? "deviceUi.controlOn" : "deviceUi.controlOff")}</Button>}
+                      </div>
                     </div>
                   );
                 })}
@@ -394,6 +410,6 @@ function DeviceSettingsControls({ projectTitles }: { readonly projectTitles: Pro
       {overrides.length ? <div id="device-project-overrides" tabIndex={-1}><p className="px-3 pt-3 text-xs font-medium sm:px-4">{t("settings.deviceSettings.overridesTitle")}</p>{overrides.map(([projectId, allowed]) => <SettingsRow key={projectId} data-device-project-override={projectId} title={projectTitles[projectId] ?? t("settings.deviceSettings.unknownProject", { id: projectId })} description={allowed ? t("settings.deviceSettings.overrideAllowed") : t("settings.deviceSettings.overrideBlocked")} control={<Button size="sm" variant="outline" disabled={!canConfigure || pending !== null} onClick={() => void update(`project:${projectId}`, { projectAgentAccess: { [projectId]: allowed && state.agentAccessEnabled ? false : null } })}>{allowed ? t("settings.deviceSettings.revoke") : t("settings.deviceSettings.useMachineSetting")}</Button>} />)}</div> : <div id="device-project-overrides" tabIndex={-1} className="sr-only" />}
     </SettingsSection>
     <SettingsSection hideTitle title={t("settings.deviceSettings.diagnosticsTitle")}><Collapsible defaultOpen={false}><CollapsibleTrigger className="group flex w-full items-center justify-between gap-3 px-4 py-3 text-left"><span><span className="block text-sm font-medium">{t("settings.deviceSettings.diagnosticsTitle")}</span><span className="text-xs text-muted-foreground">{t("settings.deviceSettings.diagnosticsSummary")}</span></span><ChevronDownIcon className="size-4 shrink-0 transition-transform group-data-[panel-open]:rotate-180" /></CollapsibleTrigger><CollapsiblePanel className="space-y-3 px-4 pb-4 text-xs"><h3 className="font-medium">{t("settings.deviceSettings.toolVersions")}</h3>{state.hosts.map((host) => <pre key={host.id} className="overflow-x-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 font-mono"><code>{host.label}: {JSON.stringify(host.tools ?? {}, null, 2)}</code></pre>)}<h3 className="font-medium">{t("settings.deviceSettings.hostDiagnostics")}</h3>{Object.keys(state.hostStatuses).length === 0 && <p>{t("settings.deviceSettings.noDiagnostics")}</p>}<DeviceHostDiagnostics hosts={state.hosts} hostStatuses={state.hostStatuses} /><DeviceHostUpdates state={state} environmentId={environmentId} /><h3 className="font-medium">{t("settings.deviceSettings.errors")}</h3><pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-md bg-muted p-3 font-mono"><code>{JSON.stringify(state.hostStatuses, null, 2)}</code></pre></CollapsiblePanel></Collapsible></SettingsSection>
-    <DeviceAuthModal key={modal.seq} open={modal.open} onOpenChange={handleModalOpenChange} environmentId={environmentId} state={state} canConfigure={canConfigure} initialTab={modal.tab} />
+    <DeviceAuthModal key={modal.seq} open={modal.open} onOpenChange={handleModalOpenChange} environmentId={environmentId} state={state} canConfigure={canConfigure} initialTab={modal.tab} {...(modal.deviceId !== undefined ? { initialDeviceId: modal.deviceId } : {})} />
   </>;
 }

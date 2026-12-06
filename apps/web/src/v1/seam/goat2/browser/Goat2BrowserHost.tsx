@@ -51,13 +51,11 @@ import { clearThreadAgentCursors, subscribeHostAgentCursors } from "./agentCurso
 import {
   clearDesktopExplicitHumanTakeover,
   explicitTakeoverTabIdsForThread,
-  type HoldReason,
   noteBrowserOwner,
   noteExplicitBrowserTakeover,
   notePersonInput,
   releasePersonHolds,
   usePersonHeldBrowserTabs,
-  useTabHold,
 } from "./personHold";
 import { BROWSER_REQUEST_GRACE_MS, DEFAULT_BROWSER_IDLE_TTL_MS, DEFAULT_BROWSER_WARM_SOFT_CAP, selectWarmBrowserTabIds } from "./browserWarmSet";
 import { goat2RuntimeTabId } from "./browserRuntimeTabId";
@@ -355,7 +353,15 @@ function useBrowserHostLifetime(): void {
       closeFinishedAgentBrowserTabs(before, after);
     });
     const unsubscribeCursors = client ? subscribeHostAgentCursors(client) : undefined;
-    const unsubscribeHoldCursors = client?.subscribeBrowserOwners(noteBrowserOwner);
+    const unsubscribeHoldCursors = client?.subscribeBrowserOwners((event) => {
+      if (event.type === "browser_tab_owner" && event.closed) {
+        const previous = usePersonHeldBrowserTabs.getState().owners[event.tabId];
+        if (!previous || event.sequence > previous.sequence) {
+          useAgentBrowserSessions.getState().close(event.tabId, event.threadId);
+        }
+      }
+      noteBrowserOwner(event);
+    });
     const unsubscribeSettings = client?.watchSettings((settings) => {
       if (!settings) return;
       const resolved = resolveComputerUseCursorSettings(settings as HostSettingsWithCursor);
@@ -493,8 +499,6 @@ export interface Goat2HostedBrowserTab {
   readonly tabId: string;
   readonly runtimeTabId: string;
   readonly overlay: DesktopPreviewOverlay | null;
-  /** Why the tab's card is masked (a person holds it, or this window has not seen the agent drive it: personHold.ts), or null. */
-  readonly hold: HoldReason | null;
 }
 
 /**
@@ -514,14 +518,12 @@ export function useGoat2HostedBrowserTab(threadId: string | undefined, tabId: st
       (candidate.tab.tabId === tabId || candidate.runtimeTabId === tabId) &&
       !hibernated.has(candidate.runtimeTabId),
   );
-  const hold = useTabHold(entry?.runtimeTabId ?? null);
   if (!entry || !threadId) return null;
   return {
     threadId,
     tabId: entry.tab.tabId,
     runtimeTabId: entry.runtimeTabId,
     overlay: byThreadKey[scopedThreadKey(entry.threadRef)]?.desktopByTabId[entry.tab.tabId] ?? null,
-    hold,
   };
 }
 

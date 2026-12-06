@@ -1,0 +1,84 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DeviceControlsRail } from "./DeviceControlsRail";
+import { DeviceWorkspace } from "./DeviceWorkspace";
+import { DeviceToolsPanel } from "./DeviceToolsPanel";
+import { DeviceOwnership } from "./DeviceOwnership";
+import { loadWebLocale, setWebLocaleForTest } from "../../../i18n";
+import type { ComponentProps } from "react";
+
+const state = vi.hoisted(() => ({ calls: [] as Array<{ action: string; input: unknown }> }));
+vi.mock("~/state/device", () => ({
+  deviceEnvironment: { physicalPause: "pause", physicalResume: "resume", physicalControlMode: "control", adbDisconnect: "disconnect" },
+  readDevicePhysicalMeta: (d: { transport: string; paused?: boolean; allowControl?: boolean; platform: string; id: string }) => ({ transport: d.transport, paused: d.paused ?? false, allowControl: d.allowControl ?? null, wirelessAdb: d.platform === "android" && d.id.includes(":") }),
+  useDeviceHubAccess: () => null, refreshDeviceHubAccess: vi.fn(),
+}));
+vi.mock("~/state/use-atom-command", () => ({ useAtomCommand: (action: string) => async ({ input }: { input: unknown }) => { state.calls.push({ action, input }); return { _tag: "Success" }; } }));
+vi.mock("~/state/session", () => ({ useEnvironmentScope: () => true }));
+vi.mock("~/state/entities", () => ({ useQuietThreadShell: () => ({ title: null, archivedAt: null }) }));
+vi.mock("@tanstack/react-router", () => ({ Link: ({ children }: { children: React.ReactNode }) => <a>{children}</a> }));
+vi.mock("./useDeviceControls", () => ({ useDeviceControls: () => controls }));
+vi.mock("./useDocumentVisible", () => ({ useDocumentVisible: () => true }));
+vi.mock("./DeviceStreamView", () => ({ DeviceStreamView: () => <div /> }));
+vi.mock("./deviceHubAtoms", () => ({ deviceEventLogAtom: () => null }));
+
+const controls = { detail: null, pending: false, error: null, foregroundApp: null, disabled: false, act: vi.fn() } as unknown as ComponentProps<typeof DeviceControlsRail>["controls"];
+const view = { phone: false, streaming: true, phoneUnavailableReason: null, showPhone: vi.fn(), showFlat: vi.fn(), resetView: vi.fn(), keyboard: null } as unknown as ComponentProps<typeof DeviceControlsRail>["view"];
+const device = (platform: "ios" | "android", physical = true) => ({ id: platform === "ios" ? "iphone" : "10.0.0.1:5555", hostId: "local", name: "phone", version: "1", platform, physical, booted: true, transport: "wifi", allowControl: false }) as unknown as ComponentProps<typeof DeviceWorkspace>["device"];
+const environmentId = "env" as ComponentProps<typeof DeviceWorkspace>["environmentId"];
+let host: HTMLDivElement;
+let root: ReturnType<typeof createRoot>;
+beforeEach(() => { (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true; state.calls = []; host = document.createElement("div"); document.body.append(host); root = createRoot(host); });
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); setWebLocaleForTest(null); });
+const button = (label: string) => [...host.querySelectorAll("button")].find((el) => el.getAttribute("aria-label") === label || el.textContent?.trim() === label);
+
+describe("physical device controls", () => {
+  it("enables iOS control and disconnects wireless Android", async () => {
+    const render = (value: ReturnType<typeof device>) => root.render(<DeviceWorkspace environmentId={environmentId} device={value} hostLabel="host" hostKind="local" hostDiagnostics={undefined} visible onClose={vi.fn()} onPowerOff={vi.fn()} />);
+    await act(async () => render(device("ios")));
+    await act(async () => button("Enable control")!.click());
+    expect(state.calls).toContainEqual({ action: "control", input: { udid: "iphone", allowControl: true } });
+    await act(async () => render(device("android")));
+    expect(host.querySelector("[data-physical-control-bar]")?.textContent).toContain("Wi-Fi");
+    await act(async () => button("Disconnect")!.click());
+    expect(state.calls).toContainEqual({ action: "disconnect", input: { address: "10.0.0.1:5555" } });
+  });
+  it("routes lock and volume to iOS, lock only to Android", async () => {
+    const pressButton = vi.fn();
+    const render = (platform: "ios" | "android", physical: boolean) => root.render(<DeviceControlsRail platform={platform} physical={physical} hostKind="local" handle={{ pressButton, rotate: vi.fn(), inputConnected: true }} view={view} controls={controls} screenshotPending={false} onScreenshot={vi.fn()} toolsOpen={false} onTools={vi.fn()} onClose={vi.fn()} onPowerOff={vi.fn()} />);
+    await act(async () => render("ios", true));
+    for (const label of ["Lock / Wake", "Volume up", "Volume down"]) await act(async () => button(label)!.click());
+    expect(pressButton.mock.calls.map((call) => call[0])).toEqual(["power", "volumeUp", "volumeDown"]);
+    await act(async () => render("android", true));
+    expect(button("Lock / Wake")).toBeDefined();
+    expect(button("Volume up")).toBeUndefined();
+    expect(button("Volume down")).toBeUndefined();
+    await act(async () => button("Lock / Wake")!.click());
+    expect(pressButton).toHaveBeenLastCalledWith("power");
+    await act(async () => button("More device actions")!.click());
+    expect(document.body.textContent).toContain("Close device panel");
+    expect(document.body.textContent).not.toContain("Power off device");
+    await act(async () => button("More device actions")!.click());
+    await act(async () => render("ios", false));
+    expect(button("Lock / Wake")).toBeUndefined();
+    await act(async () => button("More device actions")!.click());
+    expect(document.body.textContent).toContain("Power off device");
+  });
+  it("hides simulator tools on physical devices and translates tools and ownership", async () => {
+    await loadWebLocale("ko"); setWebLocaleForTest("ko");
+    const renderTools = (physical: boolean) => root.render(<DeviceToolsPanel controls={controls} device={device("ios", physical)} hostDiagnostics={undefined} access={null} axOverlay={false} onAxOverlayChange={vi.fn()} onClose={vi.fn()} />);
+    await act(async () => renderTools(false));
+    expect(host.textContent).toContain("시뮬레이터");
+    await act(async () => renderTools(true));
+    expect(host.textContent).not.toContain("시뮬레이터");
+    await act(async () => root.render(<DeviceToolsPanel controls={controls} device={device("android", false)} hostDiagnostics={undefined} access={null} axOverlay={false} onAxOverlayChange={vi.fn()} onClose={vi.fn()} />));
+    expect(host.textContent).toContain("에뮬레이터");
+    await act(async () => root.render(<DeviceToolsPanel controls={controls} device={device("android", true)} hostDiagnostics={undefined} access={null} axOverlay={false} onAxOverlayChange={vi.fn()} onClose={vi.fn()} />));
+    expect(host.textContent).not.toContain("에뮬레이터");
+    const props = { environmentId, threadId: "me", device: device("ios"), state: { bootedBy: [{ hostId: "local", deviceId: "iphone", threadId: "me" }], sessions: [] } } as unknown as ComponentProps<typeof DeviceOwnership>;
+    await act(async () => root.render(<DeviceOwnership {...props} />));
+    expect(host.textContent).toContain("이 스레드에서 시작함");
+  });
+});

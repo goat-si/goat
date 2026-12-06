@@ -86,7 +86,7 @@ describe("ThreadComputerUseStrip HostClient integration", () => {
     expect(client.getSnapshot().computerUseState?.emergencyStopped).toBe(false);
   });
 
-  it("keeps ThreadComputerUseStrip mounted and Esc emergency stop armed while browser cursor frames interleave with OS desktop CUA", async () => {
+  it("keeps the strip hidden while preserving desktop cursor state through browser cursor frames", async () => {
     const fake = new FakeHost(demoWorld(), { connect: "open", runStepMs: 60_000 });
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
     cleanups.push(() => client.close());
@@ -142,13 +142,13 @@ describe("ThreadComputerUseStrip HostClient integration", () => {
       });
     };
 
-    // Desktop CUA starts acting on Notes -> strip mounts and Esc is armed.
+    // Desktop CUA starts acting on Notes without mounting the strip.
     await act(async () => {
       pushCursor("desktop:Notes", "acting", 1);
     });
-    expect(container.querySelector('[data-cua-status-pill="agent_controlling"]')).not.toBeNull();
+    expect(container.querySelector('[data-cua-thread-strip]')).toBeNull();
 
-    // Browser cursor (including 4-tuple runtimeTabId) animates and then hides on the same thread -> desktop strip MUST stay mounted!
+    // Browser cursors do not erase the active desktop cursor.
     const runtimeTabId = JSON.stringify(["goat2-local", threadId, null, "12345678-1234-1234-1234-123456789abc"]);
     await act(async () => {
       pushCursor(runtimeTabId, "moving", 2);
@@ -156,14 +156,10 @@ describe("ThreadComputerUseStrip HostClient integration", () => {
       pushCursor(runtimeTabId, "hidden", 4);
       pushCursor("tab:1", "hidden", 5);
     });
-    expect(container.querySelector('[data-cua-status-pill="agent_controlling"]')).not.toBeNull();
+    expect(container.querySelector('[data-cua-thread-strip]')).toBeNull();
     expect(client.getThreadDesktopAgentCursor(threadId)?.identity.targetId).toBe("desktop:Notes");
 
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('button[data-cua-esc-hint=""]')!.click();
-    });
-    expect(onStop).toHaveBeenCalledTimes(1);
-    expect(onStop).toHaveBeenCalledWith("Stopped computer use (Esc)");
+    expect(onStop).not.toHaveBeenCalled();
 
     // Another active browser tab (4-tuple runtimeTabId) stays alive when desktop:Notes hides -> strip cleanly unmounts.
     onStop.mockClear();

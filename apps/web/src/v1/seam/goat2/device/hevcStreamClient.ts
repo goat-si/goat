@@ -286,6 +286,8 @@ export async function probeHevcDecoderConfig(params: { vps?: Uint8Array | undefi
 
 export interface HevcStreamOptions {
   url: string; sink: DeviceFrameSink; onFallback: (reason: 'unsupported' | 'decoder-error', detail?: unknown) => void;
+  /** A JSON text frame {ok:false, code, message} from the bridge; the stream stops and does not reconnect. */
+  onStreamError?: (error: { code: string; message: string }) => void;
   framing?: 'annexb' | 'display-service'; videoMessageType?: number; onMessage?: (type: number, payload: Uint8Array) => void;
   maxDecodeQueueSize?: number; WebSocket?: typeof WebSocket; VideoDecoder?: typeof VideoDecoder; EncodedVideoChunk?: typeof EncodedVideoChunk;
   requestAnimationFrame?: typeof requestAnimationFrame; cancelAnimationFrame?: typeof cancelAnimationFrame;
@@ -301,6 +303,7 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
   let pending: VideoFrame | null = null, raf: number | null = null, needsKeyframe = true, dirty = true, configuring = false, timestamp = 0;
   let vps: Uint8Array | undefined, sps: Uint8Array | undefined, pps: Uint8Array | undefined;
   let format: 'hvcc' | 'annexb' = 'annexb', parameterRevision = 0, decoderEpoch = 0;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null, retryAttempts = 0;
   let probeBuffer: Array<{ readonly key: boolean; readonly nalus: Uint8Array[] }> = [];
   let probeOverflowed = false;
   const request = options.requestAnimationFrame ?? globalThis.requestAnimationFrame;
@@ -314,8 +317,10 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
     if (socket) { socket.onmessage = null; socket.onerror = null; socket.onclose = null; socket.onopen = null; socket.close(); socket = null; }
     vps = sps = pps = undefined; needsKeyframe = true; dirty = true;
   };
+  const clearRetry = () => { if (retryTimer !== null) clearTimeout(retryTimer); retryTimer = null; };
   const stop = () => {
     wanted = false;
+    clearRetry();
     if (typeof document !== 'undefined' && listening) {
       document.removeEventListener('visibilitychange', visibility);
       listening = false;
@@ -324,14 +329,17 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
   };
   const visibility = () => {
     if (document.visibilityState === 'hidden') {
+      clearRetry();
       teardown();
       return;
     }
-    if (wanted && !active) connect();
+    // Returning to the tab always recovers, even after the bounded retries gave up.
+    if (wanted && !active) { clearRetry(); retryAttempts = 0; connect(); }
   };
   const fallback = (reason: 'unsupported' | 'decoder-error', detail?: unknown) => { if (!active) return; stop(); options.onFallback(reason, detail); };
   const output = (frame: VideoFrame, token: number) => {
     if (!active || generation !== token) { frame.close(); return; }
+    retryAttempts = 0;
     pending?.close(); pending = frame;
     if (raf === null) raf = request(() => { raf = null; const latest = pending; pending = null; if (latest) { try { options.sink.present(latest, latest.displayWidth || latest.codedWidth, latest.displayHeight || latest.codedHeight); } finally { latest.close(); } } });
   };
@@ -424,13 +432,34 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
     const token = ++generation;
     try {
       const Socket = options.WebSocket ?? globalThis.WebSocket; socket = new Socket(options.url); socket.binaryType = 'arraybuffer';
-      socket.onmessage = (event) => { if (event.data instanceof ArrayBuffer || event.data instanceof Blob) void consume(event.data, token); };
-      socket.onerror = (error) => fallback('decoder-error', error);
-      socket.onclose = (event) => { if (active && token === generation) fallback('decoder-error', event); };
-    } catch (error) { fallback('decoder-error', error); }
+      socket.onmessage = (event) => {
+        if (event.data instanceof ArrayBuffer || event.data instanceof Blob) void consume(event.data, token);
+        else if (typeof event.data === 'string') {
+          try {
+            const value: unknown = JSON.parse(event.data);
+            if (typeof value === 'object' && value !== null && 'ok' in value && value.ok === false && 'code' in value && typeof value.code === 'string' && 'message' in value && typeof value.message === 'string') {
+              options.onStreamError?.({ code: value.code, message: value.message });
+              stop();
+            }
+          } catch (error) { fallback('decoder-error', error); }
+        }
+      };
+      socket.onerror = (error) => reconnect(error, token);
+      socket.onclose = (event) => reconnect(event, token);
+    } catch (error) { reconnect(error, token); }
+  };
+  /** Transient socket loss: bounded exponential backoff (500 ms doubling to 8 s, 8 attempts, reset by a decoded frame). */
+  const reconnect = (error: unknown, token: number) => {
+    if (!active || token !== generation) return;
+    teardown();
+    options.onFallback('decoder-error', error);
+    if (!wanted || retryAttempts >= 8 || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
+    const delay = Math.min(8000, 500 * 2 ** retryAttempts++);
+    retryTimer = setTimeout(() => { retryTimer = null; connect(); }, delay);
   };
   const start = () => {
     if (wanted && active) return;
+    if (!wanted) retryAttempts = 0;
     wanted = true;
     if (typeof document !== 'undefined') {
       if (!listening) {

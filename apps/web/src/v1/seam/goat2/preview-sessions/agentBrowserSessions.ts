@@ -57,7 +57,7 @@ type State = {
   readonly closedTabs: Readonly<Record<string, true>>;
   readonly open: (session: AgentBrowserSession) => void;
   readonly updateUrl: (id: string, url: string | null, title?: string | null) => void;
-  readonly close: (id: string) => void;
+  readonly close: (id: string, threadId?: string) => void;
 };
 
 export const useAgentBrowserSessions = create<State>()((set) => ({
@@ -103,11 +103,11 @@ export const useAgentBrowserSessions = create<State>()((set) => ({
         },
       };
     }),
-  close: (id) =>
+  close: (id, threadId) =>
     set((state) => {
       const session =
-        state.sessions[id] ??
-        Object.values(state.sessions).find((candidate) => candidate.tabId === id || candidate.runtimeTabId === id);
+        Object.values(state.sessions).find((candidate) =>
+          (!threadId || candidate.threadId === threadId) && (candidate.tabId === id || candidate.runtimeTabId === id));
       const nextClosed: Record<string, true> = { ...state.closedTabs };
       let closedAdded = false;
       const markClosed = (key: string) => {
@@ -121,7 +121,10 @@ export const useAgentBrowserSessions = create<State>()((set) => ({
         markClosed(closedTabKey(session.threadId, session.runtimeTabId));
       } else {
         const tuple = parseRuntimeTabTuple(id);
-        if (tuple) {
+        if (threadId) {
+          markClosed(closedTabKey(threadId, id));
+          if (tuple && tuple.threadId === threadId) markClosed(closedTabKey(threadId, tuple.tabId));
+        } else if (tuple) {
           markClosed(closedTabKey(tuple.threadId, tuple.tabId));
           markClosed(closedTabKey(tuple.threadId, id));
         } else {

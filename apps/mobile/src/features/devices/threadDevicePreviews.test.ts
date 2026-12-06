@@ -80,6 +80,11 @@ const state: DeviceServiceState = {
 };
 
 describe("thread device previews", () => {
+  it("does not allow shutdown when the device summary is missing", () => {
+    const previews = threadDevicePreviews({ ...state, devices: [] }, threadId);
+    expect(previews).toHaveLength(2);
+    expect(previews.map((preview) => preview.capabilities.canShutdown)).toEqual([false, false]);
+  });
   it("keeps device names and selection distinct when hosts have the same Android serial", () => {
     const previews = threadDevicePreviews(state, threadId);
     expect(previews.map((preview) => preview.name)).toEqual(["Pixel 9", "Pixel 8"]);

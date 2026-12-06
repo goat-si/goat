@@ -2,6 +2,7 @@ import type { DeviceServiceState, DeviceSummary, EnvironmentId, ThreadId } from 
 import { Link } from "@tanstack/react-router";
 
 import { useQuietThreadShell } from "~/state/entities";
+import { useWebT } from "~/seam/goat2/device/webI18n";
 
 const matches = (
   entry: { readonly hostId: string; readonly deviceId: string; readonly deviceName?: string },
@@ -17,6 +18,7 @@ export function DeviceOwnership(props: {
   readonly state: Pick<DeviceServiceState, "bootedBy" | "sessions">;
   readonly device: Pick<DeviceSummary, "hostId" | "id" | "name" | "booted">;
 }) {
+  const t = useWebT();
   if (!props.device.booted) return null;
   const starter = props.state.bootedBy?.find((entry) => matches(entry, props.device));
   const holders = [
@@ -30,15 +32,15 @@ export function DeviceOwnership(props: {
   return (
     <span className="truncate text-xs text-muted-foreground">
       {starter === undefined ? null : starter.threadId === props.threadId ? (
-        "Started by this thread"
+        t("deviceUi.startedThisThread")
       ) : (
         <>
-          Started by <ThreadName environmentId={props.environmentId} threadId={starter.threadId} />
+          {t("deviceUi.startedBy")} <ThreadName environmentId={props.environmentId} threadId={starter.threadId} />
         </>
       )}
       {holders.map((threadId, index) => (
         <span key={threadId}>
-          {index === 0 ? (starter === undefined ? "Open in " : " · open in ") : ", "}
+          {index === 0 ? <>{starter === undefined ? "" : " · "}{t("deviceUi.openIn")} </> : ", "}
           <ThreadName environmentId={props.environmentId} threadId={threadId} />
         </span>
       ))}
@@ -47,6 +49,7 @@ export function DeviceOwnership(props: {
 }
 
 function ThreadName(props: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId }) {
+  const t = useWebT();
   const shell = useQuietThreadShell(props);
   const finished =
     shell !== null && (shell.settledOverride === "settled" || shell.archivedAt !== null);
@@ -57,9 +60,9 @@ function ThreadName(props: { readonly environmentId: EnvironmentId; readonly thr
         params={{ environmentId: props.environmentId, threadId: props.threadId }}
         className="underline underline-offset-2"
       >
-        {shell?.title?.trim() || "another thread"}
+        {shell?.title?.trim() || t("deviceUi.anotherThread")}
       </Link>
-      {finished ? " (finished)" : ""}
+      {finished ? ` (${t("deviceUi.finished")})` : ""}
     </>
   );
 }

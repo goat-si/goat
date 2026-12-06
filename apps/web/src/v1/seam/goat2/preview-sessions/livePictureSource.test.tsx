@@ -458,6 +458,95 @@ describe("useLiveDeviceFrame render purity & pollDeviceOnce fetch timeout (W9 P2
     }
   });
 
+  it("retains URLs through transient failures and publishes replacements before revoking", async () => {
+    vi.useFakeTimers();
+    const previousHost = window.goat2Host;
+    const previousFetch = globalThis.fetch;
+    const previousCreate = URL.createObjectURL;
+    const previousRevoke = URL.revokeObjectURL;
+    window.goat2Host = { wsUrl: "ws://127.0.0.1:49201/ws", token: "tok" };
+    let calls = 0;
+    globalThis.fetch = vi.fn(async () => {
+      calls++;
+      return calls === 2 || (calls >= 4 && calls <= 6)
+        ? new Response(null, { status: 503 })
+        : new Response(new Uint8Array([1]), { status: 200 });
+    }) as typeof fetch;
+    let created = 0;
+    URL.createObjectURL = vi.fn(() => `blob:frame-${++created}`);
+    const events: string[] = [];
+    URL.revokeObjectURL = vi.fn((url: string) => events.push(`revoke:${url}:${container.querySelector("span")?.getAttribute("data-src")}`));
+    function Probe() {
+      const frame = useLiveDeviceFrame({ deviceId: "lifetime", platform: "ios", physical: true }, true);
+      if (frame) events.push(`render:${frame.src}`);
+      return <span data-src={frame?.src ?? "empty"} />;
+    }
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<Probe />));
+      expect(container.querySelector("span")?.getAttribute("data-src")).toBe("blob:frame-1");
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+      expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+      expect(container.querySelector("span")?.getAttribute("data-src")).toBe("blob:frame-1");
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+      expect(container.querySelector("span")?.getAttribute("data-src")).toBe("blob:frame-2");
+      expect(events.indexOf("render:blob:frame-2")).toBeLessThan(events.findIndex((event) => event.startsWith("revoke:blob:frame-1:")));
+      await act(async () => { await vi.advanceTimersByTimeAsync(4_500); });
+      expect(container.querySelector("span")?.getAttribute("data-src")).toBe("empty");
+      expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
+      expect(URL.revokeObjectURL).toHaveBeenLastCalledWith("blob:frame-2");
+      expect(events).toContain("revoke:blob:frame-2:empty");
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+      expect(container.querySelector("span")?.getAttribute("data-src")).toBe("blob:frame-3");
+      await act(async () => root.unmount());
+      expect(URL.revokeObjectURL).toHaveBeenCalledTimes(3);
+      expect(URL.revokeObjectURL).toHaveBeenLastCalledWith("blob:frame-3");
+    } finally {
+      await act(async () => root.unmount());
+      window.goat2Host = previousHost;
+      globalThis.fetch = previousFetch;
+      URL.createObjectURL = previousCreate;
+      URL.revokeObjectURL = previousRevoke;
+    }
+  });
+
+  it("clears the last frame after three empty successful screenshot responses", async () => {
+    vi.useFakeTimers();
+    const previousHost = window.goat2Host;
+    const previousFetch = globalThis.fetch;
+    const previousCreate = URL.createObjectURL;
+    const previousRevoke = URL.revokeObjectURL;
+    window.goat2Host = { wsUrl: "ws://127.0.0.1:49201/ws", token: "tok" };
+    let calls = 0;
+    globalThis.fetch = vi.fn(async () => new Response(++calls === 1 ? new Uint8Array([1]) : new Uint8Array(), { status: 200 })) as typeof fetch;
+    URL.createObjectURL = vi.fn(() => "blob:old-frame");
+    const atRevoke: string[] = [];
+    URL.revokeObjectURL = vi.fn(() => atRevoke.push(container.querySelector("span")?.getAttribute("data-src") ?? "missing"));
+    function Probe() {
+      const frame = useLiveDeviceFrame({ deviceId: "physical", platform: "ios", physical: true }, true);
+      return <span data-src={frame?.src ?? "empty"} />;
+    }
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<Probe />));
+      expect(container.querySelector("span")?.getAttribute("data-src")).toBe("blob:old-frame");
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+      expect(container.querySelector("span")?.getAttribute("data-src")).toBe("blob:old-frame");
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+      expect(container.querySelector("span")?.getAttribute("data-src")).toBe("empty");
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:old-frame");
+      expect(atRevoke).toEqual(["empty"]);
+    } finally {
+      await act(async () => root.unmount());
+      window.goat2Host = previousHost;
+      globalThis.fetch = previousFetch;
+      URL.createObjectURL = previousCreate;
+      URL.revokeObjectURL = previousRevoke;
+    }
+  });
+
   it("aborts hung pollDeviceOnce fetches after 10s, retries cleanly, and honors outer abort on unmount", async () => {
     vi.useFakeTimers();
     const prevHost = window.goat2Host;

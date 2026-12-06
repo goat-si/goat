@@ -200,13 +200,24 @@ describe("DeviceAuthModal", () => {
       expect(document.body.textContent).toContain("Paired. Agent control is off.");
     });
 
-    // Turning Wi-Fi toggle OFF sends { enabled: false } and refreshes device list without false Paired banner.
+    // Turning Wi-Fi toggle OFF asks for confirmation first, then sends { enabled: false } and refreshes the device
+    // list without a false Paired banner.
     await act(async () => {
       wifiSwitch?.click();
     });
     expect(wifiSwitch?.getAttribute("aria-checked")).toBe("false");
     await act(async () => {
       saveWifiButton?.click();
+    });
+    const confirmAlert = document.body.querySelector<HTMLElement>('[role="alert"]');
+    expect(confirmAlert).not.toBeNull();
+    expect(wifiPayloads).toEqual([{ enabled: true }]);
+    const confirmButton = [...(confirmAlert?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
+      (btn) => btn.textContent?.trim() === "Confirm",
+    );
+    expect(confirmButton).toBeDefined();
+    await act(async () => {
+      confirmButton?.click();
     });
     await vi.waitFor(() => {
       expect(wifiPayloads).toEqual([{ enabled: true }, { enabled: false }]);
@@ -272,6 +283,17 @@ describe("DeviceAuthModal", () => {
     const connectButton = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
       (btn) => btn.textContent?.trim() === "Connect",
     )!;
+
+    // Carry the pairing host without copying the pairing port, unless the user edits it.
+    await act(async () => {
+      setInputValue(pairAddrInput, "192.168.1.42:37123");
+    });
+    expect(connectAddrInput.value).toBe("192.168.1.42:");
+    await act(async () => {
+      setInputValue(connectAddrInput, "10.0.0.5:40000");
+      setInputValue(pairAddrInput, "192.168.1.43:37123");
+    });
+    expect(connectAddrInput.value).toBe("10.0.0.5:40000");
 
     // Validation rejects invalid 6-digit code.
     await act(async () => {
@@ -469,6 +491,92 @@ describe("DeviceAuthModal", () => {
 
     act(() => root.unmount());
     container.remove();
+  });
+});
+
+describe("DeviceAuthModal management", () => {
+  it("preselects Wi-Fi paired devices, preserves USB pairing check, and toggles control both ways", async () => {
+    let allowed = false;
+    const changes: boolean[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/device/physical-ios/devices")) return Response.json({ devices: [
+        { udid: "USB-1", name: "USB phone", transport: "usb", paired_wifi: false, allow_control: false },
+        { udid: "WIFI-1", name: "Wi-Fi phone", transport: "wifi", paired_wifi: true, allow_control: allowed },
+      ] });
+      if (url.endsWith("/api/device/physical-ios/WIFI-1/control-mode")) {
+        allowed = (JSON.parse(String(init?.body)) as { allowControl: boolean }).allowControl;
+        changes.push(allowed);
+        return Response.json({});
+      }
+      return Response.json(sampleState());
+    }) as typeof fetch;
+    const container = document.createElement("div"); document.body.append(container);
+    const root = createRoot(container);
+    await act(async () => root.render(<V1Boundary><AppAtomRegistryProvider><DeviceAuthModal open onOpenChange={() => {}} environmentId={ENV_ID} state={sampleState()} canConfigure initialDeviceId="WIFI-1" /></AppAtomRegistryProvider></V1Boundary>));
+    await vi.waitFor(() => expect(document.body.querySelector<HTMLSelectElement>("select")?.value).toBe("WIFI-1"));
+    expect(document.body.textContent).toContain("Wi-Fi phone");
+    expect(document.body.textContent).toContain("Connect your device using USB.");
+    const save = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "Save Wi-Fi pairing")!;
+    expect(save.disabled).toBe(true);
+    const control = () => [...document.body.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("Control: "))!;
+    expect(control().textContent).toContain("Control: Off");
+    await act(async () => control().click());
+    await vi.waitFor(() => expect(changes).toEqual([true]));
+    await vi.waitFor(() => expect(control().textContent).toContain("Control: On"));
+    await act(async () => control().click());
+    await vi.waitFor(() => expect(changes).toEqual([true, false]));
+    act(() => root.unmount()); container.remove();
+  });
+
+  it("confirms before disabling Wi-Fi pairing", async () => {
+    const changes: unknown[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/device/physical-ios/devices")) return Response.json({ devices: [{ udid: "USB-1", name: "USB phone", transport: "usb", paired_wifi: true, allow_control: false }] });
+      if (url.endsWith("/api/device/physical-ios/USB-1/pair-wifi")) { changes.push(JSON.parse(String(init?.body))); return Response.json({}); }
+      return Response.json(sampleState());
+    }) as typeof fetch;
+    const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
+    await act(async () => root.render(<V1Boundary><AppAtomRegistryProvider><DeviceAuthModal open onOpenChange={() => {}} environmentId={ENV_ID} state={sampleState()} canConfigure /></AppAtomRegistryProvider></V1Boundary>));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("USB phone"));
+    await act(async () => document.body.querySelector<HTMLElement>('[role="switch"]')!.click());
+    await act(async () => [...document.body.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "Save Wi-Fi pairing")!.click());
+    expect(changes).toEqual([]);
+    expect(document.body.textContent).toContain("Turn off Wi-Fi pairing?");
+    await act(async () => [...document.body.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "Confirm")!.click());
+    await vi.waitFor(() => expect(changes).toEqual([{ enabled: false }]));
+    act(() => root.unmount()); container.remove();
+  });
+
+  it("refreshes periodically without overlap and stops on tab change or close", async () => {
+    let calls = 0;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/api/device/physical-ios/devices")) { calls++; return Response.json({ devices: [] }); }
+      return Response.json(sampleState());
+    }) as typeof fetch;
+    const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
+    const render = (open: boolean) => <V1Boundary><AppAtomRegistryProvider><DeviceAuthModal open={open} onOpenChange={() => {}} environmentId={ENV_ID} state={sampleState()} canConfigure /></AppAtomRegistryProvider></V1Boundary>;
+    vi.useFakeTimers();
+    await act(async () => { root.render(render(true)); await Promise.resolve(); });
+    expect(calls).toBe(1);
+    // Advance far enough for bounded discovery to repeat without waiting in real time.
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(calls).toBeGreaterThan(1);
+    expect(calls).toBeLessThanOrEqual(7);
+    const android = [...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent?.trim() === "Android")!;
+    await act(async () => android.click());
+    const afterTab = calls;
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(calls).toBe(afterTab);
+    const appleTab = [...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent?.trim() === "iPhone · iPad")!;
+    await act(async () => appleTab.click());
+    expect(calls).toBe(afterTab + 1);
+    await act(async () => root.render(render(false)));
+    const afterClose = calls;
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(calls).toBe(afterClose);
+    vi.useRealTimers(); act(() => root.unmount()); container.remove();
   });
 });
 

@@ -121,7 +121,9 @@ export interface DeviceStreamTarget {
   readonly videoOnly?: boolean;
 }
 
-export type DeviceHardwareButton = "home" | "back" | "recents" | "power" | "appSwitcher";
+// volumeUp/volumeDown reach physical iOS devices (deviceStreamSession maps them to "volume-up"/"volume-down");
+// simulator and emulator streams ignore them.
+export type DeviceHardwareButton = "home" | "back" | "recents" | "power" | "appSwitcher" | "volumeUp" | "volumeDown";
 
 const RETRY_DELAY_MS = 1_000;
 const FAST_RETRY_DELAY_MS = 100;

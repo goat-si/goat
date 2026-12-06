@@ -1816,6 +1816,7 @@ export declare const ComputerUseStatusPill: ComponentType<ComputerUseStatusPillP
 export declare const ComputerUseApprovalReceipt: ComponentType<ComputerUseApprovalReceiptProps>;
 export declare const ComputerUseEscStopHistoryLine: ComponentType<ComputerUseEscStopHistoryLineProps>;
 export declare function useEscEmergencyStop(options: UseEscEmergencyStopOptions): void;
+export declare const DeviceSystemCoordinator: ComponentType;
 export declare const ComputerUseEmergencyStopCoordinator: ComponentType;
 
 /** Fail-closed SHA-256 worktree setup-script approval card (staged for dock/settings integration). */

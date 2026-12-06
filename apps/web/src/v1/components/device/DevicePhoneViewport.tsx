@@ -89,9 +89,8 @@ export function DevicePhoneViewport(props: {
     });
   };
 
-  const pointerRect = useRef<DOMRect | null>(null);
   const point = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    const rect = pointerRect.current ?? (pointerRect.current = event.currentTarget.getBoundingClientRect());
+    const rect = event.currentTarget.getBoundingClientRect();
     return {
       x: (event.clientX - rect.left) / rect.width,
       y: (event.clientY - rect.top) / rect.height,
@@ -110,7 +109,6 @@ export function DevicePhoneViewport(props: {
           className="size-full touch-none"
           onPointerDown={(event) => {
             if (event.button !== 0) return;
-            pointerRect.current = event.currentTarget.getBoundingClientRect();
             if (!interactionRef.current?.begin(event.pointerId, point(event), event.altKey)) return;
             event.preventDefault();
             event.currentTarget.setPointerCapture(event.pointerId);
@@ -120,10 +118,9 @@ export function DevicePhoneViewport(props: {
           onPointerUp={(event) => {
             interactionRef.current?.move(event.pointerId, point(event));
             interactionRef.current?.end(event.pointerId);
-            pointerRect.current = null;
           }}
-          onPointerCancel={(event) => { interactionRef.current?.end(event.pointerId); pointerRect.current = null; }}
-          onLostPointerCapture={(event) => { interactionRef.current?.end(event.pointerId); pointerRect.current = null; }}
+          onPointerCancel={(event) => interactionRef.current?.end(event.pointerId)}
+          onLostPointerCapture={(event) => interactionRef.current?.end(event.pointerId)}
         />
       </div>
     </div>
