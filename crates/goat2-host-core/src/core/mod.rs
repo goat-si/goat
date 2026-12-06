@@ -358,6 +358,9 @@ pub struct HostOptions {
     pub cua_desk: Option<Arc<crate::cua::desk::HostDesk>>,
     /// Optional live desktop computer-use preview frames hub (`subscribe_preview_frames`).
     pub preview_frames: Option<Arc<crate::cua::live_frames::LiveFramesHub>>,
+    /// Optional live browser preview frames hub (`subscribe_preview_frames` with `surface: "browser"`).
+    /// When `None`, the host wires one automatically from its [FallbackTabPort].
+    pub browser_preview_frames: Option<Arc<crate::screen::live_frames::BrowserLiveFramesHub>>,
     /// Optional home directory override for user-global skill discovery (`~/.gemini/config/skills`,
     /// `~/.codex/skills`, `~/.claude/skills`, `~/.agents/skills`) and `~/Applications`. Defaults
     /// to [crate::skills::default_home_dir]. Tests may override to isolate from the host user's `$HOME`.
@@ -558,6 +561,7 @@ impl HostOptions {
             app_engine: None,
             cua_desk: None,
             preview_frames: None,
+            browser_preview_frames: None,
             skills_home_dir: crate::skills::default_home_dir(),
             sandbox_probe_runner: None,
             desktop_apps_provider: None,
@@ -997,6 +1001,8 @@ pub struct Inner {
     pub screen_relay: Arc<crate::screen::relay::TabRelay>,
     /// Unified tab port: desktop relay when attached, headless `@goat2/browser-helper` fallback otherwise.
     pub tab_port: Arc<crate::screen::browser_helper::FallbackTabPort>,
+    /// Live GOAT browser preview frames hub (`subscribe_preview_frames` with `surface: "browser"`).
+    pub browser_preview_frames: Arc<crate::screen::live_frames::BrowserLiveFramesHub>,
     pub approval_values: Arc<crate::secrets::approval_values::ApprovalValues>,
     pub waiters: Mutex<HashMap<ThreadId, Vec<Waiter>>>,
     /// Children started with `mode: wait` by a run, kept until the run ends: Stop or interrupt
@@ -1488,6 +1494,9 @@ impl Host {
             screen_relay.clone(),
             opts.browser_helper.clone(),
         ));
+        let browser_preview_frames = opts.browser_preview_frames.clone().unwrap_or_else(|| {
+            crate::screen::live_frames::BrowserLiveFramesHub::from_tabs(tab_port.clone())
+        });
         let mcp_servers = crate::mcp_servers::McpServerStore::open(&opts.data_dir)
             .map(Arc::new)
             .map_err(|e| {
@@ -1777,6 +1786,7 @@ impl Host {
                 sandbox_probe,
                 turn_code_task_counts: Mutex::new(HashMap::new()),
                 screen_relay,
+                browser_preview_frames,
                 tab_port,
                 approval_values: Arc::new(
                     crate::secrets::approval_values::ApprovalValues::default(),

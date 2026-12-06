@@ -4461,6 +4461,9 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribeSettings { .. }
         | Command::SubscribeUsage { .. }
         | Command::SubscribePreviewFrames { .. }
+        | Command::LiveViewTakeControl { .. }
+        | Command::LiveViewReleaseControl { .. }
+        | Command::LiveViewInput { .. }
         | Command::QueryUsage { .. }
         | Command::ClientSettingsGet { .. }
         | Command::KeybindingsGet { .. }
@@ -10650,6 +10653,12 @@ impl WsHost for Host {
 
     fn preview_frames(&self) -> Option<Arc<crate::cua::live_frames::LiveFramesHub>> {
         self.inner.opts.preview_frames.clone()
+    }
+
+    fn browser_preview_frames(
+        &self,
+    ) -> Option<Arc<crate::screen::live_frames::BrowserLiveFramesHub>> {
+        Some(self.inner.browser_preview_frames.clone())
     }
 
     fn watch_inbox(

@@ -1,8 +1,11 @@
 //! Contract round-trip and schema tests for live desktop computer-use preview frames.
 
+use goat2_contracts::screen_relay::{ScreenRelayTabId, ScreenTabRef, ScreenTabRequest};
 use goat2_contracts::{
-    ClientFrame, HostFrame, PreviewFrameEvent, PreviewFrameMime, PreviewFrameNoPicture, ThreadId,
-    limits,
+    ClientFrame, HostFrame, LiveViewControlState, LiveViewController, LiveViewHistoryDirection,
+    LiveViewInputEvent, LiveViewInputText, LiveViewKeyAction, LiveViewMouseAction,
+    LiveViewMouseButton, PreviewFrameEvent, PreviewFrameMime, PreviewFrameNoPicture,
+    PreviewFrameSurface, ThreadId, codegen, limits,
 };
 use serde_json::json;
 
@@ -12,6 +15,8 @@ fn subscribe_preview_frames_round_trips_and_rejects_null_optionals() {
         sub_id: "pf-1".into(),
         thread_id: ThreadId::new("t-1"),
         machine: None,
+        surface: None,
+        tab_id: None,
         bundle_id: Some("com.apple.Notes".into()),
         target: Some("Notes".into()),
         max_width: Some(limits::PREVIEW_FRAME_MAX_WIDTH),
@@ -45,6 +50,8 @@ fn subscribe_preview_frames_round_trips_and_rejects_null_optionals() {
             sub_id: "pf-min".into(),
             thread_id: ThreadId::new("t-1"),
             machine: None,
+            surface: None,
+            tab_id: None,
             bundle_id: None,
             target: None,
             max_width: None,
@@ -52,8 +59,67 @@ fn subscribe_preview_frames_round_trips_and_rejects_null_optionals() {
         }
     );
 
+    // Browser live-view subscription with surface, tabId, interactive maxWidth <= 960, and
+    // browser frameIntervalMs down to PREVIEW_FRAME_BROWSER_MIN_INTERVAL_MS (100 ms).
+    let browser_sub = ClientFrame::SubscribePreviewFrames {
+        sub_id: "pf-browser".into(),
+        thread_id: ThreadId::new("t-1"),
+        machine: None,
+        surface: Some(PreviewFrameSurface::Browser),
+        tab_id: Some(ScreenRelayTabId::new("tab-7").expect("tab id")),
+        bundle_id: None,
+        target: None,
+        max_width: Some(limits::PREVIEW_FRAME_BROWSER_MAX_WIDTH),
+        frame_interval_ms: Some(limits::PREVIEW_FRAME_BROWSER_MIN_INTERVAL_MS),
+    };
+    let browser_wire = serde_json::to_value(&browser_sub).expect("serialize browser sub");
+    assert_eq!(
+        browser_wire,
+        json!({
+            "type": "subscribe_preview_frames",
+            "subId": "pf-browser",
+            "threadId": "t-1",
+            "surface": "browser",
+            "tabId": "tab-7",
+            "maxWidth": 960,
+            "frameIntervalMs": 100
+        })
+    );
+    let client_validator =
+        jsonschema::validator_for(&codegen::schema_value::<ClientFrame>()).expect("client schema");
+    assert!(client_validator.is_valid(&browser_wire));
+    assert!(client_validator.is_valid(&json!({
+        "type": "subscribe_preview_frames",
+        "subId": "pf-browser-default",
+        "threadId": "t-1",
+        "surface": "browser",
+        "tabId": "tab-7",
+        "maxWidth": 720,
+        "frameIntervalMs": 250
+    })));
+    assert!(!client_validator.is_valid(&json!({
+        "type": "subscribe_preview_frames",
+        "subId": "pf-browser-too-fast",
+        "threadId": "t-1",
+        "surface": "browser",
+        "frameIntervalMs": 99
+    })));
+    assert!(!client_validator.is_valid(&json!({
+        "type": "subscribe_preview_frames",
+        "subId": "pf-browser-too-slow",
+        "threadId": "t-1",
+        "surface": "browser",
+        "frameIntervalMs": 60001
+    })));
+    assert_eq!(
+        serde_json::from_value::<ClientFrame>(browser_wire).expect("deserialize browser sub"),
+        browser_sub
+    );
+
     // Absent-only optional fields reject explicit null.
     for key in [
+        "surface",
+        "tabId",
         "bundleId",
         "target",
         "maxWidth",
@@ -99,6 +165,8 @@ fn preview_frame_host_events_match_v1_wire_shapes() {
             seq: 7,
             width: 480,
             height: 300,
+            viewport_width: None,
+            viewport_height: None,
             mime: PreviewFrameMime::ImageJpeg,
             data: "/9j/4AAQ".into(),
             captured_at: Some(1_700_000_000_000),
@@ -175,4 +243,213 @@ fn preview_frame_host_events_match_v1_wire_shapes() {
             "event.{key}: null must be rejected"
         );
     }
+}
+
+#[test]
+fn screen_tab_live_frame_round_trips_and_matches_schema() {
+    let req = ScreenTabRequest::LiveFrame {
+        tab_ref: ScreenTabRef {
+            thread_id: ThreadId::new("env:t-1"),
+            tab_id: ScreenRelayTabId::new("tab-1").expect("tab id"),
+            generation: 2,
+        },
+        max_width: Some(limits::PREVIEW_FRAME_BROWSER_MAX_WIDTH),
+        quality: Some(72),
+        allow_human_owner: Some(false),
+    };
+    let wire = serde_json::to_value(&req).expect("serialize live_frame");
+    assert_eq!(
+        wire,
+        json!({
+            "op": "live_frame",
+            "tabRef": { "threadId": "env:t-1", "tabId": "tab-1", "generation": 2 },
+            "maxWidth": 960,
+            "quality": 72,
+            "allowHumanOwner": false
+        })
+    );
+    let back: ScreenTabRequest = serde_json::from_value(wire).expect("deserialize live_frame");
+    assert_eq!(back, req);
+
+    // Explicit null on optional live_frame fields must be rejected.
+    for key in ["maxWidth", "quality", "allowHumanOwner"] {
+        let mut bad = json!({
+            "op": "live_frame",
+            "tabRef": { "threadId": "env:t-1", "tabId": "tab-1", "generation": 2 }
+        });
+        bad[key] = serde_json::Value::Null;
+        assert!(
+            serde_json::from_value::<ScreenTabRequest>(bad).is_err(),
+            "{key}: null must be rejected"
+        );
+    }
+}
+
+#[test]
+fn live_view_control_and_input_round_trip_redact_debug_and_validate_bounds() {
+    let client_validator =
+        jsonschema::validator_for(&codegen::schema_value::<ClientFrame>()).expect("client schema");
+    let host_validator =
+        jsonschema::validator_for(&codegen::schema_value::<HostFrame>()).expect("host schema");
+
+    let take = ClientFrame::LiveViewTakeControl {
+        req_id: "req-1".into(),
+        client_request_id: "cr-1".into(),
+        thread_id: ThreadId::new("t-1"),
+        machine: None,
+        surface: PreviewFrameSurface::Browser,
+        tab_id: Some(ScreenRelayTabId::new("tab-7").expect("tab id")),
+    };
+    let take_wire = serde_json::to_value(&take).expect("serialize take");
+    assert!(client_validator.is_valid(&take_wire));
+    assert_eq!(
+        serde_json::from_value::<ClientFrame>(take_wire).expect("round-trip take"),
+        take
+    );
+
+    let release = ClientFrame::LiveViewReleaseControl {
+        req_id: "req-2".into(),
+        client_request_id: "cr-2".into(),
+        thread_id: ThreadId::new("t-1"),
+        machine: None,
+        surface: PreviewFrameSurface::Browser,
+        tab_id: Some(ScreenRelayTabId::new("tab-7").expect("tab id")),
+    };
+    let rel_wire = serde_json::to_value(&release).expect("serialize release");
+    assert!(client_validator.is_valid(&rel_wire));
+    assert_eq!(
+        serde_json::from_value::<ClientFrame>(rel_wire).expect("round-trip release"),
+        release
+    );
+
+    let secret_text = LiveViewInputText::new("my-super-secret-passphrase").expect("valid text");
+    let debug_out = format!("{secret_text:?}");
+    assert!(
+        !debug_out.contains("my-super-secret-passphrase"),
+        "LiveViewInputText Debug must redact user keystrokes: {debug_out}"
+    );
+
+    let events = [
+        LiveViewInputEvent::Mouse {
+            action: LiveViewMouseAction::Down,
+            x: 100,
+            y: 220,
+            button: LiveViewMouseButton::Left,
+            buttons: 1,
+            click_count: 1,
+            modifiers: 0,
+        },
+        LiveViewInputEvent::Wheel {
+            x: 100,
+            y: 220,
+            delta_x: 0,
+            delta_y: 120,
+            modifiers: 0,
+        },
+        LiveViewInputEvent::Key {
+            action: LiveViewKeyAction::Down,
+            key: "Enter".into(),
+            code: "Enter".into(),
+            key_code: Some(13),
+            text: Some(LiveViewInputText::new("\r").expect("enter")),
+            modifiers: 0,
+        },
+        LiveViewInputEvent::Text { text: secret_text },
+        LiveViewInputEvent::Probe { x: 100, y: 220 },
+        LiveViewInputEvent::History {
+            direction: LiveViewHistoryDirection::Back,
+        },
+        LiveViewInputEvent::Reload {
+            ignore_cache: Some(false),
+        },
+    ];
+    for event in events {
+        let frame = ClientFrame::LiveViewInput {
+            req_id: "req-in".into(),
+            thread_id: ThreadId::new("t-1"),
+            machine: None,
+            surface: PreviewFrameSurface::Browser,
+            tab_id: Some(ScreenRelayTabId::new("tab-7").expect("tab id")),
+            event: event.clone(),
+        };
+        let wire = serde_json::to_value(&frame).expect("serialize live_view_input");
+        assert!(client_validator.is_valid(&wire), "schema rejected: {wire}");
+        assert_eq!(
+            serde_json::from_value::<ClientFrame>(wire).expect("round-trip live_view_input"),
+            frame
+        );
+        let tab_req = ScreenTabRequest::HumanInput {
+            tab_ref: ScreenTabRef {
+                thread_id: ThreadId::new("env:t-1"),
+                tab_id: ScreenRelayTabId::new("tab-7").expect("tab id"),
+                generation: 1,
+            },
+            event,
+        };
+        let tab_wire = serde_json::to_value(&tab_req).expect("serialize human_input");
+        assert_eq!(
+            serde_json::from_value::<ScreenTabRequest>(tab_wire).expect("round-trip human_input"),
+            tab_req
+        );
+    }
+
+    // Key events must ALSO redact key/code/text in Debug output (Rule 1).
+    let secret_key = LiveViewInputEvent::Key {
+        action: LiveViewKeyAction::Down,
+        key: "S".into(),
+        code: "KeyS".into(),
+        key_code: Some(83),
+        text: Some(LiveViewInputText::new("S").expect("key text")),
+        modifiers: 8,
+    };
+    let key_dbg = format!("{secret_key:?}");
+    assert!(!key_dbg.contains("KeyS"));
+    assert!(!key_dbg.contains("\"S\""));
+    assert!(key_dbg.contains("<redacted>"));
+
+    // Reject out-of-bounds coords, invalid modifiers/buttons/clickCount/keyCode/viewport, closed machine, and empty text.
+    for bad in [
+        json!({"type":"live_view_input","reqId":"r","threadId":"t","surface":"browser","event":{"type":"probe","x":-1,"y":10}}),
+        json!({"type":"live_view_input","reqId":"r","threadId":"t","surface":"browser","event":{"type":"probe","x":20000,"y":10}}),
+        json!({"type":"live_view_input","reqId":"r","threadId":"t","surface":"browser","event":{"type":"mouse","action":"down","x":10,"y":10,"button":"left","buttons":8,"clickCount":1,"modifiers":0}}),
+        json!({"type":"live_view_input","reqId":"r","threadId":"t","surface":"browser","event":{"type":"mouse","action":"down","x":10,"y":10,"button":"left","buttons":1,"clickCount":11,"modifiers":0}}),
+        json!({"type":"live_view_input","reqId":"r","threadId":"t","surface":"browser","event":{"type":"key","action":"down","key":"a","code":"KeyA","keyCode":65536,"modifiers":0}}),
+        json!({"type":"live_view_input","reqId":"r","threadId":"t","surface":"browser","event":{"type":"key","action":"down","key":"a","code":"KeyA","modifiers":16}}),
+        json!({"type":"live_view_input","reqId":"r","threadId":"t","surface":"browser","event":{"type":"text","text":""}}),
+        json!({"type":"live_view_take_control","reqId":"r","clientRequestId":"c","threadId":"t","surface":"browser","machine":{"nodeId":"n1","extra":true}}),
+    ] {
+        assert!(
+            serde_json::from_value::<ClientFrame>(bad.clone()).is_err(),
+            "expected invalid live_view_input to fail: {bad}"
+        );
+    }
+    for bad_host in [
+        json!({"type":"live_view_control_changed","control":{"threadId":"t","surface":"browser","controller":"you","canOperate":true,"generation":1,"viewportWidth":0}}),
+        json!({"type":"live_view_control_changed","control":{"threadId":"t","surface":"browser","controller":"you","canOperate":true,"generation":1,"viewportHeight":16385}}),
+        json!({"type":"preview_frame","subId":"pf","threadId":"t","event":{"type":"frame","seq":1,"width":320,"height":200,"viewportWidth":0,"mime":"image/jpeg","data":"/9j/4AAQ"}}),
+    ] {
+        assert!(
+            serde_json::from_value::<HostFrame>(bad_host.clone()).is_err(),
+            "expected invalid host viewport bounds to fail: {bad_host}"
+        );
+    }
+
+    let changed = HostFrame::LiveViewControlChanged {
+        control: LiveViewControlState {
+            thread_id: ThreadId::new("t-1"),
+            surface: PreviewFrameSurface::Browser,
+            tab_id: Some(ScreenRelayTabId::new("tab-7").expect("tab id")),
+            controller: LiveViewController::You,
+            can_operate: true,
+            generation: 3,
+            viewport_width: Some(1280),
+            viewport_height: Some(800),
+        },
+    };
+    let changed_wire = serde_json::to_value(&changed).expect("serialize control changed");
+    assert!(host_validator.is_valid(&changed_wire));
+    assert_eq!(
+        serde_json::from_value::<HostFrame>(changed_wire).expect("round-trip control changed"),
+        changed
+    );
 }

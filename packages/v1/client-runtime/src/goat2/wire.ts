@@ -57,6 +57,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   item_started: true,
   keybindings_updated: true,
   launch_fold: true,
+  live_view_control_changed: true,
   memory_status: true,
   mesh_hello: true,
   page: true,

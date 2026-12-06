@@ -493,6 +493,13 @@ pub trait WsHost: Send + Sync + 'static {
     fn preview_frames(&self) -> Option<Arc<crate::cua::live_frames::LiveFramesHub>> {
         None
     }
+    /// Live GOAT browser preview frames hub (`subscribe_preview_frames` with `surface: "browser"`);
+    /// `None` when live browser frame capture is not wired on this host.
+    fn browser_preview_frames(
+        &self,
+    ) -> Option<Arc<crate::screen::live_frames::BrowserLiveFramesHub>> {
+        None
+    }
     /// The host's terminals (lane P3-T); `None` = this host serves no terminal frames.
     fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
         None

@@ -1415,6 +1415,42 @@ export const client_frame__list_secrets = {
   "type": "list_secrets"
 } satisfies ClientFrame;
 
+export const client_frame__live_view_input = {
+  "event": {
+    "action": "down",
+    "button": "left",
+    "buttons": 1,
+    "clickCount": 1,
+    "modifiers": 0,
+    "type": "mouse",
+    "x": 120,
+    "y": 240
+  },
+  "reqId": "req-in-1",
+  "surface": "browser",
+  "tabId": "tab-7",
+  "threadId": "t-1",
+  "type": "live_view_input"
+} satisfies ClientFrame;
+
+export const client_frame__live_view_release_control = {
+  "clientRequestId": "lvc-rel-1",
+  "reqId": "req-rel-1",
+  "surface": "browser",
+  "tabId": "tab-7",
+  "threadId": "t-1",
+  "type": "live_view_release_control"
+} satisfies ClientFrame;
+
+export const client_frame__live_view_take_control = {
+  "clientRequestId": "lvc-take-1",
+  "reqId": "req-take-1",
+  "surface": "browser",
+  "tabId": "tab-7",
+  "threadId": "t-1",
+  "type": "live_view_take_control"
+} satisfies ClientFrame;
+
 export const client_frame__locate_thread = {
   "clientRequestId": "locate-1",
   "reqId": "r",
@@ -6397,6 +6433,20 @@ export const host_frame__launch_fold_cleared = {
   },
   "subId": "cards",
   "type": "launch_fold"
+} satisfies HostFrame;
+
+export const host_frame__live_view_control_changed = {
+  "control": {
+    "canOperate": true,
+    "controller": "you",
+    "generation": 2,
+    "surface": "browser",
+    "tabId": "tab-7",
+    "threadId": "t-1",
+    "viewportHeight": 800,
+    "viewportWidth": 1280
+  },
+  "type": "live_view_control_changed"
 } satisfies HostFrame;
 
 export const host_frame__memory_status = {

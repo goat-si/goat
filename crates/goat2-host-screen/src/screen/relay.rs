@@ -307,6 +307,26 @@ pub struct TabOwner {
     controller: Option<ScreenTabController>,
 }
 
+#[cfg(test)]
+impl TabOwner {
+    pub(crate) fn for_test(
+        tab_ref: ScreenTabRef,
+        owner: BrowserTabOwner,
+        sequence: u64,
+        closed: bool,
+    ) -> Self {
+        Self {
+            tab_ref,
+            owner,
+            sequence,
+            closed,
+            title: None,
+            url: None,
+            controller: None,
+        }
+    }
+}
+
 impl State {
     fn learn(&mut self, tab: &ScreenTabRef, closed: bool) {
         let key = tab_key(tab);
@@ -378,6 +398,10 @@ pub struct TabRelay {
     environment: OnceLock<String>,
     state: Arc<Mutex<State>>,
     owners_tx: tokio::sync::broadcast::Sender<TabOwner>,
+    /// Synchronous gate-generation signal bumped immediately on local human takeover, tab close,
+    /// or indeterminate owner transitions so mid-flight/queued live browser JPEGs are fenced
+    /// without waiting for an async broadcast consumer.
+    live_frames_signal: OnceLock<Arc<super::live_frames::LiveStateSignal>>,
 }
 
 impl std::fmt::Debug for TabRelay {
@@ -419,6 +443,10 @@ fn request_tab(request: &ScreenTabRequest) -> Option<&ScreenTabRef> {
         | ScreenTabRequest::SelectText { tab_ref, .. }
         | ScreenTabRequest::VerifyState { tab_ref, .. }
         | ScreenTabRequest::Screenshot { tab_ref, .. }
+        | ScreenTabRequest::LiveFrame { tab_ref, .. }
+        | ScreenTabRequest::HumanTakeControl { tab_ref }
+        | ScreenTabRequest::HumanReleaseControl { tab_ref }
+        | ScreenTabRequest::HumanInput { tab_ref, .. }
         | ScreenTabRequest::Claim { tab_ref }
         | ScreenTabRequest::Keep { tab_ref, .. }
         | ScreenTabRequest::Reload { tab_ref, .. }
@@ -520,6 +548,11 @@ impl TabRelay {
         }
     }
 
+    /// Attaches the browser live-frames synchronous gate signal (called by [BrowserLiveFramesHub]).
+    pub fn set_live_frames_signal(&self, signal: Arc<super::live_frames::LiveStateSignal>) {
+        let _ = self.live_frames_signal.set(signal);
+    }
+
     /// A relay that takes attachments (tests, and the switch on).
     pub fn with_credential(credential: String) -> Self {
         Self {
@@ -534,6 +567,7 @@ impl TabRelay {
             environment: OnceLock::new(),
             state: Arc::default(),
             owners_tx: tokio::sync::broadcast::channel(4096).0,
+            live_frames_signal: OnceLock::new(),
         }
     }
 
@@ -721,6 +755,15 @@ impl TabRelay {
             title,
             url,
         };
+        if (closed
+            || matches!(
+                record.owner,
+                BrowserTabOwner::Person | BrowserTabOwner::Indeterminate
+            ))
+            && let Some(signal) = self.live_frames_signal.get()
+        {
+            signal.bump();
+        }
         if closed {
             let _ = self.owners_tx.send(record);
             state.owners.remove(&key);
@@ -747,6 +790,11 @@ impl TabRelay {
                 None,
             );
         }
+    }
+
+    /// Subscribes to all desktop tab ownership/close transitions host-wide.
+    pub fn subscribe_owners(&self) -> tokio::sync::broadcast::Receiver<TabOwner> {
+        self.owners_tx.subscribe()
     }
 
     /// Atomically subscribe and get the current records for a thread.

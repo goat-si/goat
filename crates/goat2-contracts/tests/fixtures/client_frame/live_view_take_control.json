@@ -1,0 +1,8 @@
+{
+  "clientRequestId": "lvc-take-1",
+  "reqId": "req-take-1",
+  "surface": "browser",
+  "tabId": "tab-7",
+  "threadId": "t-1",
+  "type": "live_view_take_control"
+}

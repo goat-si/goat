@@ -620,6 +620,15 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ThreadDeleteReceipt>(&cfg)?;
         export::<PreviewFrameEvent>(&cfg)?;
         export::<PreviewFrameNoPicture>(&cfg)?;
+        export::<PreviewFrameSurface>(&cfg)?;
+        export::<LiveViewController>(&cfg)?;
+        export::<LiveViewMouseAction>(&cfg)?;
+        export::<LiveViewMouseButton>(&cfg)?;
+        export::<LiveViewKeyAction>(&cfg)?;
+        export::<LiveViewHistoryDirection>(&cfg)?;
+        export::<LiveViewInputEvent>(&cfg)?;
+        export::<LiveViewControlState>(&cfg)?;
+        export::<LiveViewInputAck>(&cfg)?;
         export::<DevImportStatus>(&cfg)?;
         export::<DevImportSectionStatus>(&cfg)?;
         export::<DevImportReport>(&cfg)?;
@@ -763,7 +772,9 @@ pub fn render_limits() -> String {
         MEMORY_HISTORY_GLOBAL_MAX_BYTES,
         PREVIEW_FRAME_MIN_WIDTH,
         PREVIEW_FRAME_MAX_WIDTH,
+        PREVIEW_FRAME_BROWSER_MAX_WIDTH,
         PREVIEW_FRAME_MIN_INTERVAL_MS,
+        PREVIEW_FRAME_BROWSER_MIN_INTERVAL_MS,
         PREVIEW_FRAME_MAX_BYTES,
         PREVIEW_FRAME_STALE_MS,
         WIDGET_STREAM_MAX_BYTES,

@@ -206,6 +206,7 @@ export const createPreviewManager = (
     tabs: {
       state: (tabId) => store.get().get(tabId) ?? null,
       subscribe: (listener) => store.subscribe(listener),
+      noteRemoteInput: (tabId, echo) => input.noteRemoteInput(tabId, echo),
       navigate: (tabId, url, deadlineAt) => tabs.navigate(tabId, url, deadlineAt),
       goBack: async (tabId, deadlineAt) => void (await tabs.goBack(tabId, deadlineAt)),
       goForward: async (tabId, deadlineAt) => void (await tabs.goForward(tabId, deadlineAt)),

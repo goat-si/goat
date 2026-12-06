@@ -70,7 +70,10 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::SubscribeVcsBranch { machine, .. }
         | ClientFrame::VcsRefreshUpstream { machine, .. }
         | ClientFrame::RescanGlobalSkills { machine, .. }
-        | ClientFrame::SubscribePreviewFrames { machine, .. } => {
+        | ClientFrame::SubscribePreviewFrames { machine, .. }
+        | ClientFrame::LiveViewTakeControl { machine, .. }
+        | ClientFrame::LiveViewReleaseControl { machine, .. }
+        | ClientFrame::LiveViewInput { machine, .. } => {
             *machine = None;
             true
         }
@@ -87,6 +90,9 @@ pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::TerminalRestart { .. }
             | ClientFrame::TerminalInput { .. }
             | ClientFrame::TerminalResize { .. }
+            | ClientFrame::LiveViewTakeControl { .. }
+            | ClientFrame::LiveViewReleaseControl { .. }
+            | ClientFrame::LiveViewInput { .. }
             | ClientFrame::PullRequestRunAction { .. }
             | ClientFrame::PullRequestUpdate { .. }
             | ClientFrame::PullRequestComment { .. }

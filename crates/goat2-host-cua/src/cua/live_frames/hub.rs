@@ -2,13 +2,20 @@
 //! helper command loop.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use goat2_contracts::{PreviewFrameEvent, PreviewFrameNoPicture, limits};
+use goat2_contracts::{
+    LiveViewControlState, LiveViewController, LiveViewInputAck, LiveViewInputEvent,
+    PreviewFrameEvent, PreviewFrameNoPicture, PreviewFrameSurface, ThreadId, limits,
+};
+use goat2_host_screen::screen::live_control::{
+    ControlAlive, ControlRevokedCallback, LiveViewControlError,
+};
 use tokio::sync::{Notify, mpsc};
 
+use super::super::live_control::DesktopLiveControl;
 use super::super::private_mode::DisplayMaskPolicy;
 use super::{
     CaptureTarget, FrameCaptureSource, FrameGate, HelperFrameMessage, LiveControlProvider,
@@ -16,43 +23,7 @@ use super::{
     plan_frames,
 };
 
-/// Synchronous control-state generation fence shared between `CuaAppEngine`/`HostDesk`,
-/// `LiveFramesHub`, and WebSocket preview-frame slots.
-///
-/// Every control-state mutation (stop, pause, revoke, mode change, session lock, activity expiry)
-/// calls [LiveStateSignal::bump], which synchronously increments `gen` before notifying waiters.
-/// Both `LiveFramesHub::deliver` and the WebSocket writer compare a frame's stamped generation
-/// against `generation()` before emitting pixels, preventing any stale JPEG from passing after a
-/// gate closure even before the async reconcile loop finishes.
-#[derive(Default)]
-pub struct LiveStateSignal {
-    generation: AtomicU64,
-    notify: Notify,
-}
-
-impl LiveStateSignal {
-    pub fn new() -> Arc<Self> {
-        Arc::new(Self::default())
-    }
-
-    /// Synchronously advances the gate generation and wakes all waiters.
-    pub fn bump(&self) -> u64 {
-        let next = self
-            .generation
-            .fetch_add(1, Ordering::AcqRel)
-            .saturating_add(1);
-        self.notify.notify_waiters();
-        next
-    }
-
-    pub fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Acquire)
-    }
-
-    pub fn notified(&self) -> tokio::sync::futures::Notified<'_> {
-        self.notify.notified()
-    }
-}
+pub use goat2_host_screen::screen::live_frames::LiveStateSignal;
 
 struct ViewerQueueState {
     /// True once `Private` has been published into this queue and has NOT yet been handed off to
@@ -203,6 +174,7 @@ pub struct LiveFramesHub {
     state: Arc<Mutex<HubState>>,
     provider: Arc<dyn LiveControlProvider>,
     source: Arc<dyn FrameCaptureSource>,
+    control: Option<Arc<DesktopLiveControl>>,
     state_signal: Arc<LiveStateSignal>,
     wake: Arc<Notify>,
     source_wake: Arc<Notify>,
@@ -313,6 +285,14 @@ impl LiveFramesHub {
         provider: Arc<dyn LiveControlProvider>,
         source: Arc<dyn FrameCaptureSource>,
     ) -> Arc<Self> {
+        Self::with_control(provider, source, None)
+    }
+
+    pub fn with_control(
+        provider: Arc<dyn LiveControlProvider>,
+        source: Arc<dyn FrameCaptureSource>,
+        control: Option<Arc<DesktopLiveControl>>,
+    ) -> Arc<Self> {
         let (frame_tx, frame_rx) = mpsc::unbounded_channel();
         let state_signal = provider.state_signal();
         let hub = Arc::new(Self {
@@ -330,6 +310,7 @@ impl LiveFramesHub {
             })),
             provider,
             source,
+            control,
             state_signal: state_signal.clone(),
             wake: Arc::new(Notify::new()),
             source_wake: Arc::new(Notify::new()),
@@ -578,9 +559,13 @@ impl LiveFramesHub {
         let mut gates = BTreeMap::new();
         let mut asks = BTreeMap::new();
         let mut desired_private_mode = false;
+        let mut closed_threads: Vec<ThreadId> = Vec::new();
         for (key, (watch, viewer_asks)) in &watches_by_key {
             let (gate, private_mode) = self.gate_for(watch).await;
             desired_private_mode |= private_mode;
+            if matches!(gate, FrameGate::Closed(_)) && !closed_threads.contains(&watch.thread_id) {
+                closed_threads.push(watch.thread_id.clone());
+            }
             gates.insert(key.clone(), gate);
             asks.insert(key.clone(), viewer_asks.clone());
         }
@@ -661,6 +646,13 @@ impl LiveFramesHub {
             })
         };
 
+        // Privacy Rule 4: any closed gate in `reconcile` must synchronously revoke active desktop
+        // takeover leases even before any helper frame arrives (outside `self.state.lock()`).
+        if let Some(ctrl) = &self.control {
+            for tid in &closed_threads {
+                ctrl.state().revoke_thread(tid);
+            }
+        }
         if let Some(cmd) = pending_cmd {
             self.source.cancel_pending();
             *self.pending_source_cmd.lock().expect("pending source cmd") = Some(cmd);
@@ -676,19 +668,34 @@ impl LiveFramesHub {
         let (msg_frames_id, key) = match &msg {
             HelperFrameMessage::SourceExited { frames_id } => {
                 let current_gen = self.state_signal.generation();
-                let mut st = self.state.lock().expect("live frames hub state");
-                if st.active_frames_id != *frames_id || st.active_targets.is_empty() {
-                    return;
-                }
-                st.active_frames_id = st.active_frames_id.saturating_add(1);
-                st.next_frame_at.clear();
-                st.needs_retry = true;
-                let active_keys: Vec<String> =
-                    st.active_targets.iter().map(|t| t.key.clone()).collect();
-                for entry in st.viewers.values_mut() {
-                    let key = entry.watch.key();
-                    if active_keys.contains(&key) {
-                        entry.send_unavailable(PreviewFrameNoPicture::CaptureFailed, current_gen);
+                let exited_threads = {
+                    let mut st = self.state.lock().expect("live frames hub state");
+                    if st.active_frames_id != *frames_id || st.active_targets.is_empty() {
+                        return;
+                    }
+                    st.active_frames_id = st.active_frames_id.saturating_add(1);
+                    st.next_frame_at.clear();
+                    st.needs_retry = true;
+                    let active_keys: Vec<String> =
+                        st.active_targets.iter().map(|t| t.key.clone()).collect();
+                    let mut threads: Vec<ThreadId> = Vec::new();
+                    for entry in st.viewers.values_mut() {
+                        let key = entry.watch.key();
+                        if active_keys.contains(&key) {
+                            entry.send_unavailable(
+                                PreviewFrameNoPicture::CaptureFailed,
+                                current_gen,
+                            );
+                            if !threads.contains(&entry.watch.thread_id) {
+                                threads.push(entry.watch.thread_id.clone());
+                            }
+                        }
+                    }
+                    threads
+                };
+                if let Some(ctrl) = &self.control {
+                    for tid in &exited_threads {
+                        ctrl.state().revoke_thread(tid);
                     }
                 }
                 return;
@@ -732,6 +739,9 @@ impl LiveFramesHub {
                         }
                     }
                     drop(st);
+                    if let Some(ctrl) = &self.control {
+                        ctrl.state().revoke_thread(&sample_watch.thread_id);
+                    }
                     self.wake.notify_one();
                 }
                 FrameGate::Open { .. } => {
@@ -739,6 +749,12 @@ impl LiveFramesHub {
                 }
             }
             return;
+        };
+
+        let viewport_size = if matches!(event, PreviewFrameEvent::Frame { .. }) {
+            self.provider.target_viewport_size(&sample_watch)
+        } else {
+            None
         };
 
         let mut st = self.state.lock().expect("live frames hub state");
@@ -749,7 +765,13 @@ impl LiveFramesHub {
             self.wake.notify_one();
             return;
         }
-        if let PreviewFrameEvent::Frame { ref mut seq, .. } = event {
+        if let PreviewFrameEvent::Frame {
+            ref mut seq,
+            ref mut viewport_width,
+            ref mut viewport_height,
+            ..
+        } = event
+        {
             let interval_ms = st
                 .active_targets
                 .iter()
@@ -771,8 +793,13 @@ impl LiveFramesHub {
                 .saturating_add(1);
             st.frame_seq.insert(key.clone(), next_seq);
             *seq = next_seq;
+            if let Some((vw, vh)) = viewport_size {
+                *viewport_width = Some(vw);
+                *viewport_height = Some(vh);
+            }
         }
 
+        let mut revoke_for_unavail = false;
         let event_gen = match &event {
             PreviewFrameEvent::Frame { .. } => {
                 st.last_helper_unavailable.remove(&key);
@@ -780,6 +807,7 @@ impl LiveFramesHub {
             }
             PreviewFrameEvent::Unavailable { reason } => {
                 st.last_helper_unavailable.insert(key.clone(), *reason);
+                revoke_for_unavail = true;
                 if *reason == PreviewFrameNoPicture::Private {
                     // Helper-detected privacy (live private browsing title or focused secure field)
                     // synchronously advances the shared fence so any queued or stalled in-flight
@@ -803,6 +831,88 @@ impl LiveFramesHub {
                 }
             }
         }
+        drop(st);
+        if revoke_for_unavail && let Some(ctrl) = &self.control {
+            ctrl.state().revoke_thread(&sample_watch.thread_id);
+        }
+    }
+
+    pub async fn take_control(
+        &self,
+        conn_id: u64,
+        alive: ControlAlive,
+        thread_id: &ThreadId,
+        on_revoked: ControlRevokedCallback,
+    ) -> Result<LiveViewControlState, LiveViewControlError> {
+        let Some(ctrl) = &self.control else {
+            return Err(LiveViewControlError::new(
+                "not_available",
+                "Desktop computer-use interactive takeover is not available on this host.",
+            ));
+        };
+        ctrl.take_control(conn_id, alive, thread_id, on_revoked)
+            .await
+    }
+
+    pub async fn release_control(
+        &self,
+        conn_id: u64,
+        thread_id: &ThreadId,
+    ) -> Result<LiveViewControlState, LiveViewControlError> {
+        let Some(ctrl) = &self.control else {
+            return Ok(LiveViewControlState {
+                thread_id: thread_id.clone(),
+                surface: PreviewFrameSurface::Desktop,
+                tab_id: None,
+                controller: LiveViewController::None,
+                can_operate: false,
+                generation: 0,
+                viewport_width: None,
+                viewport_height: None,
+            });
+        };
+        ctrl.release_control(conn_id, thread_id).await
+    }
+
+    pub fn release_thread_for_connection(
+        &self,
+        conn_id: u64,
+        thread_id: &ThreadId,
+    ) -> LiveViewControlState {
+        match &self.control {
+            Some(ctrl) => ctrl.release_thread_for_connection(conn_id, thread_id),
+            None => LiveViewControlState {
+                thread_id: thread_id.clone(),
+                surface: PreviewFrameSurface::Desktop,
+                tab_id: None,
+                controller: LiveViewController::None,
+                can_operate: false,
+                generation: 0,
+                viewport_width: None,
+                viewport_height: None,
+            },
+        }
+    }
+
+    pub fn release_all_for_connection(&self, conn_id: u64) {
+        if let Some(ctrl) = &self.control {
+            ctrl.release_all_for_connection(conn_id);
+        }
+    }
+
+    pub async fn send_input(
+        &self,
+        conn_id: u64,
+        thread_id: &ThreadId,
+        event: LiveViewInputEvent,
+    ) -> Result<LiveViewInputAck, LiveViewControlError> {
+        let Some(ctrl) = &self.control else {
+            return Err(LiveViewControlError::new(
+                "not_available",
+                "Desktop computer-use interactive input is not available on this host.",
+            ));
+        };
+        ctrl.send_input(conn_id, thread_id, event).await
     }
 }
 

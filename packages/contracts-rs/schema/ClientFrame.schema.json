@@ -1042,6 +1042,278 @@
       ],
       "type": "object"
     },
+    "LiveViewHistoryDirection": {
+      "description": "Browser history step direction for paired-person live-view control.",
+      "enum": [
+        "back",
+        "forward"
+      ],
+      "type": "string"
+    },
+    "LiveViewInputEvent": {
+      "description": "One paired-person interactive input event dispatched while holding an active live-view takeover\nlease. Ported from GOAT 1 `PreviewStreamInput` (`serverBrowserStream.ts:88-129`) minus URL\nnavigation (Rule 6 keeps URL/title off phone browser live view).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "$ref": "#/$defs/LiveViewMouseAction"
+            },
+            "button": {
+              "$ref": "#/$defs/LiveViewMouseButton"
+            },
+            "buttons": {
+              "format": "uint8",
+              "maximum": 7,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "clickCount": {
+              "format": "uint8",
+              "maximum": 10,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "modifiers": {
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "mouse",
+              "type": "string"
+            },
+            "x": {
+              "format": "int32",
+              "maximum": 16384,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "y": {
+              "format": "int32",
+              "maximum": 16384,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "action",
+            "x",
+            "y",
+            "button",
+            "buttons",
+            "clickCount",
+            "modifiers"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "deltaX": {
+              "format": "int32",
+              "maximum": 32768,
+              "minimum": -32768,
+              "type": "integer"
+            },
+            "deltaY": {
+              "format": "int32",
+              "maximum": 32768,
+              "minimum": -32768,
+              "type": "integer"
+            },
+            "modifiers": {
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "wheel",
+              "type": "string"
+            },
+            "x": {
+              "format": "int32",
+              "maximum": 16384,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "y": {
+              "format": "int32",
+              "maximum": 16384,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "x",
+            "y",
+            "deltaX",
+            "deltaY",
+            "modifiers"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "$ref": "#/$defs/LiveViewKeyAction"
+            },
+            "code": {
+              "maxLength": 64,
+              "type": "string"
+            },
+            "key": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            "keyCode": {
+              "format": "uint32",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "modifiers": {
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "text": {
+              "$ref": "#/$defs/LiveViewInputText"
+            },
+            "type": {
+              "const": "key",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "action",
+            "key",
+            "code",
+            "modifiers"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "$ref": "#/$defs/LiveViewInputText"
+            },
+            "type": {
+              "const": "text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Editable-element hit-test at CSS coordinates `(x, y)` so iOS/Android raise the soft keyboard\nonly when tapping an editable field (GOAT 1 `ServerBrowserViewerInput.ts:10-25`).",
+          "properties": {
+            "type": {
+              "const": "probe",
+              "type": "string"
+            },
+            "x": {
+              "format": "int32",
+              "maximum": 16384,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "y": {
+              "format": "int32",
+              "maximum": 16384,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "x",
+            "y"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "direction": {
+              "$ref": "#/$defs/LiveViewHistoryDirection"
+            },
+            "type": {
+              "const": "history",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "direction"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "ignoreCache": {
+              "type": "boolean"
+            },
+            "type": {
+              "const": "reload",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "LiveViewInputText": {
+      "description": "Redacted text payload for human live-view typing (`1..=10_000` chars; allows `\\n`, `\\r`, `\\t`,\nforbids other control chars). Custom `Debug` prints only byte length so user keystrokes never\nappear in logs.",
+      "maxLength": 10000,
+      "minLength": 1,
+      "type": "string"
+    },
+    "LiveViewKeyAction": {
+      "description": "Keyboard transition matching GOAT 1 `PreviewStreamInput[\"key\"]` (`serverBrowserStream.ts:113-122`).",
+      "enum": [
+        "down",
+        "up"
+      ],
+      "type": "string"
+    },
+    "LiveViewMouseAction": {
+      "description": "Mouse pointer transition matching GOAT 1 `PreviewStreamInput[\"mouse\"]` (`serverBrowserStream.ts:94-103`).",
+      "enum": [
+        "move",
+        "down",
+        "up"
+      ],
+      "type": "string"
+    },
+    "LiveViewMouseButton": {
+      "description": "Mouse button matching GOAT 1 `PreviewStreamMouseButton` (`serverBrowserStream.ts:28`).",
+      "enum": [
+        "none",
+        "left",
+        "middle",
+        "right"
+      ],
+      "type": "string"
+    },
     "MachineInterest": {
       "anyOf": [
         {
@@ -1541,6 +1813,14 @@
           "type": "string"
         }
       ]
+    },
+    "PreviewFrameSurface": {
+      "description": "Which live surface a `subscribe_preview_frames` or live-view control frame targets.\nAbsent on the wire defaults to `Desktop` for backward compatibility.",
+      "enum": [
+        "desktop",
+        "browser"
+      ],
+      "type": "string"
     },
     "ProjectEntryKindKnown": {
       "enum": [
@@ -4787,7 +5067,7 @@
       "type": "object"
     },
     {
-      "description": "Subscribe to live desktop computer-use preview frames for a thread's active window\n(port of v1 `DesktopFrames.ts` @ `916b5ccc1b2`). Captures only while subscribed and while\nthe thread's computer-use window gate is open; unsubscribing stops capture.",
+      "description": "Subscribe to live preview frames for a thread's active desktop computer-use window or\nGOAT browser tab (port of v1 `DesktopFrames.ts` @ `916b5ccc1b2`). Captures only while\nsubscribed and while the privacy/redaction gate is open; unsubscribing stops capture.",
       "properties": {
         "bundleId": {
           "maxLength": 256,
@@ -4797,7 +5077,7 @@
         "frameIntervalMs": {
           "format": "uint32",
           "maximum": 60000,
-          "minimum": 500,
+          "minimum": 100,
           "type": "integer"
         },
         "machine": {
@@ -4806,7 +5086,7 @@
         },
         "maxWidth": {
           "format": "uint32",
-          "maximum": 480,
+          "maximum": 960,
           "minimum": 16,
           "type": "integer"
         },
@@ -4814,6 +5094,14 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "surface": {
+          "$ref": "#/$defs/PreviewFrameSurface",
+          "description": "Which live surface to watch (`desktop` or `browser`); absent defaults to `desktop`."
+        },
+        "tabId": {
+          "$ref": "#/$defs/ScreenRelayTabId",
+          "description": "Optional browser tab id when `surface == browser`; absent watches the thread's active tab."
         },
         "target": {
           "maxLength": 256,
@@ -4832,6 +5120,121 @@
         "type",
         "subId",
         "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Explicitly take interactive control of a live-view surface (paired human UI/phone only;\nnever reachable from MCP/agents). Auto-released on disconnect, revocation, or release.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "surface": {
+          "$ref": "#/$defs/PreviewFrameSurface"
+        },
+        "tabId": {
+          "$ref": "#/$defs/ScreenRelayTabId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "live_view_take_control",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "surface"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Release interactive control of a live-view surface (\"Give back\"), releasing held keys and\nmouse buttons and restoring agent access.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "surface": {
+          "$ref": "#/$defs/PreviewFrameSurface"
+        },
+        "tabId": {
+          "$ref": "#/$defs/ScreenRelayTabId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "live_view_release_control",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "surface"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Dispatch one paired-person interactive input event while holding an active live-view\ntakeover lease (`live_view_take_control`). Refused `not_in_control` otherwise.",
+      "properties": {
+        "event": {
+          "$ref": "#/$defs/LiveViewInputEvent"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "surface": {
+          "$ref": "#/$defs/PreviewFrameSurface"
+        },
+        "tabId": {
+          "$ref": "#/$defs/ScreenRelayTabId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "live_view_input",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "surface",
+        "event"
       ],
       "type": "object"
     },

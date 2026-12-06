@@ -22,6 +22,7 @@ import type {
   ObservedDialog,
   ObservedFrame,
 } from "./observation.ts";
+import { EDITABLE_AT_POINT_SCRIPT } from "./liveControl.ts";
 import { prepareScreenshotRedaction } from "./screenshotRedaction.ts";
 
 export type ModifierKey = "alt" | "ctrl" | "meta" | "shift";
@@ -105,6 +106,12 @@ export interface PageLike {
     files: ReadonlyArray<string>,
   ): Promise<"ok" | "field_mismatch" | "params_not_allowed">;
   screenshotPng(timeoutMs: number): Promise<{ readonly png: Buffer; readonly width: number; readonly height: number }>;
+  screenshotLiveFrame?(
+    timeoutMs: number,
+    options: { readonly maxWidth: number; readonly quality: number; readonly maxBytes: number },
+  ): Promise<{ readonly jpeg: Buffer; readonly width: number; readonly height: number }>;
+  sendCdp?(method: string, params?: Readonly<Record<string, unknown>>): Promise<unknown>;
+  probeEditableAtPoint?(x: number, y: number): Promise<boolean>;
   evaluateExpression(
     expression: string,
     timeoutMs: number,
@@ -184,6 +191,38 @@ export function parsePngDimensions(
     if (width > 0 && height > 0) return { width, height };
   }
   return fallback;
+}
+
+/** Reads width/height from a valid JPEG SOF marker, or null. */
+export function parseJpegDimensions(jpeg: Buffer): { readonly width: number; readonly height: number } | null {
+  if (jpeg.length < 4 || jpeg[0] !== 0xff || jpeg[1] !== 0xd8) return null;
+  let offset = 2;
+  while (offset + 4 <= jpeg.length) {
+    if (jpeg[offset] !== 0xff) return null;
+    while (offset < jpeg.length && jpeg[offset] === 0xff) offset += 1;
+    if (offset >= jpeg.length) return null;
+    const marker = jpeg[offset] ?? 0;
+    offset += 1;
+    if (marker === 0xd9 || marker === 0xda) return null;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+    if (offset + 2 > jpeg.length) return null;
+    const segmentLen = jpeg.readUInt16BE(offset);
+    if (segmentLen < 2 || offset + segmentLen > jpeg.length) return null;
+    const isSof =
+      marker >= 0xc0 &&
+      marker <= 0xcf &&
+      marker !== 0xc4 &&
+      marker !== 0xc8 &&
+      marker !== 0xcc;
+    if (isSof) {
+      if (offset + 7 > jpeg.length) return null;
+      const height = jpeg.readUInt16BE(offset + 3);
+      const width = jpeg.readUInt16BE(offset + 5);
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+    offset += segmentLen;
+  }
+  return null;
 }
 
 function isCenterPoint(value: unknown): value is { readonly x: number; readonly y: number } {
@@ -602,6 +641,120 @@ function wrapPlaywrightPage(
       } finally {
         await redaction.cleanup();
       }
+    },
+
+    async screenshotLiveFrame(timeoutMs, options) {
+      const mainSession = await ensureCdpSession();
+      const redaction = await prepareScreenshotRedaction({
+        page,
+        context,
+        mainSession,
+      });
+      const deadlineAt = Date.now() + Math.max(100, timeoutMs);
+      const withTimeout = async <T>(work: Promise<T>): Promise<T> => {
+        const left = deadlineAt - Date.now();
+        if (left <= 0) throw new Error("live_frame timeout");
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          return await Promise.race([
+            work,
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error("live_frame timeout")), left);
+            }),
+          ]);
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+        }
+      };
+      try {
+        await redaction.verify();
+        const fallbackVp = this.viewportSize();
+        const metrics = (await withTimeout(
+          mainSession.send("Page.getLayoutMetrics", {}),
+        ).catch(() => null)) as {
+          readonly cssVisualViewport?: {
+            readonly pageX?: number;
+            readonly pageY?: number;
+            readonly clientWidth?: number;
+            readonly clientHeight?: number;
+          };
+          readonly layoutViewport?: {
+            readonly pageX?: number;
+            readonly pageY?: number;
+            readonly clientWidth?: number;
+            readonly clientHeight?: number;
+          };
+        } | null;
+        const vp = metrics?.cssVisualViewport ?? metrics?.layoutViewport;
+        const clipX = typeof vp?.pageX === "number" && Number.isFinite(vp.pageX) && vp.pageX >= 0 ? vp.pageX : 0;
+        const clipY = typeof vp?.pageY === "number" && Number.isFinite(vp.pageY) && vp.pageY >= 0 ? vp.pageY : 0;
+        const vw = Math.max(
+          1,
+          typeof vp?.clientWidth === "number" && Number.isFinite(vp.clientWidth) && vp.clientWidth > 0
+            ? vp.clientWidth
+            : fallbackVp.width,
+        );
+        const vh = Math.max(
+          1,
+          typeof vp?.clientHeight === "number" && Number.isFinite(vp.clientHeight) && vp.clientHeight > 0
+            ? vp.clientHeight
+            : fallbackVp.height,
+        );
+        const maxWidth = Math.max(16, Math.min(960, Math.round(options.maxWidth)));
+        const maxBytes = Math.max(1024, Math.min(256 * 1024, Math.round(options.maxBytes)));
+        let quality = Math.max(1, Math.min(100, Math.round(options.quality)));
+        let scale = Math.min(1, maxWidth / vw);
+        const captureScaled = async (s: number, q: number): Promise<Buffer> => {
+          const result = (await withTimeout(
+            mainSession.send("Page.captureScreenshot", {
+              format: "jpeg",
+              quality: q,
+              fromSurface: true,
+              clip: { x: clipX, y: clipY, width: vw, height: vh, scale: s },
+            }),
+          )) as { readonly data?: string };
+          if (typeof result?.data !== "string" || result.data.length === 0) {
+            throw new Error("empty live frame");
+          }
+          return Buffer.from(result.data, "base64");
+        };
+        let jpeg = await captureScaled(scale, quality);
+        for (const q of [55, 40, 28]) {
+          if (jpeg.byteLength <= maxBytes) break;
+          if (q < quality) {
+            quality = q;
+            jpeg = await captureScaled(scale, quality);
+          }
+        }
+        for (let step = 0; step < 4 && jpeg.byteLength > maxBytes; step += 1) {
+          const nextScale = Math.max(16 / vw, scale * 0.75);
+          if (nextScale >= scale) break;
+          scale = nextScale;
+          jpeg = await captureScaled(scale, quality);
+        }
+        await redaction.verify({ postCapture: true });
+        const dims = parseJpegDimensions(jpeg) ?? {
+          width: Math.max(1, Math.round(vw * scale)),
+          height: Math.max(1, Math.round(vh * scale)),
+        };
+        return { jpeg, width: dims.width, height: dims.height };
+      } finally {
+        await redaction.cleanup();
+      }
+    },
+
+    async sendCdp(method, params) {
+      const session = await ensureCdpSession();
+      return (session as unknown as { send(m: string, p?: Record<string, unknown>): Promise<unknown> }).send(
+        method,
+        params ? { ...params } : {},
+      );
+    },
+
+    async probeEditableAtPoint(x, y) {
+      const expr = `(${EDITABLE_AT_POINT_SCRIPT})(${Math.round(x)}, ${Math.round(y)})`;
+      const { value } = await runInIsolatedWorld(expr, true);
+      return value === true;
     },
 
     async evaluateExpression(expression, timeoutMs) {

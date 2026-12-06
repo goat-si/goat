@@ -23,6 +23,12 @@ export class FakePage implements PageLike {
         timeoutMs: number,
       ) => Promise<{ readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly reason: "expired" | "unavailable" }>)
     | null = null;
+  liveFrameHook:
+    | ((
+        timeoutMs: number,
+        options: { readonly maxWidth: number; readonly quality: number; readonly maxBytes: number },
+      ) => Promise<{ readonly jpeg: Buffer; readonly width: number; readonly height: number }>)
+    | null = null;
   private consoleHandlers: Array<(kind: LogKind, text: string) => void> = [];
   private errorHandlers: Array<(msg: string) => void> = [];
   private failHandlers: Array<(info: PageRequestFailedInfo) => void> = [];
@@ -210,8 +216,26 @@ export class FakePage implements PageLike {
     this.actions.push(`upload:${id}:${files.join(",")}`);
     return "ok";
   }
+  cdpCalls: Array<{ readonly method: string; readonly params?: Readonly<Record<string, unknown>> }> = [];
+  probeEditableHook?: (x: number, y: number) => boolean;
+  async sendCdp(method: string, params?: Readonly<Record<string, unknown>>): Promise<unknown> {
+    this.cdpCalls.push({ method, ...(params ? { params } : {}) });
+    return {};
+  }
+  async probeEditableAtPoint(x: number, y: number): Promise<boolean> {
+    return this.probeEditableHook ? this.probeEditableHook(x, y) : false;
+  }
   async screenshotPng(): Promise<{ readonly png: Buffer; readonly width: number; readonly height: number }> {
     return { png: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), width: 1440, height: 900 };
+  }
+  async screenshotLiveFrame(
+    timeoutMs: number,
+    options: { readonly maxWidth: number; readonly quality: number; readonly maxBytes: number },
+  ): Promise<{ readonly jpeg: Buffer; readonly width: number; readonly height: number }> {
+    if (this.liveFrameHook) return this.liveFrameHook(timeoutMs, options);
+    const width = Math.min(options.maxWidth, 960);
+    const height = Math.max(1, Math.round((width * 900) / 1440));
+    return { jpeg: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9]), width, height };
   }
   async evaluateExpression(
     expression: string,

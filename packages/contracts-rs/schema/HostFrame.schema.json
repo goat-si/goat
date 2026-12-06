@@ -2264,6 +2264,14 @@
           ],
           "description": "Result of list_refs."
         },
+        "liveViewControl": {
+          "$ref": "#/$defs/LiveViewControlState",
+          "description": "Result of `live_view_take_control` and `live_view_release_control`."
+        },
+        "liveViewInput": {
+          "$ref": "#/$defs/LiveViewInputAck",
+          "description": "Result of `live_view_input` (carries `editable` for `probe` events)."
+        },
         "machineNewThreadOptions": {
           "$ref": "#/$defs/MachineNewThreadOptions"
         },
@@ -8277,6 +8285,345 @@
       ],
       "type": "string"
     },
+    "LiveViewControlState": {
+      "additionalProperties": false,
+      "description": "Authoritative live-view control state returned on take/release and pushed on external revocation.",
+      "properties": {
+        "canOperate": {
+          "type": "boolean"
+        },
+        "controller": {
+          "$ref": "#/$defs/LiveViewController"
+        },
+        "generation": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "surface": {
+          "$ref": "#/$defs/PreviewFrameSurface"
+        },
+        "tabId": {
+          "$ref": "#/$defs/ScreenRelayTabId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "viewportHeight": {
+          "format": "uint32",
+          "maximum": 16384,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "viewportWidth": {
+          "format": "uint32",
+          "maximum": 16384,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "threadId",
+        "surface",
+        "controller",
+        "canOperate",
+        "generation"
+      ],
+      "type": "object"
+    },
+    "LiveViewController": {
+      "description": "Who currently owns interactive control of a live-view target from this viewer's perspective.",
+      "enum": [
+        "none",
+        "agent",
+        "you",
+        "anotherViewer"
+      ],
+      "type": "string"
+    },
+    "LiveViewHistoryDirection": {
+      "description": "Browser history step direction for paired-person live-view control.",
+      "enum": [
+        "back",
+        "forward"
+      ],
+      "type": "string"
+    },
+    "LiveViewInputAck": {
+      "additionalProperties": false,
+      "description": "Result of `live_view_input` (carries `editable` for `Probe` events).",
+      "properties": {
+        "editable": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "LiveViewInputEvent": {
+      "description": "One paired-person interactive input event dispatched while holding an active live-view takeover\nlease. Ported from GOAT 1 `PreviewStreamInput` (`serverBrowserStream.ts:88-129`) minus URL\nnavigation (Rule 6 keeps URL/title off phone browser live view).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "$ref": "#/$defs/LiveViewMouseAction"
+            },
+            "button": {
+              "$ref": "#/$defs/LiveViewMouseButton"
+            },
+            "buttons": {
+              "format": "uint8",
+              "maximum": 7,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "clickCount": {
+              "format": "uint8",
+              "maximum": 10,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "modifiers": {
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "mouse",
+              "type": "string"
+            },
+            "x": {
+              "format": "int32",
+              "maximum": 16384,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "y": {
+              "format": "int32",
+              "maximum": 16384,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "action",
+            "x",
+            "y",
+            "button",
+            "buttons",
+            "clickCount",
+            "modifiers"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "deltaX": {
+              "format": "int32",
+              "maximum": 32768,
+              "minimum": -32768,
+              "type": "integer"
+            },
+            "deltaY": {
+              "format": "int32",
+              "maximum": 32768,
+              "minimum": -32768,
+              "type": "integer"
+            },
+            "modifiers": {
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "wheel",
+              "type": "string"
+            },
+            "x": {
+              "format": "int32",
+              "maximum": 16384,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "y": {
+              "format": "int32",
+              "maximum": 16384,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "x",
+            "y",
+            "deltaX",
+            "deltaY",
+            "modifiers"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "$ref": "#/$defs/LiveViewKeyAction"
+            },
+            "code": {
+              "maxLength": 64,
+              "type": "string"
+            },
+            "key": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            "keyCode": {
+              "format": "uint32",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "modifiers": {
+              "format": "uint8",
+              "maximum": 15,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "text": {
+              "$ref": "#/$defs/LiveViewInputText"
+            },
+            "type": {
+              "const": "key",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "action",
+            "key",
+            "code",
+            "modifiers"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "$ref": "#/$defs/LiveViewInputText"
+            },
+            "type": {
+              "const": "text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Editable-element hit-test at CSS coordinates `(x, y)` so iOS/Android raise the soft keyboard\nonly when tapping an editable field (GOAT 1 `ServerBrowserViewerInput.ts:10-25`).",
+          "properties": {
+            "type": {
+              "const": "probe",
+              "type": "string"
+            },
+            "x": {
+              "format": "int32",
+              "maximum": 16384,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "y": {
+              "format": "int32",
+              "maximum": 16384,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "x",
+            "y"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "direction": {
+              "$ref": "#/$defs/LiveViewHistoryDirection"
+            },
+            "type": {
+              "const": "history",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "direction"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "ignoreCache": {
+              "type": "boolean"
+            },
+            "type": {
+              "const": "reload",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "LiveViewInputText": {
+      "description": "Redacted text payload for human live-view typing (`1..=10_000` chars; allows `\\n`, `\\r`, `\\t`,\nforbids other control chars). Custom `Debug` prints only byte length so user keystrokes never\nappear in logs.",
+      "maxLength": 10000,
+      "minLength": 1,
+      "type": "string"
+    },
+    "LiveViewKeyAction": {
+      "description": "Keyboard transition matching GOAT 1 `PreviewStreamInput[\"key\"]` (`serverBrowserStream.ts:113-122`).",
+      "enum": [
+        "down",
+        "up"
+      ],
+      "type": "string"
+    },
+    "LiveViewMouseAction": {
+      "description": "Mouse pointer transition matching GOAT 1 `PreviewStreamInput[\"mouse\"]` (`serverBrowserStream.ts:94-103`).",
+      "enum": [
+        "move",
+        "down",
+        "up"
+      ],
+      "type": "string"
+    },
+    "LiveViewMouseButton": {
+      "description": "Mouse button matching GOAT 1 `PreviewStreamMouseButton` (`serverBrowserStream.ts:28`).",
+      "enum": [
+        "none",
+        "left",
+        "middle",
+        "right"
+      ],
+      "type": "string"
+    },
     "LocalGitCommit": {
       "description": "A local commit issued for a thread or turn.",
       "properties": {
@@ -11659,7 +12006,7 @@
       ]
     },
     "PreviewFrameEvent": {
-      "description": "One live desktop preview update on a `subscribe_preview_frames` subscription.\nMatches v1 `PreviewSessionFrameEvent` (`packages/contracts/src/previewSession.ts:159-186`).",
+      "description": "One live preview update on a `subscribe_preview_frames` subscription.\nMatches v1 `PreviewSessionFrameEvent` (`packages/contracts/src/previewSession.ts:159-186`).",
       "oneOf": [
         {
           "properties": {
@@ -11702,9 +12049,23 @@
               "const": "frame",
               "type": "string"
             },
+            "viewportHeight": {
+              "description": "Optional page viewport height in CSS px for accurate pointer mapping on scaled/Retina frames.",
+              "format": "uint32",
+              "maximum": 16384,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "viewportWidth": {
+              "description": "Optional page viewport width in CSS px for accurate pointer mapping on scaled/Retina frames.",
+              "format": "uint32",
+              "maximum": 16384,
+              "minimum": 1,
+              "type": "integer"
+            },
             "width": {
               "format": "uint32",
-              "maximum": 480,
+              "maximum": 960,
               "minimum": 1,
               "type": "integer"
             }
@@ -11738,14 +12099,14 @@
       ]
     },
     "PreviewFrameMime": {
-      "description": "Wire MIME type for live desktop preview frames (v1 `Schema.Literal(\"image/jpeg\")`).",
+      "description": "Wire MIME type for live preview frames (v1 `Schema.Literal(\"image/jpeg\")`).",
       "enum": [
         "image/jpeg"
       ],
       "type": "string"
     },
     "PreviewFrameNoPicture": {
-      "description": "Why a desktop computer-use card currently shows no live picture.\nMatches v1 `PreviewSessionNoPicture` (`packages/contracts/src/previewSession.ts:132-143`).",
+      "description": "Why a live preview card currently shows no live picture.\nMatches v1 `PreviewSessionNoPicture` (`packages/contracts/src/previewSession.ts:132-143`).",
       "enum": [
         "screenRecordingNotGranted",
         "windowUnknown",
@@ -11756,6 +12117,14 @@
         "stopped",
         "unsupported",
         "captureFailed"
+      ],
+      "type": "string"
+    },
+    "PreviewFrameSurface": {
+      "description": "Which live surface a `subscribe_preview_frames` or live-view control frame targets.\nAbsent on the wire defaults to `Desktop` for backward compatibility.",
+      "enum": [
+        "desktop",
+        "browser"
       ],
       "type": "string"
     },
@@ -17975,6 +18344,98 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
+          "description": "Capture a redacted live-preview JPEG frame of a browser tab for operator/phone live view.\nRuns the same capture-time secret redaction as `Screenshot` and fails closed on any\nunverified frame, active secret fence, or open DevTools. Never returns page title or URL.",
+          "properties": {
+            "allowHumanOwner": {
+              "description": "When true, permits capturing a redacted frame while `controller == \"human\"` because a\npaired operator holds an active live-view takeover lease on this tab.",
+              "type": "boolean"
+            },
+            "maxWidth": {
+              "format": "uint32",
+              "maximum": 960,
+              "minimum": 16,
+              "type": "integer"
+            },
+            "op": {
+              "const": "live_frame",
+              "type": "string"
+            },
+            "quality": {
+              "format": "uint8",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Host-only paired-person live-view takeover: transitions tab controller to `\"human\"`, ends\nactive agent leases (`user_in_control`), and returns CSS viewport dimensions. Never exposed\nto MCP or `screen_run`.",
+          "properties": {
+            "op": {
+              "const": "human_take_control",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Host-only paired-person live-view release: releases all held keys/mouse buttons and clears\nthe remote human takeover lease so the agent can resume. Never exposed to MCP or `screen_run`.",
+          "properties": {
+            "op": {
+              "const": "human_release_control",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Host-only paired-person interactive browser input dispatched while a live-view takeover\nlease is held. Never exposed to MCP or `screen_run`.",
+          "properties": {
+            "event": {
+              "$ref": "#/$defs/LiveViewInputEvent"
+            },
+            "op": {
+              "const": "human_input",
+              "type": "string"
+            },
+            "tabRef": {
+              "$ref": "#/$defs/ScreenTabRef"
+            }
+          },
+          "required": [
+            "op",
+            "tabRef",
+            "event"
+          ],
+          "type": "object"
+        },
+        {
           "$ref": "#/$defs/ScreenTabRequestUnknown",
           "description": "An op from a newer host, preserved unchanged. The desktop answers refused\nunsupported_op without doing anything."
         }
@@ -18022,7 +18483,11 @@
               "fetch",
               "fill_secret",
               "fill_login",
-              "fill_card"
+              "fill_card",
+              "live_frame",
+              "human_take_control",
+              "human_release_control",
+              "human_input"
             ]
           },
           "type": "string"
@@ -27425,7 +27890,7 @@
       "type": "object"
     },
     {
-      "description": "Live desktop computer-use preview frame or unavailability reason for a\n`subscribe_preview_frames` subscription (port of v1 `PreviewSessionFrameEvent` @ `916b5ccc1b2`).",
+      "description": "Live desktop computer-use or browser preview frame or unavailability reason for a\n`subscribe_preview_frames` subscription (port of v1 `PreviewSessionFrameEvent` @ `916b5ccc1b2`).",
       "properties": {
         "event": {
           "$ref": "#/$defs/PreviewFrameEvent"
@@ -27446,6 +27911,23 @@
         "subId",
         "threadId",
         "event"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Unsolicited notification when a viewer's active live-view control lease changes or is\nrevoked externally (e.g. tab closed, desktop takeover, or disconnect cleanup).",
+      "properties": {
+        "control": {
+          "$ref": "#/$defs/LiveViewControlState"
+        },
+        "type": {
+          "const": "live_view_control_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "control"
       ],
       "type": "object"
     }

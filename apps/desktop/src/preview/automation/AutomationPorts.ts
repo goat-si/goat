@@ -23,6 +23,7 @@
 // scrubbed, masked) and admits through the thread's delivery session.
 // Not yet (refused method_not_allowed until their slice): capture / fillSecret / requestHandoff (I4).
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
+import type { RemoteInputEcho } from "../Input.ts";
 import type { RedactedCaptureOptions } from "../Screencast.ts";
 import type { DomElementProbe, DomFetchError, DomFetchOk, DomFillOutcome } from "./AutomationDomHelpers.ts";
 import { createDocIdentityReader, createSecretFence, filterDraftElements } from "./AutomationSecretFence.ts";
@@ -45,6 +46,7 @@ import {
 } from "./Observation.ts";
 import { buildObservationDraft, type AxNode, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
 import { createAutomationActions } from "./AutomationActions.ts";
+import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
 import {
   admitLeaseCall,
   AUTOMATION_PORT_VERSION,
@@ -107,6 +109,7 @@ export interface AutomationTabSource {
   cdp(runtimeTabId: string): Promise<AutomationCdpSession | "devtools_open" | "unavailable" | null>;
   state(runtimeTabId: string): DesktopPreviewTabState | null;
   subscribe(listener: (runtimeTabId: string, state: DesktopPreviewTabState) => void): () => void;
+  noteRemoteInput?(runtimeTabId: string, echo: RemoteInputEcho): ((succeeded: boolean) => void) | void;
   /** deadlineAt: throw DispatchExpiredError instead of acting once it has passed (checked right before acting). */
   navigate(runtimeTabId: string, url: string, deadlineAt?: number): Promise<void>;
   goBack(runtimeTabId: string, deadlineAt?: number): Promise<void>;
@@ -270,6 +273,8 @@ interface AgentTab {
   generation: number;
   surfaceGeneration: number;
   controller: AutomationController;
+  /** Whether a paired-person remote live-view takeover lease currently holds this tab. */
+  remoteHumanTakeover?: boolean;
   /** Whether the live desktop input indicator is in a human episode. */
   humanInputActive: boolean;
   webContentsId: number | null;
@@ -386,6 +391,10 @@ export function createAutomationPorts(deps: {
   /** Opens waiting for their guest: runtime tab id -> settle. */
   const pendingOpens = new Map<string, (tab: AgentTab) => void>();
   let destroyed = false;
+  const liveControls = new Set<ReturnType<typeof createAutomationLiveControl>>();
+  const clearLiveControlTab = (runtimeTabId: string) => {
+    for (const lc of liveControls) lc.forgetTab(runtimeTabId);
+  };
   /** Every live lease of every port, so destroy() can end them (review P3 on 6f21f94). */
   const allLeases = new Set<(reason: AutomationRefusal["reason"]) => void>();
 
@@ -412,6 +421,8 @@ export function createAutomationPorts(deps: {
     // A closed tab is gone from the store; its last event is the closed one.
     if (deps.tabs.state(runtimeTabId) === null) {
       tab.closed = true;
+      tab.remoteHumanTakeover = false;
+      clearLiveControlTab(runtimeTabId);
       fence.onTabClosed(runtimeTabId);
       tab.logs?.stop();
       tab.logs = undefined;
@@ -427,13 +438,24 @@ export function createAutomationPorts(deps: {
       return;
     }
     // The live indicator delimits input episodes; sticky ownership persists after idle.
-    const humanEpisode = state.controller === "human" && (!tab.humanInputActive || tab.controller !== "human");
+    // Input.ts absorbs content-matched remote CDP echoes before writing TabStore, so any
+    // state.controller === "human" here is confirmed local desktop input and unconditionally
+    // revokes remote takeover (Rules 1 & 4).
+    const localRevokedRemote = state.controller === "human" && tab.remoteHumanTakeover === true;
+    if (localRevokedRemote) {
+      tab.remoteHumanTakeover = false;
+      tab.generation += 1;
+      for (const lc of liveControls) void lc.releaseHeldOnLocalTakeover(runtimeTabId);
+    }
+    const humanEpisode = state.controller === "human" && (!tab.humanInputActive || tab.controller !== "human" || localRevokedRemote);
     tab.humanInputActive = state.controller === "human";
     if (state.controller === "human") tab.controller = "human";
     let reset: SurfaceResetReason | undefined;
     if (state.webContentsId !== null && state.webContentsId !== tab.webContentsId) {
       if (tab.webContentsId !== null) {
         tab.generation += 1;
+        tab.remoteHumanTakeover = false;
+        clearLiveControlTab(runtimeTabId);
         reset = "guest_replaced";
         fence.onGuestReplaced(runtimeTabId);
         // A new guest: a new collector (the old one's entries belong to the old page).
@@ -494,7 +516,10 @@ export function createAutomationPorts(deps: {
       return () => listeners.delete(onState);
     })();
     const threadLedger = () => ledger.forThread(threadKey);
-    const live = (ref: AgentTabRef): { tab: AgentTab; state: DesktopPreviewTabState } | AutomationRefusal => {
+    const liveWithOwner = (
+      ref: AgentTabRef,
+      allowHumanOwner: boolean,
+    ): { tab: AgentTab; state: DesktopPreviewTabState } | AutomationRefusal => {
       if (disposed || destroyed) return refusal("disconnected", "This automation port was disposed.");
       if (ref.threadId !== threadKey) return refusal("not_owner", `Tab ${ref.tabId} is not this thread's.`);
       const tab = agentTabs.get(ref.tabId);
@@ -502,10 +527,15 @@ export function createAutomationPorts(deps: {
       if (tab === undefined || tab.threadKey !== threadKey) return refusal(tab ? "not_owner" : "tab_closed", `Tab ${ref.tabId} is not an open agent tab of this thread.`);
       if (tab.closed || state === null) return refusal("tab_closed", `Tab ${ref.tabId} is closed.`);
       if (tab.generation !== ref.generation) return refusal("stale_generation", `Tab ${ref.tabId} is at generation ${tab.generation}, not ${ref.generation}.`);
-      if (tab.controller === "human") return refusal("user_in_control", "The person has control of this tab.");
+      if (tab.controller === "human") {
+        if (!allowHumanOwner || tab.remoteHumanTakeover !== true) return refusal("user_in_control", "The person has control of this tab.");
+        return { tab, state };
+      }
       if (tab.controller !== "agent") return refusal("not_in_control", `Tab ${ref.tabId} is not under agent control.`);
       return { tab, state };
     };
+    const live = (ref: AgentTabRef): { tab: AgentTab; state: DesktopPreviewTabState } | AutomationRefusal =>
+      liveWithOwner(ref, false);
     /** Reserve, run, settle: a throw after dispatch began answers unknown (it may have reached the page). */
     const effect = async (
       requestId: string,
@@ -537,6 +567,18 @@ export function createAutomationPorts(deps: {
       }
     };
     const notYet = (what: string) => refusal("method_not_allowed", `${what} is not available on this desktop build yet.`);
+    const liveControl = createAutomationLiveControl({
+      threadKey,
+      tabs: deps.tabs,
+      agentTabs,
+      getSession: async (runtimeTabId) => {
+        const res = await deps.tabs.cdp(runtimeTabId);
+        return typeof res === "object" && res !== null ? res : null;
+      },
+      isDisposed: () => disposed || destroyed,
+      emitState: (runtimeTabId, tab, state) => emit(runtimeTabId, tab as AgentTab, state),
+    });
+    liveControls.add(liveControl);
     const actions = createAutomationActions({
       threadKey,
       tabs: deps.tabs,
@@ -547,6 +589,7 @@ export function createAutomationPorts(deps: {
       isDisposed: () => disposed || destroyed,
       refOf,
       live,
+      liveForLiveFrame: liveWithOwner,
       ledger: threadLedger,
       emitState: (runtimeTabId, tab, state) => emit(runtimeTabId, tab as AgentTab, state),
       effect,
@@ -848,6 +891,9 @@ export function createAutomationPorts(deps: {
         return { ...logs, delivery };
       },
       ...actions,
+      humanTakeControl: liveControl.humanTakeControl,
+      humanReleaseControl: liveControl.humanReleaseControl,
+      humanInput: liveControl.humanInput,
       async requestHandoff() {
         return notYet("requestHandoff()");
       },
@@ -897,6 +943,8 @@ export function createAutomationPorts(deps: {
         disposed = true;
         for (const lease of [...leases.values()]) lease.end("disconnected");
         offState();
+        liveControls.delete(liveControl);
+        void liveControl.disposeAll();
         for (const end of [...ends]) end();
       },
     };
@@ -911,6 +959,10 @@ export function createAutomationPorts(deps: {
       destroyed = true;
       fence.clear();
       for (const endLease of [...allLeases]) endLease("disconnected");
+      for (const lc of [...liveControls]) {
+        liveControls.delete(lc);
+        void lc.disposeAll();
+      }
       for (const tab of agentTabs.values()) {
         tab.logs?.stop();
         tab.logs = undefined;

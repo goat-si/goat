@@ -1367,6 +1367,9 @@ export class FakeHost implements Transport {
         if (this.memory) this.memory.subscribe(frame.subId);
         else this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "memory is not available on this host" });
         return;
+      case "live_view_input":
+        this.emit({ ...this.fail("not_available", "Live view control is not available in this demo."), reqId: frame.reqId });
+        return;
       default:
         if ("reqId" in frame && "clientRequestId" in frame) this.command(frame);
     }
@@ -2109,6 +2112,9 @@ export class FakeHost implements Transport {
           return this.ok({ computerUsePermissions: this.computerUsePermissionsFixture });
         }
         return this.fail("not_available", "Computer use permissions are not available in this demo.");
+      case "live_view_take_control":
+      case "live_view_release_control":
+        return this.fail("not_available", "Live view control is not available in this demo.");
       case "cancel_phone_invite":
         if (!this.phonesServed) return this.fail("not_available", "Phones are not available in this demo.");
         if (this.phoneInvite?.inviteId === frame.inviteId) {

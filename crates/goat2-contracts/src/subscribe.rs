@@ -894,9 +894,9 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
     },
-    /// Subscribe to live desktop computer-use preview frames for a thread's active window
-    /// (port of v1 `DesktopFrames.ts` @ `916b5ccc1b2`). Captures only while subscribed and while
-    /// the thread's computer-use window gate is open; unsubscribing stops capture.
+    /// Subscribe to live preview frames for a thread's active desktop computer-use window or
+    /// GOAT browser tab (port of v1 `DesktopFrames.ts` @ `916b5ccc1b2`). Captures only while
+    /// subscribed and while the privacy/redaction gate is open; unsubscribing stops capture.
     SubscribePreviewFrames {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -913,6 +913,24 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
+        /// Which live surface to watch (`desktop` or `browser`); absent defaults to `desktop`.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::PreviewFrameSurface")]
+        surface: Option<crate::PreviewFrameSurface>,
+        /// Optional browser tab id when `surface == browser`; absent watches the thread's active tab.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::screen_relay::ScreenRelayTabId")]
+        tab_id: Option<crate::screen_relay::ScreenRelayTabId>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -935,7 +953,7 @@ pub enum ClientFrame {
             deserialize_with = "crate::serde_util::present_nonnull"
         )]
         #[ts(optional)]
-        #[schemars(with = "u32", range(min = 16, max = 480))]
+        #[schemars(with = "u32", range(min = 16, max = 960))]
         max_width: Option<u32>,
         #[serde(
             default,
@@ -943,8 +961,92 @@ pub enum ClientFrame {
             deserialize_with = "crate::serde_util::present_nonnull"
         )]
         #[ts(optional)]
-        #[schemars(with = "u32", range(min = 500, max = 60000))]
+        // Browser live view allows down to PREVIEW_FRAME_BROWSER_MIN_INTERVAL_MS (100 ms);
+        // desktop CUA clamps to PREVIEW_FRAME_MIN_INTERVAL_MS (500 ms) in ViewerAsk::clamped.
+        #[schemars(with = "u32", range(min = 100, max = 60000))]
         frame_interval_ms: Option<u32>,
+    },
+    /// Explicitly take interactive control of a live-view surface (paired human UI/phone only;
+    /// never reachable from MCP/agents). Auto-released on disconnect, revocation, or release.
+    LiveViewTakeControl {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+        surface: crate::PreviewFrameSurface,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::screen_relay::ScreenRelayTabId")]
+        tab_id: Option<crate::screen_relay::ScreenRelayTabId>,
+    },
+    /// Release interactive control of a live-view surface ("Give back"), releasing held keys and
+    /// mouse buttons and restoring agent access.
+    LiveViewReleaseControl {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+        surface: crate::PreviewFrameSurface,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::screen_relay::ScreenRelayTabId")]
+        tab_id: Option<crate::screen_relay::ScreenRelayTabId>,
+    },
+    /// Dispatch one paired-person interactive input event while holding an active live-view
+    /// takeover lease (`live_view_take_control`). Refused `not_in_control` otherwise.
+    LiveViewInput {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        thread_id: ThreadId,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+        surface: crate::PreviewFrameSurface,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::screen_relay::ScreenRelayTabId")]
+        tab_id: Option<crate::screen_relay::ScreenRelayTabId>,
+        event: crate::LiveViewInputEvent,
     },
     /// One-shot read of the multi-window usage ledger snapshot. Answered by `command_result` with
     /// `value.usageLedger` (never deduped or stored).
@@ -8188,6 +8290,24 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::PullRequestLinkedThreads")]
     pub pull_request_linked_threads: Option<Box<crate::PullRequestLinkedThreads>>,
+    /// Result of `live_view_take_control` and `live_view_release_control`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::LiveViewControlState")]
+    pub live_view_control: Option<Box<crate::LiveViewControlState>>,
+    /// Result of `live_view_input` (carries `editable` for `probe` events).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::LiveViewInputAck")]
+    pub live_view_input: Option<Box<crate::LiveViewInputAck>>,
 }
 
 /// Wire summary of a 7-day soft-delete recovery receipt for a deleted thread.
@@ -9795,12 +9915,17 @@ pub enum HostFrame {
     /// window), so every open window recompiles its shortcuts. Not sent at connect: read with
     /// `keybindings_get`.
     KeybindingsUpdated { rules: Vec<crate::KeybindingEntry> },
-    /// Live desktop computer-use preview frame or unavailability reason for a
+    /// Live desktop computer-use or browser preview frame or unavailability reason for a
     /// `subscribe_preview_frames` subscription (port of v1 `PreviewSessionFrameEvent` @ `916b5ccc1b2`).
     PreviewFrame {
         sub_id: String,
         thread_id: ThreadId,
         event: crate::PreviewFrameEvent,
+    },
+    /// Unsolicited notification when a viewer's active live-view control lease changes or is
+    /// revoked externally (e.g. tab closed, desktop takeover, or disconnect cleanup).
+    LiveViewControlChanged {
+        control: crate::LiveViewControlState,
     },
 }
 

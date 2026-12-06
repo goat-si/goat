@@ -325,7 +325,11 @@ pub const MEMORY_BOT_L1_MAX_CHARS: usize = 2_000;
 /// Live desktop computer-use preview frame bounds (v1 `PREVIEW_SESSION_FRAME_LIMITS` @ `916b5ccc1b2`).
 pub const PREVIEW_FRAME_MIN_WIDTH: u32 = 16;
 pub const PREVIEW_FRAME_MAX_WIDTH: u32 = 480;
+/// Live browser preview frame width cap (interactive phone/web viewer; byte cap stays 256 KiB).
+pub const PREVIEW_FRAME_BROWSER_MAX_WIDTH: u32 = 960;
 pub const PREVIEW_FRAME_MIN_INTERVAL_MS: u32 = 500;
+/// Live browser preview frame minimum interval (ms) — caps capture at 10 fps while desktop CUA stays >= 500 ms.
+pub const PREVIEW_FRAME_BROWSER_MIN_INTERVAL_MS: u32 = 100;
 pub const PREVIEW_FRAME_MAX_BYTES: usize = 256 * 1024;
 pub const PREVIEW_FRAME_STALE_MS: u32 = 3_000;
 pub const MEMORY_RECALL_MAX_HITS: usize = 5;

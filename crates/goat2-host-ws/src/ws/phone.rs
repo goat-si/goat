@@ -56,6 +56,20 @@ pub const VOICE_TRANSCRIBE_MAX_BODY_BYTES: usize = 22 * 1024 * 1024;
 pub const PHONE_PROTOCOL: u32 = crate::ws::peer::MESH_PROTOCOL;
 pub const PHONE_MIN_PROTOCOL: u32 = crate::ws::peer::MESH_MIN_PROTOCOL;
 
+/// Environment switch gating paired-phone live preview frames (`GOAT2_MOBILE_LIVE_VIEW`).
+/// Defaults to `false` while split host/mobile slices land; flipped on in the final slice.
+pub const MOBILE_LIVE_VIEW_ENV: &str = "GOAT2_MOBILE_LIVE_VIEW";
+
+/// Reads the [MOBILE_LIVE_VIEW_ENV] feature switch (defaults to `false` until the last piece lands).
+pub fn mobile_live_view_enabled() -> bool {
+    std::env::var(MOBILE_LIVE_VIEW_ENV).ok().is_some_and(|raw| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
 /// Optional host HTTP/WS services mounted alongside `/ws` on the paired-phone router.
 #[derive(Clone, Default)]
 pub struct PhoneServices {
@@ -76,6 +90,15 @@ pub fn phone_mesh_hello() -> MeshHello {
 
 /// Builds [MeshHello] advertising the tunnel/media/command capabilities mounted on this phone router.
 pub fn phone_mesh_hello_for(services: &PhoneServices) -> MeshHello {
+    phone_mesh_hello_for_live_view(services, mobile_live_view_enabled())
+}
+
+/// Builds [MeshHello] with an explicit `mobile_live_view` feature-switch value (used by tests and
+/// [phone_router_with_services_and_live_view] without touching process-wide env vars).
+pub fn phone_mesh_hello_for_live_view(
+    services: &PhoneServices,
+    mobile_live_view: bool,
+) -> MeshHello {
     let mut capabilities = vec![
         "secret_requests".to_owned(),
         "computer_use_stop".to_owned(),
@@ -96,6 +119,12 @@ pub fn phone_mesh_hello_for(services: &PhoneServices) -> MeshHello {
     {
         capabilities.push("speech".to_owned());
     }
+    if mobile_live_view {
+        capabilities.push("preview_frames".to_owned());
+        capabilities.push("browser_preview_frames".to_owned());
+        capabilities.push("live_view_control".to_owned());
+        capabilities.push("desktop_live_view_control".to_owned());
+    }
     MeshHello {
         protocol_version: PHONE_PROTOCOL,
         min_protocol_version: PHONE_MIN_PROTOCOL,
@@ -111,7 +140,16 @@ pub const PHONE_CAP_SLACK_CHANNEL: &str = "slack_channel";
 /// [phone_mesh_hello_for] plus push/1 when this host serves it (lane goat2_perf_host_push: `set_push`,
 /// `set_cards_open` and `subscribe_cards.options`), and `slack_channel` when it serves Slack.
 pub fn phone_hello_for(services: &PhoneServices, push: bool, slack_channel: bool) -> MeshHello {
-    let mut hello = phone_mesh_hello_for(services);
+    phone_hello_for_live_view(services, push, slack_channel, mobile_live_view_enabled())
+}
+
+fn phone_hello_for_live_view(
+    services: &PhoneServices,
+    push: bool,
+    slack_channel: bool,
+    mobile_live_view: bool,
+) -> MeshHello {
+    let mut hello = phone_mesh_hello_for_live_view(services, mobile_live_view);
     if push {
         hello
             .capabilities
@@ -233,6 +271,7 @@ struct PhoneApp {
     options: WsOptions,
     inbox_wires: Arc<InboxWires>,
     services: PhoneServices,
+    mobile_live_view: bool,
 }
 
 /// The phone router (only ever served by [serve_phones]), using the host's own assets and uploads
@@ -262,6 +301,25 @@ pub fn phone_router_with_services(
     options: WsOptions,
     services: PhoneServices,
 ) -> Router {
+    phone_router_with_services_and_live_view(
+        host,
+        phones,
+        gate,
+        options,
+        services,
+        mobile_live_view_enabled(),
+    )
+}
+
+/// Same as [phone_router_with_services] with an explicit `mobile_live_view` feature-switch override.
+pub fn phone_router_with_services_and_live_view(
+    host: Arc<dyn WsHost>,
+    phones: Arc<Phones>,
+    gate: PhoneGate,
+    options: WsOptions,
+    services: PhoneServices,
+    mobile_live_view: bool,
+) -> Router {
     let auth = PhoneAuth {
         phones: phones.clone(),
         gate: gate.clone(),
@@ -275,6 +333,7 @@ pub fn phone_router_with_services(
         options,
         inbox_wires: Arc::default(),
         services,
+        mobile_live_view,
     };
     let transcribe_route = Router::new()
         .route(
@@ -339,6 +398,7 @@ pub(super) struct PhoneSession {
     phones: Arc<Phones>,
     membership: watch::Receiver<u64>,
     gate: watch::Receiver<bool>,
+    mobile_live_view: bool,
     _guard: PhoneConnectionGuard,
 }
 
@@ -359,6 +419,16 @@ impl PhoneSession {
         else {
             return false;
         };
+        if matches!(
+            frame,
+            ClientFrame::SubscribePreviewFrames { .. }
+                | ClientFrame::LiveViewTakeControl { .. }
+                | ClientFrame::LiveViewReleaseControl { .. }
+                | ClientFrame::LiveViewInput { .. }
+        ) && !self.mobile_live_view
+        {
+            return false;
+        }
         phone_frame_allowed_for_scopes(frame, &scopes)
     }
 
@@ -476,13 +546,15 @@ async fn phone_connection(
         phones: app.phones.clone(),
         membership,
         gate,
+        mobile_live_view: app.mobile_live_view,
         _guard: guard,
     };
     let hello = HostFrame::PhoneHello {
-        hello: phone_hello_for(
+        hello: phone_hello_for_live_view(
             &app.services,
             app.options.push,
             app.host.serves_slack_channel(),
+            app.mobile_live_view,
         ),
         environment_id,
         label,
@@ -861,6 +933,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ComputerUsePermissions { .. }
         | ClientFrame::ListComputerUseApps { .. }
         | ClientFrame::ListDesktopApps { .. }
+        | ClientFrame::SubscribePreviewFrames { .. }
         | ClientFrame::GetTurnItem { .. }
         | ClientFrame::VcsCommits { .. }
         | ClientFrame::VcsDiff { .. }
@@ -948,7 +1021,11 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::WatchThreadPullRequest { .. }
         | ClientFrame::RunScheduledTask { .. }
         // Allowed: emergency computer-use stop from a paired phone (resume stays desktop-only)
-        | ClientFrame::StopComputerUse { .. } => PhoneFramePolicy::Scope("orchestration:operate"),
+        | ClientFrame::StopComputerUse { .. }
+        // Allowed when GOAT2_MOBILE_LIVE_VIEW is enabled: paired-person live-view takeover & input
+        | ClientFrame::LiveViewTakeControl { .. }
+        | ClientFrame::LiveViewReleaseControl { .. }
+        | ClientFrame::LiveViewInput { .. } => PhoneFramePolicy::Scope("orchestration:operate"),
 
         // Verdict 49: allowed on phone socket ONLY when toggling `enabled` and leaving every other
         // mutable field omitted. Destructure every field explicitly (no `..`) so any newly added
@@ -1154,8 +1231,6 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::OpencodexSync { .. }
         | ClientFrame::LinkThreadPullRequest { .. }
         | ClientFrame::UnlinkThreadPullRequest { .. }
-        // Desktop live preview frame streams stay local UI only.
-        | ClientFrame::SubscribePreviewFrames { .. }
         | ClientFrame::LocateThread { .. } => PhoneFramePolicy::LocalUiOnly,
 
         ClientFrame::SlackChannel { request, .. } => slack_channel_policy(request),
@@ -2075,5 +2150,90 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), cancelled.notified())
             .await
             .expect("dropping transcribe_pcm16_oneshot must invoke cancel_session");
+    }
+
+    #[test]
+    fn mobile_live_view_switch_gates_capabilities_and_preview_frame_scopes() {
+        let services = PhoneServices::default();
+        let off = phone_mesh_hello_for_live_view(&services, false);
+        assert!(!off.capabilities.contains(&"preview_frames".to_owned()));
+        assert!(
+            !off.capabilities
+                .contains(&"browser_preview_frames".to_owned())
+        );
+        assert!(!off.capabilities.contains(&"live_view_control".to_owned()));
+        assert!(
+            !off.capabilities
+                .contains(&"desktop_live_view_control".to_owned())
+        );
+
+        let on = phone_mesh_hello_for_live_view(&services, true);
+        assert!(on.capabilities.contains(&"preview_frames".to_owned()));
+        assert!(
+            on.capabilities
+                .contains(&"browser_preview_frames".to_owned())
+        );
+        assert!(on.capabilities.contains(&"live_view_control".to_owned()));
+        assert!(
+            on.capabilities
+                .contains(&"desktop_live_view_control".to_owned())
+        );
+
+        let browser_sub: ClientFrame = serde_json::from_value(json!({
+            "type": "subscribe_preview_frames",
+            "subId": "pf-b-1",
+            "threadId": "t-1",
+            "surface": "browser",
+            "tabId": "tab-1",
+            "maxWidth": 720,
+            "frameIntervalMs": 250
+        }))
+        .expect("decode browser subscribe_preview_frames");
+        assert!(phone_frame_allowed_for_scopes(
+            &browser_sub,
+            &["orchestration:read"]
+        ));
+        assert!(!phone_frame_allowed_for_scopes(
+            &browser_sub,
+            &["source-control:write"]
+        ));
+
+        for op_frame_json in [
+            json!({
+                "type": "live_view_take_control",
+                "reqId": "r-1",
+                "clientRequestId": "c-1",
+                "threadId": "t-1",
+                "surface": "browser",
+                "tabId": "tab-1"
+            }),
+            json!({
+                "type": "live_view_release_control",
+                "reqId": "r-2",
+                "clientRequestId": "c-2",
+                "threadId": "t-1",
+                "surface": "browser",
+                "tabId": "tab-1"
+            }),
+            json!({
+                "type": "live_view_input",
+                "reqId": "r-3",
+                "threadId": "t-1",
+                "surface": "browser",
+                "tabId": "tab-1",
+                "event": { "type": "probe", "x": 10, "y": 20 }
+            }),
+        ] {
+            let op_frame: ClientFrame =
+                serde_json::from_value(op_frame_json).expect("decode live_view op");
+            assert!(phone_frame_allowed_for_scopes(
+                &op_frame,
+                &["orchestration:operate"]
+            ));
+            assert!(!phone_frame_allowed_for_scopes(
+                &op_frame,
+                &["orchestration:read"]
+            ));
+        }
     }
 }

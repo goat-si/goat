@@ -92,6 +92,15 @@ const decodePageShortcut = (input: unknown): PageShortcut | undefined => {
   };
 };
 
+/** A paired-person remote live-view input dispatched via CDP that will echo back on HUMAN_INPUT_CHANNEL. */
+export type RemoteInputEcho =
+  | { readonly kind: "pointer"; readonly x: number; readonly y: number; readonly button: number }
+  | { readonly kind: "key"; readonly key: string; readonly code: string };
+
+const REMOTE_ECHO_TTL_MS = 250;
+const REMOTE_ECHO_INFLIGHT_MAX_MS = 5_000;
+const MAX_REMOTE_ECHO_ENTRIES = 16;
+
 export type GuestInput = ReturnType<typeof createGuestInput>;
 
 export const createGuestInput = (deps: {
@@ -105,6 +114,83 @@ export const createGuestInput = (deps: {
   let forwardedShortcuts: ReadonlyArray<PreviewForwardedShortcut> = [];
   // Cache the last applied menu-shortcut flag per WebContents so redundant native calls are avoided.
   const ignoreMenuShortcutsByContents = new WeakMap<Electron.WebContents, boolean>();
+  // Bounded per-tab queue of recently dispatched remote live-view CDP inputs so their async
+  // guestPreload HUMAN_INPUT_CHANNEL echoes are absorbed without misclassifying them as local desktop takeovers.
+  const remoteEchoesByTab = new Map<string, Array<{ readonly echo: RemoteInputEcho; expiresAt: number }>>();
+  const noteRemoteInput = (tabId: string, echo: RemoteInputEcho): ((succeeded: boolean) => void) => {
+    const now = port.now();
+    let entries = remoteEchoesByTab.get(tabId);
+    if (!entries) {
+      entries = [];
+      remoteEchoesByTab.set(tabId, entries);
+    }
+    while (entries.length > 0 && (entries[0]?.expiresAt ?? 0) <= now) entries.shift();
+    const entry = { echo, expiresAt: now + REMOTE_ECHO_INFLIGHT_MAX_MS };
+    entries.push(entry);
+    if (entries.length > MAX_REMOTE_ECHO_ENTRIES) entries.shift();
+    return (succeeded: boolean) => {
+      const current = remoteEchoesByTab.get(tabId);
+      if (!current) return;
+      const idx = current.indexOf(entry);
+      if (idx === -1) return;
+      if (succeeded) {
+        entry.expiresAt = port.now() + REMOTE_ECHO_TTL_MS;
+      } else {
+        current.splice(idx, 1);
+        if (current.length === 0) remoteEchoesByTab.delete(tabId);
+      }
+    };
+  };
+  const consumeRemoteEcho = (tabId: string, wc: Electron.WebContents, raw: unknown): boolean => {
+    const entries = remoteEchoesByTab.get(tabId);
+    if (!entries || entries.length === 0) return false;
+    const now = port.now();
+    while (entries.length > 0 && (entries[0]?.expiresAt ?? 0) <= now) entries.shift();
+    if (entries.length === 0) {
+      remoteEchoesByTab.delete(tabId);
+      return false;
+    }
+    if (typeof raw !== "object" || raw === null) return false;
+    const value = raw as Record<string, unknown>;
+    if (
+      value["kind"] === "pointer" &&
+      typeof value["x"] === "number" &&
+      typeof value["y"] === "number" &&
+      typeof value["button"] === "number"
+    ) {
+      const zoom = !wc.isDestroyed() ? wc.getZoomFactor() || 1 : 1;
+      const gx = value["x"];
+      const gy = value["y"];
+      const gbtn = value["button"];
+      const idx = entries.findIndex(({ echo }) => {
+        if (echo.kind !== "pointer" || echo.button !== gbtn) return false;
+        return (
+          (Math.abs(echo.x - gx) <= 4 && Math.abs(echo.y - gy) <= 4) ||
+          (zoom !== 1 && Math.abs(echo.x / zoom - gx) <= 4 && Math.abs(echo.y / zoom - gy) <= 4)
+        );
+      });
+      if (idx === -1) return false;
+      entries.splice(idx, 1);
+      if (entries.length === 0) remoteEchoesByTab.delete(tabId);
+      return true;
+    }
+    if (value["kind"] === "key" && typeof value["key"] === "string" && typeof value["code"] === "string") {
+      const gkey = value["key"].toLowerCase();
+      const gcode = value["code"];
+      const idx = entries.findIndex(({ echo }) => {
+        if (echo.kind !== "key") return false;
+        return (
+          (echo.code !== "" && gcode !== "" && echo.code === gcode) ||
+          (echo.key !== "" && echo.key.toLowerCase() === gkey)
+        );
+      });
+      if (idx === -1) return false;
+      entries.splice(idx, 1);
+      if (entries.length === 0) remoteEchoesByTab.delete(tabId);
+      return true;
+    }
+    return false;
+  };
 
   // Every guest of a focused window reports focus; GuestInput handles guests without a focused frame.
   const holdsKeyboardFocus = (contents: Electron.WebContents) =>
@@ -173,6 +259,7 @@ export const createGuestInput = (deps: {
     };
     const humanInput = (_event: unknown, raw?: unknown): void => {
       if (isComposingHumanKeyPayload(raw)) return;
+      if (consumeRemoteEcho(tabId, wc, raw)) return;
       handleHumanInput();
     };
     const onBlur = (): void => {
@@ -259,6 +346,7 @@ export const createGuestInput = (deps: {
       if (humanInputTimer !== undefined) port.clearTimeout(humanInputTimer);
       humanInputTimer = undefined;
       ignoreMenuShortcutsByContents.delete(wc);
+      remoteEchoesByTab.delete(tabId);
       try {
         wc.ipc.off(PAGE_UNHANDLED_SHORTCUT_CHANNEL, unhandledShortcut);
         wc.off("before-input-event", beforeInput);
@@ -277,6 +365,7 @@ export const createGuestInput = (deps: {
 
   return {
     attach,
+    noteRemoteInput,
     syncMenuShortcuts,
     setForwardedShortcuts: (shortcuts: ReadonlyArray<PreviewForwardedShortcut>): void => {
       forwardedShortcuts = shortcuts;

@@ -1,0 +1,13 @@
+{
+  "control": {
+    "canOperate": true,
+    "controller": "you",
+    "generation": 2,
+    "surface": "browser",
+    "tabId": "tab-7",
+    "threadId": "t-1",
+    "viewportHeight": 800,
+    "viewportWidth": 1280
+  },
+  "type": "live_view_control_changed"
+}

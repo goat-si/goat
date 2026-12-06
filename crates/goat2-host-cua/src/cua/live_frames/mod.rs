@@ -401,6 +401,8 @@ pub fn admit_frame(
                 seq: 0,
                 width: *width,
                 height: *height,
+                viewport_width: None,
+                viewport_height: None,
                 mime: PreviewFrameMime::ImageJpeg,
                 data: data.clone(),
                 captured_at: Some(final_captured_at),
@@ -446,6 +448,11 @@ pub fn parse_no_picture_reason(raw: &str) -> PreviewFrameNoPicture {
 pub trait LiveControlProvider: Send + Sync {
     async fn snapshot(&self, watch: &PreviewFrameWatch) -> LiveControlSnapshot;
     fn state_signal(&self) -> Arc<LiveStateSignal>;
+    /// Optional logical window dimensions (`width`, `height` in window points) so clients map
+    /// pointer taps accurately against downscaled preview JPEGs.
+    fn target_viewport_size(&self, _watch: &PreviewFrameWatch) -> Option<(u32, u32)> {
+        None
+    }
 }
 
 /// Capture backend producing frames for requested window targets (real macOS helper or test fake).
