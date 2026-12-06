@@ -122,6 +122,33 @@ mod agent_send_mode_tests {
 mod native_skill_author_tests {
     use super::*;
 
+    #[test]
+    fn memory_digest_rejects_mixed_human_and_automated_inputs() {
+        use crate::memory::boilerplate::TurnOriginKind;
+        let human = queued(InputSource::User, None, None);
+        let routine = queued(InputSource::System, None, None);
+        let agent = queued(
+            InputSource::User,
+            Some(goat2_contracts::Actor::Agent),
+            Some("sender"),
+        );
+        let mut capture = RunDigestCapture::default();
+        capture.capture_input(&human);
+        assert_eq!(capture.source_kind, TurnOriginKind::HumanDirect);
+        capture.capture_input(&routine);
+        assert_ne!(capture.source_kind, TurnOriginKind::HumanDirect);
+        let mut capture = RunDigestCapture::default();
+        capture.capture_input(&agent);
+        assert_eq!(capture.source_kind, TurnOriginKind::PeerBot);
+        assert!(capture.user_messages.is_empty());
+        let mut mcp = queued(InputSource::User, None, None);
+        mcp.creation_source = Some(CreationSource::Mcp);
+        let mut capture = RunDigestCapture::default();
+        capture.capture_input(&mcp);
+        assert_eq!(capture.source_kind, TurnOriginKind::BotApi);
+        assert!(capture.user_messages.is_empty());
+    }
+
     fn queued(
         source: InputSource,
         created_by: Option<goat2_contracts::Actor>,
@@ -1487,6 +1514,46 @@ struct ActiveRun {
 struct RunDigestCapture {
     user_messages: Vec<String>,
     touched_paths: Vec<String>,
+    source_kind: crate::memory::boilerplate::TurnOriginKind,
+    system_inputs: Vec<InputId>,
+}
+
+impl RunDigestCapture {
+    fn capture_input(&mut self, q: &QueuedInput) {
+        use crate::memory::boilerplate::TurnOriginKind;
+        let origin = if matches!(q.source, InputSource::Child { .. }) {
+            TurnOriginKind::SubagentWorker
+        } else if q.created_by == Some(goat2_contracts::Actor::Agent) {
+            if q.sender_thread_id.is_some() {
+                TurnOriginKind::PeerBot
+            } else {
+                TurnOriginKind::BotApi
+            }
+        } else if q.creation_source == Some(CreationSource::Mcp) {
+            TurnOriginKind::BotApi
+        } else if !q.source.is_human()
+            || q.created_by
+                .as_ref()
+                .is_some_and(|actor| *actor != goat2_contracts::Actor::User)
+            || q.creation_source.as_ref().is_some_and(|source| {
+                !matches!(source, CreationSource::Web | CreationSource::Mobile)
+            })
+        {
+            TurnOriginKind::Routine
+        } else {
+            TurnOriginKind::HumanDirect
+        };
+        if matches!(q.source, InputSource::System) {
+            self.system_inputs.push(q.input_id.clone());
+        }
+        if origin != TurnOriginKind::HumanDirect {
+            if self.source_kind == TurnOriginKind::HumanDirect {
+                self.source_kind = origin;
+            }
+        } else if !q.text.trim().is_empty() {
+            self.user_messages.push(q.text.clone());
+        }
+    }
 }
 
 /// [ActiveRun::interrupted_by].
@@ -4393,13 +4460,11 @@ impl Actor {
                         run.steered.push(q.input_id.clone());
                     }
                     run.steers.accepted += 1;
+                    run.digest_capture.capture_input(q);
                     if q.source.is_human() {
                         self.host.runtime_update(&self.id, |rt| {
                             rt.latest_run_background_wake = false;
                         });
-                        if !q.text.trim().is_empty() {
-                            run.digest_capture.user_messages.push(q.text.clone());
-                        }
                     }
                 }
                 Ok(Some(run_id))
@@ -8111,11 +8176,10 @@ impl Actor {
                         },
                     );
                 }
-                let run_user_messages: Vec<String> = batch
-                    .iter()
-                    .filter(|q| q.source.is_human() && !q.text.trim().is_empty())
-                    .map(|q| q.text.clone())
-                    .collect();
+                let mut digest_capture = RunDigestCapture::default();
+                for input in &batch {
+                    digest_capture.capture_input(input);
+                }
                 let wait = self.new_wait(&run_id);
                 let accepted_run_id = run_id.clone();
                 let accepted_turn_id = turn_id.clone();
@@ -8139,10 +8203,7 @@ impl Actor {
                         })
                     }),
                     steers: RunSteers::default(),
-                    digest_capture: Box::new(RunDigestCapture {
-                        user_messages: run_user_messages,
-                        touched_paths: Vec::new(),
-                    }),
+                    digest_capture: Box::new(digest_capture),
                 });
                 if stopped_by_person {
                     self.set_held(true);
@@ -9978,11 +10039,23 @@ impl Actor {
                         .runtime_of(&self.id)
                         .map(|rt| rt.last_answer)
                         .unwrap_or_default();
+                    let webhook = self
+                        .host
+                        .inner
+                        .scheduled_tasks
+                        .memory_is_webhook_input(&self.id, &run.digest_capture.system_inputs);
                     let digest = crate::memory::TurnDigest {
                         source_kind: if card.kind == ThreadKind::Worker {
                             crate::memory::boilerplate::TurnOriginKind::SubagentWorker
+                        } else if webhook {
+                            crate::memory::boilerplate::TurnOriginKind::Webhook
+                        } else if card.kind == ThreadKind::Bot
+                            && run.digest_capture.source_kind
+                                == crate::memory::boilerplate::TurnOriginKind::HumanDirect
+                        {
+                            crate::memory::boilerplate::TurnOriginKind::BotApi
                         } else {
-                            Default::default()
+                            run.digest_capture.source_kind
                         },
                         thread_id: self.id.as_str().to_owned(),
                         run_id: run.run_id.as_str().to_owned(),
@@ -15724,10 +15797,9 @@ kind: project
     }
 
     /// Memory v2 bidirectional bot isolation + zero duplicate standing notes + post-run extraction
-    /// proof: the completed run's digest reaches M3's extractor and lands ONLY in bot-local
-    /// episodic memory.
+    /// proof: bot-origin runs do not enter episodic memory.
     #[tokio::test]
-    async fn memory_v2_isolated_bot_and_post_run_extraction_stays_bot_local() {
+    async fn memory_v2_isolated_bot_and_post_run_extraction_is_filtered() {
         use crate::api::WsHost;
         use crate::core::HostOptions;
         use crate::engine::fake::FakeEngine;
@@ -15906,9 +15978,48 @@ kind: project
         .await
         .expect("bot turn settled");
 
-        // 4. The completed run's digest reached M3's extractor: the durable user statement lands in
-        //    bot-local episodic memory with its touched path (never the raw diff) and nothing is
-        //    written to shared `episodic/`.
+        // Start a second turn on the same actor: this proves the first completion's digest
+        // has been enqueued before a sentinel is placed behind it on the extractor queue.
+        host.command(ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "barrier".into(),
+            client_request_id: "iso-bot-barrier".into(),
+            thread_id: tid.clone(),
+            text: "Proceed with the next check.".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+            model_override: None,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while fake.turn_texts(&tid).len() < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("barrier turn started");
+        assert!(
+            host.inner
+                .memory
+                .on_session_run_completed(crate::memory::TurnDigest {
+                    source_kind: Default::default(),
+                    thread_id: "sentinel-thread".into(),
+                    run_id: "sentinel-run".into(),
+                    project_key: None,
+                    bot_id: None,
+                    exclude_shared_memory: false,
+                    is_incognito: false,
+                    access_ceiling: goat2_contracts::MemoryAccessCeiling::ReadWrite,
+                    user_messages: vec!["Always use the sentinel for verification.".into()],
+                    final_assistant_answer: None,
+                    explicit_decisions: vec![],
+                    touched_paths: vec![],
+                    observed_at: chrono::Utc::now(),
+                })
+        );
         let bot_episodic = mem_root
             .join("bots")
             .join(goat2_memory::paths::sanitize_slug(main.bot_id.as_str()))
@@ -15928,16 +16039,13 @@ kind: project
             out
         };
         tokio::time::timeout(Duration::from_secs(5), async {
-            while !read_tree(&bot_episodic).contains("always verify in Seoul first") {
+            while !read_tree(&mem_root.join("episodic")).contains("sentinel for verification") {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .expect("post-run extraction wrote bot-local episodic memory");
-        let bot_shards = read_tree(&bot_episodic);
-        assert!(bot_shards.contains("src:user"));
-        assert!(bot_shards.contains("deploy/canary.yaml"));
-        assert!(!bot_shards.contains("RAW_DIFF_SHOULD_NEVER_BE_IN_DIGEST"));
+        .expect("extractor processed sentinel after bot digest");
+        assert!(!read_tree(&bot_episodic).contains("always verify in Seoul first"));
         assert!(!read_tree(&mem_root.join("episodic")).contains("always verify in Seoul first"));
 
         host.shutdown().await;

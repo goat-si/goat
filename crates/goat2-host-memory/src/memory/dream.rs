@@ -428,17 +428,45 @@ pub enum VerificationFailure {
 
 fn verify_pattern_support(
     candidate: &CandidateFact,
-    user_threads: &BTreeSet<String>,
+    threads: &[DreamThreadInput],
+    min_grounding_ratio: f64,
 ) -> Result<(), VerificationFailure> {
-    if candidate.kind == CandidateKind::Pattern {
-        let supported: BTreeSet<_> = candidate
-            .supporting_thread_ids
+    if candidate.kind != CandidateKind::Pattern {
+        return Ok(());
+    }
+    let ids: BTreeSet<_> = candidate.supporting_thread_ids.iter().collect();
+    if ids.len() < PATTERN_MIN_SUPPORTING_THREADS
+        || f64::from(candidate.confidence_milli) / 1000.0 < PATTERN_MIN_CONFIDENCE
+    {
+        return Err(VerificationFailure::InsufficientPatternSupport);
+    }
+    for id in ids {
+        let supported = threads
             .iter()
-            .filter(|id| user_threads.contains(*id))
-            .collect();
-        if supported.len() < PATTERN_MIN_SUPPORTING_THREADS
-            || f64::from(candidate.confidence_milli) / 1000.0 < PATTERN_MIN_CONFIDENCE
-        {
+            .filter(|thread| {
+                &thread.thread_id == id && thread.source_kind == TurnOriginKind::HumanDirect
+            })
+            .any(|thread| {
+                thread
+                    .turns
+                    .iter()
+                    .filter(|turn| turn.role == DreamTurnRole::User)
+                    .any(|turn| {
+                        let text = strip_orchestration_boilerplate(&turn.text);
+                        if is_mostly_boilerplate(&turn.text, &text) {
+                            return false;
+                        }
+                        let mut clean = turn.clone();
+                        clean.text = text;
+                        let mut probe = candidate.clone();
+                        probe.source_seq = clean.seq;
+                        probe.source_turn_id = clean.turn_id.clone();
+                        probe.evidence_quotes.clear();
+                        verify_candidate_against_turns(&probe, &[&clean], min_grounding_ratio)
+                            .is_ok()
+                    })
+            });
+        if !supported {
             return Err(VerificationFailure::InsufficientPatternSupport);
         }
     }
@@ -835,14 +863,6 @@ impl MemoryDreamEngine {
         let mut file_cache: BTreeMap<String, CachedTargetFile> = BTreeMap::new();
         let today_date = now.format("%Y-%m-%d").to_string();
 
-        let user_threads: BTreeSet<String> = threads
-            .iter()
-            .filter(|t| {
-                t.source_kind == TurnOriginKind::HumanDirect
-                    && t.turns.iter().any(|turn| turn.role == DreamTurnRole::User)
-            })
-            .map(|t| t.thread_id.clone())
-            .collect();
         for thread in threads {
             if thread.source_kind != TurnOriginKind::HumanDirect {
                 continue;
@@ -984,7 +1004,9 @@ impl MemoryDreamEngine {
                 } else {
                     Err(VerificationFailure::MissingSourceTurn)
                 })
-                .and_then(|()| verify_pattern_support(&candidate, &user_threads))
+                .and_then(|()| {
+                    verify_pattern_support(&candidate, threads, config.min_grounding_ratio)
+                })
                 .and_then(|()| {
                     verify_candidate_against_turns(
                         &candidate,
@@ -1474,6 +1496,13 @@ enum FileItem {
     Bullet(ParsedBullet),
 }
 
+fn item_is_pinned(items: &[FileItem], idx: usize) -> bool {
+    let Some(FileItem::Bullet(bullet)) = items.get(idx) else {
+        return false;
+    };
+    bullet.pinned || idx.checked_sub(1).is_some_and(|i| matches!(&items[i], FileItem::RawLine(line) if line.trim().starts_with("<!--") && is_bullet_pinned(Some(line), "")))
+}
+
 #[derive(Debug, Clone)]
 struct CachedTargetFile {
     path: String,
@@ -1911,7 +1940,7 @@ async fn demote_oversized_l1(service: &MemoryService, dry_run: bool) -> Result<(
         if let FileItem::Bullet(b) = item
             && !history
             && b.owned_by_dream
-            && !b.pinned
+            && !item_is_pinned(&items, idx)
             && let Some(date) = b.dream_date
         {
             candidates.push((date, idx));
@@ -2166,7 +2195,7 @@ fn build_maintenance_plan(
                 FileItem::RawLine(line) if line.trim().starts_with("<!--") => Some(line.as_str()),
                 _ => None,
             });
-            if preceding.is_some_and(|c| is_bullet_pinned(Some(c), "")) {
+            if item_is_pinned(items, idx) {
                 return None;
             }
             let text = format!(
@@ -2182,11 +2211,9 @@ fn build_maintenance_plan(
                 .map(|_| idx)
         })
         .collect();
-    let pinned: BTreeSet<usize> = items.iter().enumerate().filter_map(|(idx, item)| {
-        let FileItem::Bullet(b) = item else { return None; };
-        let preceding_pinned = idx.checked_sub(1).is_some_and(|i| matches!(&items[i], FileItem::RawLine(line) if line.trim().starts_with("<!--") && is_bullet_pinned(Some(line), "")));
-        (b.pinned || preceding_pinned).then_some(idx)
-    }).collect();
+    let pinned: BTreeSet<usize> = (0..items.len())
+        .filter(|&idx| item_is_pinned(items, idx))
+        .collect();
     // Identify duplicate bullet item indices (keeping newest provenance / latest occurrence).
     let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (idx, item) in items.iter().enumerate() {
@@ -2319,7 +2346,7 @@ fn build_maintenance_plan(
                     b.comment_line.as_deref().unwrap_or(""),
                     preceding.unwrap_or("")
                 );
-                let pinned = b.pinned || preceding.is_some_and(|c| is_bullet_pinned(Some(c), ""));
+                let pinned = item_is_pinned(&working, idx);
                 if !pinned {
                     text.find("until:")
                         .and_then(|i| text.get(i + 6..i + 16))
@@ -6199,6 +6226,76 @@ mod tests {
     use goat2_memory::ForgetRequest;
     use tempfile::TempDir;
 
+    #[test]
+    fn pattern_support_requires_each_thread_to_ground_it() {
+        let mut candidate = CandidateFact {
+            fact_id: "f".into(),
+            text: "Always use Rust for host services.".into(),
+            subject: "host services".into(),
+            polarity_negative: false,
+            scope: MemoryScope::User,
+            project_key: None,
+            thread_id: "a".into(),
+            source_turn_id: "a1".into(),
+            source_seq: 1,
+            is_correction: false,
+            pinned: false,
+            evidence_quotes: vec![],
+            supporting_thread_ids: vec!["a".into(), "b".into()],
+            kind: CandidateKind::Pattern,
+            confidence_milli: 700,
+        };
+        let threads = vec![
+            DreamThreadInput {
+                thread_id: "a".into(),
+                source_kind: Default::default(),
+                project_key: None,
+                scope: MemoryScope::User,
+                turns: vec![user_turn(1, "a1", &candidate.text)],
+            },
+            DreamThreadInput {
+                thread_id: "b".into(),
+                source_kind: Default::default(),
+                project_key: None,
+                scope: MemoryScope::User,
+                turns: vec![user_turn(1, "b1", "The weather is pleasant today.")],
+            },
+        ];
+        assert!(verify_pattern_support(&candidate, &threads, 0.70).is_err());
+        candidate.supporting_thread_ids.push("a".into());
+        assert!(verify_pattern_support(&candidate, &threads, 0.70).is_err());
+        let mut relevant = threads.clone();
+        relevant[1].turns[0].text = candidate.text.clone();
+        assert!(verify_pattern_support(&candidate, &relevant, 0.70).is_ok());
+    }
+
+    #[tokio::test]
+    async fn l1_demotion_keeps_separately_pinned_dream_bullet() {
+        let (_dir, svc, root) = open_test_service(true);
+        let pin = "<!-- pinned -->\n<!-- mem:special provenance:dream_verified@2026-01-01 -->\n- Keep this important protected preference.\n";
+        let mut content = format!("## Current\n{pin}");
+        for i in 0..100 {
+            content.push_str(&format!(
+                "<!-- mem:a{i} provenance:dream_verified@2026-06-14 -->\n- Preference {i}: {}\n",
+                "consistent formatting ".repeat(8)
+            ));
+        }
+        fs::write(root.join("MEMORY.md"), &content).unwrap();
+        demote_oversized_l1(&svc, false).await.unwrap();
+        let l1 = svc
+            .read_file("MEMORY.md".into(), false)
+            .await
+            .unwrap()
+            .content;
+        let l2 = svc
+            .read_file("concepts/general.md".into(), false)
+            .await
+            .unwrap()
+            .content;
+        assert!(l1.contains(pin));
+        assert!(!l2.contains("Keep this important protected preference"));
+    }
+
     #[tokio::test]
     async fn l1_demotion_requires_the_fact_in_history_not_just_a_marker() {
         let (_dir, svc, root) = open_test_service(true);
@@ -6567,22 +6664,21 @@ mod tests {
             Err(VerificationFailure::UnverifiedEvidenceQuote { .. })
         ));
         candidate.evidence_quotes = vec![turn.text.clone()];
-        assert!(verify_pattern_support(&candidate, &BTreeSet::from(["a".to_string()])).is_err());
-        assert!(
-            verify_pattern_support(
-                &candidate,
-                &BTreeSet::from(["a".to_string(), "b".to_string()])
-            )
-            .is_ok()
-        );
+        let first = DreamThreadInput {
+            source_kind: Default::default(),
+            thread_id: "a".into(),
+            project_key: None,
+            scope: MemoryScope::User,
+            turns: vec![turn.clone()],
+        };
+        let second = DreamThreadInput {
+            thread_id: "b".into(),
+            ..first.clone()
+        };
+        assert!(verify_pattern_support(&candidate, std::slice::from_ref(&first), 0.70).is_err());
+        assert!(verify_pattern_support(&candidate, &[first.clone(), second.clone()], 0.70).is_ok());
         candidate.confidence_milli = 699;
-        assert!(
-            verify_pattern_support(
-                &candidate,
-                &BTreeSet::from(["a".to_string(), "b".to_string()])
-            )
-            .is_err()
-        );
+        assert!(verify_pattern_support(&candidate, &[first, second], 0.70).is_err());
     }
 
     #[test]

@@ -400,7 +400,12 @@ pub fn extract_digest_now(
     }
 
     let mut raw_assistant_bullets = Vec::new();
-    if let Some(answer) = digest.final_assistant_answer.as_deref() {
+    if digest
+        .user_messages
+        .iter()
+        .any(|message| !message.trim().is_empty())
+        && let Some(answer) = digest.final_assistant_answer.as_deref()
+    {
         collect_candidates(
             answer,
             CandidateMode::AssistantAnswer,
@@ -1370,6 +1375,16 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    #[test]
+    fn assistant_only_digest_never_creates_memory() {
+        let dir = tempdir().unwrap();
+        let mut digest = sample_digest();
+        digest.final_assistant_answer =
+            Some("We decided to always use Rust for host services.".into());
+        let out = extract_digest_now(dir.path(), "test", true, &digest).unwrap();
+        assert!(!out.appended);
+    }
 
     fn sample_digest() -> TurnDigest {
         TurnDigest {
