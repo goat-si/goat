@@ -319,4 +319,42 @@ describe("ProviderDetail CLI lifecycle & contract-backed states (U-28)", () => {
     const verifyingDom = mountDetail(verifyingEntry, makePort(call));
     expect(verifyingDom.querySelector('[data-lifecycle-method="providerAuth.complete"]')).toBeNull();
   });
+
+  it("keeps the Sign in button visible for installed Antigravity when auth status is unknown", () => {
+    const call = vi.fn().mockResolvedValue({});
+    const antigravity = baseEntry("antigravity");
+    const unknownEntry: ServerProviderEntry = {
+      ...antigravity,
+      probe: {
+        ...antigravity.probe,
+        installed: true,
+        status: "warning",
+        message: "Antigravity is installed. Google account access is not checked yet.",
+        auth: {
+          status: "unknown",
+        },
+      },
+    };
+    const dom = mountDetail(unknownEntry, makePort(call));
+    const buttons = Array.from(dom.querySelectorAll("button")).map((b) => b.textContent?.trim());
+    expect(buttons).toContain("Sign in");
+    expect(dom.textContent).not.toContain("Uses its own sign-in");
+
+    act(() => activeRoot!.unmount());
+    activeRoot = null;
+    activeHost!.remove();
+    activeHost = null;
+
+    const erroredEntry: ServerProviderEntry = {
+      ...unknownEntry,
+      probe: {
+        ...unknownEntry.probe,
+        status: "error",
+        message: "API key required.",
+      },
+    };
+    const erroredDom = mountDetail(erroredEntry, makePort(call));
+    const erroredButtons = Array.from(erroredDom.querySelectorAll("button")).map((b) => b.textContent?.trim());
+    expect(erroredButtons).not.toContain("Sign in");
+  });
 });

@@ -345,7 +345,15 @@ pub fn expand_home(value: &str) -> Option<PathBuf> {
 fn reserved(name: &str) -> bool {
     name.starts_with("GOAT2_")
         || name.starts_with(SECRET_CONFIG_PREFIX)
-        || matches!(name, "CODEX_HOME" | "CLAUDE_CONFIG_DIR" | "PATH")
+        || matches!(
+            name,
+            "CODEX_HOME"
+                | "CLAUDE_CONFIG_DIR"
+                | "GEMINI_HOME"
+                | "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
+                | "AGY_ACP_FORCE_FILE_STORAGE"
+                | "PATH"
+        )
 }
 
 /// The instance's variables after `patch` (null removes one).
@@ -355,7 +363,7 @@ pub fn apply_environment(
 ) -> Result<BTreeMap<String, String>, String> {
     let mut next = current.clone();
     for change in patch {
-        if reserved(&change.name) {
+        if change.value.is_some() && reserved(&change.name) {
             return Err(format!(
                 "environment variable {} is set by GOAT 2 and cannot be changed",
                 change.name

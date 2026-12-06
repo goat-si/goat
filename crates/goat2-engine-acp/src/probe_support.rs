@@ -781,6 +781,23 @@ pub fn child_environment<'a>(
 /// [instance_environment] and [child_environment] for a launch command. A command that replaces
 /// the whole inherited environment ([crate::process::REMOVE_INHERITED], registry agents) starts
 /// from its own variables, as its agent does (final review finding 3).
+fn matches_env_remove(key: &str, patterns: &[String]) -> bool {
+    patterns.iter().any(|pattern| {
+        if let Some(prefix) = pattern.strip_suffix('*') {
+            if cfg!(windows) {
+                key.to_ascii_uppercase()
+                    .starts_with(&prefix.to_ascii_uppercase())
+            } else {
+                key.starts_with(prefix)
+            }
+        } else if cfg!(windows) {
+            key.eq_ignore_ascii_case(pattern)
+        } else {
+            key == pattern
+        }
+    })
+}
+
 pub fn command_environments(
     command: &crate::flavor::LaunchCommand,
 ) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
@@ -794,10 +811,25 @@ pub fn command_environments(
         provider_probe_environment(&mut child);
         return (own, child);
     }
-    (
-        instance_environment([command.env.as_slice()]),
-        child_environment([command.env.as_slice()]),
-    )
+    let inherited: BTreeMap<String, String> = host_environment()
+        .into_iter()
+        .filter(|(k, _)| !matches_env_remove(k, &command.env_remove))
+        .collect();
+    let mut own = inherited.clone();
+    let mut child: BTreeMap<String, String> = inherited
+        .into_iter()
+        .filter(|(k, _)| !is_host_identity(k))
+        .collect();
+    for (name, value) in &command.env {
+        if cfg!(windows) {
+            own.retain(|k, _| !k.eq_ignore_ascii_case(name));
+            child.retain(|k, _| !k.eq_ignore_ascii_case(name));
+        }
+        own.insert(name.clone(), value.clone());
+        child.insert(name.clone(), value.clone());
+    }
+    provider_probe_environment(&mut child);
+    (own, child)
 }
 
 /// v1 probeHelpers.ts:12-13.
@@ -994,5 +1026,33 @@ mod tests {
         }
         assert!(!is_host_identity("PATH"));
         assert!(!is_host_identity("GOAT2_ACP_CUSTOM_SETTING"));
+    }
+
+    #[test]
+    fn command_environments_honors_exact_env_remove_and_preserves_explicit_set() {
+        let cmd = crate::flavor::LaunchCommand {
+            program: std::path::PathBuf::from("agy"),
+            args: Vec::new(),
+            env: vec![
+                ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "1".into()),
+                ("GEMINI_HOME".into(), "/tmp/isolated-profile".into()),
+            ],
+            env_remove: vec!["PATH".into(), "AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into()],
+        };
+        let (own, child) = command_environments(&cmd);
+        assert_eq!(
+            own.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+                .map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            child
+                .get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+                .map(String::as_str),
+            Some("1")
+        );
+        // PATH was listed in env_remove and not re-added in cmd.env.
+        assert!(!own.contains_key("PATH"));
+        assert!(!child.contains_key("PATH"));
     }
 }
