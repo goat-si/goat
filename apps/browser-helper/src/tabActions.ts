@@ -7,11 +7,13 @@ import {
 import { isAllowedNavigationUrl } from "./egressPolicy.ts";
 import {
   buildReadPage,
+  createDynamicSecretRedactor,
   evaluateCondition,
   finalizeLogs,
   finalizeObservation,
   findByRoleSelector,
   lowerObservationLimits,
+  mergeDynamicSecrets,
   parseCondition,
   parseRoleSelector,
   parseTarget,
@@ -20,6 +22,7 @@ import {
   redactUrl,
   type AgentTabRef,
   type AgentTabSummary,
+  type DynamicSecretsSnapshot,
   type LogEntry,
   type Observation,
   type ObservedDialog,
@@ -119,7 +122,13 @@ export function dispatchedOk(requestId: string, value?: unknown): ScreenTabOutco
 }
 
 export function fitsValueBudget(value: unknown): boolean {
-  return Buffer.byteLength(JSON.stringify(value), "utf8") <= MAX_REPLY_VALUE_BYTES;
+  try {
+    const serialized = JSON.stringify(value);
+    if (typeof serialized !== "string") return false;
+    return Buffer.byteLength(serialized, "utf8") <= MAX_REPLY_VALUE_BYTES;
+  } catch {
+    return false;
+  }
 }
 
 function parseModifiers(raw: unknown): ReadonlyArray<ModifierKey> | null {
@@ -142,19 +151,32 @@ function pendingDialogView(dialog: PageDialogHandle | null): ObservedDialog | un
   return { type: dialog.type, message: dialog.message };
 }
 
+async function readDynamicSecrets(tab: LiveTabHandle): Promise<DynamicSecretsSnapshot | null> {
+  if (typeof tab.page.collectDynamicSecrets !== "function") return null;
+  try {
+    return await tab.page.collectDynamicSecrets();
+  } catch {
+    return null;
+  }
+}
+
 async function observeTab(
   tab: LiveTabHandle,
   rawLimits?: { readonly elements?: number; readonly totalChars?: number },
 ): Promise<Observation> {
   const limits = lowerObservationLimits(rawLimits);
   const dialog = pendingDialogView(tab.pendingDialog);
-  const draft = await tab.page.collectObservationDraft({
-    ref: tab.ref,
-    surfaceGeneration: tab.surfaceGeneration,
-    maxElements: limits.maxElements,
-    ...(dialog ? { dialog } : {}),
-  });
-  return finalizeObservation(draft, limits);
+  const [draft, secrets] = await Promise.all([
+    tab.page.collectObservationDraft({
+      ref: tab.ref,
+      surfaceGeneration: tab.surfaceGeneration,
+      maxElements: limits.maxElements,
+      ...(dialog ? { dialog } : {}),
+    }),
+    readDynamicSecrets(tab),
+  ]);
+  const dynamicRedactor = secrets ? createDynamicSecretRedactor(secrets) : undefined;
+  return finalizeObservation(draft, limits, dynamicRedactor);
 }
 
 async function resolveTargetBackendId(
@@ -781,11 +803,16 @@ export async function executeTabOp(input: {
         return refused("params_not_allowed");
       }
       if (expired()) return refused("expired");
+      const preSecrets = await readDynamicSecrets(tab);
+      if (expired()) return refused("expired");
       const evalRes = await tab.page.evaluateExpression(expression, remainingMs(deadline, monotonicNow));
       if (!evalRes.ok) {
         return { kind: "unknown", reason: "lost_channel" };
       }
-      const value = { result: redactUnknownValue(evalRes.value ?? null) };
+      const postSecrets = await readDynamicSecrets(tab);
+      const mergedSecrets = mergeDynamicSecrets([preSecrets, postSecrets]);
+      const dynamicRedactor = createDynamicSecretRedactor(mergedSecrets);
+      const value = { result: redactUnknownValue(evalRes.value ?? null, 0, dynamicRedactor) };
       if (!fitsValueBudget(value)) {
         return { kind: "unknown", reason: "lost_channel" };
       }

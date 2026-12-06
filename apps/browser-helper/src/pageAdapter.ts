@@ -4,6 +4,11 @@ import {
   type GuardedContextHandle,
 } from "./contextEgressGuard.ts";
 import {
+  DOM_COLLECT_SENSITIVE_VALUES_SCRIPT,
+  type DynamicCookieEntry,
+  type DynamicSecretsSnapshot,
+} from "./dynamicSecrets.ts";
+import {
   DOM_CENTER_BY_ID_SCRIPT,
   DOM_CENTER_BY_SELECTOR_SCRIPT,
   DOM_CHECK_FILE_INPUT_BY_ID_SCRIPT,
@@ -112,6 +117,7 @@ export interface PageLike {
   ): Promise<{ readonly jpeg: Buffer; readonly width: number; readonly height: number }>;
   sendCdp?(method: string, params?: Readonly<Record<string, unknown>>): Promise<unknown>;
   probeEditableAtPoint?(x: number, y: number): Promise<boolean>;
+  collectDynamicSecrets?(): Promise<DynamicSecretsSnapshot>;
   evaluateExpression(
     expression: string,
     timeoutMs: number,
@@ -256,6 +262,43 @@ interface RawObserveResult {
   readonly frames: ReadonlyArray<ObservedFrame>;
   readonly elements: ReadonlyArray<ObservationDraftElement>;
   readonly omittedCap: number;
+}
+
+/** Races an evaluation against a bounded timeout, terminating runaway execution via CDP on expiry. */
+export async function evaluateExpressionWithTermination(input: {
+  readonly evaluate: () => Promise<unknown>;
+  readonly terminate: () => Promise<void>;
+  readonly timeoutMs: number;
+}): Promise<
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly reason: "expired" | "unavailable" }
+> {
+  const boundedMs = Math.max(50, input.timeoutMs);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  try {
+    const evalPromise = input.evaluate().then(
+      (value): { readonly ok: true; readonly value: unknown } => ({ ok: true, value }),
+      (): { readonly ok: false; readonly reason: "unavailable" } => ({ ok: false, reason: "unavailable" }),
+    );
+    const timeoutPromise = new Promise<{ readonly ok: false; readonly reason: "expired" }>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        resolve({ ok: false, reason: "expired" });
+      }, boundedMs);
+    });
+    const outcome = await Promise.race([evalPromise, timeoutPromise]);
+    if (timedOut) {
+      // Terminate runaway JS execution so an infinite loop does not wedge the Chromium renderer.
+      await Promise.race([
+        input.terminate().catch(() => undefined),
+        new Promise<void>((resolve) => setTimeout(resolve, 250)),
+      ]);
+    }
+    return outcome;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 function wrapPlaywrightPage(
@@ -757,21 +800,63 @@ function wrapPlaywrightPage(
       return value === true;
     },
 
-    async evaluateExpression(expression, timeoutMs) {
-      const boundedMs = Math.max(50, timeoutMs);
-      let timer: ReturnType<typeof setTimeout> | undefined;
+    async collectDynamicSecrets() {
+      const sensitiveValues: string[] = [];
       try {
-        const evalPromise = page.evaluate(expression).then(
-          (value): { readonly ok: true; readonly value: unknown } => ({ ok: true, value }),
-          (): { readonly ok: false; readonly reason: "unavailable" } => ({ ok: false, reason: "unavailable" }),
-        );
-        const timeoutPromise = new Promise<{ readonly ok: false; readonly reason: "expired" }>((resolve) => {
-          timer = setTimeout(() => resolve({ ok: false, reason: "expired" }), boundedMs);
-        });
-        return await Promise.race([evalPromise, timeoutPromise]);
-      } finally {
-        if (timer !== undefined) clearTimeout(timer);
+        const { value } = await runInIsolatedWorld(`${DOM_COLLECT_SENSITIVE_VALUES_SCRIPT}()`, true);
+        if (Array.isArray(value)) {
+          for (const item of value) {
+            if (typeof item === "string" && item.length > 0) sensitiveValues.push(item);
+          }
+        }
+      } catch {
+        // Best-effort DOM secret read; continue to cookie read.
       }
+      const cookies: DynamicCookieEntry[] = [];
+      const currentUrl = page.url();
+      const urls = currentUrl && /^https?:/i.test(currentUrl) ? [currentUrl] : [];
+      try {
+        const session = await ensureCdpSession();
+        const res = (await session.send(
+          "Network.getCookies",
+          urls.length > 0 ? { urls } : {},
+        )) as { readonly cookies?: ReadonlyArray<{ readonly name?: unknown; readonly value?: unknown; readonly httpOnly?: unknown }> };
+        if (Array.isArray(res?.cookies)) {
+          for (const c of res.cookies) {
+            if (typeof c?.name === "string" && typeof c?.value === "string" && c.value.length > 0) {
+              cookies.push({
+                name: c.name,
+                value: c.value,
+                ...(typeof c.httpOnly === "boolean" ? { httpOnly: c.httpOnly } : {}),
+              });
+            }
+          }
+        }
+      } catch {
+        const fallback = await context.cookies(urls).catch(() => []);
+        for (const c of fallback) {
+          if (typeof c.name === "string" && typeof c.value === "string" && c.value.length > 0) {
+            cookies.push({ name: c.name, value: c.value, httpOnly: c.httpOnly });
+          }
+        }
+      }
+      return { sensitiveValues, cookies };
+    },
+
+    async evaluateExpression(expression, timeoutMs) {
+      // Ensure CDP session is attached before running untrusted/potentially wedging JS so
+      // Runtime.terminateExecution can interrupt an infinite loop on timeout.
+      const session = await ensureCdpSession().catch(() => null);
+      return evaluateExpressionWithTermination({
+        evaluate: () => page.evaluate(expression),
+        terminate: async () => {
+          const active = session ?? cdpSession;
+          if (active) {
+            await active.send("Runtime.terminateExecution").catch(() => undefined);
+          }
+        },
+        timeoutMs,
+      });
     },
   };
 }
