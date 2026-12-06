@@ -176,6 +176,7 @@ pub mod methods {
     /// CodexAdapterV2.ts:4081,5606,6403).
     pub const THREAD_GOAL_SET: &str = "thread/goal/set";
     pub const THREAD_GOAL_GET: &str = "thread/goal/get";
+    pub const THREAD_GOAL_CLEAR: &str = "thread/goal/clear";
     pub const ACCOUNT_READ: &str = "account/read";
     pub const ACCOUNT_LOGIN_START: &str = "account/login/start";
     pub const ACCOUNT_LOGOUT: &str = "account/logout";

@@ -27,11 +27,14 @@ import {
   notifyGoat2BotTaskChange,
 } from "./botMethods.ts";
 import {
+  controlGoat2Goal,
   dispatchGoat2Command,
   forkGoat2Thread,
   getGoat2TurnItem,
+  GOAT2_GOAL_CONTROL_METHOD,
   launchGoat2Thread,
   stopGoat2HeldTurn,
+  type Goat2GoalControlInput,
 } from "./commandMethod.ts";
 import { registerGoat2DecisionMethods } from "./decisionMethod.ts";
 import type { HostFrame } from "./frames.ts";
@@ -1000,5 +1003,7 @@ export const registerGoat2Methods = () => ({
     getGoat2TurnItem(wire, input as OrchestrationV2GetTurnItemInput),
   [ORCHESTRATION_V2_WS_METHODS.stopHeldTurn]: (wire: Wire, input: unknown) =>
     stopGoat2HeldTurn(wire, input as OrchestrationV2StopHeldTurnInput),
+  [GOAT2_GOAL_CONTROL_METHOD]: (wire: Wire, input: unknown) =>
+    controlGoat2Goal(wire, input as Goat2GoalControlInput),
   ...registerGoat2DecisionMethods(),
 });
