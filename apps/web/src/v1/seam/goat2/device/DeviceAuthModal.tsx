@@ -148,7 +148,11 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
         setError(extractSafeError(result.cause, t("deviceAuth.pairFailed")));
         return;
       }
-      if (!wifi) return;
+      if (!wifi) {
+        const refreshed = await physicalList({ environmentId, input: {} });
+        if (refreshed._tag === "Success") setPhysicalDevices(refreshed.value);
+        return;
+      }
       let confirmedAllowControl: boolean | null = null;
       const refreshed = await physicalList({ environmentId, input: {} });
       if (refreshed._tag === "Success") {

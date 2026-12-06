@@ -202,7 +202,7 @@ pub(crate) async fn post_adb_disconnect(
         Ok(req) => req,
         Err(response) => return *response,
     };
-    let address = match android_adb::validate_adb_address(&req.address) {
+    let address = match android_adb::validate_adb_disconnect_target(&req.address) {
         Ok(address) => address,
         Err(err) => return device_error_response(&state.http_guard, &headers, err),
     };
@@ -331,6 +331,12 @@ mod tests {
         for (path, body) in [
             ("connect", r#"{"address":"127.0.0.1:0"}"#),
             ("disconnect", r#"{"address":"bad;cmd:5555"}"#),
+            ("disconnect", r#"{"address":"-bad._adb-tls-connect._tcp"}"#),
+            (
+                "disconnect",
+                r#"{"address":"bad;sh._adb-tls-connect._tcp"}"#,
+            ),
+            ("disconnect", r#"{"address":"a..b._adb-tls-connect._tcp"}"#),
             (
                 "pair",
                 r#"{"address":"localhost:5555","pairingCode":"abc"}"#,
