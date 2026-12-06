@@ -16,11 +16,14 @@ import {
 import {
   AuthOrchestrationOperateScope,
   type DecisionAnswerInput,
+  type DecisionFeed,
   type ProviderApprovalDecision,
   type RuntimeRequestId,
   type ScopedThreadRef,
 } from "@goat/contracts";
+import { Atom } from "effect/reactivity";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { constrainApprovalWithFeed } from "./approvalFeedConstraints";
 import { decisionResponseErrorMessage, formatDecisionCommandFailure } from "./inboxBadge";
 import {
   buildPendingUserInputAnswers,
@@ -49,6 +52,8 @@ export interface DecisionInboxSideChat {
   /** Resolves true once the side chat has started; false when it was refused. */
   readonly open: (ref: ScopedThreadRef, prompt: string) => Promise<boolean>;
 }
+
+const NO_DECISION_FEED_ATOM = Atom.make<DecisionFeed | null>(null);
 
 const sameRef = (a: DecisionItem["ref"], b: DecisionItem["ref"]) =>
   a.environmentId === b.environmentId && a.threadId === b.threadId;
@@ -144,7 +149,7 @@ export function useDecisionInbox(
   );
   const liveSelected =
     selected === null ? undefined : queue.find((item) => item.id === selected.id);
-  const current =
+  const rawCurrent =
     target?.requestKind === "handoff"
       ? (handoff ?? null)
       : (liveSelected ??
@@ -155,6 +160,22 @@ export function useDecisionInbox(
           : state.isLoading && selected === null
             ? null
             : (queue[0] ?? null)));
+  const currentDecisionFeed = useAtomValue(
+    rawCurrent?.kind === "approval" && typeof serverEnvironment.decisionFeed === "function"
+      ? serverEnvironment.decisionFeed(rawCurrent.ref.environmentId)
+      : NO_DECISION_FEED_ATOM,
+  );
+  const current: DecisionItem | null = useMemo(() => {
+    if (rawCurrent?.kind !== "approval") return rawCurrent;
+    const constrained = constrainApprovalWithFeed(
+      rawCurrent.request,
+      rawCurrent.ref.threadId,
+      currentDecisionFeed,
+    );
+    return constrained === rawCurrent.request
+      ? rawCurrent
+      : { ...rawCurrent, request: constrained };
+  }, [rawCurrent, currentDecisionFeed]);
   const paused = current !== null && unresolved(current);
   const currentId = current?.id ?? null;
   const position = current === null ? 0 : queue.findIndex((item) => item.id === current.id) + 1;
@@ -290,7 +311,16 @@ export function useDecisionInbox(
     if (targetId === null || inFlight.current.has(targetId)) return;
     const item = readActionItem(targetId, { allowUnfocused: options?.allowUnfocused });
     if (item?.kind !== "approval" || item.request.requestId !== requestId) return;
-    const choices: ReadonlyArray<ProviderApprovalDecision> = item.request.options?.map(
+    const feed =
+      typeof serverEnvironment.decisionFeed === "function"
+        ? registry.get(serverEnvironment.decisionFeed(item.ref.environmentId))
+        : null;
+    const effectiveRequest = constrainApprovalWithFeed(
+      item.request,
+      item.ref.threadId,
+      feed,
+    );
+    const choices: ReadonlyArray<ProviderApprovalDecision> = effectiveRequest.options?.map(
       (option) => option.decision,
     ) ?? ["accept", "acceptForSession", "decline"];
     if (!choices.includes(decision)) return;

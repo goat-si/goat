@@ -216,6 +216,25 @@ describe("MobileAutomationStrip (U4)", () => {
         threadId: remoteThreadId,
       },
     });
+    expect(
+      host.querySelector('[data-testid="mobile-automation-strip-stopped"]')?.textContent,
+    ).toContain("Computer use stopped");
+
+    // Switching to another remote thread resets stoppedLocally cleanly (R3B-P1-4).
+    const otherRemoteThreadId = ThreadId.make(
+      encodeRemoteMachineThreadId("node-mac-mini", "thread-remote-8"),
+    );
+    act(() => {
+      root.render(
+        <MobileAutomationStrip
+          environmentId={ENV}
+          threadId={otherRemoteThreadId}
+          feed={makeComputerUseFeed("running")}
+        />,
+      );
+    });
+    expect(host.querySelector('[data-testid="mobile-automation-strip-stopped"]')).toBeNull();
+    expect(host.querySelector('[data-testid="mobile-automation-strip-stop"]')).not.toBeNull();
 
     act(() => root.unmount());
   });

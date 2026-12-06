@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   preparedBearerToken: "token-phys-ios" as string | null,
   lastMenuActions: [] as ReadonlyArray<{ readonly id: string; readonly title: string }>,
   streamWebViewCalls: [] as Array<{ readonly platform: string; readonly physical?: boolean }>,
+  penAwareFetchMock: vi.fn(),
   fetchMock: vi.fn(),
   reset() {
     this.deviceState = null;
@@ -26,7 +27,24 @@ const mocks = vi.hoisted(() => ({
     this.preparedBearerToken = "token-phys-ios";
     this.lastMenuActions = [];
     this.streamWebViewCalls = [];
+    this.penAwareFetchMock.mockReset();
     this.fetchMock.mockReset();
+  },
+}));
+
+vi.mock("../../connection/penHttpTunnel", () => ({
+  penAwareFetch: (
+    input: RequestInfo | URL,
+    init: RequestInit | undefined,
+    fallbackFetch: (url: string, init?: RequestInit) => Promise<Response>,
+    options?: Record<string, unknown>,
+  ) => {
+    mocks.penAwareFetchMock(input, init, options);
+    const url = String(input);
+    if (url.includes("pen.invalid")) {
+      return mocks.fetchMock(url, init);
+    }
+    return fallbackFetch(url, init);
   },
 }));
 
@@ -191,6 +209,8 @@ import { DevicePreviewScreen } from "./DevicePreviewRouteScreen";
 import {
   PhysicalIosDevicePreview,
   mapPhysicalIosTap,
+  nextPhysicalIosRetryDelayMs,
+  parsePhysicalIosImageDimensions,
   physicalIosActUrl,
   physicalIosScreenshotUrl,
 } from "./PhysicalIosDevicePreview";
@@ -425,5 +445,151 @@ describe("PhysicalIosDevicePreview and multi-kind device routing (C-F02)", () =>
     expect(menuIds).not.toContain("shutdown");
 
     act(() => root.unmount());
+  });
+
+  it("accounts for resizeMode=contain letterboxing, parses PNG IHDR dimensions, and routes pen.invalid via penAwareFetch (R3B-P0-1, R3B-P1-1)", async () => {
+    // Portrait 200x400 image inside 400x400 container -> rendered rect x=[100..300], width=200.
+    expect(mapPhysicalIosTap(100, 200, 400, 400, 200, 400)).toEqual({ x: 0, y: 0.5 });
+    expect(mapPhysicalIosTap(250, 200, 400, 400, 200, 400)).toEqual({ x: 0.75, y: 0.5 });
+    // Landscape 400x200 image inside 400x400 container -> rendered rect y=[100..300], height=200.
+    expect(mapPhysicalIosTap(200, 100, 400, 400, 400, 200)).toEqual({ x: 0.5, y: 0 });
+    expect(nextPhysicalIosRetryDelayMs(1)).toBe(1_000);
+    expect(nextPhysicalIosRetryDelayMs(2)).toBe(2_000);
+    expect(nextPhysicalIosRetryDelayMs(3)).toBe(4_000);
+    expect(nextPhysicalIosRetryDelayMs(4)).toBe(8_000);
+    expect(nextPhysicalIosRetryDelayMs(5)).toBe(10_000);
+
+    // Minimal valid 24-byte PNG header with IHDR 390x844.
+    const ihdr = new Uint8Array(24);
+    ihdr.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    ihdr.set([0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52], 8);
+    ihdr.set([0x00, 0x00, 0x01, 0x86, 0x00, 0x00, 0x03, 0x4c], 16);
+    expect(parsePhysicalIosImageDimensions(ihdr)).toEqual({ width: 390, height: 844 });
+
+    let rawGlobalCalls = 0;
+    globalThis.fetch = (async () => {
+      rawGlobalCalls += 1;
+      throw new Error("raw fetch must not be used for pen.invalid");
+    }) as typeof fetch;
+
+    mocks.fetchMock.mockResolvedValueOnce(
+      new Response(ihdr.buffer, { status: 200, headers: { "content-type": "image/png" } }),
+    );
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <PhysicalIosDevicePreview
+          environmentId={EnvironmentId.make("env-pen")}
+          httpBase="http://pen.invalid"
+          deviceId="00008130-PEN"
+          authToken="pen-tok"
+          credentials={false}
+          background="#000"
+          onInputConnected={vi.fn(async () => {})}
+        />,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(rawGlobalCalls).toBe(0);
+    expect(mocks.penAwareFetchMock).toHaveBeenCalledWith(
+      "http://pen.invalid/api/device/physical-ios/00008130-PEN/screenshot",
+      expect.objectContaining({ method: "GET" }),
+      expect.objectContaining({ environmentId: "env-pen", timeoutMs: 10_000 }),
+    );
+
+    act(() => root.unmount());
+  });
+
+  it("auto-retries screenshot polling with bounded backoff after a transient error instead of halting permanently (R3B-P1-1)", async () => {
+    vi.useFakeTimers();
+    try {
+      const pngBytes = new Uint8Array([137, 80, 78, 71]).buffer;
+      let calls = 0;
+      mocks.fetchMock.mockImplementation(async () => {
+        calls += 1;
+        if (calls === 1) {
+          return new Response("temporary error", { status: 503 });
+        }
+        return new Response(pngBytes, { status: 200, headers: { "content-type": "image/png" } });
+      });
+
+      const container = document.createElement("div");
+      const root = createRoot(container);
+      await act(async () => {
+        root.render(
+          <PhysicalIosDevicePreview
+            httpBase="https://mac.local:4040"
+            deviceId="00008130-RETRY"
+            authToken={null}
+            credentials={false}
+            background="#000"
+            onInputConnected={vi.fn(async () => {})}
+          />,
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(container.querySelector('[data-testid="physical-ios-device-error"]')).not.toBeNull();
+      expect(calls).toBe(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_050);
+      });
+
+      expect(calls).toBeGreaterThanOrEqual(2);
+      expect(container.querySelector('[data-testid="physical-ios-device-image"]')).not.toBeNull();
+
+      act(() => root.unmount());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("aborts hung screenshot requests after the 10s per-request timeout (R3B-P1-1)", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.fetchMock.mockImplementation(
+        (_url: string, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              const err = new Error("Aborted");
+              err.name = "AbortError";
+              reject(err);
+            });
+          }),
+      );
+
+      const container = document.createElement("div");
+      const root = createRoot(container);
+      await act(async () => {
+        root.render(
+          <PhysicalIosDevicePreview
+            httpBase="https://mac.local:4040"
+            deviceId="00008130-TIMEOUT"
+            authToken={null}
+            credentials={false}
+            background="#000"
+            onInputConnected={vi.fn(async () => {})}
+          />,
+        );
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_050);
+      });
+
+      expect(container.querySelector('[data-testid="physical-ios-device-error"]')?.textContent).toContain(
+        "timed out",
+      );
+      act(() => root.unmount());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

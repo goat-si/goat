@@ -9,6 +9,8 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 
+import { decodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
+
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -80,6 +82,8 @@ export const stopHostComputerUseCommand = createEnvironmentCommand(connectionAto
 
 export interface MobileComputerUseEmergencyStopProps {
   readonly environmentId: EnvironmentId;
+  readonly threadId?: string;
+  readonly machine?: { readonly nodeId: string; readonly name: string };
   readonly active: boolean;
   readonly emergencyStopped: boolean;
   /** Optional explicit host capability override; defaults to reading `phone_hello` capabilities. */
@@ -97,18 +101,26 @@ export interface MobileComputerUseEmergencyStopProps {
 export function MobileComputerUseEmergencyStop(props: MobileComputerUseEmergencyStopProps) {
   const gt = useSafeGT();
   const stopCommand = useAtomCommand(stopHostComputerUseCommand, { reportFailure: false });
+  const decodedRemote =
+    props.threadId !== undefined ? decodeRemoteMachineThreadId(props.threadId) : null;
+  const remoteMachine =
+    props.machine ??
+    (decodedRemote !== null
+      ? { nodeId: decodedRemote.nodeId, name: decodedRemote.nodeId }
+      : undefined);
+  const isRemoteThread = remoteMachine !== undefined;
   const phoneCaps = useGoat2PhoneCapabilities(props.environmentId, props.supported === undefined);
   const supportsStop =
     props.supported ??
     hasGoat2PhoneCapability(phoneCaps.capabilities, GOAT2_PHONE_CAPABILITY_COMPUTER_USE_STOP);
-  const hostState = useHostComputerUseState(props.environmentId, supportsStop);
+  const hostState = useHostComputerUseState(props.environmentId, supportsStop && !isRemoteThread);
   const [stopping, setStopping] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const inFlightRef = useRef(false);
 
   const effectiveEmergencyStopped =
-    hostState !== null ? hostState.emergencyStopped : props.emergencyStopped;
-  const effectiveReason = hostState?.reason ?? props.reason ?? null;
+    !isRemoteThread && hostState !== null ? hostState.emergencyStopped : props.emergencyStopped;
+  const effectiveReason = (!isRemoteThread ? hostState?.reason : null) ?? props.reason ?? null;
 
   if (effectiveEmergencyStopped) {
     return (
@@ -151,9 +163,17 @@ export function MobileComputerUseEmergencyStop(props: MobileComputerUseEmergency
         props.onStopped?.();
         return;
       }
+      const stopInput: StopHostComputerUseInput =
+        remoteMachine !== undefined
+          ? {
+              reason: MOBILE_STOP_REASON,
+              machine: remoteMachine,
+              ...(props.threadId !== undefined ? { threadId: props.threadId } : {}),
+            }
+          : { reason: MOBILE_STOP_REASON };
       const result = await stopCommand({
         environmentId: props.environmentId,
-        input: { reason: MOBILE_STOP_REASON },
+        input: stopInput,
       });
       if (AsyncResult.isSuccess(result)) {
         props.onStopped?.();

@@ -178,6 +178,8 @@ function Goat2LiveViewScreen({
       layout.height,
       viewportWidth,
       viewportHeight,
+      liveView.frame.width,
+      liveView.frame.height,
     );
     if (pt === null) return;
     void liveView.sendInput({

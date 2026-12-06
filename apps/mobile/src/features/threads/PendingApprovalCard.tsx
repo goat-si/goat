@@ -69,6 +69,7 @@ const CUA_HUMAN_PAUSE_PATTERN =
   /paused,\s*you\s+used\s+the\s+screen|stopped\s+sending\s+input\s+to\s+apps\s+when\s+you\s+used\s+the\s+mouse\s+or\s+keyboard/i;
 const CUA_PERMISSION_TEXT_PATTERN =
   /accessibility|screen\s*(?:&|and)?\s*(?:system\s+audio\s+)?recording|computer[\s-]use\s+permission|helper\s+(?:did\s+not|didn't)\s+(?:answer|respond)|wayland[_\s-]*portal|desktop\s+portal|at[\s_-]*spi|toolkit-accessibility|uac[_\s-]*secure[_\s-]*desktop|secure\s+desktop|session[\s_-]*0|uia[_\s-]*helper|ui\s+automation/i;
+const SINGLE_CALL_APPROVAL_TEXT_PATTERN = /this\s+exact\s+single\s+call\s+only|code[\s_-]*cell/i;
 
 const APPROVAL_TITLE: Record<ProviderRequestKind, string> = {
   command: "Run a command",
@@ -132,7 +133,9 @@ function resolveApprovalPresentation(approval: PendingApproval): ApprovalPresent
     badge: "Approval needed",
     title: appName.length > 0 ? appName : APPROVAL_TITLE[approval.requestKind],
     symbol: "exclamationmark.shield",
-    fallbackOptions: DEFAULT_APPROVAL_OPTIONS,
+    fallbackOptions: SINGLE_CALL_APPROVAL_TEXT_PATTERN.test(combined)
+      ? SINGLE_CALL_APPROVAL_OPTIONS
+      : DEFAULT_APPROVAL_OPTIONS,
   };
 }
 

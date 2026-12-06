@@ -4,11 +4,13 @@ import {
   DeviceHostUnavailableError,
   DeviceId,
   DeviceNotFoundError,
+  EnvironmentId,
   ThreadId,
   WS_METHODS,
 } from "@goat/contracts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
+import { Goat2PenConnectionTarget, type PreparedConnection } from "../connection/model.ts";
 import {
   bindGoat2DeviceHttpContext,
   closeGoat2Device,
@@ -17,7 +19,8 @@ import {
   shutdownGoat2Device,
   subscribeGoat2DeviceState,
 } from "./deviceMethods.ts";
-import { goat2Methods } from "./session.ts";
+import { Goat2MachineIdentity } from "./machineIdentity.ts";
+import { goat2Methods, makeGoat2RpcSession } from "./session.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { makeGoat2Wire } from "./wire.ts";
 
@@ -186,5 +189,90 @@ describe("deviceMethods (C-F02)", () => {
     expect(result.fallbackState[0]?.hostStatusDetail).toContain("Not found");
     expect(result.listError).toBeInstanceOf(DeviceHostUnavailableError);
     expect(result.missingErr).toBeInstanceOf(DeviceNotFoundError);
+  });
+
+  it("refuses raw globalThis.fetch on http://pen.invalid without fetchImpl and routes via Goat2MachineIdentity.fetchHttp when provided (R3B-P0-1)", async () => {
+    const rawGlobalFetch = globalThis.fetch;
+    let rawGlobalCalls = 0;
+    globalThis.fetch = (async () => {
+      rawGlobalCalls += 1;
+      throw new Error("raw globalThis.fetch must not be called for pen.invalid");
+    }) as typeof fetch;
+
+    try {
+      const host = makeHostDouble();
+      const withoutFetch = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const wire = yield* makeGoat2Wire(host.socket);
+            bindGoat2DeviceHttpContext(wire, {
+              httpBaseUrl: "http://pen.invalid",
+              httpAuthorization: null,
+            });
+            const state = yield* subscribeGoat2DeviceState(wire).pipe(Stream.runCollect);
+            const listErr = yield* Effect.flip(listGoat2Devices(wire, {}));
+            return { state, listErr };
+          }),
+        ),
+      );
+      expect(rawGlobalCalls).toBe(0);
+      expect(withoutFetch.state[0]?.hostStatus).toBe("disabled");
+      expect(withoutFetch.listErr).toBeInstanceOf(DeviceHostUnavailableError);
+
+      const penTarget = new Goat2PenConnectionTarget({
+        environmentId: EnvironmentId.make("env-pen"),
+        label: "Mac",
+        connectionId: "pen-1",
+        nodeId: "node-mac-1",
+        noisePub: "pub-1",
+        relays: [],
+        phoneKeyRef: "key-1",
+      });
+      const prepared: PreparedConnection = {
+        environmentId: EnvironmentId.make("env-pen"),
+        label: "Mac",
+        connectionId: "pen-1",
+        target: penTarget,
+        wsUrl: "wss://pen.invalid/ws",
+        httpBaseUrl: "http://pen.invalid",
+        httpAuthorization: { _tag: "Bearer", token: "pen-tok" },
+        transport: "pen",
+      } as unknown as PreparedConnection;
+      const penCalls: Array<{ url: string; targetNodeId: string }> = [];
+      const host2 = makeHostDouble();
+      const sessionOutcome = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const session = yield* makeGoat2RpcSession(prepared, host2.socket, {
+              recordIdentity: false,
+              subscribeProvidersOnConnect: false,
+            });
+            return yield* (
+              session.client as unknown as Record<string, (input: unknown) => Effect.Effect<unknown, unknown>>
+            )[WS_METHODS.deviceList]!({});
+          }).pipe(
+            Effect.provideService(
+              Goat2MachineIdentity,
+              Goat2MachineIdentity.of({
+                completeMachineIdentity: async () => {},
+                noteMachineSession: async () => {},
+                isBusyError: () => false,
+                fetchHttp: async (input, _init, target) => {
+                  penCalls.push({ url: String(input), targetNodeId: target.nodeId });
+                  return new Response(JSON.stringify(SAMPLE_STATE), { status: 200 });
+                },
+              }),
+            ),
+          ),
+        ),
+      );
+      expect(rawGlobalCalls).toBe(0);
+      expect(penCalls).toEqual([
+        { url: "http://pen.invalid/api/device/list", targetNodeId: "node-mac-1" },
+      ]);
+      expect((sessionOutcome as { revision: number }).revision).toBe(3);
+    } finally {
+      globalThis.fetch = rawGlobalFetch;
+    }
   });
 });

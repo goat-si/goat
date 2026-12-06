@@ -14,6 +14,10 @@ export const mobileGoat2MachineIdentity = Goat2MachineIdentity.of({
     const { notePenPushTarget } = await import("../features/agent-awareness/penPushRuntime");
     await notePenPushTarget(environmentId, phoneKeyRef, push);
   },
+  fetchHttp: async (input, init, target) => {
+    const { penAwareFetch } = await import("./penHttpTunnel");
+    return penAwareFetch(input, init, globalThis.fetch, { target });
+  },
   isBusyError: (error) => error instanceof PenPairingBusyError,
   // Read at call time: tests mock expo-crypto without randomUUID, and the module must still load.
   newId: () => Crypto.randomUUID(),

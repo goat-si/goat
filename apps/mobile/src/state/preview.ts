@@ -207,8 +207,10 @@ export function useThreadServerBrowserTabCount(input: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly enabled: boolean;
+  readonly goat2Enabled?: boolean;
 }): number {
   const isGoat2 = useEnvironmentIsGoat2Pen(input.environmentId);
+  const goat2Active = input.goat2Enabled ?? input.enabled;
   const legacyCount = useAtomValue(
     input.enabled && !isGoat2
       ? serverBrowserTabCountAtom(
@@ -216,9 +218,9 @@ export function useThreadServerBrowserTabCount(input: {
         )
       : noServerBrowserTabsAtom,
   );
-  const owners = useGoat2BrowserOwners(input.environmentId, input.threadId, input.enabled && isGoat2);
+  const owners = useGoat2BrowserOwners(input.environmentId, input.threadId, goat2Active && isGoat2);
   if (isGoat2) {
-    if (!input.enabled || !owners?.ready) return 0;
+    if (!goat2Active || !owners?.ready) return 0;
     return Object.values(owners.tabs).filter((tab) => tab.owner === "agent").length;
   }
   return legacyCount;

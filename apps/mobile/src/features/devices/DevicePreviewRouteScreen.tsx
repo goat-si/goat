@@ -425,9 +425,15 @@ function OpenDevicePreview({
         ? prepared.value.httpAuthorization.token
         : null;
     if (httpBase && /^https?:\/\//iu.test(httpBase)) {
+      const penTarget =
+        Option.isSome(prepared) && prepared.value.target?._tag === "Goat2PenConnectionTarget"
+          ? prepared.value.target
+          : undefined;
       return (
         <PhysicalIosDevicePreview
           ref={streamRef}
+          environmentId={environmentId}
+          target={penTarget}
           httpBase={httpBase}
           deviceId={session.deviceId}
           authToken={authToken}

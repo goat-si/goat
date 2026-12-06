@@ -62,12 +62,21 @@ function isHttpUrl(url: string): boolean {
   return /^https?:\/\/[^/\s]+/iu.test(url.trim());
 }
 
+function isPenPlaceholderUrl(url: string): boolean {
+  try {
+    return new URL(url.trim()).hostname.toLowerCase() === "pen.invalid";
+  } catch {
+    return false;
+  }
+}
+
 function resolveHttpEndpoint(
   wire: Wire,
   path: string,
 ): { readonly url: string; readonly headers: Record<string, string>; readonly fetchImpl: typeof fetch } | null {
   const ctx = deviceHttpContexts.get(wire);
   if (!ctx || !isHttpUrl(ctx.httpBaseUrl)) return null;
+  if (isPenPlaceholderUrl(ctx.httpBaseUrl) && ctx.fetchImpl === undefined) return null;
   const base = ctx.httpBaseUrl.trim().replace(/\/+$/u, "");
   const headers: Record<string, string> = { accept: "application/json" };
   if (ctx.httpAuthorization?._tag === "Bearer" && ctx.httpAuthorization.token.length > 0) {

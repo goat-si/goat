@@ -368,9 +368,7 @@ export function useGoat2LiveView(params: {
     let active = true;
     const apply = (result: AsyncResult.AsyncResult<Goat2LiveViewControlState | null, unknown>) => {
       if (!active || !AsyncResult.isSuccess(result)) return;
-      if (result.value !== null) {
-        setControl(result.value);
-      }
+      setControl(result.value);
     };
     apply(appAtomRegistry.get(controlAtom));
     const unsubscribe = appAtomRegistry.subscribe(controlAtom, apply);
@@ -410,10 +408,13 @@ export function useGoat2LiveView(params: {
       environmentId,
       input: { threadId, surface, ...(tabId !== null ? { tabId } : {}) },
     });
-    if (AsyncResult.isSuccess(result) && result.value !== null) {
+    if (AsyncResult.isSuccess(result)) {
       setControl(result.value);
-    } else {
-      setControl(null);
+    } else if (AsyncResult.isFailure(result)) {
+      const err = Cause.squash(result.cause);
+      setErrorMessage(
+        err instanceof Error && err.message.trim() ? err.message : "Could not release control.",
+      );
     }
     setBusy(false);
   };

@@ -1,3 +1,5 @@
+import type { Goat2PenConnectionTarget } from "@goat/client-runtime/connection";
+import type { EnvironmentId } from "@goat/contracts";
 import {
   useEffect,
   useEffectEvent,
@@ -10,16 +12,27 @@ import {
   Pressable,
   View,
   type GestureResponderEvent,
+  type ImageLoadEvent,
   type LayoutChangeEvent,
 } from "react-native";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { penAwareFetch } from "../../connection/penHttpTunnel";
 import { useSafeGT } from "../../i18n/safeGT";
+import { containImageRect } from "../browser/liveViewCoords";
 import type { DeviceStreamRef } from "./DeviceStreamWebView";
 
 const POLL_INTERVAL_MS = 600;
+export const PHYSICAL_IOS_SCREENSHOT_TIMEOUT_MS = 10_000;
+const BASE_RETRY_BACKOFF_MS = 1_000;
+const MAX_RETRY_BACKOFF_MS = 10_000;
+
+export function nextPhysicalIosRetryDelayMs(consecutiveErrors: number): number {
+  const step = Math.max(0, Math.trunc(consecutiveErrors) - 1);
+  return Math.min(MAX_RETRY_BACKOFF_MS, BASE_RETRY_BACKOFF_MS * 2 ** step);
+}
 
 function hostOriginFromBase(httpBase: string): string {
   const trimmed = httpBase.trim().replace(/\/+$/u, "");
@@ -75,19 +88,87 @@ export function mapPhysicalIosTap(
   locationY: number,
   layoutWidth: number,
   layoutHeight: number,
+  imageWidth?: number,
+  imageHeight?: number,
 ): { readonly x: number; readonly y: number } | null {
-  if (
-    !Number.isFinite(locationX) ||
-    !Number.isFinite(locationY) ||
-    layoutWidth <= 0 ||
-    layoutHeight <= 0
-  ) {
+  if (!Number.isFinite(locationX) || !Number.isFinite(locationY)) {
+    return null;
+  }
+  const rect = containImageRect(layoutWidth, layoutHeight, imageWidth, imageHeight);
+  if (rect === null || rect.width <= 0 || rect.height <= 0) {
     return null;
   }
   return {
-    x: Number(Math.max(0, Math.min(1, locationX / layoutWidth)).toFixed(4)),
-    y: Number(Math.max(0, Math.min(1, locationY / layoutHeight)).toFixed(4)),
+    x: Number(Math.max(0, Math.min(1, (locationX - rect.x) / rect.width)).toFixed(4)),
+    y: Number(Math.max(0, Math.min(1, (locationY - rect.y) / rect.height)).toFixed(4)),
   };
+}
+
+function readUint16BE(bytes: Uint8Array, offset: number): number {
+  return ((bytes[offset] ?? 0) << 8) | (bytes[offset + 1] ?? 0);
+}
+
+function readUint32BE(bytes: Uint8Array, offset: number): number {
+  return (
+    (((bytes[offset] ?? 0) << 24) >>> 0) +
+    (((bytes[offset + 1] ?? 0) << 16) >>> 0) +
+    (((bytes[offset + 2] ?? 0) << 8) >>> 0) +
+    (bytes[offset + 3] ?? 0)
+  );
+}
+
+/** Extracts natural width/height from PNG IHDR or JPEG SOF markers when available. */
+export function parsePhysicalIosImageDimensions(
+  bytes: Uint8Array,
+): { readonly width: number; readonly height: number } | null {
+  if (
+    bytes.length >= 24 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[12] === 0x49 &&
+    bytes[13] === 0x48 &&
+    bytes[14] === 0x44 &&
+    bytes[15] === 0x52
+  ) {
+    const width = readUint32BE(bytes, 16);
+    const height = readUint32BE(bytes, 20);
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 4 <= bytes.length) {
+      if (bytes[offset] !== 0xff) {
+        offset += 1;
+        continue;
+      }
+      const marker = bytes[offset + 1] ?? 0;
+      if (marker === 0xd9 || marker === 0xda) break;
+      if (marker === 0x00 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+        offset += 2;
+        continue;
+      }
+      if (offset + 4 > bytes.length) break;
+      const segmentLength = readUint16BE(bytes, offset + 2);
+      if (segmentLength < 2 || offset + 2 + segmentLength > bytes.length) break;
+      if (
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf)
+      ) {
+        if (segmentLength >= 7) {
+          const height = readUint16BE(bytes, offset + 5);
+          const width = readUint16BE(bytes, offset + 7);
+          if (width > 0 && height > 0) return { width, height };
+        }
+        break;
+      }
+      offset += 2 + segmentLength;
+    }
+  }
+  return null;
 }
 
 function encodeBytesToBase64(bytes: Uint8Array): string {
@@ -102,34 +183,91 @@ function encodeBytesToBase64(bytes: Uint8Array): string {
   return globalThis.btoa(binary);
 }
 
+type PhysicalIosFetchTransport = (
+  url: string,
+  init: RequestInit | undefined,
+  timeoutMs: number,
+) => Promise<Response>;
+
+function createPhysicalIosTransport(options: {
+  readonly environmentId?: EnvironmentId | undefined;
+  readonly target?: Goat2PenConnectionTarget | undefined;
+  readonly fetchImpl?: typeof fetch | undefined;
+}): PhysicalIosFetchTransport {
+  if (options.fetchImpl !== undefined) {
+    const customFetch = options.fetchImpl;
+    return (url, init) => customFetch(url, init);
+  }
+  return (url, init, timeoutMs) =>
+    penAwareFetch(url, init, globalThis.fetch, {
+      ...(options.target !== undefined ? { target: options.target } : {}),
+      ...(options.environmentId !== undefined ? { environmentId: options.environmentId } : {}),
+      timeoutMs,
+    });
+}
+
 async function fetchPhysicalIosScreenshot(
   url: string,
   authToken: string | null,
   credentials: boolean,
   signal: AbortSignal,
-): Promise<{ readonly uri: string } | { readonly error: string }> {
+  transport: PhysicalIosFetchTransport,
+  timeoutMs: number = PHYSICAL_IOS_SCREENSHOT_TIMEOUT_MS,
+): Promise<
+  | { readonly uri: string; readonly width?: number; readonly height?: number }
+  | { readonly error: string }
+> {
+  const requestController = new AbortController();
+  let timedOut = false;
+  const onParentAbort = () => requestController.abort();
+  if (signal.aborted) {
+    return { error: "" };
+  }
+  signal.addEventListener("abort", onParentAbort, { once: true });
+  const timeoutHandle = setTimeout(() => {
+    timedOut = true;
+    requestController.abort();
+  }, timeoutMs);
   try {
     const headers: Record<string, string> = {};
     if (authToken) headers.authorization = `Bearer ${authToken}`;
-    const response = await fetch(url, {
-      method: "GET",
-      headers,
-      credentials: credentials ? "include" : "omit",
-      signal,
-    });
+    const response = await transport(
+      url,
+      {
+        method: "GET",
+        headers,
+        credentials: credentials ? "include" : "omit",
+        signal: requestController.signal,
+      },
+      timeoutMs,
+    );
     if (!response.ok) {
       return { error: `Physical iOS preview unavailable (${response.status}).` };
     }
     const contentType = response.headers.get("content-type") ?? "image/png";
     const mime = contentType.split(";")[0]?.trim() || "image/png";
     const buffer = await response.arrayBuffer();
-    const b64 = encodeBytesToBase64(new Uint8Array(buffer));
-    return { uri: `data:${mime};base64,${b64}` };
+    const bytes = new Uint8Array(buffer);
+    const dims = parsePhysicalIosImageDimensions(bytes);
+    const b64 = encodeBytesToBase64(bytes);
+    return {
+      uri: `data:${mime};base64,${b64}`,
+      ...(dims !== null ? { width: dims.width, height: dims.height } : {}),
+    };
   } catch (cause) {
     if (signal.aborted) return { error: "" };
+    if (timedOut) {
+      return { error: "Physical iOS preview timed out." };
+    }
     return {
-      error: cause instanceof Error && cause.message.trim() ? cause.message : "Could not load physical iOS preview.",
+      error:
+        cause instanceof Error && cause.message.trim()
+          ? cause.message
+          : "Could not load physical iOS preview.",
     };
+  } finally {
+    clearTimeout(timeoutHandle);
+    signal.removeEventListener("abort", onParentAbort);
   }
 }
 
@@ -138,16 +276,21 @@ async function postPhysicalIosAction(
   authToken: string | null,
   credentials: boolean,
   command: PhysicalIosActionCommand,
+  transport: PhysicalIosFetchTransport,
 ): Promise<void> {
   try {
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (authToken) headers.authorization = `Bearer ${authToken}`;
-    await fetch(url, {
-      method: "POST",
-      headers,
-      credentials: credentials ? "include" : "omit",
-      body: JSON.stringify({ command }),
-    });
+    await transport(
+      url,
+      {
+        method: "POST",
+        headers,
+        credentials: credentials ? "include" : "omit",
+        body: JSON.stringify({ command }),
+      },
+      PHYSICAL_IOS_SCREENSHOT_TIMEOUT_MS,
+    );
   } catch {
     // Next screenshot refresh reflects current device state.
   }
@@ -155,6 +298,9 @@ async function postPhysicalIosAction(
 
 export function PhysicalIosDevicePreview({
   ref,
+  environmentId,
+  target,
+  fetchImpl,
   httpBase,
   deviceId,
   authToken,
@@ -164,6 +310,9 @@ export function PhysicalIosDevicePreview({
   onInputConnected,
 }: {
   readonly ref?: Ref<DeviceStreamRef>;
+  readonly environmentId?: EnvironmentId;
+  readonly target?: Goat2PenConnectionTarget;
+  readonly fetchImpl?: typeof fetch;
   readonly httpBase: string;
   readonly deviceId: string;
   readonly authToken: string | null;
@@ -174,6 +323,10 @@ export function PhysicalIosDevicePreview({
 }) {
   const gt = useSafeGT();
   const [imageUri, setImageUri] = useState<string | null>(null);
+  const [imageSize, setImageSize] = useState<{
+    readonly width: number;
+    readonly height: number;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [layout, setLayout] = useState<{ readonly width: number; readonly height: number }>({
@@ -183,15 +336,22 @@ export function PhysicalIosDevicePreview({
 
   const screenshotUrl = physicalIosScreenshotUrl(httpBase, deviceId, query);
   const actUrl = physicalIosActUrl(httpBase, deviceId, query);
+  const transport = createPhysicalIosTransport({ environmentId, target, fetchImpl });
 
   const notifyConnected = useEffectEvent((connected: boolean) => {
     void onInputConnected(connected);
   });
 
+  const sendAction = (command: PhysicalIosActionCommand) => {
+    void postPhysicalIosAction(actUrl, authToken, credentials, command, transport);
+  };
+
   useEffect(() => {
     let active = true;
+    let consecutiveErrors = 0;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const controller = new AbortController();
+    const pollTransport = createPhysicalIosTransport({ environmentId, target, fetchImpl });
 
     const poll = async () => {
       const result = await fetchPhysicalIosScreenshot(
@@ -199,18 +359,28 @@ export function PhysicalIosDevicePreview({
         authToken,
         credentials,
         controller.signal,
+        pollTransport,
       );
       if (!active) return;
       if ("uri" in result) {
+        consecutiveErrors = 0;
         setImageUri(result.uri);
+        if (result.width !== undefined && result.height !== undefined) {
+          setImageSize({ width: result.width, height: result.height });
+        }
         setError(null);
         notifyConnected(true);
         timer = setTimeout(() => {
           void poll();
         }, POLL_INTERVAL_MS);
       } else if (result.error.length > 0) {
+        consecutiveErrors += 1;
         setError(result.error);
         notifyConnected(false);
+        const retryDelay = nextPhysicalIosRetryDelayMs(consecutiveErrors);
+        timer = setTimeout(() => {
+          void poll();
+        }, retryDelay);
       }
     };
 
@@ -221,18 +391,15 @@ export function PhysicalIosDevicePreview({
       if (timer !== null) clearTimeout(timer);
       notifyConnected(false);
     };
-  }, [screenshotUrl, authToken, credentials, attempt]);
+  }, [screenshotUrl, authToken, credentials, attempt, environmentId, target, fetchImpl]);
 
   useImperativeHandle(ref, () => ({
     home: () => {
-      void postPhysicalIosAction(actUrl, authToken, credentials, {
-        type: "button",
-        name: "home",
-      });
+      sendAction({ type: "button", name: "home" });
     },
     back: () => {},
     appSwitcher: () => {
-      void postPhysicalIosAction(actUrl, authToken, credentials, {
+      sendAction({
         type: "swipe",
         x1: 0.5,
         y1: 0.98,
@@ -249,15 +416,30 @@ export function PhysicalIosDevicePreview({
     if (width > 0 && height > 0) setLayout({ width, height });
   };
 
+  const handleImageLoad = (event: ImageLoadEvent) => {
+    const source = event.nativeEvent?.source;
+    if (
+      source !== undefined &&
+      typeof source.width === "number" &&
+      typeof source.height === "number" &&
+      source.width > 0 &&
+      source.height > 0
+    ) {
+      setImageSize({ width: source.width, height: source.height });
+    }
+  };
+
   const handleTap = (event: GestureResponderEvent) => {
     const point = mapPhysicalIosTap(
       event.nativeEvent.locationX,
       event.nativeEvent.locationY,
       layout.width,
       layout.height,
+      imageSize?.width,
+      imageSize?.height,
     );
     if (point === null) return;
-    void postPhysicalIosAction(actUrl, authToken, credentials, {
+    sendAction({
       type: "tap",
       x: point.x,
       y: point.y,
@@ -281,6 +463,7 @@ export function PhysicalIosDevicePreview({
             testID="physical-ios-device-image"
             source={{ uri: imageUri }}
             resizeMode="contain"
+            onLoad={handleImageLoad}
             style={{ width: "100%", height: "100%" }}
           />
         </Pressable>

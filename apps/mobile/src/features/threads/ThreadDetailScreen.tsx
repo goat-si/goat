@@ -288,6 +288,7 @@ function ThreadDetailBody(
     environmentId: props.environmentId,
     threadId: props.selectedThread.id,
     enabled: serverBrowserEnabled,
+    goat2Enabled: !props.draftMode,
   });
   const openBrowserPreview = (tabId?: string) => {
     Keyboard.dismiss();
@@ -1368,6 +1369,7 @@ function ThreadDetailBody(
             }
           />
           <MobileAutomationStrip
+            key={`${props.environmentId}:${props.selectedThread.id}`}
             environmentId={props.environmentId}
             threadId={props.selectedThread.id}
             feed={props.selectedThreadFeed}

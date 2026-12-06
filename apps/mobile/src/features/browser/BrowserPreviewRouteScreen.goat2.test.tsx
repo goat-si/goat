@@ -188,10 +188,19 @@ describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2)", () => {
     };
   });
 
-  it("maps touch offsets to clamped viewport coordinates", () => {
+  it("maps touch offsets to clamped viewport coordinates including contain letterboxing (R3B-P2-1)", () => {
     expect(mapLiveViewTouchToPoint(100, 50, 200, 100, 1280, 800)).toEqual({ x: 640, y: 400 });
     expect(mapLiveViewTouchToPoint(-10, 500, 200, 100, 1280, 800)).toEqual({ x: 0, y: 800 });
     expect(mapLiveViewTouchToPoint(10, 10, 0, 100, 1280, 800)).toBeNull();
+    // Portrait frame (600x1200) pillarboxed inside a 400x400 height-clamped container -> rendered rect x=[100..300], width=200.
+    expect(mapLiveViewTouchToPoint(100, 200, 400, 400, 600, 1200, 600, 1200)).toEqual({
+      x: 0,
+      y: 600,
+    });
+    expect(mapLiveViewTouchToPoint(250, 100, 400, 400, 600, 1200, 600, 1200)).toEqual({
+      x: 450,
+      y: 300,
+    });
   });
 
   it("streams GOAT 2 live frames without leaking page URL/title and wires Take/Release control + browser navigation", async () => {

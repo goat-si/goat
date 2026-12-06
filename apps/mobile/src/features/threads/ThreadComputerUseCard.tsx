@@ -52,7 +52,9 @@ export function ThreadComputerUseCard(props: {
     wireOutput,
     fetched?.type === "dynamic_tool" ? fetched.output : undefined,
   );
-  const [stoppedFromMobile, setStoppedFromMobile] = useState(false);
+  const threadScopeKey = `${props.environmentId}:${props.row.sourceThreadId}`;
+  const [stoppedThreadScopeKey, setStoppedThreadScopeKey] = useState<string | null>(null);
+  const stoppedFromMobile = stoppedThreadScopeKey === threadScopeKey;
   if (status === null && target === null) return null;
   // A per-run `status === "stopped"` is not a host-wide emergency stop; only an explicit
   // mobile stop acknowledgement or host `computer_use_state` broadcast enters emergency-stopped UI.
@@ -73,11 +75,13 @@ export function ThreadComputerUseCard(props: {
       </View>
       {note === null ? null : <Text className="text-xs text-foreground-muted">{note}</Text>}
       <MobileComputerUseEmergencyStop
+        key={threadScopeKey}
         environmentId={props.environmentId}
+        threadId={props.row.sourceThreadId}
         active={isRunning}
         emergencyStopped={stoppedFromMobile}
         reason={stoppedFromMobile ? note : null}
-        onStopped={() => setStoppedFromMobile(true)}
+        onStopped={() => setStoppedThreadScopeKey(threadScopeKey)}
       />
       <ThreadComputerUseHistory
         key={`${props.environmentId}:${props.row.sourceThreadId}`}

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { EnvironmentId, ThreadId, type OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import { encodeRemoteMachineThreadId } from "../../../../../packages/v1/client-runtime/src/goat2/remoteThreadIdentity";
 import { AsyncResult } from "effect/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -205,5 +206,58 @@ describe("MobileComputerUseEmergencyStop", () => {
     expect(host.textContent).toContain("User pressed stop");
     expect(host.querySelectorAll("button")).toHaveLength(0);
     unmount();
+  });
+
+  it("forwards remote machine & threadId from ThreadComputerUseCard and ignores local hub emergencyStopped (R3B-P0-2)", async () => {
+    mocks.phoneCapabilities = ["computer_use_stop"];
+    mocks.hostComputerUseState = { emergencyStopped: true, reason: "Local hub stopped" };
+    mocks.stopCommand.mockResolvedValue(AsyncResult.success({ stopped: true }));
+    const remoteThreadId = ThreadId.make(
+      encodeRemoteMachineThreadId("node-studio", "thr-remote-42"),
+    );
+    const row = {
+      sourceThreadId: remoteThreadId,
+      item: {
+        id: "item-remote-1",
+        type: "dynamic_tool",
+        tool: "computer_use_click",
+        arguments: { target: "Safari" },
+        output: null,
+      },
+    } as unknown as OrchestrationV2ProjectedTurnItem;
+
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() => {
+      root.render(
+        <ThreadComputerUseCard
+          environmentId={ENV}
+          run={{ kind: "click", target: "Safari" } as never}
+          status="running"
+          row={row}
+        />,
+      );
+    });
+
+    // Must NOT show local hub's emergency-stopped banner on a remote thread; must render active Stop.
+    expect(host.querySelector('[data-testid="mobile-cua-stopped-banner"]')).toBeNull();
+    const stopButton = host.querySelector(
+      '[data-testid="mobile-cua-stop-button"]',
+    ) as HTMLButtonElement | null;
+    expect(stopButton).not.toBeNull();
+
+    await act(async () => {
+      stopButton?.click();
+    });
+
+    expect(mocks.stopCommand).toHaveBeenCalledWith({
+      environmentId: ENV,
+      input: {
+        reason: "Emergency stop requested from mobile",
+        machine: { nodeId: "node-studio", name: "node-studio" },
+        threadId: remoteThreadId,
+      },
+    });
+    act(() => root.unmount());
   });
 });

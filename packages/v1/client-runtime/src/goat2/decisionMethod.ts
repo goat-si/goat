@@ -67,6 +67,82 @@ const clampApprovalKind = (kind: string): ProviderRequestKind => {
   }
 };
 
+const SIGNIN_DECISION_OPTIONS = [
+  { id: "accept", label: "Continue", consequence: "" },
+  { id: "cancel", label: "Cancel", consequence: "" },
+] as const;
+
+const SINGLE_CALL_DECISION_OPTIONS = [
+  { id: "accept", label: "Allow once", consequence: "" },
+  { id: "decline", label: "Decline", consequence: "" },
+] as const;
+
+const CUA_RESUME_DECISION_OPTIONS = [
+  { id: "accept", label: "Resume", consequence: "" },
+  { id: "decline", label: "Keep paused", consequence: "" },
+] as const;
+
+const CUA_PERMISSION_DECISION_OPTIONS = [
+  { id: "accept", label: "Check again", consequence: "" },
+  { id: "cancel", label: "Not now", consequence: "" },
+] as const;
+
+const SINGLE_CALL_APPROVAL_DECISION_IDS: ReadonlySet<string> = new Set([
+  "accept",
+  "decline",
+  "cancel",
+]);
+const SINGLE_CALL_APPROVAL_TEXT_PATTERN =
+  /this\s+exact\s+single\s+call\s+only|code[\s_-]*cell|goat_run/i;
+const CUA_HUMAN_PAUSE_PATTERN =
+  /paused,\s*you\s+used\s+the\s+screen|stopped\s+sending\s+input\s+to\s+apps\s+when\s+you\s+used\s+the\s+mouse\s+or\s+keyboard/i;
+const CUA_PERMISSION_TEXT_PATTERN =
+  /accessibility|screen\s*(?:&|and)?\s*(?:system\s+audio\s+)?recording|computer[\s-]use\s+permission|helper\s+(?:did\s+not|didn't)\s+(?:answer|respond)|wayland[_\s-]*portal|desktop\s+portal|at[\s_-]*spi|toolkit-accessibility|uac[_\s-]*secure[_\s-]*desktop|secure\s+desktop|session[\s_-]*0|uia[_\s-]*helper|ui\s+automation/i;
+
+function normalizePendingRequestOptions(
+  item: Goat2DecisionItem,
+  options: Array<{ readonly id: string; readonly label: string; readonly consequence: string }>,
+): Array<{ readonly id: string; readonly label: string; readonly consequence: string }> {
+  if (item.kind === "signin") {
+    return [...SIGNIN_DECISION_OPTIONS];
+  }
+  if (item.source !== "pending_request") return options;
+  const requestId = item.pending?.requestId ?? "";
+  const combined = `${item.title ?? ""} ${item.context ?? ""} ${item.pending?.approval?.prompt ?? ""}`;
+  const isCuaId = requestId.startsWith("cua_");
+  if (isCuaId && CUA_HUMAN_PAUSE_PATTERN.test(combined)) {
+    return [...CUA_RESUME_DECISION_OPTIONS];
+  }
+  if (
+    item.kind === "computer_use_permission" ||
+    item.kind === "permission_needed" ||
+    ((isCuaId || item.pending?.approval?.kind === "permission") &&
+      CUA_PERMISSION_TEXT_PATTERN.test(combined))
+  ) {
+    return [...CUA_PERMISSION_DECISION_OPTIONS];
+  }
+  const hasCodeCellMeta =
+    (item as { readonly codeCellApproval?: unknown }).codeCellApproval !== undefined ||
+    (item.pending as { readonly codeCellApproval?: unknown } | undefined)?.codeCellApproval !==
+      undefined ||
+    (item.pending?.approval as { readonly codeCellApproval?: unknown } | undefined)
+      ?.codeCellApproval !== undefined;
+  const isSingleCallApproval =
+    hasCodeCellMeta ||
+    ((item.kind === "approval" || item.pending?.approval !== undefined) &&
+      SINGLE_CALL_APPROVAL_TEXT_PATTERN.test(combined));
+  if (isSingleCallApproval) {
+    if (options.length > 0) {
+      const filtered = options.filter((opt) => SINGLE_CALL_APPROVAL_DECISION_IDS.has(opt.id));
+      return filtered.length > 0
+        ? filtered
+        : [{ id: "cancel", label: "Dismiss", consequence: "" }];
+    }
+    return [...SINGLE_CALL_DECISION_OPTIONS];
+  }
+  return options;
+}
+
 const isInboxDecisionItem = (item: Goat2DecisionItem): boolean =>
   item.kind !== "usage_limit";
 
@@ -174,7 +250,7 @@ export function projectGoat2DecisionItem(
       ...(parentThreadId !== undefined ? { parentThreadId } : {}),
       ...(typeof rawFrom.parentThreadTitle === "string" ? { parentThreadTitle: rawFrom.parentThreadTitle } : {}),
     };
-    const options = Array.isArray(item.options)
+    const rawOptions = Array.isArray(item.options)
       ? item.options.flatMap((option) => {
           const id = trimNonEmpty(option.id);
           const label = trimNonEmpty(option.label);
@@ -182,6 +258,21 @@ export function projectGoat2DecisionItem(
           return [{ id, label, consequence: typeof option.consequence === "string" ? option.consequence : "" }];
         })
       : [];
+    const options = normalizePendingRequestOptions(item, rawOptions);
+    const pendingApproval =
+      item.pending?.approval !== undefined
+        ? {
+            kind: clampApprovalKind(item.pending.approval.kind),
+            ...(typeof item.pending.approval.prompt === "string"
+              ? { prompt: item.pending.approval.prompt }
+              : {}),
+          }
+        : item.kind === "signin" && item.pending !== undefined
+          ? {
+              kind: "permission" as const,
+              prompt: trimNonEmpty(item.context) ?? trimNonEmpty(item.title) ?? "Sign in required",
+            }
+          : undefined;
     const pending =
       item.pending === undefined
         ? undefined
@@ -191,16 +282,7 @@ export function projectGoat2DecisionItem(
             questions: Array.isArray(item.pending.questions)
               ? item.pending.questions.map((question, index) => sanitizeQuestion(question, index))
               : [],
-            ...(item.pending.approval !== undefined
-              ? {
-                  approval: {
-                    kind: clampApprovalKind(item.pending.approval.kind),
-                    ...(typeof item.pending.approval.prompt === "string"
-                      ? { prompt: item.pending.approval.prompt }
-                      : {}),
-                  },
-                }
-              : {}),
+            ...(pendingApproval !== undefined ? { approval: pendingApproval } : {}),
           };
 
     return Schema.decodeUnknownSync(V1DecisionItem)({

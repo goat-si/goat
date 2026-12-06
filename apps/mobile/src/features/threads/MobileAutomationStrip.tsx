@@ -113,11 +113,17 @@ export function MobileAutomationStrip(props: MobileAutomationStripProps) {
     props.supported ??
     hasGoat2PhoneCapability(phoneCaps.capabilities, GOAT2_PHONE_CAPABILITY_COMPUTER_USE_STOP);
   const hostState = useHostComputerUseState(props.environmentId, supportsStop && !isRemoteThread);
-  const [stoppedLocally, setStoppedLocally] = useState(false);
+  const scopeKey = `${props.environmentId}:${effectiveThreadId ?? ""}:${remoteMachine?.nodeId ?? ""}`;
+  const [stoppedScopeKey, setStoppedScopeKey] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<{
+    readonly scopeKey: string;
+    readonly message: string;
+  } | null>(null);
   const inFlightRef = useRef(false);
 
+  const stoppedLocally = stoppedScopeKey === scopeKey;
+  const errorMessage = errorState?.scopeKey === scopeKey ? errorState.message : null;
   const effectiveStopped =
     !isRemoteThread && hostState !== null ? hostState.emergencyStopped : stoppedLocally;
 
@@ -127,9 +133,10 @@ export function MobileAutomationStrip(props: MobileAutomationStripProps) {
 
   const handleStop = async () => {
     if (inFlightRef.current || stopping) return;
+    const targetScopeKey = scopeKey;
     inFlightRef.current = true;
     setStopping(true);
-    setErrorMessage(null);
+    setErrorState(null);
     const fallbackMessage = gt("Could not stop computer use.");
     const stopInput =
       remoteMachine !== undefined
@@ -141,20 +148,26 @@ export function MobileAutomationStrip(props: MobileAutomationStripProps) {
     try {
       if (props.onStop) {
         await props.onStop();
-        setStoppedLocally(true);
+        setStoppedScopeKey(targetScopeKey);
       } else {
         const result = await stopCommand({
           environmentId: props.environmentId,
           input: stopInput,
         });
         if (AsyncResult.isFailure(result)) {
-          setErrorMessage(formatStopFailureMessage(Cause.squash(result.cause), fallbackMessage));
+          setErrorState({
+            scopeKey: targetScopeKey,
+            message: formatStopFailureMessage(Cause.squash(result.cause), fallbackMessage),
+          });
         } else {
-          setStoppedLocally(true);
+          setStoppedScopeKey(targetScopeKey);
         }
       }
     } catch (error) {
-      setErrorMessage(formatStopFailureMessage(error, fallbackMessage));
+      setErrorState({
+        scopeKey: targetScopeKey,
+        message: formatStopFailureMessage(error, fallbackMessage),
+      });
     }
     inFlightRef.current = false;
     setStopping(false);

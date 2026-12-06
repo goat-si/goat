@@ -786,6 +786,7 @@ export const makeGoat2RpcSession = (
     recordIdentity?: boolean;
     silenceTimeoutMs?: number;
     subscribeProvidersOnConnect?: boolean;
+    fetchImpl?: typeof fetch;
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -796,15 +797,23 @@ export const makeGoat2RpcSession = (
         detail: "Expected a Pen target.",
       });
     const identity = yield* Effect.serviceOption(Goat2MachineIdentity);
-    const newId = options.newId ?? Option.getOrUndefined(identity)?.newId;
+    const identityValue = Option.getOrUndefined(identity);
+    const newId = options.newId ?? identityValue?.newId;
     const wire = yield* makeGoat2Wire(socket, {
       ...(newId ? { newId } : {}),
       ...(options.silenceTimeoutMs === undefined ? {} : { silenceTimeoutMs: options.silenceTimeoutMs }),
       hostNodeId: target.nodeId,
     });
+    const identityFetch = identityValue?.fetchHttp;
+    const fetchImpl: typeof fetch | undefined =
+      options.fetchImpl ??
+      (identityFetch !== undefined
+        ? ((input: RequestInfo | URL, init?: RequestInit) => identityFetch(input, init, target))
+        : undefined);
     bindGoat2DeviceHttpContext(wire, {
       httpBaseUrl: connection.httpBaseUrl,
       httpAuthorization: connection.httpAuthorization,
+      ...(fetchImpl !== undefined ? { fetchImpl } : {}),
     });
     const penSocket = socket as Goat2PenSocketLike;
     const mapError = (error: { code?: number; reason?: string; message?: string }) => {

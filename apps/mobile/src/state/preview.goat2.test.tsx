@@ -212,4 +212,65 @@ describe("mobile preview state GOAT 2 unification (FA-P0-3)", () => {
 
     act(() => root.unmount());
   });
+
+  it("enables GOAT 2 browser tab count badge via goat2Enabled even when v1 serverBrowser enabled is false (R3B-P1-3)", () => {
+    mocks.isGoat2 = true;
+    mocks.owners = {
+      ready: true,
+      epoch: "ep-1",
+      machine: "Mac",
+      tabs: {
+        "tab-1": {
+          type: "browser_tab_owner",
+          subId: "sub-1",
+          threadId: "t-1",
+          tabId: "tab-1",
+          owner: "agent",
+          sequence: 1,
+          generation: 1,
+        },
+        "tab-2": {
+          type: "browser_tab_owner",
+          subId: "sub-1",
+          threadId: "t-1",
+          tabId: "tab-2",
+          owner: "agent",
+          sequence: 2,
+          generation: 1,
+        },
+      },
+      cursors: {},
+    };
+
+    const envId = EnvironmentId.make("env-goat2");
+    const threadId = ThreadId.make("t-1");
+    const observed = { activeCount: -1, draftCount: -1 };
+
+    function Probe() {
+      observed.activeCount = useThreadServerBrowserTabCount({
+        environmentId: envId,
+        threadId,
+        enabled: false,
+        goat2Enabled: true,
+      });
+      observed.draftCount = useThreadServerBrowserTabCount({
+        environmentId: envId,
+        threadId,
+        enabled: false,
+        goat2Enabled: false,
+      });
+      return null;
+    }
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => {
+      root.render(<Probe />);
+    });
+
+    expect(observed.activeCount).toBe(2);
+    expect(observed.draftCount).toBe(0);
+
+    act(() => root.unmount());
+  });
 });
