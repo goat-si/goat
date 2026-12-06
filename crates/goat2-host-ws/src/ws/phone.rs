@@ -550,6 +550,7 @@ async fn phone_connection(
         _guard: guard,
     };
     let hello = HostFrame::PhoneHello {
+        push: None,
         hello: phone_hello_for_live_view(
             &app.services,
             app.options.push,
@@ -1361,6 +1362,7 @@ mod tests {
     #[test]
     fn phone_hello_serializes_with_exact_wire_rules() {
         let frame = HostFrame::PhoneHello {
+            push: None,
             hello: phone_mesh_hello(),
             environment_id: "mac-studio-1".into(),
             label: "Mac Studio".into(),
