@@ -2828,3 +2828,510 @@ async fn model_management_http_selection_removal_and_download_progress() {
     );
     server.abort();
 }
+
+#[tokio::test]
+async fn speech_ws_enforces_concurrent_session_cap_and_releases_permit_on_disconnect() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let service = SpeechService::with_components(
+        tmp.path().to_path_buf(),
+        "tok-cap".to_owned(),
+        MockSpeechBackend::simple(),
+        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
+    );
+    let (port, server) = spawn_speech_server(service.clone()).await;
+
+    let mut sockets = Vec::new();
+    for i in 0..4 {
+        let (ws, _) = tokio_tungstenite::connect_async(format!(
+            "ws://127.0.0.1:{port}/ws/speech/cap-{i}?token=tok-cap"
+        ))
+        .await
+        .unwrap_or_else(|e| panic!("session {i} should connect: {e}"));
+        sockets.push(ws);
+    }
+    assert_eq!(service.active_session_count(), 4);
+
+    // 5th concurrent session must be rejected cleanly with 429 Too Many Requests.
+    let err = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{port}/ws/speech/cap-overflow?token=tok-cap"
+    ))
+    .await
+    .expect_err("5th concurrent speech WS session must fail with 429");
+    match err {
+        tokio_tungstenite::tungstenite::Error::Http(resp) => {
+            assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        }
+        other => panic!("expected HTTP 429, got {other:?}"),
+    }
+
+    // Closing one active session must release its permit so a new session succeeds.
+    let mut first = sockets.remove(0);
+    let _ = first.close(None).await;
+    drop(first);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while service.active_session_count() >= 4 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("disconnected session releases slot");
+
+    let (mut replacement, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{port}/ws/speech/cap-replacement?token=tok-cap"
+    ))
+    .await
+    .expect("replacement session succeeds after permit release");
+    let _ = replacement.close(None).await;
+    for mut ws in sockets {
+        let _ = ws.close(None).await;
+    }
+    service.shutdown().await;
+    assert_eq!(service.active_session_count(), 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn speech_ws_rejects_invalid_locale_on_start() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let service = SpeechService::with_components(
+        tmp.path().to_path_buf(),
+        "tok-loc".to_owned(),
+        MockSpeechBackend::simple(),
+        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
+    );
+    let (port, server) = spawn_speech_server(service.clone()).await;
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{port}/ws/speech/bad-locale?token=tok-loc"
+    ))
+    .await
+    .expect("ws connect");
+
+    let oversized = "a".repeat(65);
+    for bad_locale in ["../etc/passwd", "en\r\nX-Injected: 1", oversized.as_str()] {
+        ws.send(ClientMsg::Text(
+            json!({"type": "start", "sampleRateHz": 16000, "locale": bad_locale})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .expect("send bad start");
+        match recv_json_event(&mut ws).await {
+            SpeechServerEvent::Error { code, .. } => assert_eq!(
+                code, "invalid_config",
+                "expected invalid_config for locale {bad_locale:?}"
+            ),
+            other => panic!("expected invalid_config error for {bad_locale:?}, got {other:?}"),
+        }
+    }
+
+    // Valid locale still starts cleanly afterwards.
+    ws.send(ClientMsg::Text(
+        json!({"type": "start", "sampleRateHz": 16000, "locale": "en-US"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .expect("send valid start");
+    match recv_json_event(&mut ws).await {
+        SpeechServerEvent::Ready { locale, .. } => assert_eq!(locale.as_deref(), Some("en-US")),
+        other => panic!("expected Ready, got {other:?}"),
+    }
+
+    let _ = ws.close(None).await;
+    service.shutdown().await;
+    server.abort();
+}
+
+struct FailingChunkBackend {
+    cancels: AtomicUsize,
+}
+
+#[async_trait]
+impl SpeechBackend for FailingChunkBackend {
+    async fn transcribe_chunk(
+        &self,
+        _session_id: &str,
+        _config: &SpeechSessionConfig,
+        _pcm16: &[u8],
+        _accelerator: &ActiveAccelerator,
+    ) -> Result<Option<String>, SpeechBackendError> {
+        Err(SpeechBackendError::Failed("simulated chunk failure".into()))
+    }
+
+    async fn finish_session(
+        &self,
+        _session_id: &str,
+        _config: &SpeechSessionConfig,
+        _total_bytes: u64,
+        _accelerator: &ActiveAccelerator,
+    ) -> Result<String, SpeechBackendError> {
+        Ok(String::new())
+    }
+
+    async fn cancel_session(&self, _session_id: &str) {
+        self.cancels.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn speech_ws_cancels_backend_and_closes_session_on_fatal_chunk_error() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let backend = Arc::new(FailingChunkBackend {
+        cancels: AtomicUsize::new(0),
+    });
+    let service = SpeechService::with_components(
+        tmp.path().to_path_buf(),
+        "tok-err".to_owned(),
+        backend.clone(),
+        AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
+    );
+    let (port, server) = spawn_speech_server(service.clone()).await;
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{port}/ws/speech/chunk-err?token=tok-err"
+    ))
+    .await
+    .expect("ws connect");
+
+    ws.send(ClientMsg::Text(
+        json!({"type": "start", "sampleRateHz": 16000})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .expect("send start");
+    match recv_json_event(&mut ws).await {
+        SpeechServerEvent::Ready { .. } => {}
+        other => panic!("expected Ready, got {other:?}"),
+    }
+
+    ws.send(ClientMsg::Binary(vec![0x11; 320].into()))
+        .await
+        .expect("send chunk");
+    match recv_json_event(&mut ws).await {
+        SpeechServerEvent::Error { code, .. } => assert_eq!(code, "transcription_failed"),
+        other => panic!("expected transcription_failed error, got {other:?}"),
+    }
+    let closed_msg = tokio::time::timeout(Duration::from_secs(2), ws.next())
+        .await
+        .expect("expected Closed event promptly after fatal chunk error")
+        .expect("stream frame present")
+        .expect("ws frame ok");
+    match closed_msg {
+        ClientMsg::Text(text) => {
+            let ev: SpeechServerEvent = serde_json::from_str(&text).expect("valid JSON");
+            assert_eq!(
+                ev,
+                SpeechServerEvent::Closed {
+                    session_id: "chunk-err".to_owned(),
+                    reason: "error".to_owned(),
+                }
+            );
+        }
+        other => panic!("expected Closed text event, got {other:?}"),
+    }
+    assert_eq!(
+        backend.cancels.load(Ordering::SeqCst),
+        1,
+        "fatal chunk error must cancel backend session"
+    );
+
+    service.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn helper_tears_down_and_respawns_child_on_chunk_error() {
+    use super::helper::HelperSpeechBackend;
+    let tmp = tempfile::tempdir().unwrap();
+    let service = SpeechService::new(tmp.path().to_owned(), "token".into());
+    let model = service.model(&service.settings().model_id).unwrap();
+    std::fs::create_dir_all(service.models().models_dir()).unwrap();
+    std::fs::File::create(service.models().models_dir().join(&model.filename))
+        .unwrap()
+        .set_len(model.size)
+        .unwrap();
+    let pid_log = tmp.path().join("pids.log");
+    let script = tmp.path().join("helper_err.py");
+    let pid_log_json = serde_json::to_string(pid_log.to_str().unwrap()).unwrap();
+    std::fs::write(
+        &script,
+        format!(
+            r#"import base64, json, os, sys
+pid_log = {pid_log_json}
+for line in sys.stdin:
+    req = json.loads(line)
+    kind = req['kind']
+    if kind == 'load':
+        with open(pid_log, 'a') as f:
+            f.write(f"{{os.getpid()}}\n")
+        print(json.dumps({{'id': req['id'], 'ok': True, 'supportsStreaming': True}}), flush=True)
+    elif kind == 'begin':
+        print(json.dumps({{'id': req['id'], 'ok': True}}), flush=True)
+    elif kind == 'feed':
+        raw = base64.b64decode(req['pcm16'])
+        if raw and raw[0] == 2:
+            # Desynced/failing reply while child stays alive
+            print(json.dumps({{'id': 999999, 'ok': False}}), flush=True)
+        else:
+            print(json.dumps({{'id': req['id'], 'ok': True, 'preview': {{'committed': 'ok', 'tentative': ''}}}}), flush=True)
+"#
+        ),
+    )
+    .unwrap();
+    let backend = HelperSpeechBackend::new(&service, "python3".into(), script, false);
+    let config = SpeechSessionConfig {
+        sample_rate_hz: 16_000,
+        locale: Some("en-US".into()),
+    };
+    let ok1 = backend
+        .transcribe_chunk("s-err", &config, &[1, 0], &ActiveAccelerator::Cpu)
+        .await
+        .expect("first chunk proves child started");
+    assert_eq!(ok1.as_deref(), Some("ok"));
+
+    let err = backend
+        .transcribe_chunk("s-err", &config, &[2, 0], &ActiveAccelerator::Cpu)
+        .await
+        .expect_err("second chunk must fail");
+    assert!(err.to_string().contains("failed"));
+
+    // Subsequent chunk for the same session must spawn a fresh child (different PID) rather than
+    // reusing the desynced helper process.
+    let ok2 = backend
+        .transcribe_chunk("s-err", &config, &[1, 0], &ActiveAccelerator::Cpu)
+        .await
+        .expect("respawned child succeeds");
+    assert_eq!(ok2.as_deref(), Some("ok"));
+
+    let pids: Vec<u32> = std::fs::read_to_string(&pid_log)
+        .unwrap()
+        .lines()
+        .map(|l| l.trim().parse::<u32>().unwrap())
+        .collect();
+    assert_eq!(
+        pids.len(),
+        2,
+        "errored helper child must be torn down and respawned, got pids {pids:?}"
+    );
+    assert_ne!(pids[0], pids[1]);
+    backend.cancel_session("s-err").await;
+}
+
+#[tokio::test]
+async fn helper_tears_down_and_respawns_child_on_request_timeout() {
+    use super::helper::HelperSpeechBackend;
+    let tmp = tempfile::tempdir().unwrap();
+    let service = SpeechService::new(tmp.path().to_owned(), "token".into());
+    let model = service.model(&service.settings().model_id).unwrap();
+    std::fs::create_dir_all(service.models().models_dir()).unwrap();
+    std::fs::File::create(service.models().models_dir().join(&model.filename))
+        .unwrap()
+        .set_len(model.size)
+        .unwrap();
+    let pid_log = tmp.path().join("pids_timeout.log");
+    let script = tmp.path().join("helper_timeout.py");
+    let pid_log_json = serde_json::to_string(pid_log.to_str().unwrap()).unwrap();
+    std::fs::write(
+        &script,
+        format!(
+            r#"import base64, json, os, sys, time
+pid_log = {pid_log_json}
+for line in sys.stdin:
+    req = json.loads(line)
+    kind = req['kind']
+    if kind == 'load':
+        with open(pid_log, 'a') as f:
+            f.write(f"{{os.getpid()}}\n")
+        print(json.dumps({{'id': req['id'], 'ok': True, 'supportsStreaming': True}}), flush=True)
+    elif kind == 'begin':
+        print(json.dumps({{'id': req['id'], 'ok': True}}), flush=True)
+    elif kind == 'feed':
+        raw = base64.b64decode(req['pcm16'])
+        if raw and raw[0] == 9:
+            time.sleep(30)
+        else:
+            print(json.dumps({{'id': req['id'], 'ok': True, 'preview': {{'committed': 'alive', 'tentative': ''}}}}), flush=True)
+"#
+        ),
+    )
+    .unwrap();
+    // Arm short request timeout only on feed/begin; load still keeps its 15s startup budget,
+    // and chunk #1 completes a full round-trip proving the child is running before chunk #2 hangs.
+    let backend = HelperSpeechBackend::new(&service, "python3".into(), script, false)
+        .with_request_timeout(Duration::from_millis(350));
+    let config = SpeechSessionConfig {
+        sample_rate_hz: 16_000,
+        locale: Some("en-US".into()),
+    };
+
+    let ok1 = backend
+        .transcribe_chunk("s-timeout", &config, &[1, 0], &ActiveAccelerator::Cpu)
+        .await
+        .expect("initial chunk proves child started");
+    assert_eq!(ok1.as_deref(), Some("alive"));
+
+    let timeout_err = backend
+        .transcribe_chunk("s-timeout", &config, &[9, 0], &ActiveAccelerator::Cpu)
+        .await
+        .expect_err("hung helper chunk must time out");
+    assert!(
+        timeout_err.to_string().contains("timed out"),
+        "expected timeout error, got: {timeout_err}"
+    );
+
+    // Subsequent chunk must respawn a fresh child with a new PID and succeed cleanly.
+    let ok2 = backend
+        .transcribe_chunk("s-timeout", &config, &[1, 0], &ActiveAccelerator::Cpu)
+        .await
+        .expect("respawned helper after timeout must succeed");
+    assert_eq!(ok2.as_deref(), Some("alive"));
+
+    let pids: Vec<u32> = std::fs::read_to_string(&pid_log)
+        .unwrap()
+        .lines()
+        .map(|l| l.trim().parse::<u32>().unwrap())
+        .collect();
+    assert_eq!(
+        pids.len(),
+        2,
+        "expected respawn after timeout, got {pids:?}"
+    );
+    assert_ne!(pids[0], pids[1]);
+    backend.cancel_session("s-timeout").await;
+}
+
+#[test]
+fn speech_ws_bounded_event_queue_coalesces_and_fails_closed_on_overflow() {
+    use super::relay::{
+        OutEventOutcome, SPEECH_SERVER_EVENT_CHANNEL_CAPACITY, try_enqueue_server_event,
+    };
+
+    let (tx, mut rx) =
+        tokio::sync::mpsc::channel::<SpeechServerEvent>(SPEECH_SERVER_EVENT_CHANNEL_CAPACITY);
+    let mut overflow_drops = 0usize;
+
+    // Fill bounded channel to exact capacity.
+    for i in 0..SPEECH_SERVER_EVENT_CHANNEL_CAPACITY {
+        let outcome = try_enqueue_server_event(
+            &tx,
+            SpeechServerEvent::Error {
+                code: format!("err-{i}"),
+                message: "queued".to_owned(),
+            },
+            &mut overflow_drops,
+        );
+        assert_eq!(outcome, OutEventOutcome::Sent);
+    }
+
+    // Non-coalesceable Error on a full channel fails closed with Overflow (never blocks/grows).
+    assert_eq!(
+        try_enqueue_server_event(
+            &tx,
+            SpeechServerEvent::Error {
+                code: "bad_frame".to_owned(),
+                message: "overflow".to_owned(),
+            },
+            &mut overflow_drops,
+        ),
+        OutEventOutcome::Overflow
+    );
+
+    // Coalesceable Backpressure drops gracefully up to the sustained cap, then fails closed.
+    let bp = SpeechServerEvent::Backpressure {
+        session_id: "s".to_owned(),
+        buffered_bytes: SPEECH_PCM_BACKPRESSURE_MAX_BYTES,
+        limit_bytes: SPEECH_PCM_BACKPRESSURE_MAX_BYTES,
+        dropped_bytes: 1024,
+    };
+    let mut coalesced = 0usize;
+    let mut hit_overflow = false;
+    for _ in 0..100 {
+        match try_enqueue_server_event(&tx, bp.clone(), &mut overflow_drops) {
+            OutEventOutcome::Coalesced => coalesced += 1,
+            OutEventOutcome::Overflow => {
+                hit_overflow = true;
+                break;
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+    }
+    assert!(
+        coalesced > 0,
+        "expected initial Backpressure frames to coalesce"
+    );
+    assert!(
+        hit_overflow,
+        "sustained Backpressure overflow on full channel must fail closed"
+    );
+
+    // Drain confirms total buffered events never exceeded SPEECH_SERVER_EVENT_CHANNEL_CAPACITY.
+    let mut drained = 0usize;
+    while rx.try_recv().is_ok() {
+        drained += 1;
+    }
+    assert_eq!(drained, SPEECH_SERVER_EVENT_CHANNEL_CAPACITY);
+}
+
+#[tokio::test]
+async fn https_source_enforces_timeouts_and_validates_redirects() {
+    use super::management::{HttpsSource, is_allowed_https_redirect};
+
+    // 1. Redirect target validation matrix
+    for allowed in [
+        "https://huggingface.co/org/model/resolve/main/a.gguf",
+        "https://cdn-lfs.hf.co/repos/abc/model.gguf",
+        "https://cas-bridge.xethub.hf.co/xet-bridge-us/model.gguf",
+        "https://models.example.com/v2/model.gguf",
+    ] {
+        let url = reqwest::Url::parse(allowed).unwrap();
+        assert!(
+            is_allowed_https_redirect(Some("models.example.com"), &url),
+            "expected redirect target {allowed} to be allowed"
+        );
+    }
+    for blocked in [
+        "http://huggingface.co/model.gguf",
+        "https://127.0.0.1/model.gguf",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://[::1]/model.gguf",
+        "https://localhost/model.gguf",
+        "https://evil.internal/model.gguf",
+        "https://evil.example.net/model.gguf",
+        "https://user:pass@huggingface.co/model.gguf",
+    ] {
+        let url = reqwest::Url::parse(blocked).unwrap();
+        assert!(
+            !is_allowed_https_redirect(Some("models.example.com"), &url),
+            "expected redirect target {blocked} to be rejected"
+        );
+    }
+
+    // 2. Stalled TCP server fails promptly within configured timeouts rather than hanging forever.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind stalled listener");
+    let port = listener.local_addr().unwrap().port();
+    let accept_task = tokio::spawn(async move {
+        let (_stream, _) = listener.accept().await.expect("accept");
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    });
+
+    let err = tokio::time::timeout(
+        Duration::from_secs(5),
+        HttpsSource.open_with_timeouts(
+            &format!("https://127.0.0.1:{port}/model.bin"),
+            0,
+            Duration::from_millis(150),
+            Duration::from_millis(150),
+            Duration::from_millis(300),
+        ),
+    )
+    .await
+    .expect("HttpsSource must fail within its own timeout budget")
+    .err()
+    .expect("stalled TLS handshake must return error");
+    assert!(matches!(err, ModelDownloadError::SourceError(_)));
+    accept_task.abort();
+}

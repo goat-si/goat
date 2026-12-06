@@ -23,6 +23,7 @@ fn max_audio(rate: u32) -> usize {
     rate as usize * 2 * 60 * 5
 }
 const MAX_REPLY: u64 = 1024 * 1024;
+const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 type Slot = Arc<AsyncMutex<Option<Session>>>;
 
 pub struct HelperSpeechBackend {
@@ -30,6 +31,7 @@ pub struct HelperSpeechBackend {
     node: PathBuf,
     entry: PathBuf,
     run_as_node: bool,
+    request_timeout: Duration,
     sessions: Mutex<HashMap<String, Slot>>,
 }
 
@@ -58,8 +60,15 @@ impl HelperSpeechBackend {
             node,
             entry,
             run_as_node,
+            request_timeout: DEFAULT_REQUEST_TIMEOUT,
             sessions: Mutex::new(HashMap::new()),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_request_timeout(mut self, timeout: Duration) -> Self {
+        self.request_timeout = timeout;
+        self
     }
 
     fn slot(&self, id: &str) -> Slot {
@@ -69,6 +78,16 @@ impl HelperSpeechBackend {
             .entry(id.to_owned())
             .or_insert_with(|| Arc::new(AsyncMutex::new(None)))
             .clone()
+    }
+
+    fn remove_slot_if_same(&self, id: &str, slot: &Slot) {
+        let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+        if sessions
+            .get(id)
+            .is_some_and(|existing| Arc::ptr_eq(existing, slot))
+        {
+            sessions.remove(id);
+        }
     }
 
     async fn start(
@@ -109,7 +128,7 @@ impl HelperSpeechBackend {
             if let Some(language) = language(config) {
                 request["language"] = json!(language);
             }
-            session.request(request, Duration::from_secs(120)).await?;
+            session.request(request, self.request_timeout).await?;
         }
         Ok(session)
     }
@@ -238,7 +257,7 @@ impl SpeechBackend for HelperSpeechBackend {
         if let Some(language) = language(config) {
             request["language"] = json!(language);
         }
-        let reply = session.request(request, Duration::from_secs(120)).await?;
+        let reply = session.request(request, self.request_timeout).await?;
         reply
             .get("text")
             .and_then(Value::as_str)
@@ -254,33 +273,66 @@ impl SpeechBackend for HelperSpeechBackend {
     ) -> Result<Option<String>, SpeechBackendError> {
         let slot = self.slot(id);
         let mut guard = slot.lock().await;
-        if guard.is_none() {
-            *guard = Some(self.start(config, true).await?);
-        }
-        let session = guard.as_mut().expect("session initialized");
+        // Take ownership out of the slot before any fallible/cancellable work so any error,
+        // timeout, or future cancellation drops the Session (killing the wedged/desynced child
+        // via `kill_on_drop(true)`) instead of retaining a broken process for subsequent requests.
+        let mut session = match guard.take() {
+            Some(session) => session,
+            None => match self.start(config, true).await {
+                Ok(session) => session,
+                Err(err) => {
+                    self.remove_slot_if_same(id, &slot);
+                    return Err(err);
+                }
+            },
+        };
         if !session.streaming {
             if session.audio.len().saturating_add(pcm16.len()) > max_audio(config.sample_rate_hz) {
+                drop(session);
+                self.remove_slot_if_same(id, &slot);
                 return Err(failed("Speech audio exceeds five minutes."));
             }
             session.audio.extend_from_slice(pcm16);
+            *guard = Some(session);
             return Ok(None);
         }
-        let reply = session.request(json!({"kind":"feed", "sampleRateHz":config.sample_rate_hz, "pcm16":base64::engine::general_purpose::STANDARD.encode(pcm16)}), Duration::from_secs(120)).await?;
-        match reply.get("preview") {
+        let reply = match session
+            .request(
+                json!({"kind":"feed", "sampleRateHz":config.sample_rate_hz, "pcm16":base64::engine::general_purpose::STANDARD.encode(pcm16)}),
+                self.request_timeout,
+            )
+            .await
+        {
+            Ok(reply) => reply,
+            Err(err) => {
+                drop(session);
+                self.remove_slot_if_same(id, &slot);
+                return Err(err);
+            }
+        };
+        let preview = match reply.get("preview") {
             Some(Value::Null) => Ok(None),
             Some(preview) => {
-                let committed = preview
-                    .get("committed")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| failed("Invalid speech engine preview."))?;
-                let tentative = preview
-                    .get("tentative")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| failed("Invalid speech engine preview."))?;
+                let Some(committed) = preview.get("committed").and_then(Value::as_str) else {
+                    drop(session);
+                    self.remove_slot_if_same(id, &slot);
+                    return Err(failed("Invalid speech engine preview."));
+                };
+                let Some(tentative) = preview.get("tentative").and_then(Value::as_str) else {
+                    drop(session);
+                    self.remove_slot_if_same(id, &slot);
+                    return Err(failed("Invalid speech engine preview."));
+                };
                 Ok(Some(format!("{committed}{tentative}").trim().to_owned()))
             }
-            None => Err(failed("Invalid speech engine preview.")),
-        }
+            None => {
+                drop(session);
+                self.remove_slot_if_same(id, &slot);
+                return Err(failed("Invalid speech engine preview."));
+            }
+        };
+        *guard = Some(session);
+        preview
     }
 
     async fn finish_session(
@@ -297,10 +349,10 @@ impl SpeechBackend for HelperSpeechBackend {
             .remove(id)
             .unwrap_or_else(|| Arc::new(AsyncMutex::new(None)));
         let mut guard = slot.lock().await;
-        if guard.is_none() {
-            *guard = Some(self.start(config, true).await?);
-        }
-        let session = guard.as_mut().expect("session initialized");
+        let mut session = match guard.take() {
+            Some(session) => session,
+            None => self.start(config, true).await?,
+        };
         let request = if session.streaming {
             json!({"kind":"finish"})
         } else {
@@ -310,7 +362,7 @@ impl SpeechBackend for HelperSpeechBackend {
             }
             request
         };
-        let reply = session.request(request, Duration::from_secs(120)).await?;
+        let reply = session.request(request, self.request_timeout).await?;
         reply
             .get("text")
             .and_then(Value::as_str)
