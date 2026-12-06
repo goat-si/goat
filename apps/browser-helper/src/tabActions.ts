@@ -500,7 +500,7 @@ async function dispatchTabOpCore(
     }
 
     case "screenshot": {
-      if (tab.guards?.isSecretFenced(tab.ref.tabId, await readMainFrameLoaderId(tab.page))) {
+      if (tab.guards?.isSecretFenced(tab.ref.tabId, await readMainFrameLoaderId(tab.page), originOfUrl(tab.page.url()))) {
         return refused("redaction_refused");
       }
       try {
@@ -527,7 +527,8 @@ async function dispatchTabOpCore(
         page: tab.page,
         request,
         timeoutMs: remainingMs(deadline, monotonicNow),
-        isSecretFenced: tab.guards?.isSecretFenced(tab.ref.tabId, await readMainFrameLoaderId(tab.page)) === true,
+        isSecretFenced:
+          tab.guards?.isSecretFenced(tab.ref.tabId, await readMainFrameLoaderId(tab.page), originOfUrl(tab.page.url())) === true,
         fitsValueBudget,
         isRedactionError: (err) => err instanceof ScreenshotRedactionError,
       });
@@ -867,12 +868,23 @@ async function dispatchTabOpCore(
       }
       if (expired()) return refused("expired");
       const loaderId = await readMainFrameLoaderId(tab.page);
-      if (tab.guards?.isSecretFenced(tab.ref.tabId, loaderId)) return refused("redaction_refused");
+      const currentOrigin = originOfUrl(tab.page.url());
+      if (tab.guards?.isSecretFenced(tab.ref.tabId, loaderId, currentOrigin)) return refused("redaction_refused");
       const preSecrets = await readDynamicSecrets(tab);
       if (expired()) return refused("expired");
-      tab.guards?.recordEvaluate(tab.ref.tabId, originOfUrl(tab.page.url()), loaderId);
+      const evalOrigin = originOfUrl(tab.page.url());
+      if (tab.guards?.isSecretFenced(tab.ref.tabId, loaderId, evalOrigin)) return refused("redaction_refused");
+      tab.guards?.recordEvaluate(tab.ref.tabId, evalOrigin, loaderId);
       const evalRes = await tab.page.evaluateExpression(expression, remainingMs(deadline, monotonicNow));
       if (!evalRes.ok) {
+        return { kind: "unknown", reason: "lost_channel" };
+      }
+      const postOrigin = originOfUrl(tab.page.url());
+      const postLoaderId = postOrigin !== evalOrigin ? await readMainFrameLoaderId(tab.page) : loaderId;
+      if (postOrigin !== evalOrigin) {
+        tab.guards?.recordEvaluate(tab.ref.tabId, postOrigin, postLoaderId);
+      }
+      if (tab.guards?.isSecretFenced(tab.ref.tabId, postLoaderId, postOrigin)) {
         return { kind: "unknown", reason: "lost_channel" };
       }
       const postSecrets = await readDynamicSecrets(tab);
