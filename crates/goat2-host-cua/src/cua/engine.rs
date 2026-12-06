@@ -19537,7 +19537,16 @@ select.select([sys.stdin], [], [], 60)
             .tempdir_in("/tmp")
             .unwrap();
         let log = dir.path().join("daemon-calls.jsonl");
-        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, "");
+        let extra = r#"
+        if name == "check_permissions":
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
+                "accessibility": True,
+                "screen_recording": True,
+                "source": {"attribution": "host", "embedded": True, "pid": os.getpid(), "responsible_pid": os.getpid()}
+            })})
+            handled = True
+"#;
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
         let exe = write_fake_mcp_executable(dir.path(), "emb-cb-driver", &script);
         let launch = DriverLaunch {
             executable: exe,
