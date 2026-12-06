@@ -3373,7 +3373,7 @@ impl Actor {
                         .await;
                     }
                     Phase::WaitingPermit | Phase::Starting(_) => {
-                        self.stop(true).await;
+                        let _ = self.stop(true).await;
                     }
                     Phase::Idle => {}
                 }
