@@ -1086,10 +1086,29 @@ fn canonical_tool_token(raw: &str) -> Option<&str> {
 }
 
 fn is_prefixed_goat_id(id: &str, suffix: &str) -> bool {
-    let Some(rest) = id.strip_prefix("goat-") else {
+    let tool = suffix.strip_prefix('_').unwrap_or(suffix);
+    let (rest, sep_ok): (&str, fn(&str) -> Option<&str>) =
+        if let Some(r) = id.strip_prefix("mcp__goat-") {
+            (r, |v| v.strip_suffix("__"))
+        } else if let Some(r) = id.strip_prefix("mcp_goat-") {
+            (r, |v| v.strip_suffix('_'))
+        } else if let Some(r) = id.strip_prefix("@goat-") {
+            (r, |v| v.strip_suffix('/'))
+        } else if let Some(r) = id.strip_prefix("goat-") {
+            (r, |v| {
+                v.strip_suffix("__")
+                    .or_else(|| v.strip_suffix('_'))
+                    .or_else(|| v.strip_suffix('.'))
+                    .or_else(|| v.strip_suffix('/'))
+                    .or_else(|| v.strip_suffix(':'))
+            })
+        } else {
+            return false;
+        };
+    let Some(before_tool) = rest.strip_suffix(tool) else {
         return false;
     };
-    let Some(thread_part) = rest.strip_suffix(suffix) else {
+    let Some(thread_part) = sep_ok(before_tool) else {
         return false;
     };
     !thread_part.is_empty()
@@ -1783,6 +1802,44 @@ mod screen_identity_regressions {
             assert!(
                 !is_screen_tool_call(Some(name), &input),
                 "must NOT classify {name} ({input}) as screen tool call"
+            );
+        }
+
+        // Prefixed `goat-*` MCP server names (including Codex `goat-direct.goat_call`) must
+        // classify screen targets fail-closed while preserving known non-screen routes.
+        for name in [
+            "goat-direct.goat_call",
+            "goat-direct__goat_call",
+            "goat-direct/goat_call",
+            "goat-direct:goat_call",
+            "mcp__goat-direct__goat_call",
+            "mcp_goat-direct_goat_call",
+            "@goat-direct/goat_call",
+            "goat-thr_123.goat_call",
+        ] {
+            assert!(
+                is_screen_tool_call(
+                    Some(name),
+                    &json!({"path": "screen.run", "args": {"code": "x"}})
+                ),
+                "must classify screen target on {name} as screen tool call"
+            );
+            assert!(
+                !is_screen_tool_call(
+                    Some(name),
+                    &json!({"path": "html.render", "args": {"html": "<p>ok</p>"}})
+                ),
+                "must NOT classify non-screen target on {name} as screen tool call"
+            );
+        }
+        for name in [
+            "goat-direct.goat_screen_run",
+            "mcp__goat-direct__goat_screen_run",
+            "goat-thr_123/goat_screen_run",
+        ] {
+            assert!(
+                is_screen_tool_call(Some(name), &json!({})),
+                "must classify direct prefixed screen tool {name}"
             );
         }
 
