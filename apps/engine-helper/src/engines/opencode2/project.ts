@@ -1,6 +1,6 @@
 import type { SessionToolFailed, SessionToolSuccess } from "@opencode/client";
 import type { JsonValue } from "@goat2/contracts-rs";
-import { item } from "../../items.ts";
+import { item, TOOL_OUTPUT_READ_MAX_BYTES, toolOutputFields, toolValueFields } from "../../items.ts";
 import type { EngineEvent, HelperItem } from "../../protocol.ts";
 
 type Completion = SessionToolSuccess | SessionToolFailed;
@@ -89,6 +89,13 @@ function dynamicOutput(output: string, content: unknown): JsonValue {
   return images.length ? [...(output ? [{ type: "text", text: output }] : []), ...images] : output;
 }
 
+function fileChangeDiffFields(diff: string | undefined, maxBytes = TOOL_OUTPUT_READ_MAX_BYTES): { diffStr?: string; patchOmitted?: true } {
+  if (diff === undefined) return {};
+  const bounded = toolOutputFields(diff, maxBytes);
+  if (bounded.outputOmitted) return { patchOmitted: true };
+  return bounded.output !== undefined ? { diffStr: bounded.output } : {};
+}
+
 /** Project a terminal provider event. Invalid or mismatched events return undefined. */
 export function projectToolCompletion(event: Completion, context: ToolProjectionContext): EngineEvent[] | undefined {
   if (!record(event) || !record(event.data) || (event.type !== "session.tool.success" && event.type !== "session.tool.failed") ||
@@ -118,15 +125,15 @@ export function projectToolCompletion(event: Completion, context: ToolProjection
   } else {
     const todo = name === "todowrite" && success ? projectTodoList(metadata, context) : undefined;
     if (todo) projected = todo;
-    else if (command) projected = item(base, "command_execution", { input: string(input, "command", "cmd") ?? JSON.stringify(input, null, 2), output, ...(exit === undefined ? {} : { exitCode: exit }) });
+    else if (command) projected = item(base, "command_execution", { input: string(input, "command", "cmd") ?? JSON.stringify(input, null, 2), ...toolOutputFields(output), ...(exit === undefined ? {} : { exitCode: exit }) });
     else if (!mcp && normalized !== "todowrite" && (normalized.includes("edit") || normalized.includes("write") || normalized.includes("patch"))) {
       const diff = (success ? string(metadata, "diff", "patch") : undefined) ?? (status === "failed" && output.trim() ? output : undefined);
-      projected = item(base, "file_change", { fileName: string(input, "filePath", "path", "file") ?? name, ...(diff === undefined ? {} : { diffStr: diff }) });
+      projected = item(base, "file_change", { fileName: string(input, "filePath", "path", "file") ?? name, ...fileChangeDiffFields(diff) });
     } else if (!mcp && (normalized.includes("web") || normalized === "codesearch" || normalized === "code_search")) {
       const pattern = string(input, "query", "url", "pattern");
       const url = string(input, "url")?.trim();
       projected = item(base, "web_search", { ...(pattern === undefined ? {} : { patterns: [pattern] }), ...(output.trim() ? { results: [{ ...(url === undefined ? {} : { url }), snippet: output.slice(0, 8000) }] } : {}) });
-    } else projected = item(base, "dynamic_tool", { toolName: name, input, output: dynamicOutput(name === "read" ? readOutput(output) : output, content) });
+    } else projected = item(base, "dynamic_tool", { toolName: name, input, ...toolValueFields(dynamicOutput(name === "read" ? readOutput(output) : output, content)) });
   }
   return [{ type: "item_completed", turnId: context.turnId, item: projected, locator: null }];
 }

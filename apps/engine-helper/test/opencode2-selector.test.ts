@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { classifyOpenCodeCliVersion, classifyOpenCodeProbeResponse, selectOpenCodeRuntime } from "../src/engines/opencode2/select.ts";
 import { capabilitiesForOpenCode2, openCode2Capabilities } from "../src/engines/opencode2/capabilities.ts";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -65,4 +67,72 @@ test("2.x capabilities match opencode2.json identically and native goals start a
   assert.equal(capabilitiesForOpenCode2("2.2.5-rc.1").turns.supportsNativeGoals, false);
   assert.equal(capabilitiesForOpenCode2("2.2.5").turns.supportsNativeGoals, true);
   assert.equal(capabilitiesForOpenCode2("2.2.6-rc.1").turns.supportsNativeGoals, true);
+});
+
+test("P2-8: selectOpenCodeRuntime rejects redirects so Basic auth is never forwarded", async () => {
+  let targetHits = 0;
+  const target = createServer((_req, res) => {
+    targetHits++;
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ version: "2.0.28", pid: 1 }));
+  });
+  await new Promise<void>((resolve) => target.listen(0, "127.0.0.1", resolve));
+  const targetPort = (target.address() as AddressInfo).port;
+
+  const redirector = createServer((_req, res) => {
+    res.writeHead(302, { location: `http://127.0.0.1:${targetPort}/api/info` }).end();
+  });
+  await new Promise<void>((resolve) => redirector.listen(0, "127.0.0.1", resolve));
+  const redirectorPort = (redirector.address() as AddressInfo).port;
+
+  try {
+    await assert.rejects(
+      selectOpenCodeRuntime({ serverUrl: `http://127.0.0.1:${redirectorPort}`, serverPassword: "secret-password" }),
+      /Couldn't reach the OpenCode server/,
+    );
+    assert.equal(targetHits, 0, "redirect target must never receive a forwarded request or Basic auth header");
+  } finally {
+    await new Promise<void>((resolve) => redirector.close(() => resolve()));
+    await new Promise<void>((resolve) => target.close(() => resolve()));
+  }
+});
+
+test("P2-8: selectOpenCodeRuntime aborts oversized streaming probe bodies over 4 MiB cap", async () => {
+  const chunk = Buffer.alloc(64 * 1024, "x");
+  let maxSentBytes = 0;
+  let abortedEarly = false;
+  const server = createServer((req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    let sent = 0;
+    const targetBytes = 12 * 1024 * 1024;
+    const pump = () => {
+      while (!res.destroyed && sent < targetBytes) {
+        sent += chunk.byteLength;
+        if (sent > maxSentBytes) maxSentBytes = sent;
+        if (!res.write(chunk)) {
+          res.once("drain", pump);
+          return;
+        }
+      }
+      if (!res.destroyed) res.end();
+    };
+    req.on("close", () => {
+      if (sent < targetBytes) abortedEarly = true;
+    });
+    pump();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    await assert.rejects(
+      selectOpenCodeRuntime({ serverUrl: `http://127.0.0.1:${port}` }),
+      /did not identify itself as OpenCode/,
+    );
+    assert.ok(
+      abortedEarly || maxSentBytes < 12 * 1024 * 1024,
+      `expected probe reader to abort streaming body over 4 MiB cap (sent ${maxSentBytes} bytes)`,
+    );
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

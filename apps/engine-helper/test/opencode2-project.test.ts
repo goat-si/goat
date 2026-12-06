@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { SessionToolFailed, SessionToolSuccess } from "@opencode/client";
+import { TOOL_OUTPUT_READ_MAX_BYTES } from "../src/items.ts";
 import { projectTodoList, projectToolCompletion, type ToolProjectionContext } from "../src/engines/opencode2/project.ts";
 
 const ctx: ToolProjectionContext = { turnId: "turn", sessionId: "session", assistantMessageId: "message", toolId: "call", name: "bash", input: { command: "echo ok" }, now: "2026-01-01T00:00:01Z", startedAt: "2026-01-01T00:00:00Z" };
@@ -83,4 +84,47 @@ test("rejects malformed, mismatched or non JSON input without fabricating an ite
   const cyclic: Record<string, unknown> = {}; cyclic.self = cyclic;
   assert.equal(projectToolCompletion(good, { ...ctx, input: cyclic }), undefined);
   assert.equal(projectToolCompletion({ ...failed("bad", "x"), data: { ...failed("bad", "x").data, error: {} } } as unknown as SessionToolFailed, ctx), undefined);
+});
+
+test("P1-8: command_execution, file_change.diffStr, and dynamic_tool omit outputs exceeding TOOL_OUTPUT_READ_MAX_BYTES", () => {
+  // Just over the 64 MiB JSON-encoded bound ("a".repeat(64 MiB) is 64 MiB + 2 bytes as JSON).
+  const oversized = "a".repeat(TOOL_OUTPUT_READ_MAX_BYTES);
+
+  const cmd = result(success(text(oversized)));
+  assert.equal(cmd.type, "command_execution");
+  if (cmd.type === "command_execution") {
+    assert.equal(cmd.output, undefined);
+    assert.equal(cmd.outputOmitted, true);
+  }
+
+  const quietCmd = result(success(text("")));
+  assert.equal(quietCmd.type, "command_execution");
+  if (quietCmd.type === "command_execution") {
+    assert.equal("output" in quietCmd, false);
+    assert.equal(quietCmd.outputOmitted, undefined);
+  }
+
+  const edit = result(success(text("done"), { diff: oversized }), { ...ctx, name: "edit", input: { filePath: "big.ts" } });
+  assert.equal(edit.type, "file_change");
+  if (edit.type === "file_change") {
+    assert.equal(edit.diffStr, undefined);
+    assert.equal(edit.patchOmitted, true);
+  }
+
+  const dynText = result(success(text(oversized)), { ...ctx, name: "grep", input: { pattern: "x" } });
+  assert.equal(dynText.type, "dynamic_tool");
+  if (dynText.type === "dynamic_tool") {
+    assert.equal(dynText.output, undefined);
+    assert.equal(dynText.outputOmitted, true);
+  }
+
+  const dynImage = result(
+    success([{ type: "file", uri: `data:image/png;base64,${oversized}`, mime: "image/png" }]),
+    { ...ctx, name: "mcp__vision__shot", input: {} },
+  );
+  assert.equal(dynImage.type, "dynamic_tool");
+  if (dynImage.type === "dynamic_tool") {
+    assert.equal(dynImage.output, undefined);
+    assert.equal(dynImage.outputOmitted, true);
+  }
 });

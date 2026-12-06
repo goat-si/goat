@@ -85,7 +85,7 @@ export class OpenCodeSession implements EngineSession {
   private readonly ownedMessages = new Set<string>();
   private background: Background | undefined;
   private readonly sessionRequests = new Set<string>();
-  private subagentsDenied = false;
+  private readonly subagentsDenied: boolean;
   private readonly abortEvents: AbortController;
   private readonly api: Client;
   private readonly server: Server;
@@ -94,9 +94,9 @@ export class OpenCodeSession implements EngineSession {
   private instructions: Instructions | null | undefined;
   private readonly host: EngineHost;
   private config: TurnSettings;
-  private constructor(api: Client, server: Server, params: InitializeParams, host: EngineHost, ref: string, abortEvents: AbortController) {
+  private constructor(api: Client, server: Server, params: InitializeParams, host: EngineHost, ref: string, abortEvents: AbortController, subagentsDenied: boolean) {
     this.api = api; this.server = server; this.params = params; this.instructions = params.instructions; this.host = host; this.abortEvents = abortEvents;
-    this.engineRef = ref; this.first = params.resume === null;
+    this.engineRef = ref; this.first = params.resume === null; this.subagentsDenied = subagentsDenied;
     this.config = { modelSelection: params.modelSelection, runtimeMode: params.runtimeMode };
   }
   static async create(module: Sdk, params: InitializeParams, host: EngineHost): Promise<OpenCodeSession> {
@@ -143,19 +143,26 @@ export class OpenCodeSession implements EngineSession {
         const added = await api.mcp.add({ name: "goat", config: goatRemoteMcpConfig(params.mcp.url, `Bearer ${params.mcp.bearerToken}`) }, { throwOnError: true });
         if (added.data?.goat?.status !== "connected") throw new HelperError("start_failed", "OpenCode GOAT MCP server is not connected");
       }
-      const initialPermission = permissionRules(params.runtimeMode);
+      const denySubagents = params.nativeSubagentLimit === 0;
+      const initialBase = permissionRules(params.runtimeMode);
+      const initialPermission = denySubagents ? [...initialBase, { permission: "task", pattern: "*", action: "deny" as const }] : initialBase;
       const response = params.resume
         ? resumed!
-        : await api.session.create({ permission: initialPermission, metadata: { goatPermissionBase: initialPermission, goatSubagentDeny: false } }, { throwOnError: true });
+        : await api.session.create({ permission: initialPermission, metadata: { goatPermissionBase: initialBase, goatSubagentDeny: denySubagents } }, { throwOnError: true });
       if (!response.data?.id) throw new Error("session missing");
       if (params.resume) await OpenCodeSession.requireIdle(api, [response.data.id, ...children.map((child) => child.id)]);
+      let subagentsDenied = denySubagents;
       if (params.resume) {
-        const { droppedUnverifiedAllows, ...desired } = resumePermissionRules(params.runtimeMode, response.data.permission ?? [], response.data.metadata);
+        const { droppedUnverifiedAllows, ...resumedPolicy } = resumePermissionRules(params.runtimeMode, response.data.permission ?? [], response.data.metadata);
+        const alreadyDenied = ownsSubagentDeny(resumedPolicy.permission, resumedPolicy.metadata);
+        const desired = denySubagents && !alreadyDenied
+          ? { permission: [...resumedPolicy.permission, { permission: "task", pattern: "*", action: "deny" as const }], metadata: { ...resumedPolicy.metadata, goatSubagentDeny: true } }
+          : resumedPolicy;
+        subagentsDenied = denySubagents || alreadyDenied;
         if (droppedUnverifiedAllows) hostSafe.log("warn", `OpenCode session ${response.data.id}: unverified allow overrides were dropped`);
         if (permissionUpdateNeeded(response.data.permission ?? [], response.data.metadata, desired)) await api.session.update({ sessionID: response.data.id, ...desired }, { throwOnError: true });
       }
-      const session = new OpenCodeSession(api, server, params, hostSafe, response.data.id, abortEvents);
-      if (params.resume) session.subagentsDenied = ownsSubagentDeny(response.data.permission ?? [], response.data.metadata);
+      const session = new OpenCodeSession(api, server, params, hostSafe, response.data.id, abortEvents, subagentsDenied);
       server.onExit(() => { if (!session.closed) session.broken("OpenCode server exited"); });
       if (params.resume) await session.restoreChildren(children);
       void session.consume(events.stream);
