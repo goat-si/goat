@@ -954,7 +954,7 @@ impl Host {
             let host = self.clone();
             let caller_id = caller.thread_id.clone();
             let target_id = target.clone();
-            tokio::spawn(async move {
+            self.spawn_background_wait(async move {
                 if let Ok(Some(finished)) = wait.await
                     && matches!(
                         finished.outcome,
@@ -1268,7 +1268,7 @@ impl Host {
             let host = self.clone();
             let caller_id = caller.thread_id.clone();
             let target_id = card.id.clone();
-            tokio::spawn(async move {
+            self.spawn_background_wait(async move {
                 if let SurfaceResult::Ok { value, .. } = wait.await {
                     let outcome = value.get("outcome").and_then(|v| v.as_str());
                     if matches!(outcome, Some("replied" | "needs_human"))
@@ -2273,7 +2273,7 @@ impl Host {
                                     let host = self.clone();
                                     let caller_id = caller.thread_id.clone();
                                     let target_id = child.clone();
-                                    tokio::spawn(async move {
+                                    self.spawn_background_wait(async move {
                                         if let Ok(Ok(outcome)) = tokio::time::timeout_at(deadline, rx).await
                                             && matches!(outcome.status, goat2_contracts::ChildResultStatus::Completed | goat2_contracts::ChildResultStatus::Failed)
                                         {
@@ -13841,6 +13841,70 @@ mod mcp3b_contract_tests {
     #[tokio::test]
     async fn promoted_foreign_wait_timeout_does_not_wake() {
         promoted_foreign_wait_wakes(false, false).await;
+    }
+
+    #[tokio::test]
+    async fn host_shutdown_aborts_promoted_background_watch() {
+        let (dir, host, parent, caller) = make_host();
+        let target = make_top_level(&host, &dir, "shutdown-watch", None);
+        let run = RunId::new("shutdown-watch-run");
+        host.append(
+            &target,
+            vec![LogEvent::RunStarted(goat2_contracts::RunStarted {
+                run_id: run.clone(),
+                input_ids: Vec::new(),
+                generation: 1,
+                engine_ref: None,
+            })],
+        )
+        .unwrap();
+        host.runtime_update(&target, |rt| rt.busy = true);
+        let (mut live, _) = host.watch(&parent);
+        let mut wait = Box::pin(host.wait_run_end(&caller, &target, None, Some(10_000)));
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        assert_eq!(
+            host.promote_inflight_waits(
+                &parent,
+                &caller.run_id,
+                goat2_contracts::InputId::new("followup")
+            ),
+            1
+        );
+        let SurfaceResult::Ok { value, .. } = wait.await else {
+            panic!("wait failed")
+        };
+        assert_eq!(value["wakesOnCompletion"], true);
+        let weak = Arc::downgrade(&host.inner);
+        host.shutdown().await;
+        host.append(
+            &target,
+            vec![LogEvent::RunFinished(goat2_contracts::RunFinished {
+                run_id: run,
+                outcome: goat2_contracts::RunOutcome::Completed,
+                reason: None,
+                stopped_by: None,
+                token_usage: None,
+                model_unavailable: None,
+            })],
+        )
+        .unwrap();
+        let wake = tokio::time::timeout(std::time::Duration::from_millis(300), async {
+            loop {
+                if let Ok(crate::api::ThreadLive::Line(line)) = live.recv().await
+                    && let LogEvent::InputAccepted(input) = &line.event
+                    && input.text.contains(target.as_str())
+                {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(wake.is_err(), "shutdown must prevent a background wake");
+        drop(host);
+        assert!(
+            weak.upgrade().is_none(),
+            "background watch retained the host after shutdown"
+        );
     }
 
     #[tokio::test]

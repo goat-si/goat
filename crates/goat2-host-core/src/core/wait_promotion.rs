@@ -44,6 +44,8 @@ struct RegisteredWait {
 pub(crate) struct WaitPromotionHub {
     next_id: u64,
     by_caller: HashMap<ThreadId, Vec<RegisteredWait>>,
+    background_tasks: Vec<tokio::task::JoinHandle<()>>,
+    background_stopping: bool,
 }
 
 pub(crate) struct InflightWaitGuard {
@@ -77,6 +79,32 @@ impl Drop for InflightWaitGuard {
 }
 
 impl Host {
+    pub(crate) fn spawn_background_wait(
+        &self,
+        future: impl std::future::Future<Output = ()> + Send + 'static,
+    ) {
+        let mut hub = self.inner.inflight_waits.lock().expect("inflight_waits");
+        if hub.background_stopping {
+            return;
+        }
+        hub.background_tasks.retain(|task| !task.is_finished());
+        hub.background_tasks.push(tokio::spawn(future));
+    }
+
+    pub(crate) async fn shutdown_background_waits(&self) {
+        let tasks = {
+            let mut hub = self.inner.inflight_waits.lock().expect("inflight_waits");
+            hub.background_stopping = true;
+            std::mem::take(&mut hub.background_tasks)
+        };
+        for task in &tasks {
+            task.abort();
+        }
+        for task in tasks {
+            let _ = task.await;
+        }
+    }
+
     pub(crate) fn completion_wake_covered(
         &self,
         caller: &ThreadId,
