@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -345,11 +346,35 @@ func TestAccountLoginAndLogoutControlOps(t *testing.T) {
 		t.Fatalf("anonymous boot with ZeroRelayAnonymous: online=%v uplink=%q, want false/anonymous", rs.Online(d.NodeID()), d.uplinkState())
 	}
 
-	// account.login without loginUrl when login.DefaultURL == "" returns login.NoServiceYet.
+	// account.login rejects cleartext non-loopback http:// loginUrl.
 	var noURL AccountLoginResult
-	if err := Call(a.st, Request{Op: "account.login", Provider: login.ProviderGoogle}, &noURL); err == nil || !strings.Contains(err.Error(), login.NoServiceYet) {
-		t.Fatalf("account.login without loginUrl: err=%v, want %q", err, login.NoServiceYet)
+	if err := Call(a.st, Request{Op: "account.login", Provider: login.ProviderGoogle, LoginURL: "http://evil.example"}, &noURL); err == nil || !strings.Contains(err.Error(), "invalid login url") {
+		t.Fatalf("account.login with cleartext non-loopback loginUrl: err=%v, want invalid login url", err)
 	}
+
+	// account.login without loginUrl or GOAT2_PEN_LOGIN resolves to login.DefaultURL (https://auth.trygoat.ai).
+	t.Setenv("GOAT2_PEN_LOGIN", "")
+	var defaultAppleRes AccountLoginResult
+	if err := Call(a.st, Request{Op: "account.login", Provider: login.ProviderApple}, &defaultAppleRes); err != nil {
+		t.Fatalf("account.login apple with default loginUrl: %v", err)
+	}
+	if login.DefaultURL != "https://auth.trygoat.ai" {
+		t.Fatalf("login.DefaultURL = %q, want %q", login.DefaultURL, "https://auth.trygoat.ai")
+	}
+	if defaultAppleRes.LoginURL != login.DefaultURL {
+		t.Fatalf("default loginUrl = %q, want %q", defaultAppleRes.LoginURL, login.DefaultURL)
+	}
+
+	// GOAT2_PEN_LOGIN overrides login.DefaultURL when req.LoginURL is omitted.
+	t.Setenv("GOAT2_PEN_LOGIN", f.URL)
+	var envRes AccountLoginResult
+	if err := Call(a.st, Request{Op: "account.login", Provider: login.ProviderGoogle}, &envRes); err != nil {
+		t.Fatalf("account.login via GOAT2_PEN_LOGIN: %v", err)
+	}
+	if envRes.LoginURL != f.URL || envRes.UserCode == "" || envRes.DeviceCode == "" {
+		t.Fatalf("unexpected GOAT2_PEN_LOGIN result: %+v", envRes)
+	}
+	t.Setenv("GOAT2_PEN_LOGIN", "")
 
 	// account.login with invalid provider returns error.
 	if err := Call(a.st, Request{Op: "account.login", Provider: "mastodon", LoginURL: f.URL}, &noURL); err == nil {
@@ -374,8 +399,9 @@ func TestAccountLoginAndLogoutControlOps(t *testing.T) {
 		t.Fatalf("unexpected apple login result: %+v", appleRes)
 	}
 
-	// Set local account state + secrets and verify account.logout clears secrets, removes file, and disconnects uplinks.
-	secretBuf := []byte("top-secret-entitlement")
+	// Set local account state + secrets and verify account.status never leaks raw JWT and account.logout clears secrets.
+	secretToken := "eyJhbGciOiJFZERTQSJ9.top-secret-entitlement.sig"
+	secretBuf := []byte(secretToken)
 	a.d.SetLocalAccountState(&LocalAccountState{
 		AccountID:      "acct_logout_01",
 		LoginURL:       f.URL,
@@ -383,6 +409,14 @@ func TestAccountLoginAndLogoutControlOps(t *testing.T) {
 		EntitlementRaw: secretBuf,
 	})
 	bindTo(t, a, f, f.Key())
+
+	var rawStatus json.RawMessage
+	if err := Call(a.st, Request{Op: "account.status"}, &rawStatus); err != nil {
+		t.Fatalf("account.status: %v", err)
+	}
+	if strings.Contains(string(rawStatus), secretToken) || strings.Contains(string(rawStatus), "top-secret-entitlement") {
+		t.Fatalf("account.status leaked raw entitlement JWT: %s", string(rawStatus))
+	}
 
 	var logoutRes AccountLogoutResult
 	if err := Call(a.st, Request{Op: "account.logout"}, &logoutRes); err != nil {
