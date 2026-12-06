@@ -8,6 +8,7 @@ import type { PullRequestChangeBreakdown } from "@goat/contracts";
 import type { GitStatusResult, PullRequestSummary } from "@goat2/contracts-rs";
 import { ChangeBreakdownGrid } from "../../../components/pullRequest/ChangeBreakdownGrid";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { safeHttpUrl } from "../safeHttpUrl.ts";
 import {
   CloudUploadIcon,
   FileDiffIcon,
@@ -285,6 +286,7 @@ export function GitBranchPrRow({
     return null;
   }
   const label = `#${pr.number}${pr.title.trim() ? `: ${pr.title.trim()}` : ""}`;
+  const safePrUrl = safeHttpUrl(pr.url);
   return (
     <ThreadDetailsControl
       type="button"
@@ -293,14 +295,14 @@ export function GitBranchPrRow({
       part="row"
       panel
       data-git-pr-row=""
-      aria-label={pr.url || t("forge.openPullRequest", { number: pr.number })}
+      aria-label={safePrUrl ?? t("forge.openPullRequest", { number: pr.number })}
       onClick={() => {
         if (onOpenPullRequest) {
           onOpenPullRequest(pr);
           return;
         }
-        if (pr.url && typeof window !== "undefined") {
-          window.open(pr.url, "_blank", "noopener,noreferrer");
+        if (safePrUrl && typeof window !== "undefined") {
+          window.open(safePrUrl, "_blank", "noopener,noreferrer");
         }
       }}
     >

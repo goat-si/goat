@@ -246,6 +246,38 @@ test("recorded GitHub bot comments and review pass through the activity driver",
   } finally { await h.runtime.dispose(); }
 });
 
+test("getPullRequestActivity strips unsafe comment URLs while preserving safe http(s) URLs", async () => {
+  const activity = JSON.parse(readFileSync(new URL("../fixtures/pr-watch/github-activity.json", import.meta.url), "utf8"));
+  const threads = JSON.parse(readFileSync(new URL("../fixtures/pr-watch/github-review-threads.json", import.meta.url), "utf8"));
+  const nodes = activity.data.repository.pullRequest.comments.nodes;
+  assert.ok(nodes.length >= 1, "fixture must contain at least 1 issue comment");
+  const safeUrl = nodes[0].url;
+  nodes.push(
+    { ...nodes[0], id: "IC_bad_js", url: "javascript:alert(1)" },
+    { ...nodes[0], id: "IC_bad_cred", url: "https://user:pass@evil.example/comment/3" },
+  );
+  const sha = "a".repeat(40);
+  const realKey = { cwd: "/synthetic", host: "github.com", repository: "storytold/deckcraft", number: 2582 };
+  const h = harness((request) => {
+    if (request.url === "https://api.github.com/user") return { body: { id: 123, login: "fixture-viewer" } };
+    if (request.url.includes("/check-runs?")) return { body: { check_runs: [] } };
+    if (request.query.includes("PullRequestActivity")) return { body: activity };
+    if (request.query.includes("ReviewThreads")) return { body: threads };
+    if (request.query.includes("PullRequestCore")) return { body: coreResponse({ number: 2582, url: "https://github.com/storytold/deckcraft/pull/2582", state: "CLOSED", headRefOid: sha }) };
+    throw new Error(`unexpected GitHub request: ${request.url}`);
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const result = await adapter.getPullRequestActivity!(realKey, credential("fixture"), signal());
+    const safeComment = result.comments.find((c) => c.id === nodes[0].id);
+    const badJsComment = result.comments.find((c) => c.id === "IC_bad_js");
+    const badCredComment = result.comments.find((c) => c.id === "IC_bad_cred");
+    assert.equal(safeComment?.url, safeUrl);
+    assert.equal(badJsComment?.url, null);
+    assert.equal(badCredComment?.url, null);
+  } finally { await h.runtime.dispose(); }
+});
+
 test("real driver normalizes summary and detail, including nullable author and head SHA", async () => {
   const h = harness((request) => response(request));
   try {

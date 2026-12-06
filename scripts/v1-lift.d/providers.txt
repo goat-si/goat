@@ -92,7 +92,7 @@ apps/web/src/components/settings/ProviderSettingsPanel.tsx
 apps/web/src/components/settings/ProviderSettingsPanel.logic.ts
 adapted:apps/web/src/components/settings/ProviderInstanceCard.tsx 5193a35cf8f63673c325aa6c5f2ea41ddef7e81ef70e762afd66de7f5df2ba91  # GOAT 2: safeHttpUrl guard on auth.action.url
 apps/web/src/components/settings/ProviderInstallRow.tsx
-adapted:apps/web/src/components/settings/ProviderAuthenticationSection.tsx 32f65a7ed748120c6c8e9bf0096536529511848c2bc43b7bb69eebc86b44671a  # GOAT 2: safeHttpUrl guard on setup.documentationUrl
+adapted:apps/web/src/components/settings/ProviderAuthenticationSection.tsx 5c3e5093dc50c85a2d7b313a3dc697b70c661a78487631a00e8f7d0c9dcbb79a  # GOAT 2: safeHttpUrl guard on setup.documentationUrl + openBrowser()
 apps/web/src/components/settings/ProviderAuthEmail.tsx
 apps/web/src/components/settings/ProviderSetupSection.tsx
 apps/web/src/components/settings/ProviderModelsSection.tsx

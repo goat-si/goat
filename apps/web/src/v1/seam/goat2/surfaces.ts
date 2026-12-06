@@ -40,15 +40,18 @@ export const hasFavoriteEditorBridge: typeof Api.hasFavoriteEditorBridge = hasFa
 export const openPathInFavoriteEditor: typeof Api.openPathInFavoriteEditor = (cwd, projectRoot) =>
   openPathInFavoriteEditorFn(cwd, projectRoot ? { projectRoot } : undefined);
 export const openExternalUrl: typeof Api.openExternalUrl = async (url) => {
+  const safeUrl = safeHttpUrl(url);
+  if (!safeUrl) throw new Error("Unable to open link.");
   const localApi = readLocalApi();
   if (localApi) {
-    await localApi.shell.openExternal(url);
+    await localApi.shell.openExternal(safeUrl);
     return;
   }
   if (typeof window !== "undefined") {
-    window.open(url, "_blank", "noopener,noreferrer");
+    window.open(safeUrl, "_blank", "noopener,noreferrer");
   }
 };
+import { safeHttpUrl } from "./safeHttpUrl.ts";
 import { V1Boundary as Boundary } from "../V1Boundary.tsx";
 import { V1Fixture as Fixture } from "../fixture/V1Fixture.tsx";
 import { setGoat2Location, setGoat2Navigator } from "../npm/tanstack-react-router";

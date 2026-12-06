@@ -15,7 +15,6 @@ import { lazy, Suspense, useRef, useState } from "react";
 import { CopyIcon } from "~/components/solar";
 
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
-import { isWebUrl } from "../../browser/webUrl";
 import { safeHttpUrl } from "../../seam/goat2/safeHttpUrl";
 import { ensureLocalApi } from "../../localApi";
 import { useEnvironmentQuery } from "../../state/query";
@@ -145,7 +144,8 @@ export function ProviderAuthenticationSection({
 
   async function openBrowser() {
     if (!url || readOnly) return;
-    if (!isWebUrl(url)) {
+    const safeUrl = safeHttpUrl(url);
+    if (!safeUrl) {
       setError("This sign-in link is not a web address, so it was not opened.");
       return;
     }
@@ -158,8 +158,8 @@ export function ProviderAuthenticationSection({
         pending?.close();
         return;
       }
-      if (pending) pending.location.href = url;
-      else await ensureLocalApi().shell.openExternal(url);
+      if (pending) pending.location.href = safeUrl;
+      else await ensureLocalApi().shell.openExternal(safeUrl);
       setError(null);
     } catch {
       pending?.close();

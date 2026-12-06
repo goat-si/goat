@@ -376,7 +376,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
             ...(comment.author.isBot === undefined ? {} : { isBot: comment.author.isBot }),
           }, body: comment.body,
           createdAt: comment.createdAt, editedAt: comment.editedAt ?? null,
-          url: comment.url, path: comment.path, reviewState: comment.reviewState,
+          url: safeHttpUrl(comment.url), path: comment.path, reviewState: comment.reviewState,
         })),
         commentsTruncated: activity.commentsTruncated,
         reviewThreadsTruncated: activity.reviewThreadsTruncated ?? true,
