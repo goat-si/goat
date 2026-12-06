@@ -6652,7 +6652,16 @@ impl Actor {
                         first_message_preamble: None,
                     });
                     spec.skills = session_skills;
-                    if let Ok(store) = &host.inner.mcp_servers {
+                    // User-configured MCP servers may carry stored credentials or reach an
+                    // already-authenticated account. Do not resolve or attach them to a session
+                    // whose capability ceiling excludes personal vaults.
+                    if crate::bot::capabilities::effective_thread_capabilities(
+                        &host,
+                        &spec.thread_id,
+                    )
+                    .personal_vaults
+                        && let Ok(store) = &host.inner.mcp_servers
+                    {
                         let resolved = store
                             .resolve_for_driver_kind(
                                 &driver,
@@ -6684,6 +6693,15 @@ impl Actor {
                         }
                         spec.external_mcp_servers = resolved.servers;
                         approval_guards = resolved.approval_guards;
+                    }
+                    if !crate::bot::capabilities::effective_thread_capabilities(
+                        &host,
+                        &spec.thread_id,
+                    )
+                    .personal_vaults
+                    {
+                        spec.external_mcp_servers.clear();
+                        approval_guards.clear();
                     }
                     started_caps.mcp_config = Some(mcp_telemetry_config(
                         &host.inner.mcp_telemetry,
@@ -7664,6 +7682,9 @@ impl Actor {
         // provider instance (v1 ContextHandoffDelivery / ProviderTurnDeliverySession). Deferred on
         // bare `/compact` so the slash command reaches the engine unchanged and the handoff waits
         // for the next regular turn.
+        let context_awareness =
+            crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id)
+                .context_awareness;
         let pending_handoff = if continuation.is_none()
             && portable.is_ok()
             && !native_compact
@@ -7733,7 +7754,8 @@ impl Actor {
                             covered_runs: ready.covered_run_ordinals,
                         });
                         fallback_handoff_prompt = ready.prompt_context.clone();
-                    } else if let Some(prompt_context) = &ready.prompt_context {
+                    } else if context_awareness && let Some(prompt_context) = &ready.prompt_context
+                    {
                         super::handoff::prepend_handoff_context(prompt_context, &mut inputs);
                     }
                     Some(super::handoff::completed_handoff_item(
@@ -7775,7 +7797,9 @@ impl Actor {
         // block) is gathered under; checked again right before the send.
         let turn_memory_generation = self.host.inner.memory.policy_generation_for(&self.id);
         let turn_memory_ceiling = self.host.inner.memory.thread_ceiling(&self.id);
-        let mut brief = (!native_compact)
+        let personal_memory_allowed =
+            crate::bot::capabilities::personal_memory_access(&self.host, &self.id);
+        let mut brief = (!native_compact && personal_memory_allowed)
             .then(|| self.brief_due.take())
             .flatten()
             .and_then(|engine_ref| {
@@ -7796,6 +7820,7 @@ impl Actor {
             pending.withhold_notes_in(first);
         }
         if brief.is_none()
+            && context_awareness
             && let Some(prompt_context) = &fallback_handoff_prompt
         {
             super::handoff::prepend_handoff_context(prompt_context, &mut inputs);

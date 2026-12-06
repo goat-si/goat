@@ -140,7 +140,7 @@ pub fn effective_bot_capabilities(bot: &BotProfile) -> BotSessionCapabilities {
 
 /// Intersect the ceilings of every local ancestor. Missing or remote ancestry fails closed.
 pub fn effective_thread_capabilities(host: &Host, thread_id: &ThreadId) -> BotSessionCapabilities {
-    thread_capabilities(host, thread_id)
+    thread_capabilities(host, thread_id).0
 }
 
 /// A bot may still use its own notes when shared account memory is isolated.
@@ -149,7 +149,11 @@ pub(crate) fn personal_memory_access(host: &Host, thread_id: &ThreadId) -> bool 
         return false;
     };
     match crate::core::actor::resolve_owning_bot_status(host, &card) {
-        crate::core::actor::OwningBotResolution::Found(_) => true,
+        // A local bot's own notes survive shared-memory isolation. External ancestry, however,
+        // must never inherit the owning bot's notes even when the conversation uses its bot ID.
+        crate::core::actor::OwningBotResolution::Found(_) => {
+            !thread_capabilities(host, thread_id).1
+        }
         crate::core::actor::OwningBotResolution::NotABot => {
             effective_thread_capabilities(host, thread_id).personal_memory
         }
@@ -225,7 +229,8 @@ pub(crate) fn spawn_ceiling(
     Some(caps)
 }
 
-fn thread_capabilities(host: &Host, thread_id: &ThreadId) -> BotSessionCapabilities {
+/// Return effective capabilities and whether the lineage crosses an external trust boundary.
+fn thread_capabilities(host: &Host, thread_id: &ThreadId) -> (BotSessionCapabilities, bool) {
     let mut caps = BotSessionCapabilities::PERSONAL_CAPABILITIES;
     let mut pending = vec![thread_id.clone()];
     let mut visited = std::collections::HashSet::new();
@@ -234,28 +239,28 @@ fn thread_capabilities(host: &Host, thread_id: &ThreadId) -> BotSessionCapabilit
             continue;
         }
         if visited.len() > 1024 {
-            return BotSessionCapabilities::NO_PERSONAL_CAPABILITIES;
+            return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
         }
         let Some(card) = host.inner.store.card(&id) else {
-            return BotSessionCapabilities::NO_PERSONAL_CAPABILITIES;
+            return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
         };
         let Ok((lines, _)) = host.inner.store.read_page(&id, 2, 1) else {
-            return BotSessionCapabilities::NO_PERSONAL_CAPABILITIES;
+            return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
         };
         let Some(goat2_contracts::LogEvent::ThreadCreated(created)) =
             lines.first().map(|line| &line.event)
         else {
-            return BotSessionCapabilities::NO_PERSONAL_CAPABILITIES;
+            return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
         };
         if let Some(ceiling) = created.capability_ceiling {
             caps = caps.intersect(ceiling);
         }
         if id.as_str().starts_with("thr_slack_unlinked_") {
-            return BotSessionCapabilities::NO_PERSONAL_CAPABILITIES;
+            return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
         }
         if id.as_str().starts_with("thr_slack_") {
             let Ok(lines) = host.inner.store.read_after(&id, 0) else {
-                return BotSessionCapabilities::NO_PERSONAL_CAPABILITIES;
+                return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
             };
             for line in lines {
                 if let goat2_contracts::LogEvent::InputAccepted(input) = line.event
@@ -272,7 +277,7 @@ fn thread_capabilities(host: &Host, thread_id: &ThreadId) -> BotSessionCapabilit
                         &user_id,
                     )
                 {
-                    return BotSessionCapabilities::NO_PERSONAL_CAPABILITIES;
+                    return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
                 }
             }
         }
@@ -282,16 +287,19 @@ fn thread_capabilities(host: &Host, thread_id: &ThreadId) -> BotSessionCapabilit
             .and_then(|id| host.bot(id))
             .or_else(|| super::registry::bot_of_thread(host, &id));
         if let Some(bot) = bot {
+            if bot.trust_origin != BotTrustOrigin::LocalOwner {
+                return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
+            }
             caps = caps.intersect(effective_bot_capabilities(&bot));
         } else if card.bot_id.is_some() || card.kind == ThreadKind::Bot {
-            return BotSessionCapabilities::NO_PERSONAL_CAPABILITIES;
+            return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
         }
         if let Some(parent) = card.parent {
             pending.push(parent.thread_id);
         }
         if let Some(launched) = card.launched_by {
             if launched.environment_id.is_some() {
-                return BotSessionCapabilities::NO_PERSONAL_CAPABILITIES;
+                return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
             }
             pending.push(ThreadId::new(launched.thread_id.as_str()));
         }
@@ -302,7 +310,7 @@ fn thread_capabilities(host: &Host, thread_id: &ThreadId) -> BotSessionCapabilit
             pending.push(fork.thread_id);
         }
     }
-    caps
+    (caps, false)
 }
 
 #[cfg(test)]

@@ -6105,6 +6105,13 @@ impl McpHost for Host {
                     }
                 }
                 crate::bot::capabilities::EscalationVerdict::NeedsHumanApproval(request) => {
+                    if !sender_caps.chats {
+                        return err(
+                            ErrorCode::PermissionDenied,
+                            "capability_denied",
+                            "This thread cannot send chats.",
+                        );
+                    }
                     if args.text.len() > BLOB_THRESHOLD_BYTES {
                         return err(
                             ErrorCode::InvalidRequest,
@@ -6118,6 +6125,15 @@ impl McpHost for Host {
                         Err(error) => return *error,
                     };
                     let _policy_fence = self.inner.memory.send_fence_read().await;
+                    if !crate::bot::capabilities::effective_thread_capabilities(self, &sender.id)
+                        .chats
+                    {
+                        return err(
+                            ErrorCode::PermissionDenied,
+                            "capability_denied",
+                            "This thread cannot send chats.",
+                        );
+                    }
                     return match crate::bot::escalation::open(
                         self,
                         caller,
@@ -14270,6 +14286,118 @@ mod mcp3b_contract_tests {
 
     fn delivered(host: &Host, recipient: &ThreadId) -> usize {
         host.inner.store.read_after(recipient, 0).unwrap().iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.text == "approval message")).count()
+    }
+
+    #[tokio::test]
+    async fn sota7a_approval_request_never_persists_message_text() {
+        let (_dir, host, sender, _recipient, _caller, request) = escalation_fixture().await;
+        let log = host.inner.store.read_after(&sender, 0).unwrap();
+        let opened = log
+            .iter()
+            .find_map(|line| match &line.event {
+                LogEvent::RequestOpened(opened) if opened.request_id.as_str() == request => {
+                    Some(opened)
+                }
+                _ => None,
+            })
+            .unwrap();
+        let serialized = serde_json::to_string(opened).unwrap();
+        assert!(
+            !serialized.contains("approval message"),
+            "approval request leaked the message body"
+        );
+        assert!(
+            !serde_json::to_string(&log)
+                .unwrap()
+                .contains("approval message"),
+            "the sender log leaked the pending message body"
+        );
+        assert!(serialized.contains("Message SHA-256"));
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn sota7a_chats_disabled_never_opens_escalation_approval() {
+        use goat2_contracts::bot::BotSessionCapabilities as Caps;
+        let (_dir, host, _sender, recipient, _caller, _request) = escalation_fixture().await;
+        let bot = crate::bot::registry::create_bot(
+            &host,
+            "no chats".into(),
+            "test".into(),
+            goat2_contracts::BotFace {
+                shape: "circle".into(),
+                color: "blue".into(),
+                goat: false,
+            },
+            ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-5".into(),
+                options: None,
+            },
+            goat2_contracts::BotRole::Member,
+        )
+        .unwrap();
+        crate::bot::registry::update_bot(&host, &bot.bot_id, |profile| {
+            profile.capabilities = Some(Caps {
+                chats: false,
+                ..Caps::PERSONAL_CAPABILITIES
+            });
+        })
+        .unwrap();
+        let thread = bot.session_thread_id;
+        let run_id = RunId::new("no-chats-run");
+        let input: goat2_contracts::InputAccepted = serde_json::from_value(json!({
+            "inputId":"no-chats-human", "from":{"kind":"user"}, "mode":"followup",
+            "text":"please send", "clientRequestId":"no-chats-human"
+        }))
+        .unwrap();
+        host.append(
+            &thread,
+            vec![
+                LogEvent::ThreadChanged(Box::new(goat2_contracts::ThreadChanged {
+                    runtime_mode: Some(RuntimeMode::ApprovalRequired),
+                    ..Default::default()
+                })),
+                LogEvent::InputAccepted(input),
+                LogEvent::RunStarted(goat2_contracts::RunStarted {
+                    run_id: run_id.clone(),
+                    input_ids: vec![goat2_contracts::InputId::new("no-chats-human")],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+            ],
+        )
+        .unwrap();
+        host.runtime_update(&thread, |rt| {
+            rt.kind = Some(ThreadKind::Bot);
+            rt.active_run = Some(run_id.clone());
+            rt.process_generation = 1;
+            rt.session_alive = true;
+        });
+        let caller = Caller {
+            thread_id: thread.clone(),
+            run_id,
+            process_generation: 1,
+            kind: ThreadKind::Bot,
+        };
+        let args: ThreadSendArgs =
+            serde_json::from_value(json!({"threadId":recipient,"text":"hello"})).unwrap();
+        let result = host.thread_send(&caller, args).await;
+        assert_eq!(
+            result.error().map(|e| e.reason.as_str()),
+            Some("capability_denied")
+        );
+        assert!(
+            !host
+                .inner
+                .store
+                .fold(&thread)
+                .unwrap()
+                .open_requests
+                .iter()
+                .any(|r| r.kind == goat2_contracts::RequestKind::Approval)
+        );
+        host.shutdown().await;
     }
 
     #[tokio::test]

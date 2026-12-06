@@ -442,10 +442,10 @@ pub(crate) fn open(
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        let preview: String = text.chars().take(500).collect();
         let reason = format!(
-            "Recipient: {recipient}\nEscalated: {}\nMessage SHA-256: {message_hash}\nPreview: {preview}",
-            axes.join(", ")
+            "Recipient: {recipient}\nEscalated: {}\nMessage SHA-256: {message_hash}\nMessage length: {} bytes",
+            axes.join(", "),
+            text.len()
         );
         let summary = "Allow this message to cross a capability boundary?".to_owned();
         let now = crate::util::now_rfc3339();
