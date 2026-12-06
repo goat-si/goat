@@ -221,6 +221,34 @@ struct HelperSafetyTests {
         expectedPid: 42, expectedWindowId: 9, ownerBundleId: "com.apple.Safari", privateMode: true,
         isOwnedByHost: { _ in false }) == nil)
 
+    // Shared hello greeting features (service mode + --mcp mode must both satisfy GOAT 2's host check).
+    let withFrames = HelperSafety.helloGreeting(
+      protocolVersion: 1, pid: 123, bundleId: "si.goat.goat2.nightly.computer-use",
+      frameCaptureAvailable: true, version: "0.73.1-goat.2")
+    let withFramesFeatures = withFrames["features"] as? [String] ?? []
+    check(
+      "hello greeting with frames advertises sessions, overlayAck, and framesPrivacy",
+      (withFrames["type"] as? String) == "hello"
+        && (withFrames["protocol"] as? Int) == 1
+        && (withFrames["pid"] as? Int) == 123
+        && (withFrames["bundleId"] as? String) == "si.goat.goat2.nightly.computer-use"
+        && (withFrames["version"] as? String) == "0.73.1-goat.2"
+        && withFramesFeatures.contains("sessions")
+        && withFramesFeatures.contains("overlayAck")
+        && withFramesFeatures.contains("frames")
+        && withFramesFeatures.contains("framesPrivacy"))
+    let withoutFrames = HelperSafety.helloGreeting(
+      protocolVersion: 1, pid: 456, bundleId: "si.goat.goat2.computer-use",
+      frameCaptureAvailable: false)
+    let withoutFramesFeatures = withoutFrames["features"] as? [String] ?? []
+    check(
+      "hello greeting without frames still advertises sessions and overlayAck",
+      withoutFramesFeatures.contains("watch")
+        && withoutFramesFeatures.contains("sessions")
+        && withoutFramesFeatures.contains("overlayAck")
+        && !withoutFramesFeatures.contains("frames")
+        && withoutFrames["version"] == nil)
+
     exit(failures == 0 ? 0 : 1)
   }
 }

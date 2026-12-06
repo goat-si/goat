@@ -229,6 +229,37 @@ enum HelperSafety {
     }
     return nil
   }
+
+  /// Feature flags advertised in both service-mode (`main.swift`) and `--mcp`-mode
+  /// (`McpRelay.swift`) hello greetings. Kept in one place so `--mcp` never drops required
+  /// GOAT 2 features (`sessions`, `overlayAck`, and `framesPrivacy` alongside `frames`).
+  static func helloFeatures(frameCaptureAvailable: Bool) -> [String] {
+    (frameCaptureAvailable
+      ? ["watch", "frames", "framesPrivacy", "captureCheck"]
+      : ["watch"])
+      + ["sessions", "overlayAck"]
+  }
+
+  /// Canonical hello greeting payload shared by service mode and `--mcp` mode.
+  static func helloGreeting(
+    protocolVersion: Int,
+    pid: Int,
+    bundleId: String,
+    frameCaptureAvailable: Bool,
+    version: String? = nil
+  ) -> [String: Any] {
+    var payload: [String: Any] = [
+      "type": "hello",
+      "protocol": protocolVersion,
+      "pid": pid,
+      "bundleId": bundleId,
+      "features": helloFeatures(frameCaptureAvailable: frameCaptureAvailable),
+    ]
+    if let version {
+      payload["version"] = version
+    }
+    return payload
+  }
 }
 
 struct RedactRect: Equatable {

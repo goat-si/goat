@@ -978,22 +978,20 @@ func runService() -> Never {
     retained.append(source)
   }
   signal(SIGPIPE, SIG_IGN)
-  emit([
-    "type": "hello", "protocol": protocolVersion, "pid": Int(getpid()),
-    "bundleId": service.bundleId,
-    // Methods beyond the protocol's first set, so the host never relies on one this build lacks.
-    // Agent connections already report a person's input (InputActivity), but "humanInput" is
-    // not advertised until a signed helper has been checked live on a real Mac (#1235, D7):
-    // advertising it lets unattended turns run.
-    // "overlayAck": fd-3 overlay acks carry "ok" (OverlayHideSync.ackLine); the host refuses a
-    // helper without it (GOAT2_HELPER_FEATURES in crates/goat2-host-cua/src/cua/helper.rs).
-    "features": (frameCaptureAvailable
-      ? ["watch", "frames", "framesPrivacy", "captureCheck"]
-      : ["watch"])
-      + ["sessions", "overlayAck"],
-    "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-      ?? "",
-  ])
+  // Methods beyond the protocol's first set, so the host never relies on one this build lacks.
+  // Agent connections already report a person's input (InputActivity), but "humanInput" is
+  // not advertised until a signed helper has been checked live on a real Mac (#1235, D7):
+  // advertising it lets unattended turns run.
+  // "overlayAck": fd-3 overlay acks carry "ok" (OverlayHideSync.ackLine); the host refuses a
+  // helper without it (GOAT2_HELPER_FEATURES in crates/goat2-host-cua/src/cua/helper.rs).
+  emit(
+    HelperSafety.helloGreeting(
+      protocolVersion: protocolVersion,
+      pid: Int(getpid()),
+      bundleId: service.bundleId,
+      frameCaptureAvailable: frameCaptureAvailable,
+      version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        ?? ""))
   // The host owns this process through stdin: EOF means the host is gone.
   Thread.detachNewThread {
     var buffer = Data()
