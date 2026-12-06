@@ -2748,6 +2748,7 @@ mod phone {
             assets: Some(h_unattached.assets.clone()),
             uploads: Some(h_unattached.uploads.clone()),
             speech: Some(unattached_speech),
+            push_target: None,
         });
         assert!(
             hello_unattached
@@ -2798,6 +2799,7 @@ mod phone {
             assets: Some(h_unattached.assets.clone()),
             uploads: Some(h_unattached.uploads.clone()),
             speech: Some(attached_speech),
+            push_target: None,
         });
         assert!(
             hello_attached

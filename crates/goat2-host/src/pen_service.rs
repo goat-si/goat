@@ -641,6 +641,7 @@ async fn session(
         assets: host.assets(),
         uploads: host.uploads(),
         speech: mesh.speech.clone(),
+        push_target: None,
     };
     let phone_server = tokio::spawn(serve_phones(
         phone_rx,
