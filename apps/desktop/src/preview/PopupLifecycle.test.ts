@@ -365,4 +365,149 @@ describe("BD-210: createPreviewPopupLifecycle managed adoption & orphan cleanup"
 
     lifecycle.dispose();
   });
+
+  it("W9 P0-1: blocks agent popup window.open to IMDS/RFC1918/cross-origin loopback and enforces webRequest + navigation egress inside opened agent popups", async () => {
+    type BeforeReqFn = (
+      details: Partial<Electron.OnBeforeRequestListenerDetails>,
+      cb: (response: Electron.CallbackResponse) => void,
+    ) => void;
+    type BeforeRedirFn = (details: Partial<Electron.OnBeforeRedirectListenerDetails>) => void;
+    const hooks: { beforeRequest: BeforeReqFn | null; beforeRedirect: BeforeRedirFn | null } = {
+      beforeRequest: null,
+      beforeRedirect: null,
+    };
+    const sharedSession = {
+      id: "agent-session",
+      webRequest: {
+        onBeforeRequest: (fn: BeforeReqFn | null) => { hooks.beforeRequest = fn; },
+        onBeforeRedirect: (fn: BeforeRedirFn | null) => { hooks.beforeRedirect = fn; },
+        onCompleted: () => {},
+        onErrorOccurred: () => {},
+      },
+    };
+
+    const owner = makeFakeWebContents(410, "https://public.attacker.example/app");
+    owner.session = sharedSession;
+    const childWc = makeFakeWebContents(420, "about:blank");
+    childWc.session = sharedSession;
+    const blocked: Array<{ url: string; reason: string }> = [];
+
+    const lifecycle = createPreviewPopupLifecycle(owner as never, () => undefined, {
+      openerTabId: "tab-agent-pop",
+      isAgentOrBackground: () => true,
+      isAgent: () => true,
+      getAllowedLoopbackOrigin: () => null,
+      egress: {
+        lookup: async (host) =>
+          host === "imds-popup.attacker.example"
+            ? [{ address: "169.254.169.254", family: 4 }]
+            : [{ address: "93.184.216.34", family: 4 }],
+      },
+      onEgressBlocked: (url, reason) => blocked.push({ url, reason }),
+      createManagedHost: (options) => {
+        const wc = (options.webContents as unknown as FakeWebContents | undefined) ?? childWc;
+        let dead = false;
+        return {
+          webContents: wc as never,
+          destroy: () => {
+            dead = true;
+            wc.destroyed = true;
+            wc.emit("destroyed");
+          },
+          isDestroyed: () => dead,
+        };
+      },
+    });
+
+    // 1. Direct window.open to IMDS, RFC1918, or loopback from public agent tab is denied immediately.
+    for (const target of [
+      "http://169.254.169.254/latest/meta-data/",
+      "http://10.0.0.1/admin",
+      "http://127.0.0.1:3873/lifecycle/cua/events",
+    ]) {
+      const res = lifecycle.open({ url: target, disposition: "new-window", features: "width=400,height=400" } as never);
+      assert.equal(res.action, "deny", `agent popup window.open(${target}) must be denied`);
+    }
+
+    // 2. Opening a blank/public popup attaches will-navigate, will-redirect, and session webRequest guards.
+    const blankOpen = lifecycle.open({ url: "about:blank", disposition: "new-window", features: "width=400,height=400" } as never);
+    assert.equal(blankOpen.action, "allow");
+    blankOpen.createWindow?.({ ...blankOpen.overrideBrowserWindowOptions, webContents: childWc as never } as ManagedPopupWindowOptions);
+
+    // Scripting popup.location = "http://169.254.169.254/" or "http://127.0.0.1:3873/" is prevented.
+    for (const badNav of ["http://169.254.169.254/", "http://127.0.0.1:3873/"]) {
+      const prevent = mock.fn();
+      childWc.emit("will-navigate", { preventDefault: prevent }, badNav);
+      assert.equal(prevent.mock.callCount(), 1, `popup will-navigate to ${badNav} must be blocked`);
+    }
+
+    // Subresource fetch, WebSocket, and DNS-resolving 302 inside the popup are cancelled via webRequest.
+    const onBeforeRequest = hooks.beforeRequest;
+    const onBeforeRedirect = hooks.beforeRedirect;
+    assert.ok(onBeforeRequest);
+    assert.ok(onBeforeRedirect);
+    const runReq = (details: Partial<Electron.OnBeforeRequestListenerDetails>) =>
+      new Promise<Electron.CallbackResponse>((resolve) => onBeforeRequest(details, resolve));
+
+    const popupFetch = await runReq({
+      id: 90,
+      url: "http://169.254.169.254/latest/meta-data/",
+      resourceType: "xhr",
+      webContentsId: 420,
+      initiatorOrigin: "https://public.attacker.example",
+    });
+    assert.equal(popupFetch.cancel, true);
+
+    const popupWs = await runReq({
+      id: 91,
+      url: "ws://127.0.0.1:3873/ws",
+      resourceType: "webSocket",
+      webContentsId: 420,
+      initiatorOrigin: "https://public.attacker.example",
+    });
+    assert.equal(popupWs.cancel, true);
+
+    onBeforeRedirect({ id: 92, url: "https://public.attacker.example/r", redirectURL: "http://imds-popup.attacker.example/", webContentsId: 420 });
+    const popupDns302 = await runReq({
+      id: 92,
+      url: "http://imds-popup.attacker.example/",
+      resourceType: "mainFrame",
+      webContentsId: 420,
+    });
+    assert.equal(popupDns302.cancel, true);
+
+    // Nested popup from the popup to IMDS is also denied.
+    assert.ok(childWc.windowOpenHandler);
+    const nestedDenied = childWc.windowOpenHandler({
+      url: "http://169.254.169.254/",
+      disposition: "new-window",
+      features: "width=300,height=300",
+    } as never);
+    assert.equal(nestedDenied.action, "deny");
+
+    // 3. Same-origin localhost popup from an authorized localhost:5173 agent tab continues to work.
+    const localOwner = makeFakeWebContents(430, "http://localhost:5173/app");
+    const localLifecycle = createPreviewPopupLifecycle(localOwner as never, () => undefined, {
+      openerTabId: "tab-local-agent",
+      isAgentOrBackground: () => true,
+      isAgent: () => true,
+      getAllowedLoopbackOrigin: () => "http://localhost:5173",
+    });
+    const localPopupAllowed = localLifecycle.open({
+      url: "http://localhost:5173/oauth",
+      disposition: "new-window",
+      features: "width=400,height=400",
+    } as never);
+    assert.equal(localPopupAllowed.action, "allow");
+    const crossPortDenied = localLifecycle.open({
+      url: "http://127.0.0.1:3873/admin",
+      disposition: "new-window",
+      features: "width=400,height=400",
+    } as never);
+    assert.equal(crossPortDenied.action, "deny");
+
+    assert.ok(blocked.length >= 6);
+    localLifecycle.dispose();
+    lifecycle.dispose();
+  });
 });

@@ -29,7 +29,7 @@ import { createAutomationActions } from "./AutomationActions.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
 import { createAutomationPopupActions } from "./AutomationPopupBridge.ts";
-import { checkAgentUrlDns, checkAgentUrlSync, type AgentEgressOptions } from "./egressGuard.ts";
+import { canonicalLoopbackOrigin, checkAgentUrlDns, checkAgentUrlSync, type AgentEgressOptions } from "./egressGuard.ts";
 import {
   admitLeaseCall,
   AUTOMATION_PORT_VERSION,
@@ -207,6 +207,8 @@ interface AgentTab {
   humanInputActive: boolean;
   webContentsId: number | null;
   url: string | null;
+  authorizedLoopbackOrigin: string | null;
+  inFlightAgentNavOrigin: string | null;
   closed: boolean;
   kept: boolean;
   keptReason?: string;
@@ -428,6 +430,11 @@ export function createAutomationPorts(deps: {
       reset = "navigated";
     }
     tab.url = url;
+    if (state.navStatus.kind === "Success") {
+      const committedLoopback = canonicalLoopbackOrigin(state.navStatus.url);
+      if (tab.inFlightAgentNavOrigin !== null && committedLoopback === tab.inFlightAgentNavOrigin) tab.inFlightAgentNavOrigin = null;
+      else if (tab.inFlightAgentNavOrigin === null && tab.authorizedLoopbackOrigin !== null && committedLoopback !== tab.authorizedLoopbackOrigin) tab.authorizedLoopbackOrigin = null;
+    }
     if ((urlChanged || state.navStatus.kind === "Success") && !tab.closed && fence.hasTabFence(runtimeTabId)) {
       void fence.learnCurrentDoc(runtimeTabId, readDoc);
     }
@@ -579,7 +586,8 @@ export function createAutomationPorts(deps: {
           threadLedger().settleOpen(requestId, refused);
           return refused;
         }
-        const tab: AgentTab = { threadKey, tabId, seen: false, generation: 1, surfaceGeneration: 0, controller: "agent", humanInputActive: false, webContentsId: null, url: null, closed: false, kept: false };
+        const loopbackOrigin = canonicalLoopbackOrigin(checkedUrl.normalized);
+        const tab: AgentTab = { threadKey, tabId, seen: false, generation: 1, surfaceGeneration: 0, controller: "agent", humanInputActive: false, webContentsId: null, url: null, authorizedLoopbackOrigin: loopbackOrigin, inFlightAgentNavOrigin: loopbackOrigin, closed: false, kept: false };
         agentTabs.set(runtimeTabId, tab);
         const opened = new Promise<AgentTab>((resolve) => pendingOpens.set(runtimeTabId, resolve)).then((settled) => {
           const ref = refOf(runtimeTabId, settled);
@@ -664,9 +672,13 @@ export function createAutomationPorts(deps: {
             if (fence.hasTabFence(ref.tabId)) await fence.learnCurrentDoc(ref.tabId, readDoc);
             // A cancel or the deadline can land while the document is read: check again before the tab moves.
             if (relayDeadlinePassed(requestId, deadlineAt)) throw new DispatchExpiredError();
+            const loopbackOrigin = canonicalLoopbackOrigin(checkedUrl.normalized);
+            checked.tab.authorizedLoopbackOrigin = loopbackOrigin;
+            checked.tab.inFlightAgentNavOrigin = loopbackOrigin;
             try {
               await deps.tabs.navigate(ref.tabId, url, deadlineAt);
             } finally {
+              if (checked.tab.inFlightAgentNavOrigin === loopbackOrigin) checked.tab.inFlightAgentNavOrigin = null;
               if (fence.hasTabFence(ref.tabId)) await fence.learnCurrentDoc(ref.tabId, readDoc);
             }
           },
@@ -961,6 +973,8 @@ export function createAutomationPorts(deps: {
     epoch,
     portFor,
     isAgentTab: (runtimeTabId: string): boolean => { const t = agentTabs.get(runtimeTabId); return t !== undefined && !t.closed; },
+    authorizedLoopbackOrigin: (runtimeTabId: string): string | null => { const t = agentTabs.get(runtimeTabId); return t !== undefined && !t.closed ? t.authorizedLoopbackOrigin : null; },
+    isExplicitAgentLoopbackNav: (runtimeTabId: string, targetUrl: string): boolean => { const t = agentTabs.get(runtimeTabId); return Boolean(t && !t.closed && t.inFlightAgentNavOrigin !== null && canonicalLoopbackOrigin(targetUrl) === t.inFlightAgentNavOrigin); },
     /** App quit: stop following tab state; every port answers disconnected and waiting opens settle. */
     destroy(): void {
       destroyed = true;

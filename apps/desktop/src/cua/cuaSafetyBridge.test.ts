@@ -953,4 +953,39 @@ describe("cuaSafetyBridge", () => {
 
     bridge.dispose();
   });
+
+  it("W9 P2-4: emergencyStop aborts hung loopback HTTP POST within bounded timeout and returns false so WS fallback runs", async () => {
+    const ndjson = makeControllableNdjsonStream();
+    let capturedSignal: AbortSignal | null | undefined;
+    let sawAbort = false;
+    const fakeFetch: typeof globalThis.fetch = async (input, init) => {
+      const url = new URL(typeof input === "string" ? input : input.toString());
+      if (url.pathname === "/lifecycle/cua/events") return new Response(ndjson.stream, { status: 200 });
+      if (url.pathname === "/lifecycle/cua/emergency-stop") {
+        capturedSignal = init?.signal;
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            sawAbort = true;
+            reject(new DOMException("The operation was aborted.", "AbortError"));
+          });
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+    const bridge = createCuaSafetyBridge({
+      powerMonitor: makeFakePowerMonitor(), globalShortcut: makeFakeGlobalShortcut(), powerGuard: makeFakePowerGuard().guard,
+      fetch: fakeFetch, platform: "darwin", postTimeoutMs: 25,
+    });
+    bridge.updateHost({ port: 3873, token: "tok-hang" });
+    await flushMicrotasks();
+    const result = await Promise.race([
+      bridge.emergencyStop("Stopped from desktop tray"),
+      new Promise<"HUNG">((resolve) => setTimeout(() => resolve("HUNG"), 250)),
+    ]);
+    assert.equal(result, false, "emergencyStop must abort hung POST and return false instead of blocking forever");
+    assert.ok(capturedSignal, "postTo must pass an AbortSignal to fetchFn");
+    assert.equal(capturedSignal.aborted, true, "AbortSignal must be aborted on timeout");
+    assert.equal(sawAbort, true, "fetchFn must observe abort signal");
+    bridge.dispose();
+  });
 });

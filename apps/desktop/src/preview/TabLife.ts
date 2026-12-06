@@ -11,11 +11,11 @@ import { watchFirstPaint } from "./FirstPaintWatch.ts";
 import type { GuestInput } from "./Input.ts";
 import { loadUrlAllowingRedirects, stopLoad } from "./loadUrlAllowingRedirects.ts";
 import { attempt, attemptPromise, PreviewOperationError, PreviewTabNotFoundError, PreviewWebContentsNotFoundError, PreviewWebviewNotInitializedError } from "./ManagerErrors.ts";
-import { createManagedPopupRegistry, createPreviewPopupLifecycle, previewWindowOpenAction, type ManagedPopupHost, type ManagedPopupRegistry, type ManagedPopupWindowOptions, type PreviewPopupLifecycleOptions } from "./PopupLifecycle.ts";
+import { createManagedPopupRegistry, createPreviewPopupLifecycle, isBlankPopupUrl, previewWindowOpenAction, type ManagedPopupHost, type ManagedPopupRegistry, type ManagedPopupWindowOptions, type PreviewPopupLifecycleOptions } from "./PopupLifecycle.ts";
 import type { DesktopPreviewNavStatus, DesktopPreviewOpenLinkEvent, DesktopPreviewTabDefaults, DesktopPreviewTabState, PreviewAutomationLoadError } from "./previewContracts.ts";
 import * as PreviewNavigation from "./previewNavigation.ts";
 import { deadlineClock, DispatchExpiredError } from "./automation/AutomationPort.ts";
-import { attachAgentRedirectEgressGuard } from "./automation/egressGuard.ts";
+import { canonicalLoopbackOrigin, checkAgentPopupOpenUrl, createWebContentsEgressRegistry, type AgentEgressOptions } from "./automation/egressGuard.ts";
 import type { PreviewPort } from "./previewPort.ts";
 import { normalizePreviewUrl } from "./previewUrl.ts";
 import { DEFAULT_ZOOM_FACTOR, normalizeZoomFactor, nextZoomLevel, ZOOM_EPSILON } from "./previewZoom.ts";
@@ -108,8 +108,10 @@ export const createTabLife = (deps: {
   readonly popupRegistry?: ManagedPopupRegistry;
   readonly createManagedPopupHost?: PreviewPopupLifecycleOptions["createManagedHost"];
   readonly isAgentTab?: (tabId: string) => boolean;
-  readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void;
-  readonly onGuestPromptReset?: (webContentsId: number) => void;
+  readonly authorizedLoopbackOrigin?: (tabId: string) => string | null;
+  readonly isExplicitAgentLoopbackNav?: (tabId: string, url: string) => boolean;
+  readonly egress?: Pick<AgentEgressOptions, "lookup" | "failClosedOnDnsError">;
+  readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void; readonly onGuestPromptReset?: (webContentsId: number) => void;
 }) => {
   const { port, store, control, input } = deps;
   const popupRegistry = deps.popupRegistry ?? createManagedPopupRegistry();
@@ -130,6 +132,15 @@ export const createTabLife = (deps: {
     if (win && !win.isDestroyed() && (win.isMinimized?.() === true || win.isVisible?.() === false || win.isFocused?.() === false)) return true;
     return wc !== undefined && typeof wc.isFocused === "function" && !wc.isFocused();
   };
+  const isAgentOwnedTab = (tabId: string): boolean => deps.isAgentTab?.(tabId) === true || store.get().get(tabId)?.controller === "agent";
+  const allowedLoopbackOriginFor = (tabId: string, wc: Electron.WebContents): string | null =>
+    deps.authorizedLoopbackOrigin ? deps.authorizedLoopbackOrigin(tabId) : canonicalLoopbackOrigin(wc.isDestroyed() ? "" : wc.getURL());
+  const egressRegistry = createWebContentsEgressRegistry({
+    isAgentWebContents: (id) => { const tid = store.tabIdForWebContents(id); return tid !== null && isAgentOwnedTab(tid); },
+    getAllowedLoopbackOrigin: (id, wc) => { const tid = store.tabIdForWebContents(id); return tid !== null ? allowedLoopbackOriginFor(tid, wc as Electron.WebContents) : null; },
+    isExplicitAgentNav: (id, url) => { const tid = store.tabIdForWebContents(id); return tid !== null && deps.isExplicitAgentLoopbackNav?.(tid, url) === true; },
+    egress: deps.egress, onBlocked: (id, _u, reason) => port.log(`Blocked agent egress. webContentsId=${id} reason=${reason}`),
+  });
   const popupLifecycles = new Map<string, ReturnType<typeof createPreviewPopupLifecycle>>();
   const attached = new Map<number, ManagedListeners>();
   const openLinkListeners = new Set<OpenLinkListener>();
@@ -144,17 +155,13 @@ export const createTabLife = (deps: {
   const guestLoadFailures = new Map<number, PreviewAutomationLoadError>();
   const paintWatches = new Map<number, ReturnType<typeof watchFirstPaint>>();
   const ensurePaintWatch = (wc: Electron.WebContents) => {
-    let watch = paintWatches.get(wc.id);
-    if (!watch) {
-      watch = watchFirstPaint(wc, port);
-      paintWatches.set(wc.id, watch);
-    }
+    const existing = paintWatches.get(wc.id);
+    if (existing) return existing;
+    const watch = watchFirstPaint(wc, port);
+    paintWatches.set(wc.id, watch);
     return watch;
   };
-  const disposePaintWatch = (id: number) => {
-    paintWatches.get(id)?.dispose();
-    paintWatches.delete(id);
-  };
+  const disposePaintWatch = (id: number) => { paintWatches.get(id)?.dispose(); paintWatches.delete(id); };
   const activeDownloadCounts = new Map<number, number>();
   const downloadListeners = new Map<number, { readonly session: Electron.Session; readonly listener: (event: Electron.Event, item: Electron.DownloadItem, downloadWebContents: Electron.WebContents) => void }>();
 
@@ -246,6 +253,7 @@ export const createTabLife = (deps: {
   const detachListeners = (webContentsId: number): void => {
     try { jsDialogs.disposeFor(webContentsId, { closing: true }); } catch { /* destroyed */ }
     try { disposePaintWatch(webContentsId); } catch { /* destroyed */ }
+    try { egressRegistry.dispose(webContentsId); } catch { /* destroyed */ }
     try { cleanupDownloadListener(webContentsId); } catch { /* destroyed */ }
     const managed = attached.get(webContentsId);
     attached.delete(webContentsId);
@@ -443,9 +451,10 @@ export const createTabLife = (deps: {
     };
     try {
       attempt({ operation: "attachListeners", tabId, webContentsId: wc.id }, () => {
+        if (!egressRegistry.has(wc.id)) egressRegistry.install(wc as never);
         const isAgentOrBackground = (): boolean => isAgentOrBackgroundFor(tabId, wc);
         const popupLifecycle = createPreviewPopupLifecycle(wc, input.syncMenuShortcuts, {
-          openerTabId: tabId, isAgentOrBackground, registry: popupRegistry, ...(createManagedHost ? { createManagedHost } : {}),
+          openerTabId: tabId, isAgentOrBackground, isAgent: () => isAgentOwnedTab(tabId), getAllowedLoopbackOrigin: () => allowedLoopbackOriginFor(tabId, wc), ...(deps.egress ? { egress: deps.egress } : {}), onEgressBlocked: (_u, reason) => port.log(`Blocked agent popup egress. openerTabId=${tabId} reason=${reason}`), registry: popupRegistry, ...(createManagedHost ? { createManagedHost } : {}),
         });
         popups = popupLifecycle;
         popupLifecycles.set(tabId, popupLifecycle);
@@ -464,19 +473,13 @@ export const createTabLife = (deps: {
         wc.on("did-fail-load", failed as never);
         wc.on("audio-state-changed", audioStateChanged);
         wc.setWindowOpenHandler((details) => {
+          if (isAgentOwnedTab(tabId) && !isBlankPopupUrl(details.url)) {
+            const verdict = checkAgentPopupOpenUrl(details.url, { sourceUrl: wc.isDestroyed() ? "" : wc.getURL(), allowedLoopbackOrigin: allowedLoopbackOriginFor(tabId, wc) });
+            if (!verdict.allowed) { port.log(`Blocked agent window.open egress. tabId=${tabId} reason=${verdict.reason}`); return { action: "deny" }; }
+          }
           const action = previewWindowOpenAction(details);
-          if (action === "popup") {
-            return popupLifecycle.open(details);
-          }
-          if (action === "deny") return { action: "deny" };
-          if (action === "new-tab") {
-            emitOpenLink({
-              tabId,
-              url: details.url,
-              background: details.disposition === "background-tab" || isAgentOrBackground(),
-            });
-            return { action: "deny" };
-          }
+          if (action === "popup") return popupLifecycle.open(details);
+          if (action === "new-tab") { emitOpenLink({ tabId, url: details.url, background: details.disposition === "background-tab" || isAgentOrBackground() }); return { action: "deny" }; }
           return { action: "deny" };
         });
         detachInput = input.attach(tabId, wc);
@@ -531,22 +534,10 @@ export const createTabLife = (deps: {
     );
     if (closedTab.webContentsId != null) await detachGuest(closedTab.webContentsId);
     const closed: PreviewTabState = {
-      ...closedTab,
-      webContentsId: null,
-      navStatus: { kind: "Idle" },
-      canGoBack: false,
-      canGoForward: false,
-      zoomFactor: DEFAULT_ZOOM_FACTOR,
-      pictureInPicture: false,
-      colorScheme: "system",
-      audioMuted: false,
-      audible: false,
-      controller: "none",
-      capturing: false,
-      unresponsive: false,
-      downloading: false,
-      slowLoading: false,
-      updatedAt: store.nowIso(),
+      ...closedTab, webContentsId: null, navStatus: { kind: "Idle" }, canGoBack: false, canGoForward: false,
+      zoomFactor: DEFAULT_ZOOM_FACTOR, pictureInPicture: false, colorScheme: "system", audioMuted: false,
+      audible: false, controller: "none", capturing: false, unresponsive: false, downloading: false,
+      slowLoading: false, updatedAt: store.nowIso(),
     };
     store.emit(tabId, closed);
   };
@@ -784,7 +775,7 @@ export const createTabLife = (deps: {
       return;
     }
     jsDialogs.install(wc, { isAgentOrBackground: () => { const id = store.tabIdForWebContents(webContentsId); return id !== null ? isAgentOrBackgroundFor(id, wc) : false; }, ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}) });
-    attachAgentRedirectEgressGuard(wc, () => { const id = store.tabIdForWebContents(webContentsId); return id !== null && deps.isAgentTab?.(id) === true; }, (_u, reason) => port.log(`Blocked agent redirect/navigation egress. webContentsId=${webContentsId} reason=${reason}`));
+    egressRegistry.install(wc as never);
     trackEphemeralGuest(session, webContentsId);
     try { if (typeof wc.setBackgroundThrottling === "function") wc.setBackgroundThrottling(true); } catch { /* destroyed guest */ }
     ensurePaintWatch(wc);
@@ -824,6 +815,7 @@ export const createTabLife = (deps: {
       catch (e) { port.log(`download listener cleanup failed on destroy: ${String(e)}`); }
       finally {
         try { disposePaintWatch(webContentsId); } catch { /* destroyed */ }
+        try { egressRegistry.dispose(webContentsId); } catch { /* destroyed */ }
         guestLoadFailures.delete(webContentsId);
         deps.onGuestPromptReset?.(webContentsId);
         const tabId = store.tabIdForWebContents(webContentsId);
