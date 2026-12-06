@@ -6306,6 +6306,7 @@
   "deviceUi.controlOff": "Steuerung: Aus",
   "deviceUi.pause": "Pausieren",
   "deviceUi.resume": "Fortsetzen",
+  "deviceUi.resumeFailed": "{device} konnte nicht fortgesetzt werden",
   "deviceUi.disconnect": "Trennen",
   "deviceUi.open": "Öffnen",
   "deviceUi.start": "Starten",

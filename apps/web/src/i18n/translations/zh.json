@@ -6306,6 +6306,7 @@
   "deviceUi.controlOff": "控制：关",
   "deviceUi.pause": "暂停",
   "deviceUi.resume": "继续",
+  "deviceUi.resumeFailed": "无法继续 {device}",
   "deviceUi.disconnect": "断开",
   "deviceUi.open": "打开",
   "deviceUi.start": "启动",

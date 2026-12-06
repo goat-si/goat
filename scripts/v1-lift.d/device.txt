@@ -51,7 +51,7 @@ adapted:packages/client-runtime/src/device/phoneScene.ts 10e8c6a7a51594eea7ca404
 # Web device component adaptations (W2-L2 tablet and fold parity, L1 3D and idle reclamation):
 adapted:apps/web/src/components/device/phoneTrackpad.ts a39eca361cd9f50e905390059f3161b7998ee57f7b2dbe660b2745a8904ca575  # avoid per-wheel getBoundingClientRect when clientWidth/Height present
 adapted:apps/web/src/components/device/DevicePhoneViewport.tsx d13c97de8842a92b12e0a0d15e8046e319a81f7629a4c8fe7374df2c935f7ecf  # preloadPhoneViewer, directFrameSink wiring, cached pointerdown DOMRect
-adapted:apps/web/src/components/device/DeviceWorkspace.tsx 1c87c2cf169cb686fe625eeaa0b126ec200c28a73e5dc8c4d68c334e14c6f518  # onOpenSettings wiring, useDocumentVisible idle pause, physical iOS simulator-RPC guard
+adapted:apps/web/src/components/device/DeviceWorkspace.tsx 210c3cf7be2dbc8c89080181926e9fe4b2c43d49ff955302042cbadd642fe55b  # onOpenSettings wiring, useDocumentVisible idle pause, physical iOS simulator-RPC guard, Android emergency-stop Resume
 adapted:apps/web/src/components/device/DeviceControlsRail.tsx bbcd3a5515f85fcc4a225db87b98c095f1ded7ee7cca23aaf570411003023031  # Device settings item in More device actions menu; physical devices: no Power off, Lock/Wake and volume buttons
 adapted:apps/web/src/components/device/deviceFrameLayout.ts d4c4a5e21b497d23124d2fc55b9d7d80c2743fe78252299992e5977c3420904b  # optional 5th padding parameter preserving 4-arg contract
 adapted:apps/web/src/components/device/deviceStreamSession.ts 5be26f645ef9c7cd2883b94e4cc67922fcc0b72dfcfffbce6844a262142c7128  # setDirectFrameSink GPU bypass + finalizer canvas reclamation
@@ -59,6 +59,6 @@ adapted:apps/web/src/components/device/mountDeviceViewer.ts f33ead54e4c385193fb2
 adapted:apps/web/src/components/device/deviceModels.ts be5ea6743582286e74565da1db7de06f33ebea00e0673be0aa35f5e4f5b827d6  # W2-L2 iPhone, iPad, Duo and Magic Keyboard assets
 adapted:apps/web/src/components/device/DeviceStreamView.tsx 428ecf4faf79367638d1bd8f1214ae939b293a8d5e0fab943ce375086345be7e  # 3D default, framed flat bezel, viewer preload, cached pointer rect, useDocumentVisible reclamation
 adapted:apps/web/src/components/device/DeviceSetup.tsx 758740019a363ea19a5ff58e67a8448df24f64b7c1840f4c7f50137a1158144d  # Stage 1 Local Mac iOS Simulator setup
-adapted:apps/web/src/components/device/DevicePanel.tsx 595428911303de0ad42c669f7596cc78779fc6fadd26fc59738903f2fdcb772b  # mode="embedded" shell, hide Agent access bar when activeDevice streaming, Device settings menu link
+adapted:apps/web/src/components/device/DevicePanel.tsx f9eb89cb7cfc851ab0ad934ad987ef81d2287c45e8ac263c733b62faa2c75f90  # mode="embedded" shell, hide Agent access bar when activeDevice streaming, Device settings menu link, Android emergency-stop Resume
 
 adapted:packages/client-runtime/src/device/duoViewer.ts 2dc850d6617cc7876911c8b79dddac3aa477f42ce6595a355301bd0da835dc41  # reclaim duo scene materials, surface canvases & WEBGL_lose_context on disposal

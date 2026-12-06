@@ -1,21 +1,23 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
+import { Cause } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DeviceControlsRail } from "./DeviceControlsRail";
 import { DeviceWorkspace } from "./DeviceWorkspace";
 import { DeviceToolsPanel } from "./DeviceToolsPanel";
 import { DeviceOwnership } from "./DeviceOwnership";
+import { ToastProvider } from "../ui/toast";
 import { loadWebLocale, setWebLocaleForTest } from "../../../i18n";
 import type { ComponentProps } from "react";
 
-const state = vi.hoisted(() => ({ calls: [] as Array<{ action: string; input: unknown }> }));
+const state = vi.hoisted(() => ({ calls: [] as Array<{ action: string; input: unknown }>, failWith: null as string | null }));
 vi.mock("~/state/device", () => ({
-  deviceEnvironment: { physicalPause: "pause", physicalResume: "resume", physicalControlMode: "control", adbDisconnect: "disconnect" },
+  deviceEnvironment: { physicalPause: "pause", physicalResume: "resume", physicalControlMode: "control", adbDisconnect: "disconnect", androidResume: "androidResume" },
   readDevicePhysicalMeta: (d: { transport: string; paused?: boolean; allowControl?: boolean; platform: string; id: string }) => ({ transport: d.transport, paused: d.paused ?? false, allowControl: d.allowControl ?? null, wirelessAdb: d.platform === "android" && d.id.includes(":") }),
   useDeviceHubAccess: () => null, refreshDeviceHubAccess: vi.fn(),
 }));
-vi.mock("~/state/use-atom-command", () => ({ useAtomCommand: (action: string) => async ({ input }: { input: unknown }) => { state.calls.push({ action, input }); return { _tag: "Success" }; } }));
+vi.mock("~/state/use-atom-command", () => ({ useAtomCommand: (action: string) => async ({ input }: { input: unknown }) => { state.calls.push({ action, input }); return state.failWith === null ? { _tag: "Success" } : { _tag: "Failure", cause: Cause.fail(new Error(state.failWith)) }; } }));
 vi.mock("~/state/session", () => ({ useEnvironmentScope: () => true }));
 vi.mock("~/state/entities", () => ({ useQuietThreadShell: () => ({ title: null, archivedAt: null }) }));
 vi.mock("@tanstack/react-router", () => ({ Link: ({ children }: { children: React.ReactNode }) => <a>{children}</a> }));
@@ -30,11 +32,29 @@ const device = (platform: "ios" | "android", physical = true) => ({ id: platform
 const environmentId = "env" as ComponentProps<typeof DeviceWorkspace>["environmentId"];
 let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
-beforeEach(() => { (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true; state.calls = []; host = document.createElement("div"); document.body.append(host); root = createRoot(host); });
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); setWebLocaleForTest(null); });
+beforeEach(() => { (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true; state.calls = []; state.failWith = null; host = document.createElement("div"); document.body.append(host); root = createRoot(host); });
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); document.body.innerHTML = ""; setWebLocaleForTest(null); });
 const button = (label: string) => [...host.querySelectorAll("button")].find((el) => el.getAttribute("aria-label") === label || el.textContent?.trim() === label);
 
 describe("physical device controls", () => {
+  const renderWorkspace = (value: ReturnType<typeof device>) => root.render(<ToastProvider><DeviceWorkspace environmentId={environmentId} device={value} hostLabel="host" hostKind="local" hostDiagnostics={undefined} visible onClose={vi.fn()} onPowerOff={vi.fn()} /></ToastProvider>);
+  const pausedAndroid = () => ({ ...device("android"), id: "R5CT1234", transport: "usb", paused: true }) as unknown as ReturnType<typeof device>;
+  it("offers Resume only for a paused physical Android phone and resumes it", async () => {
+    await act(async () => renderWorkspace(device("android")));
+    expect(button("Resume")).toBeUndefined();
+    await act(async () => renderWorkspace(pausedAndroid()));
+    expect(host.querySelector("[data-physical-control-bar]")?.textContent).toContain("Paused");
+    await act(async () => button("Resume")!.click());
+    expect(state.calls).toEqual([{ action: "androidResume", input: { serial: "R5CT1234", hostId: "local" } }]);
+  });
+  it("tells the person when resuming an Android phone failed", async () => {
+    state.failWith = "Phone is offline";
+    await act(async () => renderWorkspace(pausedAndroid()));
+    await act(async () => button("Resume")!.click());
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn't resume phone"));
+    expect(document.body.textContent).toContain("Phone is offline");
+    expect(button("Resume")).toBeDefined();
+  });
   it("enables iOS control and disconnects wireless Android", async () => {
     const render = (value: ReturnType<typeof device>) => root.render(<DeviceWorkspace environmentId={environmentId} device={value} hostLabel="host" hostKind="local" hostDiagnostics={undefined} visible onClose={vi.fn()} onPowerOff={vi.fn()} />);
     await act(async () => render(device("ios")));

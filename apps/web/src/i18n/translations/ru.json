@@ -6306,6 +6306,7 @@
   "deviceUi.controlOff": "Управление: выкл.",
   "deviceUi.pause": "Приостановить",
   "deviceUi.resume": "Продолжить",
+  "deviceUi.resumeFailed": "Не удалось возобновить {device}",
   "deviceUi.disconnect": "Отключить",
   "deviceUi.open": "Открыть",
   "deviceUi.start": "Запустить",

@@ -6306,6 +6306,7 @@
   "deviceUi.controlOff": "제어: 꺼짐",
   "deviceUi.pause": "일시 정지",
   "deviceUi.resume": "재개",
+  "deviceUi.resumeFailed": "{device}을(를) 재개하지 못했습니다",
   "deviceUi.disconnect": "연결 해제",
   "deviceUi.open": "열기",
   "deviceUi.start": "시작",

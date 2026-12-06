@@ -6306,6 +6306,7 @@
   "deviceUi.controlOff": "Control: desactivado",
   "deviceUi.pause": "Pausar",
   "deviceUi.resume": "Reanudar",
+  "deviceUi.resumeFailed": "No se pudo reanudar {device}",
   "deviceUi.disconnect": "Desconectar",
   "deviceUi.open": "Abrir",
   "deviceUi.start": "Iniciar",

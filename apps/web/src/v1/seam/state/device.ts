@@ -665,6 +665,20 @@ export const devicePhysicalControlMode = (input: { udid: string; allowControl: b
 export const devicePhysicalPause = (input: { udid: string }, env?: EnvironmentId) => physicalMutation(input.udid, "pause", {}, env);
 export const devicePhysicalResume = (input: { udid: string }, env?: EnvironmentId) => physicalMutation(input.udid, "resume", {}, env);
 export const devicePhysicalStopAllStreams = (input: { udid: string }, env?: EnvironmentId) => physicalMutation(input.udid, "stop-all-streams", {}, env);
+/** Operator-only resume of a physical Android phone that emergency stop paused (`POST /api/device/android/resume`). */
+export async function deviceAndroidResume(input: { serial: string; hostId?: string }, environmentId?: EnvironmentId) {
+  const serial = input.serial.trim();
+  if (!serial) throw new Error("Device serial is required.");
+  const result = await deviceMutation<{ ok?: boolean; serial?: string; message?: unknown }>(
+    "/api/device/android/resume",
+    { serial, ...(input.hostId ? { hostId: input.hostId } : {}) },
+    environmentId,
+  );
+  if (result.ok === false) {
+    throw new Error(typeof result.message === "string" && result.message.trim() ? result.message : "The host did not resume the device.");
+  }
+  return result;
+}
 
 export const deviceEnvironment = {
   adbPair: makeDeviceCommand("device.adbPair", (env, input: { address: string; pairingCode: string }) => deviceAdbPair(input, env)),
@@ -675,6 +689,7 @@ export const deviceEnvironment = {
   physicalControlMode: makeDeviceCommand("device.physicalControlMode", (env, input: { udid: string; allowControl: boolean }) => devicePhysicalControlMode(input, env)),
   physicalPause: makeDeviceCommand("device.physicalPause", (env, input: { udid: string }) => devicePhysicalPause(input, env)),
   physicalResume: makeDeviceCommand("device.physicalResume", (env, input: { udid: string }) => devicePhysicalResume(input, env)),
+  androidResume: makeDeviceCommand("device.androidResume", (env, input: { serial: string; hostId?: string }) => deviceAndroidResume(input, env)),
   list: makeDeviceCommand<DeviceListInput, DeviceServiceState>("device.list", (envId, input) =>
     deviceList(input, envId),
   ),

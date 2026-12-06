@@ -8,6 +8,7 @@ import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { resetDeviceStateStoreForTests } from "../../seam/state/device";
 import { DevicePanel } from "./DevicePanel";
 import { V1Boundary } from "../../seam/goat2/surfaces";
+import { ToastProvider } from "../ui/toast";
 vi.mock("~/state/session", async (original) => ({ ...await original<typeof import("../../seam/state/session")>(), useEnvironmentScope: () => true }));
 const mock = vi.hoisted(() => ({ state: null as unknown }));
 vi.mock("~/state/device", async (original) => {
@@ -21,20 +22,47 @@ function state(platform: "ios" | "android" = "ios"): DeviceServiceState {
 class FakeEventSource { addEventListener() {} close() {} }
 const originalFetch = globalThis.fetch, originalEventSource = globalThis.EventSource;
 afterEach(() => { resetDeviceStateStoreForTests(); globalThis.fetch = originalFetch; globalThis.EventSource = originalEventSource; delete window.goat2Host; document.body.innerHTML = ""; });
-async function mount(value: DeviceServiceState, expected: string) {
+type Respond = (url: string, init: RequestInit | undefined) => Response | undefined;
+async function mount(value: DeviceServiceState, expected: string, respond?: Respond) {
   mock.state = value;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   window.goat2Host = { wsUrl: "ws://127.0.0.1:49201/ws", token: "test-token" };
   globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
   const calls: string[] = [];
-  globalThis.fetch = vi.fn(async (url) => { calls.push(String(url)); return new Response(JSON.stringify(value), { status: 200, headers: { "Content-Type": "application/json" } }); }) as typeof fetch;
+  const requests: Array<{ url: string; init: RequestInit | undefined }> = [];
+  globalThis.fetch = vi.fn(async (url, init?: RequestInit) => { calls.push(String(url)); requests.push({ url: String(url), init }); return respond?.(String(url), init) ?? new Response(JSON.stringify(value), { status: 200, headers: { "Content-Type": "application/json" } }); }) as typeof fetch;
   const container = document.createElement("div"); document.body.append(container);
   const root = createRoot(container);
-  await act(async () => { root.render(createElement(V1Boundary, null, createElement(AppAtomRegistryProvider, null, createElement(DevicePanel, { mode: "inline", threadRef: scopeThreadRef(env, threadId), surface: { id: "device-test", kind: "device" }, visible: true, onDismissSetup: () => {} })))); });
+  await act(async () => { root.render(createElement(V1Boundary, null, createElement(ToastProvider, null, createElement(AppAtomRegistryProvider, null, createElement(DevicePanel, { mode: "inline", threadRef: scopeThreadRef(env, threadId), surface: { id: "device-test", kind: "device" }, visible: true, onDismissSetup: () => {} }))))); });
   await vi.waitFor(() => expect(document.body.textContent).toContain(expected));
-  return { container, root, calls };
+  return { container, root, calls, requests };
 }
+function pausedAndroid(): DeviceServiceState {
+  const value = state("android");
+  return { ...value, sessions: [], devices: [{ hostId, id: DeviceId.make("R5CT1234"), platform: "android", name: "Pixel 9", version: "15", booted: true, physical: true, transport: "usb", paused: true } as DeviceServiceState["devices"][number]] };
+}
+const resumeButton = (container: HTMLElement) => [...container.querySelectorAll("button")].find((item) => item.textContent === "Resume");
 describe("DevicePanel auth and discovery", () => {
+  it("resumes a paused Android phone from the device list", async () => {
+    const { container, root, requests } = await mount(pausedAndroid(), "Pixel 9");
+    expect(container.textContent).toContain("Paused");
+    await act(async () => { resumeButton(container)!.click(); });
+    const sent = requests.find((request) => request.url.endsWith("/api/device/android/resume"));
+    expect(sent?.init?.method).toBe("POST");
+    expect(JSON.parse(String(sent?.init?.body))).toEqual({ serial: "R5CT1234", hostId: "local" });
+    expect((sent?.init?.headers as Record<string, string>).Authorization).toBe("Bearer test-token");
+    await act(async () => root.unmount());
+  });
+  it.each([
+    ["the host answers ok:false", () => new Response(JSON.stringify({ ok: false, message: "Phone is offline" }), { status: 200 })],
+    ["the request fails", () => new Response(JSON.stringify({ ok: false, code: "device_not_found", message: "Phone is offline" }), { status: 404 })],
+  ])("shows why resuming failed when %s", async (_name, failure) => {
+    const { container, root } = await mount(pausedAndroid(), "Pixel 9", (url) => (url.endsWith("/api/device/android/resume") ? failure() : undefined));
+    await act(async () => { resumeButton(container)!.click(); });
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn't resume Pixel 9"));
+    expect(document.body.textContent).toContain("Phone is offline");
+    await act(async () => root.unmount());
+  });
   it("reopens a dismissed authorization prompt", async () => {
     const { container, root } = await mount(state(), "Action needed on Test phone");
     await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click(); });

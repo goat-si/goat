@@ -5,6 +5,7 @@ import {
   DeviceScreenshotError,
 } from "@goat/client-runtime/device/screenshot";
 import { Button } from "~/components/ui/button";
+import { toastManager } from "~/components/ui/toast";
 import { useWebT } from "~/seam/goat2/device/webI18n";
 import {
   deviceEnvironment,
@@ -50,7 +51,7 @@ export function DeviceWorkspace(props: {
   const [axOverlay, setAxOverlay] = useState(false);
   const [screenshotPending, setScreenshotPending] = useState(false);
   const [screenshotError, setScreenshotError] = useState<string | null>(null);
-  const [physicalPending, setPhysicalPending] = useState<"pause" | "resume" | "takeover" | "enable" | "disconnect" | null>(null);
+  const [physicalPending, setPhysicalPending] = useState<"pause" | "resume" | "androidResume" | "takeover" | "enable" | "disconnect" | null>(null);
   const [physicalError, setPhysicalError] = useState<string | null>(null);
   // A capture always finishes, even if the panel hides or closes meanwhile; the user asked for it.
   const capturing = useRef(false);
@@ -59,6 +60,7 @@ export function DeviceWorkspace(props: {
   const pausePhysical = useAtomCommand(deviceEnvironment.physicalPause, { reportFailure: false });
   const disconnect = useAtomCommand(deviceEnvironment.adbDisconnect, { reportFailure: false });
   const resumePhysical = useAtomCommand(deviceEnvironment.physicalResume, { reportFailure: false });
+  const resumeAndroid = useAtomCommand(deviceEnvironment.androidResume, { reportFailure: false });
   const controlModePhysical = useAtomCommand(deviceEnvironment.physicalControlMode, {
     reportFailure: false,
   });
@@ -74,7 +76,7 @@ export function DeviceWorkspace(props: {
     visible: activeVisible && runsHostCommands,
   });
   const hostControlsError = runsHostCommands ? controls.error : null;
-  const runPhysicalControl = async (action: "pause" | "resume" | "takeover" | "enable" | "disconnect") => {
+  const runPhysicalControl = async (action: "pause" | "resume" | "androidResume" | "takeover" | "enable" | "disconnect") => {
     if (!canConfigure || physicalPending !== null) return;
     setPhysicalPending(action);
     setPhysicalError(null);
@@ -82,6 +84,8 @@ export function DeviceWorkspace(props: {
       const result =
         action === "disconnect"
           ? await disconnect({ environmentId: props.environmentId, input: { address: props.device.id } })
+          : action === "androidResume"
+          ? await resumeAndroid({ environmentId: props.environmentId, input: { serial: props.device.id, hostId: props.device.hostId } })
           : action === "pause"
           ? await pausePhysical({ environmentId: props.environmentId, input: { udid: props.device.id } })
           : action === "resume"
@@ -91,7 +95,12 @@ export function DeviceWorkspace(props: {
                 input: { udid: props.device.id, allowControl: action === "enable" },
               });
       if (result._tag === "Failure") {
-        setPhysicalError(formatEnvironmentQueryError(result.cause));
+        const message = formatEnvironmentQueryError(result.cause);
+        if (action === "androidResume") {
+          toastManager.add({ type: "error", title: t("deviceUi.resumeFailed", { device: props.device.name }), description: message });
+        } else {
+          setPhysicalError(message);
+        }
       }
     } finally {
       setPhysicalPending(null);
@@ -206,8 +215,11 @@ export function DeviceWorkspace(props: {
           </div>
         ) : props.device.physical && props.device.platform === "android" ? (
           <div data-physical-control-bar="" className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-background px-3 text-xs">
-            <span>{t("deviceUi.physical")}{physicalMeta?.transport ? ` · ${physicalMeta.transport === "usb" ? t("settings.deviceSettings.transportUsb") : t("settings.deviceSettings.transportWifi")}` : ""}</span>
-            {physicalMeta?.wirelessAdb ? <Button size="xs" variant="outline" disabled={!canConfigure || physicalPending !== null} onClick={() => void runPhysicalControl("disconnect")}>{t("deviceUi.disconnect")}</Button> : null}
+            <span className="truncate">{t("deviceUi.physical")}{physicalMeta?.transport ? ` · ${physicalMeta.transport === "usb" ? t("settings.deviceSettings.transportUsb") : t("settings.deviceSettings.transportWifi")}` : ""}{physicalMeta?.paused === true ? ` · ${t("settings.deviceSettings.devicePaused")}` : ""}</span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {physicalMeta?.paused === true ? <Button size="xs" variant="outline" disabled={!canConfigure || physicalPending !== null} onClick={() => void runPhysicalControl("androidResume")}>{t("deviceUi.resume")}</Button> : null}
+              {physicalMeta?.wirelessAdb ? <Button size="xs" variant="outline" disabled={!canConfigure || physicalPending !== null} onClick={() => void runPhysicalControl("disconnect")}>{t("deviceUi.disconnect")}</Button> : null}
+            </div>
           </div>
         ) : null}
         {screenshotError || physicalError || (hostControlsError && !toolsOpen) ? (

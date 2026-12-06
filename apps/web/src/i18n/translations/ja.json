@@ -6306,6 +6306,7 @@
   "deviceUi.controlOff": "操作: オフ",
   "deviceUi.pause": "一時停止",
   "deviceUi.resume": "再開",
+  "deviceUi.resumeFailed": "{device} を再開できませんでした",
   "deviceUi.disconnect": "切断",
   "deviceUi.open": "開く",
   "deviceUi.start": "起動",

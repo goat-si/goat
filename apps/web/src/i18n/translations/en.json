@@ -6306,6 +6306,7 @@
   "deviceUi.controlOff": "Control: Off",
   "deviceUi.pause": "Pause",
   "deviceUi.resume": "Resume",
+  "deviceUi.resumeFailed": "Couldn't resume {device}",
   "deviceUi.disconnect": "Disconnect",
   "deviceUi.open": "Open",
   "deviceUi.start": "Start",

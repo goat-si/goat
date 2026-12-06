@@ -34,6 +34,7 @@ import { Dialog } from "~/components/ui/dialog";
 import { WizardPopup } from "~/components/ui/wizard";
 import { Spinner } from "~/components/ui/spinner";
 import { Switch } from "~/components/ui/switch";
+import { toastManager } from "~/components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
 import { focusPanelTerminalAfterClose } from "~/lib/terminalFocus";
@@ -87,6 +88,7 @@ export function DevicePanel(props: {
   const controlMode = useAtomCommand(deviceEnvironment.physicalControlMode, { reportFailure: false });
   const pause = useAtomCommand(deviceEnvironment.physicalPause, { reportFailure: false });
   const resume = useAtomCommand(deviceEnvironment.physicalResume, { reportFailure: false });
+  const resumeAndroid = useAtomCommand(deviceEnvironment.androidResume, { reportFailure: false });
   const canConfigure = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const [runtimeAuthPending, setRuntimeAuthPending] = useState<"resume" | "takeover" | "stop" | null>(null);
   const [runtimeAuthError, setRuntimeAuthError] = useState<string | null>(null);
@@ -582,7 +584,7 @@ export function DevicePanel(props: {
                                   <span className="truncate text-xs text-muted-foreground">
                                     {`${state.hosts.find((host) => host.id === device.hostId)?.label ?? "This machine"} · ${device.version} · ${t(device.booted ? "deviceUi.running" : "deviceUi.stopped")}`}
                                   </span>
-                                  {device.physical ? <span className="inline-flex self-start items-center gap-1 rounded-full border px-2 py-0.5 text-xs">{t("deviceUi.physical")}{meta.transport ? ` · ${meta.transport === "usb" ? "USB" : "Wi-Fi"}` : ""}</span> : null}
+                                  {device.physical ? <span className="inline-flex self-start items-center gap-1 rounded-full border px-2 py-0.5 text-xs">{t("deviceUi.physical")}{meta.transport ? ` · ${meta.transport === "usb" ? "USB" : "Wi-Fi"}` : ""}{device.platform === "android" && meta.paused === true ? ` · ${t("settings.deviceSettings.devicePaused")}` : ""}</span> : null}
                                   <DeviceOwnership
                                     environmentId={environmentId}
                                     threadId={threadId}
@@ -611,6 +613,30 @@ export function DevicePanel(props: {
                                   </div>
                                 ) : (
                                   <>
+                                    {device.physical && device.platform === "android" && meta.paused === true ? (
+                                      <Button
+                                        variant="outline"
+                                        size="sm"
+                                        disabled={!canConfigure || busyRow || physicalPending.has(key)}
+                                        onClick={() =>
+                                          void runPhysicalAction(device, async () => {
+                                            const result = await resumeAndroid({
+                                              environmentId,
+                                              input: { serial: device.id, hostId: device.hostId },
+                                            });
+                                            if (result._tag === "Failure") {
+                                              toastManager.add({
+                                                type: "error",
+                                                title: t("deviceUi.resumeFailed", { device: device.name }),
+                                                description: formatEnvironmentQueryError(result.cause),
+                                              });
+                                            }
+                                          })
+                                        }
+                                      >
+                                        {t("deviceUi.resume")}
+                                      </Button>
+                                    ) : null}
                                     {meta.wirelessAdb ? (
                                       <Button variant="outline" size="sm" disabled={!canConfigure || busyRow || physicalPending.has(key)} onClick={() => void runPhysicalAction(device, async () => { const result = await disconnect({ environmentId, input: { address: device.id } }); if (result._tag === "Failure") setStopError(formatEnvironmentQueryError(result.cause)); })}>{t("deviceUi.disconnect")}</Button>
                                     ) : null}
