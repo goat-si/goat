@@ -4,6 +4,7 @@
 #   "Fast Rust check" (cargo fmt --check, cargo check --locked --all-targets on affected crates + reverse dependents
 #   via scripts/ci-select-rust-crates.py; falls back fail-open to --workspace on root manifest/lockfile/toolchain/CI
 #   changes). Docs/governance-only changes skip both fast code checks; Rust-free UI/mobile/v1 changes skip Rust.
+# * Ready PRs touching pen/** run Pen critical; activated checks must succeed at PR Fast Gate.
 # * Draft PRs (owner or contributor) skip expensive TS/Rust compiles (running only Repo Hygiene + Detect changed areas)
 #   until marked Ready for review (`ready_for_review`) or explicitly opted in via maintainer PR labels (`ci:run`,
 #   `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:mobile`, `ci:pen`, `ci:full`).
@@ -97,6 +98,8 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       # Matches rust-toolchain.toml (channel = "1.95", components = ["rustfmt", "clippy"]).
       # Native deps (rusqlite bundled, zstd-sys, rquickjs-sys, ring) compile via system cc;
@@ -159,6 +162,8 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -257,6 +262,8 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       # Matches go 1.26.0 in pen/go.mod.
       - uses: actions/setup-go@v5
@@ -305,6 +312,8 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       # Reads packageManager ("pnpm@12.14.0") from root package.json.
       - uses: pnpm/action-setup@v4
@@ -389,6 +398,8 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       # Reads packageManager ("pnpm@12.14.0") from root package.json.
       - uses: pnpm/action-setup@v4
@@ -453,6 +464,8 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       # Reads packageManager ("pnpm@12.14.0") from root package.json.
       - uses: pnpm/action-setup@v4
@@ -481,6 +494,11 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Test PR gate policy
+        run: bash scripts/test-ci-pr-gate.sh
 
       - name: Reject *.dSYM bundles
         shell: bash
@@ -579,6 +597,7 @@ jobs:
       pr_web: ${{ steps.detect.outputs.pr_web }}
       pr_mobile: ${{ steps.detect.outputs.pr_mobile }}
       pr_pen: ${{ steps.detect.outputs.pr_pen }}
+      pen_changed: ${{ steps.detect.outputs.pen_changed }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -601,7 +620,10 @@ jobs:
           HAS_CI_FULL: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         run: |
           set -euo pipefail
+          pen_changed="false"
           emit_outputs() {
+            local pr_pen="$HAS_CI_PEN"
+            if [ "$IS_DRAFT" != "true" ] && [ "$pen_changed" = "true" ]; then pr_pen="true"; fi
             {
               echo "mode=$1"
               echo "ts=$2"
@@ -612,24 +634,22 @@ jobs:
               echo "pr_rust_clippy=$HAS_CI_RUST_FULL"
               echo "pr_web=$HAS_CI_WEB"
               echo "pr_mobile=$HAS_CI_MOBILE"
-              echo "pr_pen=$HAS_CI_PEN"
+              echo "pr_pen=$pr_pen"
+              echo "pen_changed=$pen_changed"
             } >> "$GITHUB_OUTPUT"
             echo "changes: mode=$1 ts=$2 rust=$3 rust_full=$HAS_CI_RUST_FULL rust_deps=$4 opt-in(rust_test=$HAS_CI_RUST_TEST clippy=$HAS_CI_RUST_FULL web=$HAS_CI_WEB mobile=$HAS_CI_MOBILE pen=$HAS_CI_PEN)"
           }
 
           fail_open() {
             echo "changes: $1 -> running both fast checks (fail-open)"
+            pen_changed="true"
+            if [ "$EVENT_NAME" = "pull_request" ] && [ "$IS_DRAFT" = "true" ] && [ "$HAS_CI_RUN" != "true" ] && [ "$HAS_CI_FULL" != "true" ] && [ "$HAS_CI_RUST_FULL" != "true" ]; then
+              emit_outputs "draft-skip" "false" "false" "false"
+              exit 0
+            fi
             emit_outputs "fail-open" "true" "true" "true"
             exit 0
           }
-
-          # Draft PRs skip default TS/Rust compiles unless explicitly opted in via ci:run, ci:rust-full, or ci:full.
-          # Individual slice labels (ci:rust-test, ci:web, ci:mobile, ci:pen) still work standalone on a Draft PR!
-          if [ "$EVENT_NAME" = "pull_request" ] && [ "$IS_DRAFT" = "true" ] && \
-             [ "$HAS_CI_RUN" != "true" ] && [ "$HAS_CI_FULL" != "true" ] && [ "$HAS_CI_RUST_FULL" != "true" ]; then
-            emit_outputs "draft-skip" "false" "false" "false"
-            exit 0
-          fi
 
           diff_files=""
           if [ "$EVENT_NAME" = "pull_request" ]; then
@@ -666,6 +686,7 @@ jobs:
           rust_deps_changed="false"
           while IFS= read -r path; do
             [ -n "$path" ] || continue
+            [[ "$path" = pen/* ]] && pen_changed="true"
             if ! [[ "$path" =~ $docs_only_re ]]; then
               need_ts="true"
             fi
@@ -676,6 +697,14 @@ jobs:
               rust_deps_changed="true"
             fi
           done <<< "$diff_files"
+
+          # Draft PRs skip default TS/Rust compiles unless explicitly opted in via ci:run, ci:rust-full, or ci:full.
+          # Individual slice labels (ci:rust-test, ci:web, ci:mobile, ci:pen) still work standalone on a Draft PR!
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$IS_DRAFT" = "true" ] && \
+             [ "$HAS_CI_RUN" != "true" ] && [ "$HAS_CI_FULL" != "true" ] && [ "$HAS_CI_RUST_FULL" != "true" ]; then
+            emit_outputs "draft-skip" "false" "false" "false"
+            exit 0
+          fi
 
           if [ "$HAS_CI_RUST_FULL" = "true" ]; then
             need_rust="true"
@@ -714,6 +743,8 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       # Reads packageManager ("pnpm@12.14.0") from root package.json.
       - uses: pnpm/action-setup@v4
@@ -764,6 +795,7 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           fetch-depth: 2
 
       # Matches rust-toolchain.toml (channel = "1.95", components = ["rustfmt", "clippy"]).
@@ -844,6 +876,8 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -892,6 +926,7 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           fetch-depth: 2
 
       - uses: dtolnay/rust-toolchain@master
@@ -970,6 +1005,8 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -1013,6 +1050,8 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -1067,6 +1106,8 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -1082,7 +1123,7 @@ jobs:
           pnpm --filter @goat/mobile test
 
   pr-pen:
-    name: PR Pen (Go) (opt-in)
+    name: Pen critical
     needs: [changes]
     if: ${{ !failure() && !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.pr_pen == 'true' }}
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
@@ -1106,6 +1147,8 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: pen/go.mod
@@ -1122,6 +1165,7 @@ jobs:
           fi
           go vet ./...
           go test -count=1 ./...
+          go test -race -count=1 ./internal/relay/... ./internal/relayserver/... ./internal/login/... ./internal/mesh/... ./internal/session/...
 
   # Manual small targeted Rust crate slice on any branch (workflow_dispatch lane=rust-crates, crates=a,b).
   # Strictly fail-closed crate validation via scripts/ci-select-rust-crates.py; ignored by lane=full release runs.
@@ -1151,6 +1195,8 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -1213,7 +1259,7 @@ jobs:
           exit "$rc"
 
   # Deadlock-free aggregate PR status check (runs only on pull_request; skipped on push and lane=full).
-  # Accepts success or skipped for conditional PR jobs while rejecting any failure or cancellation.
+  # Activated jobs must succeed; inactive jobs may be skipped.
   ci-pr-gate:
     name: PR Fast Gate
     needs: [hygiene, changes, fast-typescript, fast-rust, pr-rust-test, pr-rust-clippy, pr-web, pr-mobile, pr-pen]
@@ -1221,10 +1267,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Verify PR checks
         shell: bash
         env:
           PR_MODE: ${{ needs.changes.outputs.mode }}
+          A_FAST_TS: ${{ needs.changes.outputs.ts }}
+          A_FAST_RUST: ${{ needs.changes.outputs.rust }}
+          A_PR_RUST_TEST: ${{ needs.changes.outputs.pr_rust_test }}
+          A_PR_RUST_CLIPPY: ${{ needs.changes.outputs.pr_rust_clippy }}
+          A_PR_WEB: ${{ needs.changes.outputs.pr_web }}
+          A_PR_MOBILE: ${{ needs.changes.outputs.pr_mobile }}
+          A_PR_PEN: ${{ needs.changes.outputs.pr_pen }}
           R_HYGIENE: ${{ needs.hygiene.result }}
           R_CHANGES: ${{ needs.changes.result }}
           R_FAST_TS: ${{ needs.fast-typescript.result }}
@@ -1234,22 +1290,4 @@ jobs:
           R_PR_WEB: ${{ needs.pr-web.result }}
           R_PR_MOBILE: ${{ needs.pr-mobile.result }}
           R_PR_PEN: ${{ needs.pr-pen.result }}
-        run: |
-          set -euo pipefail
-          echo "PR Fast Gate (mode=${PR_MODE:-unknown}): hygiene=$R_HYGIENE changes=$R_CHANGES fast-ts=$R_FAST_TS fast-rust=$R_FAST_RUST pr-rust-test=$R_PR_RUST_TEST pr-rust-clippy=$R_PR_RUST_CLIPPY pr-web=$R_PR_WEB pr-mobile=$R_PR_MOBILE pr-pen=$R_PR_PEN"
-          if [ "$R_HYGIENE" != "success" ] || [ "$R_CHANGES" != "success" ]; then
-            echo "ERROR: mandatory PR gate job failed (hygiene=$R_HYGIENE, changes=$R_CHANGES)"
-            exit 1
-          fi
-          for res in "$R_FAST_TS" "$R_FAST_RUST" "$R_PR_RUST_TEST" "$R_PR_RUST_CLIPPY" "$R_PR_WEB" "$R_PR_MOBILE" "$R_PR_PEN"; do
-            case "$res" in
-              success|skipped) ;;
-              *)
-                echo "ERROR: conditional PR job did not succeed (result=$res)"
-                exit 1
-                ;;
-            esac
-          done
-          if [ "$PR_MODE" = "draft-skip" ]; then
-            echo "Draft PR: expensive TS/Rust compiles skipped (add label ci:run or a ci:* slice, or mark Ready for review)."
-          fi
+        run: bash scripts/ci-pr-gate.sh
