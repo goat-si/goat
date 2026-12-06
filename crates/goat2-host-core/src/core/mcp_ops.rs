@@ -33,6 +33,25 @@ use crate::api::{
 use crate::mcp::outbound::MCP_LIST_PAGE_MAX_BYTES;
 use crate::util::new_id;
 
+#[cfg(test)]
+static PROMOTION_RACE_HOOK: std::sync::Mutex<Option<(ThreadId, Box<dyn FnOnce() + Send>)>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
+fn run_promotion_race_hook(child: &ThreadId) {
+    let hook = {
+        let mut slot = PROMOTION_RACE_HOOK.lock().unwrap();
+        if slot.as_ref().is_some_and(|(id, _)| id == child) {
+            slot.take()
+        } else {
+            None
+        }
+    };
+    if let Some((_, hook)) = hook {
+        hook();
+    }
+}
+
 fn mcp_command_key(caller: &Caller, path: &str, id: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(
@@ -2125,14 +2144,15 @@ impl Host {
             signal = promotion => {
                 match signal {
                     Ok(signal) => {
-                        // Serialize the last receive and receiver drop with delivery, so a
-                        // result cannot be consumed by a waiter which is being detached.
-                        let waiters = self.inner.waiters.lock().expect("waiters");
+                        // Reject a sender already removed from the waiter map before checking
+                        // for a result it may have sent. A failed send preserves the wake.
+                        rx.close();
                         match rx.try_recv() {
                             Ok(outcome) => Some(Ok(Ok(outcome))),
                             Err(_) => {
+                                #[cfg(test)]
+                                run_promotion_race_hook(child);
                                 drop(rx);
-                                drop(waiters);
                                 self.prune_waiters(child);
                                 self.detach_wait_mode_child(&caller.run_id, child);
                                 promotion_signal = Some(signal);
@@ -2197,12 +2217,13 @@ impl Host {
             },
             signal = promotion => match signal {
                 Ok(signal) => {
-                    let waiters = self.inner.waiters.lock().expect("waiters");
+                    rx.close();
                     match rx.try_recv() {
                         Ok(outcome) => Some(Ok(Ok(outcome))),
                         Err(_) => {
+                            #[cfg(test)]
+                            run_promotion_race_hook(child);
                             drop(rx);
-                            drop(waiters);
                             self.prune_waiters(child);
                             self.detach_wait_mode_child(&caller.run_id, child);
                             promoted = Some(signal);
@@ -13501,6 +13522,60 @@ mod mcp3b_contract_tests {
 
     fn make_host() -> (tempfile::TempDir, Host, ThreadId, Caller) {
         make_host_with_faults(goat2_thread_store::Faults::default())
+    }
+
+    #[tokio::test]
+    async fn promotion_closes_outcome_receiver_before_late_delivery() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (dir, host, parent, caller) = make_host();
+        let child = make_child(&host, &dir, &parent, "race", None);
+        host.runtime_update(&child, |rt| rt.busy = true);
+        let mut wait = Box::pin(host.wait_child(&caller, &child, Some(10_000)));
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        let sender = host
+            .inner
+            .waiters
+            .lock()
+            .unwrap()
+            .remove(&child)
+            .unwrap()
+            .pop()
+            .unwrap()
+            .tx;
+        let outcome = super::super::ChildOutcome {
+            child_thread_id: child.clone(),
+            child_run_id: None,
+            status: goat2_contracts::ChildResultStatus::Completed,
+            summary: "done".into(),
+            cursor: goat2_contracts::ThreadCursor {
+                epoch: goat2_contracts::Epoch::new("e"),
+                seq: 1,
+            },
+        };
+        let rejected = Arc::new(AtomicBool::new(false));
+        let observed = rejected.clone();
+        *super::PROMOTION_RACE_HOOK.lock().unwrap() = Some((
+            child.clone(),
+            Box::new(move || {
+                observed.store(sender.send(outcome).is_err(), Ordering::SeqCst);
+            }),
+        ));
+        assert_eq!(
+            host.promote_inflight_waits(
+                &parent,
+                &caller.run_id,
+                goat2_contracts::InputId::new("followup")
+            ),
+            1
+        );
+        let SurfaceResult::Ok { value, .. } = wait.await else {
+            panic!("wait failed")
+        };
+        assert_eq!(value["released"], "promoted_to_background");
+        assert!(
+            rejected.load(Ordering::SeqCst),
+            "late outcome must be returned to its sender for fallback delivery"
+        );
     }
 
     #[tokio::test]
