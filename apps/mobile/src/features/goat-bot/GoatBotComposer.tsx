@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { replaceTextSelection } from "@goat/client-runtime/text-paste";
 import type { EnvironmentId } from "@goat/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { Platform, View } from "react-native";
 import Animated, { FadeOut } from "react-native-reanimated";
 
@@ -105,6 +105,13 @@ export function GoatBotComposer(props: {
   } | null>(null);
   // The text this box last emitted, for a selection event that arrives before it has rendered.
   const latestText = useRef<string | null>(null);
+  const renderedText = useRef(props.text);
+  useLayoutEffect(() => {
+    if (renderedText.current !== props.text) {
+      renderedText.current = props.text;
+      latestText.current = null;
+    }
+  }, [props.text]);
   const [focused, setFocused] = useState(false);
   const selection =
     caret !== null && caret.text === props.text
@@ -129,14 +136,13 @@ export function GoatBotComposer(props: {
   const changeText = (next: string) => {
     const at = goatBotCaretAfterEdit(latestText.current ?? props.text, next);
     setCaret({ text: next, start: at, end: at });
-    latestText.current = next;
+    latestText.current = next === props.text ? null : next;
     onChangeText(next);
   };
   const changeSelection = (next: { readonly start: number; readonly end: number }) => {
     // Measured in the text just emitted while it has not rendered yet; otherwise in the box's text,
     // which may have been replaced from outside since this box last emitted.
-    const emitted = latestText.current;
-    const basis = emitted !== null && caret?.text !== emitted ? emitted : props.text;
+    const basis = latestText.current ?? props.text;
     setCaret({ text: basis, start: next.start, end: next.end });
     dictation.onSelectionChange(next);
   };
@@ -144,7 +150,7 @@ export function GoatBotComposer(props: {
     if (trigger === null) return;
     const result = applyGoatBotSuggestion(props.text, trigger, item);
     const placed = { start: result.cursor, end: result.cursor };
-    latestText.current = result.text;
+    latestText.current = result.text === props.text ? null : result.text;
     setCaret({ text: result.text, ...placed });
     onChangeText(result.text);
     dictation.onSelectionChange(placed);

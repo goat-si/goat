@@ -274,6 +274,15 @@ export function runMobileOneHopDemand(
       if (entryId === null && governor.getSnapshot().homeNodeId !== null) {
         governor.setHomeMachine(null);
       }
+      if (wantedPeer === null && probeId !== null) {
+        const governorSnapshot = governor.getSnapshot();
+        if (
+          governorSnapshot.focusedNodeId !== null &&
+          governorSnapshot.directSocket?.nodeId !== peer.nodeId
+        ) {
+          governor.focusMachine(null);
+        }
+      }
       yield* syncMobileRegistryDemandEffect(
         {
           homeEnvironmentId: entryId,

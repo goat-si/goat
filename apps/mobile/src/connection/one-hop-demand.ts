@@ -316,8 +316,6 @@ export function createMobileOneHopDemand(
     setHome: (environmentId) => {
       if (environmentId === shellHomeId) return;
       shellHomeId = environmentId;
-      // Entry selection starts over from Home at the next selectEntry.
-      failover.setCandidates(null, [], nowFn());
       notify();
     },
     setSurface: (patch) => {

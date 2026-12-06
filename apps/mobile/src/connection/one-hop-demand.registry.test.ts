@@ -773,5 +773,117 @@ describe("mobile hub failover through the real registry", () => {
       );
     }),
   );
+
+  it.effect("late shell hydration setHome does not publish activeHubId: null or falsely fail over an already-connected hub (P1-10)", () =>
+    Effect.gen(function* () {
+      const governor = createMobileSocketGovernor();
+      const harness = yield* makeHarness({ targets: FIVE, governor });
+      const demand = createMobileOneHopDemand({ readConfiguredHome: () => env(1) });
+      const observedActiveHubIds: Array<EnvironmentId | null> = [];
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        yield* registry.start;
+        yield* Effect.forkScoped(runMobileOneHopDemand(demand, { governor }));
+        yield* awaitPhase(registry, env(1), (state) => state.phase === "connected");
+        // Hub is already connected and watched before shell hydrates setHome.
+        yield* TestClock.adjust("2 seconds");
+        const unsubscribe = demand.subscribe(() => {
+          observedActiveHubIds.push(demand.hubFailover().activeHubId);
+        });
+        demand.setHome(env(1));
+        unsubscribe();
+        expect(observedActiveHubIds).not.toContain(null);
+        expect(demand.hubFailover().activeHubId).toBe(env(1));
+
+        // Past the 10s failover grace, the already-connected hub must stay active with no failover.
+        yield* TestClock.adjust("30 seconds");
+        expect(demand.hubFailover()).toMatchObject({
+          preferredHubId: env(1),
+          activeHubId: env(1),
+          failedOver: false,
+        });
+        expect(yield* desiredIds(registry, FIVE_IDS)).toEqual([env(1)]);
+        expect(yield* Ref.get(harness.dialed)).toEqual(["node-1"]);
+      }).pipe(
+        Effect.provide(harness.registryLayer),
+        Effect.scoped,
+        Effect.ensuring(Effect.sync(() => governor.dispose())),
+      );
+    }),
+  );
+
+  it.effect("stale governor focusedMachine does not sabotage a 15s failback probe via switch-grace (P1-11)", () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      let governorNowMs = 0;
+      const advanceGovernor = (ms: number) => {
+        governorNowMs += ms;
+        vi.advanceTimersByTime(ms);
+      };
+      const evictions: Array<{ readonly nodeId: string; readonly reason: string }> = [];
+      const demand = createMobileOneHopDemand({
+        ...manualTimers().options,
+        readConfiguredHome: () => env(1),
+        explicitPeersOnly: true,
+      });
+      const state: MobileDemandState = {
+        homeEnvironmentId: null,
+        focusedEnvironmentId: null,
+        focusedNodeId: null,
+      };
+      const governor = createMobileSocketGovernor({
+        now: () => governorNowMs,
+        onSocketEvicted: (info) => {
+          evictions.push({ nodeId: info.nodeId, reason: info.reason });
+          releaseEvictedPeer(info, state, demand);
+        },
+      });
+      const harness = yield* makeHarness({ targets: FIVE, failingNodeIds: ["node-1"], governor });
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        yield* registry.start;
+        yield* Effect.forkScoped(runMobileOneHopDemand(demand, { governor, state }));
+        demand.setHome(env(1));
+        yield* TestClock.adjust(`${HUB_FAILOVER_GRACE_MS + 2_000} millis`);
+        yield* awaitPhase(registry, env(2), (current) => current.phase === "connected");
+        expect(demand.hubFailover().activeHubId).toBe(env(2));
+
+        // Focus another machine, then let idle eviction close directSlot for node-3.
+        governor.focusMachine({ nodeId: "node-3", name: "Machine 3" });
+        demand.requestPeer({ environmentId: env(3), nodeId: null });
+        yield* awaitPhase(registry, env(3), (current) => current.phase === "connected");
+        advanceGovernor(60_000);
+        yield* TestClock.adjust("1 second");
+        expect(demand.activePeer()).toBeNull();
+        // Also simulate stale focus on the standby hub itself (not held in directSlot).
+        governor.focusMachine({ nodeId: "node-2", name: "Machine 2" });
+
+        // Preferred hub wakes up; advance up to just before the probe is due, then tick
+        // governor timers and TestClock in lockstep so a 15s switch-grace armed at t_dial
+        // deterministically kills the probe before HUB_FAILBACK_STABLE_MS (15s after t_conn).
+        harness.failing.delete("node-1");
+        yield* TestClock.adjust(`${HUB_FAILBACK_PROBE_BASE_MS - 5_000} millis`);
+        for (let second = 0; second < 30; second += 1) {
+          advanceGovernor(1_000);
+          yield* TestClock.adjust("1 second");
+        }
+        expect(evictions.filter((e) => e.nodeId === "node-1" && e.reason === "switch-grace")).toEqual([]);
+        expect(demand.hubFailover()).toMatchObject({
+          activeHubId: env(1),
+          failedOver: false,
+          failbackProbeId: null,
+        });
+      }).pipe(
+        Effect.provide(harness.registryLayer),
+        Effect.scoped,
+        Effect.ensuring(
+          Effect.sync(() => {
+            governor.dispose();
+            vi.useRealTimers();
+          }),
+        ),
+      );
+    }),
+  );
 });
 

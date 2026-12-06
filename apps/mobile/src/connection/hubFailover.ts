@@ -179,12 +179,20 @@ export function createHubFailover(options: HubFailoverOptions = {}): HubFailover
 
   const resetAll = () => {
     downSince.clear();
-    healthySince.clear();
     failedUntil.clear();
     consecutiveFailures = 0;
     holdUntil = null;
     reason = null;
     clearProbe();
+  };
+
+  const pruneAbsent = (nextCandidates: ReadonlyArray<HubCandidate>) => {
+    const present = new Set(nextCandidates.map((candidate) => candidate.environmentId));
+    for (const map of [downSince, healthySince, lastHealthyAt, failedUntil]) {
+      for (const environmentId of map.keys()) {
+        if (!present.has(environmentId)) map.delete(environmentId);
+      }
+    }
   };
 
   /** Makes a machine the active hub; one that is not connected must prove itself in the grace. */
@@ -329,6 +337,8 @@ export function createHubFailover(options: HubFailoverOptions = {}): HubFailover
   return {
     setCandidates: (nextPreferredId, nextCandidates, nowMs) =>
       run(nowMs, () => {
+        pruneAbsent(nextCandidates);
+        candidates = nextCandidates;
         if (nextPreferredId !== requestedPreferredId) {
           requestedPreferredId = nextPreferredId;
           resetAll();
@@ -338,7 +348,6 @@ export function createHubFailover(options: HubFailoverOptions = {}): HubFailover
           );
           if (preferred !== undefined) activate(preferred.environmentId, nowMs);
         }
-        candidates = nextCandidates;
       }),
     reportHealth: (environmentId, health, nowMs) =>
       run(nowMs, () => {

@@ -683,3 +683,37 @@ it("offers no suggestions for a selected range, and measures a selection in text
   await act(async () => chat.button("Insert $loop")?.click());
   expect(chat.box()?.value).toBe("Hey $loop there");
 });
+
+it("keeps caret tracking on repeated selection moves after external text replacement and opens / right after sending text ending in / (P1-12)", async () => {
+  const chat = await draw({ triggerSources, onOpenModelSettings: () => {} });
+  // Emit text from the box, then replace text externally (dictation / starter draft).
+  await typeIntoBox("$");
+  await act(async () => voice.input?.onChangeDraftMessage("Hey $dev-d and $lo"));
+  // First selection move places caret after `$dev-d`.
+  await act(async () => editor.props?.onSelectionChange?.({ start: 10, end: 10 }));
+  expect(trayRows(chat.container)).toEqual(["Insert $dev-design"]);
+  // Second selection move in the same externally replaced text must not snap caret to the end (`$lo`).
+  await act(async () => editor.props?.onSelectionChange?.({ start: 10, end: 10 }));
+  expect(trayRows(chat.container)).toEqual(["Insert $dev-design"]);
+  await act(async () => editor.props?.onSelectionChange?.({ start: 2, end: 2 }));
+  expect(tray(chat.container)).toBeNull();
+  await act(async () => editor.props?.onSelectionChange?.({ start: 10, end: 10 }));
+  expect(trayRows(chat.container)).toEqual(["Insert $dev-design"]);
+
+  // Type a message ending in "/", then clear externally as onSend does, then type "/".
+  await typeIntoBox("check /");
+  await act(async () => voice.input?.onChangeDraftMessage(""));
+  expect(chat.box()?.value).toBe("");
+  await act(async () => editor.props?.onChangeText("/"));
+  expect(trayRows(chat.container)).toEqual([
+    "/model, Switch the bot's model",
+    "Insert /review",
+  ]);
+
+  // A selection event arriving in the same turn as onChangeText (before commit) measures in the emitted text.
+  await act(async () => {
+    editor.props?.onChangeText("Hi $dev-d and $lo");
+    editor.props?.onSelectionChange?.({ start: 9, end: 9 });
+  });
+  expect(trayRows(chat.container)).toEqual(["Insert $dev-design"]);
+});
