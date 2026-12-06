@@ -18,6 +18,7 @@ import { UiStore } from '../../../../ui-state/uiState'
 import { buildLiveStreamingScript, makeLongThreadHostDouble, type LiveStreamingStep } from '../../../../../../../packages/v1/client-runtime/src/goat2/testing/longThreadFixture'
 import { delta, quiet, rendererMetrics, until } from './ownerLoadProbe'
 import { frames, longTaskRecorder, startProfile } from './mainThreadProbe'
+import { rememberTimelinePosition } from '../../../components/chat/timelineScrollAnchoring'
 
 vi.setConfig({ testTimeout: 180_000 })
 
@@ -102,6 +103,8 @@ it('measures card-only, full stream, and idle against the same coordinator histo
     const key = 'q21-coordinator-perf-' + phase
     localStorage.removeItem(key)
     localStorage.removeItem(key + '.refused')
+    // Clear any module-level remembered scroll position from an earlier phase sharing the same fixture threadId.
+    rememberTimelinePosition(fixture.log.threadId, { rowId: '', offsetWithinRow: 0, scrollOffset: 0, atEnd: true }, true)
     const realCache = localStorageCache(key)
     let saveRequests = 0
     let cachePagehide: EventListenerOrEventListenerObject | null = null
@@ -142,19 +145,6 @@ it('measures card-only, full stream, and idle against the same coordinator histo
       expect(client.getSnapshot().state.threads[fixture.log.threadId]?.lines.map((l) => l.seq)).toEqual(fixture.log.lines.map((l) => l.seq))
       await until(() => (document.querySelector(`[data-timeline="${fixture.log.threadId}"]`)?.textContent ?? '').includes('Turn 120 summary'))
       await quiet(500)
-      // Prepending 1,213 historical lines via readOlder can leave LegendList slightly off-bottom
-      // under CI runner contention; re-anchor at the end before starting the live stream.
-      const preStreamScroller = document.querySelector<HTMLElement>(`[data-timeline="${fixture.log.threadId}"] .messages-timeline-scroll`)
-      if (preStreamScroller && preStreamScroller.scrollHeight - preStreamScroller.clientHeight - preStreamScroller.scrollTop > 40) {
-        const toEndBtn = document.querySelector<HTMLButtonElement>('button[data-scroll-to-end]')
-        if (toEndBtn) toEndBtn.click()
-        else {
-          preStreamScroller.scrollTop = preStreamScroller.scrollHeight
-          preStreamScroller.dispatchEvent(new Event('scroll', { bubbles: true }))
-        }
-        await until(() => preStreamScroller.scrollHeight - preStreamScroller.clientHeight - preStreamScroller.scrollTop <= 40, 8000)
-        await quiet(300)
-      }
       expect(document.querySelector('[data-v1-undecodable]')).toBeNull()
       // Invoke only this cache's real pagehide flush (not the page event), cancelling its pending timer.
       expect(cachePagehide, 'cache must register its flush listener').not.toBeNull()

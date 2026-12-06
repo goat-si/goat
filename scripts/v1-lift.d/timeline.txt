@@ -149,7 +149,9 @@ apps/web/src/components/chat/threadFind.ts
 apps/web/src/components/chat/useDisclosureReveal.ts
 apps/web/src/components/chat/useSentCallReveal.ts
 apps/web/src/components/chat/useTallEnoughToFold.ts
-adapted:apps/web/src/components/chat/useTimelineEndPin.ts 6e06d32d118b37e53571dcad51bd96f2bdb192fbac4d9413ce8c087e04a907ce  # GOAT 2: harden end-pin follow release via TimelineViewport (b741d5754e5)
+adapted:apps/web/src/components/chat/useTimelineEndPin.ts 26f0b6a052a90fb3ada89aec2055fa38e29f619b5d83fdffd9cf3f86eb8f3cd8  # GOAT 2: harden end-pin follow release via TimelineViewport + viewportHeight clamp guard + reset viewport scroll baseline on LegendList scrollAdjust
+adapted:apps/web/src/components/chat/timelineScrollTarget.ts 36f1e9dca618246558c55a69b52d9d92b3c0af87f24bc359d0b587981d714cfa  # GOAT 2: ignore browser scrollTop clamp when viewport clientHeight grows (composer shrink on turn start)
+adapted:apps/web/src/components/chat/timelineViewport.ts 502909345c032f4058f81701cdce48a2ae9f3c8cbe76bb95e756a60c4d9c0222  # GOAT 2: pass viewportHeight (clientHeight) to upward scroll detector and expose resetScrollBaseline for LegendList scrollAdjust
 apps/web/src/components/chat/useTimelinePositionRestore.ts
 apps/web/src/components/chat/useTimelineRows.ts
 apps/web/src/lib/preserveReadingPosition.ts

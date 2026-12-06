@@ -32,10 +32,28 @@ export function isTimelineScrollTarget(
 }
 
 // Sandboxed iframe gestures are invisible to the parent; only their chained scroll arrives.
-export function createUpwardScrollDetector(initial: { top: number; height: number }) {
+export function createUpwardScrollDetector(initial: {
+  top: number;
+  height: number;
+  viewportHeight?: number;
+}) {
   let baseline = initial;
-  return (next: { top: number; height: number; programmatic?: boolean }) => {
-    if (next.programmatic || next.height < baseline.height || next.top > baseline.top) {
+  return (next: {
+    top: number;
+    height: number;
+    viewportHeight?: number;
+    programmatic?: boolean;
+  }) => {
+    const viewportGrew =
+      typeof next.viewportHeight === "number" &&
+      typeof baseline.viewportHeight === "number" &&
+      next.viewportHeight > baseline.viewportHeight;
+    if (
+      next.programmatic ||
+      next.height < baseline.height ||
+      viewportGrew ||
+      next.top > baseline.top
+    ) {
       baseline = next;
       return false;
     }
@@ -44,7 +62,11 @@ export function createUpwardScrollDetector(initial: { top: number; height: numbe
       return true;
     }
     // A slow scroll can move under a pixel per event; let those moves add up.
-    baseline = { top: baseline.top, height: next.height };
+    baseline = {
+      top: baseline.top,
+      height: next.height,
+      ...(next.viewportHeight !== undefined ? { viewportHeight: next.viewportHeight } : {}),
+    };
     return false;
   };
 }

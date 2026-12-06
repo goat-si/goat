@@ -23,7 +23,7 @@ export function useTimelineEndPin({
 }: {
   readonly listRef: RefObject<LegendListRef | null>;
   readonly scrollNode: HTMLElement | null;
-  readonly viewport?: Pick<TimelineViewport, "onFollowReleased"> | null;
+  readonly viewport?: Pick<TimelineViewport, "onFollowReleased" | "resetScrollBaseline"> | null;
   /** True exactly when the list maintains its end, so every opt-out still applies. */
   readonly enabled: boolean;
   /** Animated follow glides to an end within one viewport; only a lost end jumps. */
@@ -46,6 +46,7 @@ export function useTimelineEndPin({
     const measuredPosition = () => ({
       top: scrollNode.scrollTop,
       height: scrollNode.scrollHeight,
+      viewportHeight: scrollNode.clientHeight,
     });
     let scrolledUp = createUpwardScrollDetector(measuredPosition());
     const onScroll = () => {
@@ -60,6 +61,7 @@ export function useTimelineEndPin({
     const listAdjusted = () =>
       queueMicrotask(() => {
         scrolledUp = createUpwardScrollDetector(measuredPosition());
+        viewport?.resetScrollBaseline?.();
       });
     // The pinned LegendList 3.3.5 emits these signals from ScrollAdjust; its public listener
     // type leaves them out.
