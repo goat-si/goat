@@ -68,6 +68,7 @@ type acctPeer struct {
 	ent       *Entitlement
 	budget    *budget
 	acct      *account
+	quota     *quotaAccount
 	mu        sync.Mutex
 	closed    bool
 	closeCode uint16
@@ -213,12 +214,30 @@ func (s *Server) serveAccountRoom(w http.ResponseWriter, r *http.Request, accoun
 		}
 	}
 
+	// Attach account quota bucket so account-room broadcasts are rate-shaped (FramesPerSec/BytesPerSec),
+	// preventing unmetered ultra accounts from flooding presence frames unshaped.
+	var qa *quotaAccount
+	if s.quotaEnabled() || (ent != nil && ent.EffectiveRateBytesPerSec() > 0) {
+		s.mu.Lock()
+		qa = s.acquireQuotaKeyLocked(billingKey)
+		s.mu.Unlock()
+		if qa != nil {
+			qa.applyEntitlement(ent, s.traffic.clock(), s.Quota)
+			defer func() {
+				s.mu.Lock()
+				s.releaseQuotaLocked(qa)
+				s.mu.Unlock()
+			}()
+		}
+	}
+
 	peer := &acctPeer{
 		ws:      ws,
 		pubKey:  string(signPub),
 		ent:     ent,
 		budget:  k.budget,
 		acct:    acct,
+		quota:   qa,
 		out:     make(chan acctOutMsg, accountRoomPeerQueue),
 		closeCh: make(chan struct{}),
 	}
@@ -329,8 +348,8 @@ func (s *Server) serveAccountRoom(w http.ResponseWriter, r *http.Request, accoun
 			peer.closeWith(CodeTooBig)
 			return
 		}
-		if !s.broadcastAccountRoom(rm, peer, data) {
-			peer.closeWith(wire.CodeOverCap)
+		if code := s.broadcastAccountRoom(rm, peer, data); code != 0 {
+			peer.closeWith(code)
 			return
 		}
 	}
@@ -439,7 +458,10 @@ func (s *Server) leaveAccountRoom(rm *acctRoom, peer *acctPeer) {
 	}
 }
 
-func (s *Server) broadcastAccountRoom(rm *acctRoom, sender *acctPeer, data []byte) bool {
+func (s *Server) broadcastAccountRoom(rm *acctRoom, sender *acctPeer, data []byte) uint16 {
+	if sender.quota != nil && !sender.quota.allowFrame(s.traffic.clock(), len(data), s.Quota) {
+		return wire.CodeCaps
+	}
 	rm.mu.Lock()
 	if len(rm.latest) < maxAccountRoomSnapshots || rm.latest[sender.pubKey].data != nil {
 		if prev, ok := rm.latest[sender.pubKey]; ok && prev.publisher != nil && prev.publisher != sender {
@@ -466,14 +488,14 @@ func (s *Server) broadcastAccountRoom(rm *acctRoom, sender *acctPeer, data []byt
 
 	chargeBytes := len(data) * max(1, len(targets))
 	if !s.chargeAccountRoom(sender, chargeBytes) {
-		return false
+		return wire.CodeOverCap
 	}
 	for _, p := range targets {
 		if !p.send(websocket.MessageBinary, data) {
 			p.closeNow()
 		}
 	}
-	return true
+	return 0
 }
 
 func (s *Server) kickAccountRoomEntitlements(match func(*Entitlement) bool) int {

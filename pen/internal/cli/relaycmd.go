@@ -222,8 +222,10 @@ type serveConfig struct {
 	adminToken       string
 	adminStreamToken string
 	adminReady       func(addr string)
-	// trustProxyCIDRs lists proxy IP prefixes whose CF-Connecting-IP / X-Forwarded-For headers are trusted.
-	trustProxyCIDRs []netip.Prefix
+	// trustProxyCIDRs lists proxy IP prefixes whose X-Forwarded-For (and CF-Connecting-IP when
+	// trustCFConnectingIP is set) headers are trusted.
+	trustProxyCIDRs     []netip.Prefix
+	trustCFConnectingIP bool
 }
 
 func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
@@ -268,7 +270,8 @@ func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
 	fs.StringVar(&c.adminListen, "admin-listen", "", "dedicated admin HTTP listen address for /revocations/* and /owner-slot* (loopback default when --admin-token is set; non-loopback requires --admin-token)")
 	fs.StringVar(&c.adminToken, "admin-token", "", "bearer token for admin endpoints (/revocations/push, /owner-slot*)")
 	fs.StringVar(&c.adminStreamToken, "admin-stream-token", "", "bearer token for GET /revocations/stream (must differ from --admin-token)")
-	fs.StringVar(&trustProxyCIDRs, "trust-proxy-cidrs", "", "comma-separated proxy CIDRs whose CF-Connecting-IP/X-Forwarded-For headers are trusted (empty: ignore proxy headers)")
+	fs.StringVar(&trustProxyCIDRs, "trust-proxy-cidrs", "", "comma-separated proxy CIDRs whose X-Forwarded-For header is trusted (empty: ignore proxy headers)")
+	fs.BoolVar(&c.trustCFConnectingIP, "trust-cf-connecting-ip", false, "honor CF-Connecting-IP header from peers matching --trust-proxy-cidrs (enable only behind Cloudflare)")
 	if err := fs.Parse(args); err != nil {
 		return c, err
 	}
@@ -433,6 +436,7 @@ func serveOn(ctx context.Context, c serveConfig, ln net.Listener, ready func(add
 	rs.Meter = c.meter
 	rs.Quota = c.quota
 	rs.TrustProxyCIDRs = c.trustProxyCIDRs
+	rs.TrustCFConnectingIP = c.trustCFConnectingIP
 	rs.RevocationAdminToken = c.adminToken
 	rs.RevocationStreamToken = c.adminStreamToken
 	var keyStore *entitlementKeyStore

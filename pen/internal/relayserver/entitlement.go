@@ -268,8 +268,13 @@ type EntitlementVerifier struct {
 
 	revokeMu        sync.RWMutex
 	revokedJTIs     map[string]time.Time
-	revokedAccounts map[string]time.Time
-	revokedNodes    map[string]time.Time
+	revokedAccounts map[string]entRevocation
+	revokedNodes    map[string]entRevocation
+}
+
+type entRevocation struct {
+	revokedAt time.Time
+	until     time.Time
 }
 
 func pruneRevocationsLocked(m map[string]time.Time, now time.Time) {
@@ -278,6 +283,26 @@ func pruneRevocationsLocked(m map[string]time.Time, now time.Time) {
 			delete(m, k)
 		}
 	}
+}
+
+func pruneScopedRevocationsLocked(m map[string]entRevocation, now time.Time) {
+	for k, e := range m {
+		if !e.until.IsZero() && !now.Before(e.until) {
+			delete(m, k)
+		}
+	}
+}
+
+func upsertScopedRevocationLocked(m map[string]entRevocation, key string, revokedAt, until time.Time) {
+	if prev, ok := m[key]; ok {
+		if prev.revokedAt.After(revokedAt) {
+			revokedAt = prev.revokedAt
+		}
+		if prev.until.IsZero() || (!until.IsZero() && prev.until.After(until)) {
+			until = prev.until
+		}
+	}
+	m[key] = entRevocation{revokedAt: revokedAt, until: until}
 }
 
 // RevokeJTI marks jti as revoked until until (or indefinitely when until is zero).
@@ -316,18 +341,29 @@ func (v *EntitlementVerifier) RevokeAccount(accountID string, until time.Time) {
 
 // RevokeAccountAt marks accountID as revoked until until (or indefinitely when until is zero) evaluated at now.
 func (v *EntitlementVerifier) RevokeAccountAt(accountID string, until, now time.Time) {
+	v.RevokeAccountBefore(accountID, now, until, now)
+}
+
+// RevokeAccountBefore revokes entitlements for accountID issued at or before revokedAt (or with no iat),
+// active until until (or indefinitely when until is zero). Fresh entitlements with iat > revokedAt are allowed.
+func (v *EntitlementVerifier) RevokeAccountBefore(accountID string, revokedAt, until, now time.Time) {
 	if v == nil || accountID == "" {
 		return
 	}
 	nowUTC := now.UTC()
+	if revokedAt.IsZero() {
+		revokedAt = nowUTC
+	} else {
+		revokedAt = revokedAt.UTC()
+	}
 	v.revokeMu.Lock()
 	defer v.revokeMu.Unlock()
 	if v.revokedAccounts == nil {
-		v.revokedAccounts = map[string]time.Time{}
+		v.revokedAccounts = map[string]entRevocation{}
 	}
-	pruneRevocationsLocked(v.revokedAccounts, nowUTC)
+	pruneScopedRevocationsLocked(v.revokedAccounts, nowUTC)
 	if until.IsZero() || nowUTC.Before(until.UTC()) {
-		v.revokedAccounts[accountID] = until.UTC()
+		upsertScopedRevocationLocked(v.revokedAccounts, accountID, revokedAt, until.UTC())
 	}
 }
 
@@ -341,18 +377,30 @@ func (v *EntitlementVerifier) RevokeNode(nodeID string, until time.Time) {
 
 // RevokeNodeAt marks nodeID as revoked until until (or indefinitely when until is zero) evaluated at now.
 func (v *EntitlementVerifier) RevokeNodeAt(nodeID string, until, now time.Time) {
+	v.RevokeNodeBefore(nodeID, now, until, now)
+}
+
+// RevokeNodeBefore revokes entitlements for nodeID issued at or before revokedAt (or with no iat),
+// active until until (or indefinitely when until is zero). Fresh entitlements minted after re-registration
+// (iat > revokedAt) are allowed immediately without waiting for until.
+func (v *EntitlementVerifier) RevokeNodeBefore(nodeID string, revokedAt, until, now time.Time) {
 	if v == nil || nodeID == "" {
 		return
 	}
 	nowUTC := now.UTC()
+	if revokedAt.IsZero() {
+		revokedAt = nowUTC
+	} else {
+		revokedAt = revokedAt.UTC()
+	}
 	v.revokeMu.Lock()
 	defer v.revokeMu.Unlock()
 	if v.revokedNodes == nil {
-		v.revokedNodes = map[string]time.Time{}
+		v.revokedNodes = map[string]entRevocation{}
 	}
-	pruneRevocationsLocked(v.revokedNodes, nowUTC)
+	pruneScopedRevocationsLocked(v.revokedNodes, nowUTC)
 	if until.IsZero() || nowUTC.Before(until.UTC()) {
-		v.revokedNodes[nodeID] = until.UTC()
+		upsertScopedRevocationLocked(v.revokedNodes, nodeID, revokedAt, until.UTC())
 	}
 }
 
@@ -396,6 +444,34 @@ func (v *EntitlementVerifier) checkRevokedKey(mp *map[string]time.Time, key stri
 	return false
 }
 
+func (v *EntitlementVerifier) checkRevokedScoped(mp *map[string]entRevocation, key string, iat int64, now time.Time) bool {
+	if key == "" {
+		return false
+	}
+	v.revokeMu.RLock()
+	m := *mp
+	entry, ok := m[key]
+	v.revokeMu.RUnlock()
+	if !ok {
+		return false
+	}
+	if !entry.until.IsZero() && !now.Before(entry.until) {
+		v.revokeMu.Lock()
+		if m := *mp; m != nil {
+			if cur, exists := m[key]; exists && !cur.until.IsZero() && !now.Before(cur.until) {
+				delete(m, key)
+			}
+		}
+		v.revokeMu.Unlock()
+		return false
+	}
+	// Fail closed when iat is absent (<= 0); otherwise reject only tokens issued at or before revokedAt.
+	if iat <= 0 {
+		return true
+	}
+	return !time.Unix(iat, 0).UTC().After(entry.revokedAt)
+}
+
 func (v *EntitlementVerifier) isRevokedAt(e *Entitlement, now time.Time) bool {
 	if v == nil || e == nil {
 		return false
@@ -404,10 +480,10 @@ func (v *EntitlementVerifier) isRevokedAt(e *Entitlement, now time.Time) bool {
 	if e.JTI != "" && v.checkRevokedKey(&v.revokedJTIs, e.JTI, nowUTC) {
 		return true
 	}
-	if e.AccountID != "" && v.checkRevokedKey(&v.revokedAccounts, e.AccountID, nowUTC) {
+	if e.AccountID != "" && v.checkRevokedScoped(&v.revokedAccounts, e.AccountID, e.IssuedAt, nowUTC) {
 		return true
 	}
-	if e.NodeID != "" && v.checkRevokedKey(&v.revokedNodes, e.NodeID, nowUTC) {
+	if e.NodeID != "" && v.checkRevokedScoped(&v.revokedNodes, e.NodeID, e.IssuedAt, nowUTC) {
 		return true
 	}
 	if v.IsRevoked != nil && v.IsRevoked(e) {

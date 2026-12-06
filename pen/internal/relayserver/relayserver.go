@@ -186,9 +186,13 @@ type Server struct {
 	RevocationTTL  time.Duration
 	// MaxOwnerSlots bounds the in-memory 1-slot owner lineage registry (0 means DefaultMaxOwnerSlots).
 	MaxOwnerSlots int
-	// TrustProxyCIDRs lists proxy IP prefixes whose CF-Connecting-IP / X-Forwarded-For headers are
-	// trusted when deriving per-source caps (Empty = fail-closed, ignore all proxy headers).
+	// TrustProxyCIDRs lists proxy IP prefixes whose X-Forwarded-For header (and CF-Connecting-IP
+	// when TrustCFConnectingIP is also enabled) is trusted when deriving per-source caps.
+	// Empty = fail-closed, ignore all proxy headers.
 	TrustProxyCIDRs []netip.Prefix
+	// TrustCFConnectingIP gates honoring CF-Connecting-IP from peers matching TrustProxyCIDRs.
+	// Default false so non-Cloudflare reverse proxies cannot have CF-Connecting-IP spoofed.
+	TrustCFConnectingIP bool
 	// DisablePublicAdmin disables /revocations/* and /owner-slot* on ServeHTTP when admin endpoints
 	// are served on a dedicated listener via AdminHandler().
 	DisablePublicAdmin bool
@@ -339,9 +343,10 @@ func (s *Server) isTrustedProxy(addr netip.Addr) bool {
 	return false
 }
 
-// clientSourceKey returns the per-source rate/queue key for r. Proxy headers (CF-Connecting-IP,
-// X-Forwarded-For) are honored ONLY when the TCP peer IP in r.RemoteAddr falls inside
-// s.TrustProxyCIDRs; otherwise they are ignored to prevent IP spoofing.
+// clientSourceKey returns the per-source rate/queue key for r. Proxy headers are honored ONLY
+// when the TCP peer IP in r.RemoteAddr falls inside s.TrustProxyCIDRs; CF-Connecting-IP additionally
+// requires s.TrustCFConnectingIP. Multiple X-Forwarded-For header lines are joined before walking
+// right-to-left so proxy-appended headers cannot be bypassed by client-injected first headers.
 func (s *Server) clientSourceKey(r *http.Request) string {
 	if r == nil {
 		return ""
@@ -353,13 +358,15 @@ func (s *Server) clientSourceKey(r *http.Request) string {
 	if !s.isTrustedProxy(peer) {
 		return addrSourceKey(peer)
 	}
-	if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
-		if addr, err := netip.ParseAddr(cf); err == nil {
-			return addrSourceKey(addr)
+	if s.TrustCFConnectingIP {
+		if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
+			if addr, err := netip.ParseAddr(cf); err == nil {
+				return addrSourceKey(addr)
+			}
 		}
 	}
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
+	if xffVals := r.Header.Values("X-Forwarded-For"); len(xffVals) > 0 {
+		parts := strings.Split(strings.Join(xffVals, ","), ",")
 		var leftmostValid netip.Addr
 		for i := len(parts) - 1; i >= 0; i-- {
 			addr, err := netip.ParseAddr(strings.TrimSpace(parts[i]))
@@ -577,7 +584,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ownerAcct = firstNonEmpty(claims.AccountID, claims.Subject)
 		ownerLineage = claims.OwnerLineageID
 	}
-	if s.IsJWTRevokedAt(jwtJTI, jwtSub, nodeID, jwtIAT) {
+	if (claims != nil || ent == nil) && s.IsJWTRevokedAt(jwtJTI, jwtSub, nodeID, jwtIAT) {
 		http.Error(w, "token revoked", http.StatusUnauthorized)
 		return
 	}
@@ -718,7 +725,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		k.out.wait()
 		return
 	}
-	if s.IsJWTRevokedAt(k.jwtJTI, k.jwtSub, k.nodeID, k.jwtIAT) || (!k.jwtExpiresAt.IsZero() && !k.jwtExpiresAt.After(s.clockNow())) {
+	if ((k.jwtJTI != "" || k.jwtSub != "" || k.ent == nil) && s.IsJWTRevokedAt(k.jwtJTI, k.jwtSub, k.nodeID, k.jwtIAT)) || (!k.jwtExpiresAt.IsZero() && !k.jwtExpiresAt.After(s.clockNow())) {
 		rm.mu.Lock()
 		rm.closeSock(k, CodeRevoked)
 		rm.mu.Unlock()
@@ -1005,30 +1012,58 @@ func (s *Server) RevokeEntitlement(jti string, until time.Time) int {
 }
 
 // RevokeAccountEntitlements revokes accountID in the server's EntitlementVerifier and kicks all
-// active uplinks and account-room connections authenticated for accountID.
+// active uplinks, clients, tunnels and account-room connections authenticated for accountID.
 func (s *Server) RevokeAccountEntitlements(accountID string, until time.Time) int {
+	return s.RevokeAccountEntitlementsBefore(accountID, s.entitlementNow(), until)
+}
+
+// RevokeAccountEntitlementsBefore revokes entitlements for accountID issued at or before revokedAt
+// and kicks matching active sockets.
+func (s *Server) RevokeAccountEntitlementsBefore(accountID string, revokedAt, until time.Time) int {
 	if accountID == "" {
 		return 0
 	}
+	now := s.entitlementNow()
+	if revokedAt.IsZero() {
+		revokedAt = now
+	}
+	revokedAt = revokedAt.UTC()
 	if s.Entitlements != nil {
-		s.Entitlements.RevokeAccountAt(accountID, until, s.entitlementNow())
+		s.Entitlements.RevokeAccountBefore(accountID, revokedAt, until, now)
 	}
 	return s.kickEntitlements(func(ent *Entitlement) bool {
-		return ent != nil && ent.AccountID == accountID
+		if ent == nil || ent.AccountID != accountID {
+			return false
+		}
+		return ent.IssuedAt <= 0 || !time.Unix(ent.IssuedAt, 0).UTC().After(revokedAt)
 	})
 }
 
 // RevokeNodeEntitlements revokes nodeID in the server's EntitlementVerifier and kicks all active
-// uplinks and account-room connections authenticated for nodeID.
+// uplinks, clients, tunnels and account-room connections authenticated for nodeID.
 func (s *Server) RevokeNodeEntitlements(nodeID string, until time.Time) int {
+	return s.RevokeNodeEntitlementsBefore(nodeID, s.entitlementNow(), until)
+}
+
+// RevokeNodeEntitlementsBefore revokes entitlements for nodeID issued at or before revokedAt
+// and kicks matching active sockets.
+func (s *Server) RevokeNodeEntitlementsBefore(nodeID string, revokedAt, until time.Time) int {
 	if nodeID == "" {
 		return 0
 	}
+	now := s.entitlementNow()
+	if revokedAt.IsZero() {
+		revokedAt = now
+	}
+	revokedAt = revokedAt.UTC()
 	if s.Entitlements != nil {
-		s.Entitlements.RevokeNodeAt(nodeID, until, s.entitlementNow())
+		s.Entitlements.RevokeNodeBefore(nodeID, revokedAt, until, now)
 	}
 	return s.kickEntitlements(func(ent *Entitlement) bool {
-		return ent != nil && ent.NodeID == nodeID
+		if ent == nil || ent.NodeID != nodeID {
+			return false
+		}
+		return ent.IssuedAt <= 0 || !time.Unix(ent.IssuedAt, 0).UTC().After(revokedAt)
 	})
 }
 
@@ -1413,15 +1448,16 @@ func (rm *room) acceptUplink(k *sock, origin string) {
 }
 
 // checkClientAccount enforces tenant isolation between an authenticated client/tunnel and the
-// target room's uplink account. Closes k with 4403 (CodeRelayAuth) on mismatch. rm.mu held.
+// target room's uplink account. Returns 4404 (CodeOffline) on cross-tenant mismatch so foreign
+// online nodes are indistinguishable from offline nodes (zero presence oracle). rm.mu held.
 func (rm *room) checkClientAccount(k *sock) bool {
 	if !rm.srv.entitlementRequired() && (k.ent == nil || rm.uplink == nil || rm.uplink.ent == nil) {
 		return true
 	}
 	if rm.uplink == nil || rm.uplink.ent == nil || k.ent == nil || k.ent.AccountID != rm.uplink.ent.AccountID {
 		k.closed = true
-		rm.srv.ended(k, wire.CodeRelayAuth)
-		k.out.close(wire.CodeRelayAuth)
+		rm.srv.ended(k, wire.CodeOffline)
+		k.out.close(wire.CodeOffline)
 		return false
 	}
 	return true

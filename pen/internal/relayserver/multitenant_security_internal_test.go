@@ -52,9 +52,9 @@ func assertWSClosedWith(t *testing.T, baseURL, path string, headers http.Header,
 	}
 }
 
-// EA-M1.4 (1): Cross-account /v1/client/ and /v2/tunnel/ connections are rejected with 4403
-// and never deliver an OPEN frame to the victim node's uplink.
-func TestMultiTenantClientAndTunnelCrossAccountRejected4403(t *testing.T) {
+// EA-M1.4 (1) + P1-M1-1: Cross-account /v1/client/ and /v2/tunnel/ connections close with 4404
+// (identical to offline nodes -> zero presence oracle) and never deliver an OPEN to the victim uplink.
+func TestMultiTenantClientAndTunnelCrossAccountZeroOracle4404(t *testing.T) {
 	pub, priv := genEd25519(t)
 	lv, clk := meterLive(t, 1<<20)
 	lv.s.Entitlements = &EntitlementVerifier{
@@ -66,6 +66,7 @@ func TestMultiTenantClientAndTunnelCrossAccountRejected4403(t *testing.T) {
 	lv.s.EnableV2Tunnel = true
 
 	victimID := newID(t)
+	offlineID := newID(t)
 	peerSameAcctID := newID(t)
 	attackerID := newID(t)
 
@@ -73,7 +74,7 @@ func TestMultiTenantClientAndTunnelCrossAccountRejected4403(t *testing.T) {
 		tok, err := SignEntitlement(priv, "k1", Entitlement{
 			AccountID:    acct,
 			NodeID:       node,
-			Tier:         "early_access",
+			Tier:         "free",
 			RelayAllowed: true,
 			Scopes:       scopes,
 			ExpiresAt:    clk.Now().Add(time.Hour).Unix(),
@@ -85,21 +86,21 @@ func TestMultiTenantClientAndTunnelCrossAccountRejected4403(t *testing.T) {
 		return tok
 	}
 
-	victimTok := sign("acct_alpha", victimID.NodeID(), []string{"relay", "uplink", "client", "control"})
-	sameAcctPeerTok := sign("acct_alpha", peerSameAcctID.NodeID(), []string{"relay", "client", "tunnel", "control"})
-	attackerTok := sign("acct_beta", attackerID.NodeID(), []string{"relay", "client", "tunnel", "control"})
+	victimTok := sign("acct_alpha", victimID.NodeID(), []string{"uplink", "client", "control", "account_room"})
+	sameAcctPeerTok := sign("acct_alpha", peerSameAcctID.NodeID(), []string{"client", "tunnel", "control", "account_room"})
+	attackerTok := sign("acct_beta", attackerID.NodeID(), []string{"client", "tunnel", "control", "account_room"})
 
 	victim := lv.uplinkWithAuth(t, victimID, "Authorization", "Bearer "+victimTok, "")
 
-	// Cross-account client (Authorization: Bearer and X-Pen-Entitlement) -> 4403.
-	assertWSClosedWith(t, lv.url, "/v1/client/"+victimID.NodeID(),
-		http.Header{"Authorization": []string{"Bearer " + attackerTok}}, int(wire.CodeRelayAuth))
-	assertWSClosedWith(t, lv.url, "/v1/client/"+victimID.NodeID(),
-		http.Header{"X-Pen-Entitlement": []string{attackerTok}}, int(wire.CodeRelayAuth))
-
-	// Cross-account /v2/tunnel -> 4403.
-	assertWSClosedWith(t, lv.url, "/v2/tunnel/"+victimID.NodeID(),
-		http.Header{"Authorization": []string{"Bearer " + attackerTok}}, int(wire.CodeRelayAuth))
+	// Cross-account client & tunnel against BOTH online victimID and offline offlineID -> identical 4404!
+	for _, targetID := range []string{victimID.NodeID(), offlineID.NodeID()} {
+		assertWSClosedWith(t, lv.url, "/v1/client/"+targetID,
+			http.Header{"Authorization": []string{"Bearer " + attackerTok}}, int(wire.CodeOffline))
+		assertWSClosedWith(t, lv.url, "/v1/client/"+targetID,
+			http.Header{"X-Pen-Entitlement": []string{attackerTok}}, int(wire.CodeOffline))
+		assertWSClosedWith(t, lv.url, "/v2/tunnel/"+targetID,
+			http.Header{"Authorization": []string{"Bearer " + attackerTok}}, int(wire.CodeOffline))
+	}
 
 	// Same-account peer (different NodeID belonging to acct_alpha) succeeds on /v1/client/ and /v2/tunnel/.
 	cOK, _, err := dialWSRaw(t, lv.url, "/v1/client/"+victimID.NodeID(),
@@ -487,7 +488,53 @@ func TestTrustProxyCIDRsIgnoresUntrustedCFConnectingIPAndXFF(t *testing.T) {
 		})
 	}
 
-	// 2. Trusted proxy CIDR (127.0.0.1/32, ::1/128): distinct CF-Connecting-IP values get distinct buckets,
+	// 2. Trusted non-Cloudflare proxy (TrustCFConnectingIP=false default):
+	//    - CF-Connecting-IP MUST be ignored (cannot spoof per-IP bucket behind nginx/ALB).
+	//    - Multiple X-Forwarded-For header lines are joined before walking right-to-left.
+	lvNoCF := newLive(t, DefaultLimits())
+	lvNoCF.s.MaxPerIP = 1
+	lvNoCF.s.TrustProxyCIDRs = []netip.Prefix{
+		netip.MustParsePrefix("127.0.0.1/32"),
+		netip.MustParsePrefix("::1/128"),
+	}
+	// TrustCFConnectingIP is false by default!
+	idNC1, idNC2, idNC3, idNC4 := newID(t), newID(t), newID(t), newID(t)
+	wsNC1, _, err := dialWSRaw(t, lvNoCF.url, "/v1/node/"+idNC1.NodeID(),
+		http.Header{"CF-Connecting-IP": []string{"198.51.100.10"}})
+	if err != nil {
+		t.Fatalf("non-CF trusted proxy socket 1 failed: %v", err)
+	}
+	defer wsNC1.CloseNow()
+	// Second socket with different spoofed CF-Connecting-IP (no XFF) MUST still map to 127.0.0.1 -> 429!
+	wsNC2, respNC2, err := dialWSRaw(t, lvNoCF.url, "/v1/node/"+idNC2.NodeID(),
+		http.Header{"CF-Connecting-IP": []string{"198.51.100.11"}})
+	if err == nil {
+		wsNC2.CloseNow()
+		t.Fatal("spoofed CF-Connecting-IP honored despite TrustCFConnectingIP=false")
+	}
+	if respNC2 == nil || respNC2.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("spoofed CF-Connecting-IP status = %v (err=%v), want 429", respNC2, err)
+	}
+
+	// Multi-header X-Forwarded-For: header[0] injected by attacker, header[1] appended by trusted proxy.
+	// Joining all X-Forwarded-For lines resolves both to 198.51.100.55 -> 2nd hits MaxPerIP=1 (429)!
+	wsNC3, _, err := dialWSRaw(t, lvNoCF.url, "/v1/node/"+idNC3.NodeID(),
+		http.Header{"X-Forwarded-For": []string{"203.0.113.1", "198.51.100.55"}})
+	if err != nil {
+		t.Fatalf("multi-header XFF socket 1 failed: %v", err)
+	}
+	defer wsNC3.CloseNow()
+	wsNC4, respNC4, err := dialWSRaw(t, lvNoCF.url, "/v1/node/"+idNC4.NodeID(),
+		http.Header{"X-Forwarded-For": []string{"203.0.113.99", "198.51.100.55"}})
+	if err == nil {
+		wsNC4.CloseNow()
+		t.Fatal("multi-header XFF spoof bypassed MaxPerIP")
+	}
+	if respNC4 == nil || respNC4.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("multi-header XFF colliding status = %v (err=%v), want 429", respNC4, err)
+	}
+
+	// 3. Trusted Cloudflare proxy (TrustCFConnectingIP=true): distinct CF-Connecting-IP values get distinct buckets,
 	// while prepended X-Forwarded-For spoofing is defeated by right-to-left traversal.
 	lv := newLive(t, DefaultLimits())
 	lv.s.MaxPerIP = 1
@@ -495,6 +542,7 @@ func TestTrustProxyCIDRsIgnoresUntrustedCFConnectingIPAndXFF(t *testing.T) {
 		netip.MustParsePrefix("127.0.0.1/32"),
 		netip.MustParsePrefix("::1/128"),
 	}
+	lv.s.TrustCFConnectingIP = true
 
 	id1, id2, id3 := newID(t), newID(t), newID(t)
 	ws1, _, err := dialWSRaw(t, lv.url, "/v1/node/"+id1.NodeID(),
@@ -780,5 +828,168 @@ func TestMultiTenantTierAndJWTRateShapingAntiCovertProxy(t *testing.T) {
 	receive(t, cB, 64<<10)
 	if lv.s.QuotaRejects("acct_shaped_ultra") != 0 {
 		t.Fatalf("acct_shaped_ultra rejects = %d, want 0", lv.s.QuotaRejects("acct_shaped_ultra"))
+	}
+}
+
+// P1-SEAM-3a: Revoking a nodeId (e.g. mesh_forget) or accountId kicks active sockets and blocks
+// tokens issued at or before revokedAt, while immediately allowing freshly minted tokens (iat > revokedAt)
+// so forgetting and re-registering a node never suffers a 24-hour lockout.
+func TestMultiTenantForgetRevocationAllowsFreshReregisteredToken(t *testing.T) {
+	pub, priv := genEd25519(t)
+	lv, clk := meterLive(t, 1<<20)
+	lv.s.Now = clk.Now
+	lv.s.Entitlements = &EntitlementVerifier{
+		Keys:   map[string]ed25519.PublicKey{"k1": pub},
+		Issuer: "https://auth.trygoat.ai",
+		Now:    clk.Now,
+	}
+	lv.s.RequireEntitlement = true
+	lv.s.RevocationAdminToken = "seam-admin-tok"
+	adminSrv := httptest.NewServer(lv.s.AdminHandler())
+	t.Cleanup(adminSrv.Close)
+
+	id := newID(t)
+	t0 := clk.Now()
+	oldTok, err := SignEntitlement(priv, "k1", Entitlement{
+		AccountID:    "acct_rereg",
+		NodeID:       id.NodeID(),
+		JTI:          "ent_old_1",
+		Tier:         "free",
+		RelayAllowed: true,
+		Scopes:       []string{"uplink", "client", "control", "account_room"},
+		IssuedAt:     t0.Unix(),
+		ExpiresAt:    t0.Add(time.Hour).Unix(),
+		Issuer:       "https://auth.trygoat.ai",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	nOld := lv.uplinkWithAuth(t, id, "Authorization", "Bearer "+oldTok, "")
+
+	// Advance 10s and push a 24h mesh_forget node revocation via /revocations/push.
+	clk.Add(10 * time.Second)
+	revAt := clk.Now()
+	body, _ := json.Marshal(RevocationEvent{
+		NodeID:    id.NodeID(),
+		Reason:    "mesh_forget",
+		RevokedAt: revAt,
+		ExpiresAt: revAt.Add(24 * time.Hour),
+	})
+	req, _ := http.NewRequest(http.MethodPost, adminSrv.URL+"/revocations/push", bytes.NewReader(body))
+	req.Header.Set(RevocationAuthorizationHeader, "Bearer seam-admin-tok")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("revocations/push = %d, want 200", resp.StatusCode)
+	}
+
+	// Active old uplink is kicked with 4403.
+	select {
+	case err := <-nOld.end:
+		if got := websocket.CloseStatus(err); got != websocket.StatusCode(wire.CodeRelayAuth) {
+			t.Fatalf("forgotten uplink closed %d (%v), want 4403", got, err)
+		}
+	case <-time.After(failsafe):
+		t.Fatal("timed out waiting for forgotten uplink kick")
+	}
+
+	// Reconnecting with oldTok (iat <= revokedAt) MUST fail (403).
+	if ws, resp, err := dialWSRaw(t, lv.url, "/v1/node/"+id.NodeID(),
+		http.Header{"Authorization": []string{"Bearer " + oldTok}}); err == nil {
+		ws.CloseNow()
+		t.Fatal("old pre-forget token accepted after revocation")
+	} else if resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("old token status = %v (err=%v), want 403", resp, err)
+	}
+
+	// User re-registers the same machine 2s later -> freshTok has iat > revokedAt -> MUST succeed immediately!
+	clk.Add(2 * time.Second)
+	freshTok, err := SignEntitlement(priv, "k1", Entitlement{
+		AccountID:    "acct_rereg",
+		NodeID:       id.NodeID(),
+		JTI:          "ent_fresh_2",
+		Tier:         "free",
+		RelayAllowed: true,
+		Scopes:       []string{"uplink", "client", "control", "account_room"},
+		IssuedAt:     clk.Now().Unix(),
+		ExpiresAt:    clk.Now().Add(time.Hour).Unix(),
+		Issuer:       "https://auth.trygoat.ai",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nFresh := lv.uplinkWithAuth(t, id, "Authorization", "Bearer "+freshTok, "")
+	if !lv.s.Online(id.NodeID()) {
+		t.Fatal("re-registered node with fresh token should be online")
+	}
+	nFresh.ws.CloseNow()
+}
+
+// P2-M1-4: Account-room broadcasts enforce Server.Quota (FramesPerSec/BytesPerSec) so unmetered
+// ultra accounts cannot flood account rooms unshaped.
+func TestAccountRoomBroadcastEnforcesQuotaForUltraTier(t *testing.T) {
+	pub, priv := genEd25519(t)
+	lv, clk := meterLive(t, 2000)
+	lv.s.Entitlements = &EntitlementVerifier{
+		Keys:   map[string]ed25519.PublicKey{"k1": pub},
+		Issuer: "https://auth.trygoat.ai",
+		Now:    clk.Now,
+	}
+	lv.s.RequireEntitlement = true
+	lv.s.Quota = Quota{FramesPerSec: 2, BurstFrames: 2}
+
+	const acctID = "acct_ultra_room_quota"
+	tok, err := SignEntitlement(priv, "k1", Entitlement{
+		AccountID:    acctID,
+		Tier:         "ultra",
+		RelayAllowed: true,
+		Scopes:       []string{"client", "control", "account_room", "unmetered"},
+		IssuedAt:     clk.Now().Unix(),
+		ExpiresAt:    clk.Now().Add(time.Hour).Unix(),
+		Issuer:       "https://auth.trygoat.ai",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ws, _, err := dialWSRaw(t, lv.url, "/v1/account-room/"+acctID,
+		http.Header{"Authorization": []string{"Bearer " + tok}})
+	if err != nil {
+		t.Fatalf("account-room dial failed: %v", err)
+	}
+	defer ws.CloseNow()
+
+	ctx, cancel := context.WithTimeout(context.Background(), failsafe)
+	defer cancel()
+	_, ch, err := ws.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerID := newID(t)
+	origin, _ := wire.RelayOrigin(lv.url)
+	sig := ed25519.Sign(peerID.SignPriv, AccountRoomChallengeMessage(origin, acctID, ch))
+	tag := make([]byte, 32)
+	tag[0] = 0x42
+	ans := append(append(append([]byte(nil), peerID.SignPub...), sig...), tag...)
+	if err := ws.Write(ctx, websocket.MessageBinary, ans); err != nil {
+		t.Fatal(err)
+	}
+
+	// First 2 frames consume BurstFrames=2; 3rd immediate burst frame closes 4429!
+	payload := []byte{1, 2, 3, 4, 5, 6, 7, 8}
+	for range 3 {
+		if err := ws.Write(ctx, websocket.MessageBinary, payload); err != nil {
+			break
+		}
+	}
+	if got := readClose(t, ws); got != int(wire.CodeCaps) {
+		t.Fatalf("ultra account-room flood closed %d, want 4429", got)
+	}
+	if st := lv.s.QuotaStats(acctID); st.FrameRejects != 1 {
+		t.Fatalf("ultra account-room quota stats = %+v, want FrameRejects=1", st)
 	}
 }

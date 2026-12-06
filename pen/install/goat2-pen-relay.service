@@ -8,7 +8,7 @@
 #   GOAT2_PEN_RELAY_EXTRA_ARGS      optional multi-tenant flags (e.g. --require-entitlement
 #                                   --entitlement-keys-file=/etc/goat2-pen-relay/jwks.json
 #                                   --entitlement-issuer=https://auth.trygoat.ai
-#                                   --entitlement-audience=wss://relay.trygoat.ai
+#                                   --entitlement-audience=goat2-pen-relay
 #                                   --metered-cap-mib=25600 --meter-state=/var/lib/goat2-pen-relay/meter.json)
 # The ACME cache and meter state live in the service's state directory.
 [Unit]

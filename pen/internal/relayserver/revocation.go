@@ -915,8 +915,8 @@ func (s *Server) revokeJWTWithEvent(ev RevocationEvent) (RevocationEvent, int, e
 
 	// Entitlements are separate from client JWTs and must also be revoked and disconnected.
 	entKicked := s.RevokeEntitlement(norm.JTI, norm.ExpiresAt)
-	entKicked += s.RevokeAccountEntitlements(norm.Subject, norm.ExpiresAt)
-	entKicked += s.RevokeNodeEntitlements(norm.NodeID, norm.ExpiresAt)
+	entKicked += s.RevokeAccountEntitlementsBefore(norm.Subject, norm.RevokedAt, norm.ExpiresAt)
+	entKicked += s.RevokeNodeEntitlementsBefore(norm.NodeID, norm.RevokedAt, norm.ExpiresAt)
 
 	// Kick matching active sockets even if the store is full so live sessions cannot outlive revocation.
 	kicked := s.kickSockets(CodeRevoked, func(k *sock) bool {
@@ -929,6 +929,9 @@ func (s *Server) revokeJWTWithEvent(ev RevocationEvent) (RevocationEvent, int, e
 			}
 		}
 		if norm.NodeID != "" && k.nodeID == norm.NodeID {
+			if k.jwtJTI == "" && k.jwtSub == "" && k.ent != nil && k.ent.IssuedAt > 0 && time.Unix(k.ent.IssuedAt, 0).UTC().After(norm.RevokedAt) {
+				return false
+			}
 			return true
 		}
 		return false

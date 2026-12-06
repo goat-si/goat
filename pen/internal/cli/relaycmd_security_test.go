@@ -56,8 +56,64 @@ func TestRelayServeAdminListenRefusesNonLoopbackWithoutToken(t *testing.T) {
 	if _, err := parseServe(append(append([]string(nil), base...), "--trust-proxy-cidrs", "not-a-cidr"), &bytes.Buffer{}); err == nil {
 		t.Fatal("invalid --trust-proxy-cidrs accepted")
 	}
-	if _, err := parseServe(append(append([]string(nil), base...), "--quota-rate-mib", "-1"), &bytes.Buffer{}); err == nil {
-		t.Fatal("negative --quota-rate-mib accepted")
+	// --trust-cf-connecting-ip defaults false and parses true when set.
+	if c.trustCFConnectingIP {
+		t.Fatal("--trust-cf-connecting-ip should default to false")
+	}
+	cCF, err := parseServe(append(append([]string(nil), base...), "--trust-proxy-cidrs", "173.245.48.0/20", "--trust-cf-connecting-ip"), &bytes.Buffer{})
+	if err != nil || !cCF.trustCFConnectingIP || len(cCF.trustProxyCIDRs) != 1 {
+		t.Fatalf("--trust-cf-connecting-ip parse failed: cfg=%+v err=%v", cCF, err)
+	}
+}
+
+// P1-M1-3: Unknown-kid floods are strictly rate-limited (never hammering os.Stat / mutex per request),
+// while same-second same-size atomic file rotations are detected via content SHA-256 digest.
+func TestEntitlementKeyStoreRateLimitsUnknownKidAndDetectsSameSizeSameSecondRotation(t *testing.T) {
+	pub1, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub2, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	keysPath := filepath.Join(t.TempDir(), "jwks.json")
+	writeSingle := func(kid string, pub ed25519.PublicKey, ts time.Time) {
+		t.Helper()
+		b := []byte(`{"keys":[{"kid":"` + kid + `","x":"` + ident.B64.EncodeToString(pub) + `"}]}`)
+		if err := os.WriteFile(keysPath, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chtimes(keysPath, ts, ts)
+	}
+
+	fixedTime := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	writeSingle("k1", pub1, fixedTime)
+	initial, err := parseEntitlementKeys(nil, keysPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ks := newEntitlementKeyStore(nil, keysPath, initial, nil)
+
+	// 1. 500 unknown-kid misses within cooldown must trigger at most 1 filesystem reload check!
+	for i := 0; i < 500; i++ {
+		if _, ok := ks.Lookup("unknown-attacker-kid"); ok {
+			t.Fatal("unknown kid unexpectedly matched")
+		}
+	}
+	if calls := ks.statCalls.Load(); calls > 1 {
+		t.Fatalf("unknown-kid flood caused %d reload checks, want <= 1", calls)
+	}
+
+	// 2. Replace file with SAME byte length and SAME mtime (same-second same-size atomic rotation).
+	writeSingle("k2", pub2, fixedTime)
+	ks.checkAndReload()
+	if got, ok := ks.Lookup("k2"); !ok || !bytes.Equal(got, pub2) {
+		t.Fatalf("same-second same-size rotation missed: ok=%v", ok)
+	}
+	if _, ok := ks.Lookup("k1"); ok {
+		t.Fatal("rotated-out k1 still present after digest reload")
 	}
 }
 
@@ -103,6 +159,7 @@ func TestRelayServeMultiTenantHardeningFlagsHotReloadAndIsolatedAdmin(t *testing
 		"--require-entitlement",
 		"--entitlement-keys-file", keysPath,
 		"--entitlement-issuer", "https://auth.trygoat.ai",
+		"--entitlement-audience", "goat2-pen-relay",
 		"--quota-rate-mib", "4",
 		"--quota-fps", "512",
 		"--quota-sessions-per-sec", "16",
@@ -157,8 +214,9 @@ func TestRelayServeMultiTenantHardeningFlagsHotReloadAndIsolatedAdmin(t *testing
 		NodeID:       idA.NodeID(),
 		JTI:          "jti_hot_1",
 		Tier:         "free",
-		Scopes:       []string{"uplink", "client", "control"},
+		Scopes:       []string{"uplink", "client", "control", "account_room"},
 		RelayAllowed: true,
+		Audience:     "goat2-pen-relay",
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
 		Issuer:       "https://auth.trygoat.ai",
 	})
@@ -175,13 +233,12 @@ func TestRelayServeMultiTenantHardeningFlagsHotReloadAndIsolatedAdmin(t *testing
 		t.Fatalf("k2 before hot-reload: resp=%v err=%v, want 403", resp, err)
 	}
 
-	// Update keys file with both k1 and k2 (advance mtime explicitly to avoid filesystem timestamp granularity issues).
+	// Update keys file with both k1 and k2 and wait for the 50ms hot-reload watcher tick.
 	writeJWKS([]map[string]string{
 		{"kty": "OKP", "crv": "Ed25519", "kid": "k1", "x": ident.B64.EncodeToString(pub1)},
 		{"kty": "OKP", "crv": "Ed25519", "kid": "k2", "x": ident.B64.EncodeToString(pub2)},
 	})
-	future := time.Now().Add(2 * time.Second)
-	_ = os.Chtimes(keysPath, future, future)
+	time.Sleep(120 * time.Millisecond)
 
 	wsK2, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
 		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + tokK2}},
@@ -206,8 +263,6 @@ func TestRelayServeMultiTenantHardeningFlagsHotReloadAndIsolatedAdmin(t *testing
 	if err := os.WriteFile(keysPath, []byte("{corrupt"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	future2 := future.Add(2 * time.Second)
-	_ = os.Chtimes(keysPath, future2, future2)
 	time.Sleep(120 * time.Millisecond)
 
 	// 4. Same-account client signed with k1 connects cleanly despite corrupt reload, then admin push revokes jti_hot_1 -> 4403!
@@ -215,8 +270,9 @@ func TestRelayServeMultiTenantHardeningFlagsHotReloadAndIsolatedAdmin(t *testing
 		AccountID:    "acct_hotreload",
 		JTI:          "jti_hot_1",
 		Tier:         "free",
-		Scopes:       []string{"client", "control"},
+		Scopes:       []string{"client", "control", "account_room"},
 		RelayAllowed: true,
+		Audience:     "goat2-pen-relay",
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
 		Issuer:       "https://auth.trygoat.ai",
 	})

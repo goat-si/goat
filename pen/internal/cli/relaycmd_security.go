@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math"
@@ -21,40 +22,48 @@ const (
 	defaultAdminListen       = "127.0.0.1:9090"
 	defaultKeyReloadInterval = 2 * time.Second
 	minKeyStatInterval       = 250 * time.Millisecond
+	unknownKeyReloadCooldown = time.Second
 )
 
 // entitlementKeyStore serves trusted Ed25519 entitlement public keys lock-free on the hot path
-// and hot-reloads --entitlement-keys-file on mtime/size changes or SIGHUP without dropping prior
-// valid keys if a reload encounters a malformed or transiently unreadable file.
+// and hot-reloads --entitlement-keys-file on content digest changes (catching same-second,
+// same-size atomic rotations) or SIGHUP without dropping prior valid keys on corrupt files.
+// Unknown-kid misses are strictly rate-limited (1/sec) so unauthenticated floods cannot DoS
+// mutex/stat paths.
 type entitlementKeyStore struct {
-	staticFlags []string
-	keysFile    string
-	logf        func(format string, args ...any)
+	staticFlags     []string
+	keysFile        string
+	logf            func(format string, args ...any)
+	unknownCooldown time.Duration
 
-	keys atomic.Pointer[map[string]ed25519.PublicKey]
+	keys                  atomic.Pointer[map[string]ed25519.PublicKey]
+	lastStatNano          atomic.Int64
+	lastUnknownReloadNano atomic.Int64
+	statCalls             atomic.Int64 // observability for rate-limit tests
 
-	mu       sync.Mutex
-	lastMod  time.Time
-	lastSize int64
-	lastStat time.Time
+	mu         sync.Mutex
+	lastDigest [32]byte
+	hasDigest  bool
 }
 
 func newEntitlementKeyStore(flags []string, keysFile string, initial map[string]ed25519.PublicKey, logf func(string, ...any)) *entitlementKeyStore {
 	s := &entitlementKeyStore{
-		staticFlags: append([]string(nil), flags...),
-		keysFile:    keysFile,
-		logf:        logf,
+		staticFlags:     append([]string(nil), flags...),
+		keysFile:        keysFile,
+		logf:            logf,
+		unknownCooldown: unknownKeyReloadCooldown,
 	}
 	cp := make(map[string]ed25519.PublicKey, len(initial))
 	for k, v := range initial {
 		cp[k] = append(ed25519.PublicKey(nil), v...)
 	}
 	s.keys.Store(&cp)
+	now := time.Now().UnixNano()
+	s.lastStatNano.Store(now)
 	if keysFile != "" {
-		if fi, err := os.Stat(keysFile); err == nil {
-			s.lastMod = fi.ModTime()
-			s.lastSize = fi.Size()
-			s.lastStat = time.Now()
+		if raw, err := os.ReadFile(keysFile); err == nil {
+			s.lastDigest = sha256.Sum256(raw)
+			s.hasDigest = true
 		}
 	}
 	return s
@@ -63,71 +72,87 @@ func newEntitlementKeyStore(flags []string, keysFile string, initial map[string]
 func (s *entitlementKeyStore) Lookup(kid string) (ed25519.PublicKey, bool) {
 	if m := s.keys.Load(); m != nil {
 		if pub, ok := (*m)[kid]; ok {
+			// Truly lock-free hot path: never touch s.mu or filesystem until minKeyStatInterval elapses.
 			if s.keysFile != "" {
-				s.maybeReload(false)
-				if updated := s.keys.Load(); updated != nil {
-					pub2, ok2 := (*updated)[kid]
-					return pub2, ok2
+				now := time.Now().UnixNano()
+				prev := s.lastStatNano.Load()
+				if now-prev >= int64(minKeyStatInterval) && s.lastStatNano.CompareAndSwap(prev, now) {
+					s.checkAndReload()
+					if updated := s.keys.Load(); updated != nil {
+						pub2, ok2 := (*updated)[kid]
+						return pub2, ok2
+					}
 				}
 			}
 			return pub, true
 		}
 	}
+	// Rate-limit unknown-kid misses so unauthenticated unknown-kid floods cannot serialize s.mu or os.Stat.
 	if s.keysFile != "" {
-		s.maybeReload(true)
-		if m := s.keys.Load(); m != nil {
-			pub, ok := (*m)[kid]
-			return pub, ok
+		now := time.Now().UnixNano()
+		prev := s.lastUnknownReloadNano.Load()
+		cooldown := s.unknownCooldown
+		if cooldown <= 0 {
+			cooldown = unknownKeyReloadCooldown
+		}
+		if now-prev >= int64(cooldown) && s.lastUnknownReloadNano.CompareAndSwap(prev, now) {
+			s.lastStatNano.Store(now)
+			s.checkAndReload()
+			if m := s.keys.Load(); m != nil {
+				pub, ok := (*m)[kid]
+				return pub, ok
+			}
 		}
 	}
 	return nil, false
 }
 
-func (s *entitlementKeyStore) maybeReload(forceStat bool) {
+func (s *entitlementKeyStore) checkAndReload() {
 	if s.keysFile == "" {
 		return
 	}
+	s.statCalls.Add(1)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := time.Now()
-	if !forceStat && now.Sub(s.lastStat) < minKeyStatInterval {
-		return
-	}
-	s.lastStat = now
-	fi, err := os.Stat(s.keysFile)
+	raw, err := os.ReadFile(s.keysFile)
 	if err != nil {
 		return
 	}
-	if fi.ModTime().Equal(s.lastMod) && fi.Size() == s.lastSize {
+	sum := sha256.Sum256(raw)
+	if s.hasDigest && sum == s.lastDigest {
 		return
 	}
-	if err := s.reloadLocked(fi); err != nil && s.logf != nil {
-		s.logf("goat2-pen relay: entitlement keys hot-reload failed (keeping previous keys): %v\n", err)
+	parsed, err := parseEntitlementKeys(s.staticFlags, s.keysFile)
+	if err != nil {
+		if s.logf != nil {
+			s.logf("goat2-pen relay: entitlement keys hot-reload failed (keeping previous keys): %v\n", err)
+		}
+		return
 	}
+	s.keys.Store(&parsed)
+	s.lastDigest = sum
+	s.hasDigest = true
 }
 
 func (s *entitlementKeyStore) Reload() error {
 	if s.keysFile == "" {
 		return nil
 	}
+	s.statCalls.Add(1)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	fi, err := os.Stat(s.keysFile)
+	raw, err := os.ReadFile(s.keysFile)
 	if err != nil {
 		return err
 	}
-	return s.reloadLocked(fi)
-}
-
-func (s *entitlementKeyStore) reloadLocked(fi os.FileInfo) error {
 	parsed, err := parseEntitlementKeys(s.staticFlags, s.keysFile)
 	if err != nil {
 		return err
 	}
 	s.keys.Store(&parsed)
-	s.lastMod = fi.ModTime()
-	s.lastSize = fi.Size()
-	s.lastStat = time.Now()
+	s.lastDigest = sha256.Sum256(raw)
+	s.hasDigest = true
+	s.lastStatNano.Store(time.Now().UnixNano())
 	return nil
 }
 
@@ -151,7 +176,8 @@ func (s *entitlementKeyStore) Watch(ctx context.Context, interval time.Duration)
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				s.maybeReload(true)
+				s.lastStatNano.Store(time.Now().UnixNano())
+				s.checkAndReload()
 			}
 		}
 	}()
