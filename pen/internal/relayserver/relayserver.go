@@ -1676,7 +1676,7 @@ func (rm *room) authenticate(k *sock, answer []byte) {
 	rm.srv.mu.Lock()
 	rm.srv.authedLocked(k)
 	rm.srv.bindRoomAccountLocked(rm, k.ent)
-	rm.srv.bindRoomQuotaLocked(rm)
+	rm.srv.bindRoomQuotaLocked(rm, k.ent)
 	rm.srv.mu.Unlock()
 	rm.uplink = k
 	if f := rm.srv.Hooks.OnUplink; f != nil {

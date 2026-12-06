@@ -112,24 +112,26 @@ func validEntitlementScope(s string) bool {
 // Entitlement is the verified payload of an Ed25519-signed compact JWS (alg="EdDSA") granting
 // relay access and per-account metering limits.
 type Entitlement struct {
-	AccountID    string   `json:"accountId,omitempty"`
-	Sub          string   `json:"sub,omitempty"`
-	JTI          string   `json:"jti,omitempty"`
-	Room         string   `json:"room,omitempty"`
-	Scopes       []string `json:"scopes,omitempty"`
-	VM           string   `json:"vm,omitempty"`
-	Tier         string   `json:"tier,omitempty"`
-	CapBytes     uint64   `json:"capBytes,omitempty"`
-	ControlRate  float64  `json:"controlRate,omitempty"`
-	ControlBurst float64  `json:"controlBurst,omitempty"`
-	RelayAllowed bool     `json:"relayAllowed"`
-	NodeID       string   `json:"nodeId,omitempty"`
-	Audience     string   `json:"aud,omitempty"`
-	IssuedAt     int64    `json:"iat,omitempty"`
-	NotBefore    int64    `json:"nbf,omitempty"`
-	ExpiresAt    int64    `json:"exp"`
-	Issuer       string   `json:"iss,omitempty"`
-	KeyID        string   `json:"-"`
+	AccountID          string   `json:"accountId,omitempty"`
+	Sub                string   `json:"sub,omitempty"`
+	JTI                string   `json:"jti,omitempty"`
+	Room               string   `json:"room,omitempty"`
+	Scopes             []string `json:"scopes,omitempty"`
+	VM                 string   `json:"vm,omitempty"`
+	Tier               string   `json:"tier,omitempty"`
+	CapBytes           uint64   `json:"capBytes,omitempty"`
+	ControlRate        float64  `json:"controlRate,omitempty"`
+	ControlBurst       float64  `json:"controlBurst,omitempty"`
+	MaxRateBytesPerSec float64  `json:"maxRateBytesPerSec,omitempty"`
+	MaxRateMiBS        float64  `json:"maxRateMiBs,omitempty"`
+	RelayAllowed       bool     `json:"relayAllowed"`
+	NodeID             string   `json:"nodeId,omitempty"`
+	Audience           string   `json:"aud,omitempty"`
+	IssuedAt           int64    `json:"iat,omitempty"`
+	NotBefore          int64    `json:"nbf,omitempty"`
+	ExpiresAt          int64    `json:"exp"`
+	Issuer             string   `json:"iss,omitempty"`
+	KeyID              string   `json:"-"`
 }
 
 // CanRelay reports whether this entitlement authorizes relay uplinks.
@@ -206,6 +208,36 @@ func (e *Entitlement) IsUnmetered() bool {
 		return false
 	}
 	return strings.EqualFold(e.Tier, "ultra") || e.HasScope("unmetered")
+}
+
+// TierDefaultBytesPerSec returns the default anti-covert-proxy sustained byte rate for tier
+// (free: 2 MiB/s, pro: 8 MiB/s, ultra: 16 MiB/s), or 0 when tier has no built-in rate default.
+func TierDefaultBytesPerSec(tier string) float64 {
+	switch strings.ToLower(strings.TrimSpace(tier)) {
+	case "free":
+		return 2 << 20
+	case "pro":
+		return 8 << 20
+	case "ultra":
+		return 16 << 20
+	default:
+		return 0
+	}
+}
+
+// EffectiveRateBytesPerSec returns the per-account sustained byte rate limit from explicit JWT
+// claims (maxRateBytesPerSec or maxRateMiBs), falling back to TierDefaultBytesPerSec(e.Tier).
+func (e *Entitlement) EffectiveRateBytesPerSec() float64 {
+	if e == nil {
+		return 0
+	}
+	if e.MaxRateBytesPerSec > 0 {
+		return e.MaxRateBytesPerSec
+	}
+	if e.MaxRateMiBS > 0 {
+		return e.MaxRateMiBS * float64(1<<20)
+	}
+	return TierDefaultBytesPerSec(e.Tier)
 }
 
 type jwsHeader struct {
@@ -551,6 +583,12 @@ func (v *EntitlementVerifier) VerifyAt(token string, now time.Time) (*Entitlemen
 	}
 	if math.IsNaN(e.ControlBurst) || math.IsInf(e.ControlBurst, 0) || e.ControlBurst < 0 {
 		return nil, fmt.Errorf("%w: invalid controlBurst", ErrEntitlementMalformed)
+	}
+	if math.IsNaN(e.MaxRateBytesPerSec) || math.IsInf(e.MaxRateBytesPerSec, 0) || e.MaxRateBytesPerSec < 0 {
+		return nil, fmt.Errorf("%w: invalid maxRateBytesPerSec", ErrEntitlementMalformed)
+	}
+	if math.IsNaN(e.MaxRateMiBS) || math.IsInf(e.MaxRateMiBS, 0) || e.MaxRateMiBS < 0 {
+		return nil, fmt.Errorf("%w: invalid maxRateMiBs", ErrEntitlementMalformed)
 	}
 
 	e.KeyID = hdr.Kid

@@ -33,7 +33,11 @@ func dialWSRaw(t *testing.T, baseURL, pathAndQuery string, headers http.Header) 
 	if len(headers) > 0 {
 		opts = &websocket.DialOptions{HTTPHeader: headers}
 	}
-	return websocket.Dial(ctx, u, opts)
+	ws, resp, err := websocket.Dial(ctx, u, opts)
+	if err == nil && ws != nil {
+		ws.SetReadLimit(MessageMax + 64)
+	}
+	return ws, resp, err
 }
 
 func assertWSClosedWith(t *testing.T, baseURL, path string, headers http.Header, wantCode int) {
@@ -632,30 +636,30 @@ func TestMultiTenantUltraUnmeteredBypasses4430WhileFreeHitsCapAndProxyScopePrese
 	unmeteredID := newID(t)
 
 	freeTok := sign("acct_free_tier", freeID.NodeID(), "free", []string{"uplink", "client", "control"})
-	ultraTok := sign("acct_ultra_tier", ultraID.NodeID(), "ultra", []string{"uplink", "client", "control", "proxy"})
+	ultraTok := sign("acct_ultra_tier", ultraID.NodeID(), "ultra", []string{"uplink", "client", "control"})
 	unmeteredTok := sign("acct_unmetered_scope", unmeteredID.NodeID(), "pro", []string{"uplink", "client", "control", "unmetered"})
 
-	// Verify proxy and unmetered helpers directly on verified entitlements.
+	// Verify tier defaults and anti-covert-proxy posture (no "proxy" scope granted by default on any tier).
 	freeEnt, err := lv.s.Entitlements.Verify(freeTok)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if freeEnt.HasProxyScope() || freeEnt.IsUnmetered() {
-		t.Fatalf("free entitlement unexpected flags: proxy=%v unmetered=%v", freeEnt.HasProxyScope(), freeEnt.IsUnmetered())
+	if freeEnt.HasProxyScope() || freeEnt.IsUnmetered() || freeEnt.EffectiveRateBytesPerSec() != 2<<20 {
+		t.Fatalf("free entitlement unexpected flags: proxy=%v unmetered=%v rate=%v", freeEnt.HasProxyScope(), freeEnt.IsUnmetered(), freeEnt.EffectiveRateBytesPerSec())
 	}
 	ultraEnt, err := lv.s.Entitlements.Verify(ultraTok)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !ultraEnt.HasProxyScope() || !ultraEnt.IsUnmetered() {
-		t.Fatalf("ultra entitlement missing flags: proxy=%v unmetered=%v", ultraEnt.HasProxyScope(), ultraEnt.IsUnmetered())
+	if ultraEnt.HasProxyScope() || !ultraEnt.IsUnmetered() || ultraEnt.EffectiveRateBytesPerSec() != 16<<20 {
+		t.Fatalf("ultra entitlement unexpected flags: proxy=%v unmetered=%v rate=%v", ultraEnt.HasProxyScope(), ultraEnt.IsUnmetered(), ultraEnt.EffectiveRateBytesPerSec())
 	}
 	unmEnt, err := lv.s.Entitlements.Verify(unmeteredTok)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if unmEnt.HasProxyScope() || !unmEnt.IsUnmetered() {
-		t.Fatalf("unmetered pro entitlement unexpected flags: proxy=%v unmetered=%v", unmEnt.HasProxyScope(), unmEnt.IsUnmetered())
+	if unmEnt.HasProxyScope() || !unmEnt.IsUnmetered() || unmEnt.EffectiveRateBytesPerSec() != 8<<20 {
+		t.Fatalf("unmetered pro entitlement unexpected flags: proxy=%v unmetered=%v rate=%v", unmEnt.HasProxyScope(), unmEnt.IsUnmetered(), unmEnt.EffectiveRateBytesPerSec())
 	}
 
 	// 1. Free account (CapBytes=0 -> falls back to server default 2000) closes 4430 at 2000 bytes.
@@ -700,5 +704,81 @@ func TestMultiTenantUltraUnmeteredBypasses4430WhileFreeHitsCapAndProxyScopePrese
 		if got := n.nextFrame(t, sid); len(got.Payload) != 512 {
 			t.Fatalf("%s uplink got %d bytes, want 512", tc.name, len(got.Payload))
 		}
+	}
+}
+
+// #110: Anti-covert-proxy per-account JWT & tier rate shaping via quota.go:
+// - Explicit JWT maxRateBytesPerSec / maxRateMiBs shapes per-account burst & sustained throughput (4429).
+// - Higher-tier sibling account is unaffected.
+// - Server Quota.BytesPerSec remains a hard ceiling (JWT cannot raise rate above relay ceiling).
+func TestMultiTenantTierAndJWTRateShapingAntiCovertProxy(t *testing.T) {
+	pub, priv := genEd25519(t)
+	lv, clk := meterLive(t, 1<<30)
+	lv.s.Entitlements = &EntitlementVerifier{
+		Keys:   map[string]ed25519.PublicKey{"k1": pub},
+		Issuer: "https://auth.trygoat.ai",
+		Now:    clk.Now,
+	}
+	lv.s.RequireEntitlement = true
+	// Relay-wide hard ceiling = 16 MiB/s (ultra tier); individual accounts shaped lower via JWT/tier.
+	lv.s.Quota = Quota{BytesPerSec: 16 << 20, BurstBytes: 32 << 20}
+
+	sign := func(acct, node, tier string, maxRateBps float64) string {
+		tok, err := SignEntitlement(priv, "k1", Entitlement{
+			AccountID:          acct,
+			NodeID:             node,
+			Tier:               tier,
+			MaxRateBytesPerSec: maxRateBps,
+			RelayAllowed:       true,
+			Scopes:             []string{"uplink", "client", "control"},
+			ExpiresAt:          clk.Now().Add(time.Hour).Unix(),
+			Issuer:             "https://auth.trygoat.ai",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+
+	// Account A shaped tightly to 500 B/s (burst = 1000 B); Account B is ultra (16 MiB/s).
+	idA, idB := newID(t), newID(t)
+	tokA := sign("acct_shaped_free", idA.NodeID(), "free", 500)
+	tokB := sign("acct_shaped_ultra", idB.NodeID(), "ultra", 0)
+
+	nA := lv.uplinkWithAuth(t, idA, "Authorization", "Bearer "+tokA, "")
+	nB := lv.uplinkWithAuth(t, idB, "Authorization", "Bearer "+tokB, "")
+
+	cA, _, err := dialWSRaw(t, lv.url, "/v1/client/"+idA.NodeID(),
+		http.Header{"Authorization": []string{"Bearer " + tokA}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cA.CloseNow()
+	sidA := nA.nextOpen(t)
+	nA.data(t, sidA, 1000) // consumes full 1000B burst for acct_shaped_free
+	receive(t, cA, 1000)
+
+	// Next 100B exceeds acct_shaped_free's JWT rate cap -> closed 4429 + ByteRejects == 1!
+	send(t, cA, 100)
+	if got := readClose(t, cA); got != int(wire.CodeCaps) {
+		t.Fatalf("rate-shaped account closed %d, want 4429", got)
+	}
+	nA.wantClose(t, sidA, wire.CodeCaps)
+	if st := lv.s.QuotaStats("acct_shaped_free"); st.ByteRejects != 1 {
+		t.Fatalf("acct_shaped_free quota stats = %+v, want ByteRejects=1", st)
+	}
+
+	// Ultra sibling account B moves 64 KiB cleanly with zero rejects.
+	cB, _, err := dialWSRaw(t, lv.url, "/v1/client/"+idB.NodeID(),
+		http.Header{"Authorization": []string{"Bearer " + tokB}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cB.CloseNow()
+	sidB := nB.nextOpen(t)
+	nB.data(t, sidB, 64<<10)
+	receive(t, cB, 64<<10)
+	if lv.s.QuotaRejects("acct_shaped_ultra") != 0 {
+		t.Fatalf("acct_shaped_ultra rejects = %d, want 0", lv.s.QuotaRejects("acct_shaped_ultra"))
 	}
 }
