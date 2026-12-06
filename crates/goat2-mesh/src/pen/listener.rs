@@ -1,7 +1,7 @@
 //! The loopback listener a program registers with its Pen 2 node: every accepted connection is proved
 //! (proof.rs) before anything else reads it, within the program's limits (pen/protocol/CONTRACT.md "Local
-//! delivery", rules for the program): at most 16 connections in the handshake at once, the 17th closed at
-//! accept; after the proof at most 32 live connections per calling node id and 128 in total, extras
+//! delivery", rules for the program): at most 64 connections in the handshake at once, the 65th closed at
+//! accept; after the proof at most 32 live connections per calling node id and 512 in total, extras
 //! closed at once. Ported from v1 `apps/server/src/pen/penHandshake.ts` callers @ 916b5ccc1b2 (v1 ran
 //! the proof per connection without these caps). The idle rule (120 s with no open request and no
 //! WebSocket) needs the HTTP layer and stays with the consumer, which holds the [`Delivery`] for as long
@@ -24,9 +24,9 @@ pub(crate) struct Limits {
 }
 
 const LIMITS: Limits = Limits {
-    handshakes: 16,
+    handshakes: 64,
     per_node: 32,
-    total: 128,
+    total: 512,
 };
 
 /// One proved connection: the caller, the stream, and the caller's bytes that came with line 3. The live

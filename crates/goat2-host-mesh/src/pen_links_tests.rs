@@ -1814,6 +1814,8 @@ async fn reboot_rechecks_coalesce_and_stay_bounded_to_four_concurrent_probes() {
         });
     }
 
+    let remote_links = RemoteLinks::new();
+    let _sub = remote_links.hub().subscribe();
     let pen = PenLinks::with_transport(
         Arc::new(ConcurrencyTrackingTransport {
             in_flight: in_flight.clone(),
@@ -1821,7 +1823,7 @@ async fn reboot_rechecks_coalesce_and_stay_bounded_to_four_concurrent_probes() {
             total_opens: total_opens.clone(),
         }),
         "self".into(),
-        RemoteLinks::new(),
+        remote_links,
         bindings,
         Arc::new(IdentityAlerts::default()),
         None,
@@ -2205,8 +2207,9 @@ async fn every_working_machine_of_a_100_machine_fleet_is_linked_and_idle_ones_ar
     );
 
     // A status that starts showing work wakes the reaper's re-check: reconcile_working links it without any other
-    // reconcile trigger.
+    // reconcile trigger (when a UI/phone subscriber is attached).
     let (pen2, remote_links2) = fleet_of(20);
+    let _sub2 = remote_links2.hub().subscribe();
     report_threads(&pen2, 17, 0, 1);
     pen2.reconcile_working();
     assert_eq!(linked_of(&remote_links2, 20), HashSet::from([17]));
@@ -2305,6 +2308,7 @@ async fn at_100_machines_a_machine_that_starts_work_is_linked_within_one_interva
             .unwrap();
     }
     let remote_links = RemoteLinks::new();
+    let _sub = remote_links.hub().subscribe();
     let pen = PenLinks::with_transport_and_config(
         Arc::new(FleetStatusTransport {
             delay: Duration::from_millis(300),
@@ -2704,10 +2708,12 @@ async fn restarting_probe_worker_releases_aborted_reservations() {
             online: true,
         });
     }
+    let remote_links = RemoteLinks::new();
+    let _sub = remote_links.hub().subscribe();
     let pen = PenLinks::with_transport(
         Arc::new(NeverConnectTransport),
         "self".into(),
-        RemoteLinks::new(),
+        remote_links,
         bindings,
         Arc::new(IdentityAlerts::default()),
         None,
@@ -3042,5 +3048,90 @@ async fn rpc_guard_preserves_own_identity_refusal_but_fences_disabled_result() {
         })
         .await;
     assert!(matches!(result, Err(PeerStatusError::NotFound)));
+    pen.stop();
+}
+
+#[tokio::test(start_paused = true)]
+async fn headless_host_with_zero_subscribers_skips_probes_and_work_links_until_subscribed() {
+    let busy = Arc::new(Mutex::new(HashSet::from([1usize, 2usize])));
+    let dials = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let bindings = Arc::new(Bindings::in_memory());
+    for i in 1..=4 {
+        bindings
+            .check_and_bind(&fleet_dev(i), &fleet_node(i), T)
+            .unwrap();
+    }
+    let remote_links = RemoteLinks::new();
+    let pen = PenLinks::with_transport_and_config(
+        Arc::new(FleetStatusTransport {
+            delay: Duration::from_millis(20),
+            busy: busy.clone(),
+            dials: dials.clone(),
+        }),
+        "self".into(),
+        remote_links.clone(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+        PenLinksConfig::default(),
+    );
+    pen.sync(
+        &(1..=4)
+            .map(|i| SnapshotMember {
+                node_id: fleet_node(i),
+                noise_pub: "k".into(),
+                name: format!("Worker {i}"),
+                online: true,
+            })
+            .collect::<Vec<_>>(),
+    );
+
+    // 1. Headless worker (0 UI/phone subscribers, 0 explicit interest/holds):
+    //    Periodic probe ticks do NOT dial any peer, and even reported running/attention work
+    //    must NOT admit outbound card links.
+    tokio::time::sleep(Duration::from_secs(35)).await;
+    assert_eq!(
+        dials.load(Ordering::SeqCst),
+        0,
+        "headless host with 0 subscribers must not run periodic unlinked probes"
+    );
+    report_threads(&pen, 1, 1, 0);
+    report_threads(&pen, 2, 0, 1);
+    pen.reconcile_working();
+    pen.reconcile_links();
+    assert!(
+        linked_of(&remote_links, 4).is_empty(),
+        "headless host with 0 subscribers must open 0 outbound work links"
+    );
+    assert_eq!(pen.interest_level(&fleet_dev(1)), MachineInterest::Summary);
+    assert_eq!(pen.interest_level(&fleet_dev(2)), MachineInterest::Summary);
+
+    // 2. Once a UI/phone subscriber attaches (subscribe_cards includeRemote), the host wakes,
+    //    links working peers, and runs unlinked probes normally.
+    let sub = remote_links.hub().subscribe();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while linked_of(&remote_links, 4) != HashSet::from([1, 2]) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "host with active subscriber never linked working peers: {:?}",
+            linked_of(&remote_links, 4)
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(pen.interest_level(&fleet_dev(1)), MachineInterest::Visible);
+    assert_eq!(pen.interest_level(&fleet_dev(2)), MachineInterest::Visible);
+    assert!(
+        dials.load(Ordering::SeqCst) > 0,
+        "host with active subscriber must probe unlinked peers"
+    );
+
+    // 3. Dropping the last subscriber returns the host to headless mode and detaches work links.
+    drop(sub);
+    pen.reconcile_working();
+    assert!(
+        linked_of(&remote_links, 4).is_empty(),
+        "dropping last subscriber must detach background work links"
+    );
+    assert_eq!(pen.interest_level(&fleet_dev(1)), MachineInterest::Summary);
     pen.stop();
 }

@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -114,6 +114,10 @@ pub struct PenLinksConfig {
     /// when a UI, thread or host hold wants them).
     pub max_work_links: usize,
     pub idle_evict_after: Duration,
+    /// Client-Gated Star (P0-2): when `true` (default), a headless host with zero active local
+    /// UI/phone subscribers and no explicit machine interest/holds skips periodic unlinked probes
+    /// and F1 work-driven auto-linking so idle workers never form an N*(N-1)*2 full mesh.
+    pub client_gated: bool,
 }
 
 impl Default for PenLinksConfig {
@@ -123,6 +127,7 @@ impl Default for PenLinksConfig {
             max_child_links: DEFAULT_MAX_CHILD_LINKS,
             max_work_links: DEFAULT_MAX_WORK_LINKS,
             idle_evict_after: DEFAULT_IDLE_EVICT_AFTER,
+            client_gated: true,
         }
     }
 }
@@ -697,6 +702,98 @@ impl PeerTransport for PenServiceTransport {
 /// Wake callback called whenever fleet-visible state (members, links, alerts, status) changes.
 pub type ChangeHook = Arc<dyn Fn() + Send + Sync>;
 
+/// Optional predicate reporting whether a non-card UI/phone client (e.g. active paired phone) is
+/// currently attached to this host.
+pub type ActiveClientCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Reference-counted tracker for active paired-phone streams wrapped in [`PeerIo`]; wakes
+/// [`PenLinks`] whenever a phone connects or disconnects so Client-Gated Star stays responsive.
+#[derive(Default)]
+pub struct ActiveClientStreams {
+    count: AtomicUsize,
+    links: Mutex<Option<Weak<PenLinks>>>,
+}
+
+impl ActiveClientStreams {
+    pub fn attach(self: &Arc<Self>, links: &Arc<PenLinks>) {
+        *self.links.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::downgrade(links));
+        let counter = Arc::clone(self);
+        links.set_active_client_check(Some(Arc::new(move || {
+            counter.count.load(Ordering::Relaxed) > 0
+        })));
+        if self.count.load(Ordering::Relaxed) > 0 {
+            links.notify_observer_change();
+        }
+    }
+
+    pub fn track(self: &Arc<Self>, inner: PeerIo) -> PeerIo {
+        self.count.fetch_add(1, Ordering::Relaxed);
+        self.notify();
+        Box::pin(TrackedClientIo {
+            inner,
+            tracker: Arc::clone(self),
+        })
+    }
+
+    fn notify(&self) {
+        if let Some(links) = self
+            .links
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .and_then(Weak::upgrade)
+        {
+            links.notify_observer_change();
+        }
+    }
+}
+
+struct TrackedClientIo {
+    inner: PeerIo,
+    tracker: Arc<ActiveClientStreams>,
+}
+
+impl Drop for TrackedClientIo {
+    fn drop(&mut self) {
+        self.tracker.count.fetch_sub(1, Ordering::Relaxed);
+        self.tracker.notify();
+    }
+}
+
+impl tokio::io::AsyncRead for TrackedClientIo {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        self.inner.as_mut().poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for TrackedClientIo {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        self.inner.as_mut().poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        self.inner.as_mut().poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        self.inner.as_mut().poll_shutdown(cx)
+    }
+}
+
 /// Failure to change a saved machine's enabled state.
 #[derive(Debug)]
 pub enum MachineEnableError {
@@ -997,6 +1094,13 @@ fn status_busy(status: &PeerHostStatus) -> bool {
 }
 
 impl InterestState {
+    fn has_any_interest(&self) -> bool {
+        !self.by_conn.is_empty()
+            || !self.opened_by_conn.is_empty()
+            || !self.host_holds.is_empty()
+            || !self.child_machines.is_empty()
+    }
+
     /// Record an `open_machine` call for `conn_id` on `device_id`.
     fn record_open(&mut self, conn_id: u64, device_id: &str) {
         let opened = self.opened_by_conn.entry(conn_id).or_default();
@@ -1425,6 +1529,8 @@ pub struct PenLinks {
     lru_evictions: AtomicU64,
     /// Live Pen peer capability access table for fail-closed outbound `/mesh/memory` gating.
     peer_access: Mutex<Option<Arc<crate::ws::peer::PeerAccess>>>,
+    /// Optional predicate for additional active local UI/phone clients (e.g. paired phone streams).
+    active_client_check: Mutex<Option<ActiveClientCheck>>,
     reaper_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     unlinked_probe_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pending_rechecks: Mutex<HashMap<String, String>>,
@@ -1435,6 +1541,8 @@ pub struct PenLinks {
     /// `attach_link` calls never race across concurrent UI / phone / snapshot tasks.
     /// Wakes the reaper when a status starts or stops showing running or waiting threads (fleet scale F1).
     work_wake: Arc<tokio::sync::Notify>,
+    /// Bumped whenever an external observer (such as a paired phone) attaches or detaches.
+    observer_tx: watch::Sender<u64>,
     /// The working machines (device ids) the last reconcile linked for; a change re-runs reconcile.
     last_working: Mutex<HashSet<String>>,
     reconcile_lock: Mutex<()>,
@@ -1577,12 +1685,14 @@ impl PenLinks {
             mux_reuses: AtomicU64::new(0),
             lru_evictions: AtomicU64::new(0),
             peer_access: Mutex::new(None),
+            active_client_check: Mutex::new(None),
             reaper_task: Mutex::new(None),
             unlinked_probe_task: Mutex::new(None),
             pending_rechecks: Mutex::new(HashMap::new()),
             active_rechecks: Mutex::new(HashMap::new()),
             probe_wake: Arc::new(tokio::sync::Notify::new()),
             work_wake: Arc::new(tokio::sync::Notify::new()),
+            observer_tx: watch::channel(0u64).0,
             last_working: Mutex::new(HashSet::new()),
             reconcile_lock: Mutex::new(()),
             stopped: AtomicBool::new(false),
@@ -1592,7 +1702,13 @@ impl PenLinks {
                 .idle_evict_after
                 .clamp(Duration::from_millis(25), Duration::from_secs(30));
             let weak = Arc::downgrade(&this);
-            let task = handle.spawn(idle_reaper(weak, interval, Arc::clone(&this.work_wake)));
+            let task = handle.spawn(idle_reaper(
+                weak,
+                interval,
+                Arc::clone(&this.work_wake),
+                this.links.hub().watch_subscribers(),
+                this.observer_tx.subscribe(),
+            ));
             *this.reaper_task.lock().unwrap_or_else(|p| p.into_inner()) = Some(task);
 
             let probe_weak = Arc::downgrade(&this);
@@ -1601,6 +1717,8 @@ impl PenLinks {
                 probe_weak,
                 DEFAULT_UNLINKED_PROBE_INTERVAL,
                 probe_wake,
+                this.links.hub().watch_subscribers(),
+                this.observer_tx.subscribe(),
             ));
             *this
                 .unlinked_probe_task
@@ -1625,8 +1743,61 @@ impl PenLinks {
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let weak = Arc::downgrade(self);
             let wake = Arc::clone(&self.probe_wake);
-            *slot = Some(handle.spawn(unlinked_probe_loop(weak, interval, wake)));
+            *slot = Some(handle.spawn(unlinked_probe_loop(
+                weak,
+                interval,
+                wake,
+                self.links.hub().watch_subscribers(),
+                self.observer_tx.subscribe(),
+            )));
         }
+    }
+
+    /// Register an optional predicate for additional active local UI/phone clients (such as
+    /// paired phone streams managed by `pen_service`).
+    pub fn set_active_client_check(&self, check: Option<ActiveClientCheck>) {
+        *self
+            .active_client_check
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = check;
+    }
+
+    /// Wake client-gated probing and work-link reconciliation after an external client attaches
+    /// or detaches.
+    pub fn notify_observer_change(&self) {
+        self.observer_tx.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    fn has_active_observer_with_interest_flag(&self, has_interest: bool) -> bool {
+        if !self.config.client_gated || has_interest || self.links.hub().subscriber_count() > 0 {
+            return true;
+        }
+        self.active_client_check
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .is_some_and(|check| check())
+    }
+
+    /// Whether this host currently has an active UI/phone subscriber or explicit machine
+    /// interest/hold (Client-Gated Star: returns `false` on idle headless workers).
+    pub fn has_active_observer(&self) -> bool {
+        if !self.config.client_gated || self.links.hub().subscriber_count() > 0 {
+            return true;
+        }
+        if self
+            .active_client_check
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .is_some_and(|check| check())
+        {
+            return true;
+        }
+        self.interests
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .has_any_interest()
     }
 
     /// Telemetry for persistent multiplexed Pen 2 stream reuse and R5 LRU evictions.
@@ -1919,16 +2090,19 @@ impl PenLinks {
     }
 
     /// Observe the current folded interest level for a device id (defaults to `Summary`; a working machine,
-    /// fleet scale F1, reads `Visible`).
+    /// fleet scale F1, reads `Visible` while this host has an active observer).
     pub fn interest_level(&self, device_id: &str) -> MachineInterest {
-        let folded = self
-            .interests
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .folded();
+        let (folded, has_interest) = {
+            let interests = self.interests.lock().unwrap_or_else(|p| p.into_inner());
+            (interests.folded(), interests.has_any_interest())
+        };
         match folded.get(device_id) {
             Some(level) => level.clone(),
-            None if self.device_working(device_id) => MachineInterest::Visible,
+            None if self.has_active_observer_with_interest_flag(has_interest)
+                && self.device_working(device_id) =>
+            {
+                MachineInterest::Visible
+            }
             None => MachineInterest::Summary,
         }
     }
@@ -1953,12 +2127,14 @@ impl PenLinks {
     /// Re-run reconcile when the set of working machines changed since the last one (a status started or stopped
     /// showing running or waiting threads, or a machine's [WORK_GRACE] ran out). Fleet scale F1.
     pub fn reconcile_working(self: &Arc<Self>) {
-        let working: HashSet<String> = {
+        let working: HashSet<String> = if self.has_active_observer() {
             let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
             held.iter()
                 .filter(|(_, m)| self.member_working(m))
                 .filter_map(|(node_id, _)| self.bindings.device_of(node_id))
                 .collect()
+        } else {
+            HashSet::new()
         };
         let changed = *self.last_working.lock().unwrap_or_else(|p| p.into_inner()) != working;
         if changed {
@@ -2240,7 +2416,7 @@ impl PenLinks {
         // queue a coalesced recheck through `unlinked_probe_loop` (capped at 4 concurrent probes,
         // deduplicated per node across rapid flaps); if GOAT has not finished starting yet,
         // periodic sweeps continue retrying automatically.
-        if !recheck_nodes.is_empty() {
+        if !recheck_nodes.is_empty() && self.has_active_observer() {
             {
                 let mut pending = self
                     .pending_rechecks
@@ -3301,7 +3477,10 @@ impl PenLinks {
                 if status_busy(status) {
                     m.last_busy_at = Some(std::time::Instant::now());
                 }
-                if m.working() != was_working && self.config.max_work_links > 0 {
+                if m.working() != was_working
+                    && self.config.max_work_links > 0
+                    && self.has_active_observer()
+                {
                     self.work_wake.notify_one();
                 }
                 m.last_status = Some(status.clone());
@@ -3849,14 +4028,16 @@ impl PenLinks {
         if self.stopped.load(Ordering::SeqCst) {
             return;
         }
-        let (mut folded_by_device, mut priorities, child_ranks) = {
+        let (mut folded_by_device, mut priorities, child_ranks, has_interest) = {
             let interests = self.interests.lock().unwrap_or_else(|p| p.into_inner());
             (
                 interests.folded(),
                 interests.priorities(),
                 interests.child_ranks(),
+                interests.has_any_interest(),
             )
         };
+        let observer_active = self.has_active_observer_with_interest_flag(has_interest);
         let mut wanted_by_node: BTreeMap<String, MachineInterest> = BTreeMap::new();
         let mut to_attach: Vec<(String, SnapshotMember, u64)> = Vec::new();
         let mut to_detach: Vec<String> = Vec::new();
@@ -3866,12 +4047,16 @@ impl PenLinks {
             let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());
 
             // Working machines (a status with running or waiting threads within WORK_GRACE) are wanted like a host
-            // hold even when no UI or thread asks for them, ranked above idle holds (fleet scale F1).
-            let working: HashSet<String> = held
-                .iter()
-                .filter(|(_, m)| self.member_working(m))
-                .filter_map(|(node_id, _)| self.bindings.device_of(node_id))
-                .collect();
+            // hold while this host has an active UI/phone subscriber or explicit interest/hold (fleet scale F1 +
+            // P0-2 Client-Gated Star: headless workers with zero observers open zero background links).
+            let working: HashSet<String> = if observer_active {
+                held.iter()
+                    .filter(|(_, m)| self.member_working(m))
+                    .filter_map(|(node_id, _)| self.bindings.device_of(node_id))
+                    .collect()
+            } else {
+                HashSet::new()
+            };
             for device in &working {
                 folded_by_device
                     .entry(device.clone())
@@ -4048,11 +4233,11 @@ impl PenLinks {
             if self.stopped.load(Ordering::SeqCst) {
                 return 0;
             }
-            let folded_by_device = self
-                .interests
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .folded();
+            let (folded_by_device, has_interest) = {
+                let interests = self.interests.lock().unwrap_or_else(|p| p.into_inner());
+                (interests.folded(), interests.has_any_interest())
+            };
+            let observer_active = self.has_active_observer_with_interest_flag(has_interest);
             let wanted_devices: HashSet<String> = folded_by_device
                 .iter()
                 .filter(|(_, level)| {
@@ -4075,7 +4260,9 @@ impl PenLinks {
                     let Some(device_id) = self.bindings.device_of(node_id) else {
                         continue;
                     };
-                    if wanted_devices.contains(&device_id) || self.member_working(m) {
+                    if wanted_devices.contains(&device_id)
+                        || (observer_active && self.member_working(m))
+                    {
                         continue;
                     }
                     if m.last_activity_at.elapsed() < self.config.idle_evict_after {
@@ -4880,6 +5067,8 @@ async fn idle_reaper(
     links: Weak<PenLinks>,
     interval: Duration,
     work_wake: Arc<tokio::sync::Notify>,
+    mut subscriber_rx: watch::Receiver<u64>,
+    mut observer_rx: watch::Receiver<u64>,
 ) {
     let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -4887,6 +5076,18 @@ async fn idle_reaper(
         let ticked = tokio::select! {
             _ = tick.tick() => true,
             _ = work_wake.notified() => false,
+            res = subscriber_rx.changed() => {
+                if res.is_err() {
+                    return;
+                }
+                false
+            }
+            res = observer_rx.changed() => {
+                if res.is_err() {
+                    return;
+                }
+                false
+            }
         };
         let Some(links) = links.upgrade() else {
             return;
@@ -4948,6 +5149,8 @@ async fn unlinked_probe_loop(
     links: Weak<PenLinks>,
     interval: Duration,
     wake: Arc<tokio::sync::Notify>,
+    mut subscriber_rx: watch::Receiver<u64>,
+    mut observer_rx: watch::Receiver<u64>,
 ) {
     let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -4955,12 +5158,29 @@ async fn unlinked_probe_loop(
         let full_sweep = tokio::select! {
             _ = tick.tick() => true,
             _ = wake.notified() => false,
+            res = subscriber_rx.changed() => {
+                if res.is_err() {
+                    return;
+                }
+                true
+            }
+            res = observer_rx.changed() => {
+                if res.is_err() {
+                    return;
+                }
+                true
+            }
         };
         let Some(links) = links.upgrade() else {
             return;
         };
         if links.stopped.load(Ordering::SeqCst) {
             return;
+        }
+        // Client-Gated Star (P0-2): headless hosts with zero UI/phone subscribers and no
+        // explicit interest/holds skip periodic full-mesh status probes completely.
+        if full_sweep && !links.has_active_observer() {
+            continue;
         }
         let reservation_gen = links.next_gen();
         let targets: Vec<(String, String)> = {

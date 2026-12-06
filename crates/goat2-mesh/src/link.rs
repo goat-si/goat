@@ -18,7 +18,7 @@ use goat2_contracts::{
 use rand::Rng as _;
 
 use crate::cards::{CardChange, MachineCards};
-use crate::connect::{DialGate, DialRank, retry_delay};
+use crate::connect::{DialGate, DialRank, established_reconnect_delay, retry_delay};
 use crate::remote::Feed;
 
 /// Frames that arrive within this long of a window's first frame are applied as one batch (PRD perf.md #14
@@ -239,8 +239,9 @@ pub async fn run_link_with_retry<S: CardSource>(
         let wait = if first {
             FIRST_DIAL_JITTER.mul_f64(rand::rng().random::<f64>())
         } else if established && failures == 0 {
-            // a link that was up and dropped: v1's quick first retry (125-250 ms)
-            retry_delay(0.0, rand::rng().random(), true)
+            // a link that was up and dropped: bounded jittered first retry (500-2500 ms)
+            // so a Hub restart does not trigger a synchronized 125-250 ms thundering herd
+            established_reconnect_delay(rand::rng().random())
         } else {
             retry_delay(
                 f64::from(failures.saturating_sub(1)),

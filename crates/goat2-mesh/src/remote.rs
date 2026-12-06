@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use goat2_contracts::{
     Epoch, MachineRef, RemoteCardCursor, RemoteCardsTruncated, ResetReason, ThreadId,
 };
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 pub use crate::cards::MAX_HOT_CARDS;
 use crate::cards::{CardChange, MachineCards};
@@ -159,6 +159,7 @@ pub struct RemoteCards {
     /// The machines that left most recently, indexed in O(1) for [RemoteAnswer::gone].
     left: Mutex<LeftHistory>,
     events: broadcast::Sender<RemoteEvent>,
+    subscriber_seq: watch::Sender<u64>,
     cap: NonZeroUsize,
     machine_cap: usize,
 }
@@ -184,6 +185,7 @@ impl RemoteCards {
             machines: Mutex::new(BTreeMap::new()),
             left: Mutex::new(LeftHistory::new(machine_cap)),
             events: broadcast::channel(REMOTE_EVENTS_CAPACITY).0,
+            subscriber_seq: watch::channel(0u64).0,
             cap: card_cap,
             machine_cap,
         })
@@ -194,9 +196,22 @@ impl RemoteCards {
         self.machine_cap
     }
 
+    /// Active live subscribers watching remote card events (e.g. Desktop UI / phone `subscribe_cards`).
+    pub fn subscriber_count(&self) -> usize {
+        self.events.receiver_count()
+    }
+
+    /// Watch receiver incremented whenever a new live remote-card subscriber attaches (race-free
+    /// wakeup for client-gated mesh probing/linking).
+    pub fn watch_subscribers(&self) -> watch::Receiver<u64> {
+        self.subscriber_seq.subscribe()
+    }
+
     /// Subscribe before [Self::answer] so no change is missed; dedupe by each machine's seq.
     pub fn subscribe(&self) -> broadcast::Receiver<RemoteEvent> {
-        self.events.subscribe()
+        let rx = self.events.subscribe();
+        self.subscriber_seq.send_modify(|n| *n = n.wrapping_add(1));
+        rx
     }
 
     /// Start holding `machine`'s cards (a new projection generation). The returned feed is that machine's only

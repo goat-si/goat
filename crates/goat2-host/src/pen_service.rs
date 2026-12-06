@@ -2,7 +2,7 @@
 //! links. The host finds its channel's node from its own data folder (`<data dir>/pen`: `~/.goat2/pen` for release,
 //! `~/.goat2-dev/pen` for Dev, so a Dev host never touches the release node and a test host with a scratch data
 //! folder finds none), watches the node's snapshot, registers `goat2` with a loopback delivery listener (proof
-//! before any byte, 16 handshakes, 32 per node, 128 in total) and hands each proved delivery that
+//! before any byte, 64 handshakes, 32 per node, 512 in total) and hands each proved delivery that
 //! [PeerAccess::peer_may] allows to the peer router. Members come from the snapshot: one that leaves loses its
 //! streams at once; a new mesh or node id starts the service over. No node, or a node in no mesh: nothing is
 //! registered, and the host tries again later.
@@ -615,14 +615,28 @@ async fn session(
     mesh.phones.attach(registration.clone()).await;
     let _phones = DetachOnDrop(mesh.phones.clone());
     tracing::info!(mesh = %first.mesh, node = %first.self_id, "pen service goat2 registered");
-    let (peers, peer_rx) = mpsc::channel(128);
+    let (peers, peer_rx) = mpsc::channel(512);
     let server = tokio::spawn(serve_peers(
         peer_rx,
         peer_router(host.clone(), access.clone(), options),
     ));
     let _server = AbortOnDrop(server);
     // a paired phone's streams (ServiceFrom::Client): the dedicated phone router, never the peer router
-    let (phone_streams, phone_rx) = mpsc::channel(128);
+    let active_phones = Arc::new(crate::pen_links::ActiveClientStreams::default());
+    let (phone_streams, mut raw_phone_rx) = mpsc::channel(128);
+    let (tracked_phone_tx, phone_rx) = mpsc::channel(128);
+    let phone_tracker = Arc::clone(&active_phones);
+    let _phone_forwarder = AbortOnDrop(tokio::spawn(async move {
+        while let Some((io, client)) = raw_phone_rx.recv().await {
+            if tracked_phone_tx
+                .send((phone_tracker.track(io), client))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    }));
     let phone_services = PhoneServices {
         assets: host.assets(),
         uploads: host.uploads(),
@@ -663,6 +677,7 @@ async fn session(
         )
     });
     if let Some(links) = &pen_links {
+        active_phones.attach(links);
         links.set_peer_access(access.clone());
         links.sync(&first.members);
     }

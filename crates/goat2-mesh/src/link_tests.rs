@@ -271,7 +271,7 @@ async fn connected_and_resumed_link_reports_clean_state_and_no_stale_retry() {
     let backoff = statuses.recv().await.unwrap();
     assert_eq!(backoff.reason, Some(MachineLinkReason::Disconnected));
     let delta = backoff.retry_at.unwrap().saturating_sub(now_ms());
-    assert!((124..=250).contains(&delta), "{delta}");
+    assert!((499..=2_500).contains(&delta), "{delta}");
     assert!(retry.request());
     let dialing = statuses.recv().await.unwrap();
     assert_eq!(dialing.retry_at, None);

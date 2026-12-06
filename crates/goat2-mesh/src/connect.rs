@@ -14,6 +14,24 @@ use tokio::sync::oneshot;
 
 const RETRY_BASE: Duration = Duration::from_millis(1_000);
 const RETRY_MAX: Duration = Duration::from_millis(300_000);
+/// Minimum delay before the first reconnect of a previously established link.
+pub const ESTABLISHED_RECONNECT_MIN: Duration = Duration::from_millis(500);
+/// Maximum delay before the first reconnect of a previously established link (2 s randomized spread).
+pub const ESTABLISHED_RECONNECT_MAX: Duration = Duration::from_millis(2_500);
+
+/// Jittered first reconnect delay for a previously established link: spreads simultaneous drops
+/// (such as a Hub restart across 25-100 peers) over `[500 ms, 2500 ms]` instead of a tight
+/// 125-250 ms thundering herd.
+pub fn established_reconnect_delay(random: f64) -> Duration {
+    let r = if random.is_nan() {
+        0.0
+    } else {
+        random.clamp(0.0, 1.0)
+    };
+    let min_ms = ESTABLISHED_RECONNECT_MIN.as_millis() as f64;
+    let span_ms = (ESTABLISHED_RECONNECT_MAX - ESTABLISHED_RECONNECT_MIN).as_millis() as f64;
+    Duration::from_millis((min_ms + span_ms * r).round() as u64)
+}
 
 /// v1 retryDelayMs for a remote host (loopbackHost.ts:66-85): failure n waits between half and all of
 /// min(5 min, 1 s x 2^(n+1)), placed by `random` (0..=1, clamped; NaN counts as 0). The first retry of a

@@ -34,6 +34,25 @@ fn retry_delay_matches_v1_for_every_edge() {
     assert_eq!(retry_delay(1.0, 1.0, true), MS(4_000));
 }
 
+#[test]
+fn established_reconnect_delay_spreads_across_bounded_jitter() {
+    assert_eq!(established_reconnect_delay(0.0), ESTABLISHED_RECONNECT_MIN);
+    assert_eq!(established_reconnect_delay(1.0), ESTABLISHED_RECONNECT_MAX);
+    assert_eq!(established_reconnect_delay(0.5), MS(1_500));
+    assert_eq!(established_reconnect_delay(f64::NAN), ESTABLISHED_RECONNECT_MIN);
+    assert_eq!(established_reconnect_delay(-1.0), ESTABLISHED_RECONNECT_MIN);
+    assert_eq!(established_reconnect_delay(2.0), ESTABLISHED_RECONNECT_MAX);
+    let spread: Vec<Duration> = (0..30)
+        .map(|i| established_reconnect_delay(i as f64 / 29.0))
+        .collect();
+    assert!(
+        spread
+            .iter()
+            .all(|d| *d >= ESTABLISHED_RECONNECT_MIN && *d <= ESTABLISHED_RECONNECT_MAX)
+    );
+    assert!(spread.last().unwrap().saturating_sub(*spread.first().unwrap()) >= MS(1_500));
+}
+
 #[tokio::test(start_paused = true)]
 async fn four_dial_at_once_and_a_freed_slot_goes_to_a_direct_waiter_first() {
     let gate = DialGate::default();
