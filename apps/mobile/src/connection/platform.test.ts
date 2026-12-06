@@ -8,6 +8,15 @@ const native = vi.hoisted(() => ({
   onSocketMessage: vi.fn(),
   onSocketClose: vi.fn(),
   allowedRelays: vi.fn(async () => ["wss://relay.example"]),
+  evictPenTunnelSessions: vi.fn(async () => 0),
+  updateActiveAccountRoomsNetworkState: vi.fn(async () => {}),
+}));
+
+const platformHooks = vi.hoisted(() => ({
+  networkListeners: new Set<(state: { isConnected?: boolean; type?: string }) => void>(),
+  appStateListeners: new Set<(state: string) => void>(),
+  currentAppState: "active" as string,
+  initialNetworkState: { isConnected: true, type: "WIFI" } as { isConnected?: boolean; type?: string },
 }));
 
 vi.mock("@goat/mobile-pen-native", () => native);
@@ -25,8 +34,26 @@ vi.mock("expo-device", () => ({
   osVersion: "18.0",
 }));
 vi.mock("expo-network", () => ({
-  getNetworkStateAsync: vi.fn(async () => ({ isConnected: true, type: "WIFI" })),
-  addNetworkStateListener: vi.fn(() => ({ remove: () => {} })),
+  NetworkStateType: {
+    NONE: "NONE",
+    UNKNOWN: "UNKNOWN",
+    CELLULAR: "CELLULAR",
+    WIFI: "WIFI",
+    BLUETOOTH: "BLUETOOTH",
+    ETHERNET: "ETHERNET",
+    WIMAX: "WIMAX",
+    VPN: "VPN",
+    OTHER: "OTHER",
+  },
+  getNetworkStateAsync: vi.fn(async () => platformHooks.initialNetworkState),
+  addNetworkStateListener: vi.fn((listener: (state: { isConnected?: boolean; type?: string }) => void) => {
+    platformHooks.networkListeners.add(listener);
+    return {
+      remove: () => {
+        platformHooks.networkListeners.delete(listener);
+      },
+    };
+  }),
 }));
 vi.mock("expo-secure-store", () => ({
   getItemAsync: vi.fn(async () => "noise-key"),
@@ -43,8 +70,17 @@ vi.mock("expo-sqlite", () => ({
 }));
 vi.mock("react-native", () => ({
   AppState: {
-    currentState: "active",
-    addEventListener: vi.fn(() => ({ remove: () => {} })),
+    get currentState() {
+      return platformHooks.currentAppState;
+    },
+    addEventListener: vi.fn((_event: string, listener: (state: string) => void) => {
+      platformHooks.appStateListeners.add(listener);
+      return {
+        remove: () => {
+          platformHooks.appStateListeners.delete(listener);
+        },
+      };
+    }),
   },
   Platform: { OS: "ios", Version: "18.0" },
 }));
@@ -53,6 +89,10 @@ vi.mock("../lib/runtime", async () => {
   return { layer: Layer.empty };
 });
 
+import { Wakeups } from "@goat/client-runtime/connection";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Stream from "effect/Stream";
 import {
   MOBILE_HYBRID_SOCKET_CAP_ENABLED,
   isMobileHybridSocketCapEnabled,
@@ -60,7 +100,11 @@ import {
   resolveMobileMaxConcurrentConnections,
 } from "./governor-instance";
 import { MAX_ACTIVE_MOBILE_SOCKETS, createMobileSocketGovernor } from "./mobile-socket-governor";
-import { createMobilePenSocket, resolvePenSocketGovernor } from "./platform";
+import {
+  createMobilePenSocket,
+  layerWakeups,
+  resolvePenSocketGovernor,
+} from "./platform";
 
 async function waitForOpen(socket: {
   readonly readyState: number;
@@ -189,5 +233,129 @@ describe("mobile connection platform PenSocket governor gating", () => {
     s1.close();
     s3.close();
     gov.dispose();
+  });
+});
+
+describe("mobile connection platform wakeups and network transitions", () => {
+  beforeEach(() => {
+    platformHooks.networkListeners.clear();
+    platformHooks.appStateListeners.clear();
+    platformHooks.currentAppState = "active";
+    platformHooks.initialNetworkState = { isConnected: true, type: "WIFI" };
+    native.evictPenTunnelSessions.mockReset().mockResolvedValue(0);
+    native.updateActiveAccountRoomsNetworkState.mockReset().mockResolvedValue(undefined);
+  });
+
+  it("emits network-changed, retires tunnels, and updates account room state on WIFI -> offline -> WIFI", async () => {
+    const received: Array<string> = [];
+    const fiber = Effect.runFork(
+      Effect.gen(function* () {
+        const wakeups = yield* Wakeups.ConnectionWakeups;
+        yield* Stream.runForEach(wakeups.changes, (event) =>
+          Effect.sync(() => {
+            received.push(event);
+          }),
+        );
+      }).pipe(Effect.provide(layerWakeups)),
+    );
+
+    try {
+      await vi.waitFor(() => expect(platformHooks.networkListeners.size).toBeGreaterThan(0));
+      // Allow initial getNetworkStateAsync seed to settle.
+      await Promise.resolve();
+      await Promise.resolve();
+
+      for (const listener of platformHooks.networkListeners) {
+        listener({ isConnected: false, type: "NONE" });
+      }
+      for (const listener of platformHooks.networkListeners) {
+        listener({ isConnected: true, type: "WIFI" });
+      }
+
+      await vi.waitFor(() => expect(received).toContain("network-changed"));
+      await vi.waitFor(() => expect(native.evictPenTunnelSessions).toHaveBeenCalled());
+      await vi.waitFor(() => {
+        expect(native.updateActiveAccountRoomsNetworkState).toHaveBeenCalledWith("offline");
+        expect(native.updateActiveAccountRoomsNetworkState).toHaveBeenCalledWith("wifi");
+      });
+    } finally {
+      await Effect.runPromise(Fiber.interrupt(fiber));
+    }
+  });
+
+  it("detects foreground clock jumps, retires tunnels on short background resume, and syncs account room lifecycle", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-06T09:00:00.000Z"));
+      const received: Array<string> = [];
+      const fiber = Effect.runFork(
+        Effect.gen(function* () {
+          const wakeups = yield* Wakeups.ConnectionWakeups;
+          yield* Stream.runForEach(wakeups.changes, (event) =>
+            Effect.sync(() => {
+              received.push(event);
+            }),
+          );
+        }).pipe(Effect.provide(layerWakeups)),
+      );
+
+      try {
+        await vi.waitFor(() => expect(platformHooks.appStateListeners.size).toBeGreaterThan(0));
+
+        // 1. Short background -> active (< 10s) updates account rooms and retires idle tunnels.
+        for (const listener of platformHooks.appStateListeners) listener("background");
+        await vi.advanceTimersByTimeAsync(2_000);
+        for (const listener of platformHooks.appStateListeners) listener("active");
+
+        await vi.waitFor(() => expect(received).toContain("application-active-probe"));
+        await vi.waitFor(() => expect(native.evictPenTunnelSessions).toHaveBeenCalled());
+        await vi.waitFor(() => {
+          expect(native.updateActiveAccountRoomsNetworkState).toHaveBeenCalledWith("background");
+          expect(native.updateActiveAccountRoomsNetworkState).toHaveBeenCalledWith("foreground");
+        });
+
+        // 2. Foreground clock jump (>= 10s wall jump across OS sleep/Doze without background event).
+        received.length = 0;
+        native.evictPenTunnelSessions.mockClear();
+        const jumpedNow = Date.now() + 25_000;
+        const dateNowSpy = vi.spyOn(Date, "now").mockReturnValue(jumpedNow);
+        await vi.advanceTimersByTimeAsync(2_000);
+        dateNowSpy.mockRestore();
+
+        await vi.waitFor(() => expect(received).toContain("application-active-long"));
+        await vi.waitFor(() => expect(native.evictPenTunnelSessions).toHaveBeenCalled());
+
+        // 3. While backgrounded, the foreground wake-watch timer is paused (zero spurious wakeups).
+        received.length = 0;
+        for (const listener of platformHooks.appStateListeners) listener("background");
+        const bgJumpNow = Date.now() + 30_000;
+        const bgDateSpy = vi.spyOn(Date, "now").mockReturnValue(bgJumpNow);
+        await vi.advanceTimersByTimeAsync(6_000);
+        bgDateSpy.mockRestore();
+        expect(received).toEqual([]);
+
+        // 4. Brief inactive -> active (< 10s, e.g. Control Center) stays silent; long inactive (>= 10s) wakes.
+        for (const listener of platformHooks.appStateListeners) listener("active");
+        await vi.waitFor(() => expect(received).toContain("application-active-probe"));
+        received.length = 0;
+        native.evictPenTunnelSessions.mockClear();
+        for (const listener of platformHooks.appStateListeners) listener("inactive");
+        await vi.advanceTimersByTimeAsync(2_000);
+        for (const listener of platformHooks.appStateListeners) listener("active");
+        await vi.advanceTimersByTimeAsync(0);
+        expect(received).toEqual([]);
+        expect(native.evictPenTunnelSessions).not.toHaveBeenCalled();
+
+        for (const listener of platformHooks.appStateListeners) listener("inactive");
+        await vi.advanceTimersByTimeAsync(15_000);
+        for (const listener of platformHooks.appStateListeners) listener("active");
+        await vi.waitFor(() => expect(received).toContain("application-active-long"));
+        await vi.waitFor(() => expect(native.evictPenTunnelSessions).toHaveBeenCalled());
+      } finally {
+        await Effect.runPromise(Fiber.interrupt(fiber));
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

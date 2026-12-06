@@ -271,7 +271,7 @@ export function resetPenHttpAfterResume(input: { readonly startedBeforeMs: numbe
   return cancelled;
 }
 
-function evictNativePenTunnelSessions(): void {
+export function evictNativePenTunnelSessions(): void {
   // Lazily loaded, like every other native call here; a binary without the pool resolves to 0.
   void loadPenNativeModules()
     .then(({ Pen }) =>

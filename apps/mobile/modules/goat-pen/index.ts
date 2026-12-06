@@ -931,6 +931,15 @@ export function updateAccountRoomNetworkState(roomId: string, state: AccountRoom
   return native.updateAccountRoomNetworkState(roomId, state);
 }
 
+/** Broadcasts a network or app-lifecycle state transition to every currently active account room subscription. */
+export async function updateActiveAccountRoomsNetworkState(state: AccountRoomNetworkState): Promise<void> {
+  if (!VALID_NETWORK_STATES.has(state)) throw new TypeError(`invalid account room network state: ${String(state)}`);
+  if (activeAccountRooms.size === 0) return;
+  await Promise.allSettled(
+    Array.from(activeAccountRooms, (roomId) => native.updateAccountRoomNetworkState(roomId, state)),
+  );
+}
+
 export function accountRoomSnapshot(roomId: string): Promise<AccountRoomPresenceSnapshot> {
   if (!roomId) throw new TypeError("roomId is required");
   return native.accountRoomSnapshot(roomId).then((raw) => tryParseSnapshot(raw) ?? { accountId: "", nodes: [] });

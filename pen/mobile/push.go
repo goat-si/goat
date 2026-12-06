@@ -34,10 +34,28 @@ const (
 	// MaxBadgeCount bounds unreadCount and needsYouCount in SilentBadgeSync.
 	MaxBadgeCount = 1000000
 
-	maxPushDeviceIDLen = 128
-	maxPushTokenLen    = 512
-	maxPushRespBytes   = 64 << 10
+	maxPushDeviceIDLen  = 128
+	maxPushTokenLen     = 512
+	maxPushRespBytes    = 64 << 10
+	maxPushErrBodyBytes = 512
 )
+
+func newPushHTTPClient(timeoutMs int) *http.Client {
+	return &http.Client{
+		Timeout: time.Duration(timeoutMs) * time.Millisecond,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return errors.New("mobile: push gateway redirects are refused")
+		},
+	}
+}
+
+func truncatePushErrBody(body []byte) string {
+	s := strings.TrimSpace(string(body))
+	if len(s) > maxPushErrBodyBytes {
+		return s[:maxPushErrBodyBytes] + "...(truncated)"
+	}
+	return s
+}
 
 func validPushDeviceID(id string) bool {
 	if len(id) < 1 || len(id) > maxPushDeviceIDLen || strings.Contains(id, "..") {
@@ -199,7 +217,7 @@ func RegisterPushDevice(id *Identity, baseURL, accountID, deviceID, platform, pu
 	req.Header.Set("X-Pen-Signature", sigB64)
 	req.Header.Set("X-Pen-Sign-Pub", signPubB64)
 
-	hc := &http.Client{Timeout: time.Duration(timeoutMs) * time.Millisecond}
+	hc := newPushHTTPClient(timeoutMs)
 	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, err
@@ -214,7 +232,7 @@ func RegisterPushDevice(id *Identity, baseURL, accountID, deviceID, platform, pu
 			DeviceID:   deviceID,
 			StatusCode: resp.StatusCode,
 			Registered: false,
-		}, fmt.Errorf("mobile: push register answered %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		}, fmt.Errorf("mobile: push register answered %d: %s", resp.StatusCode, truncatePushErrBody(respBody))
 	}
 	res := &PushRegistrationResult{
 		DeviceID:       deviceID,
@@ -271,7 +289,7 @@ func UnregisterPushDevice(id *Identity, baseURL, accountID, deviceID string, tim
 	req.Header.Set("X-Pen-Signature", sigB64)
 	req.Header.Set("X-Pen-Sign-Pub", signPubB64)
 
-	hc := &http.Client{Timeout: time.Duration(timeoutMs) * time.Millisecond}
+	hc := newPushHTTPClient(timeoutMs)
 	resp, err := hc.Do(req)
 	if err != nil {
 		return err
@@ -284,7 +302,7 @@ func UnregisterPushDevice(id *Identity, baseURL, accountID, deviceID string, tim
 	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotFound {
 		return nil
 	}
-	return fmt.Errorf("mobile: push unregister answered %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+	return fmt.Errorf("mobile: push unregister answered %d: %s", resp.StatusCode, truncatePushErrBody(respBody))
 }
 
 // SilentBadgeSync is the silent push contract carrying unread and needs-you badge counts.
