@@ -12,6 +12,7 @@ import { createGuestInput } from "./Input.ts";
 import { createAutomationDomHelpers } from "./automation/AutomationDomHelpers.ts";
 import { deadlineClock } from "./automation/AutomationPort.ts";
 import { createAutomationPorts } from "./automation/AutomationPorts.ts";
+import type { AgentEgressOptions } from "./automation/egressGuard.ts";
 import { syntheticPopupTabState } from "./automation/AutomationPopupBridge.ts";
 import { SNAPSHOT_STYLES } from "./automation/ObservationDraftBuilder.ts";
 import {
@@ -69,8 +70,10 @@ export const createPreviewManager = (
     readonly backgroundThrottling?: BackgroundThrottlingController;
     readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void;
     readonly onGuestPromptReset?: (webContentsId: number) => void;
+    readonly egress?: AgentEgressOptions;
   },
 ) => {
+  const egress: AgentEgressOptions = { dnsCheck: true, failClosedOnDnsError: true, ...options?.egress };
   let currentMainWindow: Electron.BrowserWindow | undefined;
   const store = createTabStore(port);
   const control = createControlSessions({ port, store });
@@ -100,6 +103,9 @@ export const createPreviewManager = (
     screencast,
     mainWindow: () => currentMainWindow,
     isAgentTab: (tabId) => automation.isAgentTab(tabId),
+    authorizedLoopbackOrigin: (tabId) => automation.authorizedLoopbackOrigin(tabId),
+    isExplicitAgentLoopbackNav: (tabId, url) => automation.isExplicitAgentLoopbackNav(tabId, url),
+    egress,
     ...(options?.onPersonDialog ? { onPersonDialog: options.onPersonDialog } : {}),
     ...(options?.onGuestPromptReset ? { onGuestPromptReset: options.onGuestPromptReset } : {}),
   });
@@ -220,7 +226,7 @@ export const createPreviewManager = (
     };
   });
   const automation = createAutomationPorts({
-    egress: { dnsCheck: true },
+    egress,
     tabs: {
       state: (tabId) => {
         const stored = store.get().get(tabId);

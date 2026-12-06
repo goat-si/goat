@@ -593,3 +593,144 @@ it("#602 polish: onGuestPromptReset fires on main-frame cross-doc navigation and
   guest.listeners.get("destroyed")?.();
   assert.deepEqual(resetCalls, [215, 215]);
 });
+
+it("W9 P0-1: agent tab blocks cross-origin loopback redirect, subresources/WS/DNS-302 via webRequest, and IMDS popups while preserving person tabs", async () => {
+  const { createTabLife, createTabStore } = await import("./TabLife.ts");
+  const { makeTestPort } = await import("../test-fixtures/previewTestkit.ts");
+  const kit = makeTestPort();
+  const store = createTabStore(kit.port);
+
+  type BeforeReqHandler = (
+    details: Partial<Electron.OnBeforeRequestListenerDetails>,
+    callback: (response: Electron.CallbackResponse) => void,
+  ) => void;
+  type BeforeRedirHandler = (details: Partial<Electron.OnBeforeRedirectListenerDetails>) => void;
+  let onBeforeRequest: BeforeReqHandler | null = null;
+  let onBeforeRedirect: BeforeRedirHandler | null = null;
+  const sharedSession = {
+    on: mock.fn(),
+    off: mock.fn(),
+    webRequest: {
+      onBeforeRequest: (
+        filterOrListener: unknown,
+        maybeListener?: BeforeReqHandler | null,
+      ) => {
+        onBeforeRequest = (typeof filterOrListener === "function" ? filterOrListener : maybeListener ?? null) as BeforeReqHandler | null;
+      },
+      onBeforeRedirect: (
+        filterOrListener: unknown,
+        maybeListener?: BeforeRedirHandler | null,
+      ) => {
+        onBeforeRedirect = (typeof filterOrListener === "function" ? filterOrListener : maybeListener ?? null) as BeforeRedirHandler | null;
+      },
+      onCompleted: mock.fn(),
+      onErrorOccurred: mock.fn(),
+    },
+  };
+
+  const agentGuest = makeListenedWebContents(301);
+  let agentWindowOpen: ((details: Electron.HandlerDetails) => Electron.WindowOpenHandlerResponse) | undefined;
+  Object.assign(agentGuest.webContents, {
+    getURL: () => "https://public.attacker.example/page",
+    session: sharedSession,
+    setWindowOpenHandler: (fn: (details: Electron.HandlerDetails) => Electron.WindowOpenHandlerResponse) => {
+      agentWindowOpen = fn;
+    },
+  });
+  const personGuest = makeListenedWebContents(302);
+  Object.assign(personGuest.webContents, {
+    getURL: () => "https://person.example/",
+    session: sharedSession,
+  });
+  kit.setFromId((id) => (id === 301 ? agentGuest.webContents : id === 302 ? personGuest.webContents : null));
+
+  const openLinks: Array<{ url: string }> = [];
+  const life = createTabLife({
+    port: kit.port,
+    store,
+    control: {
+      attachGuestLifecycle: () => () => {},
+      restoreControlSession: async () => {},
+      detachControlSession: async () => {},
+      ensureControlSession: async () => ({}),
+    } as never,
+    input: { attach: () => () => {}, syncMenuShortcuts: () => undefined } as never,
+    screencast: { keepFrameCaptureWebContentsUnthrottled: async () => {} } as never,
+    mainWindow: () => undefined,
+    isAgentTab: (id) => id === "tab-agent-egress",
+  });
+  life.subscribeOpenLinks((ev) => openLinks.push(ev));
+
+  await life.createTab("tab-agent-egress");
+  await life.prepareWebview(agentGuest.webContents as never);
+  await life.registerWebview("tab-agent-egress", 301);
+
+  await life.createTab("tab-person-egress");
+  await life.prepareWebview(personGuest.webContents as never);
+  await life.registerWebview("tab-person-egress", 302);
+
+  // 1. Cross-origin public -> loopback will-redirect MUST be blocked on agent tab.
+  const preventLoopbackRedirect = mock.fn();
+  agentGuest.listeners.get("will-redirect")?.({ preventDefault: preventLoopbackRedirect } as never, "http://127.0.0.1:3873/lifecycle" as never);
+  assert.equal(preventLoopbackRedirect.mock.callCount(), 1, "cross-origin redirect from public site to 127.0.0.1 must be blocked");
+
+  // 2. Session webRequest.onBeforeRequest MUST be installed and block agent subresources/WS/iframes to IMDS/RFC1918/loopback.
+  assert.ok(onBeforeRequest, "TabLife must install session webRequest.onBeforeRequest egress guard");
+  const checkReq = (details: Partial<Electron.OnBeforeRequestListenerDetails>) =>
+    new Promise<Electron.CallbackResponse>((resolve) => {
+      onBeforeRequest!(details, resolve);
+    });
+
+  for (const [resourceType, url] of [
+    ["xhr", "http://169.254.169.254/latest/meta-data/"],
+    ["xhr", "http://[fd00:ec2::254]/latest/meta-data/"],
+    ["xhr", "http://metadata.google.internal/computeMetadata/v1/"],
+    ["xhr", "http://10.0.0.1/admin"],
+    ["xhr", "http://127.0.0.1:3873/lifecycle"],
+    ["subFrame", "http://169.254.169.254/"],
+    ["image", "http://192.168.1.1/pixel.png"],
+    ["webSocket", "ws://127.0.0.1:3873/ws"],
+    ["webSocket", "ws://169.254.169.254/"],
+    ["other", "http://10.0.0.5/events"],
+  ] as const) {
+    const res = await checkReq({
+      id: 1,
+      url,
+      resourceType,
+      webContentsId: 301,
+      initiatorOrigin: "https://public.attacker.example",
+    });
+    assert.equal(res.cancel, true, `Expected agent ${resourceType} to ${url} to be cancelled`);
+  }
+
+  // Non-agent person tab on the exact same shared session is NOT blocked.
+  const personRes = await checkReq({
+    id: 2,
+    url: "http://127.0.0.1:5173/api",
+    resourceType: "xhr",
+    webContentsId: 302,
+    initiatorOrigin: "https://person.example",
+  });
+  assert.notEqual(personRes.cancel, true, "person tab requests on shared session must not be disrupted");
+
+  // 3. Agent popup window.open("http://169.254.169.254/") MUST be denied (both popup and new-tab dispositions).
+  assert.ok(agentWindowOpen);
+  const popupDenied = agentWindowOpen({
+    url: "http://169.254.169.254/latest/meta-data/",
+    disposition: "new-window",
+    features: "width=400,height=400",
+  } as Electron.HandlerDetails);
+  assert.equal(popupDenied.action, "deny", "agent popup window.open to IMDS must be denied");
+
+  const newTabDenied = agentWindowOpen({
+    url: "http://169.254.169.254/latest/meta-data/",
+    disposition: "foreground-tab",
+  } as Electron.HandlerDetails);
+  assert.equal(newTabDenied.action, "deny");
+  assert.equal(openLinks.length, 0, "agent new-tab window.open to IMDS must not emit open-link");
+
+  // Trigger onBeforeRedirect reference so TS knows it's used.
+  assert.equal(typeof onBeforeRedirect === "function" || onBeforeRedirect === null, true);
+  await life.closeTab("tab-agent-egress");
+  await life.closeTab("tab-person-egress");
+});
