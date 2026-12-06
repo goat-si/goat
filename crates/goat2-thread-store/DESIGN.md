@@ -331,8 +331,10 @@ second rule.
 When an item line would exceed 64 KB, one field per item type moves to `blobs/`: user / assistant text,
 reasoning text, plan markdown, file_change diffStr, subagent result, system_notice message, compaction
 summary. The item keeps the first 2 KB and `ItemCompleted.blob` points at the full text. Before that,
-file patches are dropped (`patchOmitted: true`) and a command's or dynamic tool's output leaves the line
-(`outputOmitted: true`) and becomes the item's blob instead (owner 2026-12-01): read WHOLE through the
+a non-empty file change `patch` leaves the line (`patchOmitted: true`) and becomes the item's blob,
+redacted whole through the unified-diff-aware secret ruleset and kept up to 256 KiB (over 256 KiB or
+64 MiB it is not kept so a unified diff is never cut mid-hunk), and a command's or dynamic tool's
+output leaves the line (`outputOmitted: true`) and becomes the item's blob instead (owner 2026-12-01): read WHOLE through the
 shared secret ruleset (`goat2-secret-redaction`), so every rule sees all of its context (a quoted
 secret whose closing quote lies megabytes later is still matched), then capped at 256 KiB, marker
 included. An output over 64 MiB (`TOOL_OUTPUT_READ_MAX_BYTES`; a dynamic tool's strings and keys

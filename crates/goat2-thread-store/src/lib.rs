@@ -28,8 +28,11 @@ extern crate self as goat2_thread_store;
 #[cfg(test)]
 mod crash_create_tests;
 
-/// Tool output as the store keeps it, for callers that seal it before their own locks.
-pub use blob::{seal_command_text, seal_dynamic_copy, seal_tool_output, seal_tool_outputs};
+/// Tool output and file-change patches as the store keeps them, for callers that seal before their own locks.
+pub use blob::{
+    scrub_unified_patch_with, seal_command_text, seal_dynamic_copy, seal_file_change_patch,
+    seal_file_change_patch_text, seal_tool_output, seal_tool_outputs,
+};
 pub use error::{Result, StoreError};
 pub use store::{
     Appended, CardFilter, CardUpdate, CardsRead, Faults, IndexOutcome, LOCK_WAIT, Page, Problem,

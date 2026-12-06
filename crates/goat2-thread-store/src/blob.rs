@@ -26,10 +26,13 @@ fn encoded_len<T: serde::Serialize>(value: &T) -> Result<usize> {
 /// A command's or dynamic tool's output leaves the line (`outputOmitted: true`) and becomes the
 /// blob, redacted and capped ([seal_command_output], [seal_dynamic_output]; owner 2026-12-01), or,
 /// over [TOOL_OUTPUT_READ_MAX_BYTES], is not kept (no blob; `outputOmitted` stays). An
-/// empty output (`""`, `null`) stays on the line. File patches are dropped (`patchOmitted`).
+/// empty output (`""`, `null`) stays on the line. A non-empty file change `patch` leaves the line
+/// (`patchOmitted: true`) and becomes the item's blob, redacted whole and kept up to
+/// [TOOL_OUTPUT_BLOB_MAX_BYTES] ([seal_file_change_patch]), or over the cap is not kept (no blob;
+/// `patchOmitted` stays so a unified diff is never cut mid-hunk).
 /// Any other item still over [BLOB_THRESHOLD_BYTES] moves its one main-text field out. These two
-/// uses never meet: tool items have no main-text field, so a tool item still over the threshold
-/// without its output is refused, as before.
+/// uses never meet: tool items have no main-text field, and a `FileChange` with a kept `patch`
+/// blob cannot also move `diff_str` into the same one blob.
 pub fn prepare_item(item: &mut ItemCompleted) -> Result<Option<String>> {
     item.item.redact_screen_tool();
     redact_item_metadata(&mut item.item);
@@ -54,10 +57,13 @@ pub fn prepare_item(item: &mut ItemCompleted) -> Result<Option<String>> {
             patch,
             patch_omitted,
             ..
-        } => {
-            if patch.take().is_some() {
-                *patch_omitted = Some(true);
-            }
+        } if patch.as_ref().is_some_and(|p| !p.is_empty()) => {
+            *patch_omitted = Some(true);
+            patch.take().and_then(|p| seal_file_change_patch(&p))
+        }
+        TurnItemBody::FileChange { patch, .. } if patch.is_some() => {
+            // An empty patch string carries no diff; drop it without claiming an omitted patch.
+            *patch = None;
             None
         }
         _ => None,
@@ -152,6 +158,137 @@ pub fn seal_command_text(output: &str) -> Option<(String, bool)> {
 /// [seal_command_text] without the flag.
 pub fn seal_command_output(output: &str) -> Option<String> {
     seal_command_text(output).map(|(kept, _)| kept)
+}
+
+/// Redact a unified diff patch through `redact`, preserving `+`/`-`/` ` diff prefixes while
+/// scrubbing individual body lines, reconstructed old/new hunk sides (catching multi-line secrets
+/// including line-collapsing PEM blocks fail-closed), headers, and the final assembled patch.
+pub fn scrub_unified_patch_with(patch: &str, mut redact: impl FnMut(&str) -> String) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut hunk_body_indices: Vec<usize> = Vec::new();
+
+    let scrub_hunk_sides = |lines: &mut [String],
+                            indices: &mut Vec<usize>,
+                            redact: &mut dyn FnMut(&str) -> String| {
+        if indices.is_empty() {
+            return;
+        }
+        for include_prefix in [b'-', b'+'] {
+            let side: Vec<(usize, u8)> = indices
+                .iter()
+                .copied()
+                .filter_map(|idx| {
+                    let first = lines[idx].as_bytes().first().copied()?;
+                    (first == b' ' || first == include_prefix).then_some((idx, first))
+                })
+                .collect();
+            if side.len() < 2 {
+                continue;
+            }
+            let view = side
+                .iter()
+                .map(|&(idx, _)| &lines[idx][1..])
+                .collect::<Vec<_>>()
+                .join("\n");
+            let scrubbed = redact(&view);
+            if scrubbed == view {
+                continue;
+            }
+            let scrubbed_lines: Vec<&str> = scrubbed.split('\n').collect();
+            if scrubbed_lines.len() == side.len() {
+                for (&(idx, prefix), new_body) in side.iter().zip(scrubbed_lines) {
+                    if &lines[idx][1..] != new_body {
+                        let mut rebuilt = String::with_capacity(1 + new_body.len());
+                        rebuilt.push(prefix as char);
+                        rebuilt.push_str(new_body);
+                        lines[idx] = rebuilt;
+                    }
+                }
+            } else {
+                // Fail closed when a multi-line secret (e.g. a PEM private key) collapses into
+                // fewer lines: replace every line in the changed span with `<prefix>[REDACTED]`
+                // so no secret material survives and unified hunk line counts stay intact.
+                let orig_lines: Vec<&str> = side.iter().map(|&(idx, _)| &lines[idx][1..]).collect();
+                let min_len = orig_lines.len().min(scrubbed_lines.len());
+                let prefix_len = orig_lines
+                    .iter()
+                    .zip(&scrubbed_lines)
+                    .take(min_len)
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let max_suffix =
+                    (orig_lines.len() - prefix_len).min(scrubbed_lines.len() - prefix_len);
+                let suffix_len = orig_lines
+                    .iter()
+                    .rev()
+                    .zip(scrubbed_lines.iter().rev())
+                    .take(max_suffix)
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let end = side.len().saturating_sub(suffix_len);
+                let replacement = goat2_secret_redaction::replacement();
+                let range = if prefix_len < end {
+                    prefix_len..end
+                } else {
+                    0..side.len()
+                };
+                for &(idx, prefix) in &side[range] {
+                    let mut rebuilt = String::with_capacity(1 + replacement.len());
+                    rebuilt.push(prefix as char);
+                    rebuilt.push_str(replacement);
+                    lines[idx] = rebuilt;
+                }
+            }
+        }
+        indices.clear();
+    };
+
+    for line in patch.split('\n') {
+        let is_header = line.starts_with("--- ")
+            || line.starts_with("+++ ")
+            || line.starts_with("diff --git ")
+            || line.starts_with("@@ ");
+        if !is_header
+            && let Some(first) = line.as_bytes().first().copied()
+            && matches!(first, b'+' | b'-' | b' ')
+        {
+            let scrubbed = redact(&line[1..]);
+            let mut rebuilt = String::with_capacity(1 + scrubbed.len());
+            rebuilt.push(first as char);
+            rebuilt.push_str(&scrubbed);
+            hunk_body_indices.push(lines.len());
+            lines.push(rebuilt);
+        } else {
+            if is_header {
+                scrub_hunk_sides(&mut lines, &mut hunk_body_indices, &mut redact);
+            }
+            lines.push(redact(line));
+        }
+    }
+    scrub_hunk_sides(&mut lines, &mut hunk_body_indices, &mut redact);
+    redact(&lines.join("\n"))
+}
+
+/// A file change's kept unified patch and whether redaction changed it: read whole through the
+/// unified-diff-aware secret ruleset ([scrub_unified_patch_with]), then kept whole when within
+/// [TOOL_OUTPUT_BLOB_MAX_BYTES]. None (not kept: `patchOmitted` stays, no blob) over
+/// [TOOL_OUTPUT_READ_MAX_BYTES] or when the redacted patch exceeds [TOOL_OUTPUT_BLOB_MAX_BYTES]
+/// (a unified diff is never cut mid-hunk). Sealing a sealed patch returns it unchanged.
+pub fn seal_file_change_patch_text(patch: &str) -> Option<(String, bool)> {
+    if patch.len() > TOOL_OUTPUT_READ_MAX_BYTES {
+        return None;
+    }
+    let redacted = scrub_unified_patch_with(patch, goat2_secret_redaction::redact_text);
+    if redacted.len() > TOOL_OUTPUT_BLOB_MAX_BYTES {
+        return None;
+    }
+    let changed = redacted != patch;
+    Some((redacted, changed))
+}
+
+/// [seal_file_change_patch_text] without the flag.
+pub fn seal_file_change_patch(patch: &str) -> Option<String> {
+    seal_file_change_patch_text(patch).map(|(kept, _)| kept)
 }
 
 /// A dynamic tool's kept output as a value: every string (keys included) through the shared
@@ -557,6 +694,14 @@ fn redact_item_metadata(item: &mut TurnItem) {
                 }
             }
         }
+        TurnItemBody::FileChange { diff_str, .. } => {
+            if let Some(title) = item.title.as_mut() {
+                redact_string(title);
+            }
+            if let Some(diff_str) = diff_str.as_mut() {
+                *diff_str = scrub_unified_patch_with(diff_str, goat2_secret_redaction::redact_text);
+            }
+        }
         _ => {
             if let Some(title) = item.title.as_mut() {
                 redact_string(title);
@@ -592,6 +737,18 @@ pub fn seal_tool_output(body: &mut TurnItemBody) {
             *output = output.take().and_then(seal_dynamic_value);
             if output.is_none() {
                 *output_omitted = Some(true);
+            }
+        }
+        TurnItemBody::FileChange {
+            patch,
+            patch_omitted,
+            ..
+        } if patch.as_ref().is_some_and(|p| !p.is_empty()) => {
+            let original = patch.take().expect("checked above");
+            *patch = seal_file_change_patch(&original);
+            drop(original);
+            if patch.is_none() {
+                *patch_omitted = Some(true);
             }
         }
         _ => {}

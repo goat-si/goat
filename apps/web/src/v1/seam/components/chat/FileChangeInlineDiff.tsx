@@ -112,8 +112,12 @@ export const FileChangeInlineDiff = memo(function FileChangeInlineDiff(props: {
   const fetched = detail.data?.item;
   const ownPatch =
     inlineWirePatch ??
-    (fetched?.type === "file_change" && typeof fetched.patch === "string" && fetched.patch.trim().length > 0
-      ? fetched.patch
+    (fetched?.type === "file_change"
+      ? typeof fetched.patch === "string" && fetched.patch.trim().length > 0
+        ? fetched.patch
+        : fetched.status !== "failed" && typeof fetched.diffStr === "string" && fetched.diffStr.trim().length > 0
+          ? fetched.diffStr
+          : undefined
       : undefined);
   const awaitingOwnPatch = hasOwnPatch && inlineWirePatch === undefined && detail.isPending && !detail.error;
   const needsTurnPatch = ownPatch === undefined && !awaitingOwnPatch;

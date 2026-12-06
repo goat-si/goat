@@ -1184,3 +1184,81 @@ async fn repeated_item_id_prefers_live_run_and_respects_run_id_filter() {
 
     assert!(f.fake.finish_turn(&f.thread, "done"));
 }
+
+#[tokio::test]
+async fn file_change_patch_without_locator_restores_mid_turn_from_blob_and_legacy_diff_str_still_works()
+ {
+    let f = Fixture::new().await;
+    let patch = concat!(
+        "diff --git a/950_notes.md b/950_notes.md\n",
+        "new file mode 100644\n",
+        "--- /dev/null\n",
+        "+++ b/950_notes.md\n",
+        "@@ -0,0 +1,2 @@\n",
+        "+# Title\n",
+        "+Body line\n",
+    );
+    let fc = f.item(
+        "fc-live",
+        TurnItemBody::FileChange {
+            file_name: "950_notes.md".into(),
+            additions: Some(2),
+            deletions: Some(0),
+            diff_str: None,
+            patch: Some(patch.into()),
+            patch_omitted: None,
+            changes: None,
+        },
+    );
+    // ACP (Antigravity/Grok/FX), Claude, and SDK emit locator: None.
+    f.append(fc, None);
+    let got = f
+        .get("fc-live")
+        .await
+        .expect("get_turn_item must restore FileChange.patch from blob even with locator: None")
+        .turn_item
+        .unwrap();
+    assert!(
+        matches!(
+            &got.body,
+            TurnItemBody::FileChange {
+                patch: Some(restored),
+                patch_omitted: None,
+                diff_str: None,
+                ..
+            } if restored == patch
+        ),
+        "unexpected restored FileChange: {:?}",
+        got.body
+    );
+
+    // Legacy oversized diff_str (> 64 KiB) with patch: None still restores into diff_str.
+    let big_diff_str = format!("@@ -1,1 +1,2 @@\n-old\n+{}\n", "a".repeat(70_000));
+    let legacy = f.item(
+        "fc-legacy",
+        TurnItemBody::FileChange {
+            file_name: "legacy.ts".into(),
+            additions: Some(1),
+            deletions: Some(1),
+            diff_str: Some(big_diff_str.clone()),
+            patch: None,
+            patch_omitted: None,
+            changes: None,
+        },
+    );
+    f.append(legacy, None);
+    let got_legacy = f.get("fc-legacy").await.unwrap().turn_item.unwrap();
+    assert!(
+        matches!(
+            &got_legacy.body,
+            TurnItemBody::FileChange {
+                diff_str: Some(restored),
+                patch: None,
+                patch_omitted: None,
+                ..
+            } if restored == &big_diff_str
+        ),
+        "legacy diff_str blob regressed: {:?}",
+        got_legacy.body
+    );
+}

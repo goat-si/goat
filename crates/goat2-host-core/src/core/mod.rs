@@ -3502,6 +3502,31 @@ impl Host {
                     }
                 }
             }
+            TurnItemBody::FileChange {
+                patch,
+                patch_omitted,
+                ..
+            } if patch.as_ref().is_some_and(|p| !p.is_empty()) => {
+                let original = patch.take().expect("checked above");
+                let redacted = (!values.is_empty()).then(|| {
+                    goat2_thread_store::scrub_unified_patch_with(&original, |text| {
+                        values.redact(text)
+                    })
+                });
+                match goat2_thread_store::seal_file_change_patch_text(
+                    redacted.as_deref().unwrap_or(&original),
+                ) {
+                    Some((kept, ruleset_changed)) => {
+                        let changed = ruleset_changed || kept != original;
+                        *patch = Some(kept);
+                        changed.then_some(ToolOutput::FileChangePatch(original))
+                    }
+                    None => {
+                        *patch_omitted = Some(true);
+                        None
+                    }
+                }
+            }
             _ => None,
         }
     }
@@ -7256,10 +7281,11 @@ struct SealedToolOutputs {
     originals: Vec<(usize, ToolOutput)>,
 }
 
-/// A command's or dynamic tool's output as the engine gave it.
+/// A command's, dynamic tool's, or file change's output/patch as the engine gave it.
 enum ToolOutput {
     Command(String),
     Dynamic(serde_json::Value),
+    FileChangePatch(String),
 }
 
 impl ToolOutput {
@@ -7271,6 +7297,9 @@ impl ToolOutput {
             }
             (Self::Dynamic(original), TurnItemBody::DynamicTool { output, .. }) => {
                 *output = Some(original)
+            }
+            (Self::FileChangePatch(original), TurnItemBody::FileChange { patch, .. }) => {
+                *patch = Some(original)
             }
             _ => {}
         }
@@ -7387,7 +7416,9 @@ mod tool_output_seal_tests {
             .originals
             .iter()
             .map(|(at, original)| match original {
-                ToolOutput::Command(text) => (*at, text.as_ptr()),
+                ToolOutput::Command(text) | ToolOutput::FileChangePatch(text) => {
+                    (*at, text.as_ptr())
+                }
                 ToolOutput::Dynamic(serde_json::Value::String(text)) => (*at, text.as_ptr()),
                 ToolOutput::Dynamic(other) => panic!("{other:?}"),
             })
@@ -7547,6 +7578,70 @@ mod tool_output_seal_tests {
             "the secret's tail was kept"
         );
         assert!(output.ends_with("yyy"));
+    }
+
+    #[test]
+    fn file_change_patch_late_registered_value_never_leaks() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path());
+        let thread = ThreadId::new("t");
+        // Value spans a ruleset-matched bearer token so pass 1 splits it; pass 2 must reseal from
+        // the untouched original. Also test a multi-line live value spanning two `+` diff lines.
+        let split_secret = "PREFIX Bearer abcdefgh12345678 SUFFIX";
+        let multiline_secret = "LIVE_LINE_ONE_98765\nLIVE_LINE_TWO_54321";
+        let patch = format!(
+            "diff --git a/950_doc.md b/950_doc.md\n\
+             new file mode 100644\n\
+             --- /dev/null\n\
+             +++ b/950_doc.md\n\
+             @@ -0,0 +1,4 @@\n\
+             +ok line\n\
+             +{split_secret}\n\
+             +LIVE_LINE_ONE_98765\n\
+             +LIVE_LINE_TWO_54321\n"
+        );
+        let mut item =
+            crate::engine::fake::assistant_item(&thread, &ItemId::new("fc"), "turn", "x");
+        item.body = TurnItemBody::FileChange {
+            file_name: "950_doc.md".into(),
+            additions: Some(4),
+            deletions: Some(0),
+            diff_str: None,
+            patch: Some(patch),
+            patch_omitted: None,
+            changes: None,
+        };
+        let mut events = vec![LogEvent::ItemCompleted(Box::new(ItemCompleted {
+            run_id: "r".into(),
+            item,
+            engine_locator: None,
+            blob: None,
+        }))];
+        let sealed = host.seal_tool_outputs(&mut events);
+        let _live_split = host.register_approval_value(split_secret).unwrap();
+        let _live_multi = host.register_approval_value(multiline_secret).unwrap();
+        let _publication = host.inner.approval_values.publication();
+        host.reseal_tool_outputs(&mut events, sealed);
+        host.redact_approval_events(&mut events);
+        let LogEvent::ItemCompleted(done) = &events[0] else {
+            unreachable!()
+        };
+        let TurnItemBody::FileChange {
+            patch: Some(kept), ..
+        } = &done.item.body
+        else {
+            panic!("expected sealed FileChange.patch: {:?}", done.item.body);
+        };
+        assert!(kept.contains("+ok line\n"), "{kept}");
+        for leak in [
+            "PREFIX",
+            "SUFFIX",
+            "abcdefgh12345678",
+            "LIVE_LINE_ONE_98765",
+            "LIVE_LINE_TWO_54321",
+        ] {
+            assert!(!kept.contains(leak), "{leak} leaked in {kept}");
+        }
     }
 
     #[tokio::test]

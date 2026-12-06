@@ -15,6 +15,31 @@ function conversationTexts(steps: readonly unknown[]): string[] {
   });
 }
 
+const CURSOR_FILE_CHANGE_PATCH_MAX_BYTES = 64 * 1024;
+
+function buildNewFilePatch(filePath: string, fileText: string): { patch?: string; patchOmitted?: true; additions: number; deletions: number } {
+  const cleanPath = filePath.replace(/^\/+/, "") || "file";
+  const hasTrailingNewline = fileText.endsWith("\n");
+  const body = hasTrailingNewline ? fileText.slice(0, -1) : fileText;
+  const lines = fileText.length === 0 ? [] : body.split("\n");
+  const header = [
+    `diff --git a/${cleanPath} b/${cleanPath}`,
+    "new file mode 100644",
+    "--- /dev/null",
+    `+++ b/${cleanPath}`,
+  ];
+  if (lines.length > 0) {
+    header.push(`@@ -0,0 +1,${lines.length} @@`);
+    for (const line of lines) header.push(`+${line}`);
+    if (!hasTrailingNewline) header.push("\\ No newline at end of file");
+  }
+  const patch = header.join("\n");
+  if (Buffer.byteLength(patch, "utf8") > CURSOR_FILE_CHANGE_PATCH_MAX_BYTES) {
+    return { patchOmitted: true, additions: lines.length, deletions: 0 };
+  }
+  return { patch, additions: lines.length, deletions: 0 };
+}
+
 // Adapted from v1 adapter.ts:240-282, 729-856 and turnProjection.ts:290-390.
 export class CursorProjection {
   #current: { kind: "assistant" | "reasoning"; id: string; text: string } | undefined;
@@ -136,6 +161,9 @@ export class CursorProjection {
             ...(call.result.value.diffString === undefined ? {} : { diffStr: call.result.value.diffString }),
             ...(call.result.value.linesAdded === undefined ? {} : { additions: call.result.value.linesAdded }),
             ...(call.result.value.linesRemoved === undefined ? {} : { deletions: call.result.value.linesRemoved }),
+          } : call.type === "write" && call.result?.status === "success" && typeof call.args.fileText === "string" ? {
+            ...buildNewFilePatch(call.args.path, call.args.fileText),
+            ...(typeof call.result.value.linesCreated === "number" ? { additions: call.result.value.linesCreated } : {}),
           } : {}) }); break;
       case "createPlan": result = item(base, "proposed_plan", { planId: id, markdown: call.args.plan, streaming: false }); break;
       case "updateTodos": {

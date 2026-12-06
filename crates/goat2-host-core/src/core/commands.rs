@@ -9373,7 +9373,19 @@ async fn get_turn_item(
                         | TurnItemBody::AssistantMessage { text: field, .. }
                         | TurnItemBody::Reasoning { text: field, .. } => *field = text,
                         TurnItemBody::ProposedPlan { markdown, .. } => *markdown = text,
-                        TurnItemBody::FileChange { diff_str, .. } => *diff_str = Some(text),
+                        TurnItemBody::FileChange {
+                            diff_str,
+                            patch,
+                            patch_omitted,
+                            ..
+                        } => {
+                            if *patch_omitted == Some(true) {
+                                *patch = Some(text);
+                                *patch_omitted = None;
+                            } else {
+                                *diff_str = Some(text);
+                            }
+                        }
                         TurnItemBody::Subagent { result, .. } => *result = Some(text),
                         TurnItemBody::SystemNotice { message, .. } => *message = text,
                         TurnItemBody::Compaction { summary, .. } => *summary = Some(text),
@@ -9471,7 +9483,19 @@ async fn get_turn_item(
                     },
                     TurnItemBody::FileChange { patch: full, .. },
                 ) => {
-                    *patch = full;
+                    *patch = full.map(|raw| {
+                        let scrubbed = if host.inner.approval_values.is_empty() {
+                            raw
+                        } else {
+                            goat2_thread_store::scrub_unified_patch_with(&raw, |text| {
+                                host.inner.approval_values.redact(text)
+                            })
+                        };
+                        goat2_thread_store::scrub_unified_patch_with(
+                            &scrubbed,
+                            crate::secrets::redact::redact_text,
+                        )
+                    });
                     *patch_omitted = None;
                 }
                 _ => {

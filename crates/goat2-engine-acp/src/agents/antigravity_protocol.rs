@@ -27,6 +27,9 @@ use crate::policy::{
 use super::antigravity_goat_tools::is_goat_mcp_tool;
 
 const TOOL_TEXT_LIMIT: usize = 8_000;
+/// New-file write/diff text kept untruncated before the content budget (32,000 chars) so
+/// Antigravity `write_to_file` / new-file `diff` entries keep full live inline diffs up to 32k chars.
+const NEW_FILE_DIFF_TEXT_LIMIT: usize = 32_000;
 /// v1 #4040 `OVERSIZED_DIFF_TEXT_LIMIT`: the full file texts one notification may diff (#4041
 /// made it one budget shared by the notification's entries).
 const OVERSIZED_DIFF_INPUT_LIMIT: usize = 1024 * 1024;
@@ -419,6 +422,16 @@ fn sanitize_value(
     depth: usize,
     field: Option<&str>,
 ) -> Option<Value> {
+    sanitize_value_with_limit(value, budget, depth, field, TOOL_TEXT_LIMIT)
+}
+
+fn sanitize_value_with_limit(
+    value: &Value,
+    budget: &mut Budget,
+    depth: usize,
+    field: Option<&str>,
+    max_text_limit: usize,
+) -> Option<Value> {
     if depth > 12 {
         return None;
     }
@@ -436,7 +449,7 @@ fn sanitize_value(
             {
                 return None;
             }
-            let limit = TOOL_TEXT_LIMIT.min(budget.text as usize);
+            let limit = max_text_limit.min(budget.text as usize);
             let bounded = match field {
                 Some(f) if COMMAND_LINE_FIELDS.contains(&f) => bound_command_line(text, limit),
                 Some(f) if COMMAND_TEXT_FIELDS.contains(&f) => bound_command_text(text, limit),
@@ -451,7 +464,9 @@ fn sanitize_value(
                 if budget.nodes <= 0 {
                     break;
                 }
-                if let Some(sanitized) = sanitize_value(entry, budget, depth + 1, None) {
+                if let Some(sanitized) =
+                    sanitize_value_with_limit(entry, budget, depth + 1, None, TOOL_TEXT_LIMIT)
+                {
                     out.push(sanitized);
                 }
             }
@@ -461,6 +476,22 @@ fn sanitize_value(
             let mut out = Map::new();
             let is_image = str_at(value, "type") == Some("image");
             let image_mime = str_at(value, "mimeType").is_some_and(|m| m.starts_with("image/"));
+            let is_new_file_diff = str_at(value, "type") == Some("diff")
+                && object
+                    .get("oldText")
+                    .and_then(Value::as_str)
+                    .is_none_or(str::is_empty);
+            let is_new_file_raw_input = depth == 0
+                && [
+                    "Target",
+                    "target",
+                    "TargetContent",
+                    "target_content",
+                    "ReplacementChunks",
+                    "replacement_chunks",
+                ]
+                .iter()
+                .all(|k| object.get(*k).is_none());
             for (key, entry) in object {
                 if budget.nodes <= 0 {
                     break;
@@ -473,7 +504,19 @@ fn sanitize_value(
                 {
                     continue;
                 }
-                if let Some(sanitized) = sanitize_value(entry, budget, depth + 1, Some(key)) {
+                let child_limit = if (is_new_file_diff && key == "newText")
+                    || (is_new_file_raw_input
+                        && matches!(
+                            key.as_str(),
+                            "CodeContent" | "Content" | "content" | "new_content"
+                        )) {
+                    NEW_FILE_DIFF_TEXT_LIMIT
+                } else {
+                    TOOL_TEXT_LIMIT
+                };
+                if let Some(sanitized) =
+                    sanitize_value_with_limit(entry, budget, depth + 1, Some(key), child_limit)
+                {
                     out.insert(key.clone(), sanitized);
                 }
             }
@@ -2215,6 +2258,58 @@ mod tests {
                 "_meta": {"antigravity": {"autoReview": {"decision": "   ", "mode": "auto"}}}
             })),
             None
+        );
+    }
+
+    #[test]
+    fn new_file_writes_between_8k_and_32k_chars_are_not_front_truncated() {
+        let path = "/w/950_report.md";
+        let content: String = (1..=200)
+            .map(|n| format!("Line {n:03}: markdown content for Antigravity live diff test\n"))
+            .collect();
+        assert!(content.chars().count() > TOOL_TEXT_LIMIT);
+        assert!(content.chars().count() <= 32_000);
+
+        // 1. Diff content entry for a newly created file (oldText absent or empty).
+        for entry in [
+            json!({"type": "diff", "path": path, "newText": content}),
+            json!({"type": "diff", "path": path, "oldText": "", "newText": content}),
+        ] {
+            let out =
+                normalize_session_update(edit_update(json!({"TargetFile": path}), json!([entry])));
+            let kept = out["update"]["content"][0]["newText"].as_str().unwrap();
+            assert_eq!(
+                kept, content,
+                "new-file diff entry should stay untruncated up to 32k chars"
+            );
+            assert!(!kept.contains(TOOL_TEXT_TRUNCATED.trim()));
+        }
+
+        // 2. write_to_file rawInput CodeContent (no content diff entry).
+        let out_raw = normalize_session_update(edit_update(
+            json!({"TargetFile": path, "CodeContent": content}),
+            json!([]),
+        ));
+        let kept_raw = out_raw["update"]["rawInput"]["CodeContent"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            kept_raw, content,
+            "new-file CodeContent should stay untruncated up to 32k chars"
+        );
+        assert!(!kept_raw.contains(TOOL_TEXT_TRUNCATED.trim()));
+
+        // 3. Over 32,000 chars still fails closed with truncation.
+        let huge = "x".repeat(33_000);
+        let out_huge = normalize_session_update(edit_update(
+            json!({"TargetFile": path}),
+            json!([{"type": "diff", "path": path, "newText": huge}]),
+        ));
+        assert!(
+            out_huge["update"]["content"][0]["newText"]
+                .as_str()
+                .unwrap()
+                .starts_with(TOOL_TEXT_TRUNCATED)
         );
     }
 }

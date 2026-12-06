@@ -92,3 +92,19 @@ test("stops copying streamed shell output once it is past the read bound (GOAT 1
   assert.equal(item.output, undefined);
   assert.equal(item.outputOmitted, true);
 });
+
+test("projects cursor write tool calls with unified new-file patch and line counts", () => {
+  const { update, items } = setup();
+  update("tool-call-completed", "write-new", {
+    type: "write",
+    args: { path: "docs/950_notes.md", fileText: "# Heading\nLine 2\n" },
+    result: { status: "success", value: { path: "docs/950_notes.md", linesCreated: 2, fileSize: 17 } },
+  });
+  const [written] = items();
+  assert.ok(written && written.type === "file_change");
+  assert.equal(written.fileName, "docs/950_notes.md");
+  assert.equal(written.additions, 2);
+  assert.equal(written.deletions, 0);
+  assert.ok(written.patch?.includes("diff --git a/docs/950_notes.md b/docs/950_notes.md"), written.patch);
+  assert.ok(written.patch?.includes("+# Heading\n+Line 2"), written.patch);
+});

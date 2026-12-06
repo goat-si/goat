@@ -16,6 +16,7 @@ import { FileChangeInlineDiff } from "../../components/chat/FileChangeInlineDiff
 import { useCheckpointRollbackStore } from "../../state/checkpointRollback.ts";
 import { V1I18n } from "../i18n.tsx";
 import { projectGoat2Lines } from "../timeline/projectThread.ts";
+import { installTimelineHost } from "../timeline/hostItems.ts";
 import { deriveWorkspaceMutationRevision, V1ChangesSurface } from "./V1ChangesSurface.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -374,5 +375,151 @@ describe("Live mid-turn diff refresh, Changes rollback strip & Codex inline patc
     const card = container.querySelector('[data-file-change-inline-diff="src/codex.ts"]');
     expect(card).not.toBeNull();
     expect(card?.textContent).toContain("+const newVal = 2;");
+  });
+
+  it("FileChangeInlineDiff fetches blob patch and diffStr via get_turn_item mid-turn when patchOmitted is true", async () => {
+    const t0 = "2026-12-01T00:00:00.000Z";
+    const fetchedPatch = [
+      "diff --git a/950_live.md b/950_live.md",
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/950_live.md",
+      "@@ -0,0 +1,2 @@",
+      "+# Live Mid-Turn",
+      "+Created by Antigravity",
+    ].join("\n");
+    const fetchedDiff = [
+      "diff --git a/src/legacy.ts b/src/legacy.ts",
+      "--- a/src/legacy.ts",
+      "+++ b/src/legacy.ts",
+      "@@ -1 +1 @@",
+      "-const before = 1;",
+      "+const after = 2;",
+    ].join("\n");
+
+    const lines: LogLine[] = [
+      makeLine(1, t0, { type: "run.started", runId: "r-blob", inputIds: [], generation: 1, engineRef: null }),
+      makeLine(2, t0, {
+        type: "item.completed",
+        runId: "r-blob",
+        engineLocator: null,
+        item: makeItem("t-blob", "r-blob", "fc-patch-blob", t0, {
+          type: "file_change",
+          fileName: "950_live.md",
+          additions: 2,
+          deletions: 0,
+          patchOmitted: true,
+        }),
+      }),
+      makeLine(3, t0, {
+        type: "item.completed",
+        runId: "r-blob",
+        engineLocator: null,
+        item: makeItem("t-blob", "r-blob", "fc-diffstr-blob", t0, {
+          type: "file_change",
+          fileName: "src/legacy.ts",
+          additions: 1,
+          deletions: 1,
+          patchOmitted: true,
+        }),
+      }),
+    ];
+    const projected = projectGoat2Lines("t-blob", lines);
+    const patchItem = projected.visibleTurnItems[0]!;
+    const diffStrItem = projected.visibleTurnItems[1]!;
+    const threadRef = scopeThreadRef(EnvironmentId.make("goat2-local"), ThreadId.make("t-blob"));
+
+    const vcsDiff = vi.fn();
+    const command = vi.fn(async (frame: { type: string; itemId?: string }) => {
+      if (frame.type === "get_turn_item" && frame.itemId === "fc-patch-blob") {
+        return {
+          ok: true,
+          value: {
+            turnItem: makeItem("t-blob", "r-blob", "fc-patch-blob", t0, {
+              type: "file_change",
+              fileName: "950_live.md",
+              additions: 2,
+              deletions: 0,
+              patch: fetchedPatch,
+            }),
+          },
+        };
+      }
+      if (frame.type === "get_turn_item" && frame.itemId === "fc-diffstr-blob") {
+        return {
+          ok: true,
+          value: {
+            turnItem: makeItem("t-blob", "r-blob", "fc-diffstr-blob", t0, {
+              type: "file_change",
+              fileName: "src/legacy.ts",
+              additions: 1,
+              deletions: 1,
+              diffStr: fetchedDiff,
+            }),
+          },
+        };
+      }
+      return { ok: true, value: {} };
+    });
+    const fakeClient = {
+      vcsDiff,
+      command,
+      getSnapshot: () => ({ state: { threads: { "t-blob": { lines } } } }),
+      setDocumentHidden: () => {},
+    } as unknown as HostClient;
+    const uninstall = installTimelineHost(fakeClient);
+    try {
+      // 1. Blob-backed patch renders immediately mid-turn via get_turn_item without vcs_diff.
+      await act(async () => {
+        root.render(
+          createElement(HostProvider, {
+            value: { client: fakeClient, now: () => new Date(), desktop: false, build: null },
+            children: createElement(FileChangeInlineDiff, {
+              threadRef,
+              projectedItem: patchItem,
+              runId: RunId.make("r-blob"),
+              workspaceRoot: "/repo",
+              resolvedTheme: "light",
+              onOpenTurnDiff: vi.fn(),
+            }),
+          }),
+        );
+        await Promise.resolve();
+      });
+      await settle(60);
+
+      expect(vcsDiff).not.toHaveBeenCalled();
+      expect(command).toHaveBeenCalledWith(expect.objectContaining({ type: "get_turn_item", itemId: "fc-patch-blob" }));
+      const patchCard = container.querySelector('[data-file-change-inline-diff="950_live.md"]');
+      expect(patchCard).not.toBeNull();
+      expect(patchCard?.textContent).toContain("+Created by Antigravity");
+
+      // 2. Fetched diffStr fallback also renders without vcs_diff (parity with mobile).
+      await act(async () => {
+        root.render(
+          createElement(HostProvider, {
+            value: { client: fakeClient, now: () => new Date(), desktop: false, build: null },
+            children: createElement(FileChangeInlineDiff, {
+              threadRef,
+              projectedItem: diffStrItem,
+              runId: RunId.make("r-blob"),
+              workspaceRoot: "/repo",
+              resolvedTheme: "light",
+              onOpenTurnDiff: vi.fn(),
+            }),
+          }),
+        );
+        await Promise.resolve();
+      });
+      await settle(60);
+
+      expect(vcsDiff).not.toHaveBeenCalled();
+      expect(command).toHaveBeenCalledWith(expect.objectContaining({ type: "get_turn_item", itemId: "fc-diffstr-blob" }));
+      const diffCard = container.querySelector('[data-file-change-inline-diff="src/legacy.ts"]');
+      expect(diffCard).not.toBeNull();
+      expect(diffCard?.textContent).toContain("+const after = 2;");
+    } finally {
+      uninstall();
+    }
   });
 });

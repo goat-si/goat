@@ -30,7 +30,16 @@ export function projectTool(part: ToolPart, turnId: string, host: EngineHost, in
     return item(base, "command_execution", { input: text("command", "cmd"), ...toolOutputFields(output) });
   }
   if (!mcp && (norm.includes("edit") || norm.includes("write") || norm.includes("patch"))) {
-    return item(base, "file_change", { fileName: text("filePath", "path", "file") || name, patchOmitted: true });
+    const metadata = part.state.status === "completed" && "metadata" in part.state ? part.state.metadata : undefined;
+    const rawDiff = metadata && typeof metadata === "object"
+      ? (typeof metadata.diff === "string" && metadata.diff.trim() ? metadata.diff
+        : typeof metadata.patch === "string" && metadata.patch.trim() ? metadata.patch
+        : undefined)
+      : undefined;
+    return item(base, "file_change", {
+      fileName: text("filePath", "path", "file") || name,
+      ...(rawDiff !== undefined ? { patch: rawDiff } : { patchOmitted: true }),
+    });
   }
   if (!mcp && (norm.includes("web") || norm === "codesearch" || norm === "code_search")) {
     const query = text("query", "pattern");

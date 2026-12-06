@@ -299,3 +299,114 @@ fn kept_tool_image_outputs_survive_256kib_cap_and_host_restart() {
         assert_eq!(served.bytes, png_bytes);
     });
 }
+
+#[test]
+fn kept_file_change_patch_reads_mid_turn_and_after_restart_without_secrets() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let patch = format!(
+        "diff --git a/950_live.md b/950_live.md\n\
+         new file mode 100644\n\
+         --- /dev/null\n\
+         +++ b/950_live.md\n\
+         @@ -0,0 +1,3 @@\n\
+         +# Created Mid-Turn\n\
+         +Authorization: Bearer abc.def.ghi\n\
+         +header={KNOWN}\n"
+    );
+    let expected = concat!(
+        "diff --git a/950_live.md b/950_live.md\n",
+        "new file mode 100644\n",
+        "--- /dev/null\n",
+        "+++ b/950_live.md\n",
+        "@@ -0,0 +1,3 @@\n",
+        "+# Created Mid-Turn\n",
+        "+Authorization: [REDACTED]\n",
+        "+header=[REDACTED]\n",
+    );
+
+    let id = first_generation(path.clone(), move |t| {
+        let patch = patch.clone();
+        Box::pin(async move {
+            let live = t.host.register_approval_value(KNOWN).unwrap();
+            let id = start_user_thread(&t, "fc-live-blob", Some("go")).await;
+            eventually("running", || running(&t, &id)).await;
+            let turn = t.fake.active_turn(&id).unwrap();
+            let mut fc = assistant_item(&id, &ItemId::new("fc-1"), &turn, "x");
+            fc.body = TurnItemBody::FileChange {
+                file_name: "950_live.md".into(),
+                additions: Some(3),
+                deletions: Some(0),
+                diff_str: None,
+                patch: Some(patch),
+                patch_omitted: None,
+                changes: None,
+            };
+            // Note: locator: None (exact ACP/Antigravity/Claude/SDK emission) and turn stays RUNNING!
+            assert!(t.fake.emit(
+                &id,
+                EngineEvent::ItemCompleted {
+                    turn_id: turn.clone(),
+                    item: Box::new(fc),
+                    locator: None,
+                },
+            ));
+            eventually("file_change stored", || {
+                count(&t, &id, "item.completed") >= 1
+            })
+            .await;
+
+            // Mid-turn read BEFORE finish_turn / BEFORE any checkpoint exists!
+            let mid_turn = read(&t, &id, "fc-1", "mid-turn").await;
+            assert!(
+                matches!(
+                    &mid_turn.body,
+                    TurnItemBody::FileChange {
+                        patch: Some(p),
+                        patch_omitted: None,
+                        ..
+                    } if p == expected
+                ),
+                "mid-turn FileChange.patch mismatch: {:?}",
+                mid_turn.body
+            );
+            drop(live);
+            id
+        })
+    });
+
+    // Also readable after full host restart with zero live session.
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+        let restarted = read(&t, &id, "fc-1", "restarted").await;
+        assert!(
+            matches!(
+                &restarted.body,
+                TurnItemBody::FileChange {
+                    patch: Some(p),
+                    patch_omitted: None,
+                    ..
+                } if p == expected
+            ),
+            "post-restart FileChange.patch mismatch: {:?}",
+            restarted.body
+        );
+    });
+
+    // Verify zero secrets anywhere on disk (goat.jsonl + blobs/).
+    let dir = path.join("threads").join(id.as_str());
+    let mut files = vec![dir.join("goat.jsonl")];
+    files.extend(
+        std::fs::read_dir(dir.join("blobs"))
+            .unwrap()
+            .map(|e| e.unwrap().path()),
+    );
+    assert!(files.len() >= 2, "{files:?}");
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        for secret in [KNOWN, "abc.def.ghi"] {
+            assert!(!text.contains(secret), "{secret} leaked in {file:?}");
+        }
+    }
+}

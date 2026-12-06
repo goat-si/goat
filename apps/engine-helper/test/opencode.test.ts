@@ -36,6 +36,7 @@ test("OpenCode config content prefers launch environment, then inherited environ
 import { fileURLToPath } from "node:url";
 import type { EngineEvent, InitializeParams, TurnSettings } from "../src/protocol.ts";
 import { opencodeEngine } from "../src/engines/opencode/index.ts";
+import { projectTool } from "../src/engines/opencode/project.ts";
 import * as fake from "./fakes/opencode-sdk.ts";
 
 process.env.GOAT2_ENGINE_HELPER_SDK_OPENCODE = fileURLToPath(new URL("./fakes/opencode-sdk.ts", import.meta.url));
@@ -313,4 +314,62 @@ test("OpenCode 1 external server mode skips all external MCP servers so headers 
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test("OpenCode projectTool preserves diff/patch from completed file edit metadata", () => {
+  const h = harness();
+  const diff = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-old\n+new\n";
+  const projected = projectTool(
+    {
+      id: "part-edit-1",
+      sessionID: "sess-1",
+      messageID: "msg-1",
+      type: "tool",
+      callID: "call-1",
+      tool: "edit",
+      state: {
+        status: "completed",
+        input: { filePath: "src/a.ts" },
+        output: "Applied edit",
+        title: "Edit src/a.ts",
+        metadata: { diff },
+        time: { start: 1, end: 2 },
+      },
+    },
+    "turn-1",
+    h.host,
+    "opencode",
+  );
+  assert.equal(projected.type, "file_change");
+  if (projected.type !== "file_change") return;
+  assert.equal(projected.fileName, "src/a.ts");
+  assert.equal(projected.patch, diff);
+  assert.equal(projected.patchOmitted, undefined);
+
+  // Without metadata diff/patch, patchOmitted stays true as before.
+  const withoutDiff = projectTool(
+    {
+      id: "part-edit-2",
+      sessionID: "sess-1",
+      messageID: "msg-1",
+      type: "tool",
+      callID: "call-2",
+      tool: "edit",
+      state: {
+        status: "completed",
+        input: { filePath: "src/b.ts" },
+        output: "Applied edit",
+        title: "Edit src/b.ts",
+        metadata: {},
+        time: { start: 1, end: 2 },
+      },
+    },
+    "turn-1",
+    h.host,
+    "opencode",
+  );
+  assert.equal(withoutDiff.type, "file_change");
+  if (withoutDiff.type !== "file_change") return;
+  assert.equal(withoutDiff.patch, undefined);
+  assert.equal(withoutDiff.patchOmitted, true);
 });
