@@ -3809,11 +3809,14 @@ impl Host {
                     {
                         Some(PushKind::BotReply)
                     }
-                    // Parent-answerable worker requests route after append; human-only kinds
-                    // cannot be delegated and are safe to ring immediately.
+                    // Only direct-child turn requests are routed by the engine callback.
+                    // Runless requests and launched threads have no such callback.
                     LogEvent::RequestOpened(request)
-                        if crate::bot::routing::parent_thread_id(self, &appended.card)
-                            .is_none()
+                        if appended.card.parent.is_none()
+                            || request.item_id.as_ref().is_some_and(|item| {
+                                item.as_str()
+                                    .starts_with(actor::SESSION_REQUEST_ITEM_PREFIX)
+                            })
                             || crate::bot::decisions::human_required(&request.kind)
                             || request.kind == goat2_contracts::RequestKind::Resend =>
                     {
@@ -3830,10 +3833,13 @@ impl Host {
             }
         }
         if ring
-            && appended
-                .lines
-                .iter()
-                .any(|line| matches!(line.event, LogEvent::RunFinished(_)))
+            && appended.lines.iter().any(|line| match &line.event {
+                LogEvent::RunFinished(_) => true,
+                LogEvent::ThreadChanged(change) => {
+                    change.archived_at.is_some() || change.runtime_mode.is_some()
+                }
+                _ => false,
+            })
         {
             crate::bot::routing::parent_finished(self, id);
         }

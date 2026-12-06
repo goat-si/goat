@@ -529,6 +529,170 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn runless_and_launched_requests_are_not_silenced() {
+        use crate::push::{doorbell::Doorbell, sign::PushKind};
+        let (host, _dir) = test_host().await;
+        let parent = host.bots_snapshot()[0].session_thread_id.clone();
+        let make = |parent_ref, launched_by| {
+            create_thread(
+                &host,
+                None,
+                NewThread {
+                    project_id: None,
+                    kind: ThreadKind::User,
+                    title: "worker".into(),
+                    bot_id: None,
+                    parent: parent_ref,
+                    launched_by,
+                    side_chat_of: None,
+                    engine: test_engine(),
+                    bot_work_kind: None,
+                },
+            )
+            .unwrap()
+        };
+        let worker = make(
+            Some(ParentRef {
+                thread_id: parent.clone(),
+                by_item_id: ItemId::new("parent-item"),
+            }),
+            None,
+        );
+        let launched = make(
+            None,
+            Some(LaunchLineage {
+                kind: LaunchLineageKind::Launch,
+                thread_id: ProjectText::parse(parent.as_str()).unwrap(),
+                environment_id: None,
+                environment_label: None,
+                thread_title: None,
+                via: None,
+                work_kind: None,
+                run_id: None,
+            }),
+        );
+        let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
+        assert!(
+            host.set_doorbell(Doorbell::recording(recorded.clone()))
+                .is_ok()
+        );
+        let mut runless = open_request("runless", RequestKind::Question, "question");
+        runless.item_id = Some(ItemId::new("engine-session:runless"));
+        host.append(&worker.id, vec![LogEvent::RequestOpened(runless)])
+            .unwrap();
+        assert_eq!(*recorded.lock().unwrap(), vec![PushKind::NeedsYou]);
+        host.append(
+            &launched.id,
+            vec![LogEvent::RequestOpened(open_request(
+                "launched",
+                RequestKind::Question,
+                "question",
+            ))],
+        )
+        .unwrap();
+        assert_eq!(
+            *recorded.lock().unwrap(),
+            vec![PushKind::NeedsYou, PushKind::NeedsYou]
+        );
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn archiving_parent_rings_once_for_routed_worker_question() {
+        use crate::push::{doorbell::Doorbell, sign::PushKind};
+        let (host, _dir) = test_host().await;
+        let parent = host.bots_snapshot()[0].session_thread_id.clone();
+        let worker = create_thread(
+            &host,
+            None,
+            NewThread {
+                project_id: None,
+                kind: ThreadKind::Worker,
+                title: "worker".into(),
+                bot_id: None,
+                parent: Some(ParentRef {
+                    thread_id: parent.clone(),
+                    by_item_id: ItemId::new("parent-item"),
+                }),
+                launched_by: None,
+                side_chat_of: None,
+                engine: test_engine(),
+                bot_work_kind: None,
+            },
+        )
+        .unwrap();
+        let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
+        assert!(
+            host.set_doorbell(Doorbell::recording(recorded.clone()))
+                .is_ok()
+        );
+        let request = open_request("worker-question", RequestKind::Question, "question");
+        host.append(&worker.id, vec![LogEvent::RequestOpened(request.clone())])
+            .unwrap();
+        opened(host.clone(), worker.id.clone(), request.clone()).await;
+        let id = super::super::decisions::item_id(&worker.id, &request);
+        assert_eq!(routed_to(&host, &id, false).0, DecisionRoute::Parent);
+        assert!(recorded.lock().unwrap().is_empty());
+        let changed =
+            serde_json::from_value(serde_json::json!({"archivedAt":"2026-01-01T00:00:00Z"}))
+                .unwrap();
+        host.append(&parent, vec![LogEvent::ThreadChanged(changed.clone())])
+            .unwrap();
+        assert_eq!(*recorded.lock().unwrap(), vec![PushKind::NeedsYou]);
+        host.append(&parent, vec![LogEvent::ThreadChanged(changed)])
+            .unwrap();
+        assert_eq!(*recorded.lock().unwrap(), vec![PushKind::NeedsYou]);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn lowering_parent_mode_rings_once_for_routed_worker_question() {
+        use crate::push::{doorbell::Doorbell, sign::PushKind};
+        let (host, _dir) = test_host().await;
+        let parent = host.bots_snapshot()[0].session_thread_id.clone();
+        let worker = create_thread(
+            &host,
+            None,
+            NewThread {
+                project_id: None,
+                kind: ThreadKind::Worker,
+                title: "worker".into(),
+                bot_id: None,
+                parent: Some(ParentRef {
+                    thread_id: parent.clone(),
+                    by_item_id: ItemId::new("parent-item"),
+                }),
+                launched_by: None,
+                side_chat_of: None,
+                engine: test_engine(),
+                bot_work_kind: None,
+            },
+        )
+        .unwrap();
+        let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
+        assert!(
+            host.set_doorbell(Doorbell::recording(recorded.clone()))
+                .is_ok()
+        );
+        let request = open_request("worker-question", RequestKind::Question, "question");
+        host.append(&worker.id, vec![LogEvent::RequestOpened(request.clone())])
+            .unwrap();
+        opened(host.clone(), worker.id.clone(), request.clone()).await;
+        let id = super::super::decisions::item_id(&worker.id, &request);
+        assert_eq!(routed_to(&host, &id, false).0, DecisionRoute::Parent);
+        assert!(recorded.lock().unwrap().is_empty());
+        let changed =
+            serde_json::from_value(serde_json::json!({"runtimeMode":"approval-required"})).unwrap();
+        host.append(&parent, vec![LogEvent::ThreadChanged(changed.clone())])
+            .unwrap();
+        assert_eq!(*recorded.lock().unwrap(), vec![PushKind::NeedsYou]);
+        host.append(&parent, vec![LogEvent::ThreadChanged(changed)])
+            .unwrap();
+        assert_eq!(*recorded.lock().unwrap(), vec![PushKind::NeedsYou]);
+        host.shutdown().await;
+    }
+
     #[test]
     fn runtime_mode_ranks() {
         assert!(exceeds(&RuntimeMode::Auto, &RuntimeMode::FullAccess));
@@ -584,9 +748,10 @@ mod tests {
         .unwrap();
         opened(host.clone(), launched_card.id.clone(), req_launch.clone()).await;
 
-        assert!(
-            recorded.lock().unwrap().is_empty(),
-            "parent-routed worker question must not ring"
+        assert_eq!(
+            *recorded.lock().unwrap(),
+            vec![crate::push::sign::PushKind::NeedsYou],
+            "a launched thread request rings once because its engine callback has no direct parent"
         );
         let launch_item_id = super::super::decisions::item_id(&launched_card.id, &req_launch);
         let launch_route = route(&host, &launch_item_id).expect("thread.launch item routed");
