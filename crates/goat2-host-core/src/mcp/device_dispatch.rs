@@ -551,11 +551,25 @@ async fn handle_open<B: DeviceBackend + ?Sized>(
         .await;
         return Err(Box::new(device_access_disabled_error()));
     }
-    Ok(SurfaceResult::ok(json!({
+    let mut payload = json!({
         "device": device,
         "agentDevice": { "command": agent.command, "targetArgs": agent.target_args },
         "quickStart": agent.quick_start,
-    })))
+    });
+    if device.platform == DevicePlatform::Ios
+        && device.physical
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert(
+            "physicalIos".to_owned(),
+            json!({
+                "udid": device.id,
+                "basePath": format!("/api/device/physical-ios/{}", device.id),
+                "transport": device.transport,
+            }),
+        );
+    }
+    Ok(SurfaceResult::ok(payload))
 }
 
 async fn handle_screenshot<B: DeviceBackend + ?Sized>(

@@ -200,6 +200,19 @@ describe("DeviceAuthModal", () => {
       expect(document.body.textContent).toContain("Paired. Agent control is off.");
     });
 
+    // Turning Wi-Fi toggle OFF sends { enabled: false } and refreshes device list without false Paired banner.
+    await act(async () => {
+      wifiSwitch?.click();
+    });
+    expect(wifiSwitch?.getAttribute("aria-checked")).toBe("false");
+    await act(async () => {
+      saveWifiButton?.click();
+    });
+    await vi.waitFor(() => {
+      expect(wifiPayloads).toEqual([{ enabled: true }, { enabled: false }]);
+      expect(document.body.textContent).not.toContain("Paired. Agent control is off.");
+    });
+
     act(() => root.unmount());
     container.remove();
   });

@@ -1742,3 +1742,169 @@ async fn device_service_routes_physical_ios_open_screenshot_and_sensitive_policy
 
     f.finish().await;
 }
+
+#[tokio::test]
+async fn physical_ios_policy_sse_sync_wait_auth_pair_wifi_off_and_agent_target_routing() {
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, true).await;
+    let _ = f.service.list(false, None).await.unwrap();
+
+    // Control-mode, pause, and resume immediately sync DeviceServiceState & broadcast SSE.
+    let mut rx = f.service.subscribe();
+    let res = f
+        .client
+        .post(format!(
+            "{}/api/device/physical-ios/{UDID}/control-mode",
+            f.base
+        ))
+        .bearer_auth(UI)
+        .json(&json!({"allowControl": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let sse_ctrl = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("SSE broadcast on control-mode")
+        .unwrap();
+    assert_eq!(
+        sse_ctrl
+            .devices
+            .iter()
+            .find(|d| d.id == UDID)
+            .and_then(|d| d.allow_control),
+        Some(true)
+    );
+
+    let res = f
+        .client
+        .post(format!("{}/api/device/physical-ios/{UDID}/pause", f.base))
+        .bearer_auth(UI)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let sse_pause = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("SSE broadcast on pause")
+        .unwrap();
+    assert_eq!(
+        sse_pause
+            .devices
+            .iter()
+            .find(|d| d.id == UDID)
+            .and_then(|d| d.paused),
+        Some(true)
+    );
+
+    // wait_auth propagates via SSE, survives list refresh, and clears on resume.
+    f.service.set_physical_ios_wait_auth(
+        UDID,
+        Some(super::DeviceWaitAuth {
+            reason: "Face ID required".into(),
+            thread_id: Some("thr-auth".into()),
+        }),
+    );
+    let sse_wait = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("SSE broadcast on wait_auth")
+        .unwrap();
+    assert_eq!(
+        sse_wait
+            .devices
+            .iter()
+            .find(|d| d.id == UDID)
+            .and_then(|d| d.wait_auth.as_ref())
+            .map(|w| w.reason.as_str()),
+        Some("Face ID required")
+    );
+    let refreshed = f.service.list(false, None).await.unwrap();
+    assert_eq!(
+        refreshed
+            .devices
+            .iter()
+            .find(|d| d.id == UDID)
+            .and_then(|d| d.wait_auth.as_ref())
+            .map(|w| w.reason.as_str()),
+        Some("Face ID required")
+    );
+
+    let res = f
+        .client
+        .post(format!("{}/api/device/physical-ios/{UDID}/resume", f.base))
+        .bearer_auth(UI)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let post_resume = f.service.state().await;
+    let dev = post_resume.devices.iter().find(|d| d.id == UDID).unwrap();
+    assert_eq!(dev.paused, Some(false));
+    assert_eq!(dev.wait_auth, None);
+
+    // pair-wifi with enabled: false does NOT invoke pair_wifi_with_host.
+    f.backend.state.lock().unwrap().calls.clear();
+    let res = f
+        .client
+        .post(format!(
+            "{}/api/device/physical-ios/{UDID}/pair-wifi",
+            f.base
+        ))
+        .bearer_auth(UI)
+        .json(&json!({"enabled": false}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["paired"], false);
+    assert_eq!(body["enabled"], false);
+    assert!(
+        !f.backend
+            .state
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .any(|c| matches!(c, BackendCall::PairWifi { .. }))
+    );
+
+    // DeviceService::agent_target routes physical iOS directly without simulator daemon,
+    // writes a 0600 scoped credential file, and verifies the issued bearer token.
+    let target_info = f
+        .service
+        .agent_target(
+            "thr-phys-mcp",
+            "local",
+            UDID,
+            super::DevicePlatform::Ios,
+            None,
+        )
+        .await
+        .expect("agent_target must route physical iOS without simulator daemon");
+    assert_eq!(target_info.command, "physical-ios-bridge");
+    assert!(target_info.target_args.contains(&"--physical".to_owned()));
+    assert!(
+        target_info
+            .quick_start
+            .contains("/api/device/physical-ios/")
+    );
+    let cfg_idx = target_info
+        .target_args
+        .iter()
+        .position(|a| a == "--config")
+        .expect("--config flag present");
+    let cfg_path = &target_info.target_args[cfg_idx + 1];
+    let cfg_json: Value =
+        serde_json::from_str(&std::fs::read_to_string(cfg_path).unwrap()).unwrap();
+    let token = cfg_json["bearerToken"].as_str().unwrap();
+    assert!(!target_info.quick_start.contains(token));
+    assert_eq!(
+        f.service.verify_physical_ios_agent_token(token).as_deref(),
+        Some("agent:default")
+    );
+
+    f.finish().await;
+}

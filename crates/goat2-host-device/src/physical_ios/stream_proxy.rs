@@ -27,10 +27,10 @@ use super::{
     StopMediaOutcome, validate_udid,
 };
 use crate::{
-    device::DeviceService,
     device::proxy::{
         MediaTicketStore, TicketUse, attach_no_store, attach_origin_cors, preflight_response,
     },
+    device::{DeviceService, DeviceWaitAuth},
     http_guard::{self, HttpGuard, constant_time_token_eq},
 };
 
@@ -248,7 +248,19 @@ struct ReleaseInput {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct PairWifiInput {
+    #[serde(default)]
     wifi_host: Option<String>,
+    #[serde(default)]
+    enabled: Option<bool>,
+}
+struct WaitAuthGuard<'a> {
+    service: &'a DeviceService,
+    udid: String,
+}
+impl Drop for WaitAuthGuard<'_> {
+    fn drop(&mut self) {
+        self.service.set_physical_ios_wait_auth(&self.udid, None);
+    }
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -496,14 +508,70 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
         );
     }
     let result: Result<Value, PhysicalIosError> = match action {
-        "observe" => match parse(&bytes) { Ok(v) => service.observe(&id, v).await.map(|x| json!(x)), Err(e) => Err(e) },
-        "act" => match parse(&bytes) { Ok(v) => service.execute_action_with_agent_epoch(&id, &owner, v, agent_epoch).await.map(|x| json!(x)), Err(e) => Err(e) },
-        "wait-stable" => match parse(&bytes) { Ok(v) => service.wait_stable(&id, v).await.map(|x| json!(x)), Err(e) => Err(e) },
-        "wait-auth" => match parse(&bytes) { Ok(v) => service.wait_auth(&id, v).await.map(|x| json!(x)), Err(e) => Err(e) },
-        "apps" => service.list_apps(&id).await.map(|x| json!({"ok":true,"apps":x})),
-        "icons" => service.springboard_icons(&id).await.map(|x| json!({"ok":true,"icons":x})),
-        "control-lock" if method == axum::http::Method::POST => parse::<LockInput>(&bytes).and_then(|v| service.acquire_control_lock_with_agent_epoch(&id, &owner, v.ttl_secs, agent_epoch)).map(|x| json!({"ok":true,"lease":x})),
-        "control-lock" => parse::<ReleaseInput>(&bytes).and_then(|v| service.release_control_lock(&id, &owner, &v.lease_id)).map(|_| json!({"ok":true})),
+        "observe" => match parse(&bytes) {
+            Ok(v) => service.observe(&id, v).await.map(|x| json!(x)),
+            Err(e) => Err(e),
+        },
+        "act" => match parse(&bytes) {
+            Ok(v) => service
+                .execute_action_with_agent_epoch(&id, &owner, v, agent_epoch)
+                .await
+                .map(|x| json!(x)),
+            Err(e) => Err(e),
+        },
+        "wait-stable" => match parse(&bytes) {
+            Ok(v) => service.wait_stable(&id, v).await.map(|x| json!(x)),
+            Err(e) => Err(e),
+        },
+        "wait-auth" => match parse(&bytes) {
+            Ok(v) => {
+                let raw_meta = serde_json::from_slice::<Value>(&bytes).ok();
+                let reason = raw_meta
+                    .as_ref()
+                    .and_then(|val| val.get("reason"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Authentication required on device")
+                    .to_owned();
+                let thread_id = raw_meta
+                    .as_ref()
+                    .and_then(|val| val.get("threadId"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let _wait_auth_guard = match &state.mode {
+                    ProxyMode::DeviceService(svc) => {
+                        svc.set_physical_ios_wait_auth(
+                            &id,
+                            Some(DeviceWaitAuth { reason, thread_id }),
+                        );
+                        Some(WaitAuthGuard {
+                            service: svc.as_ref(),
+                            udid: id.clone(),
+                        })
+                    }
+                    ProxyMode::Standalone { .. } => None,
+                };
+                service.wait_auth(&id, v).await.map(|x| json!(x))
+            }
+            Err(e) => Err(e),
+        },
+        "apps" => service
+            .list_apps(&id)
+            .await
+            .map(|x| json!({"ok":true,"apps":x})),
+        "icons" => service
+            .springboard_icons(&id)
+            .await
+            .map(|x| json!({"ok":true,"icons":x})),
+        "control-lock" if method == axum::http::Method::POST => parse::<LockInput>(&bytes)
+            .and_then(|v| {
+                service.acquire_control_lock_with_agent_epoch(&id, &owner, v.ttl_secs, agent_epoch)
+            })
+            .map(|x| json!({"ok":true,"lease":x})),
+        "control-lock" => parse::<ReleaseInput>(&bytes)
+            .and_then(|v| service.release_control_lock(&id, &owner, &v.lease_id))
+            .map(|_| json!({"ok":true})),
         "pair-wifi" => {
             let input: PairWifiInput = if bytes.is_empty() {
                 PairWifiInput::default()
@@ -513,15 +581,53 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
                     Err(e) => return error_response(&state.http_guard, &headers, e),
                 }
             };
-            service
-                .pair_wifi_with_host(&id, input.wifi_host.as_deref())
-                .await
-                .map(|x| json!({"udid":x.udid,"paired":x.paired,"address":x.address}))
+            if input.enabled == Some(false) {
+                if service.device_policy(&id).paused {
+                    Err(PhysicalIosError::DevicePaused)
+                } else {
+                    Ok(json!({"udid": id, "paired": false, "address": null, "enabled": false}))
+                }
+            } else {
+                service
+                    .pair_wifi_with_host(&id, input.wifi_host.as_deref())
+                    .await
+                    .map(|x| json!({"udid":x.udid,"paired":x.paired,"address":x.address,"enabled":true}))
+            }
         }
-        "pause" => service.pause(&id).await.map(|x| json!({"ok":true,"outcome":match x { StopMediaOutcome::Stopped => "stopped", StopMediaOutcome::TimedOut => "timed_out", StopMediaOutcome::Failed(_) => "failed" }})),
-        "resume" => service.resume(&id).await.map(|_| json!({"ok":true})),
-        "control-mode" => match parse::<ModeInput>(&bytes) { Ok(v) => service.set_control_mode(&id, v.allow_control).await.map(|_| json!({"ok":true,"allowControl":v.allow_control})), Err(e) => Err(e) },
-        "stop-all-streams" => service.stop_all_streams(&id).await.map(|_| json!({"ok":true})),
+        "pause" => {
+            let res = service.pause(&id).await;
+            if res.is_ok()
+                && let ProxyMode::DeviceService(svc) = &state.mode
+            {
+                svc.update_physical_ios_policy(&id, Some(true), None);
+            }
+            res.map(|x| json!({"ok":true,"outcome":match x { StopMediaOutcome::Stopped => "stopped", StopMediaOutcome::TimedOut => "timed_out", StopMediaOutcome::Failed(_) => "failed" }}))
+        }
+        "resume" => {
+            let res = service.resume(&id).await;
+            if res.is_ok()
+                && let ProxyMode::DeviceService(svc) = &state.mode
+            {
+                svc.update_physical_ios_policy(&id, Some(false), None);
+            }
+            res.map(|_| json!({"ok":true}))
+        }
+        "control-mode" => match parse::<ModeInput>(&bytes) {
+            Ok(v) => {
+                let res = service.set_control_mode(&id, v.allow_control).await;
+                if res.is_ok()
+                    && let ProxyMode::DeviceService(svc) = &state.mode
+                {
+                    svc.update_physical_ios_policy(&id, None, Some(v.allow_control));
+                }
+                res.map(|_| json!({"ok":true,"allowControl":v.allow_control}))
+            }
+            Err(e) => Err(e),
+        },
+        "stop-all-streams" => service
+            .stop_all_streams(&id)
+            .await
+            .map(|_| json!({"ok":true})),
         _ => Err(PhysicalIosError::NotFound),
     };
     json_result(result, &state.http_guard, &headers)

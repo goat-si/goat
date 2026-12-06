@@ -4,6 +4,99 @@ export const HEVC_NAL_VPS = 32;
 export const HEVC_NAL_SPS = 33;
 export const HEVC_NAL_PPS = 34;
 
+export const GHEV_MAGIC = [0x47, 0x48, 0x45, 0x56] as const;
+export const GHEV_HEADER_BYTES = 16;
+export const GHEV_VERSION = 1;
+export const GHEV_FLAG_KEYFRAME = 1;
+export const GHEV_FLAG_HAS_PARAM_SETS = 2;
+export const GHEV_FLAG_DISCONTINUITY = 4;
+export const GHEV_FLAG_HVCC_LENGTH_PREFIXED = 8;
+
+export interface GhevFrame {
+  readonly version: number;
+  readonly flags: number;
+  readonly timestampUs: number;
+  readonly isKeyframe: boolean;
+  readonly hasParamSets: boolean;
+  readonly discontinuity: boolean;
+  readonly hvccLengthPrefixed: boolean;
+  readonly payload: Uint8Array;
+}
+
+export function parseGhevFrame(packet: Uint8Array): GhevFrame | null {
+  if (
+    packet.length < GHEV_HEADER_BYTES ||
+    packet[0] !== GHEV_MAGIC[0] ||
+    packet[1] !== GHEV_MAGIC[1] ||
+    packet[2] !== GHEV_MAGIC[2] ||
+    packet[3] !== GHEV_MAGIC[3]
+  ) {
+    return null;
+  }
+  const version = packet[4] ?? 0;
+  if (version !== GHEV_VERSION) return null;
+  const flags = packet[5] ?? 0;
+  const view = new DataView(packet.buffer, packet.byteOffset, packet.byteLength);
+  const timestampUs = view.getUint32(8) * 2 ** 32 + view.getUint32(12);
+  return {
+    version,
+    flags,
+    timestampUs,
+    isKeyframe: (flags & GHEV_FLAG_KEYFRAME) !== 0,
+    hasParamSets: (flags & GHEV_FLAG_HAS_PARAM_SETS) !== 0,
+    discontinuity: (flags & GHEV_FLAG_DISCONTINUITY) !== 0,
+    hvccLengthPrefixed: (flags & GHEV_FLAG_HVCC_LENGTH_PREFIXED) !== 0,
+    payload: packet.subarray(GHEV_HEADER_BYTES),
+  };
+}
+
+export function parseHevcLengthPrefixedNalus(data: Uint8Array): Uint8Array[] {
+  const nalus: Uint8Array[] = [];
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  let offset = 0;
+  while (offset < data.length) {
+    if (offset + 4 > data.length) return [];
+    const length = view.getUint32(offset);
+    offset += 4;
+    if (length === 0 || offset + length > data.length) return [];
+    nalus.push(data.subarray(offset, offset + length));
+    offset += length;
+  }
+  return nalus;
+}
+
+export function extractHevcNalus(bytes: Uint8Array): {
+  readonly nalus: Uint8Array[];
+  readonly timestampUs?: number;
+  readonly discontinuity?: boolean;
+} {
+  const hasGhevPrefix =
+    bytes.length >= 4 &&
+    bytes[0] === GHEV_MAGIC[0] &&
+    bytes[1] === GHEV_MAGIC[1] &&
+    bytes[2] === GHEV_MAGIC[2] &&
+    bytes[3] === GHEV_MAGIC[3];
+  if (hasGhevPrefix) {
+    const ghev = parseGhevFrame(bytes);
+    if (!ghev) return { nalus: [] };
+    const nalus = ghev.hvccLengthPrefixed
+      ? parseHevcLengthPrefixedNalus(ghev.payload)
+      : parseHevcAnnexBNalus(ghev.payload);
+    const resolved =
+      nalus.length > 0
+        ? nalus
+        : ghev.hvccLengthPrefixed
+          ? parseHevcAnnexBNalus(ghev.payload)
+          : parseHevcLengthPrefixedNalus(ghev.payload);
+    return {
+      nalus: resolved,
+      timestampUs: ghev.timestampUs,
+      discontinuity: ghev.discontinuity,
+    };
+  }
+  return { nalus: parseHevcAnnexBNalus(bytes) };
+}
+
 export function parseDisplayServiceFrame(packet: Uint8Array): { messageType: number; payload: Uint8Array } | null {
   if (packet.length < 5) return null;
   const length = new DataView(packet.buffer, packet.byteOffset, packet.byteLength).getUint32(0);
@@ -200,7 +293,12 @@ export function createHevcStreamClient(options: HevcStreamOptions): HevcStreamCl
     if (!active || generation !== token) return;
     let bytes: Uint8Array = new Uint8Array(buffer);
     if (options.framing === 'display-service') { const message = parseDisplayServiceFrame(bytes); if (!message) return; if (message.messageType !== (options.videoMessageType ?? 0)) { options.onMessage?.(message.messageType, message.payload); return; } bytes = message.payload; }
-    const nalus = parseHevcAnnexBNalus(bytes);
+    const extracted = extractHevcNalus(bytes);
+    if (extracted.discontinuity) needsKeyframe = true;
+    if (extracted.timestampUs !== undefined && extracted.timestampUs > timestamp) {
+      timestamp = extracted.timestampUs;
+    }
+    const nalus = extracted.nalus;
     let key = false, vcl = false;
     for (const nalu of nalus) {
       const header = nalu[0];

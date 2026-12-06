@@ -52,6 +52,41 @@ pub fn validate_adb_address(raw: &str) -> Result<String, DeviceError> {
         Err(DeviceError::invalid_input("Invalid ADB address"))
     }
 }
+
+/// Validate a wireless ADB disconnect target: either `host:port` (IPv4/IPv6/hostname)
+/// or an Android Wireless Debugging mDNS serial ending in `._adb-tls-connect._tcp`
+/// (with optional trailing DNS root dot), strictly rejecting shell metacharacters or traversal.
+pub fn validate_adb_disconnect_target(raw: &str) -> Result<String, DeviceError> {
+    let s = raw.trim();
+    if validate_adb_address(s).is_ok() {
+        return Ok(s.to_owned());
+    }
+    let valid_mdns = (|| {
+        if s.is_empty() || s.len() > 256 {
+            return None;
+        }
+        let prefix = s
+            .strip_suffix("._adb-tls-connect._tcp")
+            .or_else(|| s.strip_suffix("._adb-tls-connect._tcp."))?;
+        if prefix.is_empty()
+            || prefix.starts_with(['-', '.'])
+            || prefix.ends_with('.')
+            || prefix.contains("..")
+            || !prefix
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+        {
+            return None;
+        }
+        Some(())
+    })()
+    .is_some();
+    if valid_mdns {
+        Ok(s.to_owned())
+    } else {
+        Err(DeviceError::invalid_input("Invalid ADB disconnect target"))
+    }
+}
 pub fn validate_pairing_code(raw: &str) -> Result<(), DeviceError> {
     if (4..=12).contains(&raw.len()) && raw.bytes().all(|c| c.is_ascii_digit()) {
         Ok(())
@@ -137,7 +172,7 @@ pub async fn adb_connect(address: &str) -> Result<AdbConnectResult, DeviceError>
     })
 }
 pub async fn adb_disconnect(address: &str) -> Result<(), DeviceError> {
-    let address = validate_adb_address(address)?;
+    let address = validate_adb_disconnect_target(address)?;
     let out = run_adb(&["disconnect", &address], Duration::from_secs(15))
         .await
         .map_err(|e| command_error("disconnect", e))?;
@@ -564,6 +599,26 @@ mod tests {
             "-host:1", ".host:1", "a..b:1", "a:0", "a:+1", "a:65536", "a:2;sh", "::1:99", "a b:1",
         ] {
             assert!(validate_adb_address(s).is_err(), "{s}");
+        }
+        for s in [
+            "192.168.1.42:40123",
+            "[::1]:5555",
+            "adb-R5CT1234567-AbCdEf._adb-tls-connect._tcp",
+            "adb-R5CT1234567-AbCdEf._adb-tls-connect._tcp.",
+        ] {
+            assert_eq!(validate_adb_disconnect_target(s).unwrap(), s, "{s}");
+        }
+        for s in [
+            "",
+            "._adb-tls-connect._tcp",
+            "-bad._adb-tls-connect._tcp",
+            "a..b._adb-tls-connect._tcp",
+            "bad;sh._adb-tls-connect._tcp",
+            "bad/path._adb-tls-connect._tcp",
+            "bad space._adb-tls-connect._tcp",
+            "plain-usb-serial",
+        ] {
+            assert!(validate_adb_disconnect_target(s).is_err(), "{s}");
         }
         assert!(validate_pairing_code("1234").is_ok());
         assert!(validate_pairing_code("123").is_err());

@@ -412,3 +412,35 @@ async fn device_screenshot_returns_image_block_and_formats_hub_rejected() {
     assert!(err.message.contains("goat_device_list"));
     assert!(err.message.contains("goat_device_open"));
 }
+
+#[tokio::test]
+async fn device_open_on_physical_ios_includes_bridge_metadata() {
+    let caller = test_caller("thr-phys-open");
+    let mut phys = sample_device(
+        "00008140-001A2B3C4D5E6F7A",
+        "local",
+        DevicePlatform::Ios,
+        true,
+    );
+    phys.physical = true;
+    phys.transport = Some("usb".to_owned());
+    let backend = MockBackend::new(true, vec![phys], vec![]);
+    match handle_with_backend(
+        &backend,
+        &caller,
+        "device.open",
+        json!({ "deviceId": "00008140-001A2B3C4D5E6F7A" }),
+    )
+    .await
+    {
+        SurfaceResult::Ok { value, .. } => {
+            assert_eq!(value["physicalIos"]["udid"], "00008140-001A2B3C4D5E6F7A");
+            assert_eq!(
+                value["physicalIos"]["basePath"],
+                "/api/device/physical-ios/00008140-001A2B3C4D5E6F7A"
+            );
+            assert_eq!(value["physicalIos"]["transport"], "usb");
+        }
+        other => panic!("expected Ok with physicalIos metadata, got {other:?}"),
+    }
+}

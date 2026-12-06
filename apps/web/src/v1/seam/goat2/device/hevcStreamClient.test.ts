@@ -1,5 +1,32 @@
 import { describe, it, expect, vi } from 'vitest';
-import { parseDisplayServiceFrame, parseHevcAnnexBNalus, removeEmulationPreventionBytes, parseHevcSpsProfileTierLevel, formatHevcCodecString, buildHevcDecoderConfigurationRecord, nalusToLengthPrefixedAu, nalusToAnnexBAu, createHevcStreamClient } from './hevcStreamClient';
+import {
+  parseDisplayServiceFrame,
+  parseHevcAnnexBNalus,
+  parseHevcLengthPrefixedNalus,
+  parseGhevFrame,
+  extractHevcNalus,
+  GHEV_FLAG_KEYFRAME,
+  GHEV_FLAG_HAS_PARAM_SETS,
+  GHEV_FLAG_DISCONTINUITY,
+  GHEV_FLAG_HVCC_LENGTH_PREFIXED,
+  removeEmulationPreventionBytes,
+  parseHevcSpsProfileTierLevel,
+  formatHevcCodecString,
+  buildHevcDecoderConfigurationRecord,
+  nalusToLengthPrefixedAu,
+  nalusToAnnexBAu,
+  createHevcStreamClient,
+} from './hevcStreamClient';
+
+function encodeGhev(payload: Uint8Array, flags: number, timestampUs = 1000): ArrayBuffer {
+  const out = new Uint8Array(16 + payload.length);
+  out.set([0x47, 0x48, 0x45, 0x56, 1, flags, 0, 0], 0);
+  const view = new DataView(out.buffer);
+  view.setUint32(8, Math.floor(timestampUs / 2 ** 32));
+  view.setUint32(12, timestampUs >>> 0);
+  out.set(payload, 16);
+  return out.buffer;
+}
 
 const vps = Uint8Array.of(64, 1, 7), sps = Uint8Array.of(66, 1, 1), pps = Uint8Array.of(68, 1, 9), key = Uint8Array.of(38, 1, 8), delta = Uint8Array.of(2, 1, 8);
 const au = (...n: Uint8Array[]) => nalusToAnnexBAu(n).buffer;
@@ -24,6 +51,29 @@ describe('HEVC framing', () => {
     expect(record[0]).toBe(1); expect(record[21]! & 3).toBe(3); expect(record[22]).toBe(3);
     expect(Array.from(record.subarray(23))).toEqual([32,0,1,0,3,...vps,33,0,1,0,3,...sps,34,0,1,0,3,...pps]);
     expect(Array.from(nalusToLengthPrefixedAu([key]))).toEqual([0,0,0,3,...key]);
+  });
+  it('unwraps 16-byte GHEV frames in both hvcc length-prefixed and Annex-B formats', () => {
+    const hvccPayload = nalusToLengthPrefixedAu([vps, sps, pps, key]);
+    const hvccBuf = encodeGhev(
+      hvccPayload,
+      GHEV_FLAG_KEYFRAME | GHEV_FLAG_HAS_PARAM_SETS | GHEV_FLAG_HVCC_LENGTH_PREFIXED,
+      42_000,
+    );
+    const parsed = parseGhevFrame(new Uint8Array(hvccBuf));
+    expect(parsed).not.toBeNull();
+    expect(parsed!.timestampUs).toBe(42_000);
+    expect(parsed!.hvccLengthPrefixed).toBe(true);
+    expect(parseHevcLengthPrefixedNalus(parsed!.payload).map((n) => (n[0]! >> 1) & 63)).toEqual([32, 33, 34, 19]);
+
+    const annexbPayload = nalusToAnnexBAu([vps, sps, pps, key]);
+    const annexbBuf = encodeGhev(annexbPayload, GHEV_FLAG_KEYFRAME | GHEV_FLAG_HAS_PARAM_SETS, 84_000);
+    expect(extractHevcNalus(new Uint8Array(annexbBuf)).nalus.map((n) => (n[0]! >> 1) & 63)).toEqual([32, 33, 34, 19]);
+
+    // Truncated or unsupported GHEV version safely yields empty NALUs.
+    expect(extractHevcNalus(Uint8Array.of(0x47, 0x48, 0x45, 0x56, 1, 0)).nalus).toEqual([]);
+    const badVer = new Uint8Array(hvccBuf.slice(0));
+    badVer[4] = 99;
+    expect(extractHevcNalus(badVer).nalus).toEqual([]);
   });
 });
 
@@ -209,5 +259,33 @@ describe('HEVC stream client', () => {
     } finally {
       Object.defineProperty(globalThis, 'document', { configurable: true, value: originalDocument });
     }
+  });
+
+  it('decodes 16-byte GHEV hvcc and Annex-B frames and resets to keyframe on discontinuity', async () => {
+    const t = setup();
+    t.socket.send(
+      encodeGhev(
+        nalusToLengthPrefixedAu([vps, sps, pps, key]),
+        GHEV_FLAG_KEYFRAME | GHEV_FLAG_HAS_PARAM_SETS | GHEV_FLAG_HVCC_LENGTH_PREFIXED,
+        10_000,
+      ),
+    );
+    await tick();
+    expect(t.decoder.decode).toHaveBeenCalledTimes(1);
+
+    // Normal GHEV Annex-B delta decodes cleanly.
+    t.socket.send(encodeGhev(nalusToAnnexBAu([delta]), 0, 20_000));
+    await tick();
+    expect(t.decoder.decode).toHaveBeenCalledTimes(2);
+
+    // GHEV discontinuity flag forces waiting for a keyframe (delta is dropped, next keyframe decodes).
+    t.socket.send(encodeGhev(nalusToLengthPrefixedAu([delta]), GHEV_FLAG_DISCONTINUITY | GHEV_FLAG_HVCC_LENGTH_PREFIXED, 30_000));
+    await tick();
+    expect(t.decoder.decode).toHaveBeenCalledTimes(2);
+
+    t.socket.send(encodeGhev(nalusToLengthPrefixedAu([key]), GHEV_FLAG_KEYFRAME | GHEV_FLAG_HVCC_LENGTH_PREFIXED, 40_000));
+    await tick();
+    expect(t.decoder.decode).toHaveBeenCalledTimes(3);
+    t.client.stop();
   });
 });
