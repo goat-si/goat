@@ -96,10 +96,16 @@ test("OpenCode 2 sessionRules ask for goat_screen_run and goat_call outside full
   for (const action of [
     "goat_screen_run",
     `${goat}_goat_screen_run`,
+    "goat.goat_screen_run",
+    "goat/goat_screen_run",
     "goat_call",
     `${goat}_goat_call`,
+    "goat.goat_call",
+    "goat/goat_call",
     `${goat}_goat_run`,
+    "goat.goat_run",
     `${goat}_goat_code_run`,
+    "goat/goat_code_run",
   ]) {
     const req: OpenCode2PermissionRequest = {
       id: "p-screen",
@@ -110,11 +116,26 @@ test("OpenCode 2 sessionRules ask for goat_screen_run and goat_call outside full
     };
     const resSession = permissionReply(req, "acceptForSession", []);
     assert.equal(resSession.reply.decision, "once");
-    assert.deepEqual(resSession.grants, []);
+    assert.deepEqual(resSession.grants, [], `${action} acceptForSession must not cache grants`);
     const resAlways = permissionReply(req, "acceptAlways", []);
     assert.equal(resAlways.reply.decision, "once");
-    assert.deepEqual(resAlways.grants, []);
+    assert.deepEqual(resAlways.grants, [], `${action} acceptAlways must not cache grants`);
   }
+
+  // P2-8: generic action="mcp" with nonCacheable=true from formatOpenCode2Approval must also refuse grant caching.
+  const mcpReq: OpenCode2PermissionRequest = {
+    id: "p-mcp",
+    sessionID: "s1",
+    action: "mcp",
+    resources: ["*"],
+    save: ["*"],
+  };
+  const mcpSession = permissionReply(mcpReq, "acceptForSession", [], true);
+  assert.equal(mcpSession.reply.decision, "once");
+  assert.deepEqual(mcpSession.grants, []);
+  const mcpAlways = permissionReply(mcpReq, "acceptAlways", [], true);
+  assert.equal(mcpAlways.reply.decision, "once");
+  assert.deepEqual(mcpAlways.grants, []);
 });
 
 test("OpenCode 2 openPermission formatting identifies and scrubs screen tool calls", () => {

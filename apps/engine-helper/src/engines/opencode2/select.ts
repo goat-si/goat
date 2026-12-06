@@ -37,6 +37,41 @@ export function classifyOpenCodeProbeResponse(path: "/api/info" | "/global/healt
   } catch { return undefined; }
 }
 
+export const PROBE_RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
+
+async function readBoundedText(response: Response, maxBytes: number, controller: AbortController): Promise<string | undefined> {
+  const lengthHeader = response.headers.get("content-length");
+  if (lengthHeader !== null) {
+    const declared = Number(lengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      controller.abort();
+      await response.body?.cancel().catch(() => {});
+      return undefined;
+    }
+  }
+  const body = response.body;
+  if (!body) return "";
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        controller.abort();
+        await reader.cancel().catch(() => {});
+        return undefined;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total).toString("utf8");
+}
+
 export async function selectOpenCodeRuntime(options: { binary?: string; args?: ReadonlyArray<string>; cwd?: string; environment?: NodeJS.ProcessEnv; serverUrl?: string; serverPassword?: string }): Promise<ProbedOpenCode> {
   if (!options.serverUrl?.trim()) {
     try {
@@ -53,12 +88,32 @@ export async function selectOpenCodeRuntime(options: { binary?: string; args?: R
   for (const path of ["/api/info", "/global/health"] as const) {
     const url = new URL(base);
     url.pathname = `${url.pathname.replace(/\/+$/, "")}${path}`;
-    let response: Response;
-    try { response = await fetch(url, { headers, signal: AbortSignal.timeout(5_000) }); }
-    catch { throw new Error("Couldn't reach the OpenCode server."); }
-    const result = classifyOpenCodeProbeResponse(path, { status: response.status, contentType: response.headers.get("content-type"), body: await response.text() });
-    if (result === "unauthorized") throw new Error("401 Unauthorized: the OpenCode server rejected the password.");
-    if (result) return result;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5_000);
+    timer.unref();
+    try {
+      let response: Response;
+      try { response = await fetch(url, { headers, redirect: "error", signal: controller.signal }); }
+      catch { throw new Error("Couldn't reach the OpenCode server."); }
+      if (response.status === 401) {
+        await response.body?.cancel().catch(() => {});
+        throw new Error("401 Unauthorized: the OpenCode server rejected the password.");
+      }
+      const contentType = response.headers.get("content-type");
+      if (response.status !== 200 || contentType?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+        await response.body?.cancel().catch(() => {});
+        continue;
+      }
+      let body: string | undefined;
+      try { body = await readBoundedText(response, PROBE_RESPONSE_MAX_BYTES, controller); }
+      catch { throw new Error("Couldn't reach the OpenCode server."); }
+      if (body === undefined) continue;
+      const result = classifyOpenCodeProbeResponse(path, { status: response.status, contentType, body });
+      if (result === "unauthorized") throw new Error("401 Unauthorized: the OpenCode server rejected the password.");
+      if (result) return result;
+    } finally {
+      clearTimeout(timer);
+    }
   }
   throw new Error("The server did not identify itself as OpenCode.");
 }

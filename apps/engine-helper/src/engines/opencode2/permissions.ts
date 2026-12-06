@@ -26,20 +26,30 @@ export const cuaMcpServerName = (threadId: string): string => `cua-driver-${dige
 
 export const isScreenPermissionAction = (action: string): boolean => {
   const lower = action.trim().toLowerCase();
-  return lower === "goat_screen_run" || lower.endsWith("_goat_screen_run");
+  return (
+    lower === "goat_screen_run" ||
+    lower.endsWith("_goat_screen_run") ||
+    lower.endsWith(".goat_screen_run") ||
+    lower.endsWith("/goat_screen_run")
+  );
 };
 
 export const isNonCacheablePermissionAction = (action: string): boolean => {
   const lower = action.trim().toLowerCase();
   return (
-    lower === "goat_screen_run" ||
-    lower === "goat_call" ||
-    lower === "goat_run" ||
-    lower === "goat_code_run" ||
+    isNonCacheableGoatApproval({ candidates: [action] }) ||
     lower.endsWith("_goat_screen_run") ||
     lower.endsWith("_goat_call") ||
     lower.endsWith("_goat_run") ||
-    lower.endsWith("_goat_code_run")
+    lower.endsWith("_goat_code_run") ||
+    lower.endsWith(".goat_screen_run") ||
+    lower.endsWith(".goat_call") ||
+    lower.endsWith(".goat_run") ||
+    lower.endsWith(".goat_code_run") ||
+    lower.endsWith("/goat_screen_run") ||
+    lower.endsWith("/goat_call") ||
+    lower.endsWith("/goat_run") ||
+    lower.endsWith("/goat_code_run")
   );
 };
 
@@ -92,11 +102,11 @@ export const sameRules = (left: ReadonlyArray<Rule> | undefined, right: Readonly
   left?.length === right.length && left.every((entry, index) => entry.action === right[index]?.action && entry.resource === right[index]?.resource && entry.effect === right[index]?.effect);
 
 // v1 stores grants on the asking session and always answers the native request once.
-export function permissionReply(request: PermissionRequest, outcome: RequestOutcome, grants: ReadonlyArray<Rule>): { reply: PermissionReplyInput; grants: Rule[] } {
+export function permissionReply(request: PermissionRequest, outcome: RequestOutcome, grants: ReadonlyArray<Rule>, nonCacheable = false): { reply: PermissionReplyInput; grants: Rule[] } {
   if (!["accept", "acceptForSession", "acceptAlways", "decline", "cancel"].includes(outcome)) throw new HelperError("bad_request", "OpenCode permission requires an approval decision");
   const approved = outcome === "accept" || outcome === "acceptForSession" || outcome === "acceptAlways";
   const next = [...grants];
-  if ((outcome === "acceptForSession" || outcome === "acceptAlways") && !isNonCacheablePermissionAction(request.action)) {
+  if ((outcome === "acceptForSession" || outcome === "acceptAlways") && !nonCacheable && !isNonCacheablePermissionAction(request.action)) {
     for (const resource of request.save ?? []) {
       if (!next.some((entry) => entry.action === request.action && entry.resource === resource)) next.push({ action: request.action, resource, effect: "allow" });
     }

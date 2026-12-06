@@ -25,7 +25,8 @@ type Steer = { inputIds: string[]; accepted: boolean; ready: boolean; sent: bool
 type Tool = { name: string; messageId: string; input: Record<string, unknown>; childId?: string; background?: boolean; ambiguous?: boolean; startedAt: string; texts?: Map<string, string>; earlyReport?: string };
 type Detached = { childId: string; turnId: string; id: string; tool: Tool; texts: Map<string, string>; ambiguous?: boolean };
 type Turn = { id: string; promptId: string; admitted: boolean; draining: boolean; queue: V2Event[]; queueBytes: number; takenWakeKeys?: string[]; takingWake?: boolean; wakeStarted?: boolean; priorWakeEvents?: Set<string>; priorWakeTerminals?: Set<string>; steers: Map<string, Steer>; settled: Set<string>; running: boolean; awaitingStart: boolean; held?: TurnOutcome; interrupted: boolean; stopping: boolean; admissionCancelled: ReturnType<typeof Promise.withResolvers<void>>; finished: ReturnType<typeof Promise.withResolvers<void>>; settlement?: AbortController; projection: OpenCode2Projection; tools: Map<string, Tool>; completedTools: Set<string> };
-type Pending = ({ type: "permission"; value: PermissionRequest } | { type: "form"; value: FormInfo }) & { answering?: boolean };
+type Pending = ({ type: "permission"; value: PermissionRequest; nonCacheable?: boolean } | { type: "form"; value: FormInfo }) & { answering?: boolean };
+const SHUTDOWN_PRE_CLOSE_TIMEOUT_MS = 1_500;
 export type { OpenCode2Delay } from "./timing.ts";
 const clearRejections = new Set(["InvalidRequestError", "ConflictError", "UnauthorizedError", "CommandNotFoundError", "SkillNotFoundError"]);
 function rejected(error: unknown): boolean {
@@ -50,6 +51,7 @@ export class OpenCode2Session implements EngineSession {
   private readonly runtime: OpenCode2Runtime;
   private readonly host: EngineHost;
   private readonly params: InitializeParams;
+  private readonly subagentsOff: boolean;
   /** GOAT's instructions, written to the server's "goat" instructions entry at start and before every turn; withdrawMemory replaces them. */
   private instructions: Instructions | null | undefined;
   private readonly goatEntry: GoatInstructionsEntry;
@@ -93,7 +95,7 @@ export class OpenCode2Session implements EngineSession {
   /** Resume cancels GOAT steers left in the durable inbox, so unread steers are taken back. */
   readonly unreadSteersCancelledOnExit = true;
   private constructor(runtime: OpenCode2Runtime, params: InitializeParams, host: EngineHost, id: string, model: ModelRef | undefined, catalog: ModelInfo[], wait: OpenCode2Delay) {
-    this.runtime = runtime; this.params = params; this.instructions = params.instructions; this.host = safeHost(host, params, runtime.redactionSecrets ?? []); this.engineRef = id; this.goatEntry = new GoatInstructionsEntry(runtime, id); this.nativeModel = model; this.timer = wait;
+    this.runtime = runtime; this.params = params; this.subagentsOff = params.nativeSubagentLimit === 0; this.instructions = params.instructions; this.host = safeHost(host, params, runtime.redactionSecrets ?? []); this.engineRef = id; this.goatEntry = new GoatInstructionsEntry(runtime, id); this.nativeModel = model; this.timer = wait;
     this.settings = { modelSelection: params.modelSelection, runtimeMode: params.runtimeMode, ...(params.interactionMode !== undefined ? { interactionMode: params.interactionMode } : {}) }; this.first = params.resume === null;
     for (const entry of catalog) this.catalog.set(`${entry.providerID}/${entry.id}`, entry);
   }
@@ -115,7 +117,7 @@ export class OpenCode2Session implements EngineSession {
       const selected = modelRef(params.modelSelection, OpenCode2Session.variants(catalog, params.modelSelection.model));
       if (!selected) throw new HelperError("bad_request", "OpenCode model must use provider/model format");
       const names = params.mcp ? { goat: goatMcpServerName(params.threadId), cua: null } : null;
-      const permissions = sessionRules({ runtimeMode: params.runtimeMode, interactionMode: params.interactionMode }, [], [], names, false);
+      const permissions = sessionRules({ runtimeMode: params.runtimeMode, interactionMode: params.interactionMode }, [], [], names, params.nativeSubagentLimit === 0);
       const native = await bounded(15_000, undefined, (signal) => params.resume ? client.session.get({ sessionID: params.resume }, { signal }) : client.session.create({ location: { directory: params.cwd }, model: selected, permissions }, { signal }));
       if (!native?.id) throw new Error("session missing");
       let cancelledRequest: "form" | "permission" | undefined;
@@ -667,11 +669,11 @@ export class OpenCode2Session implements EngineSession {
   }
   private async openPermission(turn: Turn | undefined, request: PermissionRequest) {
     if (this.requests.has(request.id)) return;
-    this.requests.set(request.id, { type: "permission", value: request });
     const tool = request.source ? turn?.tools.get(request.source.id) : undefined;
     const kind = permissionKind(request.action, tool?.name);
     const goatServer = this.params.mcp ? goatMcpServerName(this.params.threadId) : undefined;
     const formatted = formatOpenCode2Approval(request, tool, goatServer);
+    this.requests.set(request.id, { type: "permission", value: request, nonCacheable: formatted.nonCacheable });
     const body = { requestId: request.id, requestKind: kind, prompt: formatted.prompt, ...(formatted.reason === undefined ? {} : { reason: formatted.reason }) };
     if (!turn) {
       this.sessionRequests.add(request.id);
@@ -766,7 +768,7 @@ export class OpenCode2Session implements EngineSession {
     const model = this.selection(settings); if (!model) throw new HelperError("bad_request", "OpenCode model must use provider/model format");
     const names = this.params.mcp ? { goat: goatMcpServerName(this.params.threadId), cua: null } : null;
     const grants = settings.runtimeMode === "full-access" ? [] : this.grants.get(this.engineRef) ?? [];
-    const permissions = sessionRules({ runtimeMode: settings.runtimeMode, interactionMode: settings.interactionMode }, [], grants, names, false);
+    const permissions = sessionRules({ runtimeMode: settings.runtimeMode, interactionMode: settings.interactionMode }, [], grants, names, this.subagentsOff);
     try {
       if (settings.runtimeMode !== this.settings.runtimeMode || (settings.interactionMode ?? "default") !== (this.settings.interactionMode ?? "default")) await bounded(10_000, this.shutdownSignal.signal, (signal) => this.runtime.client.session.update({ sessionID: this.engineRef, permissions }, { signal }));
       if (this.closed) throw new HelperError("transport", "OpenCode 2 session is closed");
@@ -954,7 +956,7 @@ export class OpenCode2Session implements EngineSession {
     request.answering = true;
     try {
       if (request.type === "form") { const reply = formReply(request.value, answer); if (reply.type === "cancel") await bounded(10_000, this.shutdownSignal.signal, (signal) => this.runtime.client.session.form.cancel(reply, { signal })); else await bounded(10_000, this.shutdownSignal.signal, (signal) => this.runtime.client.session.form.reply(reply, { signal })); }
-      else { const grants = this.grants.get(request.value.sessionID) ?? []; const result = permissionReply(request.value, answer.outcome, grants); if (result.grants.length !== grants.length) { const names = this.params.mcp ? { goat: goatMcpServerName(this.params.threadId), cua: null } : null; const applied = this.settings.runtimeMode === "full-access" ? [] : result.grants; await bounded(10_000, this.shutdownSignal.signal, (signal) => this.runtime.client.session.update({ sessionID: request.value.sessionID, permissions: sessionRules({ runtimeMode: this.settings.runtimeMode, interactionMode: this.settings.interactionMode }, [], applied, names, false) }, { signal })); this.grants.set(request.value.sessionID, result.grants); } await bounded(10_000, this.shutdownSignal.signal, (signal) => this.runtime.client.permission.reply(result.reply, { signal })); }
+      else { const grants = this.grants.get(request.value.sessionID) ?? []; const result = permissionReply(request.value, answer.outcome, grants, request.nonCacheable === true); if (result.grants.length !== grants.length) { const names = this.params.mcp ? { goat: goatMcpServerName(this.params.threadId), cua: null } : null; const applied = this.settings.runtimeMode === "full-access" ? [] : result.grants; await bounded(10_000, this.shutdownSignal.signal, (signal) => this.runtime.client.session.update({ sessionID: request.value.sessionID, permissions: sessionRules({ runtimeMode: this.settings.runtimeMode, interactionMode: this.settings.interactionMode }, [], applied, names, this.subagentsOff) }, { signal })); this.grants.set(request.value.sessionID, result.grants); } await bounded(10_000, this.shutdownSignal.signal, (signal) => this.runtime.client.permission.reply(result.reply, { signal })); }
     } catch (error) {
       // v1 adapter.ts:4015-4030 and adapterUtilities.ts:76-80 treat a missing form as settled.
       if (sessionRequest && request.type === "form" && typeof error === "object" && error !== null && "_tag" in error && error._tag === "FormNotFoundError" && "id" in error && error.id === key) {
@@ -973,25 +975,19 @@ export class OpenCode2Session implements EngineSession {
     const turn = this.active;
     if (turn?.admitted) { turn.stopping = false; this.finish(turn, { type: "interrupted" }); if (this.active === turn) await turn.finished.promise; }
     else if (turn) { turn.admissionCancelled.resolve(); this.active = undefined; }
-    try { if (turn) await bounded(5_000, undefined, (signal) => this.runtime.client.session.interrupt({ sessionID: this.engineRef }, { signal })); } catch { this.host.log("warn", "OpenCode 2 could not confirm shutdown interruption"); }
     try {
-      if (this.mcpOwned) {
-        try {
-          await bounded(5_000, undefined, (signal) =>
-            this.runtime.client.mcp.remove({ server: goatMcpServerName(this.params.threadId), location: { directory: this.params.cwd } }, { signal }),
-          );
-        } catch {
-          this.host.log("warn", "OpenCode 2 could not remove its MCP registration");
-        }
-      }
-      for (const server of this.externalMcpOwned) {
-        try {
-          await bounded(5_000, undefined, (signal) =>
-            this.runtime.client.mcp.remove({ server, location: { directory: this.params.cwd } }, { signal }),
-          );
-        } catch {
-          this.host.log("warn", `OpenCode 2 could not remove external MCP registration "${server}"`);
-        }
+      if (turn || this.mcpOwned || this.externalMcpOwned.size > 0) {
+        await bounded(SHUTDOWN_PRE_CLOSE_TIMEOUT_MS, undefined, (signal) => {
+          const runCleanup = (work: () => Promise<unknown>, warning: string) => {
+            try { return Promise.resolve(work()).then(() => undefined, () => { this.host.log("warn", warning); }); }
+            catch { this.host.log("warn", warning); return Promise.resolve(); }
+          };
+          const tasks: Array<Promise<void>> = [];
+          if (turn) tasks.push(runCleanup(() => this.runtime.client.session.interrupt({ sessionID: this.engineRef }, { signal }), "OpenCode 2 could not confirm shutdown interruption"));
+          if (this.mcpOwned) tasks.push(runCleanup(() => this.runtime.client.mcp.remove({ server: goatMcpServerName(this.params.threadId), location: { directory: this.params.cwd } }, { signal }), "OpenCode 2 could not remove its MCP registration"));
+          for (const server of this.externalMcpOwned) tasks.push(runCleanup(() => this.runtime.client.mcp.remove({ server, location: { directory: this.params.cwd } }, { signal }), `OpenCode 2 could not remove external MCP registration "${server}"`));
+          return Promise.allSettled(tasks);
+        }).catch(() => { this.host.log("warn", "OpenCode 2 pre-close shutdown cleanup timed out"); });
       }
     } finally { await this.closeRuntime(); }
   }
