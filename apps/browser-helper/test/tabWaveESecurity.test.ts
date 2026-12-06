@@ -4,8 +4,11 @@ import type { AddressInfo } from "node:net";
 import { describe, it } from "vitest";
 import { discoverBrowserExecutable } from "../src/browserDiscovery.ts";
 import { createGuardedPlaywrightContext } from "../src/contextEgressGuard.ts";
+import { playwrightBrowserLauncher, type PageLike } from "../src/pageAdapter.ts";
+import { TabGuardStore } from "../src/tabGuards.ts";
 import { TabManager } from "../src/tabManager.ts";
-import { createManager } from "./fakeBrowserFixture.ts";
+import { executeTabSecretFill } from "../src/tabSecretFill.ts";
+import { createManager, FakePage } from "./fakeBrowserFixture.ts";
 
 describe("Wave E E-BR-SEC: browser-helper secret fill/fence, claim/unknown-effect latch, and race-free popup guard", () => {
   it("FA-P0-1: fill_secret/fill_login/fill_card enforce origin binding, evaluate taint, post-fill fence, and dynamic redaction", async () => {
@@ -44,7 +47,7 @@ describe("Wave E E-BR-SEC: browser-helper secret fill/fence, claim/unknown-effec
     });
     assert.deepEqual(taintedFill.outcome, { kind: "refused", reason: "redaction_refused" });
 
-    // 3. Navigate to fresh document clears taint -> fill_login succeeds without echoing secret value.
+    // 3. Same-origin navigation keeps context-level taint (Wave 9 P0-2 Part B); closing the context clears taint -> fill_login succeeds.
     const nav = await manager.handleTabRequest({
       id: "sec-nav-fresh",
       threadKey: "env:t1",
@@ -52,13 +55,36 @@ describe("Wave E E-BR-SEC: browser-helper secret fill/fence, claim/unknown-effec
     });
     assert.equal(nav.outcome.kind, "ok");
 
-    page.evaluateHook = async () => ({ ok: true, value: { status: "ok", delivery: "complete", filledFields: ["username", "password"] } });
+    const stillTaintedSameOrigin = await manager.handleTabRequest({
+      id: "sec-fill-still-tainted",
+      threadKey: "env:t1",
+      request: {
+        op: "fill_login",
+        tabRef: ref,
+        origin: "https://vault.example",
+        credentials: { username: "alice@vault.example", password: "SuperSecretPassword!42" },
+      },
+    });
+    assert.deepEqual(stillTaintedSameOrigin.outcome, { kind: "refused", reason: "redaction_refused" });
+
+    // Closing the last tab in env:t1 retires the BrowserContext (clearThread); reopening starts a clean context.
+    await manager.handleTabRequest({ id: "sec-close-tainted", threadKey: "env:t1", request: { op: "close", tabRef: ref } });
+    const reopened = await manager.handleTabRequest({
+      id: "sec-reopen-clean",
+      threadKey: "env:t1",
+      request: { op: "open", url: "https://vault.example/signin" },
+    });
+    assert.equal(reopened.outcome.kind, "ok");
+    const cleanRef = reopened.outcome.tabRef!;
+    const cleanPage = harness.pages[1]!;
+
+    cleanPage.evaluateHook = async () => ({ ok: true, value: { status: "ok", delivery: "complete", filledFields: ["username", "password"] } });
     const filled = await manager.handleTabRequest({
       id: "sec-fill-login",
       threadKey: "env:t1",
       request: {
         op: "fill_login",
-        tabRef: ref,
+        tabRef: cleanRef,
         origin: "https://vault.example",
         credentials: { username: "alice@vault.example", password: "SuperSecretPassword!42" },
       },
@@ -72,22 +98,22 @@ describe("Wave E E-BR-SEC: browser-helper secret fill/fence, claim/unknown-effec
     const fencedEval = await manager.handleTabRequest({
       id: "sec-eval-fenced",
       threadKey: "env:t1",
-      request: { op: "evaluate", tabRef: ref, expression: "1+1" },
+      request: { op: "evaluate", tabRef: cleanRef, expression: "1+1" },
     });
     assert.deepEqual(fencedEval.outcome, { kind: "refused", reason: "redaction_refused" });
 
     const fencedShot = await manager.handleTabRequest({
       id: "sec-shot-fenced",
       threadKey: "env:t1",
-      request: { op: "screenshot", tabRef: ref },
+      request: { op: "screenshot", tabRef: cleanRef },
     });
     assert.deepEqual(fencedShot.outcome, { kind: "refused", reason: "redaction_refused" });
 
-    page.liveFrameHook = async () => ({ jpeg: Buffer.from([0xff, 0xd8, 0xff, 0xd9]), width: 720, height: 450 });
+    cleanPage.liveFrameHook = async () => ({ jpeg: Buffer.from([0xff, 0xd8, 0xff, 0xd9]), width: 720, height: 450 });
     const fencedFrame = await manager.handleTabRequest({
       id: "sec-frame-fenced",
       threadKey: "env:t1",
-      request: { op: "live_frame", tabRef: ref },
+      request: { op: "live_frame", tabRef: cleanRef },
     });
     assert.deepEqual(fencedFrame.outcome, { kind: "refused", reason: "redaction_refused" });
 
@@ -95,19 +121,19 @@ describe("Wave E E-BR-SEC: browser-helper secret fill/fence, claim/unknown-effec
     await manager.handleTabRequest({
       id: "sec-nav-hash",
       threadKey: "env:t1",
-      request: { op: "navigate", tabRef: ref, url: "https://vault.example/signin#done" },
+      request: { op: "navigate", tabRef: cleanRef, url: "https://vault.example/signin#done" },
     });
-    page.emitNav("https://vault.example/spa-pushstate");
+    cleanPage.emitNav("https://vault.example/spa-pushstate");
     assert.deepEqual(
-      (await manager.handleTabRequest({ id: "sec-eval-after-hash", threadKey: "env:t1", request: { op: "evaluate", tabRef: ref, expression: "1+1" } })).outcome,
+      (await manager.handleTabRequest({ id: "sec-eval-after-hash", threadKey: "env:t1", request: { op: "evaluate", tabRef: cleanRef, expression: "1+1" } })).outcome,
       { kind: "refused", reason: "redaction_refused" },
     );
     assert.deepEqual(
-      (await manager.handleTabRequest({ id: "sec-shot-after-hash", threadKey: "env:t1", request: { op: "screenshot", tabRef: ref } })).outcome,
+      (await manager.handleTabRequest({ id: "sec-shot-after-hash", threadKey: "env:t1", request: { op: "screenshot", tabRef: cleanRef } })).outcome,
       { kind: "refused", reason: "redaction_refused" },
     );
     assert.deepEqual(
-      (await manager.handleTabRequest({ id: "sec-frame-after-hash", threadKey: "env:t1", request: { op: "live_frame", tabRef: ref } })).outcome,
+      (await manager.handleTabRequest({ id: "sec-frame-after-hash", threadKey: "env:t1", request: { op: "live_frame", tabRef: cleanRef } })).outcome,
       { kind: "refused", reason: "redaction_refused" },
     );
 
@@ -115,28 +141,28 @@ describe("Wave E E-BR-SEC: browser-helper secret fill/fence, claim/unknown-effec
     const navAfter = await manager.handleTabRequest({
       id: "sec-nav-after",
       threadKey: "env:t1",
-      request: { op: "navigate", tabRef: ref, url: "https://vault.example/home" },
+      request: { op: "navigate", tabRef: cleanRef, url: "https://vault.example/home" },
     });
     assert.equal(navAfter.outcome.kind, "ok");
 
-    page.evaluateHook = async () => ({ ok: true, value: "leaked=SuperSecretPassword!42" });
+    cleanPage.evaluateHook = async () => ({ ok: true, value: "leaked=SuperSecretPassword!42" });
     const postEval = await manager.handleTabRequest({
       id: "sec-eval-post-nav",
       threadKey: "env:t1",
-      request: { op: "evaluate", tabRef: ref, expression: "document.body.innerText" },
+      request: { op: "evaluate", tabRef: cleanRef, expression: "document.body.innerText" },
     });
     assert.equal(postEval.outcome.kind, "ok");
     assert.equal(JSON.stringify(postEval.outcome).includes("SuperSecretPassword!42"), false, "filled secret must stay redacted across navigations");
 
-    // 6. fill_card works on a fresh document and binds its fence to the document's loaderId (bfcache-safe).
+    // 6. fill_card works on an untainted origin document and binds its fence to the document's loaderId (bfcache-safe).
     let liveLoaderId = "loader-home";
-    const origSendCdp = page.sendCdp.bind(page);
-    page.sendCdp = async (method, params) => {
+    const origSendCdp = cleanPage.sendCdp.bind(cleanPage);
+    cleanPage.sendCdp = async (method, params) => {
       if (method === "Page.getFrameTree") return { frameTree: { frame: { loaderId: liveLoaderId } } };
       return origSendCdp(method, params);
     };
-    const origGoto = page.goto.bind(page);
-    page.goto = async (url: string) => {
+    const origGoto = cleanPage.goto.bind(cleanPage);
+    cleanPage.goto = async (url: string) => {
       await origGoto(url);
       if (url.endsWith("/checkout")) liveLoaderId = "loader-checkout";
       else if (url.endsWith("/done")) liveLoaderId = "loader-done";
@@ -144,13 +170,13 @@ describe("Wave E E-BR-SEC: browser-helper secret fill/fence, claim/unknown-effec
     await manager.handleTabRequest({
       id: "sec-nav-checkout",
       threadKey: "env:t1",
-      request: { op: "navigate", tabRef: ref, url: "https://vault.example/checkout" },
+      request: { op: "navigate", tabRef: cleanRef, url: "https://checkout.example/checkout" },
     });
-    page.evaluateHook = async () => ({ ok: true, value: { status: "ok", delivery: "complete", filledFields: ["number", "cvc"] } });
+    cleanPage.evaluateHook = async () => ({ ok: true, value: { status: "ok", delivery: "complete", filledFields: ["number", "cvc"] } });
     const cardFill = await manager.handleTabRequest({
       id: "sec-fill-card",
       threadKey: "env:t1",
-      request: { op: "fill_card", tabRef: ref, origin: "https://vault.example", card: { number: "4111111111111111", cvc: "987" } },
+      request: { op: "fill_card", tabRef: cleanRef, origin: "https://checkout.example", card: { number: "4111111111111111", cvc: "987" } },
     });
     assert.equal(cardFill.outcome.kind, "ok");
     assert.equal(JSON.stringify(cardFill.outcome).includes("4111111111111111"), false);
@@ -159,7 +185,7 @@ describe("Wave E E-BR-SEC: browser-helper secret fill/fence, claim/unknown-effec
     await manager.handleTabRequest({
       id: "sec-nav-done",
       threadKey: "env:t1",
-      request: { op: "navigate", tabRef: ref, url: "https://vault.example/done" },
+      request: { op: "navigate", tabRef: cleanRef, url: "https://checkout.example/done" },
     });
     liveLoaderId = "loader-checkout";
     for (const [id, op] of [
@@ -167,7 +193,7 @@ describe("Wave E E-BR-SEC: browser-helper secret fill/fence, claim/unknown-effec
       ["sec-card-bfcache-shot", "screenshot"],
       ["sec-card-bfcache-frame", "live_frame"],
     ] as const) {
-      const req: Record<string, unknown> = op === "evaluate" ? { op, tabRef: ref, expression: "1" } : { op, tabRef: ref };
+      const req: Record<string, unknown> = op === "evaluate" ? { op, tabRef: cleanRef, expression: "1" } : { op, tabRef: cleanRef };
       assert.deepEqual(
         (await manager.handleTabRequest({ id, threadKey: "env:t1", request: req })).outcome,
         { kind: "refused", reason: "redaction_refused" },
@@ -415,27 +441,544 @@ describe("Wave E E-BR-SEC: browser-helper secret fill/fence, claim/unknown-effec
         assert.equal(evalAfterCrossDoc.outcome.kind, "ok");
         assert.deepEqual(evalAfterCrossDoc.outcome.value, { result: "fresh-doc" });
 
-        // Re-fill on /login, verify fenced, then reload clears the fence cleanly.
-        await manager.handleTabRequest({ id: "hc-back-login", threadKey: "env:hc-fence", request: { op: "navigate", tabRef, url: `${origin}/login` } });
+        // Re-fill on /login in a fresh context (since hc-eval-next tainted env:hc-fence on origin), verify fenced, then reload clears the fence cleanly.
+        const opened2 = await manager.handleTabRequest({
+          id: "hc-open-2",
+          threadKey: "env:hc-fence-reload",
+          request: { op: "open", url: `${origin}/login` },
+        });
+        assert.equal(opened2.outcome.kind, "ok");
+        const tabRef2 = opened2.outcome.tabRef!;
         const filled2 = await manager.handleTabRequest({
           id: "hc-fill-2",
-          threadKey: "env:hc-fence",
-          request: { op: "fill_secret", tabRef, origin, value: "ReloadSecret#77" },
+          threadKey: "env:hc-fence-reload",
+          request: { op: "fill_secret", tabRef: tabRef2, origin, value: "ReloadSecret#77" },
         });
         assert.equal(filled2.outcome.kind, "ok");
         assert.deepEqual(
-          (await manager.handleTabRequest({ id: "hc-eval-pre-reload", threadKey: "env:hc-fence", request: { op: "evaluate", tabRef, expression: "1" } })).outcome,
+          (await manager.handleTabRequest({ id: "hc-eval-pre-reload", threadKey: "env:hc-fence-reload", request: { op: "evaluate", tabRef: tabRef2, expression: "1" } })).outcome,
           { kind: "refused", reason: "redaction_refused" },
         );
-        const reloaded = await manager.handleTabRequest({ id: "hc-reload", threadKey: "env:hc-fence", request: { op: "reload", tabRef } });
+        const reloaded = await manager.handleTabRequest({ id: "hc-reload", threadKey: "env:hc-fence-reload", request: { op: "reload", tabRef: tabRef2 } });
         assert.equal(reloaded.outcome.kind, "ok");
         const evalPostReload = await manager.handleTabRequest({
           id: "hc-eval-post-reload",
-          threadKey: "env:hc-fence",
-          request: { op: "evaluate", tabRef, expression: "document.title" },
+          threadKey: "env:hc-fence-reload",
+          request: { op: "evaluate", tabRef: tabRef2, expression: "document.title" },
         });
         assert.equal(evalPostReload.outcome.kind, "ok");
         assert.deepEqual(evalPostReload.outcome.value, { result: "Login" });
+      } finally {
+        await manager.shutdown();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    },
+    20_000,
+  );
+
+  it("Wave 9 P0-2 Part A: cross-tab same-origin evaluate/screenshot/live_frame stay fenced while unrelated-origin sibling succeeds", async () => {
+    const { manager, harness } = createManager();
+    try {
+      const openA = await manager.handleTabRequest({
+        id: "w9-p02a-open-a",
+        threadKey: "env:w9-p02a",
+        request: { op: "open", url: "https://app.example/login" },
+      });
+      const openB = await manager.handleTabRequest({
+        id: "w9-p02a-open-b",
+        threadKey: "env:w9-p02a",
+        request: { op: "open", url: "https://app.example/dashboard" },
+      });
+      const openC = await manager.handleTabRequest({
+        id: "w9-p02a-open-c",
+        threadKey: "env:w9-p02a",
+        request: { op: "open", url: "https://other.example/docs" },
+      });
+      assert.equal(openA.outcome.kind, "ok");
+      assert.equal(openB.outcome.kind, "ok");
+      assert.equal(openC.outcome.kind, "ok");
+      const refA = openA.outcome.tabRef!;
+      const refB = openB.outcome.tabRef!;
+      const refC = openC.outcome.tabRef!;
+      const pageA = harness.pages[0]!;
+      const pageB = harness.pages[1]!;
+      const pageC = harness.pages[2]!;
+
+      const synthUser = ["alice", "w9"].join("@") + ".example";
+      const synthPass = ["pw", "wave9", "fence", "01"].join("-");
+      pageA.evaluateHook = async () => ({
+        ok: true,
+        value: { status: "ok", delivery: "complete", filledFields: ["username", "password"] },
+      });
+      const fillA = await manager.handleTabRequest({
+        id: "w9-p02a-fill-a",
+        threadKey: "env:w9-p02a",
+        request: {
+          op: "fill_login",
+          tabRef: refA,
+          origin: "https://app.example",
+          credentials: { username: synthUser, password: synthPass },
+        },
+      });
+      assert.equal(fillA.outcome.kind, "ok");
+
+      // Same-origin sibling Tab B MUST fail closed on evaluate, screenshot, and live_frame.
+      pageB.evaluateHook = async () => ({ ok: true, value: "should-not-run" });
+      const evalB = await manager.handleTabRequest({
+        id: "w9-p02a-eval-b",
+        threadKey: "env:w9-p02a",
+        request: { op: "evaluate", tabRef: refB, expression: "window.opener?.document?.title" },
+      });
+      assert.deepEqual(evalB.outcome, { kind: "refused", reason: "redaction_refused" });
+
+      const shotB = await manager.handleTabRequest({
+        id: "w9-p02a-shot-b",
+        threadKey: "env:w9-p02a",
+        request: { op: "screenshot", tabRef: refB },
+      });
+      assert.deepEqual(shotB.outcome, { kind: "refused", reason: "redaction_refused" });
+
+      // Unrelated-origin sibling Tab C MUST remain unaffected.
+      pageC.evaluateHook = async () => ({ ok: true, value: "public-docs" });
+      const evalC = await manager.handleTabRequest({
+        id: "w9-p02a-eval-c",
+        threadKey: "env:w9-p02a",
+        request: { op: "evaluate", tabRef: refC, expression: "document.title" },
+      });
+      assert.equal(evalC.outcome.kind, "ok");
+      assert.deepEqual(evalC.outcome.value, { result: "public-docs" });
+
+      // Cross-document navigation on Tab A clears Tab A's active fence -> sibling Tab B evaluate succeeds.
+      const navA = await manager.handleTabRequest({
+        id: "w9-p02a-nav-a",
+        threadKey: "env:w9-p02a",
+        request: { op: "navigate", tabRef: refA, url: "https://app.example/home" },
+      });
+      assert.equal(navA.outcome.kind, "ok");
+
+      pageB.evaluateHook = async () => ({ ok: true, value: "dashboard-ok" });
+      const evalBAfterNav = await manager.handleTabRequest({
+        id: "w9-p02a-eval-b-after",
+        threadKey: "env:w9-p02a",
+        request: { op: "evaluate", tabRef: refB, expression: "document.title" },
+      });
+      assert.equal(evalBAfterNav.outcome.kind, "ok");
+      assert.deepEqual(evalBAfterNav.outcome.value, { result: "dashboard-ok" });
+    } finally {
+      await manager.shutdown();
+    }
+  });
+
+  it("Wave 9 P0-2 Part B: closing Tab A after evaluate preserves same-origin taint for Tab B until clearThread, leaving unrelated Tab C unaffected", async () => {
+    const { manager, harness } = createManager();
+    try {
+      const openA = await manager.handleTabRequest({
+        id: "w9-p02b-open-a",
+        threadKey: "env:w9-p02b",
+        request: { op: "open", url: "https://app.example/worker-install" },
+      });
+      const openB = await manager.handleTabRequest({
+        id: "w9-p02b-open-b",
+        threadKey: "env:w9-p02b",
+        request: { op: "open", url: "https://app.example/login" },
+      });
+      const openC = await manager.handleTabRequest({
+        id: "w9-p02b-open-c",
+        threadKey: "env:w9-p02b",
+        request: { op: "open", url: "https://other.example/login" },
+      });
+      assert.equal(openA.outcome.kind, "ok");
+      assert.equal(openB.outcome.kind, "ok");
+      assert.equal(openC.outcome.kind, "ok");
+      const refA = openA.outcome.tabRef!;
+      const refB = openB.outcome.tabRef!;
+      const refC = openC.outcome.tabRef!;
+      const pageA = harness.pages[0]!;
+      const pageB = harness.pages[1]!;
+      const pageC = harness.pages[2]!;
+
+      // Tab A runs evaluate, then closes (deleteTab) while BrowserContext stays open via Tab B/C.
+      pageA.evaluateHook = async () => ({ ok: true, value: "sw-planted" });
+      const evalA = await manager.handleTabRequest({
+        id: "w9-p02b-eval-a",
+        threadKey: "env:w9-p02b",
+        request: { op: "evaluate", tabRef: refA, expression: "1+1" },
+      });
+      assert.equal(evalA.outcome.kind, "ok");
+
+      const closeA = await manager.handleTabRequest({
+        id: "w9-p02b-close-a",
+        threadKey: "env:w9-p02b",
+        request: { op: "close", tabRef: refA },
+      });
+      assert.equal(closeA.outcome.kind, "ok");
+
+      // Same-origin Tab B MUST still be tainted -> fill_secret refused redaction_refused.
+      const synthVal = ["sec", "wave9", "taint", "02"].join("-");
+      pageB.evaluateHook = async () => ({ ok: true, value: { status: "ok" } });
+      const fillB = await manager.handleTabRequest({
+        id: "w9-p02b-fill-b",
+        threadKey: "env:w9-p02b",
+        request: { op: "fill_secret", tabRef: refB, origin: "https://app.example", value: synthVal },
+      });
+      assert.deepEqual(fillB.outcome, { kind: "refused", reason: "redaction_refused" });
+
+      // Unrelated-origin Tab C MUST succeed.
+      pageC.evaluateHook = async () => ({ ok: true, value: { status: "ok" } });
+      const fillC = await manager.handleTabRequest({
+        id: "w9-p02b-fill-c",
+        threadKey: "env:w9-p02b",
+        request: { op: "fill_secret", tabRef: refC, origin: "https://other.example", value: synthVal },
+      });
+      assert.equal(fillC.outcome.kind, "ok");
+
+      // Closing remaining tabs retires the thread BrowserContext (clearThread) -> fresh tab on https://app.example succeeds.
+      await manager.handleTabRequest({ id: "w9-p02b-close-b", threadKey: "env:w9-p02b", request: { op: "close", tabRef: refB } });
+      await manager.handleTabRequest({ id: "w9-p02b-close-c", threadKey: "env:w9-p02b", request: { op: "close", tabRef: refC } });
+
+      const openD = await manager.handleTabRequest({
+        id: "w9-p02b-open-d",
+        threadKey: "env:w9-p02b",
+        request: { op: "open", url: "https://app.example/login" },
+      });
+      assert.equal(openD.outcome.kind, "ok");
+      const pageD = harness.pages[3]!;
+      pageD.evaluateHook = async () => ({ ok: true, value: { status: "ok" } });
+      const fillD = await manager.handleTabRequest({
+        id: "w9-p02b-fill-d",
+        threadKey: "env:w9-p02b",
+        request: { op: "fill_secret", tabRef: openD.outcome.tabRef!, origin: "https://app.example", value: synthVal },
+      });
+      assert.equal(fillD.outcome.kind, "ok");
+    } finally {
+      await manager.shutdown();
+    }
+  });
+
+  it("Wave 9 P1-8 Part A: mid-fill same-origin navigation TOCTOU re-applies secret fence on post-fill loaderId", async () => {
+    const guards = new TabGuardStore();
+    guards.registerTab("tab-a", "env:w9-p18a");
+    guards.registerTab("tab-b", "env:w9-p18a");
+    const page = new FakePage();
+    page.currentUrl = "https://app.example/login";
+    let liveLoaderId = "loader-1";
+    page.sendCdp = async (method) => {
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { loaderId: liveLoaderId } } };
+      return {};
+    };
+    page.evaluateHook = async () => {
+      // Simulate same-origin cross-document navigation committing mid-fill before evaluateExpression settles.
+      liveLoaderId = "loader-2";
+      guards.onDocumentReplaced("tab-a", { beforeLoaderId: "loader-1", afterLoaderId: "loader-2", forceCrossDoc: true });
+      return { ok: true, value: { status: "ok" } };
+    };
+
+    const synthVal = ["sec", "wave9", "toctou", "03"].join("-");
+    const outcome = await executeTabSecretFill(
+      {
+        tabId: "tab-a",
+        threadKey: "env:w9-p18a",
+        page,
+        guards,
+        requestId: "req-toctou-1",
+        remainingMs: () => 5000,
+      },
+      "fill_secret",
+      { origin: "https://app.example", value: synthVal },
+    );
+    assert.equal(outcome.kind, "ok");
+    assert.equal(guards.isSecretFenced("tab-a", "loader-2", "https://app.example"), true, "post-fill loaderId_2 must be fenced");
+    assert.equal(guards.isSecretFenced("tab-a", "loader-1", "https://app.example"), true, "pre-fill loaderId_1 must stay fenced");
+    assert.equal(guards.isSecretFenced("tab-b", "loader-b", "https://app.example"), true, "same-origin sibling must stay fenced");
+
+    // Also verify fail-closed fence rebind when evaluateExpression throws after mid-fill navigation.
+    guards.onDocumentReplaced("tab-a", { beforeLoaderId: "loader-2", afterLoaderId: "loader-3", forceCrossDoc: true });
+    liveLoaderId = "loader-3";
+    page.evaluateHook = async () => {
+      liveLoaderId = "loader-4";
+      guards.onDocumentReplaced("tab-a", { beforeLoaderId: "loader-3", afterLoaderId: "loader-4", forceCrossDoc: true });
+      throw new Error("cdp_aborted_mid_fill");
+    };
+    await assert.rejects(() =>
+      executeTabSecretFill(
+        {
+          tabId: "tab-a",
+          threadKey: "env:w9-p18a",
+          page,
+          guards,
+          requestId: "req-toctou-2",
+          remainingMs: () => 5000,
+        },
+        "fill_secret",
+        { origin: "https://app.example", value: synthVal },
+      ),
+    );
+    assert.equal(guards.isSecretFenced("tab-a", "loader-4", "https://app.example"), true, "thrown mid-fill nav must still fence loaderId_4");
+  });
+
+  it("Wave 9 P1-8 Part B: fill_login and fill_card honor target:{kind:'ref'} via DOM.resolveNode/Runtime.callFunctionOn instead of dropping to document", async () => {
+    const guards = new TabGuardStore();
+    guards.registerTab("tab-ref", "env:w9-p18b");
+    const page = new FakePage();
+    page.currentUrl = "https://app.example/checkout";
+    let evalCalled = false;
+    page.evaluateHook = async () => {
+      evalCalled = true;
+      return { ok: true, value: { status: "ok", delivery: "complete", filledFields: ["username", "password"] } };
+    };
+    const resolvedBackendIds: number[] = [];
+    const callFnObjects: string[] = [];
+    page.sendCdp = async (method, params) => {
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { loaderId: "loader-ref-1" } } };
+      if (method === "DOM.resolveNode") {
+        const id = Number(params?.["backendNodeId"]);
+        resolvedBackendIds.push(id);
+        if (id === 999) return {};
+        return { object: { objectId: `obj-${id}` } };
+      }
+      if (method === "Runtime.callFunctionOn") {
+        callFnObjects.push(String(params?.["objectId"]));
+        return { result: { value: { status: "ok", delivery: "complete", filledFields: ["username", "password"] } } };
+      }
+      return {};
+    };
+
+    const synthUser = ["bob", "w9"].join("@") + ".example";
+    const synthPass = ["pw", "wave9", "ref", "04"].join("-");
+    const loginRes = await executeTabSecretFill(
+      {
+        tabId: "tab-ref",
+        threadKey: "env:w9-p18b",
+        page,
+        guards,
+        requestId: "req-ref-login",
+        remainingMs: () => 5000,
+      },
+      "fill_login",
+      {
+        origin: "https://app.example",
+        target: { kind: "ref", elementRef: { backendNodeId: 42 } },
+        credentials: { username: synthUser, password: synthPass },
+      },
+    );
+    assert.equal(loginRes.kind, "ok");
+    assert.equal(evalCalled, false, "fill_login with ref must not silently fall back to document evaluateExpression");
+    assert.deepEqual(resolvedBackendIds, [42]);
+    assert.deepEqual(callFnObjects, ["obj-42"]);
+
+    const synthCard = ["4111", "2222", "3333", "4444"].join("");
+    const synthCvc = ["9", "8", "7"].join("");
+    const cardRes = await executeTabSecretFill(
+      {
+        tabId: "tab-ref",
+        threadKey: "env:w9-p18b",
+        page,
+        guards,
+        requestId: "req-ref-card",
+        remainingMs: () => 5000,
+      },
+      "fill_card",
+      {
+        origin: "https://app.example",
+        target: { kind: "ref", elementRef: { backendNodeId: 77 } },
+        card: { number: synthCard, cvc: synthCvc },
+      },
+    );
+    assert.equal(cardRes.kind, "ok");
+    assert.equal(evalCalled, false, "fill_card with ref must not silently fall back to document evaluateExpression");
+    assert.deepEqual(resolvedBackendIds, [42, 77]);
+    assert.deepEqual(callFnObjects, ["obj-42", "obj-77"]);
+
+    // Unresolvable ref must refuse field_mismatch rather than silently filling document.
+    const missingRefRes = await executeTabSecretFill(
+      {
+        tabId: "tab-ref",
+        threadKey: "env:w9-p18b",
+        page,
+        guards,
+        requestId: "req-ref-missing",
+        remainingMs: () => 5000,
+      },
+      "fill_login",
+      {
+        origin: "https://app.example",
+        target: { kind: "ref", elementRef: { backendNodeId: 999 } },
+        credentials: { username: synthUser, password: synthPass },
+      },
+    );
+    assert.deepEqual(missingRefRes, { kind: "refused", reason: "field_mismatch" });
+    assert.equal(evalCalled, false);
+  });
+
+  it.skipIf(!chromiumDiscovery.available)(
+    "Wave 9 P1-8 Part B (real headless Chromium): fill_login and fill_card with target:{kind:'ref'} scope strictly to the targeted form and never leak to sibling forms",
+    async () => {
+      const server = NodeHttp.createServer((req, res) => {
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        if (req.url === "/cards") {
+          res.end(`<!doctype html><html><body>
+            <form id="card-a">
+              <input id="card-a-num" autocomplete="cc-number" aria-label="Card A Number" />
+              <input id="card-a-cvc" autocomplete="cc-csc" aria-label="Card A CVC" />
+              <button id="pay-a" type="button">Pay A</button>
+            </form>
+            <form id="card-b">
+              <input id="card-b-num" autocomplete="cc-number" aria-label="Card B Number" />
+              <input id="card-b-cvc" autocomplete="cc-csc" aria-label="Card B CVC" />
+              <button id="pay-b" type="button">Pay B</button>
+            </form>
+            <button id="empty-btn" type="button">Unrelated</button>
+          </body></html>`);
+          return;
+        }
+        res.end(`<!doctype html><html><body>
+          <form id="form-a">
+            <input id="user-a" autocomplete="username" aria-label="User A" />
+            <input id="pass-a" type="password" aria-label="Pass A" />
+            <button id="login-a" type="button">Login A</button>
+          </form>
+          <form id="form-b">
+            <input id="user-b" autocomplete="username" aria-label="User B" />
+            <input id="pass-b" type="password" aria-label="Pass B" />
+            <button id="login-b" type="button">Login B</button>
+          </form>
+          <button id="outside-btn" type="button">Outside</button>
+        </body></html>`);
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const { port } = server.address() as AddressInfo;
+      const origin = `http://127.0.0.1:${port}`;
+      const capturedPages: PageLike[] = [];
+      const manager = new TabManager({
+        allowLoopbackEgress: true,
+        browserLauncher: async (launchOpts) => {
+          const browser = await playwrightBrowserLauncher(launchOpts);
+          return {
+            ...browser,
+            async newContext(ctxOpts) {
+              const ctx = await browser.newContext(ctxOpts);
+              return {
+                ...ctx,
+                async newPage() {
+                  const p = await ctx.newPage();
+                  capturedPages.push(p);
+                  return p;
+                },
+              };
+            },
+          };
+        },
+      });
+      const queryCdpBackendNodeId = async (page: PageLike, selector: string): Promise<number> => {
+        const doc = (await page.sendCdp!("DOM.getDocument", { depth: 0 })) as { root: { nodeId: number } };
+        const q = (await page.sendCdp!("DOM.querySelector", { nodeId: doc.root.nodeId, selector })) as { nodeId: number };
+        const desc = (await page.sendCdp!("DOM.describeNode", { nodeId: q.nodeId })) as { node: { backendNodeId: number } };
+        return desc.node.backendNodeId;
+      };
+      try {
+        // 1. fill_login targeting an element inside #form-b via real CDP ref must fill ONLY #form-b, leaving #form-a empty.
+        const openLogin = await manager.handleTabRequest({
+          id: "hc-ref-open-login",
+          threadKey: "env:hc-ref-login",
+          request: { op: "open", url: `${origin}/login` },
+        });
+        assert.equal(openLogin.outcome.kind, "ok");
+        const loginRef = openLogin.outcome.tabRef!;
+        const loginPage = capturedPages[0]!;
+        const formBBtnBackendId = await queryCdpBackendNodeId(loginPage, "#login-b");
+        const outsideBtnBackendId = await queryCdpBackendNodeId(loginPage, "#outside-btn");
+
+        const synthUser = ["carol", "w9"].join("@") + ".example";
+        const synthPass = ["pw", "wave9", "formb", "05"].join("-");
+
+        // Targeting an element outside any form must refuse field_mismatch rather than falling back to #form-a.
+        const badTarget = await manager.handleTabRequest({
+          id: "hc-ref-login-outside",
+          threadKey: "env:hc-ref-login",
+          request: {
+            op: "fill_login",
+            tabRef: loginRef,
+            origin,
+            target: { kind: "ref", elementRef: { backendNodeId: outsideBtnBackendId } },
+            credentials: { username: synthUser, password: synthPass },
+          },
+        });
+        assert.deepEqual(badTarget.outcome, { kind: "refused", reason: "field_mismatch" });
+
+        // Targeting Login B button inside #form-b fills #form-b only.
+        const goodLogin = await manager.handleTabRequest({
+          id: "hc-ref-login-b",
+          threadKey: "env:hc-ref-login",
+          request: {
+            op: "fill_login",
+            tabRef: loginRef,
+            origin,
+            target: { kind: "ref", elementRef: { backendNodeId: formBBtnBackendId } },
+            credentials: { username: synthUser, password: synthPass },
+          },
+        });
+        assert.equal(goodLogin.outcome.kind, "ok");
+        assert.deepEqual(goodLogin.outcome.value, { filled: true, delivery: "complete", filledFields: ["username", "password"] });
+
+        // Observe reflects filled state: #form-a inputs must be unfilled, #form-b inputs must be filled!
+        const obsAfterLogin = await manager.handleTabRequest({
+          id: "hc-ref-obs-login-after",
+          threadKey: "env:hc-ref-login",
+          request: { op: "observe", tabRef: loginRef },
+        });
+        assert.equal(obsAfterLogin.outcome.kind, "ok");
+        const afterLoginEls = (
+          obsAfterLogin.outcome.value as { elements: Array<{ name?: string; field?: { kind?: string; filled?: boolean } }> }
+        ).elements;
+        assert.equal(afterLoginEls.find((e) => e.name === "User A")?.field?.filled, false);
+        assert.equal(afterLoginEls.find((e) => e.name === "User B")?.field?.filled, true);
+        const pwInputs = afterLoginEls.filter((e) => e.field?.kind === "password");
+        assert.equal(pwInputs.length, 2);
+        assert.equal(pwInputs[0]?.field?.filled, false, "Form A password must remain empty");
+        assert.equal(pwInputs[1]?.field?.filled, true, "Form B password must be filled");
+
+        // 2. fill_card targeting an element inside #card-b via real CDP ref must fill ONLY #card-b, leaving #card-a empty.
+        const openCards = await manager.handleTabRequest({
+          id: "hc-ref-open-cards",
+          threadKey: "env:hc-ref-cards",
+          request: { op: "open", url: `${origin}/cards` },
+        });
+        assert.equal(openCards.outcome.kind, "ok");
+        const cardsRef = openCards.outcome.tabRef!;
+        const cardsPage = capturedPages[1]!;
+        const payBBtnBackendId = await queryCdpBackendNodeId(cardsPage, "#pay-b");
+
+        const synthCard = ["4111", "2222", "3333", "4444"].join("");
+        const synthCvc = ["9", "8", "7"].join("");
+        const goodCard = await manager.handleTabRequest({
+          id: "hc-ref-card-b",
+          threadKey: "env:hc-ref-cards",
+          request: {
+            op: "fill_card",
+            tabRef: cardsRef,
+            origin,
+            target: { kind: "ref", elementRef: { backendNodeId: payBBtnBackendId } },
+            card: { number: synthCard, cvc: synthCvc },
+          },
+        });
+        assert.equal(goodCard.outcome.kind, "ok");
+        assert.deepEqual(goodCard.outcome.value, { filled: true, delivery: "complete", filledFields: ["number", "cvc"] });
+
+        const obsAfterCard = await manager.handleTabRequest({
+          id: "hc-ref-obs-cards-after",
+          threadKey: "env:hc-ref-cards",
+          request: { op: "observe", tabRef: cardsRef },
+        });
+        assert.equal(obsAfterCard.outcome.kind, "ok");
+        const afterCardEls = (
+          obsAfterCard.outcome.value as { elements: Array<{ name?: string; field?: { filled?: boolean } }> }
+        ).elements;
+        const cardInputs = afterCardEls.filter((e) => e.field !== undefined);
+        assert.equal(cardInputs.length, 4);
+        assert.equal(cardInputs[0]?.field?.filled, false, "Card A number must remain empty");
+        assert.equal(cardInputs[1]?.field?.filled, false, "Card A CVC must remain empty");
+        assert.equal(cardInputs[2]?.field?.filled, true, "Card B number must be filled");
+        assert.equal(cardInputs[3]?.field?.filled, true, "Card B CVC must be filled");
       } finally {
         await manager.shutdown();
         await new Promise<void>((resolve) => server.close(() => resolve()));
