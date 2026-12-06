@@ -104,13 +104,14 @@ struct Bound;
 struct WaitingPeer {
     seen: Arc<Mutex<Vec<PeerRpcBody>>>,
     closed: Arc<std::sync::atomic::AtomicBool>,
+    answer: Arc<Mutex<Option<tokio::sync::oneshot::Receiver<()>>>>,
 }
 
 #[async_trait]
 impl PeerDialer for WaitingPeer {
     async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
         let (client, server) = tokio::io::duplex(1 << 16);
-        let (seen, closed) = (self.seen.clone(), self.closed.clone());
+        let (seen, closed, answer) = (self.seen.clone(), self.closed.clone(), self.answer.clone());
         tokio::spawn(async move {
             let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
             let hello = HostFrame::MeshHello {
@@ -136,6 +137,20 @@ impl PeerDialer for WaitingPeer {
                     Ok(Message::Text(text)) => {
                         let request: PeerRpcRequest = serde_json::from_str(&text).unwrap();
                         seen.lock().unwrap().push(request.body);
+                        let ready = answer.lock().unwrap().take();
+                        if let Some(ready) = ready
+                            && ready.await.is_ok()
+                        {
+                            let response = PeerRpcResponse::ok(
+                                request.req_id,
+                                json!({"threadId":"remote-thread", "outcome":"replied", "runId":"remote-run", "nextAfterSeq":1}),
+                            );
+                            let _ = ws
+                                .send(Message::Text(
+                                    serde_json::to_string(&response).unwrap().into(),
+                                ))
+                                .await;
+                        }
                     }
                     Ok(Message::Close(_)) => {
                         closed.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -160,9 +175,11 @@ async fn thread_wait_remote_promotes_without_stopping_remote_thread() {
     let pair = pair(true).await;
     let seen = Arc::new(Mutex::new(Vec::new()));
     let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (answer_tx, answer_rx) = tokio::sync::oneshot::channel();
     pair.sender.set_peer_dialer(Arc::new(WaitingPeer {
         seen: seen.clone(),
         closed: closed.clone(),
+        answer: Arc::new(Mutex::new(Some(answer_rx))),
     }));
     let target = ThreadId::new("remote-thread");
     let args = ThreadWaitArgs {
@@ -177,6 +194,7 @@ async fn thread_wait_remote_promotes_without_stopping_remote_thread() {
     };
     let host = pair.sender.clone();
     let caller = pair.bot.clone();
+    let (mut live, _) = pair.sender.watch(&pair.bot.thread_id);
     let wait =
         tokio::spawn(async move { thread_wait_remote(&host, &caller, RECEIVER, args).await });
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -208,6 +226,31 @@ async fn thread_wait_remote_promotes_without_stopping_remote_thread() {
     assert_eq!(value["backgroundReason"], "queued_follow_up");
     assert_eq!(value["triggerInputId"], input.as_str());
     assert_eq!(value["threadId"], target.as_str());
+    assert_eq!(value["wakesOnCompletion"], true);
+    assert!(value["backgroundDeadlineMs"].as_u64().is_some());
+    assert!(!closed.load(std::sync::atomic::Ordering::SeqCst));
+    answer_tx.send(()).unwrap();
+    let wake = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Ok(crate::api::ThreadLive::Line(line)) = live.recv().await
+                && let goat2_contracts::LogEvent::InputAccepted(input) = &line.event
+                && matches!(input.from, goat2_contracts::InputSource::System)
+                && input.text.contains("remote-thread")
+            {
+                break input.clone();
+            }
+        }
+    })
+    .await
+    .expect("remote completion woke caller");
+    assert!(wake.text.contains("remote-run"));
+    crate::core::commands::ask(&pair.sender, &pair.bot.thread_id, |tx| {
+        crate::core::actor::Msg::CancelWatchWakes(Vec::new(), tx)
+    })
+    .await
+    .unwrap();
+    let count = pair.sender.inner.store.read_after(&pair.bot.thread_id, 0).unwrap().iter().filter(|line| matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(input) if matches!(input.from, goat2_contracts::InputSource::System) && input.text.contains("remote-thread"))).count();
+    assert_eq!(count, 1);
     tokio::time::timeout(Duration::from_secs(2), async {
         while !closed.load(std::sync::atomic::Ordering::SeqCst) {
             tokio::task::yield_now().await;

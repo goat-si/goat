@@ -77,6 +77,36 @@ impl Drop for InflightWaitGuard {
 }
 
 impl Host {
+    pub(crate) async fn wake_wait_completion(
+        &self,
+        caller: &ThreadId,
+        target: &ThreadId,
+        result: serde_json::Value,
+    ) {
+        let input = super::actor::NewInput {
+            caller_run: None,
+            from: goat2_contracts::InputSource::System,
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+            text: format!("Background wait for thread {target} completed:\n{result}"),
+            attachments: Vec::new(),
+            context_records: Vec::new(),
+            mode: Some(goat2_contracts::InputMode::Followup),
+            client_request_id: format!("background-wait:{}", crate::util::new_id("wake")),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            model_override: None,
+        };
+        if let Err(error) =
+            super::commands::ask(self, caller, |tx| super::actor::Msg::Wake(input, tx)).await
+        {
+            tracing::warn!(thread = %caller, reason = ?error.code, "background wait wake was refused");
+        }
+    }
+
     pub(crate) fn register_inflight_wait(
         &self,
         caller: &ThreadId,

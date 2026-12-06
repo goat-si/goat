@@ -3903,32 +3903,77 @@ pub async fn thread_wait_remote(
     );
     // Give up the run slot while the peer waits, as a local wait does.
     let parked = host.park_caller(caller);
-    let (answer, promoted) = {
-        let rpc = rpc_round_trip(&mut client, body, deadline);
-        tokio::pin!(rpc);
-        tokio::select! {
-            biased;
-            answer = &mut rpc => (Some(answer), None),
-            signal = promotion => match signal {
-                Ok(signal) => (None, Some(signal)),
-                Err(_) => (Some(rpc.await), None),
-            },
-        }
+    let is_child = host
+        .inner
+        .store
+        .card(&target)
+        .and_then(|card| card.parent)
+        .is_some_and(|parent| parent.thread_id == caller.thread_id);
+    let mut rpc = Box::pin(async move {
+        let answer = rpc_round_trip(&mut client, body, deadline).await;
+        (answer, client)
+    });
+    let (answer, promoted) = tokio::select! {
+        biased;
+        answer = &mut rpc => (Some(answer), None),
+        signal = promotion => match signal {
+            Ok(signal) => (None, Some(signal)),
+            Err(_) => (Some((&mut rpc).await), None),
+        },
     };
+    if promoted.is_some() {
+        let host = host.clone();
+        let caller_id = caller.thread_id.clone();
+        let target_id = target.clone();
+        tokio::spawn(async move {
+            let (answer, mut client) = rpc.await;
+            let _ =
+                tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+            if !is_child
+                && let Ok(response) = answer
+                && response.ok
+                && let Some(mut value) = response.value
+            {
+                let outcome = value.get("outcome").and_then(|v| v.as_str());
+                if matches!(outcome, Some("replied" | "needs_human"))
+                    || (outcome == Some("failed")
+                        && value.get("runOutcome").and_then(|v| v.as_str()) == Some("failed"))
+                {
+                    if let Some(obj) = value.as_object_mut() {
+                        obj.insert("host".into(), json!(client.peer_name));
+                    }
+                    host.wake_wait_completion(&caller_id, &target_id, value)
+                        .await;
+                }
+            }
+        });
+    }
     if let Some(parked) = parked {
         parked.resume().await;
     }
-    let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
     if let Some(signal) = promoted {
-        return SurfaceResult::ok(json!({
+        let mut value = json!({
             "released": "promoted_to_background",
             "backgroundReason": "queued_follow_up",
             "triggerInputId": signal.trigger_input_id,
             "threadId": target,
             "next": "A new message from the person arrived, so this wait moved to the background while the child keeps running. Answer the person's new message now; the child's result will wake this thread when it finishes.",
-        }));
+        });
+        if !is_child {
+            value["wakesOnCompletion"] = json!(true);
+            value["backgroundDeadlineMs"] = json!(
+                deadline
+                    .saturating_duration_since(tokio::time::Instant::now())
+                    .as_millis() as u64
+            );
+            value["next"] = json!(
+                "Answer the person's new message now; this thread will be woken with the result if it arrives within the original wait window."
+            );
+        }
+        return SurfaceResult::ok(value);
     }
-    let answer = answer.expect("promotion returned above");
+    let (answer, mut client) = answer.expect("promotion returned above");
+    let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
     match answer {
         Ok(resp) if resp.ok => {
             let mut value = resp.value.unwrap_or_else(|| json!({}));
