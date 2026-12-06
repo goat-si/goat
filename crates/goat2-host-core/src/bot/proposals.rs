@@ -10,11 +10,31 @@ use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::sync::Arc;
 
+/// The bot proposals switch. On by default since Wave 6 (owner 2026-12-06); an explicit "0",
+/// "false", "off" or "no" is the kill switch (read like `GOAT2_BOT_WATCHDOG`).
+pub const SWITCH_ENV: &str = "GOAT2_BOT_PROPOSALS";
+
+/// Whether the switch is on in this process's environment ([switch_on]).
+pub fn enabled() -> bool {
+    switch_on(std::env::var(SWITCH_ENV).ok().as_deref())
+}
+
+/// The switch's value read: on when unset, off only for the kill switch values.
+pub fn switch_on(value: Option<&str>) -> bool {
+    super::watchdog::switch_on(value)
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Entry {
     request_hash: String,
     proposal: BotProposal,
+    /// Set in the write that accepts the proposal, cleared once its bot is saved. A crash or a
+    /// failed write between the two leaves it set, and the next sweep or accept finishes the bot
+    /// ([finish_creations]). A bot deleted after a finished accept is never made again (its entry
+    /// has this cleared). Absent in stores written before it: false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    creating: bool,
 }
 
 fn path(host: &Host) -> std::path::PathBuf {
@@ -86,6 +106,31 @@ fn sweep(host: &Host, entries: &mut [Entry]) -> Result<(), String> {
             tracing::info!(proposal_id = %proposal.proposal_id, "bot proposal expired");
             publish(host, &proposal);
         }
+    }
+    finish_creations(host, entries)
+}
+
+/// Make the bot of every accepted proposal whose creation did not finish. The bot id is fixed per
+/// proposal and `create_bot_with_id` returns an existing member bot (and reuses its thread card),
+/// so a repeat never makes a second bot or thread. A failure stays marked for the next pass.
+fn finish_creations(host: &Host, entries: &mut [Entry]) -> Result<(), String> {
+    let mut finished = false;
+    for entry in entries.iter_mut().filter(|e| e.creating) {
+        match create_accepted(host, &entry.proposal) {
+            Ok(_) => {
+                entry.creating = false;
+                finished = true;
+            }
+            Err(err) => tracing::warn!(
+                proposal_id = %entry.proposal.proposal_id,
+                %err,
+                "accepted proposal's bot not created yet"
+            ),
+        }
+    }
+    if finished {
+        save(host, entries)?;
+        super::models::request(host);
     }
     Ok(())
 }
@@ -195,9 +240,12 @@ pub(crate) async fn propose(host: &Host, caller: &Caller, args: BotProposeArgs) 
             chrono::DateTime::parse_from_rfc3339(&entry.proposal.expires_at)
                 .map_err(|e| internal(e.to_string()))?;
         }
+        // An accept whose bot is not made yet stays past its expiry until it is.
         entries.retain(|e| {
-            chrono::DateTime::parse_from_rfc3339(&e.proposal.expires_at).expect("validated expiry")
-                > now
+            e.creating
+                || chrono::DateTime::parse_from_rfc3339(&e.proposal.expires_at)
+                    .expect("validated expiry")
+                    > now
         });
         if entries.len() != previous_len {
             save(host, &entries).map_err(internal)?;
@@ -241,6 +289,7 @@ pub(crate) async fn propose(host: &Host, caller: &Caller, args: BotProposeArgs) 
         entries.push(Entry {
             request_hash,
             proposal: proposal.clone(),
+            creating: false,
         });
         save(host, &entries).map_err(internal)?;
         publish(host, &proposal);
@@ -347,19 +396,28 @@ pub(crate) async fn resolve(
         }
         p.status = wanted;
         let updated = p.clone();
+        // In the same write as Accepted: a crash before the bot is saved leaves it to finish.
+        entry.creating = accept;
         save(host, &entries).map_err(internal)?;
         publish(host, &updated);
     }
     let mut value = CommandValue::default();
     if accept {
-        let proposal = entries
+        let index = entries
             .iter()
-            .find(|e| e.proposal.proposal_id == id)
+            .position(|e| e.proposal.proposal_id == id)
             .expect("proposal retained");
-        let profile = if changed {
-            create_accepted(host, &proposal.proposal).map_err(internal)?
+        let profile = if entries[index].creating {
+            let profile = create_accepted(host, &entries[index].proposal).map_err(internal)?;
+            entries[index].creating = false;
+            super::models::request(host);
+            // The bot exists; a failed save leaves the mark, and the next pass only clears it.
+            if let Err(err) = save(host, &entries) {
+                tracing::warn!(proposal_id = %id, %err, "accepted proposal mark not cleared");
+            }
+            profile
         } else {
-            proposal
+            entries[index]
                 .proposal
                 .bot_id
                 .as_ref()
@@ -368,12 +426,23 @@ pub(crate) async fn resolve(
                     command_err(ErrorCode::NotFound, "not_found", "accepted bot not found")
                 })?
         };
-        if changed {
-            super::models::request(host);
-        }
         value.bot_id = Some(profile.bot_id.clone());
         value.thread_id = Some(profile.session_thread_id.clone());
         value.bot = Some(Box::new(profile));
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod switch_tests {
+    #[test]
+    fn bot_proposals_are_on_by_default_and_off_only_by_the_kill_switch() {
+        assert!(super::switch_on(None), "unset: on");
+        for on in ["1", "true", "yes", "", "anything"] {
+            assert!(super::switch_on(Some(on)), "{on:?}");
+        }
+        for off in ["0", "false", "OFF", " no "] {
+            assert!(!super::switch_on(Some(off)), "{off:?}");
+        }
+    }
 }

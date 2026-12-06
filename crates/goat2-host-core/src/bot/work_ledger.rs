@@ -1178,6 +1178,11 @@ impl WorkLedger {
 
     /// Set the worker's open asks to `open`: new ones start their clock at `now_ms`, closed
     /// ones are dropped. Returns whether anything changed.
+    ///
+    /// The stall clock stands still while any ask is open ([super::watchdog::scan]): the worker
+    /// waits on a person, however long they take (Akeru's SilenceWatchdog). A closed ask is the
+    /// person's answer, so it restarts the clock at `now_ms`: a worker answered after 20
+    /// minutes is not reported stalled the moment it resumes.
     pub fn sync_asks(&mut self, thread: &ThreadId, open: &[String], now_ms: i64) -> bool {
         let Some(i) = self.live_index(thread) else {
             return false;
@@ -1185,7 +1190,13 @@ impl WorkLedger {
         let e = &mut self.entries[i];
         let before = e.asks.len();
         e.asks.retain(|id, _| open.contains(id));
-        let mut changed = e.asks.len() != before;
+        let answered = e.asks.len() != before;
+        if answered {
+            e.last_progress_at_ms = e.last_progress_at_ms.max(now_ms);
+            e.stall_alerted = false;
+            e.stall_waited = false;
+        }
+        let mut changed = answered;
         for id in open {
             if !e.asks.contains_key(id) {
                 e.asks.insert(

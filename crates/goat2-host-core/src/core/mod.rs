@@ -252,7 +252,8 @@ fn platform_sandbox_probe() -> Option<SandboxProbeRunner> {
 /// Tunables; [HostOptions::new] uses the Part 1 values, tests shrink the timers.
 #[derive(Clone)]
 pub struct HostOptions {
-    /// Enable bot proposal review while the corresponding UI is available.
+    /// Bot proposal review (`GOAT2_BOT_PROPOSALS`, read once by [HostOptions::new]): on unless the
+    /// variable is 0, false, off or no ([crate::bot::proposals::switch_on]).
     pub bot_proposals_enabled: bool,
     /// Clock used for proposal expiry, injectable by tests.
     pub proposal_clock: Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>,
@@ -515,7 +516,7 @@ impl HostOptions {
         rollout: bool,
     ) -> Self {
         Self {
-            bot_proposals_enabled: std::env::var("GOAT2_BOT_PROPOSALS").as_deref() == Ok("1"),
+            bot_proposals_enabled: crate::bot::proposals::enabled(),
             data_dir,
             clone_allowed_roots: None,
             clone_git_bin: None,

@@ -183,6 +183,36 @@ from now on.
    the_watchdog_is_on_unless_explicitly_turned_off,
    a_remote_lane_is_settled_by_the_launch_and_then_by_the_peers_reports) and the
    two-host loopback `crates/goat2-host/tests/remote_dispatch_pen2/bot_remote_lanes.rs`.
+5. Resolved (Wave 6). A worker waiting on a person is never reported stalled
+   (Akeru's `SilenceWatchdog` pattern). While the worker has an open approval,
+   question, decision, secret, sign-in or handoff request, `watchdog::scan`
+   holds its 20-minute stall clock. The answer restarts the clock at the moment
+   it is given (`WorkLedger::sync_asks`). Before this, an answer that came after
+   more than 20 minutes raised a false `no_progress` stall on the next tick,
+   unless a new card version happened to arrive first. An ask still unanswered
+   after 30 minutes is escalated as before (`OrphanedAsk`). Test:
+   `a_worker_waiting_on_a_person_past_20_minutes_is_not_stalled_but_a_silent_one_is`.
+
+### `GOAT2_BOT_PROPOSALS` (default on since Wave 6)
+
+`HostOptions::bot_proposals_enabled` reads `GOAT2_BOT_PROPOSALS` once when the
+host starts (`bot::proposals::switch_on`). Unset or any other value means on;
+`0`, `false`, `off` or `no` is the kill switch, the same reading as
+`GOAT2_BOT_WATCHDOG`.
+
+Before default on, the accept could strand a proposal. `resolve` saves the
+proposal as accepted before it creates the bot, so a crash or a failed write
+between the two left the proposal accepted with no bot. A retry then answered
+"accepted bot not found", dismiss was refused and the list hid the proposal.
+Now the accepting write also sets a durable `creating` mark on the entry, and
+the mark is cleared once the bot is saved. Either of two paths finishes a
+marked entry: the next accept, or any sweep (the expiry tick, list or
+propose). Both create the bot under its fixed id, which reuses an existing bot
+or thread card, so a retry never makes a duplicate. A bot deleted after a
+finished accept stays deleted. Tests (`crates/goat2-host/tests/bot_runtime.rs`):
+`stranded_accepted_proposal_is_finished_by_a_fresh_accept`,
+`stranded_accepted_proposal_is_finished_after_restart_without_a_retry`,
+`deleted_accepted_proposal_bot_is_not_recreated`.
 
 ### `GOAT2_POOL=1` (default off)
 

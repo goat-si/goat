@@ -303,6 +303,36 @@ fn a_worker_waiting_on_an_ask_is_not_stalled_but_the_ask_is_orphaned_after_30_mi
     assert!(scan(&mut l, T0 + 24 * MIN).is_empty());
 }
 
+/// Akeru's SilenceWatchdog pattern: while the worker waits on a person (an open approval,
+/// question or handoff), its 20-minute stall clock stands still, and the answer restarts it.
+/// A person who takes longer than 20 minutes to answer never makes the worker "stalled" the
+/// moment they answer; a worker that is silent while running is still reported.
+#[test]
+fn a_worker_waiting_on_a_person_past_20_minutes_is_not_stalled_but_a_silent_one_is() {
+    let mut l = WorkLedger::default();
+    started(&mut l, "b", "waiting", "t1", T0);
+    started(&mut l, "b", "silent", "t2", T0);
+    assert!(l.sync_asks(&thread("t1"), &["approval:t1:r1".into()], T0 + MIN));
+    let alerts = scan(&mut l, T0 + 25 * MIN);
+    assert!(
+        matches!(&alerts[..], [WatchdogAlert::Stalled { thread_id: Some(t), .. }] if t == &thread("t2")),
+        "only the silent running worker stalls: {alerts:?}"
+    );
+    // The person answers after 28 minutes: the ask closes (no new card version needed).
+    assert!(l.sync_asks(&thread("t1"), &[], T0 + 29 * MIN));
+    assert!(
+        scan(&mut l, T0 + 29 * MIN).is_empty(),
+        "the answer restarts the clock"
+    );
+    assert!(scan(&mut l, T0 + 49 * MIN - 1).is_empty());
+    let alerts = scan(&mut l, T0 + 49 * MIN);
+    assert!(
+        matches!(&alerts[..], [WatchdogAlert::Stalled { thread_id: Some(t), last_progress_at_ms, .. }]
+            if t == &thread("t1") && *last_progress_at_ms == T0 + 29 * MIN),
+        "20 quiet minutes after the answer it stalls: {alerts:?}"
+    );
+}
+
 #[test]
 fn a_worker_that_ends_without_its_report_is_a_silent_death_after_the_grace() {
     let mut l = WorkLedger::default();
@@ -3887,7 +3917,10 @@ async fn list_bot_work_is_answered_on_the_command_path() {
     // S5 review R2 P1: with the watchdog off, the ledger (saved by an earlier run with the
     // switch on) stays unread: the capability is false and the command answers no rows.
     work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
-    assert!(!host.options().bot_watchdog, "test_host keeps the switch off");
+    assert!(
+        !host.options().bot_watchdog,
+        "test_host keeps the switch off"
+    );
     {
         assert!(!crate::api::WsHost::serves_bot_work_ledger(&host));
         assert!(crate::api::WsHost::bot_work_rows(&host, &b).is_empty());
