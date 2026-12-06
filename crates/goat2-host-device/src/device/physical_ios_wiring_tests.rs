@@ -1945,6 +1945,99 @@ async fn physical_ios_policy_sse_sync_wait_auth_pair_wifi_off_and_agent_target_r
 }
 
 #[tokio::test]
+async fn physical_ios_agent_config_includes_base_url_when_known_and_redacts_token() {
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, true).await;
+    let _ = f.service.list(false, None).await.unwrap();
+
+    // 1. Explicit local host URL set on DeviceService -> written as `baseUrl` alongside `basePath`.
+    f.service.set_local_host_base_url("http://127.0.0.1:41234/");
+    let target_explicit = f
+        .service
+        .agent_target(
+            "thr-phys-baseurl-explicit",
+            "local",
+            UDID,
+            super::DevicePlatform::Ios,
+            None,
+        )
+        .await
+        .expect("agent_target with explicit local host baseUrl");
+    let cfg_idx = target_explicit
+        .target_args
+        .iter()
+        .position(|a| a == "--config")
+        .expect("--config flag present");
+    let cfg_json: Value = serde_json::from_str(
+        &std::fs::read_to_string(&target_explicit.target_args[cfg_idx + 1]).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        cfg_json["baseUrl"].as_str(),
+        Some("http://127.0.0.1:41234"),
+        "expected normalized baseUrl without trailing slash"
+    );
+    assert_eq!(
+        cfg_json["basePath"].as_str(),
+        Some(format!("/api/device/physical-ios/{UDID}").as_str())
+    );
+    let token_explicit = cfg_json["bearerToken"].as_str().unwrap();
+    assert!(
+        !target_explicit.quick_start.contains(token_explicit),
+        "quick_start must never leak bearerToken"
+    );
+    assert!(
+        target_explicit
+            .quick_start
+            .contains("http://127.0.0.1:41234"),
+        "quick_start should surface local host baseUrl when known"
+    );
+
+    // 2. Fallback to `<data_dir>/host.json` when explicit local host URL is unset.
+    let f2 = Fixture::new(UI).await;
+    std::fs::write(
+        f2._dir.path().join("host.json"),
+        serde_json::json!({ "port": 45678, "token": "do-not-leak-host-token" }).to_string(),
+    )
+    .unwrap();
+    enable_device_support(&f2.service, true).await;
+    let _ = f2.service.list(false, None).await.unwrap();
+    let target_host_json = f2
+        .service
+        .agent_target(
+            "thr-phys-baseurl-hostjson",
+            "local",
+            UDID,
+            super::DevicePlatform::Ios,
+            None,
+        )
+        .await
+        .expect("agent_target falling back to data_dir/host.json");
+    let cfg_idx2 = target_host_json
+        .target_args
+        .iter()
+        .position(|a| a == "--config")
+        .expect("--config flag present");
+    let cfg_json2: Value = serde_json::from_str(
+        &std::fs::read_to_string(&target_host_json.target_args[cfg_idx2 + 1]).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        cfg_json2["baseUrl"].as_str(),
+        Some("http://127.0.0.1:45678"),
+        "expected baseUrl resolved from <data_dir>/host.json"
+    );
+    assert_ne!(
+        cfg_json2["bearerToken"].as_str(),
+        Some("do-not-leak-host-token"),
+        "agent config must use scoped agent token, never host UI token"
+    );
+
+    f.finish().await;
+    f2.finish().await;
+}
+
+#[tokio::test]
 async fn physical_ios_close_and_revocation_clean_up_agent_config_and_pending_releaser() {
     use super::host::DeviceHost;
 

@@ -241,6 +241,7 @@ pub struct DeviceService {
     allow_usbmuxd_auto_poll: std::sync::atomic::AtomicBool,
     block_sensitive_apps: std::sync::atomic::AtomicBool,
     data_dir: PathBuf,
+    local_host_base_url: StdMutex<Option<String>>,
     ui_token: String,
     host: Arc<dyn DeviceHost>,
     agent_proxy: agent_proxy::AgentDaemonProxy,
@@ -421,6 +422,7 @@ impl DeviceService {
             host,
             agent_proxy,
             data_dir,
+            local_host_base_url: StdMutex::new(None),
             ui_token,
             lifecycle_lock: AsyncMutex::new(()),
             close_lock: AsyncMutex::new(()),
@@ -677,6 +679,31 @@ impl DeviceService {
 
     pub fn ui_token(&self) -> &str {
         &self.ui_token
+    }
+
+    /// Record the local GOAT host HTTP origin (e.g. `http://127.0.0.1:<port>`) so
+    /// physical iOS agent configs (`physical-ios-<session>.json`) include `baseUrl`.
+    pub fn set_local_host_base_url(&self, base_url: impl Into<String>) {
+        let normalized = base_url.into().trim().trim_end_matches('/').to_owned();
+        let value = (!normalized.is_empty()).then_some(normalized);
+        *self
+            .local_host_base_url
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = value;
+    }
+
+    /// Resolve the local GOAT host HTTP origin (`http://127.0.0.1:<port>`), preferring
+    /// an explicitly configured URL and falling back to `<data_dir>/host.json`'s `port`.
+    pub fn local_host_base_url(&self) -> Option<String> {
+        if let Some(url) = self
+            .local_host_base_url
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        {
+            return Some(url);
+        }
+        read_local_host_base_url_from_host_json(&self.data_dir)
     }
 
     pub fn diagnostics(&self) -> DeviceHostDiagnostics {
@@ -2185,7 +2212,8 @@ impl DeviceService {
             "physical-ios-{session}.{}.tmp",
             uuid::Uuid::new_v4().simple()
         ));
-        let payload = serde_json::to_vec_pretty(&serde_json::json!({
+        let base_url = self.local_host_base_url();
+        let mut config_obj = serde_json::json!({
             "udid": udid,
             "hostId": host,
             "threadId": thread_id,
@@ -2193,8 +2221,13 @@ impl DeviceService {
             "projectScope": scope,
             "basePath": format!("/api/device/physical-ios/{udid}"),
             "bearerToken": token,
-        }))
-        .map_err(|err| {
+        });
+        if let Some(base_url) = base_url
+            && let Some(map) = config_obj.as_object_mut()
+        {
+            map.insert("baseUrl".to_owned(), serde_json::Value::String(base_url));
+        }
+        let payload = serde_json::to_vec_pretty(&config_obj).map_err(|err| {
             DeviceError::operation_failed(
                 "agent_target",
                 "config_failed",
@@ -2298,6 +2331,10 @@ impl DeviceService {
                 .record_target_config(&target, config_path.clone());
             let cfg_str = config_path.to_string_lossy().into_owned();
             let base_path = format!("/api/device/physical-ios/{}", device.id);
+            let endpoint_summary = match self.local_host_base_url() {
+                Some(base_url) => format!("baseUrl: {base_url}, basePath: {base_path}"),
+                None => format!("basePath: {base_path}"),
+            };
             let target_args = vec![
                 "--platform".to_owned(),
                 "ios".to_owned(),
@@ -2310,7 +2347,7 @@ impl DeviceService {
             let quick_start = format!(
                 "The user is watching {} ({}) in the Device panel.\n\
                  Physical iOS/iPadOS uses GOAT's CoreDevice Phone Use bridge (no XCTest runner or simulator daemon needed).\n\
-                 Scoped agent credentials are stored in {cfg_str} (mode 0600, basePath: {base_path}).\n\
+                 Scoped agent credentials are stored in {cfg_str} (mode 0600, {endpoint_summary}).\n\
                  Core endpoints:\n\
                  - POST {base_path}/observe          (includeOcr, includeAx, axIncludeFrames, includeImage)\n\
                  - POST {base_path}/act              (tap, tapRef, axPress, swipe, typeText [PasteboardCmdV default], keyPress, button, launchApp)\n\
@@ -2548,6 +2585,22 @@ fn physical_ios_agent_config_path(
 ) -> PathBuf {
     let session = agent_device_session(thread_id, host, udid);
     physical_ios_agent_configs_dir(data_dir).join(format!("physical-ios-{session}.json"))
+}
+
+fn read_local_host_base_url_from_host_json(data_dir: &Path) -> Option<String> {
+    let path = data_dir.join("host.json");
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return None;
+    }
+    let bytes = std::fs::read(&path).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let port = value
+        .get("port")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|p| u16::try_from(p).ok())
+        .filter(|&p| p != 0)?;
+    Some(format!("http://127.0.0.1:{port}"))
 }
 
 /// Remove every issued physical iOS agent config file synchronously so shutdown and emergency-stop

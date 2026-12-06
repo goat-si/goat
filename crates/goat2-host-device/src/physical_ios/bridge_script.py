@@ -135,14 +135,52 @@ async def _create_usbmux_lockdown(factory, serial, autopair=None):
     return await _maybe_await(factory(**kwargs))
 
 
-async def capture_ax_with_visuals(service, capture, ax_include_frames=False):
+async def capture_ax_with_visuals(service, capture, ax_include_frames=False, toggle_timeout=2.0):
     if not ax_include_frames:
         return await _maybe_await(capture())
     try:
-        await _maybe_await(service.set_show_visuals(True))
+        await asyncio.wait_for(_maybe_await(service.set_show_visuals(True)), timeout=toggle_timeout)
         return await _maybe_await(capture())
     finally:
-        await _maybe_await(service.set_show_visuals(False))
+        with contextlib.suppress(asyncio.TimeoutError, Exception):
+            await asyncio.wait_for(_maybe_await(service.set_show_visuals(False)), timeout=toggle_timeout)
+
+
+async def _iter_audit_elements_bounded(audit, *, item_timeout, total_timeout):
+    """Yield elements from AccessibilityAudit.iter_elements() with per-item and total timeouts."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + max(0.05, float(total_timeout))
+    item_budget = max(0.05, float(item_timeout))
+    init_timeout = min(item_budget, max(0.05, deadline - loop.time()))
+    try:
+        raw_iter = await asyncio.wait_for(_maybe_await(audit.iter_elements()), timeout=init_timeout)
+    except asyncio.TimeoutError:
+        return
+    if hasattr(raw_iter, "__aiter__"):
+        aiter = raw_iter.__aiter__()
+        try:
+            while True:
+                remaining = deadline - loop.time()
+                if remaining <= 0.0:
+                    break
+                try:
+                    elem = await asyncio.wait_for(
+                        aiter.__anext__(),
+                        timeout=min(item_budget, remaining),
+                    )
+                except (StopAsyncIteration, asyncio.TimeoutError):
+                    break
+                yield elem
+        finally:
+            aclose = getattr(raw_iter, "aclose", None)
+            if callable(aclose):
+                with contextlib.suppress(asyncio.TimeoutError, Exception):
+                    await asyncio.wait_for(_maybe_await(aclose()), timeout=1.0)
+    else:
+        for elem in raw_iter:
+            if loop.time() >= deadline:
+                break
+            yield elem
 
 
 def _clamp01(value):
@@ -957,6 +995,85 @@ _LOCKSCREEN_BUNDLES = frozenset((
     "com.apple.springboard.lockscreen",
     "com.apple.springboard.cover-sheet",
 ))
+_LOCKSCREEN_EXACT_LABELS = frozenset((
+    "lock screen",
+    "잠금 화면",
+    "ロック画面",
+))
+_LOCKSCREEN_LABEL_MARKERS = (
+    "swipe up to open",
+    "swipe up to unlock",
+    "press home to open",
+    "press home to unlock",
+    "slide to unlock",
+    "enter passcode",
+    "위로 쓸어올려 열기",
+    "위로 쓸어올려 잠금 해제",
+    "홈 버튼을 눌러 열기",
+    "암호 입력",
+    "上にスワイプして開く",
+    "上にスワイプしてロック解除",
+    "ホームボタンを押して開く",
+    "パスコードを入力",
+)
+_LOCKSCREEN_IDENT_MARKERS = (
+    "lockscreen",
+    "lock-screen",
+    "lock_screen",
+    "coversheet",
+    "cover-sheet",
+    "cover_sheet",
+    "sblockscreen",
+    "cs_cover_sheet",
+    "cs_passcode",
+    "passcode-entry",
+    "passcode_entry",
+    "passcode-view",
+    "passcode_view",
+)
+
+
+def _is_lockstate_unimplemented_error(exc):
+    """True when CoreDevice DeviceInfoService.get_lockstate() is unimplemented (e.g. iOS 27.3 ActionError code 2)."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, (NotImplementedError, AttributeError, ImportError)):
+            return True
+        msg = f"{type(exc).__name__}: {exc}".lower()
+        if "not implemented" in msg or "unimplemented" in msg:
+            return True
+        if "actionerror" in msg and ("code 2" in msg or "getlockstate" in msg):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def _is_lockdown_value_missing_error(exc):
+    """True when Lockdown reports a key does not exist (e.g. MissingValueError: No such value)."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, KeyError):
+            return True
+        name = type(exc).__name__.lower()
+        msg = str(exc).lower()
+        if "missingvalue" in name or "no such value" in msg:
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def _is_lockscreen_ax_element(bid_low, label_low, ident_low):
+    if bid_low in _LOCKSCREEN_BUNDLES or "lockscreen" in bid_low or "cover-sheet" in bid_low or "coversheet" in bid_low:
+        return True
+    if label_low.strip() in _LOCKSCREEN_EXACT_LABELS:
+        return True
+    if any(m in label_low for m in _LOCKSCREEN_LABEL_MARKERS):
+        return True
+    if any(m in ident_low for m in _LOCKSCREEN_IDENT_MARKERS):
+        return True
+    return False
 
 
 def _parse_lockstate(lock_state):
@@ -1037,34 +1154,45 @@ def looks_like_transport_failure(exc):
     return False
 
 
-def classify_foreground_snapshot(lock_state, ax_elements):
-    """Fail-closed foreground, lock, and incoming-call classifier.
+def classify_foreground_snapshot(
+    lock_state,
+    ax_elements,
+    *,
+    lock_state_unavailable=False,
+    lock_state_source=None,
+):
+    """Fail-closed foreground, lock, and incoming-call classifier with iOS 27.3 AX fallback.
 
-    - `lock_state` MUST explicitly confirm unlocked (`"Unlocked"`, `False`, or
-      CoreDevice `{"deviceLocked": False}`); missing/unknown/ambiguous lock
-      state fails closed (`locked=True`).
+    - Tri-state lock parsing (`parse_lockstate_optional`):
+      * Explicit `True` -> `locked=True` (always blocks).
+      * Explicit `False` -> `locked=False` unless AX shows a lockscreen bundle/marker.
+      * `None` -> fails closed (`locked=True`) EXCEPT when `lock_state_unavailable=True`
+        (CoreDevice `get_lockstate()` unimplemented AND Lockdown lacks `LockState`/`DeviceIsLocked`)
+        AND AX scan succeeded with non-empty elements and zero lockscreen bundles/markers
+        (`locked=False`, `lockStateSource="ax_fallback"`, `lockStateUnavailable=True`).
     - Scans ALL accessibility elements (never trusts only the first element):
       * any `com.apple.InCallService` or incoming-call marker sets `incomingCallDetected=True`;
-      * any lockscreen bundle sets `locked=True`;
+      * any lockscreen bundle or lockscreen AX marker sets `locked=True`;
       * any blocked bundle anywhere in `ax_elements` wins over unrelated allowed elements;
       * multiple distinct non-SpringBoard bundles fail closed (`bundleId=None`).
     """
-    locked = _parse_lockstate(lock_state)
+    parsed_lock = parse_lockstate_optional(lock_state)
+    ax_list = list(ax_elements) if ax_elements is not None else []
 
     incoming_call = False
     top_banner = False
     observed_bundles = []
     blocked_bundle = None
+    ax_lockscreen_detected = False
 
-    for elem in ax_elements or ():
+    for elem in ax_list:
         bid = getattr(elem, "bundle_id", None) or (elem.get("bundleId") if isinstance(elem, dict) else None)
+        bid_low = ""
         if bid:
             bid_str = str(bid).strip()
             bid_low = bid_str.lower()
             if bid_low == "com.apple.incallservice":
                 incoming_call = True
-            if bid_low in _LOCKSCREEN_BUNDLES:
-                locked = True
             if is_bundle_blocked(bid_str):
                 blocked_bundle = bid_str
             if bid_low != "com.apple.springboard" and bid_str not in observed_bundles:
@@ -1076,11 +1204,41 @@ def classify_foreground_snapshot(lock_state, ax_elements):
             or (elem.get("label", "") if isinstance(elem, dict) else "")
             or (elem.get("caption", "") if isinstance(elem, dict) else "")
         ).lower()
-        ident = str(getattr(elem, "identifier", "") or (elem.get("identifier", "") if isinstance(elem, dict) else "")).lower()
+        ident_parts = []
+        for attr_name, dict_key in (("identifier", "identifier"), ("platform_identifier", "platformIdentifier")):
+            val = getattr(elem, attr_name, None)
+            if not val and isinstance(elem, dict):
+                val = elem.get(dict_key) or elem.get(attr_name)
+            if val:
+                ident_parts.append(str(val).lower())
+        ident = " ".join(ident_parts)
+        if _is_lockscreen_ax_element(bid_low, label, ident):
+            ax_lockscreen_detected = True
         if any(m in label or m in ident for m in _INCALL_MARKERS):
             incoming_call = True
         if "notification" in ident or "banner" in ident or "notification" in label:
             top_banner = True
+
+    if parsed_lock is True:
+        locked = True
+        effective_source = lock_state_source or "lockstate"
+        effective_unavailable = False
+    elif ax_lockscreen_detected:
+        locked = True
+        effective_source = "ax_lockscreen"
+        effective_unavailable = bool(lock_state_unavailable and parsed_lock is None)
+    elif parsed_lock is False:
+        locked = False
+        effective_source = lock_state_source or "lockstate"
+        effective_unavailable = False
+    elif lock_state_unavailable and ax_elements is not None and len(ax_list) > 0:
+        locked = False
+        effective_source = "ax_fallback"
+        effective_unavailable = True
+    else:
+        locked = True
+        effective_source = "ax_empty_fail_closed" if (lock_state_unavailable and len(ax_list) == 0) else "unknown"
+        effective_unavailable = bool(lock_state_unavailable)
 
     if blocked_bundle is not None:
         foreground_bundle = blocked_bundle
@@ -1095,6 +1253,8 @@ def classify_foreground_snapshot(lock_state, ax_elements):
         "locked": locked,
         "incomingCallDetected": incoming_call,
         "topBannerDetected": top_banner,
+        "lockStateSource": effective_source,
+        "lockStateUnavailable": effective_unavailable,
     }
 
 
@@ -1117,6 +1277,14 @@ class CoreDeviceTransportAdapter:
     KEEP_AWAKE_PULSE_SECS = 0.015
     INDIGO_KEEP_AWAKE_USAGE_PAGE = 0x0C
     INDIGO_KEEP_AWAKE_USAGE_CODE = 0x00
+    LOCKSTATE_TIMEOUT_SECS = 2.5
+    FOREGROUND_AX_TIMEOUT_SECS = 3.5
+    SCREENSHOT_TIMEOUT_SECS = 5.0
+    AX_TOTAL_BUDGET_SECS = 7.5
+    AX_VISUAL_BUDGET_SECS = 4.5
+    AX_VISUAL_BUDGET_ITEMS = 12
+    AX_VISUAL_SHOT_TIMEOUT_SECS = 1.5
+    AX_ITEM_TIMEOUT_SECS = 1.5
 
     def __init__(self):
         self._tunnels = {}
@@ -1131,6 +1299,7 @@ class CoreDeviceTransportAdapter:
         self._stream_recv_poll_secs = 0.5
         self._hid_svcs = {}
         self._kbd_svcs = {}
+        self._screen_capture_svcs = {}
         self._wifi_hosts = {}
         self._keep_awake = {}
         self._background_tasks = set()
@@ -1578,8 +1747,16 @@ class CoreDeviceTransportAdapter:
         await self._release_keep_awake(state)
         return self.keep_awake_status(udid)
 
+    async def _close_screen_capture_service(self, udid):
+        cached = self._screen_capture_svcs.pop(udid, None)
+        if cached is None:
+            return
+        session, _svc = cached
+        with contextlib.suppress(asyncio.TimeoutError, Exception):
+            await asyncio.wait_for(session.__aexit__(None, None, None), timeout=3.0)
+
     async def foreground_state(self, udid):
-        """Authoritative fail-closed foreground, lock, and incoming-call inspection.
+        """Authoritative foreground, lock, and incoming-call inspection with iOS 27.3 AX fallback.
 
         Queries CoreDevice `DeviceInfoService(rsd).get_lockstate()` first (works
         over both Wi-Fi and USB), falling back to Lockdown `LockState` /
@@ -1591,29 +1768,78 @@ class CoreDeviceTransportAdapter:
             from pymobiledevice3.services.accessibilityaudit import AccessibilityAudit
 
             lock_state = None
+            lock_state_source = None
+            coredevice_lockstate_unsupported = False
             try:
                 from pymobiledevice3.remote.core_device.device_info import DeviceInfoService
-                async with _use_service(DeviceInfoService(rsd)) as info_svc:
-                    lock_state = await _maybe_await(info_svc.get_lockstate())
-            except Exception:
-                lock_state = None
 
+                async def _query_coredevice():
+                    async with _use_service(DeviceInfoService(rsd)) as info_svc:
+                        return await _maybe_await(info_svc.get_lockstate())
+
+                raw_cd = await asyncio.wait_for(_query_coredevice(), timeout=self.LOCKSTATE_TIMEOUT_SECS)
+                if parse_lockstate_optional(raw_cd) is not None:
+                    lock_state = raw_cd
+                    lock_state_source = "coredevice"
+            except Exception as exc:
+                if looks_like_transport_failure(exc):
+                    raise
+                if _is_lockstate_unimplemented_error(exc):
+                    coredevice_lockstate_unsupported = True
+
+            lockdown_lockstate_missing = False
             if lock_state is None:
                 ld = None
                 try:
                     from pymobiledevice3.lockdown import create_using_usbmux
                     ld = await _create_usbmux_lockdown(create_using_usbmux, serial=udid, autopair=False)
-                    lock_state = await _maybe_await(ld.get_value(key="LockState"))
-                    if lock_state is None:
-                        lock_state = await _maybe_await(ld.get_value(key="DeviceIsLocked"))
+                    missing_keys = 0
+                    for key in ("LockState", "DeviceIsLocked"):
+                        try:
+                            val = await _maybe_await(ld.get_value(key=key))
+                        except Exception as key_exc:
+                            if _is_lockdown_value_missing_error(key_exc):
+                                missing_keys += 1
+                                continue
+                            break
+                        if val is None:
+                            missing_keys += 1
+                            continue
+                        if parse_lockstate_optional(val) is not None:
+                            lock_state = val
+                            lock_state_source = "lockdown"
+                            break
+                    if lock_state is None and missing_keys == 2:
+                        lockdown_lockstate_missing = True
                 except Exception:
-                    lock_state = None
+                    # On Wi-Fi-only sessions usbmux may be absent; allow AX fallback only if
+                    # CoreDevice explicitly reported get_lockstate() unimplemented.
+                    if coredevice_lockstate_unsupported and self._wifi_hosts.get(udid):
+                        lockdown_lockstate_missing = True
                 finally:
                     await _close_if_present(ld)
 
+            lock_state_unavailable = bool(
+                lock_state is None
+                and coredevice_lockstate_unsupported
+                and lockdown_lockstate_missing
+            )
+
             async with _use_service(AccessibilityAudit(rsd)) as audit:
-                elements = await _maybe_aiter(audit.iter_elements())
-            return classify_foreground_snapshot(lock_state, elements)
+                elements = [
+                    elem
+                    async for elem in _iter_audit_elements_bounded(
+                        audit,
+                        item_timeout=self.AX_ITEM_TIMEOUT_SECS,
+                        total_timeout=self.FOREGROUND_AX_TIMEOUT_SECS,
+                    )
+                ]
+            return classify_foreground_snapshot(
+                lock_state,
+                elements,
+                lock_state_unavailable=lock_state_unavailable,
+                lock_state_source=lock_state_source,
+            )
         except Exception as exc:
             raise BridgeError(502, "upstream_error", "Failed to query foreground state") from exc
 
@@ -1626,51 +1852,92 @@ class CoreDeviceTransportAdapter:
                 ScreenCaptureService = None
 
             if ScreenCaptureService is not None:
-                async with _use_service(ScreenCaptureService(rsd)) as svc:
-                    res = await _maybe_await(svc.capture_screenshot(requested_format="png"))
-                raw_img = res["image"] if isinstance(res, dict) and "image" in res else res
-                return bytes(raw_img)
+                cached = self._screen_capture_svcs.get(udid)
+                if cached is not None:
+                    _session, svc = cached
+                    try:
+                        res = await asyncio.wait_for(
+                            _maybe_await(svc.capture_screenshot(requested_format="png")),
+                            timeout=self.SCREENSHOT_TIMEOUT_SECS,
+                        )
+                        raw_img = res["image"] if isinstance(res, dict) and "image" in res else res
+                        return bytes(raw_img)
+                    except asyncio.CancelledError:
+                        await self._close_screen_capture_service(udid)
+                        raise
+                    except Exception as exc:
+                        await self._close_screen_capture_service(udid)
+                        if looks_like_transport_failure(exc):
+                            raise
+
+                session = _use_service(ScreenCaptureService(rsd))
+                svc = await session.__aenter__()
+                self._screen_capture_svcs[udid] = (session, svc)
+                try:
+                    res = await asyncio.wait_for(
+                        _maybe_await(svc.capture_screenshot(requested_format="png")),
+                        timeout=self.SCREENSHOT_TIMEOUT_SECS,
+                    )
+                    raw_img = res["image"] if isinstance(res, dict) and "image" in res else res
+                    return bytes(raw_img)
+                except BaseException:
+                    await self._close_screen_capture_service(udid)
+                    raise
 
             from pymobiledevice3.services.screenshot import ScreenshotService
             async with _use_service(ScreenshotService(rsd)) as svc:
-                return bytes(await _maybe_await(svc.take_screenshot()))
+                return bytes(
+                    await asyncio.wait_for(
+                        _maybe_await(svc.take_screenshot()),
+                        timeout=self.SCREENSHOT_TIMEOUT_SECS,
+                    )
+                )
         except Exception as exc:
             raise BridgeError(502, "upstream_error", "Failed to capture screenshot") from exc
 
-    async def ax_elements(self, udid, ax_include_frames=False):
+    async def ax_elements(self, udid, ax_include_frames=False, before_png=None):
         rsd = await self._ensure_rsd(udid)
-        before_png = None
-        if ax_include_frames:
-            try:
-                before_png = await self.screenshot_png(udid)
-            except Exception:
-                before_png = None
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        total_deadline = started + max(0.05, float(self.AX_TOTAL_BUDGET_SECS))
+        visual_deadline = started + max(0.05, float(self.AX_VISUAL_BUDGET_SECS))
+        if ax_include_frames and before_png is None:
+            rem = min(visual_deadline, total_deadline) - loop.time()
+            if rem > 0.02:
+                try:
+                    before_png = await asyncio.wait_for(
+                        self.screenshot_png(udid),
+                        timeout=min(self.AX_VISUAL_SHOT_TIMEOUT_SECS, rem),
+                    )
+                except Exception:
+                    before_png = None
         try:
             from pymobiledevice3.services.accessibilityaudit import AccessibilityAudit
             async with _use_service(AccessibilityAudit(rsd)) as audit:
                 async def _collect():
                     out = []
-                    visual_budget = 40
-                    raw_iter = await _maybe_await(audit.iter_elements())
-                    if hasattr(raw_iter, "__aiter__"):
-                        async def _iter_items():
-                            async for item in raw_iter:
-                                yield item
-                        stream = _iter_items()
-                    else:
-                        async def _iter_items():
-                            for item in raw_iter:
-                                yield item
-                        stream = _iter_items()
-                    async for elem in stream:
+                    visual_budget = max(0, int(self.AX_VISUAL_BUDGET_ITEMS))
+                    remaining_total = max(0.05, total_deadline - loop.time())
+                    async for elem in _iter_audit_elements_bounded(
+                        audit,
+                        item_timeout=self.AX_ITEM_TIMEOUT_SECS,
+                        total_timeout=remaining_total,
+                    ):
                         native_bbox = _extract_native_ax_bbox(elem)
                         if native_bbox is None and ax_include_frames and before_png and visual_budget > 0:
-                            visual_budget -= 1
-                            try:
-                                after_png = await self.screenshot_png(udid)
-                                native_bbox = extract_ax_highlight_bbox(before_png, after_png)
-                            except Exception:
-                                native_bbox = None
+                            rem_visual = min(visual_deadline, total_deadline) - loop.time()
+                            if rem_visual > 0.02:
+                                visual_budget -= 1
+                                try:
+                                    after_png = await asyncio.wait_for(
+                                        self.screenshot_png(udid),
+                                        timeout=min(self.AX_VISUAL_SHOT_TIMEOUT_SECS, rem_visual),
+                                    )
+                                    native_bbox = extract_ax_highlight_bbox(before_png, after_png)
+                                except Exception:
+                                    native_bbox = None
+                            else:
+                                visual_budget = 0
                         bbox = native_bbox or {"x": 0.0, "y": 0.0, "width": 0.0, "height": 0.0}
                         if isinstance(elem, dict):
                             entry = dict(elem)
@@ -1715,7 +1982,14 @@ class CoreDeviceTransportAdapter:
         try:
             from pymobiledevice3.services.accessibilityaudit import AccessibilityAudit
             async with _use_service(AccessibilityAudit(rsd)) as audit:
-                elements = await _maybe_aiter(audit.iter_elements())
+                elements = [
+                    elem
+                    async for elem in _iter_audit_elements_bounded(
+                        audit,
+                        item_timeout=self.AX_ITEM_TIMEOUT_SECS,
+                        total_timeout=self.AX_TOTAL_BUDGET_SECS,
+                    )
+                ]
                 target = None
                 for idx, elem in enumerate(elements):
                     if index is not None and idx == index:
@@ -2571,6 +2845,7 @@ class CoreDeviceTransportAdapter:
                         self._close_display_service(svc, stop_all=True),
                         timeout=3.0,
                     )
+        await self._close_screen_capture_service(udid)
         await self.release_hid(udid)
         self._rsd_hosts.pop(udid, None)
         rsd = self._rsds.pop(udid, None)
@@ -2687,12 +2962,14 @@ class DeviceBridgeManager:
                 ocr_items, ocr_available = await run_optional_ocr(png, width, height)
             ax_items = []
             if opts.get("includeAx", True):
-                ax_items = await _maybe_await(
-                    self.transport_adapter.ax_elements(
-                        udid,
-                        ax_include_frames=bool(opts.get("axIncludeFrames", False)),
-                    )
-                )
+                ax_fn = self.transport_adapter.ax_elements
+                ax_kwargs = {"ax_include_frames": bool(opts.get("axIncludeFrames", False))}
+                try:
+                    if "before_png" in inspect.signature(ax_fn).parameters:
+                        ax_kwargs["before_png"] = png
+                except (TypeError, ValueError):
+                    pass
+                ax_items = await _maybe_await(ax_fn(udid, **ax_kwargs))
             elements = match_ocr_and_ax_elements(ocr_items, ax_items)
             image_out = None
             if opts.get("includeImage", False):

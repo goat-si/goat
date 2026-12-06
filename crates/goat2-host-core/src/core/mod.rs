@@ -2080,6 +2080,11 @@ impl Host {
     }
 
     pub fn set_mcp_url(&self, url: String) {
+        let trimmed = url.trim().trim_end_matches('/');
+        let base_url = trimmed.strip_suffix("/mcp").unwrap_or(trimmed);
+        if base_url.starts_with("http://") || base_url.starts_with("https://") {
+            self.inner.devices.set_local_host_base_url(base_url);
+        }
         let _ = self.inner.mcp_url.set(url);
     }
 

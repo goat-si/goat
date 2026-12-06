@@ -973,6 +973,456 @@ class BridgeScriptStreamHardeningTests(unittest.IsolatedAsyncioTestCase):
             self.mod._ws_write_frame = real_write
             await shutdown_server_bounded(srv)
 
+    def _install_pios273_fakes(
+        self,
+        *,
+        lockstate_fn,
+        lockdown_get_value_fn,
+        ax_elements_fn,
+        capture_fn=None,
+    ):
+        """Install fake DeviceInfoService, Lockdown, AccessibilityAudit, ScreenCaptureService, and HID."""
+        rec = types.SimpleNamespace(
+            screen_capture_inits=0,
+            screen_capture_enters=0,
+            screen_capture_exits=0,
+            screen_capture_calls=0,
+            lockdown_keys=[],
+            show_visuals=[],
+            hid_taps=[],
+        )
+
+        def mk_mod(name):
+            m = types.ModuleType(name)
+            m.__spec__ = importlib.util.spec_from_loader(name, loader=None)
+            sys.modules[name] = m
+            return m
+
+        class FakeDeviceInfoService:
+            def __init__(self, rsd):
+                self.rsd = rsd
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return None
+
+            async def get_lockstate(self):
+                return await lockstate_fn()
+
+        class FakeLockdown:
+            async def get_value(self, domain=None, key=None):
+                rec.lockdown_keys.append(key)
+                return await lockdown_get_value_fn(key)
+
+            async def close(self):
+                pass
+
+        class FakeAccessibilityAudit:
+            def __init__(self, rsd):
+                self.rsd = rsd
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return None
+
+            async def set_show_visuals(self, on):
+                rec.show_visuals.append(bool(on))
+
+            def iter_elements(self):
+                return ax_elements_fn()
+
+        class FakeScreenCaptureService:
+            def __init__(self, rsd):
+                self.rsd = rsd
+                self.entered = False
+                rec.screen_capture_inits += 1
+
+            async def __aenter__(self):
+                self.entered = True
+                rec.screen_capture_enters += 1
+                return self
+
+            async def __aexit__(self, *args):
+                self.entered = False
+                rec.screen_capture_exits += 1
+
+            async def capture_screenshot(self, requested_format="png"):
+                assert self.entered, "ScreenCaptureService must be entered"
+                rec.screen_capture_calls += 1
+                if capture_fn is not None:
+                    return await capture_fn(rec.screen_capture_calls)
+                # Minimal valid 1x1 RGB PNG so PIL.Image.open succeeds in observe() tests.
+                minimal_png = (
+                    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+                    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc`\x00\x00"
+                    b"\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82"
+                )
+                return {"image": minimal_png}
+
+        class FakeTouchSession:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return None
+
+        class FakeUniversalHid:
+            def __init__(self, rsd):
+                self.rsd = rsd
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return None
+
+            def touch_session(self):
+                return FakeTouchSession()
+
+            async def active_touchscreen_service_id(self):
+                return 257
+
+            async def send_touchscreen(self, state_flags, x, y, service_id=257):
+                rec.hid_taps.append((state_flags, x, y, service_id))
+
+        mk_mod("pymobiledevice3.remote.core_device.device_info").DeviceInfoService = FakeDeviceInfoService
+        mk_mod("pymobiledevice3.lockdown").create_using_usbmux = lambda serial, autopair=None: FakeLockdown()
+        mk_mod("pymobiledevice3.services")
+        mk_mod("pymobiledevice3.services.accessibilityaudit").AccessibilityAudit = FakeAccessibilityAudit
+        mk_mod("pymobiledevice3.remote.core_device.screen_capture_service").ScreenCaptureService = FakeScreenCaptureService
+        hid_mod = mk_mod("pymobiledevice3.remote.core_device.hid_service")
+        hid_mod.UniversalHIDServiceService = FakeUniversalHid
+        hid_mod.TOUCHSCREEN_STATE_CONTACT = 194
+        hid_mod.TOUCHSCREEN_STATE_RELEASE = 2
+        return rec
+
+    async def test_pios273_explicit_locked_still_blocks_with_409_device_locked(self):
+        adapter = self._make_adapter()
+
+        async def lockstate_fn():
+            return {"deviceLocked": True}
+
+        async def lockdown_fn(key):
+            return None
+
+        async def ax_fn():
+            yield types.SimpleNamespace(caption="Safari", platform_identifier="icon.safari")
+
+        self._install_pios273_fakes(
+            lockstate_fn=lockstate_fn,
+            lockdown_get_value_fn=lockdown_fn,
+            ax_elements_fn=ax_fn,
+        )
+        mgr = self.mod.DeviceBridgeManager(transport_adapter=adapter)
+        fg = await adapter.foreground_state(UDID)
+        self.assertTrue(fg["locked"])
+        with self.assertRaises(self.mod.BridgeError) as ctx:
+            await mgr.send_input(UDID, {"type": "tap", "x": 0.5, "y": 0.5})
+        self.assertEqual(ctx.exception.status, 409)
+        self.assertEqual(ctx.exception.code, "device_locked")
+
+    async def test_pios273_lockscreen_ax_bundle_and_marker_block_even_when_lockstate_unavailable(self):
+        adapter = self._make_adapter()
+
+        class CoreDeviceError(Exception):
+            pass
+
+        class MissingValueError(Exception):
+            pass
+
+        async def lockstate_fn():
+            raise CoreDeviceError(
+                'CoreDevice.ActionError code 2: Action "com.apple.coredevice.feature.getlockstate" is not implemented.'
+            )
+
+        async def lockdown_fn(key):
+            raise MissingValueError("No such value.")
+
+        cases = [
+            [types.SimpleNamespace(bundle_id="com.apple.springboard.lockscreen", caption="Time")],
+            [types.SimpleNamespace(bundle_id="com.apple.springboard.cover-sheet", caption="Camera")],
+            [types.SimpleNamespace(caption="Swipe up to open", platform_identifier="cs_cover_sheet")],
+            [types.SimpleNamespace(caption="Enter Passcode", platform_identifier="passcode-entry")],
+        ]
+        current = {"items": cases[0]}
+
+        async def ax_fn():
+            for elem in current["items"]:
+                yield elem
+
+        self._install_pios273_fakes(
+            lockstate_fn=lockstate_fn,
+            lockdown_get_value_fn=lockdown_fn,
+            ax_elements_fn=ax_fn,
+        )
+        mgr = self.mod.DeviceBridgeManager(transport_adapter=adapter)
+
+        for items in cases:
+            current["items"] = items
+            fg = await adapter.foreground_state(UDID)
+            self.assertTrue(fg["locked"], f"expected locked=True for {items}")
+            with self.assertRaises(self.mod.BridgeError) as ctx:
+                await mgr.send_input(UDID, {"type": "tap", "x": 0.5, "y": 0.5})
+            self.assertEqual(ctx.exception.status, 409)
+            self.assertEqual(ctx.exception.code, "device_locked")
+
+    async def test_pios273_ios27_unimplemented_lockstate_and_missing_lockdown_allows_unlocked_ax_and_act(self):
+        adapter = self._make_adapter()
+
+        class CoreDeviceError(Exception):
+            pass
+
+        class MissingValueError(Exception):
+            pass
+
+        async def lockstate_fn():
+            raise CoreDeviceError(
+                "CoreDevice.ActionError code 2: Action 'com.apple.coredevice.feature.getlockstate' is not implemented."
+            )
+
+        async def lockdown_fn(key):
+            raise MissingValueError("No such value.")
+
+        current = {
+            "items": [
+                types.SimpleNamespace(caption="Settings", platform_identifier="home.icon.settings"),
+                types.SimpleNamespace(caption="Safari", platform_identifier="home.icon.safari"),
+            ]
+        }
+
+        async def ax_fn():
+            for elem in current["items"]:
+                yield elem
+
+        rec = self._install_pios273_fakes(
+            lockstate_fn=lockstate_fn,
+            lockdown_get_value_fn=lockdown_fn,
+            ax_elements_fn=ax_fn,
+        )
+        mgr = self.mod.DeviceBridgeManager(transport_adapter=adapter)
+
+        # 1. Unlocked iOS 27.3 Home Screen: get_lockstate unimplemented + Lockdown keys missing -> AX fallback unlocks /act.
+        fg = await adapter.foreground_state(UDID)
+        self.assertFalse(fg["locked"], fg)
+        self.assertEqual(fg.get("lockStateSource"), "ax_fallback")
+        self.assertTrue(fg.get("lockStateUnavailable"))
+        # Both LockState and DeviceIsLocked must have been attempted despite MissingValueError on LockState.
+        self.assertEqual(rec.lockdown_keys, ["LockState", "DeviceIsLocked"])
+        await mgr.send_input(UDID, {"type": "tap", "x": 0.5, "y": 0.5})
+        self.assertGreaterEqual(len(rec.hid_taps), 2)
+
+        # 2. Empty AX list with unavailable lockstate must stay fail-closed (e.g. asleep/blank screen).
+        current["items"] = []
+        fg_empty = await adapter.foreground_state(UDID)
+        self.assertTrue(fg_empty["locked"], fg_empty)
+        with self.assertRaises(self.mod.BridgeError) as ctx_empty:
+            await mgr.send_input(UDID, {"type": "tap", "x": 0.5, "y": 0.5})
+        self.assertEqual(ctx_empty.exception.status, 409)
+        self.assertEqual(ctx_empty.exception.code, "device_locked")
+
+        # 3. Incoming call guard remains active even under AX fallback.
+        current["items"] = [
+            types.SimpleNamespace(bundle_id="com.apple.InCallService", caption="Incoming call")
+        ]
+        with self.assertRaises(self.mod.BridgeError) as ctx_call:
+            await mgr.send_input(UDID, {"type": "tap", "x": 0.5, "y": 0.5})
+        self.assertEqual(ctx_call.exception.status, 409)
+        self.assertEqual(ctx_call.exception.code, "incoming_call_active")
+
+        # 4. Opt-in block_sensitive_apps guard remains active under AX fallback.
+        current["items"] = [
+            types.SimpleNamespace(bundle_id="com.vivarepublica.cash", caption="Toss")
+        ]
+        with self.assertRaises(self.mod.BridgeError) as ctx_blocked:
+            await mgr.send_input(UDID, {"type": "tap", "x": 0.5, "y": 0.5}, block_sensitive_apps=True)
+        self.assertEqual(ctx_blocked.exception.status, 403)
+        self.assertEqual(ctx_blocked.exception.code, "blocked_bundle")
+
+    async def test_pios273_unexpected_lockstate_error_remains_fail_closed(self):
+        adapter = self._make_adapter()
+
+        async def lockstate_fn():
+            raise RuntimeError("unexpected lockstate failure")
+
+        async def lockdown_fn(key):
+            raise RuntimeError("unexpected lockdown failure")
+
+        async def ax_fn():
+            yield types.SimpleNamespace(caption="Safari", platform_identifier="home.icon.safari")
+
+        self._install_pios273_fakes(
+            lockstate_fn=lockstate_fn,
+            lockdown_get_value_fn=lockdown_fn,
+            ax_elements_fn=ax_fn,
+        )
+        mgr = self.mod.DeviceBridgeManager(transport_adapter=adapter)
+        fg = await adapter.foreground_state(UDID)
+        self.assertTrue(fg["locked"], fg)
+        with self.assertRaises(self.mod.BridgeError) as ctx:
+            await mgr.send_input(UDID, {"type": "tap", "x": 0.5, "y": 0.5})
+        self.assertEqual(ctx.exception.status, 409)
+        self.assertEqual(ctx.exception.code, "device_locked")
+
+    async def test_ax_include_frames_reuses_screen_capture_and_enforces_bounded_budget_and_item_timeout(self):
+        adapter = self._make_adapter()
+        adapter.AX_TOTAL_BUDGET_SECS = 0.35
+        adapter.AX_VISUAL_BUDGET_SECS = 0.12
+        adapter.AX_VISUAL_BUDGET_ITEMS = 4
+        adapter.AX_ITEM_TIMEOUT_SECS = 0.12
+
+        async def lockstate_fn():
+            return {"deviceLocked": False}
+
+        async def lockdown_fn(key):
+            return None
+
+        async def slow_capture(call_num):
+            await asyncio.sleep(0.03)
+            return {"image": b"\x89PNG\r\n\x1a\n" + bytes([call_num & 0xFF])}
+
+        mode = {"stall": False}
+
+        async def ax_fn():
+            for i in range(18):
+                if mode["stall"] and i == 3:
+                    await asyncio.sleep(5.0)
+                yield types.SimpleNamespace(caption=f"App {i}", platform_identifier=f"icon.{i}")
+
+        rec = self._install_pios273_fakes(
+            lockstate_fn=lockstate_fn,
+            lockdown_get_value_fn=lockdown_fn,
+            ax_elements_fn=ax_fn,
+            capture_fn=slow_capture,
+        )
+
+        # Part A: 18 elements with native_bbox=None and ax_include_frames=True must reuse ONE
+        # ScreenCaptureService, cap visual highlight captures to budget, and return all 18 fast.
+        t0 = asyncio.get_running_loop().time()
+        elems = await asyncio.wait_for(adapter.ax_elements(UDID, ax_include_frames=True), timeout=1.5)
+        elapsed_a = asyncio.get_running_loop().time() - t0
+        self.assertEqual(len(elems), 18)
+        self.assertEqual(
+            rec.screen_capture_inits,
+            1,
+            f"expected persistent ScreenCaptureService reuse (1 init), got {rec.screen_capture_inits}",
+        )
+        # 1 before_png + at most AX_VISUAL_BUDGET_ITEMS (4) after_pngs
+        self.assertLessEqual(rec.screen_capture_calls, 1 + 4)
+        self.assertLess(elapsed_a, 0.8)
+        self.assertEqual(rec.show_visuals, [True, False])
+
+        # Part B: Stalled AccessibilityAudit.iter_elements() must break on item timeout without hanging.
+        mode["stall"] = True
+        t1 = asyncio.get_running_loop().time()
+        partial = await asyncio.wait_for(adapter.ax_elements(UDID, ax_include_frames=False), timeout=1.5)
+        elapsed_b = asyncio.get_running_loop().time() - t1
+        self.assertEqual(len(partial), 3)
+        self.assertLess(elapsed_b, 0.8)
+
+        # Closing tunnel cleanly exits the cached ScreenCaptureService.
+        await adapter.close_tunnel(UDID)
+        self.assertEqual(rec.screen_capture_exits, 1)
+
+    async def test_pios273_settings_passcode_label_not_false_locked_and_observe_reuses_before_png(self):
+        adapter = self._make_adapter()
+        adapter.AX_TOTAL_BUDGET_SECS = 0.5
+        adapter.AX_VISUAL_BUDGET_SECS = 0.25
+        adapter.AX_VISUAL_BUDGET_ITEMS = 3
+        adapter.AX_ITEM_TIMEOUT_SECS = 0.2
+
+        class CoreDeviceError(Exception):
+            pass
+
+        class MissingValueError(Exception):
+            pass
+
+        async def lockstate_fn():
+            raise CoreDeviceError(
+                "CoreDevice.ActionError code 2: Action 'com.apple.coredevice.feature.getlockstate' is not implemented."
+            )
+
+        async def lockdown_fn(key):
+            raise MissingValueError("No such value.")
+
+        async def ax_fn():
+            yield types.SimpleNamespace(
+                bundle_id="com.apple.Preferences",
+                caption="Face ID & Passcode",
+                platform_identifier="settings.row.faceid_passcode",
+            )
+            yield types.SimpleNamespace(
+                bundle_id="com.apple.Preferences",
+                caption="Auto-Lock",
+                platform_identifier="settings.row.autolock",
+            )
+
+        rec = self._install_pios273_fakes(
+            lockstate_fn=lockstate_fn,
+            lockdown_get_value_fn=lockdown_fn,
+            ax_elements_fn=ax_fn,
+        )
+        mgr = self.mod.DeviceBridgeManager(transport_adapter=adapter)
+        obs = await asyncio.wait_for(
+            mgr.observe(UDID, {"includeOcr": False, "includeAx": True, "axIncludeFrames": True}),
+            timeout=1.5,
+        )
+        self.assertFalse(obs["locked"], "Settings 'Face ID & Passcode' row must not falsely lock")
+        self.assertEqual(obs["foregroundBundleId"], "com.apple.Preferences")
+        self.assertEqual(len(obs["elements"]), 2)
+        # observe() captured 1 baseline PNG and passed it as before_png to ax_elements(),
+        # so total captures = 1 baseline + 2 highlight frames = 3 (not 4), all over 1 ScreenCaptureService.
+        self.assertEqual(rec.screen_capture_inits, 1)
+        self.assertEqual(rec.screen_capture_calls, 3)
+
+    async def test_cancelled_screenshot_drops_cached_screen_capture_service_cleanly(self):
+        adapter = self._make_adapter()
+        adapter.AX_VISUAL_SHOT_TIMEOUT_SECS = 0.05
+        adapter.AX_VISUAL_BUDGET_SECS = 0.25
+        adapter.AX_TOTAL_BUDGET_SECS = 0.5
+        adapter.AX_VISUAL_BUDGET_ITEMS = 2
+
+        minimal_png = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc`\x00\x00"
+            b"\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+
+        async def lockstate_fn():
+            return {"deviceLocked": False}
+
+        async def lockdown_fn(key):
+            return None
+
+        async def ax_fn():
+            yield types.SimpleNamespace(caption="Button 1", platform_identifier="btn.1")
+
+        async def stalling_second_capture(call_num):
+            if call_num == 2:
+                await asyncio.sleep(5.0)
+            return {"image": minimal_png}
+
+        rec = self._install_pios273_fakes(
+            lockstate_fn=lockstate_fn,
+            lockdown_get_value_fn=lockdown_fn,
+            ax_elements_fn=ax_fn,
+            capture_fn=stalling_second_capture,
+        )
+
+        # Call 1 succeeds and caches ScreenCaptureService; call 2 times out via wait_for -> CancelledError
+        # must evict the cached service so call 3 opens a clean new service.
+        elems = await asyncio.wait_for(adapter.ax_elements(UDID, ax_include_frames=True), timeout=1.5)
+        self.assertEqual(len(elems), 1)
+        self.assertEqual(rec.screen_capture_inits, 1)
+        self.assertEqual(rec.screen_capture_exits, 1)
+        self.assertNotIn(UDID, adapter._screen_capture_svcs)
+
+        png = await adapter.screenshot_png(UDID)
+        self.assertEqual(png, minimal_png)
+        self.assertEqual(rec.screen_capture_inits, 2)
 
 
 if __name__ == "__main__":

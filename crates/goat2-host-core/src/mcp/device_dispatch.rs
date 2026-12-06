@@ -110,6 +110,9 @@ trait DeviceBackend: Send + Sync {
         host_id: Option<&str>,
         device_id: &str,
     ) -> Result<DeviceScreenshot, DeviceError>;
+    fn local_host_base_url(&self) -> Option<String> {
+        None
+    }
     async fn agent_target(
         &self,
         thread_id: &str,
@@ -153,6 +156,9 @@ impl DeviceBackend for HostDeviceBackend<'_> {
         device_id: &str,
     ) -> Result<DeviceScreenshot, DeviceError> {
         self.host.devices().screenshot(host_id, device_id).await
+    }
+    fn local_host_base_url(&self) -> Option<String> {
+        self.host.devices().local_host_base_url()
     }
     async fn agent_target(
         &self,
@@ -580,14 +586,17 @@ async fn handle_open<B: DeviceBackend + ?Sized>(
         && device.physical
         && let Some(obj) = payload.as_object_mut()
     {
-        obj.insert(
-            "physicalIos".to_owned(),
-            json!({
-                "udid": device.id,
-                "basePath": format!("/api/device/physical-ios/{}", device.id),
-                "transport": device.transport,
-            }),
-        );
+        let mut phys_meta = json!({
+            "udid": device.id,
+            "basePath": format!("/api/device/physical-ios/{}", device.id),
+            "transport": device.transport,
+        });
+        if let Some(base_url) = backend.local_host_base_url()
+            && let Some(phys_obj) = phys_meta.as_object_mut()
+        {
+            phys_obj.insert("baseUrl".to_owned(), Value::String(base_url));
+        }
+        obj.insert("physicalIos".to_owned(), phys_meta);
     }
     Ok(SurfaceResult::ok(payload))
 }

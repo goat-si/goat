@@ -108,6 +108,7 @@ struct MockBackend {
     target_calls: AtomicUsize,
     close_calls: Mutex<Vec<DeviceCloseInput>>,
     state: Mutex<DeviceServiceState>,
+    local_host_base_url: Option<String>,
     screenshot_result: Mutex<Option<Result<DeviceScreenshot, DeviceError>>>,
 }
 
@@ -125,6 +126,7 @@ impl MockBackend {
             target_calls: AtomicUsize::new(0),
             close_calls: Mutex::new(Vec::new()),
             state: Mutex::new(sample_state(devices, sessions)),
+            local_host_base_url: None,
             screenshot_result: Mutex::new(Some(Ok(DeviceScreenshot {
                 bytes: minimal_png(390, 844),
                 mime_type: "image/png",
@@ -182,6 +184,10 @@ impl DeviceBackend for MockBackend {
             .unwrap()
             .take()
             .expect("screenshot_result configured")
+    }
+
+    fn local_host_base_url(&self) -> Option<String> {
+        self.local_host_base_url.clone()
     }
 
     async fn agent_target(
@@ -424,7 +430,8 @@ async fn device_open_on_physical_ios_includes_bridge_metadata() {
     );
     phys.physical = true;
     phys.transport = Some("usb".to_owned());
-    let backend = MockBackend::new(true, vec![phys], vec![]);
+    let mut backend = MockBackend::new(true, vec![phys], vec![]);
+    backend.local_host_base_url = Some("http://127.0.0.1:41234".to_owned());
     match handle_with_backend(
         &backend,
         &caller,
@@ -435,6 +442,7 @@ async fn device_open_on_physical_ios_includes_bridge_metadata() {
     {
         SurfaceResult::Ok { value, .. } => {
             assert_eq!(value["physicalIos"]["udid"], "00008140-001A2B3C4D5E6F7A");
+            assert_eq!(value["physicalIos"]["baseUrl"], "http://127.0.0.1:41234");
             assert_eq!(
                 value["physicalIos"]["basePath"],
                 "/api/device/physical-ios/00008140-001A2B3C4D5E6F7A"
