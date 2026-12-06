@@ -5,11 +5,13 @@ import { lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:
 import { basename, resolve, sep } from "node:path";
 import { compareSemverVersions, parseSemver } from "./semver.ts";
 import {
+  DEFAULT_MAX_IN_MEMORY_ED25519_BYTES,
   captureBundleSnapshot,
   digestHexEqual,
   hashFileOnDisk,
   isArtifactFingerprintSwapped,
   isBundleSnapshotSwapped,
+  keysRequireInMemoryEd25519,
   parseContentRange,
   parseSha512Hex,
   parseSignatureBytes,
@@ -64,6 +66,7 @@ export interface ElectronUpdaterAdapterOptions {
   readonly requestTimeoutMs?: number;
   readonly downloadTimeoutMs?: number;
   readonly maxDownloadBytes?: number;
+  readonly maxEd25519Bytes?: number;
   readonly nativeAutoUpdater?: NativeAutoUpdaterLike;
   /** Trusted PEM-encoded public keys used for detached artifact signature verification. */
   readonly trustedPublicKeysPem?: readonly string[];
@@ -322,6 +325,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
   private readonly requestTimeoutMs: number;
   private readonly downloadTimeoutMs: number;
   private readonly maxDownloadBytes: number;
+  private readonly maxEd25519Bytes: number;
   private readonly listeners = new Map<UpdaterEvent, Set<UpdaterListener>>();
 
   private pendingOffer: PendingOffer | null = null;
@@ -354,6 +358,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.downloadTimeoutMs = options.downloadTimeoutMs ?? DEFAULT_DOWNLOAD_TIMEOUT_MS;
     this.maxDownloadBytes = options.maxDownloadBytes ?? DEFAULT_MAX_DOWNLOAD_BYTES;
+    this.maxEd25519Bytes = options.maxEd25519Bytes ?? DEFAULT_MAX_IN_MEMORY_ED25519_BYTES;
   }
 
   on(event: UpdaterEvent, listener: UpdaterListener): void {
@@ -587,6 +592,19 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       if (totalBytes > this.maxDownloadBytes) {
         throw new UpdateDiagnostic("updateDiagnostic28");
       }
+      const preflightTrustedKeys = this.options.trustedPublicKeysPem ?? [];
+      const preflightMustVerifySignature =
+        this.options.requireSignature === true ||
+        offer.signature !== null ||
+        preflightTrustedKeys.length > 0;
+      if (
+        preflightMustVerifySignature &&
+        offer.signature !== null &&
+        totalBytes > this.maxEd25519Bytes &&
+        keysRequireInMemoryEd25519(preflightTrustedKeys)
+      ) {
+        throw new UpdateDiagnostic("updateDiagnostic50");
+      }
 
       let resumable = await this.readResumableState(partPath, metaPath, offer);
       let response = await this.fetchValidated(artifactUrl, {
@@ -764,6 +782,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
           offer.signature,
           trustedKeys,
           offer.signatureAlgorithm,
+          this.maxEd25519Bytes,
         );
         if (!ok) {
           throw new UpdateDiagnostic("updateDiagnostic39");
@@ -852,6 +871,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
           downloaded.signature,
           trustedKeys,
           downloaded.signatureAlgorithm,
+          this.maxEd25519Bytes,
         );
         if (!ok) {
           this.lastDownloaded = null;
