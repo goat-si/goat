@@ -15,7 +15,9 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use goat2_contracts::{
     AccountAuthStatus, AccountIdentity, AccountProvider, AccountState, ConnectActionResult,
     ConnectInvite, ConnectInviteStatus, ConnectJoinResult, ConnectLoginStart, ConnectRelayMode,
-    ConnectRevokeResult, ConnectStatus, EntitlementSnapshot, MAX_ACCOUNT_IDENTITIES, OwnerProfile,
+    ConnectRevokeResult, ConnectStatus, EarlyAccessRedeemResult, EarlyAccessState,
+    EntitlementSnapshot, EntitlementTier, MAX_ACCOUNT_IDENTITIES, OwnerProfile,
+    normalize_early_access_code,
 };
 use serde_json::{Value, json};
 use url::Url;
@@ -46,8 +48,15 @@ pub fn timeout_for_op(op: &str) -> Duration {
     match op {
         "status" | "ls" | "account.status" => PEN_READ_TIMEOUT,
         "invite" => PEN_INVITE_TIMEOUT,
-        "join" | "leave" | "revoke" | "account-unbind" | "login-bind" | "account.login"
-        | "account.logout" | "account.delete" => PEN_MUTATION_TIMEOUT,
+        "join"
+        | "leave"
+        | "revoke"
+        | "account-unbind"
+        | "login-bind"
+        | "account.login"
+        | "account.logout"
+        | "account.delete"
+        | "account.early_access.redeem" => PEN_MUTATION_TIMEOUT,
         "account.login.complete" => PEN_LOGIN_WAIT_TIMEOUT,
         _ => PEN_READ_TIMEOUT,
     }
@@ -97,6 +106,10 @@ pub enum ConnectCommand {
         target_id: String,
         compromised: bool,
     },
+    Redeem {
+        code: String,
+        login_url: Option<String>,
+    },
 }
 
 impl fmt::Debug for ConnectCommand {
@@ -140,6 +153,11 @@ impl fmt::Debug for ConnectCommand {
                 .debug_struct("Revoke")
                 .field("target_id", target_id)
                 .field("compromised", compromised)
+                .finish(),
+            Self::Redeem { login_url, .. } => f
+                .debug_struct("Redeem")
+                .field("code", &"<redacted>")
+                .field("login_url", login_url)
                 .finish(),
         }
     }
@@ -468,6 +486,9 @@ pub async fn execute_with_transport(
             target_id,
             compromised,
         } => Box::pin(execute_revoke(data_dir, target_id, *compromised, transport)).await,
+        ConnectCommand::Redeem { code, login_url } => {
+            execute_redeem(data_dir, code, login_url.as_deref(), transport).await
+        }
     }
 }
 
@@ -1563,6 +1584,138 @@ async fn execute_login(
         account,
     };
     serialize_login_start(&start, &login_secrets)
+}
+
+fn parse_early_access_state(val: Option<&Value>) -> EarlyAccessState {
+    match val.and_then(Value::as_str).unwrap_or("") {
+        "early_access" | "earlyAccess" => EarlyAccessState::EarlyAccess,
+        "active" => EarlyAccessState::Active,
+        _ => EarlyAccessState::Waitlist,
+    }
+}
+
+fn parse_entitlement_tier(val: Option<&Value>) -> EntitlementTier {
+    match val
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "free" => EntitlementTier::Free,
+        "pro" => EntitlementTier::Pro,
+        "ultra" => EntitlementTier::Ultra,
+        "team" => EntitlementTier::Team,
+        "enterprise" => EntitlementTier::Enterprise,
+        _ => EntitlementTier::Anonymous,
+    }
+}
+
+async fn execute_redeem(
+    data_dir: &Path,
+    raw_code: &str,
+    login_url_arg: Option<&str>,
+    transport: &dyn PenControlTransport,
+) -> CliOutcome {
+    let Some(code) = normalize_early_access_code(raw_code) else {
+        return CliOutcome::error(
+            "invalid_early_access_code",
+            "invalid early-access invite code; expected GOAT-XXXX-XXXX",
+        );
+    };
+    let mut secrets: Vec<String> = vec![raw_code.to_owned(), code.clone()];
+    let local = load_local_account_state(data_dir);
+    let login_url = match login_url_arg {
+        Some(raw) => match validate_login_url(raw) {
+            Ok(u) => Some(u),
+            Err(msg) => return CliOutcome::error("invalid_login_url", msg),
+        },
+        None => local.login_url.clone(),
+    };
+    let mut req = json!({
+        "op": "account.early_access.redeem",
+        "code": code,
+    });
+    if let Some(ref url) = login_url {
+        req["loginUrl"] = Value::String(url.clone());
+    }
+    let val = match transport.call(req).await {
+        Ok(val) => val,
+        Err(PenControlError::UnsupportedOp(_)) => {
+            return CliOutcome::error(
+                "unsupported_daemon_op",
+                "running Pen daemon does not support account.early_access.redeem; upgrade Pen",
+            );
+        }
+        Err(err) => return map_pen_error(err, &secrets),
+    };
+    if let Some(raw_ent) = val.get("entitlement").and_then(Value::as_str) {
+        secrets.push(raw_ent.to_owned());
+    }
+    let status = parse_early_access_state(val.get("status"));
+    let relay_allowed = val
+        .get("relayAllowed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let tier = parse_entitlement_tier(val.get("tier"));
+    let max_hosts = val
+        .get("maxHosts")
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|&n| n > 0);
+    let max_phones = val
+        .get("maxPhones")
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|&n| n > 0);
+    let allow_proxy = val
+        .get("allowProxy")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let monthly_cap_bytes = val
+        .get("capBytes")
+        .or_else(|| val.get("monthlyCapBytes"))
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0);
+    let redeemed_at = val.get("redeemedAt").and_then(parse_rfc3339_or_millis);
+    let message = if relay_allowed {
+        let mut details = vec![format!("status: {status}"), format!("tier: {tier}")];
+        match (max_hosts, max_phones) {
+            (Some(h), Some(p)) => details.push(format!("up to {h} hosts, {p} phones")),
+            (Some(h), None) => details.push(format!("up to {h} hosts, unlimited phones")),
+            (None, Some(p)) => details.push(format!("unlimited hosts, up to {p} phones")),
+            (None, None) => details.push("unlimited hosts & phones".to_owned()),
+        }
+        if let Some(bytes) = monthly_cap_bytes {
+            let gib = (bytes / (1024 * 1024 * 1024)).max(1);
+            details.push(format!("{gib} GiB/mo"));
+        } else {
+            details.push("unlimited relay".to_owned());
+        }
+        format!("Early access unlocked ({}).", details.join(", "))
+    } else {
+        format!("Early access status updated ({status}).")
+    };
+    let result = EarlyAccessRedeemResult {
+        status,
+        relay_allowed,
+        tier,
+        max_hosts,
+        max_phones,
+        allow_proxy,
+        monthly_cap_bytes,
+        redeemed_at,
+        message,
+    };
+    match serde_json::to_value(&result) {
+        Ok(json_val) => CliOutcome::Applied(json_val),
+        Err(err) => CliOutcome::error(
+            "internal_error",
+            scrub_text(
+                &format!("serialize early-access redeem result: {err}"),
+                &secrets,
+            ),
+        ),
+    }
 }
 
 fn summarize_incomplete_delete_steps(val: &Value) -> String {
@@ -3698,5 +3851,100 @@ mod tests {
         let msg = val["message"].as_str().unwrap();
         assert!(!msg.contains("anonymous direct-only"), "{msg}");
         assert!(msg.contains("directAndRelay"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn execute_redeem_validates_and_maps_daemon_reply() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Invalid format rejected before hitting transport.
+        let (unused, calls) = MockPen::new(|_| unreachable!("transport must not be called"));
+        let bad = execute_with_transport(
+            dir.path(),
+            &ConnectCommand::Redeem {
+                code: "NOT-VALID".into(),
+                login_url: None,
+            },
+            &unused,
+        )
+        .await;
+        assert!(
+            matches!(bad, CliOutcome::Error { ref code, .. } if code == "invalid_early_access_code")
+        );
+        assert!(calls.lock().unwrap().is_empty());
+
+        // Valid lowercase code is normalized and sent to account.early_access.redeem (Free tier).
+        let (pen, calls) = MockPen::new(|req| {
+            assert_eq!(req["op"], "account.early_access.redeem");
+            assert_eq!(req["code"], "GOAT-AB12-CD34");
+            assert_eq!(req["loginUrl"], "https://auth.trygoat.ai");
+            Ok(json!({
+                "status": "early_access",
+                "relayAllowed": true,
+                "tier": "free",
+                "maxHosts": 3,
+                "maxPhones": 2,
+                "allowProxy": false,
+                "capBytes": 200u64 << 30,
+                "redeemedAt": 1_796_558_400_000i64
+            }))
+        });
+        let ok = execute_with_transport(
+            dir.path(),
+            &ConnectCommand::Redeem {
+                code: "goat-ab12-cd34".into(),
+                login_url: Some("https://auth.trygoat.ai".into()),
+            },
+            &pen,
+        )
+        .await;
+        let CliOutcome::Applied(val) = ok else {
+            panic!("expected Applied, got {ok:?}");
+        };
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        assert_eq!(val["status"], "earlyAccess");
+        assert_eq!(val["relayAllowed"], true);
+        assert_eq!(val["tier"], "free");
+        assert_eq!(val["maxHosts"], 3);
+        assert_eq!(val["maxPhones"], 2);
+        assert_eq!(val["allowProxy"], false);
+        assert_eq!(val["monthlyCapBytes"], 200u64 << 30);
+        let msg = val["message"].as_str().unwrap();
+        assert!(msg.contains("up to 3 hosts, 2 phones"), "{msg}");
+        assert!(msg.contains("200 GiB/mo"), "{msg}");
+
+        // Ultra tier code unlocks 100 hosts, unlimited phones, unlimited relay, and no proxy.
+        let (pen_ultra, _) = MockPen::new(|req| {
+            assert_eq!(req["code"], "GOAT-ULTR-9999");
+            Ok(json!({
+                "status": "early_access",
+                "relayAllowed": true,
+                "tier": "ultra",
+                "maxHosts": 100,
+                "allowProxy": false,
+                "redeemedAt": 1_796_558_400_000i64
+            }))
+        });
+        let ultra = execute_with_transport(
+            dir.path(),
+            &ConnectCommand::Redeem {
+                code: "GOAT-ULTR-9999".into(),
+                login_url: None,
+            },
+            &pen_ultra,
+        )
+        .await;
+        let CliOutcome::Applied(uval) = ultra else {
+            panic!("expected Applied, got {ultra:?}");
+        };
+        assert_eq!(uval["tier"], "ultra");
+        assert_eq!(uval["maxHosts"], 100);
+        assert_eq!(uval["allowProxy"], false);
+        assert!(uval.get("maxPhones").is_none());
+        assert!(uval.get("monthlyCapBytes").is_none());
+        let umsg = uval["message"].as_str().unwrap();
+        assert!(umsg.contains("up to 100 hosts, unlimited phones"), "{umsg}");
+        assert!(umsg.contains("unlimited relay"), "{umsg}");
+        assert!(!umsg.contains("proxy unlocked"), "{umsg}");
     }
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,6 +29,10 @@ type Tunnels struct {
 	UnsupportedFor time.Duration
 	// ProbeTimeout bounds a probe: the upgrade and its pong (DialRaceTimeout when zero).
 	ProbeTimeout time.Duration
+	// Entitlement, when set, returns a signed relay entitlement JWT attached as
+	// "Authorization: Bearer <token>" on /v2/tunnel WebSocket upgrades when ctx carries none.
+	// Tokens are never placed in URL query strings.
+	Entitlement func() string
 
 	mu     sync.Mutex
 	socks  map[string]*tunnelSock    // by socket URL
@@ -134,13 +139,23 @@ func (t *Tunnels) support(relayURL string) *tunnelSupport {
 	return st
 }
 
+func (t *Tunnels) entitlementToken(ctx context.Context) string {
+	if tok := EntitlementOf(ctx); tok != "" {
+		return tok
+	}
+	if t != nil && t.Entitlement != nil {
+		return strings.TrimSpace(t.Entitlement())
+	}
+	return ""
+}
+
 func (t *Tunnels) newSock(u, relayURL string) *tunnelSock {
 	return &tunnelSock{t: t, key: u, relayURL: relayURL, ready: make(chan struct{}), done: make(chan struct{}),
 		streams: map[uint32]*tunnelStream{}}
 }
 
 // probe opens a tunnel at relayURL in the background and keeps it (for IdleClose) when the relay answers its ping.
-func (t *Tunnels) probe(u, relayURL string) {
+func (t *Tunnels) probe(u, relayURL, entitlement string) {
 	s := t.newSock(u, relayURL)
 	t.mu.Lock()
 	if t.socks[u] != nil {
@@ -156,6 +171,9 @@ func (t *Tunnels) probe(u, relayURL string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	if entitlement != "" {
+		ctx = WithEntitlement(ctx, entitlement)
+	}
 	s.connect(ctx, true)
 	t.mu.Lock()
 	st := t.support(relayURL)
@@ -188,7 +206,7 @@ func (t *Tunnels) open(ctx context.Context, relayURL, nodeID string, control boo
 		if !st.supported {
 			if !st.probing && time.Now().After(st.retryAfter) {
 				st.probing = true
-				go t.probe(u, relayURL)
+				go t.probe(u, relayURL, t.entitlementToken(ctx))
 			}
 			t.mu.Unlock()
 			return nil, errTunnelUnsupported
@@ -260,10 +278,18 @@ func (s *tunnelSock) connect(ctx context.Context, verify bool) {
 		s.t.mu.Unlock()
 	}
 	opts := &websocket.DialOptions{CompressionMode: websocket.CompressionDisabled, HTTPClient: tunnelHTTPClient()}
+	if canSendEntitlementToWS(s.key) {
+		if tok := s.t.entitlementToken(ctx); tok != "" {
+			opts.HTTPHeader = http.Header{"Authorization": {"Bearer " + tok}}
+		}
+	}
 	ws, res, err := websocket.Dial(ctx, s.key, opts)
 	if err != nil {
-		if res != nil && res.StatusCode >= 400 && res.StatusCode < 500 && res.StatusCode != http.StatusTooManyRequests {
-			// 404 while the relay's switch is off; any other refusal of the upgrade means no tunnel here either.
+		if res != nil && res.StatusCode >= 400 && res.StatusCode < 500 &&
+			res.StatusCode != http.StatusTooManyRequests &&
+			res.StatusCode != http.StatusUnauthorized &&
+			res.StatusCode != http.StatusForbidden {
+			// 404 while the relay's switch is off; auth (401/403) and rate-limit (429) refusals are transient.
 			s.t.markUnsupported(s.relayURL)
 			fail(errTunnelUnsupported)
 			return

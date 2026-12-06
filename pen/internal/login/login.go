@@ -60,14 +60,16 @@ func ValidAccountID(id string) bool {
 }
 
 const (
-	startPrefix         = "pen-login/1 start"
-	pollPrefix          = "pen-login/1 poll"
-	forgetPrefix        = "pen-login/1 forget"
-	registerPrefix      = "pen-login/1 register"
-	assertionPrefix     = "pen-login/1 assertion"
-	appleSignInPrefix   = "pen-login/1 apple-signin"
-	deleteAccountPrefix = "pen-login/1 delete-account"
-	linkIdentityPrefix  = "pen-login/1 link-identity"
+	startPrefix             = "pen-login/1 start"
+	pollPrefix              = "pen-login/1 poll"
+	forgetPrefix            = "pen-login/1 forget"
+	registerPrefix          = "pen-login/1 register"
+	assertionPrefix         = "pen-login/1 assertion"
+	appleSignInPrefix       = "pen-login/1 apple-signin"
+	deleteAccountPrefix     = "pen-login/1 delete-account"
+	linkIdentityPrefix      = "pen-login/1 link-identity"
+	redeemEarlyAccessPrefix = "pen-login/1 redeem-early-access"
+	earlyAccessStatusPrefix = "pen-login/1 early-access-status"
 	// AssertionLifetime is exp - iat.
 	AssertionLifetime = 600 * time.Second
 	// Skew is the clock difference a member tolerates on iat and exp.
@@ -173,6 +175,43 @@ func LinkIdentityMessage(assertionBody []byte, provider, identityToken string) [
 	m = append(m, provider...)
 	m = append(m, 0)
 	return append(m, tSum[:]...)
+}
+
+// NormalizeEarlyAccessCode trims surrounding whitespace and uppercases an early-access invite code.
+func NormalizeEarlyAccessCode(code string) string {
+	return strings.ToUpper(strings.TrimSpace(code))
+}
+
+// ValidEarlyAccessCode reports whether code matches the canonical GOAT-XXXX-XXXX format
+// (case-insensitive on input; 4 + 4 ASCII alphanumerics).
+func ValidEarlyAccessCode(code string) bool {
+	c := NormalizeEarlyAccessCode(code)
+	if len(c) != 14 || !strings.HasPrefix(c, "GOAT-") || c[9] != '-' {
+		return false
+	}
+	for i := 5; i < 9; i++ {
+		if !isASCIIAlphaNum(c[i]) {
+			return false
+		}
+	}
+	for i := 10; i < 14; i++ {
+		if !isASCIIAlphaNum(c[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// RedeemEarlyAccessMessage is what a POST /v1/early-access/redeem proof signs; ts is in milliseconds.
+func RedeemEarlyAccessMessage(code string, ts uint64) []byte {
+	c := NormalizeEarlyAccessCode(code)
+	m := append([]byte(redeemEarlyAccessPrefix), c...)
+	return binary.BigEndian.AppendUint64(m, ts)
+}
+
+// EarlyAccessStatusMessage is what a GET /v1/early-access/status proof signs; ts is in milliseconds.
+func EarlyAccessStatusMessage(ts uint64) []byte {
+	return binary.BigEndian.AppendUint64([]byte(earlyAccessStatusPrefix), ts)
 }
 
 // AssertionBody is an assertion's signed content.

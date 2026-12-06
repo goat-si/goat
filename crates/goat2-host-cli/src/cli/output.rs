@@ -644,7 +644,10 @@ fn render_connect_human(value: &Value, command: &crate::connect::ConnectCommand)
             }
             Some(lines.join("\n"))
         }
-        ConnectCommand::Logout { .. } | ConnectCommand::Unbind | ConnectCommand::Leave { .. } => {
+        ConnectCommand::Logout { .. }
+        | ConnectCommand::Unbind
+        | ConnectCommand::Leave { .. }
+        | ConnectCommand::Redeem { .. } => {
             let msg = value.get("message")?.as_str()?;
             Some(msg.to_owned())
         }

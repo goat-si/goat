@@ -10,12 +10,14 @@ export class FakeSocket implements RelaySocketLike {
   extensions: string | undefined = undefined;
   readonly sent: Array<Uint8Array | string> = [];
   readonly url: string;
+  readonly headers: Readonly<Record<string, string>> | undefined;
   closedWith: number | null | undefined = undefined;
   readonly #listeners = new Map<string, Set<Listener>>();
   readonly #watchers: Array<() => void> = [];
 
-  constructor(url: string) {
+  constructor(url: string, headers?: Readonly<Record<string, string>>) {
     this.url = url;
+    this.headers = headers;
   }
 
   addEventListener(type: "open" | "message" | "close" | "error", listener: Listener): void {
@@ -105,8 +107,8 @@ export class FakeSocket implements RelaySocketLike {
 export function fakeFactory() {
   const sockets: Array<FakeSocket> = [];
   const waiters: Array<() => void> = [];
-  const factory: RelaySocketFactory = (url) => {
-    const socket = new FakeSocket(url);
+  const factory: RelaySocketFactory = (url, options) => {
+    const socket = new FakeSocket(url, options?.headers);
     sockets.push(socket);
     for (const wake of waiters.splice(0)) wake();
     return socket;

@@ -106,6 +106,12 @@ var (
 	ErrAccountNotFound = errors.New("account not found")
 	// ErrEmailConflict is a 409 when an email collides with another account during sign-in or linking.
 	ErrEmailConflict = errors.New("this email is already associated with another account")
+	// Early-access redemption errors (EA-M3.2).
+	ErrInvalidEarlyAccessCode   = errors.New("invalid early-access invite code")
+	ErrExpiredEarlyAccessCode   = errors.New("this early-access invite code has expired")
+	ErrExhaustedEarlyAccessCode = errors.New("this early-access invite code has already reached its usage limit")
+	ErrRevokedEarlyAccessCode   = errors.New("this early-access invite code has been revoked")
+	ErrAlreadyRedeemedEarly     = errors.New("this account has already redeemed early access")
 )
 
 // ConflictError is a structured HTTP 409 Conflict from the login service. It wraps its matching
@@ -178,6 +184,14 @@ func parseConflictError(body []byte, fallbackSentinel error) error {
 		sentinel = ErrAccountDeleting
 	case "email_conflict", "email_in_use":
 		sentinel = ErrEmailConflict
+	case "already_redeemed":
+		sentinel = ErrAlreadyRedeemedEarly
+	case "code_exhausted":
+		sentinel = ErrExhaustedEarlyAccessCode
+	case "code_revoked":
+		sentinel = ErrRevokedEarlyAccessCode
+	case "code_expired":
+		sentinel = ErrExpiredEarlyAccessCode
 	}
 	return &ConflictError{
 		Code:              code,
@@ -557,4 +571,96 @@ func (c *Client) Forget(ctx context.Context, id *ident.Identity, nodeID string, 
 		return &HTTPError{Status: code, Body: string(body)}
 	}
 	return nil
+}
+
+// EarlyAccessStatus is the outcome of POST /v1/early-access/redeem and GET /v1/early-access/status.
+// Nil MaxHosts/MaxPhones with RelayAllowed=true (e.g. tier "ultra") indicates unlimited slots;
+// CapBytes == 0 with RelayAllowed=true indicates an unmetered monthly relay quota.
+type EarlyAccessStatus struct {
+	Status       string `json:"status"`
+	RelayAllowed bool   `json:"relayAllowed"`
+	Tier         string `json:"tier,omitempty"`
+	MaxHosts     *int   `json:"maxHosts,omitempty"`
+	MaxPhones    *int   `json:"maxPhones,omitempty"`
+	AllowProxy   bool   `json:"allowProxy,omitempty"`
+	CapBytes     uint64 `json:"capBytes,omitempty"`
+	RedeemedAt   int64  `json:"redeemedAt,omitempty"`
+	Entitlement  string `json:"entitlement,omitempty"`
+}
+
+// RedeemEarlyAccessCode redeems a GOAT-XXXX-XXXX early-access invite code for the account owning id,
+// proving possession of id's Ed25519 key via RedeemEarlyAccessMessage(code, ts).
+func (c *Client) RedeemEarlyAccessCode(ctx context.Context, id *ident.Identity, code string, now time.Time) (EarlyAccessStatus, error) {
+	if id == nil {
+		return EarlyAccessStatus{}, errors.New("login: identity is required")
+	}
+	normalized := NormalizeEarlyAccessCode(code)
+	if !ValidEarlyAccessCode(normalized) {
+		return EarlyAccessStatus{}, ErrInvalidEarlyAccessCode
+	}
+	ts := uint64(now.UnixMilli())
+	proof := ed25519.Sign(id.SignPriv, RedeemEarlyAccessMessage(normalized, ts))
+	status, body, err := c.post(ctx, "/v1/early-access/redeem", map[string]any{
+		"code":  normalized,
+		"by":    ident.B64.EncodeToString(id.SignPub),
+		"ts":    ts,
+		"proof": ident.B64.EncodeToString(proof),
+	})
+	if err != nil {
+		return EarlyAccessStatus{}, err
+	}
+	switch status {
+	case http.StatusOK:
+		var out EarlyAccessStatus
+		if err := json.Unmarshal(body, &out); err != nil || out.Status == "" {
+			return EarlyAccessStatus{}, fmt.Errorf("login: malformed early-access answer: %v", err)
+		}
+		return out, nil
+	case http.StatusBadRequest, http.StatusNotFound:
+		return EarlyAccessStatus{}, ErrInvalidEarlyAccessCode
+	case http.StatusGone:
+		var raw struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(body, &raw)
+		if raw.Error == "code_revoked" {
+			return EarlyAccessStatus{}, ErrRevokedEarlyAccessCode
+		}
+		return EarlyAccessStatus{}, ErrExpiredEarlyAccessCode
+	case http.StatusConflict:
+		return EarlyAccessStatus{}, parseConflictError(body, ErrAlreadyRedeemedEarly)
+	}
+	return EarlyAccessStatus{}, &HTTPError{Status: status, Body: string(body)}
+}
+
+// EarlyAccessStatus queries GET /v1/early-access/status for the account owning id, authenticating
+// via Ed25519 proof headers (never placing proofs or tokens in URL query parameters).
+func (c *Client) EarlyAccessStatus(ctx context.Context, id *ident.Identity, now time.Time) (EarlyAccessStatus, error) {
+	if id == nil {
+		return EarlyAccessStatus{}, errors.New("login: identity is required")
+	}
+	ts := uint64(now.UnixMilli())
+	proof := ed25519.Sign(id.SignPriv, EarlyAccessStatusMessage(ts))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL+"/v1/early-access/status", nil)
+	if err != nil {
+		return EarlyAccessStatus{}, err
+	}
+	req.Header.Set("X-Pen-By", ident.B64.EncodeToString(id.SignPub))
+	req.Header.Set("X-Pen-Ts", fmt.Sprintf("%d", ts))
+	req.Header.Set("X-Pen-Proof", ident.B64.EncodeToString(proof))
+	status, body, err := c.do(req)
+	if err != nil {
+		return EarlyAccessStatus{}, err
+	}
+	switch status {
+	case http.StatusOK:
+		var out EarlyAccessStatus
+		if err := json.Unmarshal(body, &out); err != nil || out.Status == "" {
+			return EarlyAccessStatus{}, fmt.Errorf("login: malformed early-access status: %v", err)
+		}
+		return out, nil
+	case http.StatusNotFound:
+		return EarlyAccessStatus{}, ErrAccountNotFound
+	}
+	return EarlyAccessStatus{}, &HTTPError{Status: status, Body: string(body)}
 }

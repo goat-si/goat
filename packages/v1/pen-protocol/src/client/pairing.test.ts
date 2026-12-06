@@ -14,6 +14,7 @@ import {
   startInitiator,
 } from "./noise.ts";
 import {
+  DEFAULT_PEN_RELAYS,
   decodePairQr,
   encodePairQr,
   filterRelays,
@@ -97,10 +98,27 @@ describe("pairing QR (design 9.1, 9.3)", () => {
   });
 
   it("normalizes https and wss relay URLs to one wss origin and keeps the release relays", () => {
+    expect(DEFAULT_PEN_RELAYS).toEqual([
+      "wss://158-180-76-7.sslip.io",
+      "wss://goat2-pen-relay.pos090001.workers.dev",
+      "wss://pen-relay.pos090001.workers.dev",
+    ]);
     const decoded = decodePairQr(link(encodePairQr(fields)), options);
     expect(decoded.relays).toEqual([
       "wss://pen-relay.pos090001.workers.dev",
       "wss://158-180-76-7.sslip.io",
+    ]);
+    expect(
+      decodePairQr(
+        encodePairQr({
+          ...fields,
+          relays: ["https://158-180-76-7.sslip.io", "https://goat2-pen-relay.pos090001.workers.dev"],
+        }),
+        { ...options, compiledRelays: DEFAULT_PEN_RELAYS },
+      ).relays,
+    ).toEqual([
+      "wss://158-180-76-7.sslip.io",
+      "wss://goat2-pen-relay.pos090001.workers.dev",
     ]);
     expect(
       decodePairQr(

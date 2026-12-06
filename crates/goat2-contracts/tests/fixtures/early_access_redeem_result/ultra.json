@@ -1,0 +1,9 @@
+{
+  "status": "earlyAccess",
+  "relayAllowed": true,
+  "tier": "ultra",
+  "maxHosts": 100,
+  "allowProxy": false,
+  "redeemedAt": "2026-12-06T12:00:00Z",
+  "message": "Early access unlocked (status: earlyAccess, tier: ultra, up to 100 hosts, unlimited phones, unlimited relay)."
+}

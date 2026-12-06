@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 250] = [
+pub const ROOTS: [&str; 253] = [
     "PullRequestPermissionsResult",
     "PullRequestActionInput",
     "PullRequestUpdateInput",
@@ -46,6 +46,9 @@ pub const ROOTS: [&str; 250] = [
     "OwnerProfile",
     "AccountState",
     "EntitlementSnapshot",
+    "EarlyAccessState",
+    "EarlyAccessRedeemRequest",
+    "EarlyAccessRedeemResult",
     "ConnectStatus",
     "ConnectInvite",
     "WorktreeInventory",
@@ -594,6 +597,9 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<OwnerProfile>(&cfg)?;
         export::<AccountState>(&cfg)?;
         export::<EntitlementSnapshot>(&cfg)?;
+        export::<EarlyAccessState>(&cfg)?;
+        export::<EarlyAccessRedeemRequest>(&cfg)?;
+        export::<EarlyAccessRedeemResult>(&cfg)?;
         export::<ConnectStatus>(&cfg)?;
         export::<ConnectInvite>(&cfg)?;
         export::<ConnectJoinResult>(&cfg)?;
@@ -1092,6 +1098,9 @@ pub fn render_json_schemas() -> Files {
     schema_file::<OwnerProfile>(&mut files, "OwnerProfile");
     schema_file::<AccountState>(&mut files, "AccountState");
     schema_file::<EntitlementSnapshot>(&mut files, "EntitlementSnapshot");
+    schema_file::<EarlyAccessState>(&mut files, "EarlyAccessState");
+    schema_file::<EarlyAccessRedeemRequest>(&mut files, "EarlyAccessRedeemRequest");
+    schema_file::<EarlyAccessRedeemResult>(&mut files, "EarlyAccessRedeemResult");
     schema_file::<ConnectStatus>(&mut files, "ConnectStatus");
     schema_file::<ConnectInvite>(&mut files, "ConnectInvite");
     schema_file::<GuestShareRecord>(&mut files, "GuestShareRecord");
@@ -1388,6 +1397,9 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "owner_profile",
         "account_state",
         "entitlement_snapshot",
+        "early_access_state",
+        "early_access_redeem_request",
+        "early_access_redeem_result",
         "connect_status",
         "connect_invite",
         "guest_share_record",

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -69,6 +70,8 @@ type Server struct {
 	appleTokens   map[string]login.Account
 	deletedAccts  map[string]bool
 	deletingAccts map[string]bool
+	eaCodes       map[string]*EarlyAccessCode
+	eaAccounts    map[string]login.EarlyAccessStatus
 	started       chan Device
 	forgot        chan string
 	deleted       chan string
@@ -83,6 +86,7 @@ func New() *Server {
 		devices: map[string]*device{}, byUser: map[string]*device{}, registry: map[string]*entry{},
 		used: map[string]bool{}, names: map[string]string{}, appleTokens: map[string]login.Account{},
 		deletedAccts: map[string]bool{}, deletingAccts: map[string]bool{},
+		eaCodes: map[string]*EarlyAccessCode{}, eaAccounts: map[string]login.EarlyAccessStatus{},
 		started: make(chan Device, 64), forgot: make(chan string, 64), deleted: make(chan string, 64),
 		attempts: make(chan int, 64)}
 }
@@ -255,6 +259,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusOK, map[string]any{"keys": keys})
 		return
 	}
+	if r.Method == http.MethodGet && r.URL.Path == "/v1/early-access/status" {
+		s.earlyAccessStatus(w, r)
+		return
+	}
 	if r.Method == http.MethodDelete && r.URL.Path == "/v1/account" {
 		body := http.MaxBytesReader(w, r.Body, 16<<10)
 		if code := int(s.DeleteStatus.Load()); code != 0 {
@@ -289,6 +297,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.forget(w, body)
+	case "/v1/early-access/redeem":
+		s.redeemEarlyAccess(w, body)
 	default:
 		http.NotFound(w, r)
 	}
@@ -648,4 +658,190 @@ func (s *Server) now() time.Time {
 		return (*f)()
 	}
 	return time.Now()
+}
+
+// EarlyAccessCode configures one test early-access invite code in logintest.Server.
+type EarlyAccessCode struct {
+	Code        string
+	MaxUses     int
+	UsedCount   int
+	ExpiresAt   time.Time
+	Revoked     bool
+	Tier        string
+	MaxHosts    *int
+	MaxPhones   *int
+	AllowProxy  bool
+	CapBytes    uint64
+	Entitlement string
+}
+
+func intPtr(v int) *int { return &v }
+
+func eaTierRank(tier string) int {
+	switch strings.ToLower(strings.TrimSpace(tier)) {
+	case "free":
+		return 1
+	case "pro":
+		return 2
+	case "ultra":
+		return 3
+	default:
+		return 0
+	}
+}
+
+// AddEarlyAccessCode registers a fake early-access invite code on the test server.
+func (s *Server) AddEarlyAccessCode(c EarlyAccessCode) {
+	code := login.NormalizeEarlyAccessCode(c.Code)
+	cp := c
+	cp.Code = code
+	if cp.MaxUses <= 0 {
+		cp.MaxUses = 1
+	}
+	if cp.Tier == "" {
+		cp.Tier = "free"
+	}
+	switch strings.ToLower(cp.Tier) {
+	case "free":
+		if cp.MaxHosts == nil {
+			cp.MaxHosts = intPtr(3)
+		}
+		if cp.MaxPhones == nil {
+			cp.MaxPhones = intPtr(2)
+		}
+		if cp.CapBytes == 0 {
+			cp.CapBytes = 200 << 30
+		}
+	case "pro":
+		if cp.MaxHosts == nil {
+			cp.MaxHosts = intPtr(15)
+		}
+		if cp.MaxPhones == nil {
+			cp.MaxPhones = intPtr(5)
+		}
+		if cp.CapBytes == 0 {
+			cp.CapBytes = 1000 << 30
+		}
+	case "ultra":
+		if cp.MaxHosts == nil {
+			cp.MaxHosts = intPtr(100)
+		}
+		cp.AllowProxy = false
+	}
+	s.mu.Lock()
+	s.eaCodes[code] = &cp
+	s.mu.Unlock()
+}
+
+func (s *Server) accountForSignerLocked(byID string) string {
+	for acctKey, e := range s.registry {
+		if _, ok := e.nodes[byID]; ok {
+			return acctKey
+		}
+	}
+	return ""
+}
+
+func (s *Server) redeemEarlyAccess(w http.ResponseWriter, r interface{ Read([]byte) (int, error) }) {
+	var in struct {
+		Code  string `json:"code"`
+		By    string `json:"by"`
+		TS    uint64 `json:"ts"`
+		Proof string `json:"proof"`
+	}
+	if !decode(r, &in) {
+		reply(w, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+		return
+	}
+	normalized := login.NormalizeEarlyAccessCode(in.Code)
+	if !login.ValidEarlyAccessCode(normalized) {
+		reply(w, http.StatusBadRequest, map[string]string{"error": "invalid_code"})
+		return
+	}
+	by, err1 := ident.DecodeKey(in.By)
+	proof, err2 := ident.B64.DecodeString(in.Proof)
+	now := s.now()
+	skew := now.Sub(time.UnixMilli(int64(in.TS)))
+	if err1 != nil || err2 != nil || skew > login.ForgetWindow || skew < -login.ForgetWindow ||
+		!ed25519.Verify(by, login.RedeemEarlyAccessMessage(normalized, in.TS), proof) {
+		reply(w, http.StatusUnauthorized, map[string]string{"error": "bad_proof"})
+		return
+	}
+	byID := ident.NodeID(by)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	acctID := s.accountForSignerLocked(byID)
+	if acctID == "" {
+		reply(w, http.StatusForbidden, map[string]string{"error": "unknown_account"})
+		return
+	}
+	entry := s.eaCodes[normalized]
+	if entry == nil {
+		reply(w, http.StatusNotFound, map[string]string{"error": "invalid_code"})
+		return
+	}
+	if entry.Revoked {
+		reply(w, http.StatusGone, map[string]string{"error": "code_revoked"})
+		return
+	}
+	if !entry.ExpiresAt.IsZero() && now.After(entry.ExpiresAt) {
+		reply(w, http.StatusGone, map[string]string{"error": "code_expired"})
+		return
+	}
+	if existing, ok := s.eaAccounts[acctID]; ok && existing.RelayAllowed && eaTierRank(entry.Tier) <= eaTierRank(existing.Tier) {
+		reply(w, http.StatusConflict, map[string]string{"error": "already_redeemed", "message": "account already redeemed early access"})
+		return
+	}
+	if entry.UsedCount >= entry.MaxUses {
+		reply(w, http.StatusConflict, map[string]string{"error": "code_exhausted", "message": "early-access code usage limit reached"})
+		return
+	}
+	entry.UsedCount++
+	ent := entry.Entitlement
+	if ent == "" {
+		ent = s.entitlement
+	}
+	st := login.EarlyAccessStatus{
+		Status:       "early_access",
+		RelayAllowed: true,
+		Tier:         entry.Tier,
+		MaxHosts:     entry.MaxHosts,
+		MaxPhones:    entry.MaxPhones,
+		AllowProxy:   entry.AllowProxy,
+		CapBytes:     entry.CapBytes,
+		RedeemedAt:   now.UnixMilli(),
+		Entitlement:  ent,
+	}
+	s.eaAccounts[acctID] = st
+	reply(w, http.StatusOK, st)
+}
+
+func (s *Server) earlyAccessStatus(w http.ResponseWriter, r *http.Request) {
+	by, err1 := ident.DecodeKey(r.Header.Get("X-Pen-By"))
+	ts, err2 := strconv.ParseUint(r.Header.Get("X-Pen-Ts"), 10, 64)
+	proof, err3 := ident.B64.DecodeString(r.Header.Get("X-Pen-Proof"))
+	now := s.now()
+	skew := now.Sub(time.UnixMilli(int64(ts)))
+	if err1 != nil || err2 != nil || err3 != nil || skew > login.ForgetWindow || skew < -login.ForgetWindow ||
+		!ed25519.Verify(by, login.EarlyAccessStatusMessage(ts), proof) {
+		reply(w, http.StatusUnauthorized, map[string]string{"error": "bad_proof"})
+		return
+	}
+	byID := ident.NodeID(by)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	acctID := s.accountForSignerLocked(byID)
+	if acctID == "" {
+		reply(w, http.StatusNotFound, map[string]string{"error": "account_not_found"})
+		return
+	}
+	if st, ok := s.eaAccounts[acctID]; ok {
+		reply(w, http.StatusOK, st)
+		return
+	}
+	reply(w, http.StatusOK, login.EarlyAccessStatus{
+		Status:       "waitlist",
+		RelayAllowed: false,
+		Tier:         "free",
+	})
 }

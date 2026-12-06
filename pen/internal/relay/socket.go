@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -156,6 +158,50 @@ func WithControl(ctx context.Context) context.Context {
 func IsControl(ctx context.Context) bool {
 	on, _ := ctx.Value(controlKey{}).(bool)
 	return on
+}
+
+type entitlementKey struct{}
+
+// WithEntitlement returns ctx carrying a signed relay entitlement JWT to attach as
+// "Authorization: Bearer <token>" on relay client and tunnel WebSocket upgrades.
+// Tokens are never placed in URL query strings and are never sent on direct (DialDirect) dials.
+func WithEntitlement(ctx context.Context, token string) context.Context {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, entitlementKey{}, token)
+}
+
+// canSendEntitlementToWS reports whether wsURL is safe to receive a Bearer entitlement JWT:
+// wss:// anywhere, or ws:// strictly on loopback (127.0.0.1, ::1, localhost) for local tests.
+func canSendEntitlementToWS(wsURL string) bool {
+	u, err := url.Parse(wsURL)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "wss":
+		return u.Hostname() != ""
+	case "ws":
+		host := u.Hostname()
+		if strings.EqualFold(host, "localhost") {
+			return true
+		}
+		ip := net.ParseIP(host)
+		return ip != nil && ip.IsLoopback()
+	default:
+		return false
+	}
+}
+
+// EntitlementOf returns the trimmed entitlement token carried by ctx, or "".
+func EntitlementOf(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	tok, _ := ctx.Value(entitlementKey{}).(string)
+	return strings.TrimSpace(tok)
 }
 
 // Tracer stamps events with the time since it was made; a nil Trace makes it a no-op.
@@ -330,7 +376,15 @@ func dialSocket(ctx context.Context, relayURL, nodeID string, client *http.Clien
 	if IsControl(ctx) {
 		u += "?" + wire.ChannelParam + "=" + wire.ChannelControl
 	}
-	ws, err := dialWSWith(ctx, u, client)
+	var headers http.Header
+	// Never attach cloud relay entitlement tokens on direct peer ws:// dials (client == noRedirect)
+	// or on cleartext non-loopback ws:// URLs.
+	if client == nil && canSendEntitlementToWS(u) {
+		if tok := EntitlementOf(ctx); tok != "" {
+			headers = http.Header{"Authorization": {"Bearer " + tok}}
+		}
+	}
+	ws, err := dialWSWithHeaders(ctx, u, client, headers)
 	if err != nil {
 		return nil, err
 	}

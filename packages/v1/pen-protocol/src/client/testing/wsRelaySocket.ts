@@ -3,8 +3,9 @@
 import WebSocket from "ws";
 import type { RelaySocketFactory, RelaySocketLike } from "../relayClient.ts";
 
-export const wsRelaySocketFactory: RelaySocketFactory = (url) =>
+export const wsRelaySocketFactory: RelaySocketFactory = (url, options) =>
   new WebSocket(url, {
     perMessageDeflate: false,
     followRedirects: false,
+    ...(options?.headers !== undefined ? { headers: options.headers } : {}),
   }) as unknown as RelaySocketLike;

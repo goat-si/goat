@@ -41,9 +41,10 @@ type Request struct {
 	// Port and Key are a service.register's loopback port and base64url key.
 	Port int    `json:"port,omitempty"`
 	Key  string `json:"key,omitempty"`
-	// Provider and LoginURL configure op "account.login" and "account.login.complete".
+	// Provider and LoginURL configure op "account.login", "account.login.complete", and "account.early_access.redeem".
 	Provider        string `json:"provider,omitempty"`
 	LoginURL        string `json:"loginUrl,omitempty"`
+	Code            string `json:"code,omitempty"`
 	DeviceCode      string `json:"deviceCode,omitempty"`
 	UserCode        string `json:"userCode,omitempty"`
 	VerificationURI string `json:"verificationUri,omitempty"`
@@ -438,6 +439,8 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 	case "entitlement.set":
 		d.SetEntitlementToken(req.Token)
 		return d.AccountStatus(), nil
+	case "account.early_access.redeem":
+		return d.AccountRedeemEarlyAccessCode(ctx, req.Code, req.LoginURL)
 	case "account.delete":
 		var opts DeleteAccountOptions
 		if req.DeleteAccount != nil {

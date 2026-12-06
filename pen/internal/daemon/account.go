@@ -25,6 +25,7 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/session"
+	"github.com/goat-si/goat/apps/pen/internal/state"
 	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
 
@@ -858,6 +859,27 @@ func (d *Daemon) entitlementToken() string {
 	return strings.TrimSpace(string(d.localAcct.EntitlementRaw))
 }
 
+// withEntitlement attaches the daemon's current signed entitlement JWT to ctx when present so
+// outbound relay client and tunnel dials authenticate identically to uplinks.
+func (d *Daemon) withEntitlement(ctx context.Context) context.Context {
+	return relay.WithEntitlement(ctx, d.entitlementToken())
+}
+
+// LoadEntitlementToken reads the persisted entitlement.token from st (if present) for standalone
+// dialers such as goat2-pen pipe. Missing or empty files return "".
+func LoadEntitlementToken(st *state.Store) string {
+	if st == nil {
+		return ""
+	}
+	raw, err := os.ReadFile(st.Path(entitlementTokenFile))
+	if err != nil {
+		return ""
+	}
+	tok := strings.TrimSpace(string(raw))
+	zeroSecretBytes(raw)
+	return tok
+}
+
 // allowRelayUplinks reports whether the daemon is permitted to open relay uplinks.
 // When ZeroRelayAnonymous is true, anonymous mode (no active local account or entitlement) holds
 // zero relay uplinks at boot and after logout or account deletion, unless the node is meant to be
@@ -1131,6 +1153,43 @@ func (d *Daemon) AccountLogin(ctx context.Context, provider, loginURL string) (A
 // persists canonical LocalAccountState when sign-in succeeds.
 func (d *Daemon) AccountLoginComplete(ctx context.Context, provider, loginURL string) (AccountLoginResult, error) {
 	return d.accountLogin(ctx, provider, loginURL, true)
+}
+
+// AccountRedeemEarlyAccessCode redeems a GOAT-XXXX-XXXX early-access invite code via the login
+// service. When the service returns a fresh signed relay entitlement JWT, it is persisted and
+// applied to relay uplinks immediately (without exposing the raw token in the reply).
+func (d *Daemon) AccountRedeemEarlyAccessCode(ctx context.Context, code, loginURL string) (login.EarlyAccessStatus, error) {
+	if d.isAccountDeleting() {
+		return login.EarlyAccessStatus{}, login.ErrAccountDeleting
+	}
+	normalized := login.NormalizeEarlyAccessCode(code)
+	if !login.ValidEarlyAccessCode(normalized) {
+		return login.EarlyAccessStatus{}, login.ErrInvalidEarlyAccessCode
+	}
+	loginURL = strings.TrimRight(strings.TrimSpace(loginURL), "/")
+	if loginURL == "" {
+		loginURL = strings.TrimRight(strings.TrimSpace(d.AccountStatus().LoginURL), "/")
+	}
+	if loginURL == "" {
+		loginURL = strings.TrimRight(strings.TrimSpace(login.DefaultURL), "/")
+	}
+	if loginURL == "" {
+		return login.EarlyAccessStatus{}, errors.New(login.NoServiceYet)
+	}
+	validatedURL, err := validPushGatewayURL(loginURL)
+	if err != nil {
+		return login.EarlyAccessStatus{}, fmt.Errorf("daemon: invalid login url: %w", err)
+	}
+	res, err := login.New(validatedURL).RedeemEarlyAccessCode(ctx, d.id, normalized, d.now())
+	if err != nil {
+		return login.EarlyAccessStatus{}, err
+	}
+	if ent := strings.TrimSpace(res.Entitlement); ent != "" {
+		d.SetEntitlementToken(ent)
+	}
+	// Never return raw secret JWT bytes back over the control reply.
+	res.Entitlement = ""
+	return res, nil
 }
 
 // AccountLoginCompleteDevice completes an already-started device flow (Wait -> Register ->

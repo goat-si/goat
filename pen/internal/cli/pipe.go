@@ -163,6 +163,9 @@ func RunPipe(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), sessionStopSignals()...)
 	defer cancel()
+	if tok := daemon.LoadEntitlementToken(st); tok != "" {
+		ctx = relay.WithEntitlement(ctx, tok)
+	}
 	self := p.id.NodeID()
 	revoked, stopWatch, err := watchRevoked(st, p, m)
 	if err != nil {

@@ -161,7 +161,7 @@ func (d *Daemon) push(ctx context.Context, m mesh.Member, limit time.Duration) s
 		d.markSeen(noise, false, "")
 		return "error: " + err.Error()
 	}
-	sec, used, err := openMemberPathsVia(ctx, d.directURLsForMember(m), d.relays(), d.id, m.NodeID, noise, session.Payload{V: 1, Stream: "mesh"})
+	sec, used, err := openMemberPathsVia(d.withEntitlement(ctx), d.directURLsForMember(m), d.relays(), d.id, m.NodeID, noise, session.Payload{V: 1, Stream: "mesh"})
 	if err != nil {
 		return res(err)
 	}
