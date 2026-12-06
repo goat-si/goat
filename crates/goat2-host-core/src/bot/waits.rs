@@ -93,6 +93,7 @@ mod tests {
             label: None,
             attempts: 0,
             next_attempt_at: "2026-01-01T00:00:00Z".into(),
+            fired_at: None,
             legacy_identity: None,
         };
         normalize_legacy_wake(&mut wake);
@@ -277,6 +278,10 @@ pub(crate) struct WaitEntry {
     backoff_ms: u64,
     next_poll_at: String,
     last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fired_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fired_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -292,6 +297,8 @@ pub(crate) struct PendingWake {
     label: Option<String>,
     attempts: u32,
     next_attempt_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fired_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     legacy_identity: Option<LegacyWakeIdentity>,
 }
@@ -379,6 +386,12 @@ fn normalize_legacy_wake(wake: &mut PendingWake) {
     if chrono::DateTime::parse_from_rfc3339(&wake.next_attempt_at).is_err() {
         wake.next_attempt_at = "1970-01-01T00:00:00Z".into();
     }
+    if let Some(at) = &mut wake.fired_at {
+        truncate_bytes(at, 512);
+        if chrono::DateTime::parse_from_rfc3339(at).is_err() {
+            wake.fired_at = None;
+        }
+    }
     wake.target = wake.target.chars().take(160).collect();
     if let Some(label) = &mut wake.label {
         *label = label.chars().take(120).collect();
@@ -458,6 +471,8 @@ fn stored_strings_are_bounded(waits: &[WaitEntry], pending: &[PendingWake]) -> b
             && id_ok(&wait.created_at)
             && id_ok(&wait.expires_at)
             && id_ok(&wait.next_poll_at)
+            && wait.fired_reason.as_ref().is_none_or(|s| id_ok(s))
+            && wait.fired_at.as_ref().is_none_or(|s| id_ok(s))
     }) && pending.iter().all(|wake| {
         id_ok(&wake.wait_id)
             && id_ok(wake.bot_id.as_str())
@@ -465,6 +480,7 @@ fn stored_strings_are_bounded(waits: &[WaitEntry], pending: &[PendingWake]) -> b
             && id_ok(&wake.reason)
             && id_ok(&wake.kind)
             && id_ok(&wake.next_attempt_at)
+            && wake.fired_at.as_ref().is_none_or(|s| id_ok(s))
             && wake.target.chars().count() <= 160
             && label_ok(&wake.label)
             && wake.legacy_identity.as_ref().is_none_or(|identity| {
@@ -1599,6 +1615,8 @@ pub(crate) async fn wait_until(
         },
         next_poll_at: (now + chrono::Duration::seconds(poll_seconds)).to_rfc3339(),
         last_error: probed.error.map(|e| e.chars().take(200).collect()),
+        fired_reason: None,
+        fired_at: None,
     };
     state.entries.push(entry.clone());
     if let Err(e) = save(&host.options().data_dir.join("bot-waits.json"), &state) {
@@ -1637,6 +1655,21 @@ fn target(c: &WaitCondition) -> String {
     }
 }
 
+fn pending_target(wake: &PendingWake) -> String {
+    if matches!(wake.kind.as_str(), "url_contains" | "url_missing") {
+        return url::Url::parse(&wake.target)
+            .map(|mut url| {
+                url.set_query(None);
+                url.set_fragment(None);
+                let _ = url.set_username("");
+                let _ = url.set_password(None);
+                url.to_string()
+            })
+            .unwrap_or_default();
+    }
+    wake.target.clone()
+}
+
 #[allow(dead_code)]
 pub(crate) fn list_waits(
     host: &Host,
@@ -1658,9 +1691,10 @@ pub(crate) fn list_waits(
     let waits: Vec<_> = state.entries.iter().filter(|entry| visible(entry, &who)).map(|entry| {
         let mut value = serde_json::json!({ "waitId":entry.wait_id, "kind":condition_kind(&entry.condition), "target":target(&entry.condition), "label":entry.label, "state":"watching", "createdAt":entry.created_at, "expiresAt":entry.expires_at, "nextPollAt":entry.next_poll_at, "lastError":entry.last_error });
         if matches!(entry.condition, WaitCondition::UrlMissing { .. }) { value["sawText"] = entry.saw_text.into(); }
+        if let Some(reason) = &entry.fired_reason { value["firedReason"] = reason.clone().into(); value["firedAt"] = serde_json::json!(entry.fired_at); }
         value
     }).collect();
-    let pending = state
+    let pending: Vec<_> = state
         .pending
         .iter()
         .filter(|wake| {
@@ -1670,8 +1704,11 @@ pub(crate) fn list_waits(
                     .as_ref()
                     .is_none_or(|worker| &wake.effective_thread() == worker)
         })
-        .count();
-    SurfaceResult::ok(serde_json::json!({ "waits":waits, "pendingWakes":pending }))
+        .map(|wake| serde_json::json!({ "waitId":wake.effective_wait_id(), "kind":wake.kind, "reason":wake.effective_reason(), "label":wake.label, "target":pending_target(wake), "firedAt":wake.fired_at, "attempts":wake.attempts }))
+        .collect();
+    SurfaceResult::ok(
+        serde_json::json!({ "waits":waits, "pendingWakes":pending.len(), "pendingWakeDetails":pending }),
+    )
 }
 
 #[allow(dead_code)]
@@ -2045,12 +2082,25 @@ mod integration_tests {
                 &host,
                 &caller,
                 BotCancelWaitArgs {
-                    wait_id: bot_wait_id,
+                    wait_id: bot_wait_id.clone(),
                     client_request_id: None
                 }
             )),
             "not_found"
         );
+        let worker_wait =
+            value(list_waits(&host, &caller, BotListWaitsArgs {}))["waits"][0]["waitId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        host.inner.bot.waits.lock().unwrap().fence_refused = true;
+        fire(&host, &bot_wait_id, "matched", chrono::Utc::now());
+        fire(&host, &worker_wait, "matched", chrono::Utc::now());
+        let worker_view = value(list_waits(&host, &caller, BotListWaitsArgs {}));
+        let bot_view = value(list_waits(&host, &bot_caller, BotListWaitsArgs {}));
+        assert_eq!(worker_view["pendingWakes"], 1);
+        assert_eq!(worker_view["pendingWakeDetails"][0]["waitId"], worker_wait);
+        assert_eq!(bot_view["pendingWakes"], 2);
         host.shutdown().await;
     }
 
@@ -2176,6 +2226,188 @@ mod integration_tests {
             label: None,
             client_request_id: None,
         }
+    }
+
+    fn fill_outbox(host: &Host, caller: &Caller) {
+        let bot = host.bots_snapshot()[0].clone();
+        let mut state = host.inner.bot.waits.lock().unwrap();
+        state.fence_refused = true;
+        for i in 0..MAX_PENDING_WAKES {
+            state.pending.push(PendingWake {
+                wait_id: format!("fill-{i}"),
+                bot_id: bot.bot_id.clone(),
+                thread: caller.thread_id.clone(),
+                reason: "matched".into(),
+                kind: "file_exists".into(),
+                target: String::new(),
+                label: None,
+                attempts: 0,
+                next_attempt_at: (chrono::Utc::now() + chrono::Duration::days(2)).to_rfc3339(),
+                fired_at: None,
+                legacy_identity: None,
+            });
+        }
+    }
+
+    #[tokio::test]
+    async fn url_matches_and_blocked_redirects_remain_latched() {
+        for blocked in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (host, caller) = fixture(dir.path()).await;
+            let (url, reply, server) = mock_server().await;
+            host.inner.bot.waits.lock().unwrap().allow_loopback = true;
+            let wait = value(wait_until(&host, &caller, url_args(url, false)).await);
+            let id = wait["waitId"].as_str().unwrap().to_owned();
+            fill_outbox(&host, &caller);
+            *reply.lock().unwrap() = if blocked {
+                response("302 Found", "Location: http://169.254.169.254/\r\n", "")
+            } else {
+                response("200 OK", "", "needle")
+            };
+            let now = chrono::Utc::now() + chrono::Duration::seconds(65);
+            tick_once(&host, now).await;
+            let expected = if blocked { "ssrf_blocked" } else { "matched" };
+            assert_eq!(
+                serde_json::to_value(&host.inner.bot.waits.lock().unwrap().entries[0]).unwrap()["firedReason"],
+                expected
+            );
+            *reply.lock().unwrap() = response("200 OK", "", "absent");
+            tick_once(&host, now + chrono::Duration::seconds(65)).await;
+            assert_eq!(
+                serde_json::to_value(&host.inner.bot.waits.lock().unwrap().entries[0]).unwrap()["firedReason"],
+                expected
+            );
+            let old = {
+                let mut state = host.inner.bot.waits.lock().unwrap();
+                state.fence_refused = false;
+                state.pending[0].clone()
+            };
+            deliver(&host, old, now).await;
+            host.inner.bot.waits.lock().unwrap().fence_refused = true;
+            tick_once(&host, now + chrono::Duration::seconds(130)).await;
+            assert!(
+                host.inner
+                    .bot
+                    .waits
+                    .lock()
+                    .unwrap()
+                    .pending
+                    .iter()
+                    .any(|wake| wake.wait_id == id && wake.reason == expected)
+            );
+            server.abort();
+            host.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn latched_match_survives_restart_and_expiry_then_delivers() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, caller) = fixture(dir.path()).await;
+        let path = dir.path().join("restart-latch");
+        let wait = value(wait_until(&host, &caller, args(&path, None)).await);
+        let id = wait["waitId"].as_str().unwrap().to_owned();
+        fill_outbox(&host, &caller);
+        fs::write(&path, b"ready").unwrap();
+        let now = chrono::Utc::now() + chrono::Duration::seconds(10);
+        tick_once(&host, now).await;
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.path().join("bot-waits.json")).unwrap()).unwrap();
+        assert_eq!(saved["waits"][0]["firedReason"], "matched");
+        let fired_at = saved["waits"][0]["firedAt"].as_str().unwrap().to_owned();
+        fs::remove_file(path).unwrap();
+        {
+            host.inner.bot.waits.lock().unwrap().entries[0].expires_at =
+                (now + chrono::Duration::seconds(1)).to_rfc3339();
+        }
+        host.shutdown().await;
+        drop(host);
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let fake = Arc::new(crate::engine::fake::FakeEngine::new(
+            crate::engine::fake::FakeScript {
+                auto_finish: false,
+                ..Default::default()
+            },
+        ));
+        let host = Host::open(
+            crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            fake,
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        assert_eq!(
+            serde_json::to_value(&host.inner.bot.waits.lock().unwrap().entries[0]).unwrap()["firedReason"],
+            "matched"
+        );
+        let old = host.inner.bot.waits.lock().unwrap().pending[0].clone();
+        deliver(&host, old, now).await;
+        host.inner.bot.waits.lock().unwrap().fence_refused = true;
+        tick_once(&host, now + chrono::Duration::seconds(20)).await;
+        let wake = host
+            .inner
+            .bot
+            .waits
+            .lock()
+            .unwrap()
+            .pending
+            .iter()
+            .find(|wake| wake.wait_id == id)
+            .unwrap()
+            .clone();
+        assert_eq!(wake.reason, "matched");
+        assert_eq!(wake.fired_at.as_deref(), Some(fired_at.as_str()));
+        host.inner.bot.waits.lock().unwrap().fence_refused = false;
+        deliver(&host, wake, now + chrono::Duration::seconds(21)).await;
+        let key = format!("bot-wait:{id}:matched");
+        assert!(host.store().read_after(&caller.thread_id, 0).unwrap().iter().any(|line| matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(a) if a.client_request_id == key)));
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn oldest_latched_wait_gets_the_first_available_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, caller) = fixture(dir.path()).await;
+        let newer = value(wait_until(&host, &caller, args(&dir.path().join("newer"), None)).await)
+            ["waitId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let older = value(wait_until(&host, &caller, args(&dir.path().join("older"), None)).await)
+            ["waitId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        fill_outbox(&host, &caller);
+        let now = chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp(), 0).unwrap();
+        fire(
+            &host,
+            &newer,
+            "matched",
+            now + chrono::Duration::microseconds(2),
+        );
+        fire(
+            &host,
+            &older,
+            "matched",
+            now + chrono::Duration::microseconds(1),
+        );
+        let old = {
+            let mut state = host.inner.bot.waits.lock().unwrap();
+            state.fence_refused = false;
+            state.pending[0].clone()
+        };
+        deliver(&host, old, now).await;
+        host.inner.bot.waits.lock().unwrap().fence_refused = true;
+        tick_once(&host, now + chrono::Duration::seconds(3)).await;
+        {
+            let state = host.inner.bot.waits.lock().unwrap();
+            assert!(state.pending.iter().any(|wake| wake.wait_id == older));
+            assert!(state.entries.iter().any(|wait| wait.wait_id == newer));
+        }
+        host.shutdown().await;
     }
 
     #[tokio::test]
@@ -2630,6 +2862,7 @@ mod integration_tests {
                     label: None,
                     attempts: 0,
                     next_attempt_at: (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339(),
+                    fired_at: None,
                     legacy_identity: None,
                 });
             }
@@ -2652,7 +2885,21 @@ mod integration_tests {
                 state.entries[0].last_error.as_deref(),
                 Some("wake outbox full")
             );
+            assert_eq!(
+                serde_json::to_value(&state.entries[0]).unwrap()["firedReason"],
+                "matched"
+            );
         }
+        fs::remove_file(&path).unwrap();
+        {
+            host.inner.bot.waits.lock().unwrap().entries[0].expires_at =
+                (chrono::Utc::now() - chrono::Duration::seconds(1)).to_rfc3339();
+        }
+        tick_once(&host, chrono::Utc::now() + chrono::Duration::seconds(2)).await;
+        assert_eq!(
+            serde_json::to_value(&host.inner.bot.waits.lock().unwrap().entries[0]).unwrap()["firedReason"],
+            "matched"
+        );
         let listed = value(list_waits(&host, &caller, BotListWaitsArgs {}));
         assert_eq!(listed["waits"][0]["waitId"], id);
         assert_eq!(listed["waits"][0]["lastError"], "wake outbox full");
@@ -2669,8 +2916,55 @@ mod integration_tests {
             let state = host.inner.bot.waits.lock().unwrap();
             assert!(state.entries.is_empty());
             assert_eq!(state.pending.len(), 200);
-            assert!(state.pending.iter().any(|w| w.wait_id == id));
+            assert!(
+                state
+                    .pending
+                    .iter()
+                    .any(|w| w.wait_id == id && w.reason == "matched")
+            );
         }
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn pending_wake_details_show_redacted_url_until_delivery() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, caller) = fixture(dir.path()).await;
+        let (url, _reply, server) = mock_server().await;
+        host.inner.bot.waits.lock().unwrap().allow_loopback = true;
+        let mut input = url_args(format!("{url}?secret=hidden"), false);
+        input.label = Some("deployment".into());
+        let wait = value(wait_until(&host, &caller, input).await);
+        let id = wait["waitId"].as_str().unwrap().to_owned();
+        host.inner.bot.waits.lock().unwrap().fence_refused = true;
+        fire(&host, &id, "matched", chrono::Utc::now());
+        {
+            let mut state = host.inner.bot.waits.lock().unwrap();
+            state.pending[0].target = format!(
+                "{}?secret=hidden",
+                url.replace("http://", "http://user:pass@")
+            );
+            state.pending[0].next_attempt_at =
+                (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+        }
+        let listed = value(list_waits(&host, &caller, BotListWaitsArgs {}));
+        assert_eq!(listed["pendingWakes"], 1);
+        assert_eq!(listed["pendingWakeDetails"][0]["waitId"], id);
+        assert_eq!(listed["pendingWakeDetails"][0]["label"], "deployment");
+        assert_eq!(listed["pendingWakeDetails"][0]["target"], url);
+        assert_eq!(listed["pendingWakeDetails"][0]["reason"], "matched");
+        assert!(listed["pendingWakeDetails"][0]["firedAt"].is_string());
+        assert_eq!(listed["pendingWakeDetails"][0]["attempts"], 0);
+        let wake = {
+            let mut state = host.inner.bot.waits.lock().unwrap();
+            state.fence_refused = false;
+            state.pending[0].clone()
+        };
+        deliver(&host, wake, chrono::Utc::now()).await;
+        let listed = value(list_waits(&host, &caller, BotListWaitsArgs {}));
+        assert_eq!(listed["pendingWakes"], 0);
+        assert_eq!(listed["pendingWakeDetails"].as_array().unwrap().len(), 0);
+        server.abort();
         host.shutdown().await;
     }
 
@@ -2696,6 +2990,7 @@ mod integration_tests {
                     label: None,
                     attempts: 0,
                     next_attempt_at: (chrono::Utc::now() + chrono::Duration::days(2)).to_rfc3339(),
+                    fired_at: None,
                     legacy_identity: None,
                 });
             }
@@ -2731,6 +3026,7 @@ mod integration_tests {
                 label: None,
                 attempts: 0,
                 next_attempt_at: chrono::Utc::now().to_rfc3339(),
+                fired_at: None,
                 legacy_identity: None,
             });
         }
@@ -2761,6 +3057,7 @@ mod integration_tests {
                 label: None,
                 attempts: 0,
                 next_attempt_at: due.to_rfc3339(),
+                fired_at: None,
                 legacy_identity: None,
             });
         }
@@ -2800,6 +3097,7 @@ mod integration_tests {
                     label: None,
                     attempts: 0,
                     next_attempt_at: due.to_rfc3339(),
+                    fired_at: None,
                     legacy_identity: None,
                 });
             }
@@ -2963,11 +3261,17 @@ fn fire(host: &Host, id: &str, reason: &str, now: Now) {
     };
     let before = state.clone();
     if state.pending.len() >= MAX_PENDING_WAKES {
+        if state.entries[index].fired_reason.is_none() {
+            state.entries[index].fired_reason = Some(reason.into());
+            state.entries[index].fired_at = Some(now.to_rfc3339());
+        }
         state.entries[index].last_error = Some("wake outbox full".into());
         persist_mutation(host, &mut state, before);
         return;
     }
     let entry = state.entries.remove(index);
+    let fired_reason = entry.fired_reason.clone().unwrap_or_else(|| reason.into());
+    let fired_at = entry.fired_at.clone().unwrap_or_else(|| now.to_rfc3339());
     let safe_target: String = target(&entry.condition)
         .chars()
         .filter(|ch| !ch.is_control())
@@ -2977,12 +3281,13 @@ fn fire(host: &Host, id: &str, reason: &str, now: Now) {
         wait_id: entry.wait_id,
         bot_id: entry.bot_id,
         thread: entry.thread,
-        reason: reason.into(),
+        reason: fired_reason,
         kind: condition_kind(&entry.condition).into(),
         target: safe_target,
         label: entry.label,
         attempts: 0,
         next_attempt_at: now.to_rfc3339(),
+        fired_at: Some(fired_at),
         legacy_identity: None,
     });
     persist_mutation(host, &mut state, before);
@@ -2996,6 +3301,9 @@ async fn poll_entry(
     policy: super::waits_ssrf::SsrfPolicy,
 ) {
     use super::waits_ssrf::FetchOutcome;
+    if entry.fired_reason.is_some() {
+        return;
+    }
     if due(&entry.expires_at, now) {
         fire(host, &entry.wait_id, "expired", now);
         return;
@@ -3286,7 +3594,7 @@ fn settle_wake(host: &Host, wake: &PendingWake, now: Now, success: bool) {
 pub(crate) async fn tick_once(host: &Host, now: Now) {
     use futures_util::future::join_all;
     let _tick = host.inner.bot.waits_tick.lock().await;
-    let (entries, policy) = {
+    let (mut entries, policy) = {
         let state = host.inner.bot.waits.lock().expect("waits lock");
         if !state.loaded {
             return;
@@ -3301,6 +3609,18 @@ pub(crate) async fn tick_once(host: &Host, now: Now) {
         let policy = super::waits_ssrf::SsrfPolicy::Strict;
         (state.entries.clone(), policy)
     };
+    entries.sort_by_key(|entry| {
+        let at = entry
+            .fired_at
+            .as_deref()
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
+        (at.is_none(), at)
+    });
+    for entry in &entries {
+        if let Some(reason) = &entry.fired_reason {
+            fire(host, &entry.wait_id, reason, now);
+        }
+    }
     let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_URL_PROBES));
     join_all(
         entries

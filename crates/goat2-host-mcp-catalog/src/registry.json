@@ -1983,7 +1983,7 @@
     "path": "bot.list_waits",
     "name": "goat_bot_list_waits",
     "summary": "List bot waits",
-    "description": "List active waits and pending wake count for the calling bot or worker.",
+    "description": "List active waits and pending wake details for the calling bot or worker; pendingWakes remains the count.",
     "effect": "read",
     "requires": "thread",
     "inputSchema": {
@@ -1997,7 +1997,7 @@
         "args": {}
       }
     ],
-    "guide": "Limits: 10 waits per bot, 50 per host, and one per worker. TTL is 60 seconds to 7 days, default 24 hours. URL polling starts at 60 seconds and backs off to 15 minutes. Private, loopback and metadata URLs are refused. An already-satisfied condition returns state already.",
+    "guide": "Limits: 10 waits per bot, 50 per host, and one per worker. TTL is 60 seconds to 7 days, default 24 hours. URL polling starts at 60 seconds and backs off to 15 minutes. Private, loopback and metadata URLs are refused. An already-satisfied condition returns state already. pendingWakes is the count; pendingWakeDetails lists each pending wait ID, kind, reason, label, redacted target, firedAt, and attempts.",
     "annotations": {
       "idempotentHint": true,
       "openWorldHint": false
