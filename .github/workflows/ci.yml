@@ -1409,7 +1409,8 @@ jobs:
   ci-pr-gate:
     name: PR Fast Gate
     needs: [hygiene, changes, fast-typescript, fast-rust, pr-rust-test, pr-rust-clippy, pr-web, web-browser, pr-mobile, pr-pen, pr-login, pr-mesh]
-    if: ${{ always() && github.event_name == 'pull_request' }}
+    # Avoid a false failure from a superseded run (47709198948).
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
