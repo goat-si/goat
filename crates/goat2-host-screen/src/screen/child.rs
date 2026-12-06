@@ -475,6 +475,10 @@ fn not_run_response(halted_by: u64) -> Value {
     })
 }
 
+/// Maximum screen calls admitted per screen cell while keeping atomic batch caps (16) and cell
+/// wall-clock deadlines intact so multi-step browser E2E flows complete in one cell.
+const SCREEN_CALLS_PER_CELL_MAX: u32 = 64;
+
 struct CallBudget {
     used: u32,
     max: u32,
@@ -482,7 +486,7 @@ struct CallBudget {
 
 impl Default for CallBudget {
     fn default() -> Self {
-        Self::new(goat2_contracts::SCREEN_CALLS_PER_CELL)
+        Self::new(SCREEN_CALLS_PER_CELL_MAX)
     }
 }
 
@@ -1429,7 +1433,7 @@ impl ScreenChild {
 
         let code_limits = super::goat_port::CodeCellLimits::from_limits_json(&limits);
 
-        // Host-authoritative call budget: up to 128 in Code mode, up to 16 in Screen mode.
+        // Host-authoritative call budget: up to 128 in Code mode, up to 64 in Screen mode.
         let effective_calls_max = match mode {
             super::goat_port::CellMode::Code => code_limits.calls_per_cell,
             super::goat_port::CellMode::Screen => limits
@@ -1437,8 +1441,8 @@ impl ScreenChild {
                 .and_then(Value::as_u64)
                 .and_then(|v| u32::try_from(v).ok())
                 .filter(|&v| v >= 1)
-                .map_or(goat2_contracts::SCREEN_CALLS_PER_CELL, |v| {
-                    v.min(goat2_contracts::SCREEN_CALLS_PER_CELL)
+                .map_or(SCREEN_CALLS_PER_CELL_MAX, |v| {
+                    v.min(SCREEN_CALLS_PER_CELL_MAX)
                 }),
         };
         let mut call_budget = CallBudget::new(effective_calls_max);
@@ -3562,13 +3566,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_host_refuses_a_seventeenth_call_from_a_child_without_its_own_limit() {
-        let calls: String = (1..=17)
+    async fn the_host_refuses_a_sixty_fifth_call_from_a_child_without_its_own_limit() {
+        let calls: String = (1..=65)
             .map(|id| call_line(id, "list_apps", "{}", None))
             .collect();
         let (result, app, _) = run_protocol_child(&calls).await;
         assert!(result.is_ok(), "{result:?}");
-        assert_eq!(app.calls().len(), 16);
+        assert_eq!(app.calls().len(), 64);
     }
 
     #[tokio::test]
@@ -3589,9 +3593,9 @@ mod tests {
     }
 
     #[test]
-    fn host_call_budget_refuses_seventeenth_call() {
+    fn host_call_budget_refuses_sixty_fifth_call() {
         let mut budget = CallBudget::default();
-        for _ in 0..16 {
+        for _ in 0..64 {
             assert!(budget.admit());
         }
         assert!(!budget.admit());

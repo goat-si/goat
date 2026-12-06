@@ -593,10 +593,12 @@ struct Limits {
     console_lines: usize,
     wall: u64,
 }
+const SCREEN_CALLS_PER_CELL_MAX: usize = 64;
+
 impl Limits {
     fn parse(v: &Json, mode: CellMode) -> Result<Self, String> {
         let (max_calls, max_pending, max_output, max_console) = match mode {
-            CellMode::Screen => (16u64, 4u64, 65536u64, 16384u64),
+            CellMode::Screen => (SCREEN_CALLS_PER_CELL_MAX as u64, 4u64, 65536u64, 16384u64),
             CellMode::Code => (
                 CODE_CALLS_PER_CELL as u64,
                 CODE_PENDING_CALLS as u64,
@@ -609,7 +611,7 @@ impl Limits {
                 source: 65536,
                 heap: 16 * 1024 * 1024,
                 stack: STACK_BYTES,
-                calls: 16,
+                calls: SCREEN_CALLS_PER_CELL_MAX,
                 pending: 4,
                 args: 65536,
                 output: 65536,
@@ -2522,12 +2524,13 @@ mod tests {
         use goat2_screen_cell::CODE_CONSOLE_LINES;
 
         let screen = Limits::parse(&json!({}), CellMode::Screen).unwrap();
-        assert_eq!(screen.calls, 16);
+        assert_eq!(screen.calls, 64);
         assert_eq!(screen.pending, 4);
         assert_eq!(screen.output, 65536);
         assert_eq!(screen.console, 16384);
         assert_eq!(screen.console_lines, 64);
-        assert!(Limits::parse(&json!({"callsPerCell": 17}), CellMode::Screen).is_err());
+        assert!(Limits::parse(&json!({"callsPerCell": 64}), CellMode::Screen).is_ok());
+        assert!(Limits::parse(&json!({"callsPerCell": 65}), CellMode::Screen).is_err());
         assert!(Limits::parse(&json!({"pendingCalls": 5}), CellMode::Screen).is_err());
         assert!(Limits::parse(&json!({"returnBytes": 65537}), CellMode::Screen).is_err());
         assert!(Limits::parse(&json!({"consoleBytes": 16385}), CellMode::Screen).is_err());

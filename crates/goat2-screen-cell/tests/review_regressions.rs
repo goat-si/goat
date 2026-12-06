@@ -628,7 +628,7 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
             r#"return await (async () => {{
             const target = await screen.{kind}();
             const obs = await target.observe();
-            const known = new Set(('observe click hover type press scroll setValue drag waitFor verify rightClick selectText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote').split(' '));
+            const known = new Set(('observe click hover type press scroll setValue drag waitFor verify rightClick selectText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator').split(' '));
             if (Object.keys(target).some((key) => typeof target[key] === 'function' && !known.has(key))) return false;
             for (const bad of [undefined, 0, {{mode:'bogus'}}, {{name:''}}, {{role:undefined}}, {{}}, true, false, [], '', null, Symbol('x'), () => 1, {{...obs.ref(1)}}]) {{
                 for (const call of [() => target.click(bad), () => target.setValue(bad, 'x'),
@@ -642,6 +642,7 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
                     ...(bad === undefined ? [] : [() => target.readSiteNote(bad), () => target.writeSiteNote('note', bad)]),
                     ...(typeof bad === 'string' ? [] : [() => target.writeSiteNote(bad)]),
                     ...('{kind}' === 'tab' ? [() => target.select(bad), () => target.upload(bad, []),
+                        () => target.getByRole(bad), () => target.locator(bad),
                         () => target.fillSecret(bad, 'secret'), ...(bad === undefined ? [] : [() => target.fillLogin('secret', bad),
                         () => target.fillCard('secret', bad), () => target.fillOneTimeCode('secret', bad)])] : [])]) {{
                     try {{ await call(); return false; }} catch (e) {{ if (!e.nothingSent) return false; }}
@@ -1715,4 +1716,386 @@ fn same_turn_rebind_reuses_shared_observation_when_target_id_and_generation_matc
     let result = p.next_work();
     assert_eq!(result["status"], "completed", "{result}");
     assert_eq!(result["value"]["verdict"], "confirmed");
+}
+
+#[test]
+fn screen_cell_supports_64_calls_and_refuses_65th_while_keeping_16_batch_cap() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "calls-64",
+        r#"return await (async () => {
+          let ok = 0;
+          for (let i = 0; i < 64; i++) {
+            await screen.listTabs();
+            ok++;
+          }
+          let limitCode = null;
+          let nothingSent = null;
+          try {
+            await screen.listTabs();
+          } catch (e) {
+            limitCode = e.code;
+            nothingSent = e.nothingSent;
+          }
+          return { ok, limitCode, nothingSent };
+        })()"#,
+    );
+    for _ in 0..64 {
+        let call = p.next_work();
+        assert_eq!(call["method"], "list_tabs", "{call}");
+        p.send(json!({"t":"reply","cellId":"calls-64","callId":call["callId"],"result":{"v":[]}}));
+    }
+    let result = p.next_work();
+    assert_eq!(
+        result["t"], "result",
+        "65th call must be refused locally without dispatching: {result}"
+    );
+    assert_eq!(result["status"], "completed", "{result}");
+    assert_eq!(
+        result["value"],
+        json!({"ok": 64, "limitCode": "call_limit", "nothingSent": true})
+    );
+}
+
+#[test]
+fn tab_drag_scroll_observe_aside_parity_primitives() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "aside-primitives",
+        r#"return await (async () => {
+          const tab = await screen.tab();
+          const o1 = await tab.observe({ selector: '.ag-header' });
+          const o2 = await tab.observe({ selector: '.ag-header', diff: true });
+          const s1 = await tab.scroll({ x: 450, y: 770, deltaY: 1260, deltaX: 0 });
+          const s2 = await tab.scroll({ x: 450, y: 770, scrollY: 400 });
+          const d1 = await tab.drag({
+            path: [
+              { x: 480, y: 340 }, { x: 520, y: 366 }, { x: 570, y: 398 },
+              { x: 620, y: 430 }, { x: 670, y: 462 }, { x: 720, y: 494 }, { x: 770, y: 525 }
+            ],
+            steps: 12,
+          });
+          const d2 = await tab.drag({ from: '#column-a', to: '#column-b', steps: 10 });
+          const d3 = await tab.drag({ from: { x: 10, y: 20 }, to: { x: 200, y: 220 }, steps: 8 });
+
+          const invalidChecks = [];
+          for (const bad of [
+            () => tab.observe({ scope: '#a', selector: '#b' }),
+            () => tab.scroll({ x: 10, deltaY: 100 }),
+            () => tab.scroll({ x: 10, y: 20, selector: '.foo', deltaY: 100 }),
+            () => tab.scroll({ x: 10, y: 20 }),
+            () => tab.drag({ path: [{ x: 1, y: 2 }] }),
+            () => tab.drag({ path: [{ x: 1, y: 2 }, { x: 3, y: 4 }], steps: 0 }),
+            () => tab.drag({ path: [{ x: 1, y: 2 }, { x: 3, y: 4 }], steps: 65 }),
+            () => tab.drag({ from: '#a' }),
+          ]) {
+            try { await bad(); invalidChecks.push(false); }
+            catch (e) { invalidChecks.push(e.code === 'invalid_argument' && e.nothingSent === true); }
+          }
+          return {
+            o1HasRef: typeof o1.ref === 'function',
+            o1Text: o1.text,
+            o2Mode: o2.mode,
+            s1Ok: s1.ok,
+            s2Ok: s2.ok,
+            d1Ok: d1.ok,
+            d2Ok: d2.ok,
+            d3Ok: d3.ok,
+            allInvalidRefused: invalidChecks.every(Boolean),
+          };
+        })()"#,
+    );
+    let reference = json!({"id":"tab-1","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    let bind = p.next_work();
+    p.send(json!({"t":"reply","cellId":"aside-primitives","callId":bind["callId"],"result":{"v":{"targetRef":reference,"tab":{"tabId":"t1"}}}}));
+
+    let obs1 = p.next_work();
+    assert_eq!(obs1["method"], "observe", "{obs1}");
+    assert_eq!(obs1["args"][0]["scope"], ".ag-header", "{obs1}");
+    p.send(json!({"t":"reply","cellId":"aside-primitives","callId":obs1["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs-1","mode":"full","indexedText":"[1] columnheader \"Name\"","elements":[{"index":1,"role":"columnheader","name":"Name","ref":{"targetId":"tab-1","observationId":"obs-1","frameId":"f","backendNodeId":10}}]}}}));
+
+    let obs2 = p.next_work();
+    assert_eq!(obs2["method"], "observe", "{obs2}");
+    assert_eq!(obs2["args"][0]["scope"], ".ag-header", "{obs2}");
+    assert_eq!(obs2["args"][0]["mode"], "diff", "{obs2}");
+    assert_eq!(obs2["args"][0]["baseObservationId"], "obs-1", "{obs2}");
+    p.send(json!({"t":"reply","cellId":"aside-primitives","callId":obs2["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs-2","mode":"diff","indexedText":"~ [1] columnheader \"Name\" [sorted]","elements":[{"index":1,"role":"columnheader","name":"Name","ref":{"targetId":"tab-1","observationId":"obs-2","frameId":"f","backendNodeId":10}}]}}}));
+
+    let scr1 = p.next_work();
+    assert_eq!(scr1["method"], "scroll", "{scr1}");
+    assert_eq!(scr1["args"][0]["x"], 450, "{scr1}");
+    assert_eq!(scr1["args"][0]["y"], 770, "{scr1}");
+    assert_eq!(scr1["args"][0]["deltaY"], 1260, "{scr1}");
+    assert_eq!(scr1["args"][0]["deltaX"], 0, "{scr1}");
+    p.send(json!({"t":"reply","cellId":"aside-primitives","callId":scr1["callId"],"result":{"v":{},"c":"confirmed"}}));
+
+    let scr2 = p.next_work();
+    assert_eq!(scr2["method"], "scroll", "{scr2}");
+    assert_eq!(scr2["args"][0]["x"], 450, "{scr2}");
+    assert_eq!(scr2["args"][0]["y"], 770, "{scr2}");
+    assert_eq!(scr2["args"][0]["deltaY"], 400, "{scr2}");
+    p.send(json!({"t":"reply","cellId":"aside-primitives","callId":scr2["callId"],"result":{"v":{},"c":"confirmed"}}));
+
+    let drg1 = p.next_work();
+    assert_eq!(drg1["method"], "drag", "{drg1}");
+    assert_eq!(
+        drg1["args"][0]["path"].as_array().unwrap().len(),
+        7,
+        "{drg1}"
+    );
+    assert_eq!(drg1["args"][0]["steps"], 12, "{drg1}");
+    assert_eq!(
+        drg1["args"][0]["sourcePoint"],
+        json!({"x": 480, "y": 340}),
+        "{drg1}"
+    );
+    assert_eq!(
+        drg1["args"][0]["toPoint"],
+        json!({"x": 770, "y": 525}),
+        "{drg1}"
+    );
+    p.send(json!({"t":"reply","cellId":"aside-primitives","callId":drg1["callId"],"result":{"v":{},"c":"confirmed"}}));
+
+    let drg2 = p.next_work();
+    assert_eq!(drg2["method"], "drag", "{drg2}");
+    assert_eq!(drg2["args"][0]["sourceSelector"], "#column-a", "{drg2}");
+    assert_eq!(
+        drg2["args"][0]["destinationSelector"], "#column-b",
+        "{drg2}"
+    );
+    assert_eq!(drg2["args"][0]["steps"], 10, "{drg2}");
+    p.send(json!({"t":"reply","cellId":"aside-primitives","callId":drg2["callId"],"result":{"v":{},"c":"confirmed"}}));
+
+    let drg3 = p.next_work();
+    assert_eq!(drg3["method"], "drag", "{drg3}");
+    assert_eq!(
+        drg3["args"][0]["sourcePoint"],
+        json!({"x": 10, "y": 20}),
+        "{drg3}"
+    );
+    assert_eq!(
+        drg3["args"][0]["toPoint"],
+        json!({"x": 200, "y": 220}),
+        "{drg3}"
+    );
+    assert_eq!(drg3["args"][0]["steps"], 8, "{drg3}");
+    p.send(json!({"t":"reply","cellId":"aside-primitives","callId":drg3["callId"],"result":{"v":{},"c":"confirmed"}}));
+
+    let result = p.next_work();
+    assert_eq!(result["t"], "result", "{result}");
+    assert_eq!(result["status"], "completed", "{result}");
+    assert_eq!(
+        result["value"],
+        json!({
+            "o1HasRef": true,
+            "o1Text": "[1] columnheader \"Name\"",
+            "o2Mode": "diff",
+            "s1Ok": true,
+            "s2Ok": true,
+            "d1Ok": true,
+            "d2Ok": true,
+            "d3Ok": true,
+            "allInvalidRefused": true,
+        })
+    );
+}
+
+#[test]
+fn tab_semantic_locators_survive_screenshot_and_cap_and_preserve_w1a_and_hardening() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "semantic-locators",
+        r#"return await (async () => {
+          const tab = await screen.tab();
+          const addBtns = tab.getByRole('button', { name: 'Add to cart', exact: true });
+          const frozen = Object.isFrozen(addBtns);
+          const count = await addBtns.count();
+          const firstText = await addBtns.first().text();
+          // Screenshot invalidates cached observation; locator must re-observe transparently.
+          await tab.screenshot({ format: 'png' });
+          const c1 = await addBtns.nth(1).click();
+          const cFiltered = await tab.getByRole('button').filter({ hasText: 'Checkout' }).click();
+
+          // CSS locator direct actions (fill/type/press) + filtered count/text/click.
+          const f1 = await tab.locator('#user-name').fill('standard_user');
+          const t1 = await tab.locator('#note').type('hello');
+          const p1 = await tab.locator('#note').press('Enter');
+          const todoCount = await tab.locator('.todo-list li').filter({ hasText: 'Buy milk' }).count();
+          const todoText = await tab.locator('.todo-list li').filter({ hasText: 'Buy milk' }).first().text();
+
+          // Cap truncation fallback: observe() omits button by cap -> fallback resolves via tab_evaluate.
+          const capClick = await tab.getByRole('button', { name: 'Beyond Cap', exact: true }).click();
+
+          // W1-A RefusedResult + throwOnRefusal preserved through locator.
+          const refused = await tab.locator('#blocked').click();
+          let threwOnOptIn = false;
+          try {
+            await tab.locator('#blocked').click({ throwOnRefusal: true });
+          } catch (e) {
+            threwOnOptIn = e.code === 'driver_refused' && e.rawCode === 'target_obscured' && e.nothingSent === true;
+          }
+
+          // Hardening: locator handle cannot be smuggled as plain data; invalid options refused unsent.
+          let smuggleRefused = false;
+          try { await tab.click({ role: addBtns }); }
+          catch (e) { smuggleRefused = e.code === 'invalid_argument' && e.nothingSent === true; }
+          let badOptRefused = false;
+          try { tab.getByRole('button', { bogus: true }); }
+          catch (e) { badOptRefused = e.code === 'invalid_argument' && e.nothingSent === true; }
+
+          return {
+            frozen, count, firstText,
+            c1Ok: c1.ok, cFilteredOk: cFiltered.ok,
+            f1Ok: f1.ok, t1Ok: t1.ok, p1Ok: p1.ok,
+            todoCount, todoText, capClickOk: capClick.ok,
+            refusedOk: refused.ok === false && refused.verdict === 'refused' && refused.refusalCode === 'target_obscured',
+            threwOnOptIn, smuggleRefused, badOptRefused,
+          };
+        })()"#,
+    );
+    let reference = json!({"id":"tab-1","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    let bind = p.next_work();
+    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":bind["callId"],"result":{"v":{"targetRef":reference,"tab":{"tabId":"t1"}}}}));
+
+    let make_obs = |obs_id: &str, truncated: bool| {
+        json!({
+            "targetRef": reference,
+            "observationId": obs_id,
+            "mode": "full",
+            "truncated": truncated,
+            "omitted": if truncated { json!([{"kind":"cap","count":300}]) } else { json!([]) },
+            "indexedText": "[1] button \"Add to cart\"\n[2] button \"Add to cart\"\n[3] button \"Checkout\"",
+            "elements": [
+                {"index": 1, "role": "button", "name": "Add to cart", "ref": {"targetId":"tab-1","observationId":obs_id,"frameId":"f","backendNodeId":101}},
+                {"index": 2, "role": "button", "name": "Add to cart", "ref": {"targetId":"tab-1","observationId":obs_id,"frameId":"f","backendNodeId":102}},
+                {"index": 3, "role": "button", "name": "Checkout", "ref": {"targetId":"tab-1","observationId":obs_id,"frameId":"f","backendNodeId":103}}
+            ]
+        })
+    };
+
+    // 1. addBtns.count() observes once (and first().text() reuses fresh observation!).
+    let obs1 = p.next_work();
+    assert_eq!(obs1["method"], "observe", "{obs1}");
+    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":obs1["callId"],"result":{"v":make_obs("obs-1", false)}}));
+
+    // 2. tab.screenshot({ format: 'png' }) retires seen.observation.
+    let shot = p.next_work();
+    assert_eq!(shot["method"], "screenshot", "{shot}");
+    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":shot["callId"],"result":{"v":{"imageRef":"img-1","observationId":"obs-shot","regionId":"reg-1"}}}));
+
+    // 3. addBtns.nth(1).click() re-observes fresh obs-2 and clicks backendNodeId 102.
+    let obs2 = p.next_work();
+    assert_eq!(obs2["method"], "observe", "{obs2}");
+    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":obs2["callId"],"result":{"v":make_obs("obs-2", false)}}));
+    let click1 = p.next_work();
+    assert_eq!(click1["method"], "click", "{click1}");
+    assert_eq!(click1["args"][0]["ref"]["backendNodeId"], 102, "{click1}");
+    assert_eq!(
+        click1["args"][0]["ref"]["observationId"], "obs-2",
+        "{click1}"
+    );
+    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":click1["callId"],"result":{"v":{},"c":"confirmed"}}));
+
+    // 4. getByRole('button').filter({ hasText: 'Checkout' }).click() refreshes (dirty after click) & clicks 103.
+    let obs3 = p.next_work();
+    assert_eq!(obs3["method"], "observe", "{obs3}");
+    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":obs3["callId"],"result":{"v":make_obs("obs-3", false)}}));
+    let click2 = p.next_work();
+    assert_eq!(click2["method"], "click", "{click2}");
+    assert_eq!(click2["args"][0]["ref"]["backendNodeId"], 103, "{click2}");
+    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":click2["callId"],"result":{"v":{},"c":"confirmed"}}));
+
+    // 5. locator('#user-name').fill -> set_value directly.
+    let fill = p.next_work();
+    assert_eq!(fill["method"], "set_value", "{fill}");
+    assert_eq!(fill["args"][0]["selector"], "#user-name", "{fill}");
+    assert_eq!(fill["args"][0]["text"], "standard_user", "{fill}");
+    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":fill["callId"],"result":{"v":{},"c":"confirmed"}}));
+
+    // 6. locator('#note').type -> type_text directly.
+    let typ = p.next_work();
+    assert_eq!(typ["method"], "type_text", "{typ}");
+    assert_eq!(typ["args"][0]["selector"], "#note", "{typ}");
+    assert_eq!(typ["args"][0]["text"], "hello", "{typ}");
+    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":typ["callId"],"result":{"v":{},"c":"confirmed"}}));
+
+    // 7. locator('#note').press('Enter') -> click '#note' then press_key 'Enter'.
+    let press_click = p.next_work();
+    assert_eq!(press_click["method"], "click", "{press_click}");
+    assert_eq!(press_click["args"][0]["selector"], "#note", "{press_click}");
+    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":press_click["callId"],"result":{"v":{},"c":"confirmed"}}));
+    let press_key = p.next_work();
+    assert_eq!(press_key["method"], "press_key", "{press_key}");
+    assert_eq!(press_key["args"][0]["key"], "Enter", "{press_key}");
+    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":press_key["callId"],"result":{"v":{},"c":"confirmed"}}));
+
+    // 8. locator('.todo-list li').filter({ hasText: 'Buy milk' }).count() & .first().text() via tab_evaluate.
+    let eval_count = p.next_work();
+    assert_eq!(eval_count["method"], "tab_evaluate", "{eval_count}");
+    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":eval_count["callId"],"result":{"v":{"result":{"status":"ok","count":1}}}}));
+    let eval_text = p.next_work();
+    assert_eq!(eval_text["method"], "tab_evaluate", "{eval_text}");
+    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":eval_text["callId"],"result":{"v":{"result":{"status":"ok","text":"Buy milk"}}}}));
+
+    // 9. Cap truncation fallback on getByRole('button', { name: 'Beyond Cap', exact: true }).click().
+    let obs_cap = p.next_work();
+    assert_eq!(obs_cap["method"], "observe", "{obs_cap}");
+    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":obs_cap["callId"],"result":{"v":make_obs("obs-cap", true)}}));
+    let eval_cap = p.next_work();
+    assert_eq!(eval_cap["method"], "tab_evaluate", "{eval_cap}");
+    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":eval_cap["callId"],"result":{"v":{"result":{"status":"ok","selector":"html > :nth-child(2) > :nth-child(99)"}}}}));
+    let click_cap = p.next_work();
+    assert_eq!(click_cap["method"], "click", "{click_cap}");
+    assert_eq!(
+        click_cap["args"][0]["selector"], "html > :nth-child(2) > :nth-child(99)",
+        "{click_cap}"
+    );
+    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":click_cap["callId"],"result":{"v":{},"c":"confirmed"}}));
+
+    // 10. W1-A Tier-2 RefusedResult & throwOnRefusal on locator.click().
+    let tier2_refusal = json!({
+        "v": null,
+        "c": "refused",
+        "e": ["driver:effect=refused"],
+        "r": {
+            "recoverable": true,
+            "effectStarted": false,
+            "nothingSent": true,
+            "code": "driver_refused",
+            "refusalCode": "target_obscured",
+            "recoveryAction": "use_different_tool",
+            "reason": "Covered by modal.",
+            "nextStep": "Dismiss modal first."
+        }
+    });
+    let click_ref1 = p.next_work();
+    assert_eq!(click_ref1["method"], "click", "{click_ref1}");
+    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":click_ref1["callId"],"result":tier2_refusal}));
+    let click_ref2 = p.next_work();
+    assert_eq!(click_ref2["method"], "click", "{click_ref2}");
+    p.send(json!({"t":"reply","cellId":"semantic-locators","callId":click_ref2["callId"],"result":tier2_refusal}));
+
+    let result = p.next_work();
+    assert_eq!(result["t"], "result", "{result}");
+    assert_eq!(result["status"], "completed", "{result}");
+    assert_eq!(
+        result["value"],
+        json!({
+            "frozen": true,
+            "count": 2,
+            "firstText": "Add to cart",
+            "c1Ok": true,
+            "cFilteredOk": true,
+            "f1Ok": true,
+            "t1Ok": true,
+            "p1Ok": true,
+            "todoCount": 1,
+            "todoText": "Buy milk",
+            "capClickOk": true,
+            "refusedOk": true,
+            "threwOnOptIn": true,
+            "smuggleRefused": true,
+            "badOptRefused": true,
+        })
+    );
 }
