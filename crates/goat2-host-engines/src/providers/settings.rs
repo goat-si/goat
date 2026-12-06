@@ -389,7 +389,7 @@ fn reserved(name: &str) -> bool {
                 | "CLAUDE_CONFIG_DIR"
                 | "GEMINI_HOME"
                 | "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
-                | "AGY_ACP_FORCE_FILE_TOKEN_STORAGE"
+                | "AGY_ACP_FORCE_FILE_STORAGE"
                 | "GROK_HOME"
                 | "GROK_AUTH_PATH"
                 | "PATH"
@@ -904,8 +904,14 @@ mod tests {
             .is_err()
         );
 
-        // GROK_HOME and GROK_AUTH_PATH are reserved so custom env cannot break slot isolation.
-        for name in ["GROK_HOME", "GROK_AUTH_PATH"] {
+        // Reserved host/driver auth-isolation env vars (Grok + Antigravity) cannot be overridden.
+        for name in [
+            "GEMINI_HOME",
+            "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+            "AGY_ACP_FORCE_FILE_STORAGE",
+            "GROK_HOME",
+            "GROK_AUTH_PATH",
+        ] {
             let err = apply_environment(
                 &BTreeMap::new(),
                 &[ProviderEnvironmentPatch {
