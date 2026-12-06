@@ -69,6 +69,7 @@
                 ServiceClient {
                     id: phone_id.into(),
                     noise_pub: phone_key.into(),
+                    account_verified: false,
                 },
             ))
             .await
@@ -119,6 +120,7 @@
                 ServiceClient {
                     id: phone_id.into(),
                     noise_pub: phone_key.into(),
+                    account_verified: false,
                 },
             ))
             .await

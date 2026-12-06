@@ -203,6 +203,7 @@ async fn phone_subscribe_preview_frames_browser_enforces_switch_redaction_and_re
     let paired = ServiceClient {
         id: "cccccccccccccccccccccccccc".into(),
         noise_pub: "Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M".into(),
+        account_verified: false,
     };
     phones.add_phone_for_test(&paired.id, &paired.noise_pub);
     let gate = PhoneGate::new();
@@ -306,6 +307,7 @@ async fn phone_subscribe_preview_frames_browser_enforces_switch_redaction_and_re
     let limited_phone = ServiceClient {
         id: "dddddddddddddddddddddddddd".into(),
         noise_pub: "ZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGQ".into(),
+        account_verified: false,
     };
     phones.add_phone_with_grant_for_test(
         &limited_phone.id,
@@ -342,6 +344,7 @@ async fn phone_subscribe_preview_frames_browser_enforces_switch_redaction_and_re
     let revocable = ServiceClient {
         id: "eeeeeeeeeeeeeeeeeeeeeeeeee".into(),
         noise_pub: "ZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWU".into(),
+        account_verified: false,
     };
     phones.add_phone_for_test(&revocable.id, &revocable.noise_pub);
     port.private_mode.store(false, Ordering::Release);
@@ -433,14 +436,17 @@ async fn phone_live_view_takeover_and_input_enforces_switch_operate_scope_and_re
     let phone1 = ServiceClient {
         id: "aaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
         noise_pub: "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE".into(),
+        account_verified: false,
     };
     let phone2 = ServiceClient {
         id: "bbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
         noise_pub: "YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI".into(),
+        account_verified: false,
     };
     let readonly_phone = ServiceClient {
         id: "ffffffffffffffffffffffffff".into(),
         noise_pub: "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY".into(),
+        account_verified: false,
     };
     phones.add_phone_for_test(&phone1.id, &phone1.noise_pub);
     phones.add_phone_for_test(&phone2.id, &phone2.noise_pub);

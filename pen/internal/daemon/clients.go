@@ -2,10 +2,13 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/login"
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/session"
@@ -31,6 +34,9 @@ type clientAdmission struct {
 	// roam is set when slot was taken past phoneSlotsPerKey (reservePhoneOrRoamLocked): roamPhone settles it once the
 	// handshake is confirmed.
 	roam bool
+	// accountVerified marks a same-account browser client admitted via a verified login.Assertion in message 1.
+	accountVerified bool
+	clientID        string
 }
 
 // handshake is an admitted client or pairing handshake of a registration, tracked from before message 2 until its
@@ -114,6 +120,36 @@ func memberOrRevoked(v *mesh.View, key string) bool {
 	return false
 }
 
+// webAccountClientID derives the deterministic client id for a same-account verified browser Noise static key.
+func webAccountClientID(remote []byte) string {
+	sum := sha256.Sum256(remote)
+	return "web-acct:" + hex.EncodeToString(sum[:8])
+}
+
+// verifySameAccountClientAssertion checks that a is a valid, unexpired login assertion signed by this mesh's
+// bound account LoginKey, matching the bound account, binding remote's Noise static key, and not revoked.
+func (d *Daemon) verifySameAccountClientAssertion(remote []byte, a *login.Assertion) (string, bool) {
+	if a == nil || d.isAccountDeleting() {
+		return "", false
+	}
+	v := d.view()
+	b, ok := binding(v)
+	if !ok {
+		return "", false
+	}
+	if err := a.Check(b, d.now()); err != nil {
+		return "", false
+	}
+	key := ident.B64.EncodeToString(remote)
+	if a.A.NoisePub != key || memberOrRevoked(v, key) {
+		return "", false
+	}
+	if _, revoked := v.Revoked[a.A.SignPub]; revoked {
+		return "", false
+	}
+	return webAccountClientID(remote), true
+}
+
 // admitClient decides on a kind 0x01 service stream from a key that is not a member, before message 2.
 func (d *Daemon) admitClient(remote []byte, p session.Payload, conn relay.Conn) (clientAdmission, error) {
 	key := ident.B64.EncodeToString(remote)
@@ -121,26 +157,59 @@ func (d *Daemon) admitClient(remote []byte, p session.Payload, conn relay.Conn) 
 		return clientAdmission{}, errNotAdmitted
 	}
 	d.svc.mu.Lock()
-	defer d.svc.mu.Unlock()
 	reg := d.svc.byName[p.Name]
 	if reg == nil || reg.ended || reg.name != clientsService {
+		d.svc.mu.Unlock()
 		return clientAdmission{}, errNotAdmitted
 	}
-	if _, listed := reg.clients[key]; !listed {
+	if _, listed := reg.clients[key]; listed {
+		slot, ok := d.svc.reservePhoneOrRoamLocked(conn, key)
+		if !ok {
+			d.svc.mu.Unlock()
+			return clientAdmission{}, errNoPhoneSlot
+		}
+		adm := clientAdmission{reg: reg, slot: slot, hs: reg.trackLocked(conn, key, false), roam: slot.over}
+		d.svc.mu.Unlock()
+		return adm, nil
+	}
+	if p.Assertion == nil {
 		if reg.gen > 0 && reg.vouched == reg.gen {
 			// The program applied a list on this registration and vouched for it, and it does not name the key:
 			// definite, explained to a phone that asks (contract v1.8). Before the first list (gen 0) the key may still
 			// be on it; a list nobody vouched for may not be the program's own (an older program, or one that cannot
 			// read its list of phones).
+			d.svc.mu.Unlock()
 			return clientAdmission{}, errUnlisted
 		}
+		d.svc.mu.Unlock()
+		return clientAdmission{}, errNotAdmitted
+	}
+	d.svc.mu.Unlock()
+
+	// Verify the same-account login assertion outside serviceBook.mu.
+	clientID, ok := d.verifySameAccountClientAssertion(remote, p.Assertion)
+	if !ok {
+		return clientAdmission{}, errNotAdmitted
+	}
+
+	d.svc.mu.Lock()
+	defer d.svc.mu.Unlock()
+	reg = d.svc.byName[p.Name]
+	if reg == nil || reg.ended || reg.name != clientsService || memberOrRevoked(d.view(), key) {
 		return clientAdmission{}, errNotAdmitted
 	}
 	slot, ok := d.svc.reservePhoneOrRoamLocked(conn, key)
 	if !ok {
 		return clientAdmission{}, errNoPhoneSlot
 	}
-	return clientAdmission{reg: reg, slot: slot, hs: reg.trackLocked(conn, key, false), roam: slot.over}, nil
+	return clientAdmission{
+		reg:             reg,
+		slot:            slot,
+		hs:              reg.trackLocked(conn, key, false),
+		roam:            slot.over,
+		accountVerified: true,
+		clientID:        clientID,
+	}, nil
 }
 
 // admitPairing decides on a kind 0x03 service-pair handshake before message 2 (contract "Service invites"): the
@@ -199,8 +268,12 @@ func (d *Daemon) registerClient(l *live) bool {
 	now := d.now() // read under the lock, right before the burn's expiry decision
 	ok := !l.reg.ended && d.svc.byName[l.reg.name] == l.reg
 	if l.inv == nil {
-		_, listed := l.reg.clients[l.remote]
-		ok = ok && listed
+		if l.accountVerified {
+			ok = ok && !d.isAccountDeleting() && d.view().Account != nil
+		} else {
+			_, listed := l.reg.clients[l.remote]
+			ok = ok && listed
+		}
 	} else if inv := l.inv; ok && l.reg.invite == inv && !inv.burned && now.Before(inv.expires) {
 		// The burn: one atomic step under serviceBook.mu (contract "Service invites").
 		inv.burned = true
@@ -387,7 +460,7 @@ func (k *liveLink) Close(code uint16) error {
 // serveClient delivers a confirmed client session to the program of the registration that admitted it.
 func (d *Daemon) serveClient(ctx context.Context, sec *session.Secure, a clientAdmission) {
 	l := &live{remote: ident.B64.EncodeToString(sec.RemoteStatic), sec: sec, client: true, reg: a.reg, inv: a.inv,
-		slot: a.slot, closed: make(chan struct{})}
+		slot: a.slot, accountVerified: a.accountVerified, clientID: a.clientID, closed: make(chan struct{})}
 	if !d.registerClient(l) {
 		sec.Close(wire.CodeNotAdmitted)
 		if a.slot != nil {
@@ -450,9 +523,15 @@ func (d *Daemon) commitClient(reg *serviceReg, tc net.Conn, l *live) ([]byte, er
 		return nil, failed(causeReplaced, errors.New("the client key is now a member's"))
 	}
 	d.svc.mu.Lock()
-	id, listed := reg.clients[l.remote]
+	var id string
+	var listed bool
 	if l.inv != nil {
 		listed = true // a pairing session belongs to its burned invite, never to the list
+	} else if l.accountVerified {
+		id = l.clientID
+		listed = !d.isAccountDeleting() && v.Account != nil
+	} else {
+		id, listed = reg.clients[l.remote]
 	}
 	current := !reg.ended && d.svc.byName[reg.name] == reg
 	if listed && current {
@@ -471,7 +550,7 @@ func (d *Daemon) commitClient(reg *serviceReg, tc net.Conn, l *live) ([]byte, er
 		sas := ident.B64.EncodeToString(session.PairSAS(l.sec.HandshakeHash))
 		j, err = pairingIdentityLine(v.MeshID, d.nodeID, l.inv.id, l.remote, sas, reg.name)
 	} else {
-		j, err = clientIdentityLine(v.MeshID, d.nodeID, id, l.remote, reg.name)
+		j, err = clientIdentityLine(v.MeshID, d.nodeID, id, l.remote, reg.name, l.accountVerified)
 	}
 	if err != nil {
 		d.svc.uncommit(reg, tc)
@@ -484,7 +563,18 @@ func (d *Daemon) commitClient(reg *serviceReg, tc net.Conn, l *live) ([]byte, er
 // dropClientsLocked claims the client sessions of reg whose keys list no longer names; d.mu is held.
 func (d *Daemon) dropClientsLocked(reg *serviceReg, list map[string]string) ([]*live, []chan struct{}) {
 	return d.selectLocked(func(l *live) bool {
+		if l.accountVerified {
+			return false
+		}
 		_, kept := list[l.remote]
 		return l.reg == reg && l.inv == nil && !kept
 	})
+}
+
+// closeAccountVerifiedClients closes every live same-account browser client session with 4401 (used on unbind).
+func (d *Daemon) closeAccountVerifiedClients() {
+	d.mu.Lock()
+	mine, waits := d.selectLocked(func(l *live) bool { return l.accountVerified })
+	d.mu.Unlock()
+	d.closeAndWait(mine, waits)
 }

@@ -73,10 +73,12 @@
         let paired = ServiceClient {
             id: "aaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
             noise_pub: "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY".into(),
+            account_verified: false,
         };
         let unlisted = ServiceClient {
             id: "bbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
             noise_pub: "YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI".into(),
+            account_verified: false,
         };
         phones.add_phone_for_test(&paired.id, &paired.noise_pub);
         let gate = PhoneGate::new();

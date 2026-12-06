@@ -105,6 +105,7 @@ fn the_client_and_pairing_forms_verify_exactly_as_the_vectors() {
             ServiceFrom::Client(ServiceClient {
                 id: c["id"].as_str().unwrap().into(),
                 noise_pub: c["noisePub"].as_str().unwrap().into(),
+                account_verified: false,
             })
         );
         assert_eq!(id.caller(), None, "a phone is not a member");
@@ -193,4 +194,67 @@ fn errors_name_the_rule_never_the_line() {
             "{shown}"
         );
     });
+}
+
+#[test]
+fn account_verified_client_line_parses_and_rejects_malformed_variants() {
+    let key = ServiceKey::from_bytes([0x5a; 32]);
+    let nd = [0x11; 32];
+    let ng = [0x22; 32];
+    let mesh = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let self_id = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let noise_pub = encode_key32(&[0x33; 32]);
+    let pin = ServicePin {
+        channel: PenChannel::Release,
+        key: &key,
+        name: "goat2",
+        nd,
+        ng,
+        mesh,
+        self_id,
+    };
+    let sign_line = |j: &str| -> Vec<u8> {
+        let label = format!("{}-svc/1 pen", pin.channel.proto());
+        let b: [u8; 32] = mac(pin.key, &label, &[&pin.nd, &pin.ng, j.as_bytes()])
+            .finalize()
+            .into_bytes()
+            .into();
+        format!("{j} {}\n", encode_key32(&b)).into_bytes()
+    };
+
+    let valid_j = format!(
+        r#"{{"v":1,"mesh":"{mesh}","self":"{self_id}","client":{{"id":"web-acct:0123456789abcdef","noisePub":"{noise_pub}","accountVerified":true}},"stream":"goat2"}}"#
+    );
+    let parsed = verify_service_identity(&sign_line(&valid_j), &pin).unwrap();
+    assert_eq!(
+        parsed.from,
+        ServiceFrom::Client(ServiceClient {
+            id: "web-acct:0123456789abcdef".into(),
+            noise_pub: noise_pub.clone(),
+            account_verified: true,
+        })
+    );
+
+    // Non-canonical variants must be rejected: accountVerified:false, regular base32 id with accountVerified:true,
+    // web-acct id without accountVerified:true, or uppercase hex in web-acct id.
+    for bad_j in [
+        format!(
+            r#"{{"v":1,"mesh":"{mesh}","self":"{self_id}","client":{{"id":"web-acct:0123456789abcdef","noisePub":"{noise_pub}","accountVerified":false}},"stream":"goat2"}}"#
+        ),
+        format!(
+            r#"{{"v":1,"mesh":"{mesh}","self":"{self_id}","client":{{"id":"cccccccccccccccccccccccccc","noisePub":"{noise_pub}","accountVerified":true}},"stream":"goat2"}}"#
+        ),
+        format!(
+            r#"{{"v":1,"mesh":"{mesh}","self":"{self_id}","client":{{"id":"web-acct:0123456789abcdef","noisePub":"{noise_pub}"}},"stream":"goat2"}}"#
+        ),
+        format!(
+            r#"{{"v":1,"mesh":"{mesh}","self":"{self_id}","client":{{"id":"web-acct:0123456789ABCDEF","noisePub":"{noise_pub}","accountVerified":true}},"stream":"goat2"}}"#
+        ),
+    ] {
+        assert_eq!(
+            verify_service_identity(&sign_line(&bad_j), &pin),
+            Err(ServiceLineError::NotCanonical),
+            "expected NotCanonical for {bad_j}"
+        );
+    }
 }

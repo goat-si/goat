@@ -26,11 +26,12 @@ pub struct ServiceCaller {
     pub name: String,
 }
 
-/// A listed client (a phone): the list entry in force at the commit.
+/// A listed client (a phone) or a same-account verified browser client admitted by local Pen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceClient {
     pub id: String,
     pub noise_pub: String,
+    pub account_verified: bool,
 }
 
 /// A pairing handshake on one of this registration's service invites: the initiator's static key and the
@@ -164,6 +165,17 @@ fn is_id(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || (b'2'..=b'7').contains(&c))
 }
 
+/// `"web-acct:"` followed by 16 lowercase hex characters: derived id for an account-verified browser client.
+fn is_web_acct_id(s: &str) -> bool {
+    let Some(hex) = s.strip_prefix("web-acct:") else {
+        return false;
+    };
+    hex.len() == 16
+        && hex
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
 /// 1 to 32 of `a-z 0-9 _ . -`, starting with a letter or digit (service.ts:25).
 fn is_node_name(s: &str) -> bool {
     let b = s.as_bytes();
@@ -196,10 +208,17 @@ fn canonical(i: &ServiceIdentity) -> String {
             c.node_id, c.sign_pub, c.noise_pub, c.name
         ),
         ServiceFrom::Client(c) => {
-            format!(
-                r#""client":{{"id":"{}","noisePub":"{}"}}"#,
-                c.id, c.noise_pub
-            )
+            if c.account_verified {
+                format!(
+                    r#""client":{{"id":"{}","noisePub":"{}","accountVerified":true}}"#,
+                    c.id, c.noise_pub
+                )
+            } else {
+                format!(
+                    r#""client":{{"id":"{}","noisePub":"{}"}}"#,
+                    c.id, c.noise_pub
+                )
+            }
         }
         ServiceFrom::Pairing(p) => format!(
             r#""pairing":{{"invite":"{}","noisePub":"{}","sas":"{}"}}"#,
@@ -221,7 +240,14 @@ fn valid_from(from: &ServiceFrom) -> bool {
                 && decode_key32(&c.noise_pub).is_some()
                 && is_node_name(&c.name)
         }
-        ServiceFrom::Client(c) => is_id(&c.id) && decode_key32(&c.noise_pub).is_some(),
+        ServiceFrom::Client(c) => {
+            let id_ok = if c.account_verified {
+                is_web_acct_id(&c.id)
+            } else {
+                is_id(&c.id)
+            };
+            id_ok && decode_key32(&c.noise_pub).is_some()
+        }
         ServiceFrom::Pairing(p) => {
             is_invite_id(&p.invite)
                 && decode_key32(&p.noise_pub).is_some()
@@ -265,9 +291,17 @@ pub fn verify_service_identity(
             name: s(c, "name")?,
         })
     } else if let Some(c) = object("client") {
+        let account_verified = match c.get("accountVerified") {
+            None => false,
+            Some(flag) => match flag.as_bool() {
+                Some(true) => true,
+                _ => return Err(ServiceLineError::NotCanonical),
+            },
+        };
         ServiceFrom::Client(ServiceClient {
             id: s(c, "id")?,
             noise_pub: s(c, "noisePub")?,
+            account_verified,
         })
     } else if let Some(p) = object("pairing") {
         ServiceFrom::Pairing(ServicePairing {

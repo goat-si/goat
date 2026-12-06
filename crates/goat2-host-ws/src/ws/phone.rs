@@ -205,23 +205,84 @@ impl Default for PhoneGate {
     }
 }
 
-/// Verifies a Pen `ServiceFrom::Client` delivery against this host's current phone list.
-/// Returns `None` (dropping and closing the stream) if the phone is not listed (for example,
-/// revoked locally while the Pen node has not yet accepted the updated client list).
+/// Whether a Pen `ServiceFrom::Client` delivery is admitted: either cryptographically verified by
+/// local Pen against this mesh's bound account (`account_verified == true`) or listed in [Phones].
+fn client_admitted(phones: &Phones, client: &ServiceClient) -> bool {
+    client.account_verified || phones.lists(&client.id, &client.noise_pub)
+}
+
+/// Authoritative `HostFrame::PhoneHello.phone_id` (`^[a-z2-7]{26}$`): paired phones already hold a
+/// 26-char lowercase base32 id; same-account verified browser clients (`web-acct:<16 hex>`) derive
+/// a deterministic 26-char lowercase RFC 4648 base32 id from their 32-byte Noise static key so
+/// `PhoneHello` always conforms to the strict `goat2-contracts` wire schema.
+fn phone_hello_id(client: &ServiceClient) -> String {
+    if !client.account_verified {
+        return client.id.clone();
+    }
+    const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+    let mut seed = [0u8; 16];
+    if let Some(key) = goat2_mesh::pen::decode_key32(&client.noise_pub) {
+        seed.copy_from_slice(&key[..16]);
+    } else {
+        for (idx, b) in client.id.bytes().enumerate() {
+            seed[idx % 16] ^= b;
+        }
+    }
+    // 16 bytes = 128 bits -> 26 base32 chars (26 * 5 = 130 bits, 2 zero pad bits).
+    let mut out = String::with_capacity(26);
+    let mut acc: u32 = 0;
+    let mut bits: u32 = 0;
+    for byte in seed {
+        acc = (acc << 8) | u32::from(byte);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            out.push(ALPHABET[((acc >> bits) & 0x1f) as usize] as char);
+        }
+    }
+    if bits > 0 {
+        out.push(ALPHABET[((acc << (5 - bits)) & 0x1f) as usize] as char);
+    }
+    out
+}
+
+/// Authoritative trust level and workspace scopes for an admitted client.
+/// Same-account verified browser clients receive owner workspace scopes (still gated by
+/// [phone_frame_allowed_for_scopes], keeping desktop-only control-plane ops blocked).
+fn client_session_grant(
+    phones: &Phones,
+    client: &ServiceClient,
+) -> Option<(goat2_contracts::PhoneTrustLevel, Vec<String>)> {
+    if client.account_verified {
+        return Some((
+            goat2_contracts::PhoneTrustLevel::Owner,
+            crate::phones::default_owner_scopes(),
+        ));
+    }
+    phones.session_grant(&client.id, &client.noise_pub)
+}
+
+/// Verifies a Pen `ServiceFrom::Client` delivery against this host's current phone list (or
+/// Pen's same-account cryptographic verification). Returns `None` (dropping and closing the stream)
+/// if the client is neither account-verified nor listed.
 pub fn accept_phone_delivery(
     phones: &Phones,
     client: ServiceClient,
     rest: Vec<u8>,
     stream: LiveStream,
 ) -> Option<(PeerIo, ServiceClient)> {
-    if !phones.lists(&client.id, &client.noise_pub) {
+    if !client_admitted(phones, &client) {
         tracing::info!(
             phone = %client.id,
             "phone stream refused: not a listed phone"
         );
         return None;
     }
-    tracing::info!(phone = %client.id, "phone stream accepted");
+    tracing::info!(
+        phone = %client.id,
+        account_verified = client.account_verified,
+        "phone stream accepted"
+    );
     Some((peer_io(rest, stream), client))
 }
 
@@ -255,6 +316,7 @@ impl axum::serve::Listener for PhoneListener {
         Ok(PhoneAddr(Arc::new(ServiceClient {
             id: String::new(),
             noise_pub: String::new(),
+            account_verified: false,
         })))
     }
 }
@@ -378,7 +440,7 @@ async fn require_paired_phone(
     else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    if !auth.phones.lists(&client.id, &client.noise_pub) {
+    if !client_admitted(&auth.phones, client) {
         return StatusCode::FORBIDDEN.into_response();
     }
     next.run(req).await
@@ -402,12 +464,12 @@ pub(super) struct PhoneSession {
     membership: watch::Receiver<u64>,
     gate: watch::Receiver<bool>,
     mobile_live_view: bool,
-    _guard: PhoneConnectionGuard,
+    _guard: Option<PhoneConnectionGuard>,
 }
 
-/// The phone is still listed in [Phones] and its Pen service session is still up.
+/// The client is still admitted (account-verified or listed in [Phones]) and its Pen service session is still up.
 fn still_active(gate: &watch::Receiver<bool>, phones: &Phones, client: &ServiceClient) -> bool {
-    !*gate.borrow() && phones.lists(&client.id, &client.noise_pub)
+    !*gate.borrow() && client_admitted(phones, client)
 }
 
 impl PhoneSession {
@@ -416,10 +478,7 @@ impl PhoneSession {
         if *self.gate.borrow() {
             return false;
         }
-        let Some((_trust_level, scopes)) = self
-            .phones
-            .session_grant(&self.client.id, &self.client.noise_pub)
-        else {
+        let Some((_trust_level, scopes)) = client_session_grant(&self.phones, &self.client) else {
             return false;
         };
         if matches!(
@@ -468,7 +527,7 @@ impl PhoneSession {
                     }
                 }
                 res = self.membership.changed() => {
-                    if res.is_err() || !self.phones.lists(&self.client.id, &self.client.noise_pub) {
+                    if res.is_err() || !client_admitted(&self.phones, &self.client) {
                         tracing::info!(phone = %self.client.id, "phone revoked: closing phone stream");
                         return;
                     }
@@ -502,7 +561,7 @@ async fn upgrade(
         );
         return StatusCode::FORBIDDEN.into_response();
     }
-    if !app.phones.lists(&client.id, &client.noise_pub) {
+    if !client_admitted(&app.phones, &client) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let Some((environment_id, label)) = crate::phone_pairing::phone_machine(app.host.as_ref())
@@ -535,12 +594,16 @@ async fn phone_connection(
         let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
         return;
     }
-    let Some(guard) = app.phones.connect(&client.id, &client.noise_pub) else {
-        let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
-        return;
+    let guard = if client.account_verified {
+        None
+    } else {
+        let Some(guard) = app.phones.connect(&client.id, &client.noise_pub) else {
+            let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
+            return;
+        };
+        Some(guard)
     };
-    let Some((trust_level, scopes)) = app.phones.session_grant(&client.id, &client.noise_pub)
-    else {
+    let Some((trust_level, scopes)) = client_session_grant(&app.phones, &client) else {
         let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
         return;
     };
@@ -566,7 +629,7 @@ async fn phone_connection(
         ),
         environment_id,
         label,
-        phone_id: client.id.clone(),
+        phone_id: phone_hello_id(&client),
         trust_level: Some(trust_level),
         scopes: Some(scopes),
     };
@@ -607,7 +670,7 @@ fn spawn_phone_cancel_watcher(
 ) -> (watch::Receiver<bool>, tokio::task::JoinHandle<()>) {
     let mut gate_rx = gate.subscribe();
     let mut membership_rx = phones.watch_membership();
-    let initially_cancelled = *gate_rx.borrow() || !phones.lists(&client.id, &client.noise_pub);
+    let initially_cancelled = *gate_rx.borrow() || !client_admitted(&phones, &client);
     let (cancel_tx, cancel_rx) = watch::channel(initially_cancelled);
     let task = tokio::spawn(async move {
         if initially_cancelled {
@@ -622,7 +685,7 @@ fn spawn_phone_cancel_watcher(
                     }
                 }
                 res = membership_rx.changed() => {
-                    if res.is_err() || !phones.lists(&client.id, &client.noise_pub) {
+                    if res.is_err() || !client_admitted(&phones, &client) {
                         let _ = cancel_tx.send(true);
                         return;
                     }
@@ -642,7 +705,7 @@ async fn phone_speech_upgrade(
     if app.gate.is_closed() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    if !app.phones.lists(&client.id, &client.noise_pub) {
+    if !client_admitted(&app.phones, &client) {
         return StatusCode::FORBIDDEN.into_response();
     }
     if !crate::speech::is_valid_session_id(&session_id) {
@@ -705,9 +768,14 @@ async fn phone_speech_upgrade(
                 let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
                 return;
             }
-            let Some(_phone_guard) = phones.connect(&client.id, &client.noise_pub) else {
-                let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
-                return;
+            let _phone_guard = if client.account_verified {
+                None
+            } else {
+                let Some(guard) = phones.connect(&client.id, &client.noise_pub) else {
+                    let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
+                    return;
+                };
+                Some(guard)
             };
             let Some(backend) = service.current_backend() else {
                 let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
@@ -2409,6 +2477,7 @@ mod tests {
         let client = Arc::new(ServiceClient {
             id: paired_id,
             noise_pub: noise_pub.to_owned(),
+            account_verified: false,
         });
 
         let tmp = tempfile::tempdir().unwrap();
@@ -2508,5 +2577,212 @@ mod tests {
 
         drop(guards);
         srv.abort();
+    }
+
+    #[tokio::test]
+    async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_returns_403() {
+        use axum::http::header::{CONNECTION, SEC_WEBSOCKET_KEY, SEC_WEBSOCKET_VERSION, UPGRADE};
+        use futures_util::StreamExt as _;
+
+        struct AccountWsHost {
+            store: Arc<dyn crate::store::ThreadStore>,
+            cards_tx: tokio::sync::broadcast::Sender<crate::api::CardUpdate>,
+            thread_tx: tokio::sync::broadcast::Sender<crate::api::ThreadLive>,
+        }
+
+        #[async_trait::async_trait]
+        impl WsHost for AccountWsHost {
+            fn ui_token(&self) -> String {
+                "tok".into()
+            }
+            fn this_machine(&self) -> Option<goat2_contracts::MachineRef> {
+                Some(goat2_contracts::MachineRef {
+                    node_id: "bta2tvttcvlybk73uxfzckcji4".into(),
+                    name: "mbp-hub".into(),
+                })
+            }
+            fn store(&self) -> Arc<dyn crate::store::ThreadStore> {
+                self.store.clone()
+            }
+            fn bots(&self) -> Vec<goat2_contracts::BotProfile> {
+                Vec::new()
+            }
+            fn watch_cards(&self) -> tokio::sync::broadcast::Receiver<crate::api::CardUpdate> {
+                self.cards_tx.subscribe()
+            }
+            fn watch_thread(
+                &self,
+                _id: &goat2_contracts::ThreadId,
+            ) -> (
+                tokio::sync::broadcast::Receiver<crate::api::ThreadLive>,
+                Vec<crate::api::StreamingItem>,
+            ) {
+                (self.thread_tx.subscribe(), Vec::new())
+            }
+            fn live_streams(
+                &self,
+                _id: &goat2_contracts::ThreadId,
+                _streams: &[u64],
+            ) -> std::collections::HashSet<u64> {
+                std::collections::HashSet::new()
+            }
+            fn running_items(
+                &self,
+                _id: &goat2_contracts::ThreadId,
+            ) -> Vec<Arc<goat2_contracts::TurnItem>> {
+                Vec::new()
+            }
+            fn item_is_running(
+                &self,
+                _id: &goat2_contracts::ThreadId,
+                _item: &Arc<goat2_contracts::TurnItem>,
+            ) -> bool {
+                false
+            }
+            async fn command(&self, _command: crate::api::Command) -> crate::api::CommandReply {
+                Err(crate::api::command_error(
+                    crate::api::Reason::NotAvailable,
+                    "unused",
+                ))
+            }
+        }
+
+        let phones = Arc::new(Phones::in_memory());
+        let tmp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn crate::store::ThreadStore> = Arc::new(
+            crate::store::LaneAStore::open_unsynced(tmp.path())
+                .unwrap()
+                .0,
+        );
+        let (cards_tx, _) = tokio::sync::broadcast::channel(4);
+        let (thread_tx, _) = tokio::sync::broadcast::channel(4);
+        let host: Arc<dyn WsHost> = Arc::new(AccountWsHost {
+            store,
+            cards_tx,
+            thread_tx,
+        });
+        let gate = PhoneGate::new();
+
+        // 1. Unlisted client with account_verified=false is rejected with 403 Forbidden.
+        let unlisted = Arc::new(ServiceClient {
+            id: "bbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            noise_pub: "YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI".into(),
+            account_verified: false,
+        });
+        assert!(!still_active(&gate.subscribe(), &phones, &unlisted));
+        let unlisted_router = phone_router(
+            host.clone(),
+            phones.clone(),
+            gate.clone(),
+            WsOptions::default(),
+        )
+        .layer(axum::middleware::from_fn({
+            let client = unlisted.clone();
+            move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+                let client = client.clone();
+                async move {
+                    req.extensions_mut().insert(ConnectInfo(PhoneAddr(client)));
+                    next.run(req).await
+                }
+            }
+        }));
+        let unlisted_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let unlisted_addr = unlisted_listener.local_addr().unwrap();
+        let unlisted_srv = tokio::spawn(async move {
+            let _ = axum::serve(unlisted_listener, unlisted_router).await;
+        });
+        let resp = reqwest::Client::new()
+            .get(format!("http://{unlisted_addr}/ws"))
+            .header(CONNECTION, "Upgrade")
+            .header(UPGRADE, "websocket")
+            .header(SEC_WEBSOCKET_VERSION, "13")
+            .header(SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ==")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
+        unlisted_srv.abort();
+
+        // 2. Same-account verified browser client (unlisted in Phones) is admitted on /ws with Owner scopes.
+        let verified = Arc::new(ServiceClient {
+            id: "web-acct:0123456789abcdef".into(),
+            noise_pub: "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE".into(),
+            account_verified: true,
+        });
+        assert!(still_active(&gate.subscribe(), &phones, &verified));
+        let session = PhoneSession {
+            client: verified.clone(),
+            phones: phones.clone(),
+            membership: phones.watch_membership(),
+            gate: gate.subscribe(),
+            mobile_live_view: false,
+            _guard: None,
+        };
+        assert!(session.is_still_active());
+        let allowed_frame: ClientFrame =
+            serde_json::from_value(json!({ "type": "subscribe_cards", "subId": "c1" })).unwrap();
+        let denied_frame: ClientFrame = serde_json::from_value(json!({
+            "type": "create_phone_invite",
+            "reqId": "r1",
+            "clientRequestId": "c1"
+        }))
+        .unwrap();
+        assert!(session.frame_allowed(&allowed_frame));
+        assert!(!session.frame_allowed(&denied_frame));
+
+        let verified_router = phone_router(host, phones, gate, WsOptions::default()).layer(
+            axum::middleware::from_fn({
+                let client = verified.clone();
+                move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+                    let client = client.clone();
+                    async move {
+                        req.extensions_mut().insert(ConnectInfo(PhoneAddr(client)));
+                        next.run(req).await
+                    }
+                }
+            }),
+        );
+        let verified_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let verified_addr = verified_listener.local_addr().unwrap();
+        let verified_srv = tokio::spawn(async move {
+            let _ = axum::serve(verified_listener, verified_router).await;
+        });
+
+        let (mut ws_stream, upgrade_resp) =
+            tokio_tungstenite::connect_async(format!("ws://{verified_addr}/ws"))
+                .await
+                .expect("account_verified client must be admitted on /ws");
+        assert_eq!(
+            upgrade_resp.status(),
+            axum::http::StatusCode::SWITCHING_PROTOCOLS
+        );
+        let first = ws_stream
+            .next()
+            .await
+            .expect("expected PhoneHello frame")
+            .expect("valid ws frame");
+        let text = first.into_text().expect("text PhoneHello");
+        let hello: HostFrame = serde_json::from_str(&text).expect("decode PhoneHello");
+        match hello {
+            HostFrame::PhoneHello {
+                phone_id,
+                trust_level,
+                scopes,
+                ..
+            } => {
+                assert_eq!(phone_id.len(), 26);
+                assert!(
+                    phone_id
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b)),
+                    "phone_id must satisfy ^[a-z2-7]{{26}}$, got {phone_id}"
+                );
+                assert_eq!(trust_level, Some(goat2_contracts::PhoneTrustLevel::Owner));
+                assert_eq!(scopes, Some(crate::phones::default_owner_scopes()));
+            }
+            other => panic!("expected PhoneHello, got {other:?}"),
+        }
+        let _ = ws_stream.close(None).await;
+        verified_srv.abort();
     }
 }

@@ -138,6 +138,7 @@ async fn a_client_delivery_arrives_as_a_client_under_its_own_cap() {
         ServiceFrom::Client(ServiceClient {
             id: node('a'),
             noise_pub: KEY_PUB.into(),
+            account_verified: false,
         })
     );
     assert_eq!(d.identity.caller(), None);

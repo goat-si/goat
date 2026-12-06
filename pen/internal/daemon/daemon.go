@@ -343,6 +343,10 @@ type live struct {
 	// the close owner.
 	inv  *serviceInvite
 	slot *phoneSlot
+	// accountVerified marks a same-account browser client admitted via a login.Assertion in message 1
+	// (not listed in reg.clients); clientID is its derived "web-acct:<16 hex>" identifier.
+	accountVerified bool
+	clientID        string
 	// gate orders a client delivery's commit and identity line before its close; closing, closed and conn are
 	// guarded by d.mu (clients.go).
 	gate    sync.Mutex

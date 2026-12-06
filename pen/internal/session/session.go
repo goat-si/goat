@@ -16,6 +16,7 @@ import (
 
 	"github.com/flynn/noise"
 	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/login"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/state"
 	"github.com/goat-si/goat/apps/pen/internal/wire"
@@ -37,7 +38,7 @@ const (
 	// HandshakeTimeout bounds a handshake from first message to key confirmation.
 	HandshakeTimeout = 10 * time.Second
 	maxFirstMessage  = 4096
-	maxPayload       = 256
+	maxPayload       = 2048
 )
 
 var suite = noise.NewCipherSuite(noise.DH25519, noise.CipherChaChaPoly, noise.HashBLAKE2s)
@@ -57,6 +58,9 @@ type Payload struct {
 	// Refusal 1 asks the responder to explain a refusal it can explain (Refusal) in message 2 (contract v1.8). A
 	// responder older than v1.8 ignores the member and refuses as before.
 	Refusal int `json:"refusal,omitempty"`
+	// Assertion carries an optional login service assertion proving the initiator's Noise static key belongs to
+	// the same cloud account this host is bound to (zero-QR browser workspace admission).
+	Assertion *login.Assertion `json:"assertion,omitempty"`
 }
 
 // EncodePayload renders a payload as one JSON line.
@@ -67,7 +71,7 @@ func EncodePayload(p any) ([]byte, error) {
 	}
 	b = append(b, '\n')
 	if len(b) > maxPayload {
-		return nil, errors.New("session: handshake payload over 256 bytes")
+		return nil, fmt.Errorf("session: handshake payload over %d bytes", maxPayload)
 	}
 	return b, nil
 }

@@ -94,7 +94,7 @@ func buildServiceVector(t *testing.T) serviceVector {
 	}
 	js := string(j)
 	client := vectorClient{ID: "dddddddddddddddddddddddddd", NoisePub: strictB64.EncodeToString(fill(0x66))}
-	cj, err := clientIdentityLine(meshID, self, client.ID, client.NoisePub, name)
+	cj, err := clientIdentityLine(meshID, self, client.ID, client.NoisePub, name, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestServiceVectors(t *testing.T) {
 		{want.Mesh, want.Self, want.Client.ID, want.Client.NoisePub + "=", "goat"},
 		{want.Mesh, want.Self, want.Client.ID, want.Client.NoisePub, "pen"},
 	} {
-		if _, err := clientIdentityLine(bad[0], bad[1], bad[2], bad[3], bad[4]); err == nil {
+		if _, err := clientIdentityLine(bad[0], bad[1], bad[2], bad[3], bad[4], false); err == nil {
 			t.Fatalf("client line rendered for %q", bad)
 		}
 	}

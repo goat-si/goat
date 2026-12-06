@@ -348,6 +348,9 @@ func (d *Daemon) bindAccountAndApply(ctx context.Context, acct *mesh.Account, lo
 	} else if acct != nil {
 		d.syncLocalAccountFromBinding(acct)
 	}
+	if acct == nil {
+		d.closeAccountVerifiedClients()
+	}
 	d.viewChanged()
 	return d.pushAll(ctx), nil
 }
