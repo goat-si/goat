@@ -91,6 +91,63 @@ export const KNOWN_OPS: ReadonlySet<string> = new Set([...EFFECTING_OPS, ...READ
 
 const MAX_SELECT_VALUES = 64;
 const DEFAULT_WAIT_FOR_TIMEOUT_MS = 15_000;
+const SCROLL_WHEEL_TIMEOUT_MS = 1_500;
+const DEFAULT_DRAG_MIN_STEPS = 8;
+const DEFAULT_DRAG_MAX_STEPS = 24;
+const DEFAULT_DRAG_STEP_SPACING_PX = 12;
+const MAX_DRAG_POINTS = 64;
+
+interface ScrollFallbackPort {
+  scrollAtPoint?(
+    ref: AgentTabRef,
+    input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number },
+  ): Promise<{ readonly scrolled: boolean } | { readonly kind: "refused"; readonly reason: string }>;
+}
+
+function parsePointArray(raw: unknown): ReadonlyArray<{ readonly x: number; readonly y: number }> | null {
+  if (!Array.isArray(raw) || raw.length < 2 || raw.length > MAX_DRAG_POINTS) return null;
+  const out: Array<{ readonly x: number; readonly y: number }> = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) return null;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec["x"] !== "number" || !Number.isFinite(rec["x"]) || typeof rec["y"] !== "number" || !Number.isFinite(rec["y"])) {
+      return null;
+    }
+    out.push({ x: rec["x"], y: rec["y"] });
+  }
+  return out;
+}
+
+function interpolateDragSegment(
+  start: { readonly x: number; readonly y: number },
+  end: { readonly x: number; readonly y: number },
+  requestedSteps: number | undefined,
+): Array<{ readonly x: number; readonly y: number }> {
+  const dist = Math.hypot(end.x - start.x, end.y - start.y);
+  const count =
+    requestedSteps ??
+    Math.max(DEFAULT_DRAG_MIN_STEPS, Math.min(DEFAULT_DRAG_MAX_STEPS, Math.ceil(dist / DEFAULT_DRAG_STEP_SPACING_PX)));
+  const out: Array<{ readonly x: number; readonly y: number }> = [start];
+  for (let step = 1; step <= count; step += 1) {
+    const frac = step / count;
+    out.push({ x: Math.round(start.x + (end.x - start.x) * frac), y: Math.round(start.y + (end.y - start.y) * frac) });
+  }
+  return out;
+}
+
+async function raceWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<{ readonly timedOut: false; readonly value: T } | { readonly timedOut: true }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise.then((value) => ({ timedOut: false as const, value })),
+      new Promise<{ readonly timedOut: true }>((resolve) => {
+        timer = setTimeout(() => resolve({ timedOut: true }), Math.max(1, timeoutMs));
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 const MODIFIER_BITS: Readonly<Record<string, number>> = {
   alt: 1,
@@ -509,19 +566,28 @@ export async function serveExtendedTabOp(input: {
     case "press_key": {
       const key = request["key"];
       const modifiers = parseModifiers(request["modifiers"]);
-      if (typeof key !== "string" || key.length === 0 || key.length > 64 || modifiers === null) {
+      const rawTarget = request["target"];
+      const target = rawTarget === undefined ? undefined : parseTarget(rawTarget);
+      if (typeof key !== "string" || key.length === 0 || key.length > 64 || modifiers === null || (rawTarget !== undefined && !target)) {
         return refused("params_not_allowed");
       }
-      const before = await captureActionSnapshot(port, tabRef, { deadline, now });
+      const targetNodeForVerify = target?.kind === "ref" ? target.elementRef.backendNodeId : undefined;
+      const before = await captureActionSnapshot(port, tabRef, { ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}), deadline, now });
       const desc = keyDescriptor(key, modifiers);
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
+        if (target) {
+          const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "c0"), steps);
+          if ("kind" in pt) return pt;
+          const clicked = await clickAt(lease, pt, { button: "left", count: 1, modifiers: 0, id, stepPrefix: "c" }, steps);
+          if (clicked.kind !== "ok") return clicked;
+        }
         const downParams: Record<string, unknown> = {
           type: "keyDown",
           key: desc.key,
           modifiers,
           ...(desc.code !== undefined ? { code: desc.code } : {}),
-          ...(desc.vk !== undefined ? { windowsVirtualKeyCode: desc.vk } : {}),
+          ...(desc.vk !== undefined ? { windowsVirtualKeyCode: desc.vk, nativeVirtualKeyCode: desc.vk } : {}),
           ...(desc.text !== undefined ? { text: desc.text, unmodifiedText: desc.text } : {}),
         };
         const down = await sendEffectStep(lease, "Input.dispatchKeyEvent", downParams, id, steps);
@@ -531,23 +597,27 @@ export async function serveExtendedTabOp(input: {
           key: desc.key,
           modifiers,
           ...(desc.code !== undefined ? { code: desc.code } : {}),
-          ...(desc.vk !== undefined ? { windowsVirtualKeyCode: desc.vk } : {}),
+          ...(desc.vk !== undefined ? { windowsVirtualKeyCode: desc.vk, nativeVirtualKeyCode: desc.vk } : {}),
         };
         const up = await sendEffectStep(lease, "Input.dispatchKeyEvent", upParams, stepRequestId(id, "up"), steps);
         if ("kind" in up) return up;
         return receiptToOutcome(down.receipt);
       });
       if (outcome.kind !== "ok" || !before) return outcome;
-      const after = await captureActionSnapshot(port, tabRef, { deadline, now });
+      const after = await captureActionSnapshot(port, tabRef, { ...(targetNodeForVerify !== undefined ? { targetBackendNodeId: targetNodeForVerify } : {}), deadline, now });
       return attachVerification(outcome, classifyBrowserActionOutcome("press_key", before, after));
     }
     case "scroll": {
       const deltaX = request["deltaX"] ?? 0;
       const deltaY = request["deltaY"] ?? 0;
       const rawTarget = request["target"];
+      const rawX = request["x"];
+      const rawY = request["y"];
+      const hasCoords = rawX !== undefined || rawY !== undefined;
       const target = rawTarget === undefined ? undefined : parseTarget(rawTarget);
       if (
         (rawTarget !== undefined && !target) ||
+        (hasCoords && (typeof rawX !== "number" || !Number.isFinite(rawX) || typeof rawY !== "number" || !Number.isFinite(rawY))) ||
         typeof deltaX !== "number" ||
         !Number.isFinite(deltaX) ||
         typeof deltaY !== "number" ||
@@ -563,6 +633,8 @@ export async function serveExtendedTabOp(input: {
           const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "s0"), steps);
           if ("kind" in pt) return pt;
           point = pt;
+        } else if (typeof rawX === "number" && typeof rawY === "number") {
+          point = toCssPoint(port, tabRef, { x: rawX, y: rawY });
         } else {
           const metrics = await lease.send("Page.getLayoutMetrics", {});
           if (!isRefusal(metrics)) {
@@ -572,16 +644,44 @@ export async function serveExtendedTabOp(input: {
             point = { x: Math.round(w / 2), y: Math.round(h / 2) };
           }
         }
-        const wheel = await sendEffectStep(
-          lease,
-          "Input.dispatchMouseEvent",
-          { type: "mouseWheel", x: point.x, y: point.y, deltaX, deltaY },
-          id,
-          steps,
+        const wheelBudget = Math.min(SCROLL_WHEEL_TIMEOUT_MS, Math.max(50, deadline - now()));
+        const raced = await raceWithTimeout(
+          sendEffectStep(
+            lease,
+            "Input.dispatchMouseEvent",
+            { type: "mouseWheel", x: point.x, y: point.y, deltaX, deltaY },
+            id,
+            steps,
+          ),
+          wheelBudget,
         );
-        const outcome = "kind" in wheel ? wheel : receiptToOutcome(wheel.receipt);
+        const scrollFallbackPort = port as AutomationPort & ScrollFallbackPort;
+        let outcome: ScreenTabOutcome;
+        let usedFallback = false;
+        if (raced.timedOut) {
+          if (typeof scrollFallbackPort.scrollAtPoint === "function") {
+            const fb = await scrollFallbackPort.scrollAtPoint(tabRef, { x: point.x, y: point.y, deltaX, deltaY });
+            if ("kind" in fb) return refused(fb.reason);
+            usedFallback = true;
+            outcome = { kind: "ok", value: { ok: true, fallback: "scrollBy" } };
+          } else {
+            return { kind: "unknown", reason: "lost_channel" };
+          }
+        } else {
+          const wheel = raced.value;
+          outcome = "kind" in wheel ? wheel : receiptToOutcome(wheel.receipt);
+        }
         if (outcome.kind !== "ok" || !before) return outcome;
-        const after = await captureActionSnapshot(port, tabRef, { lease, readScroll: true, deadline, now });
+        let after = await captureActionSnapshot(port, tabRef, { lease, readScroll: true, deadline, now });
+        const moved =
+          after != null &&
+          before.scrollX !== undefined && before.scrollY !== undefined &&
+          after.scrollX !== undefined && after.scrollY !== undefined &&
+          (after.scrollX !== before.scrollX || after.scrollY !== before.scrollY);
+        if (!usedFallback && !moved && (deltaX !== 0 || deltaY !== 0) && typeof scrollFallbackPort.scrollAtPoint === "function") {
+          const fb = await scrollFallbackPort.scrollAtPoint(tabRef, { x: point.x, y: point.y, deltaX, deltaY });
+          if (!("kind" in fb)) after = await captureActionSnapshot(port, tabRef, { lease, readScroll: true, deadline, now });
+        }
         return attachVerification(outcome, classifyBrowserActionOutcome("scroll", before, after));
       });
     }
@@ -631,42 +731,48 @@ export async function serveExtendedTabOp(input: {
       return attachVerification(outcome, classifyBrowserActionOutcome("set_value", before, after));
     }
     case "drag": {
-      const from = parseTarget(request["from"]);
-      const to = parseTarget(request["to"]);
-      if (!from || !to) return refused("params_not_allowed");
+      const rawPath = request["path"];
+      const rawSteps = request["steps"];
+      const requestedSteps =
+        rawSteps === undefined
+          ? undefined
+          : typeof rawSteps === "number" && Number.isSafeInteger(rawSteps) && rawSteps >= 1 && rawSteps <= MAX_DRAG_POINTS
+            ? rawSteps
+            : null;
+      if (requestedSteps === null) return refused("params_not_allowed");
+      const explicitPath = rawPath === undefined ? undefined : parsePointArray(rawPath);
+      if (rawPath !== undefined && !explicitPath) return refused("params_not_allowed");
+      const from = explicitPath ? undefined : parseTarget(request["from"]);
+      const to = explicitPath ? undefined : parseTarget(request["to"]);
+      if (!explicitPath && (!from || !to)) return refused("params_not_allowed");
       const before = await captureActionSnapshot(port, tabRef, { deadline, now });
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
-        const start = await resolveTargetPoint(port, lease, tabRef, from, stepRequestId(id, "f0"), steps);
-        if ("kind" in start) return start;
-        const end = await resolveTargetPoint(port, lease, tabRef, to, stepRequestId(id, "t0"), steps);
-        if ("kind" in end) return end;
-        const m0 = await sendEffectStep(lease, "Input.dispatchMouseEvent", { type: "mouseMoved", x: start.x, y: start.y }, stepRequestId(id, "m0"), steps);
+        let waypoints: Array<{ readonly x: number; readonly y: number }>;
+        if (explicitPath) {
+          const scaled = explicitPath.map((pt) => toCssPoint(port, tabRef, pt));
+          waypoints = scaled.length === 2 && scaled[0] && scaled[1] ? interpolateDragSegment(scaled[0], scaled[1], requestedSteps) : scaled;
+        } else {
+          const start = await resolveTargetPoint(port, lease, tabRef, from as ScreenTabTarget, stepRequestId(id, "f0"), steps);
+          if ("kind" in start) return start;
+          const end = await resolveTargetPoint(port, lease, tabRef, to as ScreenTabTarget, stepRequestId(id, "t0"), steps);
+          if ("kind" in end) return end;
+          waypoints = interpolateDragSegment(start, end, requestedSteps);
+        }
+        const first = waypoints[0];
+        const last = waypoints[waypoints.length - 1];
+        if (!first || !last) return refused("params_not_allowed");
+        const m0 = await sendEffectStep(lease, "Input.dispatchMouseEvent", { type: "mouseMoved", x: first.x, y: first.y }, stepRequestId(id, "m0"), steps);
         if ("kind" in m0) return m0;
-        const p0 = await sendEffectStep(
-          lease,
-          "Input.dispatchMouseEvent",
-          { type: "mousePressed", x: start.x, y: start.y, button: "left", clickCount: 1 },
-          stepRequestId(id, "p0"),
-          steps,
-        );
+        const p0 = await sendEffectStep(lease, "Input.dispatchMouseEvent", { type: "mousePressed", x: first.x, y: first.y, button: "left", clickCount: 1 }, stepRequestId(id, "p0"), steps);
         if ("kind" in p0) return p0;
-        for (let step = 1; step <= 3; step += 1) {
-          const frac = step / 4;
-          const x = Math.round(start.x + (end.x - start.x) * frac);
-          const y = Math.round(start.y + (end.y - start.y) * frac);
-          const mid = await sendEffectStep(lease, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y, buttons: 1 }, stepRequestId(id, `i${step}`), steps);
+        for (let idx = 1; idx < waypoints.length; idx += 1) {
+          const wp = waypoints[idx];
+          if (!wp) continue;
+          const mid = await sendEffectStep(lease, "Input.dispatchMouseEvent", { type: "mouseMoved", x: wp.x, y: wp.y, buttons: 1 }, stepRequestId(id, `i${idx}`), steps);
           if ("kind" in mid) return mid;
         }
-        const mt = await sendEffectStep(lease, "Input.dispatchMouseEvent", { type: "mouseMoved", x: end.x, y: end.y, buttons: 1 }, stepRequestId(id, "mt"), steps);
-        if ("kind" in mt) return mt;
-        const rel = await sendEffectStep(
-          lease,
-          "Input.dispatchMouseEvent",
-          { type: "mouseReleased", x: end.x, y: end.y, button: "left", clickCount: 1 },
-          id,
-          steps,
-        );
+        const rel = await sendEffectStep(lease, "Input.dispatchMouseEvent", { type: "mouseReleased", x: last.x, y: last.y, button: "left", clickCount: 1 }, id, steps);
         return "kind" in rel ? rel : receiptToOutcome(rel.receipt);
       });
       if (outcome.kind !== "ok" || !before) return outcome;

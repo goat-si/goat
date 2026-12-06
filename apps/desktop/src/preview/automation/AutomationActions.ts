@@ -231,28 +231,9 @@ function mapDomStatus(
   return refusal("unavailable", "The page action could not be completed; try again.");
 }
 
-export function createAutomationActions(ctx: ActionContext): Pick<
-  AutomationPort,
-  | "capture"
-  | "capturePng"
-  | "captureLiveFrame"
-  | "listTabs"
-  | "selectTab"
-  | "claimTab"
-  | "keepTab"
-  | "tabStatus"
-  | "querySelector"
-  | "selectOption"
-  | "selectText"
-  | "uploadFiles"
-  | "evaluate"
-  | "fetchInTab"
-  | "matchElementValue"
-  | "actionProbe"
-  | "fillSecret"
-  | "fillLogin"
-  | "fillCard"
-> {
+export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort, "capture" | "capturePng" | "captureLiveFrame" | "listTabs" | "selectTab" | "claimTab" | "keepTab" | "tabStatus" | "querySelector" | "selectOption" | "selectText" | "uploadFiles" | "evaluate" | "fetchInTab" | "matchElementValue" | "actionProbe" | "fillSecret" | "fillLogin" | "fillCard"> & {
+  scrollAtPoint(ref: AgentTabRef, input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number }): Promise<{ readonly scrolled: boolean } | AutomationRefusal>;
+} {
   const refreshSecrets = async (ref: AgentTabRef): Promise<AutomationRefusal | null> => {
     const sources = await ctx.tabs.observeSources(ref.tabId);
     if (sources === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
@@ -984,12 +965,18 @@ export function createAutomationActions(ctx: ActionContext): Pick<
         const probed = await ctx.tabs.probeElementState(ref.tabId, options.backendNodeId);
         if (probed !== null && typeof probed === "object") target = probed;
       }
-      return {
-        urlHash,
-        surfaceGeneration: checked.tab.surfaceGeneration,
-        navPhase,
-        ...(target !== undefined ? { target } : {}),
-      };
+      const dialogOpen = options?.readDialog && ctx.tabs.hasOpenDialog ? ctx.tabs.hasOpenDialog(ref.tabId) : undefined;
+      return { urlHash, surfaceGeneration: checked.tab.surfaceGeneration, navPhase, ...(dialogOpen !== undefined ? { dialogOpen } : {}), ...(target !== undefined ? { target } : {}) };
+    },
+    async scrollAtPoint(ref, input) {
+      const checked = ctx.live(ref);
+      if ("kind" in checked) return checked;
+      if (!ctx.tabs.scrollByAt) return refusal("unavailable", "Fallback scroll is not wired on this desktop build.");
+      const status = await ctx.tabs.scrollByAt(ref.tabId, input);
+      if (status === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
+      if (status === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
+      if (status !== "ok") return refusal("unavailable", "Fallback scroll failed; try again.");
+      return { scrolled: true };
     },
 
     ...createSecretFillActions(ctx),

@@ -23,7 +23,7 @@
 // scrubbed, masked) and admits through the thread's delivery session.
 // Not yet (refused method_not_allowed until their slice): capture / fillSecret / requestHandoff (I4).
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
-import type { RemoteInputEcho } from "../Input.ts";
+import { agentInputOptionsForCdp, type AgentInputInjectionOptions, type RemoteInputEcho } from "../Input.ts";
 import type { RedactedCaptureOptions } from "../Screencast.ts";
 import type { DomElementProbe, DomFetchError, DomFetchOk, DomFillOutcome } from "./AutomationDomHelpers.ts";
 import { createDocIdentityReader, createSecretFence, filterDraftElements } from "./AutomationSecretFence.ts";
@@ -111,96 +111,33 @@ export interface AutomationTabSource {
   state(runtimeTabId: string): DesktopPreviewTabState | null;
   subscribe(listener: (runtimeTabId: string, state: DesktopPreviewTabState) => void): () => void;
   noteRemoteInput?(runtimeTabId: string, echo: RemoteInputEcho): ((succeeded: boolean) => void) | void;
+  withAgentInputInjection?<T>(runtimeTabId: string, run: () => Promise<T>, options?: AgentInputInjectionOptions): Promise<T>;
+  isIncidentalHumanInput?(runtimeTabId: string): boolean;
+  dispatchDirectInput?(runtimeTabId: string, method: string, params: Record<string, unknown>): Promise<boolean>;
+  answerJavaScriptDialog?(runtimeTabId: string, answer: { readonly accept: boolean; readonly promptText?: string }): boolean;
+  hasOpenDialog?(runtimeTabId: string): boolean;
+  observedDialog?(runtimeTabId: string): { readonly type: "alert" | "confirm" | "prompt" | "beforeunload"; readonly message: string } | null;
+  scrollByAt?(runtimeTabId: string, input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number }): Promise<"ok" | "devtools_open" | "unavailable" | null>;
   /** deadlineAt: throw DispatchExpiredError instead of acting once it has passed (checked right before acting). */
   navigate(runtimeTabId: string, url: string, deadlineAt?: number): Promise<void>;
   goBack(runtimeTabId: string, deadlineAt?: number): Promise<void>;
   goForward(runtimeTabId: string, deadlineAt?: number): Promise<void>;
   /** Redacted PNG/JPEG capture through CaptureRedaction (in-memory, no disk write). */
-  captureRedactedPng?(
-    runtimeTabId: string,
-    options?: RedactedCaptureOptions,
-  ): Promise<
-    | {
-        readonly png: Uint8Array;
-        readonly width: number;
-        readonly height: number;
-        readonly cssWidth?: number;
-        readonly cssHeight?: number;
-        readonly mimeType?: "image/png" | "image/jpeg";
-      }
-    | "devtools_open"
-    | "redaction_refused"
-    | "capture_timeout"
-    | "capture_surface_unavailable"
-    | "unavailable"
-    | null
-  >;
+  captureRedactedPng?(runtimeTabId: string, options?: RedactedCaptureOptions): Promise<{ readonly png: Uint8Array; readonly width: number; readonly height: number; readonly cssWidth?: number; readonly cssHeight?: number; readonly mimeType?: "image/png" | "image/jpeg" } | "devtools_open" | "redaction_refused" | "capture_timeout" | "capture_surface_unavailable" | "unavailable" | null>;
   /** Safe internal DOM/action helpers gated by Manager.sessionFor. */
-  querySelector?(
-    runtimeTabId: string,
-    selector: string,
-  ): Promise<{ readonly backendNodeId: number | null } | "devtools_open" | "unavailable" | null>;
-  uploadFiles?(
-    runtimeTabId: string,
-    backendNodeId: number,
-    files: ReadonlyArray<string>,
-  ): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
-  selectOption?(
-    runtimeTabId: string,
-    backendNodeId: number,
-    opts: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string> },
-  ): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
-  selectTextInNode?(
-    runtimeTabId: string,
-    backendNodeId: number,
-    opts: {
-      readonly text: string;
-      readonly occurrence?: number;
-      readonly prefix?: string;
-      readonly suffix?: string;
-      readonly selection?: "text" | "cursor_before" | "cursor_after";
-    },
-  ): Promise<"ok" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
-  evaluateExpression?(
-    runtimeTabId: string,
-    expression: string,
-    timeoutMs: number,
-  ): Promise<{ readonly value: unknown } | "devtools_open" | "unavailable" | "expired" | null>;
-  fetchInTab?(
-    runtimeTabId: string,
-    url: string,
-    opts: { readonly format?: "markdown" | "text"; readonly timeoutMs: number },
-  ): Promise<DomFetchOk | DomFetchError | "params_not_allowed" | "devtools_open" | "unavailable" | "expired" | null>;
+  querySelector?(runtimeTabId: string, selector: string): Promise<{ readonly backendNodeId: number | null } | "devtools_open" | "unavailable" | null>;
+  uploadFiles?(runtimeTabId: string, backendNodeId: number, files: ReadonlyArray<string>): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
+  selectOption?(runtimeTabId: string, backendNodeId: number, opts: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string> }): Promise<"ok" | "field_mismatch" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
+  selectTextInNode?(runtimeTabId: string, backendNodeId: number, opts: { readonly text: string; readonly occurrence?: number; readonly prefix?: string; readonly suffix?: string; readonly selection?: "text" | "cursor_before" | "cursor_after" }): Promise<"ok" | "params_not_allowed" | "devtools_open" | "unavailable" | null>;
+  evaluateExpression?(runtimeTabId: string, expression: string, timeoutMs: number): Promise<{ readonly value: unknown } | "devtools_open" | "unavailable" | "expired" | null>;
+  fetchInTab?(runtimeTabId: string, url: string, opts: { readonly format?: "markdown" | "text"; readonly timeoutMs: number }): Promise<DomFetchOk | DomFetchError | "params_not_allowed" | "devtools_open" | "unavailable" | "expired" | null>;
   mainFrameLoaderId?(runtimeTabId: string): Promise<string | null>;
   mainFrameHistoryEntryId?(runtimeTabId: string): Promise<number | null>;
-  matchElementValue?(
-    runtimeTabId: string,
-    backendNodeId: number,
-    expectedValue: string,
-  ): Promise<{ readonly matches: boolean } | "redaction_refused" | "devtools_open" | "unavailable" | null>;
-  probeElementState?(
-    runtimeTabId: string,
-    backendNodeId: number,
-  ): Promise<DomElementProbe | "devtools_open" | "unavailable" | null>;
-  fillSecretField?(
-    runtimeTabId: string,
-    backendNodeId: number | undefined,
-    value: string,
-    expectedOrigin: string,
-    kind?: "secret" | "one_time_code",
-  ): Promise<"ok" | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
-  fillLoginFields?(
-    runtimeTabId: string,
-    backendNodeId: number | undefined,
-    credentials: { readonly username?: string; readonly password?: string },
-    expectedOrigin: string,
-  ): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
-  fillCardFields?(
-    runtimeTabId: string,
-    backendNodeId: number | undefined,
-    card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string },
-    expectedOrigin: string,
-  ): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
+  matchElementValue?(runtimeTabId: string, backendNodeId: number, expectedValue: string): Promise<{ readonly matches: boolean } | "redaction_refused" | "devtools_open" | "unavailable" | null>;
+  probeElementState?(runtimeTabId: string, backendNodeId: number): Promise<DomElementProbe | "devtools_open" | "unavailable" | null>;
+  fillSecretField?(runtimeTabId: string, backendNodeId: number | undefined, value: string, expectedOrigin: string, kind?: "secret" | "one_time_code"): Promise<"ok" | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
+  fillLoginFields?(runtimeTabId: string, backendNodeId: number | undefined, credentials: { readonly username?: string; readonly password?: string }, expectedOrigin: string): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
+  fillCardFields?(runtimeTabId: string, backendNodeId: number | undefined, card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string }, expectedOrigin: string): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
 }
 
 /** The scoped thread key's parts, or null (the same split as the web's parseScopedThreadKey). */
@@ -276,6 +213,8 @@ interface AgentTab {
   controller: AutomationController;
   /** Whether a paired-person remote live-view takeover lease currently holds this tab. */
   remoteHumanTakeover?: boolean;
+  /** True when the current local human episode came from an incidental click/key (recovers after 750ms idle). */
+  incidentalHumanGesture?: boolean;
   /** Whether the live desktop input indicator is in a human episode. */
   humanInputActive: boolean;
   webContentsId: number | null;
@@ -451,13 +390,27 @@ export function createAutomationPorts(deps: {
     const localRevokedRemote = state.controller === "human" && tab.remoteHumanTakeover === true;
     if (localRevokedRemote) {
       tab.remoteHumanTakeover = false;
+      tab.incidentalHumanGesture = false;
       tab.generation += 1;
       for (const lc of liveControls) void lc.releaseHeldOnLocalTakeover(runtimeTabId);
     }
     const humanEpisode = state.controller === "human" && (!tab.humanInputActive || tab.controller !== "human" || localRevokedRemote);
     tab.humanInputActive = state.controller === "human";
-    if (state.controller === "human") tab.controller = "human";
     let reset: SurfaceResetReason | undefined;
+    if (state.controller === "human") {
+      const incidental = !localRevokedRemote && deps.tabs.isIncidentalHumanInput?.(runtimeTabId) === true;
+      if (tab.controller === "agent") tab.incidentalHumanGesture = incidental;
+      else if (!incidental) tab.incidentalHumanGesture = false;
+      tab.controller = "human";
+    } else if (state.controller === "none" && tab.controller === "human" && tab.remoteHumanTakeover !== true) {
+      if (tab.incidentalHumanGesture === true && deps.tabs.isIncidentalHumanInput?.(runtimeTabId) === true) {
+        tab.incidentalHumanGesture = false;
+        tab.controller = "agent";
+        reset = "returned";
+      } else {
+        tab.incidentalHumanGesture = false;
+      }
+    }
     if (state.webContentsId !== null && state.webContentsId !== tab.webContentsId) {
       if (tab.webContentsId !== null) {
         tab.generation += 1;
@@ -753,10 +706,15 @@ export function createAutomationPorts(deps: {
         for (const lease of [...leases.values()]) if (lease.tabId === ref.tabId) lease.end("lease_lost");
         const leaseId = `lease-${++leaseSeq}`;
         let leaseLive = true;
+        let focusEmulated = false;
         const offs: Array<() => void> = [];
         const endLease = (reason: AutomationRefusal["reason"] | null) => {
           if (!leaseLive) return;
           leaseLive = false;
+          if (focusEmulated) {
+            focusEmulated = false;
+            void session.send("Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
+          }
           leases.delete(leaseId);
           allLeases.delete(endLease);
           for (const off of offs.splice(0)) off();
@@ -764,6 +722,14 @@ export function createAutomationPorts(deps: {
         };
         leases.set(leaseId, { tabId: ref.tabId, end: endLease });
         allLeases.add(endLease);
+        // BD-207: keep focus emulated while the agent holds a CDP lease so unfocused <webview> tabs never drop keys/inputs.
+        void session.send("Emulation.setFocusEmulationEnabled", { enabled: true }).then(
+          () => {
+            if (leaseLive) focusEmulated = true;
+            else void session.send("Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
+          },
+          () => undefined,
+        );
         offs.push(
           session.onDetach(() => endLease("lease_lost")),
           session.onEvent((method, params) => {
@@ -803,7 +769,26 @@ export function createAutomationPorts(deps: {
             const reservation = threadLedger().reserve(requestId as string, `cdp|${ref.tabId}|${method}|${JSON.stringify(admitted.params)}`);
             if (reservation.kind !== "new") return reservation.kind === "refused" ? reservation.receipt : { result: {}, receipt: reservation.receipt };
             try {
-              const result = projectCdpResult(method, await session.send(method, admitted.params)) ?? {};
+              if (method === "Page.handleJavaScriptDialog" && deps.tabs.answerJavaScriptDialog) {
+                const answered = deps.tabs.answerJavaScriptDialog(ref.tabId, {
+                  accept: admitted.params["accept"] === true,
+                  ...(typeof admitted.params["promptText"] === "string" ? { promptText: admitted.params["promptText"] } : {}),
+                });
+                if (answered) {
+                  return { result: {}, receipt: threadLedger().settle(requestId as string, { kind: "dispatched", requestId: requestId as string, ref, at: now() }) };
+                }
+              }
+              const inputOpts = agentInputOptionsForCdp(method, admitted.params);
+              const runSend = async (): Promise<unknown> => {
+                if ((method === "Input.dispatchKeyEvent" || method === "Input.insertText") && deps.tabs.dispatchDirectInput) {
+                  if (await deps.tabs.dispatchDirectInput(ref.tabId, method, admitted.params)) return {};
+                }
+                return session.send(method, admitted.params);
+              };
+              const raw = inputOpts !== null && deps.tabs.withAgentInputInjection
+                ? await deps.tabs.withAgentInputInjection(ref.tabId, runSend, inputOpts)
+                : await runSend();
+              const result = projectCdpResult(method, raw) ?? {};
               return { result, receipt: threadLedger().settle(requestId as string, { kind: "dispatched", requestId: requestId as string, ref, at: now() }) };
             } catch {
               return { result: {}, receipt: threadLedger().settle(requestId as string, { kind: "unknown", requestId: requestId as string, ref, at: now(), reason: "lost_channel" }) };
@@ -854,17 +839,12 @@ export function createAutomationPorts(deps: {
           const asked = options?.limits?.[key];
           if (typeof asked === "number" && Number.isFinite(asked) && asked >= 0) limits[key] = Math.min(limits[key], Math.floor(asked));
         }
+        const dialog = deps.tabs.observedDialog?.(ref.tabId) ?? null;
+        const baseDraft = dialog !== null ? { ...draft, dialog } : draft;
         const filteredDraft =
           scopeNodeId !== undefined || options?.interactiveOnly === true || options?.fullPage === false
-            ? {
-                ...draft,
-                elements: filterDraftElements(draft.elements, {
-                  ...(scopeNodeId !== undefined ? { scopeNodeId } : {}),
-                  ...(options?.interactiveOnly !== undefined ? { interactiveOnly: options.interactiveOnly } : {}),
-                  ...(options?.fullPage !== undefined ? { fullPage: options.fullPage } : {}),
-                }),
-              }
-            : draft;
+            ? { ...baseDraft, elements: filterDraftElements(baseDraft.elements, { ...(scopeNodeId !== undefined ? { scopeNodeId } : {}), ...(options?.interactiveOnly !== undefined ? { interactiveOnly: options.interactiveOnly } : {}), ...(options?.fullPage !== undefined ? { fullPage: options.fullPage } : {}) }) }
+            : baseDraft;
         const observation = finalizeObservation(filteredDraft, masking, limits);
         const delivery = sessions.admit(threadKey, observationSlots(observation));
         if ("kind" in delivery) return delivery;

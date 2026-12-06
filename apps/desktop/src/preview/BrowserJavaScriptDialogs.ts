@@ -1,0 +1,269 @@
+// Isolated JavaScript dialog handling for embedded <webview> guests (BD-209).
+// Ported from Orca's installBrowserJavaScriptDialogs (browser-javascript-dialogs.ts:81-139):
+// Electron's default `-run-dialog` listener displays an app-modal OS sheet over the parent
+// BrowserWindow and stalls navigation/agent turns. Removing it and owning `-run-dialog` /
+// `-cancel-dialogs` / `will-prevent-unload` keeps background & agent tabs 100% non-blocking:
+// - `alert` is auto-accepted immediately while recorded for ObservedDialog / tab logs.
+// - `confirm`, `prompt`, and `beforeunload` are held for `tab.dialog({ accept, promptText })`.
+// - `beforeunload` is auto-accepted on tab close so tabs never hang teardown.
+
+export type JavaScriptDialogType = "alert" | "confirm" | "prompt" | "beforeunload";
+
+export interface JavaScriptDialogRecord {
+  readonly type: JavaScriptDialogType;
+  readonly message: string;
+  readonly defaultPromptText: string;
+  readonly origin: string;
+  readonly autoAccepted: boolean;
+  readonly timestamp: number;
+}
+
+export interface JavaScriptDialogAnswer {
+  readonly accept: boolean;
+  readonly promptText?: string;
+}
+
+export interface TabDialogState {
+  readonly open: JavaScriptDialogRecord | null;
+  readonly recentAlert: JavaScriptDialogRecord | null;
+  readonly history: ReadonlyArray<JavaScriptDialogRecord>;
+}
+
+interface RunDialogInfo {
+  readonly frame?: { readonly origin?: string } | null;
+  readonly dialogType?: string;
+  readonly messageText?: string;
+  readonly defaultPromptText?: string;
+}
+
+type RunDialogCallback = (success: boolean, userInput: string) => void;
+
+interface OpenDialog {
+  readonly guest: Electron.WebContents;
+  readonly dialog: JavaScriptDialogRecord;
+  readonly callback: RunDialogCallback;
+  settled: boolean;
+}
+
+interface InstalledDialogHandler {
+  readonly guest: Electron.WebContents;
+  readonly dispose: (options?: { readonly closing?: boolean }) => void;
+}
+
+const MAX_DIALOG_HISTORY = 16;
+
+function normalizeDialogType(raw: unknown): JavaScriptDialogType {
+  if (raw === "confirm" || raw === "prompt" || raw === "beforeunload" || raw === "alert") {
+    return raw;
+  }
+  return "alert";
+}
+
+function safeOriginOf(raw: string | undefined): string {
+  if (!raw) return "";
+  try {
+    const parsed = new URL(raw);
+    return parsed.origin === "null" ? "" : parsed.origin;
+  } catch {
+    return "";
+  }
+}
+
+function extractRunDialogArgs(args: ReadonlyArray<unknown>): { readonly info: RunDialogInfo; readonly callback: RunDialogCallback } | null {
+  // Electron emits `(info, callback)` on `-run-dialog`; defensively accept `(event, info, callback)` too.
+  if (typeof args[1] === "function" && typeof args[0] === "object" && args[0] !== null) {
+    return { info: args[0] as RunDialogInfo, callback: args[1] as RunDialogCallback };
+  }
+  if (typeof args[2] === "function" && typeof args[1] === "object" && args[1] !== null) {
+    return { info: args[1] as RunDialogInfo, callback: args[2] as RunDialogCallback };
+  }
+  return null;
+}
+
+export type BrowserJavaScriptDialogs = ReturnType<typeof createBrowserJavaScriptDialogs>;
+
+export function createBrowserJavaScriptDialogs(deps?: {
+  readonly now?: () => number;
+  readonly onDialogEvent?: (webContentsId: number, record: JavaScriptDialogRecord) => void;
+}) {
+  const now = deps?.now ?? Date.now;
+  const openDialogs = new Map<number, OpenDialog>();
+  const recentAlerts = new Map<number, JavaScriptDialogRecord>();
+  const dialogHistory = new Map<number, JavaScriptDialogRecord[]>();
+  const installed = new Map<number, InstalledDialogHandler>();
+
+  const recordHistory = (guestId: number, record: JavaScriptDialogRecord): void => {
+    let list = dialogHistory.get(guestId);
+    if (!list) {
+      list = [];
+      dialogHistory.set(guestId, list);
+    }
+    list.push(record);
+    if (list.length > MAX_DIALOG_HISTORY) list.shift();
+  };
+
+  const settleOpen = (guestId: number, accept: boolean, promptText: string): boolean => {
+    const open = openDialogs.get(guestId);
+    if (!open || open.settled) return false;
+    open.settled = true;
+    openDialogs.delete(guestId);
+    try {
+      open.callback(accept, accept ? promptText : "");
+    } catch {
+      // Guest may already be destroyed while settling its dialog callback.
+    }
+    return true;
+  };
+
+  const install = (guest: Electron.WebContents): ((options?: { readonly closing?: boolean }) => void) => {
+    const guestId = guest.id;
+    const existing = installed.get(guestId);
+    if (existing) {
+      if (existing.guest === guest) return existing.dispose;
+      existing.dispose({ closing: true });
+    }
+
+    const events = guest as unknown as Partial<NodeJS.EventEmitter>;
+    // Remove Electron's default OS modal sheet handler so guest dialogs never block the parent BrowserWindow.
+    if (typeof events.removeAllListeners === "function") {
+      events.removeAllListeners("-run-dialog");
+    }
+
+    const onRunDialog = (...args: unknown[]): void => {
+      const parsed = extractRunDialogArgs(args);
+      if (!parsed) return;
+      const { info, callback } = parsed;
+      // One open dialog per guest: dismiss a second concurrent frame dialog cleanly.
+      if (openDialogs.has(guestId)) {
+        try {
+          callback(false, "");
+        } catch {
+          // Ignore callback errors on closing guests.
+        }
+        return;
+      }
+      const type = normalizeDialogType(info.dialogType);
+      const message = typeof info.messageText === "string" ? info.messageText : "";
+      const defaultPromptText =
+        type === "prompt" && typeof info.defaultPromptText === "string" ? info.defaultPromptText : "";
+      let guestUrl = "";
+      try {
+        if (!guest.isDestroyed() && typeof guest.getURL === "function") guestUrl = guest.getURL();
+      } catch {
+        guestUrl = "";
+      }
+      const origin = safeOriginOf(info.frame?.origin ?? guestUrl);
+      const autoAccept = type === "alert";
+      const record: JavaScriptDialogRecord = {
+        type,
+        message,
+        defaultPromptText,
+        origin,
+        autoAccepted: autoAccept,
+        timestamp: now(),
+      };
+      recordHistory(guestId, record);
+      try {
+        deps?.onDialogEvent?.(guestId, record);
+      } catch {
+        // Observer errors must never re-introduce blocking dialog behavior.
+      }
+      if (autoAccept) {
+        recentAlerts.set(guestId, record);
+        try {
+          callback(true, "");
+        } catch {
+          // Ignore callback errors on closing guests.
+        }
+        return;
+      }
+      openDialogs.set(guestId, { guest, dialog: record, callback, settled: false });
+    };
+
+    const onCancelDialogs = (): void => {
+      const open = openDialogs.get(guestId);
+      if (!open) return;
+      open.settled = true;
+      openDialogs.delete(guestId);
+    };
+
+    const onWillPreventUnload = (event: Electron.Event): void => {
+      // Never block background/agent navigation or tab close with a native beforeunload OS sheet.
+      if (typeof event?.preventDefault === "function") event.preventDefault();
+    };
+
+    const onDidStartNavigation = (
+      event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
+    ): void => {
+      if (event?.isMainFrame && !event.isSameDocument) {
+        recentAlerts.delete(guestId);
+      }
+    };
+
+    let disposed = false;
+    const dispose = (options?: { readonly closing?: boolean }): void => {
+      if (disposed) return;
+      disposed = true;
+      const open = openDialogs.get(guestId);
+      if (open && open.guest === guest) {
+        // Auto-accept beforeunload on tab close; dismiss confirm/prompt so renderer teardown never hangs.
+        const acceptOnClose = options?.closing === true && open.dialog.type === "beforeunload";
+        settleOpen(guestId, acceptOnClose, "");
+      }
+      if (installed.get(guestId)?.guest === guest) {
+        installed.delete(guestId);
+      }
+      recentAlerts.delete(guestId);
+      dialogHistory.delete(guestId);
+      try {
+        events.off?.("-run-dialog", onRunDialog);
+        events.off?.("-cancel-dialogs", onCancelDialogs);
+        guest.off("will-prevent-unload", onWillPreventUnload);
+        guest.off("did-start-navigation", onDidStartNavigation);
+        guest.off("destroyed", onDestroyed);
+      } catch {
+        // Ignore listener removal errors on an already destroyed WebContents (DF-502).
+      }
+    };
+
+    const onDestroyed = (): void => {
+      dispose({ closing: true });
+    };
+
+    events.on?.("-run-dialog", onRunDialog);
+    events.on?.("-cancel-dialogs", onCancelDialogs);
+    guest.on("will-prevent-unload", onWillPreventUnload);
+    guest.on("did-start-navigation", onDidStartNavigation);
+    guest.once("destroyed", onDestroyed);
+
+    installed.set(guestId, { guest, dispose });
+    return dispose;
+  };
+
+  return {
+    install,
+    answer(webContentsId: number, answer: JavaScriptDialogAnswer): boolean {
+      return settleOpen(webContentsId, answer.accept, answer.promptText ?? "");
+    },
+    hasOpen(webContentsId: number): boolean {
+      return openDialogs.has(webContentsId);
+    },
+    getState(webContentsId: number): TabDialogState {
+      return {
+        open: openDialogs.get(webContentsId)?.dialog ?? null,
+        recentAlert: recentAlerts.get(webContentsId) ?? null,
+        history: [...(dialogHistory.get(webContentsId) ?? [])],
+      };
+    },
+    observedDialog(webContentsId: number): { readonly type: JavaScriptDialogType; readonly message: string } | null {
+      const open = openDialogs.get(webContentsId);
+      if (open) return { type: open.dialog.type, message: open.dialog.message };
+      const alert = recentAlerts.get(webContentsId);
+      if (alert) return { type: alert.type, message: alert.message };
+      return null;
+    },
+    disposeFor(webContentsId: number, options?: { readonly closing?: boolean }): void {
+      installed.get(webContentsId)?.dispose(options);
+    },
+  };
+}

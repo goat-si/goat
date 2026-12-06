@@ -22,6 +22,57 @@ import { forwardPreviewCommand } from "./workspaceFocus.ts";
 /** How long a person's click or key keeps the tab controller marked "human". */
 export const HUMAN_INPUT_IDLE_MS = 750;
 
+/** Post-CDP release grace window (ms) to absorb async guestPreload HUMAN_INPUT_CHANNEL echoes from agent input. */
+export const AGENT_INPUT_RELEASE_GRACE_MS = 150;
+
+/** Broad input kind carried by an agent input injection window. */
+export type AgentInputKind = "pointer" | "key" | "any";
+
+export interface AgentInputInjectionOptions {
+  readonly wc?: Electron.WebContents;
+  readonly echo?: RemoteInputEcho;
+  readonly kind?: AgentInputKind;
+}
+
+const mouseButtonToDomButton = (button: unknown): number => {
+  if (button === "middle") return 1;
+  if (button === "right") return 2;
+  if (button === "back") return 3;
+  if (button === "forward") return 4;
+  return 0;
+};
+
+/** Derives agent-input suppression options and expected echo for an effecting CDP input call, or null if non-input. */
+export const agentInputOptionsForCdp = (
+  method: string,
+  params: Record<string, unknown>,
+): AgentInputInjectionOptions | null => {
+  if (method === "Input.dispatchMouseEvent") {
+    const type = params["type"];
+    const x = params["x"];
+    const y = params["y"];
+    if (type === "mousePressed" && typeof x === "number" && typeof y === "number") {
+      return {
+        kind: "pointer",
+        echo: { kind: "pointer", x, y, button: mouseButtonToDomButton(params["button"]) },
+      };
+    }
+    return { kind: "pointer" };
+  }
+  if (method === "Input.dispatchKeyEvent") {
+    const type = params["type"];
+    const key = typeof params["key"] === "string" ? params["key"] : "";
+    const code = typeof params["code"] === "string" ? params["code"] : "";
+    if ((type === "keyDown" || type === "rawKeyDown") && (key !== "" || code !== "")) {
+      return { kind: "key", echo: { kind: "key", key, code } };
+    }
+    return { kind: "key" };
+  }
+  if (method === "Input.insertText") return { kind: "key" };
+  if (method === "Input.dispatchTouchEvent" || method === "Input.dispatchDragEvent") return { kind: "pointer" };
+  return null;
+};
+
 const pageFirstShortcuts: ReadonlySet<string> = new Set([
   "preview.find",
   "preview.zoomIn",
@@ -101,6 +152,47 @@ const REMOTE_ECHO_TTL_MS = 250;
 const REMOTE_ECHO_INFLIGHT_MAX_MS = 5_000;
 const MAX_REMOTE_ECHO_ENTRIES = 16;
 
+const mergeAgentInputKind = (prev: AgentInputKind | undefined, next: AgentInputKind): AgentInputKind => {
+  if (prev === undefined || prev === next) return next;
+  return "any";
+};
+
+const matchesInputEcho = (wc: Electron.WebContents | undefined, echo: RemoteInputEcho, raw: unknown): boolean => {
+  if (typeof raw !== "object" || raw === null) return false;
+  const value = raw as Record<string, unknown>;
+  if (
+    echo.kind === "pointer" &&
+    value["kind"] === "pointer" &&
+    typeof value["x"] === "number" &&
+    typeof value["y"] === "number" &&
+    typeof value["button"] === "number"
+  ) {
+    const zoom = wc && !wc.isDestroyed() ? wc.getZoomFactor() || 1 : 1;
+    const gx = value["x"];
+    const gy = value["y"];
+    const gbtn = value["button"];
+    if (echo.button !== gbtn) return false;
+    return (
+      (Math.abs(echo.x - gx) <= 4 && Math.abs(echo.y - gy) <= 4) ||
+      (zoom !== 1 && Math.abs(echo.x / zoom - gx) <= 4 && Math.abs(echo.y / zoom - gy) <= 4)
+    );
+  }
+  if (
+    echo.kind === "key" &&
+    value["kind"] === "key" &&
+    typeof value["key"] === "string" &&
+    typeof value["code"] === "string"
+  ) {
+    const gkey = value["key"].toLowerCase();
+    const gcode = value["code"];
+    return (
+      (echo.code !== "" && gcode !== "" && echo.code === gcode) ||
+      (echo.key !== "" && echo.key.toLowerCase() === gkey)
+    );
+  }
+  return false;
+};
+
 export type GuestInput = ReturnType<typeof createGuestInput>;
 
 export const createGuestInput = (deps: {
@@ -117,6 +209,33 @@ export const createGuestInput = (deps: {
   // Bounded per-tab queue of recently dispatched remote live-view CDP inputs so their async
   // guestPreload HUMAN_INPUT_CHANNEL echoes are absorbed without misclassifying them as local desktop takeovers.
   const remoteEchoesByTab = new Map<string, Array<{ readonly echo: RemoteInputEcho; expiresAt: number }>>();
+  // Per-tab agent CDP/widget input injection state (BD-208: Orca depth counter + Synara release grace & echo queue).
+  const agentInjectionDepthByTab = new Map<string, number>();
+  const agentGraceByTab = new Map<string, { expiresAt: number; kind: AgentInputKind }>();
+  const agentEchoesByTab = new Map<string, Array<{ readonly echo: RemoteInputEcho; expiresAt: number }>>();
+  const incidentalHumanTabs = new Set<string>();
+  const explicitHumanTakeoverTabs = new Set<string>();
+
+  const consumeEchoFrom = (
+    bucket: Map<string, Array<{ readonly echo: RemoteInputEcho; expiresAt: number }>>,
+    tabId: string,
+    wc: Electron.WebContents,
+    raw: unknown,
+  ): boolean => {
+    const entries = bucket.get(tabId);
+    if (!entries || entries.length === 0) return false;
+    const now = port.now();
+    while (entries.length > 0 && (entries[0]?.expiresAt ?? 0) <= now) entries.shift();
+    if (entries.length === 0) {
+      bucket.delete(tabId);
+      return false;
+    }
+    const idx = entries.findIndex(({ echo }) => matchesInputEcho(wc, echo, raw));
+    if (idx === -1) return false;
+    entries.splice(idx, 1);
+    if (entries.length === 0) bucket.delete(tabId);
+    return true;
+  };
   const noteRemoteInput = (tabId: string, echo: RemoteInputEcho): ((succeeded: boolean) => void) => {
     const now = port.now();
     let entries = remoteEchoesByTab.get(tabId);
@@ -141,53 +260,25 @@ export const createGuestInput = (deps: {
       }
     };
   };
-  const consumeRemoteEcho = (tabId: string, wc: Electron.WebContents, raw: unknown): boolean => {
-    const entries = remoteEchoesByTab.get(tabId);
-    if (!entries || entries.length === 0) return false;
-    const now = port.now();
-    while (entries.length > 0 && (entries[0]?.expiresAt ?? 0) <= now) entries.shift();
-    if (entries.length === 0) {
-      remoteEchoesByTab.delete(tabId);
+  const consumeRemoteEcho = (tabId: string, wc: Electron.WebContents, raw: unknown): boolean =>
+    consumeEchoFrom(remoteEchoesByTab, tabId, wc, raw);
+
+  const isAgentInjectingInput = (tabId: string): boolean => (agentInjectionDepthByTab.get(tabId) ?? 0) > 0;
+
+  const isSuppressedByAgentInput = (tabId: string, wc: Electron.WebContents, raw: unknown): boolean => {
+    if (isAgentInjectingInput(tabId)) return true;
+    if (consumeEchoFrom(agentEchoesByTab, tabId, wc, raw)) return true;
+    const grace = agentGraceByTab.get(tabId);
+    if (!grace) return false;
+    if (port.now() >= grace.expiresAt) {
+      agentGraceByTab.delete(tabId);
       return false;
     }
-    if (typeof raw !== "object" || raw === null) return false;
-    const value = raw as Record<string, unknown>;
-    if (
-      value["kind"] === "pointer" &&
-      typeof value["x"] === "number" &&
-      typeof value["y"] === "number" &&
-      typeof value["button"] === "number"
-    ) {
-      const zoom = !wc.isDestroyed() ? wc.getZoomFactor() || 1 : 1;
-      const gx = value["x"];
-      const gy = value["y"];
-      const gbtn = value["button"];
-      const idx = entries.findIndex(({ echo }) => {
-        if (echo.kind !== "pointer" || echo.button !== gbtn) return false;
-        return (
-          (Math.abs(echo.x - gx) <= 4 && Math.abs(echo.y - gy) <= 4) ||
-          (zoom !== 1 && Math.abs(echo.x / zoom - gx) <= 4 && Math.abs(echo.y / zoom - gy) <= 4)
-        );
-      });
-      if (idx === -1) return false;
-      entries.splice(idx, 1);
-      if (entries.length === 0) remoteEchoesByTab.delete(tabId);
-      return true;
-    }
-    if (value["kind"] === "key" && typeof value["key"] === "string" && typeof value["code"] === "string") {
-      const gkey = value["key"].toLowerCase();
-      const gcode = value["code"];
-      const idx = entries.findIndex(({ echo }) => {
-        if (echo.kind !== "key") return false;
-        return (
-          (echo.code !== "" && gcode !== "" && echo.code === gcode) ||
-          (echo.key !== "" && echo.key.toLowerCase() === gkey)
-        );
-      });
-      if (idx === -1) return false;
-      entries.splice(idx, 1);
-      if (entries.length === 0) remoteEchoesByTab.delete(tabId);
-      return true;
+    if (grace.kind === "any" || raw === undefined) return true;
+    if (typeof raw === "object" && raw !== null) {
+      const payloadKind = (raw as Record<string, unknown>)["kind"];
+      if (grace.kind === "pointer" && payloadKind === "pointer") return true;
+      if (grace.kind === "key" && (payloadKind === "key" || payloadKind === "composition")) return true;
     }
     return false;
   };
@@ -199,6 +290,66 @@ export const createGuestInput = (deps: {
     if (ignoreMenuShortcutsByContents.get(contents) === ignore) return;
     ignoreMenuShortcutsByContents.set(contents, ignore);
     contents.setIgnoreMenuShortcuts(ignore);
+  };
+  const withAgentInputInjection = async <T>(
+    tabId: string,
+    run: () => Promise<T>,
+    options?: AgentInputInjectionOptions,
+  ): Promise<T> => {
+    const depth = agentInjectionDepthByTab.get(tabId) ?? 0;
+    agentInjectionDepthByTab.set(tabId, depth + 1);
+    const webContentsId = store.get().get(tabId)?.webContentsId;
+    const wc = options?.wc ?? (webContentsId != null ? port.fromId(webContentsId) : undefined);
+    if (depth === 0 && wc && !wc.isDestroyed()) {
+      applyIgnoreMenuShortcuts(wc, true);
+    }
+    let echoEntry: { readonly echo: RemoteInputEcho; expiresAt: number } | undefined;
+    if (options?.echo) {
+      const now = port.now();
+      let entries = agentEchoesByTab.get(tabId);
+      if (!entries) {
+        entries = [];
+        agentEchoesByTab.set(tabId, entries);
+      }
+      while (entries.length > 0 && (entries[0]?.expiresAt ?? 0) <= now) entries.shift();
+      echoEntry = { echo: options.echo, expiresAt: now + REMOTE_ECHO_INFLIGHT_MAX_MS };
+      entries.push(echoEntry);
+      if (entries.length > MAX_REMOTE_ECHO_ENTRIES) entries.shift();
+    }
+    let succeeded = false;
+    try {
+      const result = await run();
+      succeeded = true;
+      return result;
+    } finally {
+      const remaining = (agentInjectionDepthByTab.get(tabId) ?? 1) - 1;
+      if (remaining > 0) agentInjectionDepthByTab.set(tabId, remaining);
+      else agentInjectionDepthByTab.delete(tabId);
+      const now = port.now();
+      if (echoEntry) {
+        const current = agentEchoesByTab.get(tabId);
+        if (current) {
+          const idx = current.indexOf(echoEntry);
+          if (idx !== -1) {
+            if (succeeded) {
+              echoEntry.expiresAt = now + AGENT_INPUT_RELEASE_GRACE_MS;
+            } else {
+              current.splice(idx, 1);
+              if (current.length === 0) agentEchoesByTab.delete(tabId);
+            }
+          }
+        }
+      }
+      if (succeeded) {
+        const kind: AgentInputKind = options?.kind ?? options?.echo?.kind ?? "any";
+        const existing = agentGraceByTab.get(tabId);
+        const activeKind = existing && existing.expiresAt > now ? existing.kind : undefined;
+        agentGraceByTab.set(tabId, {
+          expiresAt: Math.max(existing?.expiresAt ?? 0, now + AGENT_INPUT_RELEASE_GRACE_MS),
+          kind: mergeAgentInputKind(activeKind, kind),
+        });
+      }
+    }
   };
   const syncMenuShortcuts = (contents: Electron.WebContents, input: Electron.Input): void => {
     if (input.type !== "keyDown" || isImeComposingInput(input)) return;
@@ -248,25 +399,40 @@ export const createGuestInput = (deps: {
           return;
         }
         humanInputTimer = undefined;
+        // Publish "none" before clearing incidentalHumanTabs so AutomationPorts can verify
+        // whether the entire episode remained a single isolated non-typing click.
         publishHumanController("none");
+        incidentalHumanTabs.delete(tabId);
       }, delayMs);
     };
-    const handleHumanInput = (): void => {
+    const handleHumanInput = (raw?: unknown): void => {
       if (!listening) return;
+      const alreadyActiveEpisode = humanInputTimer !== undefined;
+      const isSinglePointerClick =
+        typeof raw === "object" && raw !== null && (raw as Record<string, unknown>)["kind"] === "pointer";
+      // Only a single isolated pointer click (no keyboard/composition/follow-up clicks, no explicit takeover)
+      // may auto-recover after idle; typing, composition, repeated clicks, or explicit takeover stay sticky.
+      if (!alreadyActiveEpisode && isSinglePointerClick && !explicitHumanTakeoverTabs.has(tabId)) {
+        incidentalHumanTabs.add(tabId);
+      } else {
+        incidentalHumanTabs.delete(tabId);
+      }
       humanInputDeadline = port.now() + HUMAN_INPUT_IDLE_MS;
       if (humanInputTimer === undefined) waitForIdle(HUMAN_INPUT_IDLE_MS);
       publishHumanController("human");
     };
     const humanInput = (_event: unknown, raw?: unknown): void => {
       if (isComposingHumanKeyPayload(raw)) return;
+      if (isSuppressedByAgentInput(tabId, wc, raw)) return;
       if (consumeRemoteEcho(tabId, wc, raw)) return;
-      handleHumanInput();
+      handleHumanInput(raw);
     };
     const onBlur = (): void => {
       if (!wc.isDestroyed()) applyIgnoreMenuShortcuts(wc, true);
     };
     // Chromium navigates the outermost WebContents (the host app) on thumb buttons, even from guest iframes.
     const beforeMouse = (event: Electron.Event, mouse: Electron.MouseInputEvent): void => {
+      if (isAgentInjectingInput(tabId)) return;
       // Electron reports thumb buttons as "back" and "forward", which its typings omit.
       const button: string | undefined = mouse.button;
       if (button !== "back" && button !== "forward") return;
@@ -290,6 +456,7 @@ export const createGuestInput = (deps: {
       }
     };
     const beforeInput = (event: Electron.Event, input: Electron.Input): void => {
+      if (isAgentInjectingInput(tabId)) return;
       if (isImeComposingInput(input)) return;
       syncMenuShortcuts(wc, input);
       const host = wc.hostWebContents;
@@ -347,6 +514,11 @@ export const createGuestInput = (deps: {
       humanInputTimer = undefined;
       ignoreMenuShortcutsByContents.delete(wc);
       remoteEchoesByTab.delete(tabId);
+      agentInjectionDepthByTab.delete(tabId);
+      agentGraceByTab.delete(tabId);
+      agentEchoesByTab.delete(tabId);
+      incidentalHumanTabs.delete(tabId);
+      explicitHumanTakeoverTabs.delete(tabId);
       try {
         wc.ipc.off(PAGE_UNHANDLED_SHORTCUT_CHANNEL, unhandledShortcut);
         wc.off("before-input-event", beforeInput);
@@ -366,6 +538,18 @@ export const createGuestInput = (deps: {
   return {
     attach,
     noteRemoteInput,
+    withAgentInputInjection,
+    isAgentInjectingInput,
+    isIncidentalHumanInput: (tabId: string): boolean =>
+      incidentalHumanTabs.has(tabId) && !explicitHumanTakeoverTabs.has(tabId),
+    setExplicitHumanTakeover: (tabId: string, active: boolean): void => {
+      if (active) {
+        explicitHumanTakeoverTabs.add(tabId);
+        incidentalHumanTabs.delete(tabId);
+      } else {
+        explicitHumanTakeoverTabs.delete(tabId);
+      }
+    },
     syncMenuShortcuts,
     setForwardedShortcuts: (shortcuts: ReadonlyArray<PreviewForwardedShortcut>): void => {
       forwardedShortcuts = shortcuts;

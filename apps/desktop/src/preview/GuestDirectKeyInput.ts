@@ -1,0 +1,261 @@
+// Direct widget keyboard & text input for unfocused embedded <webview> guests (BD-207).
+// Ported from Orca (guest-key-event-plan.ts + guest-direct-key-input.ts) and GOAT 1 (GuestInput.ts:96-115,420-454):
+// Root CDP Input.dispatchKeyEvent / Input.insertText follow window focus and are dropped on an
+// unfocused <webview>. Routing main/same-origin frame keys through webContents.sendInputEvent with
+// skipIfUnhandled: true (and rawKeyDown -> char("\r") -> keyUp for Enter) submits forms cleanly
+// without stealing OS focus from the user's active thread.
+
+export type GuestKeyboardEvent = Electron.KeyboardInputEvent & { readonly skipIfUnhandled: true };
+
+export type GuestEditCommand = "selectAll" | "undo" | "redo" | "deleteBackward";
+
+export interface GuestKeyPlan {
+  readonly events: ReadonlyArray<GuestKeyboardEvent>;
+  readonly commands: ReadonlyArray<GuestEditCommand>;
+}
+
+type ElectronModifier = NonNullable<Electron.InputEvent["modifiers"]>[number];
+
+const CDP_MODIFIER_NAMES: ReadonlyArray<readonly [number, ElectronModifier]> = [
+  [1, "alt"],
+  [2, "control"],
+  [4, "meta"],
+  [8, "shift"],
+];
+
+const ELECTRON_KEY_CODES: Readonly<Record<string, string>> = {
+  Enter: "Enter",
+  Tab: "Tab",
+  Backspace: "Backspace",
+  Delete: "Delete",
+  Escape: "Escape",
+  " ": "Space",
+  Space: "Space",
+  ArrowUp: "Up",
+  ArrowDown: "Down",
+  ArrowLeft: "Left",
+  ArrowRight: "Right",
+  Home: "Home",
+  End: "End",
+  PageUp: "PageUp",
+  PageDown: "PageDown",
+  Insert: "Insert",
+  CapsLock: "CapsLock",
+  NumLock: "NumLock",
+  ScrollLock: "ScrollLock",
+  PrintScreen: "PrintScreen",
+  Shift: "Shift",
+  Control: "Control",
+  Alt: "Alt",
+  Meta: "Meta",
+};
+
+const SAFE_EDIT_COMMANDS: ReadonlySet<string> = new Set<GuestEditCommand>([
+  "selectAll",
+  "undo",
+  "redo",
+  "deleteBackward",
+]);
+
+/** Checks whether the guest's focused document is in the main/same-origin frame tree (not an OOPIF). */
+const SAME_ORIGIN_FOCUS_PROBE = `(() => {
+  let doc = document;
+  for (;;) {
+    const active = doc.activeElement;
+    if (!active || (active.tagName !== "IFRAME" && active.tagName !== "FRAME")) return true;
+    if (!active.contentDocument) return false;
+    doc = active.contentDocument;
+  }
+})()`;
+
+const SETTLE_MESSAGE_CHANNEL =
+  "new Promise((resolve) => { const ch = new MessageChannel(); ch.port1.onmessage = () => resolve(0); ch.port2.postMessage(0); })";
+
+function isSafeEditCommand(value: unknown): value is GuestEditCommand {
+  return typeof value === "string" && SAFE_EDIT_COMMANDS.has(value);
+}
+
+function electronModifiers(mask: unknown): ElectronModifier[] {
+  const bits = typeof mask === "number" ? mask : 0;
+  return CDP_MODIFIER_NAMES.filter(([bit]) => (bits & bit) !== 0).map(([, name]) => name);
+}
+
+function electronKeyCode(key: unknown): string | null {
+  if (typeof key !== "string" || key.length === 0) return null;
+  if (Object.hasOwn(ELECTRON_KEY_CODES, key)) {
+    return ELECTRON_KEY_CODES[key] ?? null;
+  }
+  if (/^F([1-9]|1\d|2[0-4])$/.test(key)) return key;
+  return key.length === 1 && key >= "!" && key <= "~" ? key : null;
+}
+
+function isTypeableText(text: unknown): text is string {
+  return (
+    typeof text === "string" &&
+    text.length > 0 &&
+    Array.from(text).every((ch) => {
+      const code = ch.charCodeAt(0);
+      return code >= 0x20 && code !== 0x7f;
+    })
+  );
+}
+
+function charEvents(text: string, modifiers: ElectronModifier[]): GuestKeyboardEvent[] {
+  return Array.from(text, (ch) => ({
+    type: "char" as const,
+    keyCode: ch,
+    modifiers,
+    skipIfUnhandled: true as const,
+  }));
+}
+
+/** Converts CDP Input.dispatchKeyEvent params to Electron widget sendInputEvent items + safe edit commands. */
+export function planGuestKeyboardEvents(params: Record<string, unknown>): GuestKeyPlan | null {
+  const rawCommands = params["commands"] ?? [];
+  if (!Array.isArray(rawCommands)) return null;
+  const commands = rawCommands.filter(isSafeEditCommand);
+  const modifiers = electronModifiers(params["modifiers"]);
+  const type = params["type"];
+  const key = params["key"];
+  const text = params["text"];
+
+  if (type === "char") {
+    if (text === "\r" || text === "\n") {
+      return { events: [{ type: "char", keyCode: "\r", modifiers, skipIfUnhandled: true }], commands };
+    }
+    return isTypeableText(text) ? { events: charEvents(text, modifiers), commands } : null;
+  }
+  if (type !== "keyDown" && type !== "rawKeyDown" && type !== "keyUp") return null;
+
+  const keyCode = electronKeyCode(key);
+  const isNamedKey = typeof key === "string" && key !== " " && key !== "Space" && Object.hasOwn(ELECTRON_KEY_CODES, key);
+
+  if (type === "keyDown" && !isNamedKey && typeof text === "string" && text.length > 0) {
+    if (!isTypeableText(text)) return null;
+    const down: GuestKeyboardEvent[] =
+      keyCode === null ? [] : [{ type: "rawKeyDown", keyCode, modifiers, skipIfUnhandled: true }];
+    return { events: [...down, ...charEvents(text, modifiers)], commands };
+  }
+
+  if (keyCode === null) {
+    const isCharKey = typeof key === "string" && Array.from(key).length === 1;
+    return type === "keyUp" && isCharKey ? { events: [], commands } : null;
+  }
+
+  const primary: GuestKeyboardEvent = {
+    type: type === "keyUp" ? "keyUp" : "rawKeyDown",
+    keyCode,
+    modifiers,
+    skipIfUnhandled: true,
+  };
+  // Enter requires a char("\r") event after rawKeyDown so HTML <form> submission and newlines fire reliably.
+  const enterChar: GuestKeyboardEvent[] =
+    type === "keyDown" && key === "Enter" && (text === "\r" || text === "\n")
+      ? [{ type: "char", keyCode: "\r", modifiers, skipIfUnhandled: true }]
+      : [];
+  return { events: [primary, ...enterChar], commands };
+}
+
+export type DirectKeyWebContents = Pick<
+  Electron.WebContents,
+  "getType" | "isDestroyed" | "isFocused" | "focusedFrame" | "sendInputEvent" | "insertText" | "selectAll" | "undo" | "redo" | "delete"
+>;
+
+export function isUnfocusedWebviewGuest(wc: Pick<Electron.WebContents, "getType" | "isDestroyed" | "isFocused" | "focusedFrame">): boolean {
+  if (wc.isDestroyed()) return false;
+  if (wc.getType() !== "webview") return false;
+  return !wc.isFocused() || wc.focusedFrame === null;
+}
+
+/**
+ * Routes key/text input directly to an unfocused `<webview>` guest's widget (main/same-origin frames only).
+ * Returns `true` when delivered directly, or `false` when the caller should fall through to CDP.
+ */
+export async function dispatchGuestDirectInput(
+  wc: DirectKeyWebContents,
+  sendCdp: (method: string, params: Record<string, unknown>) => Promise<unknown>,
+  method: string,
+  params: Record<string, unknown>,
+): Promise<boolean> {
+  if (!isUnfocusedWebviewGuest(wc)) return false;
+  if (method !== "Input.dispatchKeyEvent" && method !== "Input.insertText") return false;
+
+  // Never send widget input when focus is inside a cross-origin OOPIF; let CDP handle cross-site focus.
+  try {
+    const probe = (await sendCdp("Runtime.evaluate", {
+      expression: SAME_ORIGIN_FOCUS_PROBE,
+      returnByValue: true,
+    })) as { readonly result?: { readonly value?: unknown } } | null;
+    if (probe?.result?.value === false) return false;
+  } catch {
+    // If probe fails on a closing or minimal guest, only proceed if guest is still alive.
+    if (wc.isDestroyed()) return false;
+  }
+
+  if (method === "Input.insertText") {
+    const text = typeof params["text"] === "string" ? params["text"] : "";
+    if (typeof wc.insertText !== "function") return false;
+    await wc.insertText(text);
+    return true;
+  }
+
+  const plan = planGuestKeyboardEvents(params);
+  if (plan === null || typeof wc.sendInputEvent !== "function") return false;
+  for (const event of plan.events) {
+    wc.sendInputEvent(event);
+  }
+  for (const command of plan.commands) {
+    if (command === "selectAll" && typeof wc.selectAll === "function") wc.selectAll();
+    else if (command === "undo" && typeof wc.undo === "function") wc.undo();
+    else if (command === "redo" && typeof wc.redo === "function") wc.redo();
+    else if (command === "deleteBackward" && typeof wc.delete === "function") wc.delete();
+  }
+  // Wait one page task turn so key handlers and form submit handlers run before the caller inspects state.
+  await sendCdp("Runtime.evaluate", {
+    expression: SETTLE_MESSAGE_CHANNEL,
+    awaitPromise: true,
+  }).catch(() => undefined);
+  return true;
+}
+
+/**
+ * Fallback scroll for hidden/uncomposited `<webview>` guests when CDP `mouseWheel` stalls or moves 0px (BD-215).
+ * Targets the nearest scrollable container under `(x, y)` (e.g., AG Grid `.ag-body-viewport`) before `window.scrollBy`.
+ */
+export async function scrollAtPointViaCdp(
+  sendCdp: (method: string, params: Record<string, unknown>) => Promise<unknown>,
+  input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number },
+): Promise<boolean> {
+  const x = Math.round(input.x);
+  const y = Math.round(input.y);
+  const dx = Math.round(input.deltaX);
+  const dy = Math.round(input.deltaY);
+  const expression = `(() => {
+    const dx = ${dx}, dy = ${dy};
+    const canScroll = (el) => {
+      if (!el || el === document.documentElement || el === document.body) return false;
+      const st = getComputedStyle(el);
+      const ovY = st.overflowY, ovX = st.overflowX;
+      const yOk = dy !== 0 && (ovY === "auto" || ovY === "scroll" || ovY === "overlay") && el.scrollHeight > el.clientHeight + 1;
+      const xOk = dx !== 0 && (ovX === "auto" || ovX === "scroll" || ovX === "overlay") && el.scrollWidth > el.clientWidth + 1;
+      return yOk || xOk;
+    };
+    let el = typeof document.elementFromPoint === "function" ? document.elementFromPoint(${x}, ${y}) : null;
+    while (el) {
+      if (canScroll(el)) {
+        const beforeTop = el.scrollTop, beforeLeft = el.scrollLeft;
+        el.scrollBy({ left: dx, top: dy, behavior: "instant" });
+        if (el.scrollTop !== beforeTop || el.scrollLeft !== beforeLeft) return true;
+      }
+      el = el.parentElement;
+    }
+    const beforeY = window.scrollY, beforeX = window.scrollX;
+    window.scrollBy({ left: dx, top: dy, behavior: "instant" });
+    return window.scrollY !== beforeY || window.scrollX !== beforeX;
+  })()`;
+  const reply = (await sendCdp("Runtime.evaluate", {
+    expression,
+    returnByValue: true,
+  })) as { readonly result?: { readonly value?: unknown } } | null;
+  return reply?.result?.value === true;
+}

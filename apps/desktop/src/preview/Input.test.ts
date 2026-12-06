@@ -1,7 +1,7 @@
 // Unit tests for preview guest keyboard/IME input handling and menu-shortcut routing.
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
-import { createGuestInput, isImeComposingInput } from "./Input.ts";
+import { AGENT_INPUT_RELEASE_GRACE_MS, createGuestInput, isImeComposingInput } from "./Input.ts";
 import {
   HUMAN_INPUT_CHANNEL,
   PAGE_UNHANDLED_SHORTCUT_CHANNEL,
@@ -307,6 +307,97 @@ describe("createGuestInput IME protection and shortcut caching", () => {
     kit.clock.advance(260);
     humanInput({} as never, { kind: "pointer", x: 100, y: 100, button: 0 } as never);
     assert.deepEqual(controllers, ["human"]);
+
+    detach();
+  });
+
+  it("BD-208: withAgentInputInjection suppresses in-flight & post-release HUMAN_INPUT_CHANNEL echoes and shortcuts without swallowing real human input", async () => {
+    const kit = makeTestPort("darwin");
+    const store = createTabStore(kit.port);
+    store.set("tab_agent", {
+      tabId: "tab_agent",
+      webContentsId: 42,
+      navStatus: { kind: "Success", url: "https://www.naver.com/", title: "NAVER" },
+      canGoBack: false,
+      canGoForward: false,
+      zoomFactor: 1,
+      pictureInPicture: false,
+      colorScheme: "system",
+      audioMuted: false,
+      audible: false,
+      controller: "none",
+      capturing: false,
+      updatedAt: store.nowIso(),
+    });
+    const input = createGuestInput({ port: kit.port, store });
+    const host = makeTestHostWebContents();
+    const guest = makeListenedWebContents(42);
+    Object.assign(guest.webContents, { hostWebContents: host });
+    kit.setFromId(() => guest.webContents);
+
+    const detach = input.attach("tab_agent", guest.webContents as unknown as Electron.WebContents);
+    const humanInput = guest.ipcListeners.get(HUMAN_INPUT_CHANNEL);
+    const beforeInput = guest.listeners.get("before-input-event");
+    assert.ok(humanInput);
+    assert.ok(beforeInput);
+
+    const controllers: string[] = [];
+    store.subscribe((_tabId, state) => controllers.push(state.controller));
+
+    // 1. In-flight CDP pointer click firing trusted pointerdown + refresh chord during agent injection is suppressed.
+    await input.withAgentInputInjection(
+      "tab_agent",
+      async () => {
+        assert.equal(input.isAgentInjectingInput("tab_agent"), true);
+        humanInput({} as never, { kind: "pointer", x: 120, y: 60, button: 0 } as never);
+        const preventDefault = mock.fn();
+        beforeInput({ preventDefault } as never, makeKeyInput({ key: "r", code: "KeyR", meta: true }) as never);
+        assert.equal(preventDefault.mock.callCount(), 0, "agent key must bypass before-input-event shortcut interception");
+      },
+      { kind: "pointer", echo: { kind: "pointer", x: 120, y: 60, button: 0 } },
+    );
+    assert.equal(input.isAgentInjectingInput("tab_agent"), false);
+    assert.deepEqual(controllers, []);
+
+    // 2. Async IPC echo arriving 20ms after CDP send resolves (inside 150ms grace window) is ALSO suppressed.
+    kit.clock.advance(20);
+    humanInput({} as never, { kind: "pointer", x: 120, y: 60, button: 0 } as never);
+    assert.deepEqual(controllers, []);
+
+    // 3. After grace window expires (>150ms), a single pointer click flips controller to "human" and marks incidental.
+    kit.clock.advance(AGENT_INPUT_RELEASE_GRACE_MS);
+    humanInput({} as never, { kind: "pointer", x: 300, y: 200, button: 0 } as never);
+    assert.deepEqual(controllers, ["human"]);
+    assert.equal(input.isIncidentalHumanInput("tab_agent"), true);
+
+    // Follow-up keyboard input during the episode immediately upgrades to sticky (non-incidental).
+    humanInput({} as never, { kind: "key", key: "p", code: "KeyP" } as never);
+    assert.equal(input.isIncidentalHumanInput("tab_agent"), false);
+
+    // After 750ms idle, controller returns to "none" and incidental flag remains false.
+    kit.clock.advance(750);
+    assert.deepEqual(controllers, ["human", "none"]);
+    assert.equal(input.isIncidentalHumanInput("tab_agent"), false);
+
+    // 4. Failed agent injection does NOT open a grace window.
+    controllers.length = 0;
+    await assert.rejects(
+      input.withAgentInputInjection(
+        "tab_agent",
+        async () => {
+          throw new Error("cdp failed");
+        },
+        { kind: "pointer", echo: { kind: "pointer", x: 50, y: 50, button: 0 } },
+      ),
+    );
+    humanInput({} as never, { kind: "pointer", x: 50, y: 50, button: 0 } as never);
+    assert.deepEqual(controllers, ["human"]);
+
+    // 5. Repeated pointer click in the same episode also clears incidental classification; explicit takeover stays sticky.
+    humanInput({} as never, { kind: "pointer", x: 55, y: 55, button: 0 } as never);
+    assert.equal(input.isIncidentalHumanInput("tab_agent"), false);
+    input.setExplicitHumanTakeover("tab_agent", true);
+    assert.equal(input.isIncidentalHumanInput("tab_agent"), false);
 
     detach();
   });

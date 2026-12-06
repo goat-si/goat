@@ -176,3 +176,95 @@ it("DF-502: PopupLifecycle dispose still destroys popups when owner.off throws O
   });
   assert.equal(destroyPopup.mock.callCount(), 1, "popup window must still be destroyed even if listener detach throws");
 });
+
+it("BD-209: TabLife removes Electron's default -run-dialog OS sheet, auto-accepts alert, holds confirm/prompt, and auto-accepts beforeunload on close", async () => {
+  const { createTabLife, createTabStore } = await import("./TabLife.ts");
+  const { makeTestPort } = await import("../test-fixtures/previewTestkit.ts");
+  const kit = makeTestPort();
+  const store = createTabStore(kit.port);
+  const guest = makeListenedWebContents(88);
+  const removedEvents: string[] = [];
+  const rawListeners = new Map<string, (...args: unknown[]) => void>();
+  const origOn = guest.webContents.on;
+  const origOff = guest.webContents.off;
+  Object.assign(guest.webContents, {
+    removeAllListeners: mock.fn((event: string) => {
+      removedEvents.push(event);
+      rawListeners.delete(event);
+    }),
+    on: (event: string, fn: (...args: unknown[]) => void) => {
+      rawListeners.set(event, fn);
+      return origOn.call(guest.webContents, event, fn);
+    },
+    off: (event: string, fn: (...args: unknown[]) => void) => {
+      if (rawListeners.get(event) === fn) rawListeners.delete(event);
+      return origOff.call(guest.webContents, event, fn);
+    },
+  });
+  kit.setFromId(() => guest.webContents);
+  const control = {
+    attachGuestLifecycle: () => () => {},
+    restoreControlSession: async () => {},
+    detachControlSession: async () => {},
+    ensureControlSession: async () => ({}),
+  };
+  const life = createTabLife({
+    port: kit.port,
+    store,
+    control: control as never,
+    input: { attach: () => () => {} } as never,
+    screencast: { keepFrameCaptureWebContentsUnthrottled: async () => {} } as never,
+    mainWindow: () => undefined,
+  });
+
+  await life.createTab("tab-dialog");
+  await life.registerWebview("tab-dialog", 88);
+  assert.ok(removedEvents.includes("-run-dialog"), "Electron's default -run-dialog OS sheet listener must be removed");
+
+  const runDialog = rawListeners.get("-run-dialog");
+  assert.ok(runDialog, "custom -run-dialog handler must be installed");
+
+  // 1. alert is auto-accepted immediately without blocking and recorded for ObservedDialog.
+  const alertReply: Array<[boolean, string]> = [];
+  runDialog(
+    { dialogType: "alert", messageText: "게시물이 삭제되었습니다.", defaultPromptText: "", frame: { origin: "https://blog.naver.com" } },
+    (ok: boolean, text: string) => alertReply.push([ok, text]),
+  );
+  assert.deepEqual(alertReply, [[true, ""]]);
+  assert.equal(life.hasOpenDialog("tab-dialog"), false);
+  assert.deepEqual(life.observedDialog("tab-dialog"), { type: "alert", message: "게시물이 삭제되었습니다." });
+
+  // 2. prompt is held open for tab.dialog(), second concurrent dialog is dismissed, and answerJavaScriptDialog resolves it.
+  const promptReply: Array<[boolean, string]> = [];
+  runDialog(
+    { dialogType: "prompt", messageText: "Enter code", defaultPromptText: "123", frame: { origin: "https://example.com" } },
+    (ok: boolean, text: string) => promptReply.push([ok, text]),
+  );
+  assert.equal(life.hasOpenDialog("tab-dialog"), true);
+  assert.deepEqual(life.observedDialog("tab-dialog"), { type: "prompt", message: "Enter code" });
+
+  const concurrentReply: Array<[boolean, string]> = [];
+  runDialog(
+    { dialogType: "confirm", messageText: "second", defaultPromptText: "" },
+    (ok: boolean, text: string) => concurrentReply.push([ok, text]),
+  );
+  assert.deepEqual(concurrentReply, [[false, ""]]);
+
+  assert.equal(life.answerJavaScriptDialog("tab-dialog", { accept: true, promptText: "456" }), true);
+  assert.deepEqual(promptReply, [[true, "456"]]);
+  assert.equal(life.hasOpenDialog("tab-dialog"), false);
+
+  // 3. will-prevent-unload prevents native OS unload modal; held beforeunload is auto-accepted on tab close.
+  const preventDefault = mock.fn();
+  rawListeners.get("will-prevent-unload")?.({ preventDefault });
+  assert.equal(preventDefault.mock.callCount(), 1);
+
+  const unloadReply: Array<[boolean, string]> = [];
+  runDialog(
+    { dialogType: "beforeunload", messageText: "Leave page?", defaultPromptText: "" },
+    (ok: boolean, text: string) => unloadReply.push([ok, text]),
+  );
+  assert.equal(life.hasOpenDialog("tab-dialog"), true);
+  await life.closeTab("tab-dialog");
+  assert.deepEqual(unloadReply, [[true, ""]], "beforeunload must be auto-accepted on tab close");
+});

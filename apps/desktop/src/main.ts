@@ -131,7 +131,7 @@ import {
   installBrowserPermissions,
   type BrowserPermissionResponseDecision,
 } from "./preview/BrowserPermissions.ts";
-import { installBrowserClientHints } from "./preview/BrowserClientHints.ts";
+import { applyGlobalBrowserUserAgent, installBrowserClientHints } from "./preview/BrowserClientHints.ts";
 import { createBrowserSessionManager } from "./preview/BrowserSession.ts";
 import { createBrowserDownloadManager } from "./preview/Downloads.ts";
 import {
@@ -1227,6 +1227,8 @@ const browserSessions = createBrowserSessionManager<Electron.Session>({
         await (owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options));
       },
     });
+    // BD-202: strip app & Electron/ tokens globally (incl. Workers) while keeping Google Sign-In exception.
+    applyGlobalBrowserUserAgent({ app, defaultSession: session.defaultSession, chromeVersion: process.versions.chrome });
     // v1 BrowserSession.ts:845-870: client hints on page loads (Electron sends them on subresources only).
     installBrowserClientHints(browserSession);
     browserDownloads.installOnSession(browserSession);
@@ -1610,6 +1612,8 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   void app.whenReady().then(async () => {
+    // BD-202: pin defaultSession to native UA and set global Clean Chromium app.userAgentFallback before browser partitions start.
+    applyGlobalBrowserUserAgent({ app, defaultSession: session.defaultSession, chromeVersion: process.versions.chrome });
     desktopTray = installDesktopTray({ platform: process.platform, appName: DISPLAY_NAME,
       createImage: () => nativeImage.createEmpty(), createTray: image => {
         const tray = new Tray(image);

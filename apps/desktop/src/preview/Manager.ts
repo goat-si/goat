@@ -6,6 +6,7 @@
 // subscribeRecordingInputs). GOAT 2: subscribeRecordingPrivate, and a closed tab's recording ends with the tab.
 import { createAnnotationCapture } from "./AnnotationCapture.ts";
 import { createControlSessions } from "./ControlSession.ts";
+import { dispatchGuestDirectInput, scrollAtPointViaCdp } from "./GuestDirectKeyInput.ts";
 import { createGuestInput } from "./Input.ts";
 import { createAutomationDomHelpers } from "./automation/AutomationDomHelpers.ts";
 import { deadlineClock } from "./automation/AutomationPort.ts";
@@ -207,6 +208,34 @@ export const createPreviewManager = (
       state: (tabId) => store.get().get(tabId) ?? null,
       subscribe: (listener) => store.subscribe(listener),
       noteRemoteInput: (tabId, echo) => input.noteRemoteInput(tabId, echo),
+      withAgentInputInjection: (tabId, run, opts) => input.withAgentInputInjection(tabId, run, opts),
+      isIncidentalHumanInput: (tabId) => input.isIncidentalHumanInput(tabId),
+      dispatchDirectInput: async (tabId, method, params) => {
+        const found = await sessionFor(tabId);
+        if (found === null || typeof found === "string") return false;
+        return dispatchGuestDirectInput(
+          found.wc,
+          (cdpMethod, cdpParams) => found.session.debugger.sendCommand(cdpMethod, cdpParams),
+          method,
+          params,
+        );
+      },
+      answerJavaScriptDialog: (tabId, answer) => tabs.answerJavaScriptDialog(tabId, answer),
+      hasOpenDialog: (tabId) => tabs.hasOpenDialog(tabId),
+      observedDialog: (tabId) => tabs.observedDialog(tabId),
+      scrollByAt: async (tabId, scrollInput) => {
+        const found = await sessionFor(tabId);
+        if (found === null || typeof found === "string") return found;
+        try {
+          await scrollAtPointViaCdp(
+            (cdpMethod, cdpParams) => found.session.debugger.sendCommand(cdpMethod, cdpParams),
+            scrollInput,
+          );
+          return "ok";
+        } catch {
+          return found.wc.isDestroyed() ? null : "unavailable";
+        }
+      },
       navigate: (tabId, url, deadlineAt) => tabs.navigate(tabId, url, deadlineAt),
       goBack: async (tabId, deadlineAt) => void (await tabs.goBack(tabId, deadlineAt)),
       goForward: async (tabId, deadlineAt) => void (await tabs.goForward(tabId, deadlineAt)),

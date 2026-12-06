@@ -14,6 +14,7 @@
 // left out (none exists in GOAT 2 yet); frame capture and recording live in Screencast.ts and Recording.ts, and this
 // file only calls them at registerWebview and dom-ready (the recording flag, :1021-1035, :1391).
 import { AsyncLock } from "./asyncLock.ts";
+import { createBrowserJavaScriptDialogs, type JavaScriptDialogAnswer } from "./BrowserJavaScriptDialogs.ts";
 import { trackEphemeralGuest, releaseEphemeralGuest } from "./BrowserSession.ts";
 import type { ControlSessions } from "./ControlSession.ts";
 import { detachDestroyedTab, replaceMap } from "./detachDestroyedTab.ts";
@@ -130,6 +131,7 @@ export const createTabLife = (deps: {
   readonly mainWindow: () => Electron.BrowserWindow | undefined;
 }) => {
   const { port, store, control, input } = deps;
+  const jsDialogs = createBrowserJavaScriptDialogs({ now: () => port.now() });
   const attached = new Map<number, ManagedListeners>();
   const openLinkListeners = new Set<OpenLinkListener>();
   const closingTabIds = new Set<string>();
@@ -243,6 +245,7 @@ export const createTabLife = (deps: {
     } finally { downloadListeners.delete(webContentsId); activeDownloadCounts.delete(webContentsId); }
   };
   const detachListeners = (webContentsId: number): void => {
+    try { jsDialogs.disposeFor(webContentsId, { closing: true }); } catch { /* destroyed */ }
     try { disposePaintWatch(webContentsId); } catch { /* destroyed */ }
     try { cleanupDownloadListener(webContentsId); } catch { /* destroyed */ }
     const managed = attached.get(webContentsId);
@@ -446,6 +449,7 @@ export const createTabLife = (deps: {
       attempt({ operation: "attachListeners", tabId, webContentsId: wc.id }, () => {
         const popupLifecycle = createPreviewPopupLifecycle(wc, input.syncMenuShortcuts);
         popups = popupLifecycle;
+        jsDialogs.install(wc);
         wc.setIgnoreMenuShortcuts(true);
         wc.on("did-start-navigation", navigationStarted);
         wc.on("did-navigate", syncNavigation);
@@ -774,6 +778,7 @@ export const createTabLife = (deps: {
   const prepareWebview = async (wc: Electron.WebContents): Promise<void> => {
     const webContentsId = wc.id;
     const session = wc.session;
+    jsDialogs.install(wc);
     trackEphemeralGuest(session, webContentsId);
     try { if (typeof wc.setBackgroundThrottling === "function") wc.setBackgroundThrottling(true); } catch { /* destroyed guest */ }
     ensurePaintWatch(wc);
@@ -951,47 +956,26 @@ export const createTabLife = (deps: {
     navigate,
     requireWebContents,
     isClosing: (tabId: string): boolean => closingTabIds.has(tabId),
-    goBack: (tabId: string, deadlineAt?: number) =>
-      withWebContents(
-        "goBack",
-        tabId,
-        (wc) => {
-          if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
-        },
-        deadlineAt,
-      ),
-    goForward: (tabId: string, deadlineAt?: number) =>
-      withWebContents(
-        "goForward",
-        tabId,
-        (wc) => {
-          if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
-        },
-        deadlineAt,
-      ),
+    goBack: (tabId: string, deadlineAt?: number) => withWebContents("goBack", tabId, (wc) => { if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack(); }, deadlineAt),
+    goForward: (tabId: string, deadlineAt?: number) => withWebContents("goForward", tabId, (wc) => { if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward(); }, deadlineAt),
     refresh: (tabId: string) => withWebContents("refresh", tabId, (wc) => wc.reload()),
-    stopLoading: (tabId: string) => withWebContents("stopLoading", tabId, (wc) => {
-      stopLoad(wc);
-      paintWatches.get(wc.id)?.cancel();
-    }),
+    stopLoading: (tabId: string) => withWebContents("stopLoading", tabId, (wc) => { stopLoad(wc); paintWatches.get(wc.id)?.cancel(); }),
     hardReload: (tabId: string) => withWebContents("hardReload", tabId, (wc) => wc.reloadIgnoringCache()),
     zoomIn: (tabId: string) => applyZoom(tabId, (current) => nextZoomLevel(current, "in")),
     zoomOut: (tabId: string) => applyZoom(tabId, (current) => nextZoomLevel(current, "out")),
     resetZoom: (tabId: string) => applyZoom(tabId, () => DEFAULT_ZOOM_FACTOR),
-    setZoomFactor: (tabId: string, zoomFactor: number) =>
-      applyZoom(tabId, () => normalizeZoomFactor(zoomFactor)),
+    setZoomFactor: (tabId: string, zoomFactor: number) => applyZoom(tabId, () => normalizeZoomFactor(zoomFactor)),
     setAudioMuted,
+    answerJavaScriptDialog: (tabId: string, answer: JavaScriptDialogAnswer): boolean => { const id = store.get().get(tabId)?.webContentsId; return id != null ? jsDialogs.answer(id, answer) : false; },
+    hasOpenDialog: (tabId: string): boolean => { const id = store.get().get(tabId)?.webContentsId; return id != null ? jsDialogs.hasOpen(id) : false; },
+    observedDialog: (tabId: string) => { const id = store.get().get(tabId)?.webContentsId; return id != null ? jsDialogs.observedDialog(id) : null; },
+    dialogState: (tabId: string) => { const id = store.get().get(tabId)?.webContentsId; return id != null ? jsDialogs.getState(id) : null; },
     openDevTools: async (tabId: string): Promise<void> => {
       const wc = requireWebContents(tabId);
       await control.resumeIfFrozen(wc);
       await control.openDevTools(tabId, wc);
     },
-    subscribeOpenLinks: (listener: OpenLinkListener): (() => void) => {
-      openLinkListeners.add(listener);
-      return () => {
-        openLinkListeners.delete(listener);
-      };
-    },
+    subscribeOpenLinks: (listener: OpenLinkListener): (() => void) => { openLinkListeners.add(listener); return () => { openLinkListeners.delete(listener); }; },
     clearOpenLinkListeners: () => openLinkListeners.clear(),
     /** v1 withTabLifecycleLock, for Recording.ts (start and stop run under the tab's lock). */
     withTabLifecycleLock,
