@@ -3,6 +3,8 @@ import { describe, it } from "node:test";
 
 import {
   SESSION_LOCK_REASONS,
+  formatSessionLockSummary,
+  resolvePowerMonitorLockCapabilities,
   type SessionLockSnapshot,
   makeSessionLockGuard,
 } from "./sessionLockGuard.ts";
@@ -173,5 +175,54 @@ describe("sessionLockGuard", () => {
     });
     assert.equal(guard.snapshot().locked, false);
     assert.equal(resumed.length, 1);
+  });
+
+  it("WL-109: attaches cross-OS powerMonitor events cleanly on Windows/Linux, maps idleState polls, and formats lock summaries", () => {
+    const winCaps = resolvePowerMonitorLockCapabilities("win32");
+    assert.equal(winCaps.lockScreenEvents, true);
+    assert.equal(winCaps.sessionSwitchEvents, false);
+    assert.equal(winCaps.idleStatePollingFallback, true);
+
+    const linuxCaps = resolvePowerMonitorLockCapabilities("linux");
+    assert.equal(linuxCaps.lockScreenEvents, true);
+    assert.equal(linuxCaps.sessionSwitchEvents, false);
+    assert.equal(linuxCaps.idleStatePollingFallback, true);
+
+    const subscribedEvents: string[] = [];
+    const power = makeFakePowerMonitor();
+    const wrappedPower = {
+      ...power,
+      on: (event: string, listener: () => void) => {
+        subscribedEvents.push(event);
+        power.on(event, listener);
+      },
+    };
+    const guard = makeSessionLockGuard();
+    const detach = guard.attachPowerMonitor(wrappedPower, { platform: "linux" });
+    assert.deepEqual(subscribedEvents.sort(), ["lock-screen", "resume", "suspend", "unlock-screen"]);
+
+    guard.setWatching(true);
+    assert.equal(formatSessionLockSummary(guard.snapshot()), "Unlocked");
+
+    // Linux/Windows idleState poll transitions locked -> unlocked while ignoring "unknown"
+    guard.reportPoll({ idleState: "unknown" });
+    assert.equal(guard.snapshot().locked, false);
+
+    guard.reportPoll({ idleState: "locked" });
+    assert.equal(guard.snapshot().locked, true);
+    assert.deepEqual(guard.snapshot().reasons, ["screen_locked"]);
+    assert.equal(formatSessionLockSummary(guard.snapshot()), "Screen locked");
+
+    guard.reportPoll({ idleState: "active" });
+    assert.equal(guard.snapshot().locked, false);
+    assert.equal(formatSessionLockSummary(guard.snapshot()), "Unlocked");
+
+    // PowerMonitor lock-screen / unlock-screen still work on Windows/Linux
+    power.emit("lock-screen");
+    assert.equal(guard.snapshot().locked, true);
+    power.emit("unlock-screen");
+    assert.equal(guard.snapshot().locked, false);
+
+    detach();
   });
 });

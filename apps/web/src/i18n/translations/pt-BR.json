@@ -5952,6 +5952,8 @@
   "desktop.permissionReveal": "Clique para mostrar no Finder",
   "desktop.trayStopFailed": "Não foi possível interromper o uso do computador",
   "desktop.trayStopFailedDetail": "Não foi possível acessar o host GOAT ({reason}). Abrindo GOAT para tentar novamente.",
+  "desktop.trayEscapeUnavailableWayland": "Parar com Esc não está disponível no Wayland — use Parar na bandeja",
+  "desktop.trayStopHint": "Use Parar na bandeja para interromper o uso do computador",
   "desktop.rectObject": "rect deve ser um objeto com x, y, width e height",
   "desktop.rectUnknown": "Campo rect inesperado: {key}",
   "desktop.rectDimensions": "rect exige x e y finitos e width e height positivos que arredondem para pelo menos 1",

@@ -124,6 +124,8 @@ export const DESKTOP_TEXT_EN = {
   permissionReveal: "Click to show in Finder",
   trayStopFailed: "Could not stop computer use",
   trayStopFailedDetail: "Could not reach the GOAT host ({reason}). Opening GOAT to retry.",
+  trayEscapeUnavailableWayland: "Esc stop unavailable on Wayland — use tray Stop",
+  trayStopHint: "Use tray Stop to halt computer use",
   rectObject: "rect must be an object with x, y, width, and height",
   rectUnknown: "unexpected rect field: {key}",
   rectDimensions: "rect requires finite x, y and positive width, height rounding to >= 1",

@@ -5952,6 +5952,8 @@
   "desktop.permissionReveal": "클릭하여 Finder에서 보기",
   "desktop.trayStopFailed": "컴퓨터 사용을 중지하지 못했어요",
   "desktop.trayStopFailedDetail": "GOAT 호스트에 연결하지 못했어요 ({reason}). 다시 시도할 수 있도록 GOAT를 열어요.",
+  "desktop.trayEscapeUnavailableWayland": "Wayland에서는 Esc 중지를 사용할 수 없어요 — 트레이 중지를 사용하세요",
+  "desktop.trayStopHint": "컴퓨터 사용을 중지하려면 트레이 중지를 사용하세요",
   "desktop.rectObject": "rect는 x, y, width, height가 있는 객체여야 해요",
   "desktop.rectUnknown": "알 수 없는 rect 필드예요: {key}",
   "desktop.rectDimensions": "rect의 x와 y는 유한해야 하며 width와 height는 반올림 시 1 이상이어야 해요",

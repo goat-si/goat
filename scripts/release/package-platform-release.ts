@@ -27,6 +27,8 @@ export interface PackagePlatformReleaseOptions {
   readonly serverRuntimeDir: string;
   /** Verified pinned cua-driver directory (defaults to serverRuntimeDir when omitted). */
   readonly cuaDriverDir?: string;
+  /** Opt-in Linux CUA bundling toggle (defaults to parseIncludeLinuxCuaEnv(), i.e. false unless GOAT2_BUNDLE_LINUX_CUA=1). */
+  readonly includeLinuxCua?: boolean;
   /** Build only the server core archive (no Electron, web or desktop build needed). */
   readonly hostOnly?: boolean;
   readonly publicKeyFile?: string;
@@ -349,13 +351,20 @@ async function assertNoSymlinks(root: string, label: string): Promise<void> {
 /** Stages verified pinned cua-driver binaries and companions into `destDir` (server root or desktop resources/bin). */
 async function stageCuaDriverPieces(
   destDir: string,
-  options: { readonly platform: CrossPlatform; readonly arch: CrossArch; readonly cuaDriverDir: string; readonly labelPrefix: string },
+  options: {
+    readonly platform: CrossPlatform;
+    readonly arch: CrossArch;
+    readonly cuaDriverDir: string;
+    readonly labelPrefix: string;
+    readonly includeLinuxCua?: boolean;
+  },
 ): Promise<void> {
-  const entries = rt.serverCuaDriverEntries(options.platform);
+  const cuaOptions = { includeLinuxCua: options.includeLinuxCua ?? rt.parseIncludeLinuxCuaEnv() };
+  const entries = rt.serverCuaDriverEntries(options.platform, cuaOptions);
   if (entries.length === 0) return; // not a CUA_DRIVER_BUNDLE_PLATFORMS target (server-archive-layout.ts)
   const srcRoot = resolve(options.cuaDriverDir);
   if (!(await pathExists(srcRoot))) throw new Error(`Missing --cua-driver-dir: ${srcRoot}`);
-  const binaries = new Set(rt.serverCuaDriverBinaries(options.platform));
+  const binaries = new Set(rt.serverCuaDriverBinaries(options.platform, cuaOptions));
   for (const rel of entries) {
     const src = join(srcRoot, rel);
     await assertRegularFile(src, `${options.labelPrefix} ${rel}`);
@@ -380,6 +389,7 @@ async function stageServerPieces(
     readonly repoRoot: string;
     readonly serverRuntimeDir: string;
     readonly cuaDriverDir?: string;
+    readonly includeLinuxCua?: boolean;
   },
 ): Promise<void> {
   for (const helper of rt.serverHelpersForTarget(options.platform, options.arch)) {
@@ -415,13 +425,15 @@ async function stageServerPieces(
   if (options.platform === "windows") {
     await copyLinkFreeHelperTree(join(runtimeDir, "conpty"), join(stageDir, "conpty"), runtimeDir, "server runtime conpty");
   }
+  const cuaOptions = { includeLinuxCua: options.includeLinuxCua ?? rt.parseIncludeLinuxCuaEnv() };
   await stageCuaDriverPieces(stageDir, {
     platform: options.platform,
     arch: options.arch,
     cuaDriverDir: options.cuaDriverDir ?? options.serverRuntimeDir,
     labelPrefix: "server runtime cua-driver",
+    includeLinuxCua: cuaOptions.includeLinuxCua,
   });
-  for (const rel of rt.requiredServerArchiveEntries(options.platform, options.arch)) {
+  for (const rel of rt.requiredServerArchiveEntries(options.platform, options.arch, cuaOptions)) {
     let info;
     try {
       info = await lstat(join(stageDir, rel));
@@ -447,6 +459,7 @@ async function buildPlatformHostArchive(
     readonly outputDir: string;
     readonly serverRuntimeDir: string;
     readonly cuaDriverDir?: string;
+    readonly includeLinuxCua?: boolean;
     /** Normalized Ed25519 release public key (the desktop bundle's), shipped beside goat2-host. */
     readonly releasePublicKeyPem: string | undefined;
   },
@@ -568,11 +581,13 @@ export async function packagePlatformRelease(
   const releasePublicKeyPem =
     pubKeySrc === undefined ? undefined : rt.normalizeEd25519PublicKeyPem(await readFile(pubKeySrc, "utf8"));
 
+  const includeLinuxCua = options.includeLinuxCua ?? rt.parseIncludeLinuxCuaEnv();
   const hostArchivePath = await buildPlatformHostArchive(
     {
       platform, arch, channel: options.channel, version, sha, binDir, repoRoot, outputDir,
       serverRuntimeDir: options.serverRuntimeDir,
       ...(options.cuaDriverDir !== undefined ? { cuaDriverDir: options.cuaDriverDir } : {}),
+      includeLinuxCua,
       releasePublicKeyPem,
     },
     runner,
@@ -672,6 +687,7 @@ export async function packagePlatformRelease(
       arch,
       cuaDriverDir: options.cuaDriverDir ?? options.serverRuntimeDir,
       labelPrefix: "desktop resource cua-driver",
+      includeLinuxCua,
     });
 
     for (const helper of rt.serverHelpersForTarget(platform, arch)) {

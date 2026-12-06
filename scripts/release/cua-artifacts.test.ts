@@ -7,7 +7,7 @@ import { verifyCuaDriverFiles } from "./cua-artifacts.ts";
 import { packagePlatformRelease } from "./package-platform-release.ts";
 import { seedCrossPlatformRepo } from "./release-test-fixtures.ts";
 import { CUA_DRIVER_BUNDLE_PLATFORMS } from "./server-archive-layout.ts";
-import { GOAT2_WINDOWS_CUA_ENTRIES, requiredServerArchiveEntries, serverCuaDriverEntries, type CommandRunner } from "./release-types.ts";
+import { GOAT2_LINUX_CUA_ENTRIES, GOAT2_WINDOWS_CUA_ENTRIES, requiredServerArchiveEntries, serverCuaDriverEntries, type CommandRunner } from "./release-types.ts";
 import { buildMinimalElfBuffer, buildMinimalPeBuffer } from "./verify-binary-format.ts";
 
 const TEST_SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
@@ -53,6 +53,33 @@ describe("packagePlatformRelease cua-driver pieces", () => {
     }
   });
 
+  it("stages all Linux CUA entries when GOAT2_BUNDLE_LINUX_CUA=1 is explicitly set", async () => {
+    const work = await mkdtemp(join(tmpdir(), "goat2-pkg-cua-linux-optin-"));
+    const prevEnv = process.env["GOAT2_BUNDLE_LINUX_CUA"];
+    process.env["GOAT2_BUNDLE_LINUX_CUA"] = "1";
+    try {
+      const { repoRoot, binDir, serverRuntimeDir, pubKeyFile } = await seedCrossPlatformRepo(work, "linux", "x64");
+      let staged: string[] = [];
+      const runner: CommandRunner = async (program, args) => {
+        if (program !== "tar" || args[0] !== "-czf") throw new Error(`unexpected command ${program} ${args.join(" ")}`);
+        staged = (await readdir(join(args[3] ?? "", args[4] ?? ""), { recursive: true })).map((p) => p.replaceAll("\\", "/"));
+        await writeFile(args[1] ?? "", "fake-tar");
+        return { exitCode: 0, stdout: "", stderr: "" };
+      };
+      await packagePlatformRelease({
+        platform: "linux", arch: "x64", channel: "nightly", version: NIGHTLY_VERSION, sha: TEST_SHA,
+        binDir, outputDir: join(work, "out"), repoRoot, serverRuntimeDir, hostOnly: true, publicKeyFile: pubKeyFile,
+      }, runner);
+      for (const rel of GOAT2_LINUX_CUA_ENTRIES) {
+        assert.ok(staged.includes(rel), `expected ${rel} in staged Linux archive: ${staged.join(", ")}`);
+      }
+    } finally {
+      if (prevEnv === undefined) delete process.env["GOAT2_BUNDLE_LINUX_CUA"];
+      else process.env["GOAT2_BUNDLE_LINUX_CUA"] = prevEnv;
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
   it("refuses a Windows server archive without cua-driver-uia.exe", async () => {
     const work = await mkdtemp(join(tmpdir(), "goat2-pkg-cua-win-"));
     try {
@@ -85,6 +112,31 @@ describe("verifyCuaDriverFiles", () => {
       await seedLinuxCuaTree(work, buildMinimalElfBuffer("arm64"));
       assert.deepEqual(await run(), { ok: false, problems: [], checks: [] });
     } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  it("verifies Linux CUA entries and ELF arch when GOAT2_BUNDLE_LINUX_CUA=1 is set", async () => {
+    const work = await mkdtemp(join(tmpdir(), "goat2-verify-cua-linux-optin-"));
+    const prevEnv = process.env["GOAT2_BUNDLE_LINUX_CUA"];
+    process.env["GOAT2_BUNDLE_LINUX_CUA"] = "1";
+    try {
+      await seedLinuxCuaTree(work, buildMinimalElfBuffer("x64"));
+      const problems: string[] = [];
+      const checks: string[] = [];
+      assert.equal(await verifyCuaDriverFiles({ binDir: work, label: "cli", prefix: "", platform: "linux", arch: "x64", problems, checks }), true);
+      assert.deepEqual(problems, []);
+      assert.ok(checks.some((c) => c.includes("cua-driver ELF arch (x64)")));
+      assert.ok(checks.some((c) => c.includes("wayland-helper/install.sh")));
+
+      // Wrong ELF arch is caught when Linux CUA verification is enabled
+      await writeFile(join(work, "cua-cursor-theme"), buildMinimalElfBuffer("arm64"), { mode: 0o755 });
+      const mismatchProblems: string[] = [];
+      assert.equal(await verifyCuaDriverFiles({ binDir: work, label: "cli", prefix: "", platform: "linux", arch: "x64", problems: mismatchProblems, checks: [] }), true);
+      assert.deepEqual(mismatchProblems, ["cli: cua-cursor-theme: ELF arch mismatch (expected x64, got arm64)"]);
+    } finally {
+      if (prevEnv === undefined) delete process.env["GOAT2_BUNDLE_LINUX_CUA"];
+      else process.env["GOAT2_BUNDLE_LINUX_CUA"] = prevEnv;
       await rm(work, { recursive: true, force: true });
     }
   });

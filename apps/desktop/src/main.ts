@@ -16,6 +16,7 @@ import {
 } from "./permissions/systemSettings.ts";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
 import {
+  activateDesktopApp,
   ComputerUseHostFeed,
   type ComputerUseHostTarget,
 } from "./cua/ComputerUseHostFeed.ts";
@@ -332,6 +333,8 @@ const screenRelay = createScreenRelay({
 const cuaHostFeed = new ComputerUseHostFeed({
   connect: (url) => new WebSocket(url) as unknown as RelaySocket,
   onState: () => {},
+  focusTargetApp: (appName) =>
+    activateDesktopApp(appName, { platform: process.platform, env: process.env, log }),
   focusBrowserTab: (target) => {
     if (target.threadId) {
       pickTrayAction({ kind: "open-thread", threadId: target.threadId });
@@ -456,11 +459,16 @@ const externalLauncher = createExternalLauncher({
   openPath: (filePath) => shell.openPath(filePath),
 });
 const powerGuard = new DesktopPowerGuard({ powerSaveBlocker, log });
+let syncTrayComputerUseFromSafety: (() => void) | undefined;
 const cuaSafetyBridge = createCuaSafetyBridge({
   powerMonitor,
   globalShortcut,
   powerGuard,
   attachPowerMonitor: false,
+  platform: process.platform,
+  env: process.env,
+  onActivityChange: () => syncTrayComputerUseFromSafety?.(),
+  onEscapeCapabilityChange: () => syncTrayComputerUseFromSafety?.(),
   log,
 });
 const passkeyExecutor = new MacPasskeyExecutor({
@@ -651,21 +659,53 @@ let lastActiveTrayComputerUse: TrayComputerUse | null = null;
 const trayPicks = createTrayPicks<TrayAction, TrayRenderer>(IPC_CHANNELS.TRAY_ACTION, (fallback) => {
   const fallbackMenu = fallback ? trayMenus.get(fallback) : undefined;
   if (fallbackMenu) {
-    desktopTray?.update(fallbackMenu);
+    desktopTray?.update({
+      ...fallbackMenu,
+      computerUse: decorateTrayComputerUse(fallbackMenu.computerUse ?? null),
+    });
     cuaHostFeed.updateTrayHint(fallbackMenu.computerUse ?? null);
     return;
   }
+  const decorated = decorateTrayComputerUse(lastActiveTrayComputerUse);
   desktopTray?.update({
     needsYou: 0,
     running: 0,
     recentThreads: [],
-    ...(lastActiveTrayComputerUse ? { computerUse: lastActiveTrayComputerUse } : {}),
+    ...(decorated ? { computerUse: decorated } : {}),
   });
   cuaHostFeed.updateTrayHint(lastActiveTrayComputerUse);
 });
 const trayRenderers = new WeakMap<Electron.WebContents, { isDestroyed(): boolean; send(channel: string, action: TrayAction): void }>();
 let desktopTray: ReturnType<typeof installDesktopTray> | undefined;
 let refreshApplicationMenu: (() => void) | undefined;
+function decorateTrayComputerUse(base: TrayComputerUse | null): TrayComputerUse | null {
+  const snap = cuaSafetyBridge.snapshot();
+  const safetyActive = snap.activity.active && !snap.activity.emergencyStopped;
+  const effective =
+    base && base.threadCount > 0
+      ? base
+      : safetyActive
+        ? { threadCount: 1 }
+        : null;
+  if (!effective) return null;
+  if (effective.statusText) return effective;
+  if (!snap.globalEscapeSupported && snap.escapeCapability.diagnostic) {
+    return {
+      ...effective,
+      statusText: snap.escapeCapability.reason === "wayland_global_escape_unsupported"
+        ? desktopText("trayEscapeUnavailableWayland")
+        : desktopText("trayStopHint"),
+    };
+  }
+  return effective;
+}
+syncTrayComputerUseFromSafety = () => {
+  const snap = cuaSafetyBridge.snapshot();
+  if (!snap.activity.active || snap.activity.emergencyStopped) {
+    if (liveAppWindows().length === 0) lastActiveTrayComputerUse = null;
+  }
+  desktopTray?.updateComputerUse(decorateTrayComputerUse(lastActiveTrayComputerUse));
+};
 ipcMain.on(IPC_CHANNELS.TRAY_MENU, (event, value: unknown) => {
   if (!trustedInvoke(event)) return;
   const menu = parseTrayMenuPayload(value);
@@ -686,7 +726,10 @@ ipcMain.on(IPC_CHANNELS.TRAY_MENU, (event, value: unknown) => {
     menu.computerUse && menu.computerUse.threadCount > 0 ? menu.computerUse : null;
   trayMenus.set(renderer, menu);
   trayPicks.listening(renderer);
-  desktopTray?.update(menu);
+  desktopTray?.update({
+    ...menu,
+    computerUse: decorateTrayComputerUse(menu.computerUse ?? null),
+  });
   cuaHostFeed.updateTrayHint(menu.computerUse ?? null);
 });
 
@@ -1043,6 +1086,7 @@ const trustedInvoke = (event: {
 ipcMain.on(IPC_CHANNELS.UI_STRINGS, (event, payload: unknown) => {
   if (!trustedInvoke(event) || !setDesktopUiStrings(payload)) return;
   refreshApplicationMenu?.();
+  syncTrayComputerUseFromSafety();
   desktopTray?.refresh();
   updateTitles(supervisor.state);
 });
@@ -1581,7 +1625,12 @@ if (!app.requestSingleInstanceLock()) {
             pickTrayAction({ kind: 'stop-all-computer-use' });
           } else {
             void cuaHostFeed.stopAll('Stopped from desktop tray').then((ok) => {
-              if (!ok) pickTrayAction({ kind: 'stop-all-computer-use' });
+              if (ok) {
+                lastActiveTrayComputerUse = null;
+                desktopTray?.updateComputerUse(null);
+              } else {
+                pickTrayAction({ kind: 'stop-all-computer-use' });
+              }
             });
           }
         },

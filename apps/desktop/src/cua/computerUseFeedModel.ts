@@ -1,4 +1,4 @@
-// Pure parsing, target classification, state derivation, and macOS app activation helpers for ComputerUseHostFeed.
+// Pure parsing, target classification, state derivation, and cross-OS app activation helpers for ComputerUseHostFeed.
 // No Electron imports: runs directly under `node --test`.
 import { execFile } from "node:child_process";
 import type { TrayComputerUse } from "../tray/trayMenuPayload.ts";
@@ -150,7 +150,7 @@ export function isBrowserTabTargetId(
   );
 }
 
-/** Validates an OS application name before passing it to macOS `open -a` (no flags/control chars). */
+/** Validates an OS application name before passing it to platform window activators (no flags/control chars). */
 export function sanitizeDesktopAppName(raw: string | undefined): string | undefined {
   if (typeof raw !== "string") return undefined;
   const trimmed = raw.trim();
@@ -160,17 +160,329 @@ export function sanitizeDesktopAppName(raw: string | undefined): string | undefi
   return trimmed;
 }
 
-/** Activates a desktop app on macOS without shell interpolation. */
-export function activateDesktopApp(
-  appName: string,
-  platform: NodeJS.Platform = process.platform,
-): Promise<void> {
-  if (platform !== "darwin") return Promise.resolve();
-  const clean = sanitizeDesktopAppName(appName);
-  if (!clean) return Promise.resolve();
+export interface DesktopAppCommandResult {
+  readonly ok: boolean;
+  readonly code?: string | number | null;
+  readonly stdout?: string;
+  readonly stderr?: string;
+  readonly error?: string;
+}
+
+export type DesktopAppCommandRunner = (
+  command: string,
+  args: readonly string[],
+  options?: {
+    readonly timeout?: number;
+    readonly env?: Readonly<Record<string, string | undefined>>;
+  },
+) => Promise<DesktopAppCommandResult>;
+
+export type ActivateDesktopAppMethod =
+  | "macos-open"
+  | "windows-win32"
+  | "linux-wmctrl"
+  | "linux-xdotool";
+
+export type ActivateDesktopAppFailureReason =
+  | "invalid_app_name"
+  | "unsupported_platform"
+  | "tool_unavailable"
+  | "window_not_found"
+  | "activation_failed";
+
+export type ActivateDesktopAppResult =
+  | {
+      readonly ok: true;
+      readonly platform: NodeJS.Platform;
+      readonly method: ActivateDesktopAppMethod;
+    }
+  | {
+      readonly ok: false;
+      readonly platform: NodeJS.Platform;
+      readonly reason: ActivateDesktopAppFailureReason;
+      readonly diagnostic: string;
+      readonly triedMethods?: readonly ActivateDesktopAppMethod[];
+    };
+
+export interface ActivateDesktopAppOptions {
+  readonly platform?: NodeJS.Platform;
+  readonly runCommand?: DesktopAppCommandRunner;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly timeoutMs?: number;
+  readonly log?: (message: string) => void;
+}
+
+const DEFAULT_ACTIVATE_TIMEOUT_MS = 3_000;
+
+/**
+ * Static PowerShell script for Windows window activation via Win32 SetForegroundWindow.
+ * Reads the target app name exclusively from `$env:GOAT2_ACTIVATE_APP_NAME` so user/host
+ * strings are NEVER interpolated into PowerShell source code.
+ */
+const WINDOWS_ACTIVATE_POWERSHELL_SCRIPT = [
+  "$target = $env:GOAT2_ACTIVATE_APP_NAME",
+  "if ([string]::IsNullOrWhiteSpace($target)) { exit 2 }",
+  "$base = $target -replace '\\.exe$', ''",
+  "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class GoatWin32 { [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport(\"user32.dll\")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow); [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr hWnd); }'",
+  "$procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero })",
+  "$match = $procs | Where-Object { $_.ProcessName -ieq $base } | Select-Object -First 1",
+  "if (-not $match) { $match = $procs | Where-Object { -not [string]::IsNullOrEmpty($_.MainWindowTitle) -and $_.MainWindowTitle.IndexOf($target, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | Select-Object -First 1 }",
+  "if (-not $match) { Write-Error 'WINDOW_NOT_FOUND'; exit 2 }",
+  "$hwnd = $match.MainWindowHandle",
+  "if ([GoatWin32]::IsIconic($hwnd)) { [void][GoatWin32]::ShowWindowAsync($hwnd, 9) }",
+  "if ([GoatWin32]::SetForegroundWindow($hwnd)) { Write-Output 'ACTIVATED'; exit 0 }",
+  "Write-Error 'SET_FOREGROUND_FAILED'; exit 1",
+].join("; ");
+
+function defaultDesktopAppCommandRunner(
+  command: string,
+  args: readonly string[],
+  options?: {
+    readonly timeout?: number;
+    readonly env?: Readonly<Record<string, string | undefined>>;
+  },
+): Promise<DesktopAppCommandResult> {
   return new Promise((resolve) => {
-    execFile("open", ["-a", clean], { timeout: 3_000 }, () => resolve());
+    execFile(
+      command,
+      [...args],
+      {
+        timeout: options?.timeout ?? DEFAULT_ACTIVATE_TIMEOUT_MS,
+        ...(options?.env !== undefined ? { env: options.env as NodeJS.ProcessEnv } : {}),
+        windowsHide: true,
+      },
+      (error, stdout, stderr) => {
+        if (!error) {
+          resolve({
+            ok: true,
+            code: 0,
+            stdout: typeof stdout === "string" ? stdout : "",
+            stderr: typeof stderr === "string" ? stderr : "",
+          });
+          return;
+        }
+        const errRecord = error as NodeJS.ErrnoException & { code?: string | number | null };
+        resolve({
+          ok: false,
+          code: errRecord.code ?? null,
+          stdout: typeof stdout === "string" ? stdout : "",
+          stderr: typeof stderr === "string" ? stderr : "",
+          error: error.message,
+        });
+      },
+    );
   });
+}
+
+function isCommandNotFound(result: DesktopAppCommandResult): boolean {
+  return result.code === "ENOENT" || result.code === 127;
+}
+
+function escapePosixRegexLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+function extractFirstNumericWindowId(stdout: string | undefined): string | null {
+  if (!stdout) return null;
+  for (const line of stdout.split(/\r?\n/u)) {
+    const trimmed = line.trim();
+    if (/^\d+$/u.test(trimmed)) return trimmed;
+  }
+  return null;
+}
+
+async function activateWindowsDesktopApp(
+  clean: string,
+  runCommand: DesktopAppCommandRunner,
+  env: Readonly<Record<string, string | undefined>>,
+  timeoutMs: number,
+): Promise<ActivateDesktopAppResult> {
+  const childEnv: Record<string, string | undefined> = {
+    ...env,
+    GOAT2_ACTIVATE_APP_NAME: clean,
+  };
+  const psArgs = [
+    "-NoProfile",
+    "-NonInteractive",
+    "-WindowStyle",
+    "Hidden",
+    "-Command",
+    WINDOWS_ACTIVATE_POWERSHELL_SCRIPT,
+  ] as const;
+
+  let lastResult: DesktopAppCommandResult | null = null;
+  for (const executable of ["powershell.exe", "pwsh"] as const) {
+    const res = await runCommand(executable, psArgs, { timeout: timeoutMs, env: childEnv });
+    if (res.ok) {
+      return { ok: true, platform: "win32", method: "windows-win32" };
+    }
+    lastResult = res;
+    if (!isCommandNotFound(res)) break;
+  }
+
+  if (lastResult && isCommandNotFound(lastResult)) {
+    return {
+      ok: false,
+      platform: "win32",
+      reason: "tool_unavailable",
+      diagnostic: "Neither powershell.exe nor pwsh is available to activate Windows desktop apps.",
+      triedMethods: ["windows-win32"],
+    };
+  }
+  if (lastResult?.code === 2 || lastResult?.stderr?.includes("WINDOW_NOT_FOUND")) {
+    return {
+      ok: false,
+      platform: "win32",
+      reason: "window_not_found",
+      diagnostic: `No visible Windows top-level window matched "${clean}".`,
+      triedMethods: ["windows-win32"],
+    };
+  }
+  return {
+    ok: false,
+    platform: "win32",
+    reason: "activation_failed",
+    diagnostic: lastResult?.error || lastResult?.stderr?.trim() || `Failed to activate "${clean}" on Windows.`,
+    triedMethods: ["windows-win32"],
+  };
+}
+
+async function activateLinuxDesktopApp(
+  clean: string,
+  runCommand: DesktopAppCommandRunner,
+  env: Readonly<Record<string, string | undefined>>,
+  timeoutMs: number,
+  forwardEnv?: Readonly<Record<string, string | undefined>>,
+): Promise<ActivateDesktopAppResult> {
+  const cmdOpts = forwardEnv !== undefined ? { timeout: timeoutMs, env: forwardEnv } : { timeout: timeoutMs };
+  const triedMethods: ActivateDesktopAppMethod[] = ["linux-wmctrl"];
+  const wmctrlByTitle = await runCommand("wmctrl", ["-a", clean], cmdOpts);
+  if (wmctrlByTitle.ok) {
+    return { ok: true, platform: "linux", method: "linux-wmctrl" };
+  }
+
+  const wmctrlMissing = isCommandNotFound(wmctrlByTitle);
+  if (!wmctrlMissing) {
+    const wmctrlByClass = await runCommand("wmctrl", ["-x", "-a", clean], cmdOpts);
+    if (wmctrlByClass.ok) {
+      return { ok: true, platform: "linux", method: "linux-wmctrl" };
+    }
+  }
+
+  triedMethods.push("linux-xdotool");
+  const escapedPattern = escapePosixRegexLiteral(clean);
+  const xdotoolSearch = await runCommand(
+    "xdotool",
+    ["search", "--onlyvisible", "--name", escapedPattern],
+    cmdOpts,
+  );
+  const xdotoolMissing = isCommandNotFound(xdotoolSearch);
+  if (xdotoolSearch.ok) {
+    const windowId = extractFirstNumericWindowId(xdotoolSearch.stdout);
+    if (windowId !== null) {
+      const activateRes = await runCommand("xdotool", ["windowactivate", windowId], cmdOpts);
+      if (activateRes.ok) {
+        return { ok: true, platform: "linux", method: "linux-xdotool" };
+      }
+      return {
+        ok: false,
+        platform: "linux",
+        reason: "activation_failed",
+        diagnostic: activateRes.error || activateRes.stderr?.trim() || `xdotool windowactivate failed for "${clean}".`,
+        triedMethods,
+      };
+    }
+  }
+
+  if (wmctrlMissing && xdotoolMissing) {
+    const sessionType = env["XDG_SESSION_TYPE"]?.trim().toLowerCase() ?? "";
+    const isWayland = sessionType === "wayland" || (sessionType !== "x11" && Boolean(env["WAYLAND_DISPLAY"]?.trim()));
+    return {
+      ok: false,
+      platform: "linux",
+      reason: "tool_unavailable",
+      diagnostic: isWayland
+        ? "Window activation tools (wmctrl, xdotool) are unavailable on this Linux Wayland session."
+        : "Neither wmctrl nor xdotool is available to activate Linux desktop windows.",
+      triedMethods,
+    };
+  }
+
+  return {
+    ok: false,
+    platform: "linux",
+    reason: "window_not_found",
+    diagnostic: `No visible Linux desktop window matched "${clean}".`,
+    triedMethods,
+  };
+}
+
+/**
+ * Cross-OS desktop app activation without shell interpolation:
+ * - macOS: `open -a <appName>`
+ * - Windows: static PowerShell + Win32 `SetForegroundWindow` with env-passed target name
+ * - Linux: `wmctrl` with `xdotool` fallback and structured failure when unavailable
+ */
+export async function activateDesktopAppDetailed(
+  appName: string,
+  options: ActivateDesktopAppOptions = {},
+): Promise<ActivateDesktopAppResult> {
+  const platform = options.platform ?? process.platform;
+  const clean = sanitizeDesktopAppName(appName);
+  if (!clean) {
+    return {
+      ok: false,
+      platform,
+      reason: "invalid_app_name",
+      diagnostic: "Application name is empty, oversized, starts with '-', or contains control characters.",
+    };
+  }
+
+  const runCommand = options.runCommand ?? defaultDesktopAppCommandRunner;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_ACTIVATE_TIMEOUT_MS;
+  const env = options.env ?? process.env;
+
+  if (platform === "darwin") {
+    const res = await runCommand("open", ["-a", clean], { timeout: timeoutMs });
+    if (res.ok) return { ok: true, platform: "darwin", method: "macos-open" };
+    return {
+      ok: false,
+      platform: "darwin",
+      reason: isCommandNotFound(res) ? "tool_unavailable" : "activation_failed",
+      diagnostic: res.error || res.stderr?.trim() || `open -a failed for "${clean}".`,
+      triedMethods: ["macos-open"],
+    };
+  }
+
+  if (platform === "win32") {
+    return activateWindowsDesktopApp(clean, runCommand, env, timeoutMs);
+  }
+
+  if (platform === "linux") {
+    return activateLinuxDesktopApp(clean, runCommand, env, timeoutMs, options.env);
+  }
+
+  return {
+    ok: false,
+    platform,
+    reason: "unsupported_platform",
+    diagnostic: `Desktop app activation is not supported on platform "${platform}".`,
+  };
+}
+
+/** Activates a desktop app across macOS, Windows, and Linux without shell interpolation. */
+export async function activateDesktopApp(
+  appName: string,
+  platformOrOptions: NodeJS.Platform | ActivateDesktopAppOptions = process.platform,
+): Promise<void> {
+  const options: ActivateDesktopAppOptions =
+    typeof platformOrOptions === "string"
+      ? { platform: platformOrOptions }
+      : platformOrOptions;
+  const result = await activateDesktopAppDetailed(appName, options);
+  if (!result.ok) {
+    options.log?.(`cua activateDesktopApp failed (${result.reason}): ${result.diagnostic}`);
+  }
 }
 
 function normalizeToolName(raw: string): string {

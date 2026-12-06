@@ -5952,6 +5952,8 @@
   "desktop.permissionReveal": "Click to show in Finder",
   "desktop.trayStopFailed": "Could not stop computer use",
   "desktop.trayStopFailedDetail": "Could not reach the GOAT host ({reason}). Opening GOAT to retry.",
+  "desktop.trayEscapeUnavailableWayland": "Esc stop unavailable on Wayland — use tray Stop",
+  "desktop.trayStopHint": "Use tray Stop to halt computer use",
   "desktop.rectObject": "rect must be an object with x, y, width, and height",
   "desktop.rectUnknown": "unexpected rect field: {key}",
   "desktop.rectDimensions": "rect requires finite x, y and positive width, height rounding to >= 1",

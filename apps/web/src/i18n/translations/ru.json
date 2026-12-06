@@ -5952,6 +5952,8 @@
   "desktop.permissionReveal": "Щелкните, чтобы отобразить в Finder",
   "desktop.trayStopFailed": "Не удалось остановить использование компьютера.",
   "desktop.trayStopFailedDetail": "Не удалось связаться с хостом GOAT ({reason}). Открываем GOAT для повторной попытки.",
+  "desktop.trayEscapeUnavailableWayland": "Остановка клавишей Esc недоступна в Wayland — используйте «Остановить» в трее",
+  "desktop.trayStopHint": "Используйте «Остановить» в трее, чтобы остановить управление компьютером",
   "desktop.rectObject": "rect должен быть объектом с x, y, width и height",
   "desktop.rectUnknown": "Неожиданное поле rect: {key}",
   "desktop.rectDimensions": "Для rect нужны конечные x и y и положительные width и height, округляемые до значения не менее 1",

@@ -8,7 +8,7 @@ it('accepts a valid payload and rejects malformed or oversized input', () => {
 
   const extended = {
     ...valid,
-    computerUse: { threadCount: 2, appCount: 3 },
+    computerUse: { threadCount: 2, appCount: 3, statusText: 'Use tray Stop on Windows' },
     bots: [
       { botId: 'main', threadId: 't-main', name: 'Main', role: 'main' as const },
       { botId: 'ops', threadId: 't-ops', name: 'Ops Bot', role: 'member' as const, pinned: true },
@@ -46,6 +46,8 @@ it('accepts a valid payload and rejects malformed or oversized input', () => {
     { ...valid, computerUse: 'bad' },
     { ...valid, computerUse: { threadCount: -1 } },
     { ...valid, computerUse: { threadCount: 1, appCount: 1.5 } },
+    { ...valid, computerUse: { threadCount: 1, statusText: 123 } },
+    { ...valid, computerUse: { threadCount: 1, statusText: 'x'.repeat(201) } },
     { ...valid, bots: 'not-array' },
     { ...valid, bots: [{ botId: '', threadId: 't', name: 'Bot', role: 'main' }] },
     { ...valid, bots: [{ botId: 'b', threadId: '', name: 'Bot', role: 'main' }] },

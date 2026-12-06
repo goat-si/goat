@@ -5952,6 +5952,8 @@
   "desktop.permissionReveal": "Cliquez pour afficher dans le Finder",
   "desktop.trayStopFailed": "Impossible d'arrêter l'utilisation de l'ordinateur",
   "desktop.trayStopFailedDetail": "Impossible d'atteindre l'hôte GOAT ({reason}). Ouverture de GOAT pour réessayer.",
+  "desktop.trayEscapeUnavailableWayland": "L’arrêt par Échap n’est pas disponible sous Wayland — utilisez Arrêter dans la barre d’état",
+  "desktop.trayStopHint": "Utilisez Arrêter dans la barre d’état pour arrêter l’utilisation de l’ordinateur",
   "desktop.rectObject": "rect doit être un objet avec x, y, width et height",
   "desktop.rectUnknown": "Champ rect inattendu : {key}",
   "desktop.rectDimensions": "rect nécessite des valeurs x et y finies et des valeurs width et height positives arrondies à au moins 1",

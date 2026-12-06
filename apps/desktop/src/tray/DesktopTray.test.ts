@@ -79,3 +79,36 @@ it('rebuilds the unchanged menu when native UI language changes', async () => {
     tray.destroy();
   }
 });
+
+it('WL-313: updates active Computer Use stop and status via updateComputerUse without clobbering existing tray items', () => {
+  const menus: MenuItemConstructorOptions[][] = [];
+  const image = { addRepresentation() {}, setTemplateImage() {} } as unknown as NativeImage;
+  const tray = installDesktopTray({
+    platform: 'linux',
+    appName: 'GOAT',
+    createImage: () => image,
+    createTray: () => ({ setContextMenu() {}, setToolTip() {}, on() {}, destroy() {} }),
+    buildMenu: items => { menus.push(items); return { on() {} } as MenuPort; },
+    actions: { inbox() {}, openThread() {}, openBot() {}, stopAllComputerUse() {}, openApp() {}, newThread() {}, quit() {} },
+  });
+  tray.update({
+    needsYou: 1,
+    running: 2,
+    recentThreads: [{ threadId: 't1', title: 'Task 1', project: null }],
+  });
+  tray.updateComputerUse({
+    threadCount: 1,
+    statusText: 'Global Esc unavailable on Wayland — use tray Stop',
+  });
+  const activeMenu = menus.at(-1)!;
+  assert.equal(activeMenu[0]?.label, 'Stop all computer use (1)');
+  assert.equal(activeMenu[1]?.label, 'Global Esc unavailable on Wayland — use tray Stop');
+  assert.equal(activeMenu[1]?.enabled, false);
+  assert.ok(activeMenu.some((i) => i.label === 'Task 1'));
+
+  tray.updateComputerUse(null);
+  const clearedMenu = menus.at(-1)!;
+  assert.equal(clearedMenu.some((i) => i.label?.includes('Stop all computer use')), false);
+  assert.ok(clearedMenu.some((i) => i.label === 'Task 1'));
+  tray.destroy();
+});

@@ -7,13 +7,18 @@ export type HelperReadinessKind =
   | "helper_unanswered"
   | "screen_locked"
   | "secure_desktop"
+  | "session_inactive"
+  | "display_unavailable"
   | "driver_unavailable";
+
+export type LinuxDisplayServer = "x11" | "wayland" | "headless" | "unknown";
 
 export interface HelperHelloMessage {
   readonly protocol: 1;
   readonly pid: number;
   readonly bundleId?: string;
   readonly platform?: string;
+  readonly displayServer?: string;
   readonly version: string;
   readonly features: readonly string[];
 }
@@ -22,6 +27,11 @@ export interface HelperGrantSnapshot {
   readonly accessibility: boolean;
   readonly screenRecording: boolean;
   readonly inputMonitoring?: boolean;
+  readonly platform?: string;
+  readonly displayServer?: LinuxDisplayServer;
+  readonly sessionActive?: boolean;
+  readonly portalGranted?: boolean;
+  readonly globalEscapeSupported?: boolean;
   readonly settled?: boolean;
   readonly waitedMs?: number;
   readonly accessibilityReads?: number;
@@ -37,6 +47,27 @@ export interface HelperReadinessClassification {
   readonly summary: string;
   readonly missingPermissions: readonly ("accessibility" | "screen-recording")[];
   readonly needsRestart: false;
+}
+
+export interface CrossOsReadinessInput {
+  readonly platform: NodeJS.Platform;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly driverAvailable?: boolean;
+  readonly driverDiagnostic?: string | null;
+  readonly sessionLocked?: boolean;
+  readonly secureDesktop?: boolean;
+  readonly sessionActive?: boolean;
+  readonly accessibilityGranted?: boolean;
+  readonly screenRecordingGranted?: boolean;
+  readonly portalGranted?: boolean;
+  readonly globalEscapeSupported?: boolean;
+}
+
+export interface CrossOsReadinessReport extends HelperReadinessClassification {
+  readonly platform: NodeJS.Platform;
+  readonly displayServer?: LinuxDisplayServer;
+  readonly sessionLocked: boolean;
+  readonly globalEscapeSupported: boolean;
 }
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/gu;
@@ -71,19 +102,46 @@ export function parseHelperHello(line: string): HelperHelloMessage | null {
     .filter((item) => item.length > 0);
   const bundleId = typeof obj["bundleId"] === "string" ? sanitizeToken(obj["bundleId"], 128) : undefined;
   const platform = typeof obj["platform"] === "string" ? sanitizeToken(obj["platform"], 32) : undefined;
+  const displayServer =
+    typeof obj["displayServer"] === "string" ? sanitizeToken(obj["displayServer"], 32) : undefined;
   return {
     protocol: 1,
     pid,
     ...(bundleId ? { bundleId } : {}),
     ...(platform ? { platform } : {}),
+    ...(displayServer ? { displayServer } : {}),
     version,
     features,
   };
 }
 
+function normalizePlatform(platform: string | undefined): "darwin" | "win32" | "linux" | null {
+  if (!platform) return null;
+  const lower = platform.trim().toLowerCase();
+  if (lower === "darwin" || lower === "macos" || lower === "mac") return "darwin";
+  if (lower === "win32" || lower === "windows" || lower === "win") return "win32";
+  if (lower === "linux") return "linux";
+  return null;
+}
+
+export function detectLinuxDisplayServer(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): LinuxDisplayServer {
+  const sessionType = env["XDG_SESSION_TYPE"]?.trim().toLowerCase() ?? "";
+  const hasWayland = Boolean(env["WAYLAND_DISPLAY"]?.trim());
+  const hasX11 = Boolean(env["DISPLAY"]?.trim());
+  if (sessionType === "wayland") return "wayland";
+  if (sessionType === "x11") return "x11";
+  if (hasWayland) return "wayland";
+  if (hasX11) return "x11";
+  if (sessionType === "tty") return "headless";
+  return "headless";
+}
+
 /**
  * Classifies a helper grant/readiness read so the UI and host NEVER conflate
- * "Helper did not answer" with "Missing Accessibility / Screen Recording permission".
+ * "Helper did not answer" with "Missing Accessibility / Screen Recording permission",
+ * and never emit macOS TCC permission errors on Windows or Linux.
  */
 export function classifyHelperGrantRead(
   snapshot: HelperGrantSnapshot | null,
@@ -98,7 +156,11 @@ export function classifyHelperGrantRead(
       needsRestart: false,
     };
   }
-  if (snapshot.statusCode === "driver_missing" || snapshot.statusCode === "driver_untrusted") {
+  if (
+    snapshot.statusCode === "driver_missing" ||
+    snapshot.statusCode === "driver_untrusted" ||
+    snapshot.statusCode === "driver_unavailable"
+  ) {
     return {
       kind: "driver_unavailable",
       summary: snapshot.diagnosticReason
@@ -124,6 +186,49 @@ export function classifyHelperGrantRead(
       needsRestart: false,
     };
   }
+  if (snapshot.sessionActive === false || snapshot.statusCode === "session_inactive") {
+    return {
+      kind: "session_inactive",
+      summary: "User session is not active",
+      missingPermissions: [],
+      needsRestart: false,
+    };
+  }
+  if (snapshot.displayServer === "headless" || snapshot.statusCode === "display_unavailable") {
+    return {
+      kind: "display_unavailable",
+      summary: "No graphical desktop session detected",
+      missingPermissions: [],
+      needsRestart: false,
+    };
+  }
+
+  const normalizedPlatform = normalizePlatform(snapshot.platform);
+  if (normalizedPlatform === "linux") {
+    if (snapshot.portalGranted === false || snapshot.statusCode === "wayland_portal_denied") {
+      return {
+        kind: "missing_permission",
+        summary: "Wayland RemoteDesktop / ScreenCast portal permission required",
+        missingPermissions: ["screen-recording"],
+        needsRestart: false,
+      };
+    }
+    return {
+      kind: "ready",
+      summary: "Ready",
+      missingPermissions: [],
+      needsRestart: false,
+    };
+  }
+  if (normalizedPlatform === "win32") {
+    return {
+      kind: "ready",
+      summary: "Ready",
+      missingPermissions: [],
+      needsRestart: false,
+    };
+  }
+
   const missing: ("accessibility" | "screen-recording")[] = [];
   if (!snapshot.accessibility) missing.push("accessibility");
   if (!snapshot.screenRecording) missing.push("screen-recording");
@@ -141,6 +246,43 @@ export function classifyHelperGrantRead(
     summary: "Ready",
     missingPermissions: [],
     needsRestart: false,
+  };
+}
+
+/**
+ * Normalizes desktop Computer Use readiness across macOS, Windows, and Linux (X11/Wayland/headless).
+ */
+export function classifyPlatformReadiness(input: CrossOsReadinessInput): CrossOsReadinessReport {
+  const displayServer =
+    input.platform === "linux" ? detectLinuxDisplayServer(input.env ?? process.env) : undefined;
+  const sessionLocked = input.sessionLocked === true;
+  const globalEscapeSupported =
+    input.globalEscapeSupported ??
+    (input.platform === "darwin" || (input.platform === "linux" && displayServer === "x11"));
+
+  const classification = classifyHelperGrantRead({
+    platform: input.platform,
+    ...(displayServer !== undefined ? { displayServer } : {}),
+    accessibility: input.accessibilityGranted ?? input.platform !== "darwin",
+    screenRecording: input.screenRecordingGranted ?? input.platform !== "darwin",
+    ...(sessionLocked ? { screenLocked: true } : {}),
+    ...(input.secureDesktop ? { secureDesktop: true } : {}),
+    ...(input.sessionActive !== undefined ? { sessionActive: input.sessionActive } : {}),
+    ...(input.portalGranted !== undefined ? { portalGranted: input.portalGranted } : {}),
+    ...(input.driverAvailable === false
+      ? {
+          statusCode: "driver_unavailable",
+          diagnosticReason: input.driverDiagnostic ?? "Computer use driver is unavailable",
+        }
+      : {}),
+  });
+
+  return {
+    ...classification,
+    platform: input.platform,
+    ...(displayServer !== undefined ? { displayServer } : {}),
+    sessionLocked,
+    globalEscapeSupported,
   };
 }
 

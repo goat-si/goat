@@ -366,12 +366,16 @@ describe("cuaSafetyBridge", () => {
     await flushMicrotasks();
     assert.equal(guard.activeMode(), "prevent-display-sleep");
     assert.equal(globalShortcut.isRegistered?.("Escape"), true);
+    assert.equal(bridge.snapshot().escapeRegistered, true);
+    assert.equal(bridge.snapshot().escapeCapability.escapeRegistered, true);
 
     powerMonitor.emit("suspend");
     powerMonitor.emit("lock-screen");
     await flushMicrotasks();
     assert.equal(guard.activeMode(), null);
     assert.equal(globalShortcut.isRegistered?.("Escape"), false);
+    assert.equal(bridge.snapshot().escapeRegistered, false);
+    assert.equal(bridge.snapshot().escapeCapability.escapeRegistered, false);
     assert.deepEqual(posts, [
       {
         path: "/lifecycle/cua/session-lock",
@@ -623,6 +627,238 @@ describe("cuaSafetyBridge", () => {
 
     permResponse = () => new Response("error", { status: 503 });
     await assert.rejects(() => bridge.checkPermissionGrant("accessibility"), /503/);
+
+    bridge.dispose();
+  });
+
+  it("WL-307: never registers global Escape on Windows or while inactive, and surfaces globalEscapeSupported:false diagnostic", async () => {
+    const powerMonitor = makeFakePowerMonitor();
+    const globalShortcut = makeFakeGlobalShortcut();
+    const { guard } = makeFakePowerGuard();
+    const ndjson = makeControllableNdjsonStream();
+    const logs: string[] = [];
+    const capabilities: Array<{ globalEscapeSupported: boolean; reason: string; diagnostic: string | null }> = [];
+
+    const fakeFetch: typeof globalThis.fetch = async (input) => {
+      const url = new URL(typeof input === "string" ? input : input.toString());
+      if (url.pathname === "/lifecycle/cua/events") {
+        return new Response(ndjson.stream, { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    const bridge = createCuaSafetyBridge({
+      powerMonitor,
+      globalShortcut,
+      powerGuard: guard,
+      platform: "win32",
+      env: {},
+      fetch: fakeFetch,
+      log: (line) => logs.push(line),
+      onEscapeCapabilityChange: (cap) => {
+        capabilities.push({
+          globalEscapeSupported: cap.globalEscapeSupported,
+          reason: cap.reason,
+          diagnostic: cap.diagnostic,
+        });
+      },
+    });
+    bridge.start();
+    bridge.updateHost({ port: 3873, token: "tok-win" });
+    await flushMicrotasks();
+
+    // Inactive -> never registers Escape
+    assert.equal(globalShortcut.registerCalls.length, 0);
+    assert.equal(bridge.snapshot().escapeRegistered, false);
+
+    // Active on Windows without native tap -> MUST NOT register global Escape (prevents swallowing Escape across apps)
+    ndjson.pushState({
+      active: true,
+      emergencyStopped: false,
+      sessionLocked: false,
+      escapeTapAvailable: false,
+    });
+    await flushMicrotasks();
+    assert.equal(globalShortcut.registerCalls.length, 0);
+    assert.equal(globalShortcut.isRegistered?.("Escape"), false);
+    assert.equal(guard.activeMode(), "prevent-display-sleep");
+    const snap = bridge.snapshot();
+    assert.equal(snap.escapeRegistered, false);
+    assert.equal(snap.globalEscapeSupported, false);
+    assert.equal(snap.escapeCapability.reason, "windows_global_escape_disabled");
+    assert.ok(snap.escapeCapability.diagnostic && snap.escapeCapability.diagnostic.length > 0);
+    assert.ok(capabilities.some((c) => c.globalEscapeSupported === false && c.reason === "windows_global_escape_disabled"));
+    assert.ok(logs.some((line) => line.includes("windows_global_escape_disabled") || line.includes("Windows")));
+
+    // Native tap available on Windows -> globalEscapeSupported flips true without Electron globalShortcut
+    ndjson.pushState({
+      active: true,
+      emergencyStopped: false,
+      sessionLocked: false,
+      escapeTapAvailable: true,
+    });
+    await flushMicrotasks();
+    assert.equal(globalShortcut.registerCalls.length, 0);
+    assert.equal(bridge.snapshot().globalEscapeSupported, true);
+    assert.equal(bridge.snapshot().escapeCapability.reason, "native_tap");
+
+    bridge.dispose();
+  });
+
+  it("WL-307: surfaces explicit globalEscapeSupported:false diagnostic on Linux Wayland and on X11 registration failure", async () => {
+    const fakeFetchFor = (stream: ReadableStream<Uint8Array>): typeof globalThis.fetch => async (input) => {
+      const url = new URL(typeof input === "string" ? input : input.toString());
+      if (url.pathname === "/lifecycle/cua/events") {
+        return new Response(stream, { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    // Case 1: Linux Wayland session
+    const waylandStream = makeControllableNdjsonStream();
+    const waylandShortcut = makeFakeGlobalShortcut();
+    const waylandLogs: string[] = [];
+    const waylandBridge = createCuaSafetyBridge({
+      powerMonitor: makeFakePowerMonitor(),
+      globalShortcut: waylandShortcut,
+      powerGuard: makeFakePowerGuard().guard,
+      platform: "linux",
+      env: { XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-0" },
+      fetch: fakeFetchFor(waylandStream.stream),
+      log: (line) => waylandLogs.push(line),
+    });
+    waylandBridge.start();
+    waylandBridge.updateHost({ port: 3873, token: "tok-wl" });
+    await flushMicrotasks();
+
+    waylandStream.pushState({
+      active: true,
+      emergencyStopped: false,
+      sessionLocked: false,
+      escapeTapAvailable: false,
+    });
+    await flushMicrotasks();
+    assert.equal(waylandShortcut.registerCalls.length, 0);
+    assert.equal(waylandBridge.snapshot().escapeRegistered, false);
+    assert.equal(waylandBridge.snapshot().globalEscapeSupported, false);
+    assert.equal(waylandBridge.snapshot().escapeCapability.reason, "wayland_global_escape_unsupported");
+    assert.match(waylandBridge.snapshot().escapeCapability.diagnostic ?? "", /Wayland/i);
+    assert.ok(waylandLogs.some((line) => /Wayland/i.test(line)));
+    waylandBridge.dispose();
+
+    // Case 2: Linux X11 where globalShortcut.register returns false
+    const x11Stream = makeControllableNdjsonStream();
+    const failingShortcut: GlobalShortcutLike = {
+      register: () => false,
+      unregister: () => {},
+      isRegistered: () => false,
+    };
+    const x11Bridge = createCuaSafetyBridge({
+      powerMonitor: makeFakePowerMonitor(),
+      globalShortcut: failingShortcut,
+      powerGuard: makeFakePowerGuard().guard,
+      platform: "linux",
+      env: { XDG_SESSION_TYPE: "x11", DISPLAY: ":0" },
+      fetch: fakeFetchFor(x11Stream.stream),
+    });
+    x11Bridge.start();
+    x11Bridge.updateHost({ port: 3873, token: "tok-x11" });
+    await flushMicrotasks();
+
+    x11Stream.pushState({
+      active: true,
+      emergencyStopped: false,
+      sessionLocked: false,
+      escapeTapAvailable: false,
+    });
+    await flushMicrotasks();
+    assert.equal(x11Bridge.snapshot().escapeRegistered, false);
+    assert.equal(x11Bridge.snapshot().globalEscapeSupported, false);
+    assert.equal(x11Bridge.snapshot().escapeCapability.reason, "global_shortcut_register_failed");
+    assert.ok((x11Bridge.snapshot().escapeCapability.diagnostic ?? "").length > 0);
+    x11Bridge.dispose();
+  });
+
+  it("WL-109: reconcileIdleState syncs locked/unlocked transitions on Linux/Windows even without powerMonitor events", async () => {
+    let idleState = "active";
+    const powerMonitor = {
+      ...makeFakePowerMonitor(),
+      getSystemIdleState: () => idleState,
+    };
+    const posts: RecordedPost[] = [];
+    const ndjson = makeControllableNdjsonStream();
+    const fakeFetch: typeof globalThis.fetch = async (input, init) => {
+      const url = new URL(typeof input === "string" ? input : input.toString());
+      const headers = new Headers(init?.headers);
+      if (url.pathname === "/lifecycle/cua/events") {
+        return new Response(ndjson.stream, { status: 200 });
+      }
+      posts.push({
+        path: url.pathname,
+        auth: headers.get("authorization"),
+        body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+      });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    const { guard } = makeFakePowerGuard();
+    const bridge = createCuaSafetyBridge({
+      powerMonitor,
+      globalShortcut: makeFakeGlobalShortcut(),
+      powerGuard: guard,
+      platform: "linux",
+      env: { XDG_SESSION_TYPE: "wayland" },
+      fetch: fakeFetch,
+    });
+    bridge.start();
+    bridge.updateHost({ port: 3873, token: "tok-idle" });
+    await flushMicrotasks();
+    posts.length = 0;
+
+    ndjson.pushState({
+      active: true,
+      emergencyStopped: false,
+      sessionLocked: false,
+      escapeTapAvailable: false,
+    });
+    await flushMicrotasks();
+    assert.equal(guard.activeMode(), "prevent-display-sleep");
+
+    // Idle state becomes locked -> pauses display sleep hold and notifies host
+    idleState = "locked";
+    assert.equal(bridge.reconcileIdleState(), true);
+    await flushMicrotasks();
+    assert.equal(bridge.snapshot().lock.locked, true);
+    assert.equal(guard.activeMode(), null);
+    assert.deepEqual(posts, [
+      {
+        path: "/lifecycle/cua/session-lock",
+        auth: "Bearer tok-idle",
+        body: { locked: true, reasons: ["screen_locked"], invalidateReadiness: true },
+      },
+    ]);
+    posts.length = 0;
+
+    // Duplicate poll with same state is a no-op
+    assert.equal(bridge.reconcileIdleState(), false);
+
+    // Idle state returns to active -> unlocks and invalidates readiness
+    idleState = "active";
+    assert.equal(bridge.reconcileIdleState(), true);
+    await flushMicrotasks();
+    assert.equal(bridge.snapshot().lock.locked, false);
+    assert.deepEqual(posts, [
+      {
+        path: "/lifecycle/cua/session-lock",
+        auth: "Bearer tok-idle",
+        body: { locked: false, reasons: [], invalidateReadiness: true },
+      },
+      {
+        path: "/lifecycle/cua/invalidate-readiness",
+        auth: "Bearer tok-idle",
+        body: undefined,
+      },
+    ]);
 
     bridge.dispose();
   });

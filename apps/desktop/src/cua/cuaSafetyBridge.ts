@@ -35,11 +35,31 @@ export interface CuaSafetyPowerMonitor extends PowerMonitorLike {
   readonly getSystemIdleState?: ((idleThreshold: number) => string) | undefined;
 }
 
+export type EscapeStopDiagnosticCode =
+  | "native_tap"
+  | "global_shortcut_active"
+  | "inactive"
+  | "windows_global_escape_disabled"
+  | "wayland_global_escape_unsupported"
+  | "global_shortcut_register_failed";
+
+export interface EscapeStopCapability {
+  readonly globalEscapeSupported: boolean;
+  readonly escapeRegistered: boolean;
+  readonly nativeTapAvailable: boolean;
+  readonly reason: EscapeStopDiagnosticCode;
+  readonly diagnostic: string | null;
+}
+
 export interface CuaSafetyBridgeDeps {
   readonly powerMonitor: CuaSafetyPowerMonitor;
   readonly globalShortcut: GlobalShortcutLike;
   readonly powerGuard: PowerGuardLike;
   readonly attachPowerMonitor?: boolean | undefined;
+  readonly platform?: NodeJS.Platform | undefined;
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+  readonly onEscapeCapabilityChange?: ((capability: EscapeStopCapability) => void) | undefined;
+  readonly onActivityChange?: ((activity: CuaActivityState) => void) | undefined;
   readonly fetch?: typeof globalThis.fetch | undefined;
   readonly log?: ((line: string) => void) | undefined;
   readonly setTimer?: ((callback: () => void, delayMs: number) => unknown) | undefined;
@@ -49,6 +69,7 @@ export interface CuaSafetyBridgeDeps {
 export interface CuaSafetyBridge {
   start(): void;
   handlePowerEvent(event: PowerMonitorSessionEvent): void;
+  reconcileIdleState(): boolean;
   updateHost(target: CuaHostTarget | null): void;
   invalidateReadiness(): Promise<void>;
   checkPermissionGrant(permission: "accessibility" | "screen-recording"): Promise<boolean>;
@@ -56,6 +77,8 @@ export interface CuaSafetyBridge {
     readonly activity: CuaActivityState;
     readonly lock: SessionLockSnapshot;
     readonly escapeRegistered: boolean;
+    readonly globalEscapeSupported: boolean;
+    readonly escapeCapability: EscapeStopCapability;
   };
   dispose(): void;
 }
@@ -93,6 +116,91 @@ function isLockEvent(event: PowerMonitorSessionEvent): boolean {
   return event === "lock-screen" || event === "user-did-resign-active" || event === "suspend";
 }
 
+export function isLinuxWaylandSession(
+  platform: NodeJS.Platform = process.platform,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  if (platform !== "linux") return false;
+  const sessionType = env["XDG_SESSION_TYPE"]?.trim().toLowerCase() ?? "";
+  if (sessionType === "wayland") return true;
+  if (sessionType === "x11") return false;
+  return Boolean(env["WAYLAND_DISPLAY"]?.trim());
+}
+
+export function evaluateEscapeCapability(params: {
+  readonly platform: NodeJS.Platform;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly activity: CuaActivityState;
+  readonly effectiveGuard: boolean;
+  readonly escapeRegistered: boolean;
+  readonly registrationFailed: boolean;
+}): EscapeStopCapability {
+  const { platform, env, activity, effectiveGuard, escapeRegistered, registrationFailed } = params;
+  const wayland = isLinuxWaylandSession(platform, env);
+
+  if (activity.escapeTapAvailable) {
+    return {
+      globalEscapeSupported: true,
+      escapeRegistered: false,
+      nativeTapAvailable: true,
+      reason: effectiveGuard ? "native_tap" : "inactive",
+      diagnostic: null,
+    };
+  }
+
+  if (platform === "win32") {
+    return {
+      globalEscapeSupported: false,
+      escapeRegistered: false,
+      nativeTapAvailable: false,
+      reason: "windows_global_escape_disabled",
+      diagnostic:
+        "Global Escape shortcut is disabled on Windows to avoid swallowing Escape in other apps; use the tray or GOAT Stop button.",
+    };
+  }
+
+  if (wayland) {
+    return {
+      globalEscapeSupported: false,
+      escapeRegistered: false,
+      nativeTapAvailable: false,
+      reason: "wayland_global_escape_unsupported",
+      diagnostic:
+        "Global Escape shortcut is unavailable on Linux Wayland; use the tray or GOAT Stop button.",
+    };
+  }
+
+  if (!effectiveGuard) {
+    return {
+      globalEscapeSupported: !registrationFailed,
+      escapeRegistered: false,
+      nativeTapAvailable: false,
+      reason: registrationFailed ? "global_shortcut_register_failed" : "inactive",
+      diagnostic: registrationFailed
+        ? "Global Escape shortcut registration failed; use the tray or GOAT Stop button."
+        : null,
+    };
+  }
+
+  if (escapeRegistered) {
+    return {
+      globalEscapeSupported: true,
+      escapeRegistered: true,
+      nativeTapAvailable: false,
+      reason: "global_shortcut_active",
+      diagnostic: null,
+    };
+  }
+
+  return {
+    globalEscapeSupported: false,
+    escapeRegistered: false,
+    nativeTapAvailable: false,
+    reason: "global_shortcut_register_failed",
+    diagnostic: "Global Escape shortcut registration failed; use the tray or GOAT Stop button.",
+  };
+}
+
 function parseActivityState(line: string): CuaActivityState | null {
   try {
     const raw: unknown = JSON.parse(line);
@@ -118,6 +226,8 @@ function parseActivityState(line: string): CuaActivityState | null {
 }
 
 export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridge {
+  const platform = deps.platform ?? process.platform;
+  const env = deps.env ?? process.env;
   const fetchFn = deps.fetch ?? globalThis.fetch;
   const log = deps.log ?? (() => {});
   const setTimer = deps.setTimer ?? ((cb, ms) => setTimeout(cb, ms));
@@ -140,6 +250,16 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
   let host: CuaHostTarget | null = null;
   let activity: CuaActivityState = INACTIVE_STATE;
   let escapeRegistered = false;
+  let escapeRegistrationFailed = false;
+  let lastLoggedEscapeReason: EscapeStopDiagnosticCode | null = null;
+  let lastCapability: EscapeStopCapability = evaluateEscapeCapability({
+    platform,
+    env,
+    activity: INACTIVE_STATE,
+    effectiveGuard: false,
+    escapeRegistered: false,
+    registrationFailed: false,
+  });
   let started = false;
   let disposed = false;
   let streamGeneration = 0;
@@ -208,25 +328,72 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
     }
   };
 
+  const updateCapability = (effectiveGuard: boolean): void => {
+    const next = evaluateEscapeCapability({
+      platform,
+      env,
+      activity,
+      effectiveGuard,
+      escapeRegistered,
+      registrationFailed: escapeRegistrationFailed,
+    });
+    if (
+      next.globalEscapeSupported === lastCapability.globalEscapeSupported &&
+      next.escapeRegistered === lastCapability.escapeRegistered &&
+      next.nativeTapAvailable === lastCapability.nativeTapAvailable &&
+      next.reason === lastCapability.reason
+    ) {
+      return;
+    }
+    lastCapability = next;
+    if (!next.globalEscapeSupported && next.diagnostic && lastLoggedEscapeReason !== next.reason) {
+      lastLoggedEscapeReason = next.reason;
+      log(`cua-safety: ${next.reason}: ${next.diagnostic}`);
+    } else if (next.globalEscapeSupported) {
+      lastLoggedEscapeReason = null;
+    }
+    deps.onEscapeCapabilityChange?.(next);
+  };
+
+  const setActivity = (next: CuaActivityState): void => {
+    const changed =
+      next.active !== activity.active ||
+      next.emergencyStopped !== activity.emergencyStopped ||
+      next.sessionLocked !== activity.sessionLocked ||
+      next.escapeTapAvailable !== activity.escapeTapAvailable;
+    activity = next;
+    if (changed) deps.onActivityChange?.(next);
+  };
+
   const onEscapePressed = (): void => {
     unregisterEscape();
-    activity = { ...activity, active: false, emergencyStopped: true };
+    setActivity({ ...activity, active: false, emergencyStopped: true });
     sessionLockGuard.setWatching(false);
     deps.powerGuard.set(POWER_HOLD_KEY, null, POWER_HOLD_OWNER);
+    updateCapability(false);
     if (host !== null) {
       void postTo(host, "/lifecycle/cua/emergency-stop", { reason: EMERGENCY_STOP_REASON });
     }
   };
 
+  const canUseGlobalEscapeFallback = (): boolean =>
+    platform !== "win32" && !isLinuxWaylandSession(platform, env);
+
   const registerEscape = (): void => {
     if (escapeRegistered || disposed) return;
+    if (!canUseGlobalEscapeFallback()) {
+      escapeRegistrationFailed = false;
+      return;
+    }
     try {
       escapeRegistered = deps.globalShortcut.register(ESCAPE_ACCELERATOR, onEscapePressed);
+      escapeRegistrationFailed = !escapeRegistered;
       if (!escapeRegistered) {
         log(`cua-safety: globalShortcut.register(${ESCAPE_ACCELERATOR}) returned false`);
       }
     } catch (error) {
       escapeRegistered = false;
+      escapeRegistrationFailed = true;
       log(`cua-safety: failed to register ${ESCAPE_ACCELERATOR}: ${String(error)}`);
     }
   };
@@ -241,15 +408,22 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
       effectiveGuard ? "prevent-display-sleep" : null,
       POWER_HOLD_OWNER,
     );
-    if (effectiveGuard && !activity.escapeTapAvailable) registerEscape();
-    else unregisterEscape();
+    if (effectiveGuard && !activity.escapeTapAvailable) {
+      registerEscape();
+    } else {
+      escapeRegistrationFailed = false;
+      unregisterEscape();
+    }
+    updateCapability(effectiveGuard);
   };
 
   const clearActiveState = (): void => {
-    activity = INACTIVE_STATE;
+    setActivity(INACTIVE_STATE);
+    escapeRegistrationFailed = false;
     sessionLockGuard.setWatching(false);
     deps.powerGuard.set(POWER_HOLD_KEY, null, POWER_HOLD_OWNER);
     unregisterEscape();
+    updateCapability(false);
   };
 
   const cancelReconnect = (): void => {
@@ -269,7 +443,7 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
     if (trimmed.length === 0) return;
     const parsed = parseActivityState(trimmed);
     if (parsed === null) return;
-    activity = parsed;
+    setActivity(parsed);
     syncGuards();
   };
 
@@ -361,6 +535,7 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
     if (isLockEvent(event)) {
       deps.powerGuard.set(POWER_HOLD_KEY, null, POWER_HOLD_OWNER);
       unregisterEscape();
+      updateCapability(false);
       enqueueLockSync(
         { locked: true, reasons: [...snap.reasons], invalidateReadiness: true },
         false,
@@ -372,6 +547,46 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
       { locked: snap.locked, reasons: [...snap.reasons], invalidateReadiness: true },
       true,
     );
+  };
+
+  const reconcileIdleState = (): boolean => {
+    if (disposed) return false;
+    try {
+      const idleState = deps.powerMonitor.getSystemIdleState?.(1);
+      if (idleState !== "locked" && idleState !== "active" && idleState !== "idle") {
+        return false;
+      }
+      const prev = sessionLockGuard.snapshot();
+      const isLocked = idleState === "locked";
+      const next = sessionLockGuard.reportPoll({ screenLocked: isLocked });
+      const changed =
+        prev.locked !== next.locked ||
+        prev.reasons.length !== next.reasons.length ||
+        prev.reasons.some((r, i) => next.reasons[i] !== r);
+      if (!changed) return false;
+      if (next.locked) {
+        deps.powerGuard.set(POWER_HOLD_KEY, null, POWER_HOLD_OWNER);
+        unregisterEscape();
+        updateCapability(false);
+        if (host !== null) {
+          enqueueLockSync(
+            { locked: true, reasons: [...next.reasons], invalidateReadiness: true },
+            false,
+          );
+        }
+      } else {
+        syncGuards();
+        if (host !== null) {
+          enqueueLockSync(
+            { locked: false, reasons: [...next.reasons], invalidateReadiness: true },
+            true,
+          );
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
   };
 
   return {
@@ -402,6 +617,7 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
     },
 
     handlePowerEvent,
+    reconcileIdleState,
 
     updateHost(target: CuaHostTarget | null): void {
       if (disposed) return;
@@ -470,7 +686,13 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
     },
 
     snapshot() {
-      return { activity, lock: sessionLockGuard.snapshot(), escapeRegistered };
+      return {
+        activity,
+        lock: sessionLockGuard.snapshot(),
+        escapeRegistered,
+        globalEscapeSupported: lastCapability.globalEscapeSupported,
+        escapeCapability: lastCapability,
+      };
     },
 
     dispose(): void {

@@ -5952,6 +5952,8 @@
   "desktop.permissionReveal": "Haz clic para mostrarlo en Finder",
   "desktop.trayStopFailed": "No se pudo detener el uso del ordenador",
   "desktop.trayStopFailedDetail": "No se pudo conectar con el host GOAT ({reason}). Abrir GOAT para volver a intentarlo.",
+  "desktop.trayEscapeUnavailableWayland": "La detención con Esc no está disponible en Wayland: usa Detener en la bandeja",
+  "desktop.trayStopHint": "Usa Detener en la bandeja para detener el uso del ordenador",
   "desktop.rectObject": "rect debe ser un objeto con x, y, width y height",
   "desktop.rectUnknown": "Campo rect inesperado: {key}",
   "desktop.rectDimensions": "rect requiere x e y finitos y width y height positivos que se redondeen a 1 o más",

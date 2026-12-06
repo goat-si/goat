@@ -5952,6 +5952,8 @@
   "desktop.permissionReveal": "单击在 Finder 中显示",
   "desktop.trayStopFailed": "无法停止计算机使用",
   "desktop.trayStopFailedDetail": "无法到达 GOAT 主机 ({reason})。打开 GOAT 重试。",
+  "desktop.trayEscapeUnavailableWayland": "Wayland 上无法使用 Esc 停止 — 请使用托盘中的停止",
+  "desktop.trayStopHint": "请使用托盘中的停止来停止电脑操作",
   "desktop.rectObject": "rect 必须是包含 x、y、width 和 height 的对象",
   "desktop.rectUnknown": "意外的 rect 字段：{key}",
   "desktop.rectDimensions": "rect 要求 x、y 为有限值，width 和 height 为正数且四舍五入后至少为 1",

@@ -28,11 +28,13 @@ export async function verifyCuaDriverFiles(params: {
   readonly arch: CrossArch;
   readonly problems: string[];
   readonly checks: string[];
+  readonly includeLinuxCua?: boolean;
 }): Promise<boolean> {
   const { binDir, label, prefix, platform, arch, problems, checks } = params;
-  const binaries = new Set(rt.serverCuaDriverBinaries(platform));
+  const cuaOptions = { includeLinuxCua: params.includeLinuxCua ?? rt.parseIncludeLinuxCuaEnv() };
+  const binaries = new Set(rt.serverCuaDriverBinaries(platform, cuaOptions));
   let driverBinOk = false;
-  for (const rel of rt.serverCuaDriverEntries(platform)) {
+  for (const rel of rt.serverCuaDriverEntries(platform, cuaOptions)) {
     const full = join(binDir, rel);
     const display = prefix ? `${prefix}/${rel}` : rel;
     if (!(await checkRegularFile(full, label, display, problems))) continue;

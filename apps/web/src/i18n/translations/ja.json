@@ -5952,6 +5952,8 @@
   "desktop.permissionReveal": "クリックして Finder に表示します",
   "desktop.trayStopFailed": "コンピューター操作を停止できませんでした",
   "desktop.trayStopFailedDetail": "GOAT ホスト ({reason}) に到達できませんでした。 GOAT を開いて再試行します。",
+  "desktop.trayEscapeUnavailableWayland": "Wayland では Esc 停止を利用できません — トレイの停止を使用してください",
+  "desktop.trayStopHint": "コンピューター操作を停止するにはトレイの停止を使用してください",
   "desktop.rectObject": "rect は x、y、width、height を持つオブジェクトである必要があります",
   "desktop.rectUnknown": "予期しない rect フィールド: {key}",
   "desktop.rectDimensions": "rect の x と y は有限、width と height は丸めて 1 以上になる正の値である必要があります",

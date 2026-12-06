@@ -5952,6 +5952,8 @@
   "desktop.permissionReveal": "Klicken Sie, um es im Finder anzuzeigen",
   "desktop.trayStopFailed": "Die Computernutzung konnte nicht gestoppt werden.",
   "desktop.trayStopFailedDetail": "Der GOAT-Host ({reason}) konnte nicht erreicht werden. Öffnen Sie GOAT, um es erneut zu versuchen.",
+  "desktop.trayEscapeUnavailableWayland": "Esc-Stopp unter Wayland nicht verfügbar – Stopp im Tray verwenden",
+  "desktop.trayStopHint": "Stopp im Tray verwenden, um die Computersteuerung anzuhalten",
   "desktop.rectObject": "rect muss ein Objekt mit x, y, width und height sein",
   "desktop.rectUnknown": "Unerwartetes rect-Feld: {key}",
   "desktop.rectDimensions": "rect benötigt endliche x, y und positive width und height, die auf mindestens 1 gerundet werden",

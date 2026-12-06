@@ -22,6 +22,7 @@ import {
   parseMiniHudAction,
   readMiniHudEnabledPref,
   renderMiniHudHtml,
+  resolveMiniHudPlatformCapabilities,
   writeMiniHudEnabledPref,
   type MiniHudDisplay,
   type MiniHudElectron,
@@ -863,6 +864,99 @@ describe("ComputerUseMiniHud window lifecycle, non-focus-stealing, and IPC", () 
 
     feed.stop();
     hud.destroy();
+  });
+
+  it("WL-309: guards Linux capture-exclusion and Wayland placement (omits x/y, skips setBounds/drag and macOS workspace flags)", async () => {
+    const macCaps = resolveMiniHudPlatformCapabilities("darwin", {});
+    assert.equal(macCaps.captureExcluded, true);
+    assert.equal(macCaps.programmaticPlacementSupported, true);
+    assert.equal(macCaps.safeToDisplayFloating, true);
+
+    const winCaps = resolveMiniHudPlatformCapabilities("win32", {});
+    assert.equal(winCaps.captureExcluded, true);
+    assert.equal(winCaps.programmaticPlacementSupported, true);
+    assert.equal(winCaps.safeToDisplayFloating, true);
+
+    const linuxX11Caps = resolveMiniHudPlatformCapabilities("linux", {
+      XDG_SESSION_TYPE: "x11",
+      DISPLAY: ":0",
+    });
+    assert.equal(linuxX11Caps.isWayland, false);
+    assert.equal(linuxX11Caps.captureExcluded, false);
+    assert.equal(linuxX11Caps.programmaticPlacementSupported, true);
+    assert.equal(linuxX11Caps.safeToDisplayFloating, false);
+    assert.ok(linuxX11Caps.diagnostic);
+
+    const waylandCaps = resolveMiniHudPlatformCapabilities("linux", {
+      XDG_SESSION_TYPE: "wayland",
+      WAYLAND_DISPLAY: "wayland-0",
+    });
+    assert.equal(waylandCaps.isWayland, true);
+    assert.equal(waylandCaps.captureExcluded, false);
+    assert.equal(waylandCaps.programmaticPlacementSupported, false);
+    assert.equal(waylandCaps.safeToDisplayFloating, false);
+    assert.match(waylandCaps.diagnostic ?? "", /Wayland/i);
+
+    // 1. requireCaptureExclusion:true on Linux refuses to show an unexcluded floating window
+    const fakeGuarded = createFakeElectron();
+    const guardedLogs: string[] = [];
+    const guardedHud = new ComputerUseMiniHud({
+      electron: fakeGuarded.electron,
+      preload: "/tmp/cua-mini-hud-preload.cjs",
+      platform: "linux",
+      env: { XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-0" },
+      requireCaptureExclusion: true,
+      handlers: { onPause() {}, onResume() {}, onTakeOver() {}, onStop() {} },
+      log: (msg) => guardedLogs.push(msg),
+    });
+    guardedHud.update(makeActiveState());
+    await flushMicrotasks();
+    assert.equal(fakeGuarded.windows.length, 0);
+    assert.equal(guardedHud.isVisible(), false);
+    assert.equal(guardedHud.getCapabilities().captureExcluded, false);
+    assert.ok(guardedLogs.some((m) => /Wayland|capture/i.test(m)));
+    guardedHud.destroy();
+
+    // 2. Wayland HUD when explicitly allowed omits x/y, skips workspace pinning, skips reclamp/drag placement
+    const fakeWayland = createFakeElectron();
+    const waylandHud = new ComputerUseMiniHud({
+      electron: fakeWayland.electron,
+      preload: "/tmp/cua-mini-hud-preload.cjs",
+      platform: "linux",
+      env: { XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-0" },
+      handlers: { onPause() {}, onResume() {}, onTakeOver() {}, onStop() {} },
+    });
+    waylandHud.update(makeActiveState());
+    await flushMicrotasks();
+    assert.equal(fakeWayland.windows.length, 1);
+    const wlWin = fakeWayland.windows[0]!;
+    assert.equal("x" in wlWin.options, false);
+    assert.equal("y" in wlWin.options, false);
+    assert.equal(wlWin.workspacesCalls.length, 0);
+    assert.equal(wlWin.contentProtectionCalls.length, 0);
+    assert.equal(wlWin.setBoundsCalls.length, 0);
+    const trusted = { sender: wlWin.webContents, senderFrame: wlWin.webContents.mainFrame };
+    fakeWayland.emitIpc(IPC_CHANNELS.CUA_MINI_HUD_ACTION, trusted, { kind: "drag-delta", dx: 40, dy: -20 });
+    assert.equal(wlWin.setPositionCalls.length, 0);
+    assert.equal(wlWin.setBoundsCalls.length, 0);
+    waylandHud.destroy();
+
+    // 3. Linux X11 uses setVisibleOnAllWorkspaces without macOS-only skipTransformProcessType
+    const fakeX11 = createFakeElectron();
+    const x11Hud = new ComputerUseMiniHud({
+      electron: fakeX11.electron,
+      preload: "/tmp/cua-mini-hud-preload.cjs",
+      platform: "linux",
+      env: { XDG_SESSION_TYPE: "x11", DISPLAY: ":0" },
+      handlers: { onPause() {}, onResume() {}, onTakeOver() {}, onStop() {} },
+    });
+    x11Hud.update(makeActiveState());
+    await flushMicrotasks();
+    const x11Win = fakeX11.windows[0]!;
+    assert.equal(typeof x11Win.options.x, "number");
+    assert.deepEqual(x11Win.workspacesCalls, [{ visible: true, options: { visibleOnFullScreen: true } }]);
+    assert.equal(x11Win.contentProtectionCalls.length, 0);
+    x11Hud.destroy();
   });
 });
 

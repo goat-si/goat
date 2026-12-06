@@ -27,22 +27,56 @@ export const GOAT2_LINUX_CUA_ENTRIES = [
   "wayland-helper/winrects@cua/extension.js",
 ] as const;
 
+export const GOAT2_LINUX_CUA_BINARIES = [
+  "cua-driver",
+  "cua-cursor-theme",
+] as const;
+
 export const GOAT2_WINDOWS_CUA_ENTRIES = [
   "cua-driver.exe",
   "cua-cursor-theme.exe",
   "cua-driver-uia.exe",
 ] as const;
 
-export function serverCuaDriverEntries(platform: ReleasePlatform): readonly string[] {
-  if (!CUA_DRIVER_BUNDLE_PLATFORMS.includes(platform)) return [];
+export interface CuaDriverBundleOptions {
+  /**
+   * Explicit opt-in toggle to include Linux CUA driver entries/binaries for testing or once
+   * goat-cu ships glibc <= 2.28 artifacts. Defaults to false (CUA_DRIVER_BUNDLE_PLATFORMS).
+   */
+  readonly includeLinuxCua?: boolean | undefined;
+}
+
+export function parseIncludeLinuxCuaEnv(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  const raw = env["GOAT2_BUNDLE_LINUX_CUA"]?.trim().toLowerCase();
+  return raw === "1" || raw === "true";
+}
+
+export function isCuaDriverBundled(
+  platform: ReleasePlatform,
+  options?: CuaDriverBundleOptions,
+): boolean {
+  if (CUA_DRIVER_BUNDLE_PLATFORMS.includes(platform)) return true;
+  return platform === "linux" && options?.includeLinuxCua === true;
+}
+
+export function serverCuaDriverEntries(
+  platform: ReleasePlatform,
+  options?: CuaDriverBundleOptions,
+): readonly string[] {
+  if (!isCuaDriverBundled(platform, options)) return [];
   if (platform === "linux") return GOAT2_LINUX_CUA_ENTRIES;
   if (platform === "windows") return GOAT2_WINDOWS_CUA_ENTRIES;
   return [];
 }
 
-export function serverCuaDriverBinaries(platform: ReleasePlatform): readonly string[] {
-  if (!CUA_DRIVER_BUNDLE_PLATFORMS.includes(platform)) return [];
-  if (platform === "linux") return ["cua-driver", "cua-cursor-theme"];
+export function serverCuaDriverBinaries(
+  platform: ReleasePlatform,
+  options?: CuaDriverBundleOptions,
+): readonly string[] {
+  if (!isCuaDriverBundled(platform, options)) return [];
+  if (platform === "linux") return GOAT2_LINUX_CUA_BINARIES;
   if (platform === "windows") return GOAT2_WINDOWS_CUA_ENTRIES;
   return [];
 }

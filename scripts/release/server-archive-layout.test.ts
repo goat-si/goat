@@ -1,0 +1,53 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  CUA_DRIVER_BUNDLE_PLATFORMS,
+  GOAT2_LINUX_CUA_BINARIES,
+  GOAT2_LINUX_CUA_ENTRIES,
+  GOAT2_WINDOWS_CUA_ENTRIES,
+  isCuaDriverBundled,
+  parseIncludeLinuxCuaEnv,
+  serverCuaDriverBinaries,
+  serverCuaDriverEntries,
+} from "./server-archive-layout.ts";
+
+describe("WL-202 server-archive-layout Linux CUA bundling toggle", () => {
+  it("keeps Linux CUA disabled by default so existing glibc 2.28 floor checks stay intact", () => {
+    assert.deepEqual(CUA_DRIVER_BUNDLE_PLATFORMS, ["windows"]);
+    assert.equal(isCuaDriverBundled("windows"), true);
+    assert.equal(isCuaDriverBundled("linux"), false);
+    assert.equal(isCuaDriverBundled("macos"), false);
+
+    assert.deepEqual(serverCuaDriverEntries("windows"), GOAT2_WINDOWS_CUA_ENTRIES);
+    assert.deepEqual(serverCuaDriverBinaries("windows"), GOAT2_WINDOWS_CUA_ENTRIES);
+    assert.deepEqual(serverCuaDriverEntries("linux"), []);
+    assert.deepEqual(serverCuaDriverBinaries("linux"), []);
+    assert.deepEqual(serverCuaDriverEntries("macos"), []);
+    assert.deepEqual(serverCuaDriverBinaries("macos"), []);
+  });
+
+  it("cleanly toggles Linux CUA entries and binaries when includeLinuxCua is explicitly enabled", () => {
+    const optIn = { includeLinuxCua: true } as const;
+    assert.equal(isCuaDriverBundled("linux", optIn), true);
+    assert.deepEqual(serverCuaDriverEntries("linux", optIn), GOAT2_LINUX_CUA_ENTRIES);
+    assert.deepEqual(serverCuaDriverBinaries("linux", optIn), GOAT2_LINUX_CUA_BINARIES);
+    assert.deepEqual(GOAT2_LINUX_CUA_BINARIES, ["cua-driver", "cua-cursor-theme"]);
+
+    // Windows and macOS behavior remain unchanged under the Linux opt-in flag
+    assert.equal(isCuaDriverBundled("windows", optIn), true);
+    assert.deepEqual(serverCuaDriverEntries("windows", optIn), GOAT2_WINDOWS_CUA_ENTRIES);
+    assert.equal(isCuaDriverBundled("macos", optIn), false);
+    assert.deepEqual(serverCuaDriverEntries("macos", optIn), []);
+  });
+
+  it("parses GOAT2_BUNDLE_LINUX_CUA strictly (defaults to false)", () => {
+    assert.equal(parseIncludeLinuxCuaEnv({}), false);
+    assert.equal(parseIncludeLinuxCuaEnv({ GOAT2_BUNDLE_LINUX_CUA: "" }), false);
+    assert.equal(parseIncludeLinuxCuaEnv({ GOAT2_BUNDLE_LINUX_CUA: "0" }), false);
+    assert.equal(parseIncludeLinuxCuaEnv({ GOAT2_BUNDLE_LINUX_CUA: "false" }), false);
+    assert.equal(parseIncludeLinuxCuaEnv({ GOAT2_BUNDLE_LINUX_CUA: "yes" }), false);
+    assert.equal(parseIncludeLinuxCuaEnv({ GOAT2_BUNDLE_LINUX_CUA: "1" }), true);
+    assert.equal(parseIncludeLinuxCuaEnv({ GOAT2_BUNDLE_LINUX_CUA: "true" }), true);
+    assert.equal(parseIncludeLinuxCuaEnv({ GOAT2_BUNDLE_LINUX_CUA: " TRUE " }), true);
+  });
+});
