@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 const motion = vi.hoisted(() => ({
+  appActive: true,
   reduced: false,
   repeatCalls: 0,
   cancelCalls: 0,
@@ -80,6 +81,7 @@ vi.mock("react-native-reanimated", () => ({
   withTiming: <T,>(value: T) => value,
 }));
 vi.mock("../../lib/appState", () => ({
+  useAppActive: () => motion.appActive,
   useReduceMotionEnabled: () => motion.reduced,
 }));
 vi.mock("../settings/appearance/useScaledTextRole", () => ({
@@ -95,6 +97,7 @@ let unmount: (() => Promise<void>) | null = null;
 afterEach(async () => {
   await unmount?.();
   unmount = null;
+  motion.appActive = true;
   motion.reduced = false;
   motion.repeatCalls = 0;
   motion.cancelCalls = 0;
@@ -344,4 +347,45 @@ it("renders a subtle clickable neutral Working · N chip when idle with backgrou
   expect(chip?.getAttribute("data-class")).toContain("min-h-[44px]");
   await act(async () => chip?.click());
   expect(openWork).toHaveBeenCalledTimes(1);
+});
+
+it("P1-5: stops infinite BouncingDot animations when useAppActive() is false (app in background)", async () => {
+  motion.appActive = true;
+  const view = await draw(
+    <MobileBotLiveStatusFooter
+      status={{ kind: "phase", phase: "working", label: "Working" }}
+      botName="GOAT Bot"
+      inView
+      onOpenWork={() => {}}
+    />,
+  );
+  expect(motion.repeatCalls).toBe(3);
+
+  motion.repeatCalls = 0;
+  motion.cancelCalls = 0;
+  motion.appActive = false;
+  await view.rerender(
+    <MobileBotLiveStatusFooter
+      status={{ kind: "phase", phase: "working", label: "Working" }}
+      botName="GOAT Bot"
+      inView
+      onOpenWork={() => {}}
+    />,
+  );
+  expect(motion.repeatCalls).toBe(0);
+  expect(motion.cancelCalls).toBeGreaterThanOrEqual(3);
+
+  // Mounting while already backgrounded must start 0 infinite loops.
+  await unmount?.();
+  motion.appActive = false;
+  motion.repeatCalls = 0;
+  await draw(
+    <MobileBotLiveStatusFooter
+      status={{ kind: "phase", phase: "thinking", label: "Thinking" }}
+      botName="GOAT Bot"
+      inView
+      onOpenWork={() => {}}
+    />,
+  );
+  expect(motion.repeatCalls).toBe(0);
 });

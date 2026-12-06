@@ -1,0 +1,365 @@
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+  GOAT_VIZ_HANDSHAKE_TYPE,
+  HTML_RENDER_COLUMN_WIDTH,
+  WIDGET_STREAM_MAX_BYTES,
+  goatVizPatchMessage,
+  goatVizThemeMessage,
+  htmlRenderFrameHeight,
+  readGoatVizError,
+  readGoatVizFollowUp,
+  readGoatVizOpenLink,
+  readGoatVizReady,
+  readGoatVizResize,
+  truncateWidgetHtmlToBudget,
+  type GoatVizErrorKind,
+  type HtmlRenderReference,
+  type WidgetDisplayMode,
+} from "@goat/shared/htmlRender";
+import { MinusIcon, PlusIcon, TriangleAlertIcon, WrenchIcon, XIcon } from "~/components/solar";
+import { Button } from "~/components/ui/button";
+import { Dialog, DialogPopup, DialogTitle } from "~/components/ui/dialog";
+import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
+import { observeResize } from "~/lib/observeResize";
+import { useWebT } from "../../../../i18n/index.ts";
+import { buildLiveVisualShellHtml } from "./liveVisualShell";
+import type { LiveVisualFixRequest, LiveVisualFollowUpRequest } from "./LiveVisualFrame";
+
+const FAST_CHART_SIGNAL_HINT_RE = /\bchart\b|chart(?:\.umd)?(?:\.min)?\.js|chart\.js|goatviz/i;
+const EXTERNAL_CHART_SCRIPT_STRIP_RE =
+  /<script\b[^>]*\bsrc\s*=\s*(?:"[^"]*(?:cdn\.jsdelivr\.net\/npm\/chart\.js|cdnjs\.cloudflare\.com\/ajax\/libs\/Chart\.js|unpkg\.com\/chart\.js|chart(?:\.umd)?(?:\.min)?\.js)[^"]*"|'[^']*(?:cdn\.jsdelivr\.net\/npm\/chart\.js|cdnjs\.cloudflare\.com\/ajax\/libs\/Chart\.js|unpkg\.com\/chart\.js|chart(?:\.umd)?(?:\.min)?\.js)[^']*')[^>]*>\s*<\/script>/gi;
+
+let vizChartRuntimeModulePromise: Promise<typeof import("./vizChartRuntimeLazy")> | null = null;
+function loadVizChartRuntimeModule(): Promise<typeof import("./vizChartRuntimeLazy")> {
+  if (vizChartRuntimeModulePromise === null) {
+    vizChartRuntimeModulePromise = import("./vizChartRuntimeLazy").catch((err: unknown) => {
+      vizChartRuntimeModulePromise = null;
+      throw err;
+    });
+  }
+  return vizChartRuntimeModulePromise;
+}
+
+interface DialogVisualError {
+  readonly kind: GoatVizErrorKind;
+  readonly message: string;
+  readonly line?: number | undefined;
+}
+
+export interface LiveVisualFullscreenDialogProps {
+  readonly id: string;
+  readonly html: string;
+  readonly isFinal: boolean;
+  readonly mode?: WidgetDisplayMode | undefined;
+  readonly compact?: boolean | undefined;
+  readonly htmlRender: HtmlRenderReference;
+  readonly onOpenLink: (href: string, modifiers: { metaKey: boolean; ctrlKey: boolean }) => void;
+  readonly onFixVisual?: ((request: LiveVisualFixRequest) => void) | undefined;
+  readonly onFollowUp?: ((request: LiveVisualFollowUpRequest) => void) | undefined;
+  readonly onClose: () => void;
+}
+
+export function LiveVisualFullscreenDialog(props: LiveVisualFullscreenDialogProps) {
+  const t = useWebT();
+  const theme = useHtmlRenderTheme();
+  const compact = props.compact === true;
+  const [zoom, setZoom] = useState(1);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const [width, setWidth] = useState(HTML_RENDER_COLUMN_WIDTH);
+  const [contentHeight, setContentHeight] = useState<number>();
+  const [runtimeError, setRuntimeError] = useState<DialogVisualError | null>(null);
+  const [errorDismissed, setErrorDismissed] = useState(false);
+
+  const initialThemeRef = useRef(theme);
+  const shellKey = compact ? "1" : "0";
+  const shellRef = useRef<{ key: string; html: string } | null>(null);
+  if (shellRef.current === null || shellRef.current.key !== shellKey) {
+    shellRef.current = {
+      key: shellKey,
+      html: buildLiveVisualShellHtml(initialThemeRef.current, { compact }),
+    };
+  }
+  const shellHtml = shellRef.current.html;
+
+  const frameRef = useRef<HTMLIFrameElement>(null);
+  const portRef = useRef<MessagePort | null>(null);
+  const loadCountRef = useRef(0);
+  const seqRef = useRef(0);
+  const chartRuntimeSentRef = useRef(false);
+  const chartRuntimeLoadingPortRef = useRef<MessagePort | null>(null);
+  const latestPropsRef = useRef({ html: props.html, isFinal: props.isFinal });
+  latestPropsRef.current = { html: props.html, isFinal: props.isFinal };
+
+  const flushPatch = useEffectEvent(() => {
+    const port = portRef.current;
+    if (port === null) return;
+    const latest = latestPropsRef.current;
+    const stripped = latest.html.replace(EXTERNAL_CHART_SCRIPT_STRIP_RE, "");
+    const clipped = truncateWidgetHtmlToBudget(stripped, WIDGET_STREAM_MAX_BYTES);
+    const maybeNeedsChartRuntime =
+      latest.isFinal &&
+      !chartRuntimeSentRef.current &&
+      FAST_CHART_SIGNAL_HINT_RE.test(latest.html);
+    if (maybeNeedsChartRuntime) {
+      if (chartRuntimeLoadingPortRef.current === port) return;
+      chartRuntimeLoadingPortRef.current = port;
+      void loadVizChartRuntimeModule().then(
+        (mod) => {
+          if (portRef.current !== port) return;
+          chartRuntimeLoadingPortRef.current = null;
+          const current = latestPropsRef.current;
+          const rewritten = mod.rewriteExternalChartScripts(current.html);
+          const currentClipped = truncateWidgetHtmlToBudget(rewritten, WIDGET_STREAM_MAX_BYTES);
+          const runtimeJs =
+            current.isFinal && mod.needsChartRuntime(current.html)
+              ? mod.loadVizChartRuntime()
+              : undefined;
+          if (runtimeJs !== undefined) {
+            chartRuntimeSentRef.current = true;
+          }
+          seqRef.current += 1;
+          port.postMessage(
+            goatVizPatchMessage(currentClipped.html, current.isFinal, seqRef.current, runtimeJs),
+          );
+        },
+        () => {
+          if (portRef.current !== port) return;
+          chartRuntimeLoadingPortRef.current = null;
+          const current = latestPropsRef.current;
+          const currentStripped = current.html.replace(EXTERNAL_CHART_SCRIPT_STRIP_RE, "");
+          const currentClipped = truncateWidgetHtmlToBudget(currentStripped, WIDGET_STREAM_MAX_BYTES);
+          seqRef.current += 1;
+          port.postMessage(
+            goatVizPatchMessage(currentClipped.html, current.isFinal, seqRef.current),
+          );
+        },
+      );
+      return;
+    }
+    seqRef.current += 1;
+    port.postMessage(goatVizPatchMessage(clipped.html, latest.isFinal, seqRef.current));
+  });
+
+  const onPortMessage = useEffectEvent((event: MessageEvent) => {
+    const readyMsg = readGoatVizReady(event.data);
+    if (readyMsg !== undefined) {
+      if (readyMsg.height > 0) setContentHeight(Math.ceil(readyMsg.height));
+      return;
+    }
+    const resize = readGoatVizResize(event.data);
+    if (resize !== undefined) {
+      setContentHeight(resize.height);
+      return;
+    }
+    const errMsg = readGoatVizError(event.data);
+    if (errMsg !== undefined) {
+      setRuntimeError({ kind: errMsg.kind, message: errMsg.message, line: errMsg.line });
+      setErrorDismissed(false);
+      return;
+    }
+
+    const frame = frameRef.current;
+    const userActive =
+      frame !== null &&
+      document.activeElement === frame &&
+      navigator.userActivation?.isActive !== false;
+    if (!userActive) return;
+
+    const linkMsg = readGoatVizOpenLink(event.data);
+    if (linkMsg !== undefined) {
+      props.onOpenLink(linkMsg.href, { metaKey: linkMsg.metaKey, ctrlKey: linkMsg.ctrlKey });
+      return;
+    }
+    const followUpMsg = readGoatVizFollowUp(event.data);
+    if (followUpMsg !== undefined) {
+      props.onFollowUp?.({ prompt: followUpMsg.prompt, title: followUpMsg.title });
+    }
+  });
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Syncs live HTML fragment updates into fullscreen dialog MessagePort.
+  useEffect(() => {
+    if (portRef.current === null) return;
+    flushPatch();
+  }, [props.html, props.isFinal]);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Syncs live theme updates into fullscreen dialog MessagePort.
+  useEffect(() => {
+    portRef.current?.postMessage(goatVizThemeMessage(theme));
+  }, [theme]);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Resets fullscreen iframe bridge counter and closes previous MessagePort on id/density change or unmount.
+  useEffect(() => {
+    loadCountRef.current = 0;
+    seqRef.current = 0;
+    chartRuntimeSentRef.current = false;
+    chartRuntimeLoadingPortRef.current = null;
+    setRuntimeError(null);
+    setErrorDismissed(false);
+    setContentHeight(undefined);
+    return () => {
+      portRef.current?.close();
+      portRef.current = null;
+      chartRuntimeLoadingPortRef.current = null;
+    };
+  }, [props.id, compact]);
+
+  const measureBox = (box: HTMLDivElement) => {
+    setWidth(box.clientWidth);
+    return observeResize(box, ([entry]) => {
+      if (entry) setWidth(Math.round(entry.contentRect.width));
+    });
+  };
+
+  const height = htmlRenderFrameHeight(props.htmlRender, width / zoom, contentHeight);
+
+  const triggerFixVisual = () => {
+    if (!runtimeError) return;
+    const stripped = props.html.replace(EXTERNAL_CHART_SCRIPT_STRIP_RE, "");
+    const clipped = truncateWidgetHtmlToBudget(stripped, WIDGET_STREAM_MAX_BYTES);
+    props.onFixVisual?.({
+      id: props.id,
+      title: props.htmlRender.title,
+      kind: runtimeError.kind,
+      message: runtimeError.message,
+      ...(runtimeError.line !== undefined ? { line: runtimeError.line } : {}),
+      html: clipped.html,
+    });
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && props.onClose()}>
+      <DialogPopup
+        variant="media"
+        showCloseButton={false}
+        bottomStickOnMobile={false}
+        className="row-start-1"
+        initialFocus={closeButtonRef}
+      >
+        <DialogTitle className="sr-only">{props.htmlRender.title}</DialogTitle>
+        <div className="relative w-[92vw]">
+          <Button
+            ref={closeButtonRef}
+            aria-label={t("previewSessions.close")}
+            size="icon-xs"
+            variant="media-close"
+            className="absolute right-0 -top-10 z-20"
+            onClick={props.onClose}
+          >
+            <XIcon />
+          </Button>
+          <div className="max-h-[min(86vh,calc(100vh-160px))] overflow-y-auto overscroll-contain rounded-lg bg-background p-4 shadow-2xl ring-1 ring-border/70">
+            <div ref={measureBox}>
+              <div style={{ zoom, height }}>
+                <iframe
+                  key={`${props.id}:${compact ? "compact" : "default"}`}
+                  ref={frameRef}
+                  srcDoc={shellHtml}
+                  title={props.htmlRender.title}
+                  // Strictly opaque origin: never grant allow-same-origin.
+                  sandbox="allow-scripts allow-forms"
+                  referrerPolicy="no-referrer"
+                  scrolling="no"
+                  className="block size-full border-0 bg-transparent"
+                  style={{ colorScheme: theme.appearance }}
+                  onLoad={() => {
+                    const frame = frameRef.current;
+                    if (!frame || typeof MessageChannel === "undefined") return;
+                    if (loadCountRef.current >= 1) {
+                      portRef.current?.close();
+                      portRef.current = null;
+                      setRuntimeError({
+                        kind: "runtime",
+                        message: t("chat.visualNavigationBlocked"),
+                      });
+                      setErrorDismissed(false);
+                      return;
+                    }
+                    loadCountRef.current = 1;
+                    chartRuntimeSentRef.current = false;
+                    chartRuntimeLoadingPortRef.current = null;
+                    portRef.current?.close();
+                    const channel = new MessageChannel();
+                    channel.port1.addEventListener("message", onPortMessage);
+                    channel.port1.start();
+                    portRef.current = channel.port1;
+                    try {
+                      frame.contentWindow?.postMessage({ type: GOAT_VIZ_HANDSHAKE_TYPE }, "*", [
+                        channel.port2,
+                      ]);
+                    } catch {
+                      frame.contentWindow?.postMessage({ type: GOAT_VIZ_HANDSHAKE_TYPE }, "*");
+                    }
+                    channel.port1.postMessage(goatVizThemeMessage(theme));
+                    flushPatch();
+                  }}
+                />
+              </div>
+            </div>
+            {runtimeError !== null && !errorDismissed ? (
+              <div
+                role="status"
+                data-visual-error-banner="true"
+                className="mt-2 flex items-center justify-between gap-2 rounded-[var(--radius)] border border-border bg-card px-2.5 py-1.5 text-xs text-foreground"
+              >
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <TriangleAlertIcon className="size-3.5 shrink-0 text-destructive" />
+                  <span className="truncate text-muted-foreground">
+                    {t("chat.visualError", { error: runtimeError.message })}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  {props.onFixVisual ? (
+                    <Button type="button" size="xs" variant="outline" onClick={triggerFixVisual}>
+                      <WrenchIcon className="size-3" />
+                      <span>{t("chat.visualFix")}</span>
+                    </Button>
+                  ) : null}
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label={t("chat.visualDismiss")}
+                    onClick={() => setErrorDismissed(true)}
+                  >
+                    <XIcon className="size-3" />
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+          <div className="mt-2 flex min-w-0 items-center justify-center gap-3 text-xs text-white/80">
+            <span className="truncate">{props.htmlRender.title}</span>
+            <div className="flex shrink-0 items-center gap-1">
+              <Button
+                aria-label={t("browser.preview.zoomOut")}
+                size="icon-sm"
+                variant="overlay"
+                disabled={zoom === 0.5}
+                onClick={() => setZoom((value) => value - 0.25)}
+              >
+                <MinusIcon />
+              </Button>
+              <Button
+                aria-label={t("browser.preview.resetZoom")}
+                size="sm"
+                variant="overlay"
+                onClick={() => setZoom(1)}
+              >
+                {Math.round(zoom * 100)}%
+              </Button>
+              <Button
+                aria-label={t("browser.preview.zoomIn")}
+                size="icon-sm"
+                variant="overlay"
+                disabled={zoom === 2}
+                onClick={() => setZoom((value) => value + 0.25)}
+              >
+                <PlusIcon />
+              </Button>
+            </div>
+          </div>
+        </div>
+      </DialogPopup>
+    </Dialog>
+  );
+}

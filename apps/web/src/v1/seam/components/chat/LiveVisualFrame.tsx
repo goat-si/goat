@@ -64,7 +64,7 @@ import { getSharedWidgetViewportLru } from "../../goat2/timeline/widgetViewportL
 import { Button } from "~/components/ui/button";
 import { toastManager } from "~/components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
-import { HtmlRenderDialog } from "~/components/chat/HtmlRenderDialog";
+import { LiveVisualFullscreenDialog } from "./LiveVisualFullscreenDialog";
 
 export interface LiveVisualFixRequest {
   readonly id: string;
@@ -184,6 +184,7 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
   const patchSeqRef = useRef(0);
   const lastPatchAtRef = useRef(0);
   const chartRuntimeSentRef = useRef(false);
+  const chartRuntimeLoadingPortRef = useRef<MessagePort | null>(null);
   const inViewportRef = useRef(true);
   const pendingPatchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const heightDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -197,6 +198,9 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
   const [height, setHeight] = useState<number>(() => cachedHeight ?? HTML_RENDER_DEFAULT_HEIGHT);
   const heightRef = useRef(height);
   heightRef.current = height;
+  const [runtimeError, setRuntimeError] = useState<VisualRuntimeError | null>(null);
+  const [errorDismissed, setErrorDismissed] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const lastIdRef = useRef(props.id);
   if (lastIdRef.current !== props.id) {
     lastIdRef.current = props.id;
@@ -204,10 +208,10 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
     heightRef.current = nextHeight;
     setHeight(nextHeight);
     setReady(cachedHeight !== undefined);
+    setRuntimeError(null);
+    setErrorDismissed(false);
+    setExpanded(false);
   }
-  const [runtimeError, setRuntimeError] = useState<VisualRuntimeError | null>(null);
-  const [errorDismissed, setErrorDismissed] = useState(false);
-  const [expanded, setExpanded] = useState(false);
 
   const bounded = truncateWidgetHtmlToBudget(
     props.html.replace(EXTERNAL_CHART_SCRIPT_STRIP_RE, ""),
@@ -371,9 +375,12 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
       !chartRuntimeSentRef.current &&
       FAST_CHART_SIGNAL_HINT_RE.test(latest.html);
     if (maybeNeedsChartRuntime) {
+      if (chartRuntimeLoadingPortRef.current === port) return;
+      chartRuntimeLoadingPortRef.current = port;
       void loadVizChartRuntimeModule().then(
         (mod) => {
           if (portRef.current !== port) return;
+          chartRuntimeLoadingPortRef.current = null;
           const current = latestPropsRef.current;
           const rewritten = mod.rewriteExternalChartScripts(current.html);
           const currentClipped = truncateWidgetHtmlToBudget(rewritten, WIDGET_STREAM_MAX_BYTES);
@@ -392,6 +399,7 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
         },
         () => {
           if (portRef.current !== port) return;
+          chartRuntimeLoadingPortRef.current = null;
           const current = latestPropsRef.current;
           const currentStripped = current.html.replace(EXTERNAL_CHART_SCRIPT_STRIP_RE, "");
           const currentClipped = truncateWidgetHtmlToBudget(currentStripped, WIDGET_STREAM_MAX_BYTES);
@@ -462,6 +470,7 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
       portRef.current = null;
     }
     chartRuntimeSentRef.current = false;
+    chartRuntimeLoadingPortRef.current = null;
     loadCountRef.current = 0;
   }, [isActive]);
 
@@ -499,6 +508,7 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
     }
     loadCountRef.current = 1;
     chartRuntimeSentRef.current = false;
+    chartRuntimeLoadingPortRef.current = null;
     portRef.current?.close();
     const channel = new MessageChannel();
     const port1 = channel.port1;
@@ -516,27 +526,30 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
     flushPatch();
   };
 
-  // Reset iframe bridge counter cleanly whenever shell density switches.
-  // oxlint-disable-next-line goat/react-effect-budget -- Releases previous MessagePort when iframe key remounts on density toggle.
+  // Reset iframe bridge counter cleanly whenever visual id or shell density switches.
+  // oxlint-disable-next-line goat/react-effect-budget -- Releases previous MessagePort and timers when iframe key remounts on id or density change.
   useEffect(() => {
     loadCountRef.current = 0;
+    patchSeqRef.current = 0;
+    lastPatchAtRef.current = 0;
     chartRuntimeSentRef.current = false;
+    chartRuntimeLoadingPortRef.current = null;
     return () => {
+      if (pendingPatchTimerRef.current !== null) {
+        clearTimeout(pendingPatchTimerRef.current);
+        pendingPatchTimerRef.current = null;
+      }
+      if (heightDebounceTimerRef.current !== null) {
+        clearTimeout(heightDebounceTimerRef.current);
+        heightDebounceTimerRef.current = null;
+      }
       portRef.current?.close();
       portRef.current = null;
+      chartRuntimeLoadingPortRef.current = null;
     };
-  }, [compact]);
+  }, [props.id, compact]);
 
-  const triggerFixVisual = () => {
-    if (!runtimeError) return;
-    const payload: LiveVisualFixRequest = {
-      id: props.id,
-      title: displayTitle,
-      kind: runtimeError.kind,
-      message: runtimeError.message,
-      ...(runtimeError.line !== undefined ? { line: runtimeError.line } : {}),
-      html: bounded.html,
-    };
+  const dispatchFixVisual = (payload: LiveVisualFixRequest) => {
     if (props.onFixVisual) {
       props.onFixVisual(payload);
       return;
@@ -544,6 +557,18 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
     containerEl?.dispatchEvent(
       new CustomEvent("goat:fix-visual", { bubbles: true, detail: payload }),
     );
+  };
+
+  const triggerFixVisual = () => {
+    if (!runtimeError) return;
+    dispatchFixVisual({
+      id: props.id,
+      title: displayTitle,
+      kind: runtimeError.kind,
+      message: runtimeError.message,
+      ...(runtimeError.line !== undefined ? { line: runtimeError.line } : {}),
+      html: bounded.html,
+    });
   };
 
   const containerStyle =
@@ -666,10 +691,16 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
       ) : null}
 
       {expanded ? (
-        <HtmlRenderDialog
-          liveHtml={{ html: bounded.html, isFinal: props.isFinal, mode, compact }}
+        <LiveVisualFullscreenDialog
+          id={props.id}
+          html={props.html}
+          isFinal={props.isFinal}
+          mode={mode}
+          compact={compact}
           htmlRender={{ attachmentId: props.id, title: displayTitle, height, mode }}
-          threadRef={props.threadRef}
+          onOpenLink={openExternal}
+          onFixVisual={dispatchFixVisual}
+          onFollowUp={props.onFollowUp}
           onClose={() => setExpanded(false)}
         />
       ) : null}

@@ -46,6 +46,8 @@ export interface BotResultWatermarkSeed {
     /** The run's session results, each by its time and text, so a replayed result is never counted twice. */
     readonly results: readonly string[];
     readonly at: string | null;
+    /** Inclusive-start, exclusive-end log seq intervals during which this run was answered in full. */
+    readonly hiddenRanges?: ReadonlyArray<readonly [number, number | null]> | undefined;
   }>;
   readonly notPerson: readonly string[];
   /** The last log seq the seed covers; a replay may repeat lines up to it. */
@@ -61,6 +63,7 @@ interface RunAnswers {
   readonly inputs: string[];
   readonly answered: Set<string>;
   readonly results: Set<string>;
+  readonly hiddenRanges: Array<[number, number | null]>;
   at: string | null;
 }
 
@@ -73,15 +76,28 @@ export function createBotResultWatermarks(seed?: BotResultWatermarkSeed): BotRes
   const run = (runId: string) => {
     let entry = runs.get(runId);
     if (!entry) {
-      entry = { inputs: [], answered: new Set(), results: new Set(), at: null };
+      entry = { inputs: [], answered: new Set(), results: new Set(), hiddenRanges: [], at: null };
       runs.set(runId, entry);
     }
     return entry;
   };
-  const bind = (runId: string, inputId: string) => {
+  const syncHiddenRange = (runId: string, seq: number) => {
+    const entry = runs.get(runId);
+    if (!entry) return;
+    const isAnswered =
+      known.has(runId) && entry.results.size > 0 && entry.inputs.every((id) => entry.answered.has(id));
+    const last = entry.hiddenRanges.at(-1);
+    if (isAnswered) {
+      if (!last || last[1] !== null) entry.hiddenRanges.push([seq, null]);
+    } else if (last && last[1] === null) {
+      last[1] = seq;
+    }
+  };
+  const bind = (runId: string, inputId: string, seq: number) => {
     if (notPerson.has(inputId)) return;
     const entry = run(runId);
     if (!entry.inputs.includes(inputId)) entry.inputs.push(inputId);
+    syncHiddenRange(runId, seq);
   };
   const learn = (inputId: string, person: boolean) => {
     if (person) notPerson.delete(inputId);
@@ -96,6 +112,30 @@ export function createBotResultWatermarks(seed?: BotResultWatermarkSeed): BotRes
   // keeps log order; the join is a union, so what both saw counts once.
   let pending: BotResultWatermarkSeed | null = seed ?? null;
   let throughSeq = 0;
+  let observedAny = false;
+  let lastObservedSeq = 0;
+  const mergeHiddenRanges = (
+    a: ReadonlyArray<readonly [number, number | null]>,
+    b: ReadonlyArray<readonly [number, number | null]>,
+  ): Array<[number, number | null]> => {
+    const sorted = [...a, ...b]
+      .map(([start, end]): [number, number | null] => [start, end])
+      .sort((x, y) => x[0] - y[0]);
+    const out: Array<[number, number | null]> = [];
+    for (const [start, end] of sorted) {
+      const prev = out.at(-1);
+      if (!prev) {
+        out.push([start, end]);
+        continue;
+      }
+      if (prev[1] === null || start <= prev[1]) {
+        prev[1] = prev[1] === null || end === null ? null : Math.max(prev[1], end);
+      } else {
+        out.push([start, end]);
+      }
+    }
+    return out;
+  };
   const settle = () => {
     const saved = pending;
     if (saved === null) return;
@@ -107,13 +147,41 @@ export function createBotResultWatermarks(seed?: BotResultWatermarkSeed): BotRes
       entry.inputs.push(...one.inputs.filter((id) => !entry.inputs.includes(id)));
       for (const id of one.answered) entry.answered.add(id);
       for (const key of one.results) entry.results.add(key);
+      if (one.hiddenRanges) {
+        const merged = mergeHiddenRanges(one.hiddenRanges, entry.hiddenRanges);
+        entry.hiddenRanges.splice(0, entry.hiddenRanges.length, ...merged);
+      }
       if (one.at !== null && (entry.at === null || one.at > entry.at)) entry.at = one.at;
       if (one.known) known.add(one.runId);
     }
   };
+  const hiddenByPendingAtSeq = (runId: string, seq: number): boolean => {
+    const saved = pending;
+    if (saved === null) return false;
+    const one = saved.runs.find((candidate) => candidate.runId === runId);
+    if (!one) return false;
+    const live = runs.get(runId);
+    if (one.hiddenRanges !== undefined) {
+      const inRange = one.hiddenRanges.some(([start, end]) => seq >= start && (end === null || seq < end));
+      if (!inRange) return false;
+      if (live && live.inputs.some((id) => !one.inputs.includes(id) && !live.answered.has(id))) {
+        return false;
+      }
+      return true;
+    }
+    const seedAnswered =
+      one.known && one.results.length > 0 && one.inputs.every((id) => one.answered.includes(id));
+    if (!seedAnswered) return false;
+    if (live && live.inputs.some((id) => !one.answered.includes(id) && !live.answered.has(id))) {
+      return false;
+    }
+    return true;
+  };
   return {
     observe(line) {
       if (pending !== null && line.seq > pending.throughSeq) settle();
+      observedAny = true;
+      lastObservedSeq = line.seq;
       throughSeq = Math.max(throughSeq, line.seq);
       switch (line.type) {
         case "input.accepted":
@@ -125,21 +193,22 @@ export function createBotResultWatermarks(seed?: BotResultWatermarkSeed): BotRes
           }
           if (line.fold.activeRunId !== null) {
             known.add(line.fold.activeRunId);
-            for (const id of line.fold.activeRunInputIds) bind(line.fold.activeRunId, id);
-            for (const q of line.fold.steeredInputs ?? []) bind(line.fold.activeRunId, q.inputId);
+            for (const id of line.fold.activeRunInputIds) bind(line.fold.activeRunId, id, line.seq);
+            for (const q of line.fold.steeredInputs ?? []) bind(line.fold.activeRunId, q.inputId, line.seq);
           }
           break;
         case "run.started":
           known.add(line.runId);
-          for (const id of line.inputIds) bind(line.runId, id);
+          for (const id of line.inputIds) bind(line.runId, id, line.seq);
           break;
         case "input.delivered":
-          if (line.outcome === "accepted") bind(line.runId, line.inputId);
+          if (line.outcome === "accepted") bind(line.runId, line.inputId, line.seq);
           else {
             const entry = runs.get(line.runId);
             const index = entry ? entry.inputs.indexOf(line.inputId) : -1;
             if (entry && index >= 0) entry.inputs.splice(index, 1);
             entry?.answered.delete(line.inputId);
+            syncHiddenRange(line.runId, line.seq);
           }
           break;
         case "user.notified":
@@ -152,13 +221,22 @@ export function createBotResultWatermarks(seed?: BotResultWatermarkSeed): BotRes
             // Each result answers the oldest message still owed one (guards.rs `sent`); later ones are more bubbles.
             const owed = entry.inputs.find((id) => !entry.answered.has(id));
             if (owed !== undefined) entry.answered.add(owed);
+            syncHiddenRange(line.runId, line.seq);
           }
           break;
         default:
           break;
       }
     },
-    hides: (runId) => answered(runId) !== null,
+    hides: (runId) => {
+      if (runId === null) return false;
+      if (!observedAny) {
+        settle();
+        return answered(runId) !== null;
+      }
+      if (answered(runId) !== null) return true;
+      return pending !== null && hiddenByPendingAtSeq(runId, lastObservedSeq);
+    },
     resultAt: (runId) => {
       settle();
       return answered(runId)?.at ?? null;
@@ -180,6 +258,9 @@ export function createBotResultWatermarks(seed?: BotResultWatermarkSeed): BotRes
             answered: [...entry.answered],
             results: [...entry.results],
             at: entry.at,
+            ...(entry.hiddenRanges.length > 0
+              ? { hiddenRanges: entry.hiddenRanges.map(([start, end]): readonly [number, number | null] => [start, end]) }
+              : {}),
           })),
         notPerson: [...notPerson].slice(-SEED_NOT_PERSON_KEPT),
         throughSeq,
