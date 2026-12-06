@@ -2,7 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { threadKey } from "../host/threadIdentity.ts";
 import { hasActiveComputerUseStrip } from "../v1/seam/goat2/cua/ThreadComputerUseStrip.tsx";
-import { executeReturnToBotAction, sendComputerUseControl } from "./ThreadMode.tsx";
+import {
+  executeReturnToBotAction,
+  resolveThreadEmergencyStopState,
+  sendComputerUseControl,
+} from "./ThreadMode.tsx";
 
 describe("ThreadMode Computer Use remote machine forwarding and viewId cursor alignment", () => {
   it("routes local stop/resume to client helpers and remote stop/resume with machine via command (C-P0-1)", async () => {
@@ -101,5 +105,62 @@ describe("ThreadMode Computer Use remote machine forwarding and viewId cursor al
         dockState: "idle",
       }),
     ).toBe(true);
+  });
+
+  it("gates local emergencyStopped off remote threads and scopes optimistic remote stops by thread/machine (R4B-P1-2)", () => {
+    const localStopped = {
+      emergencyStopped: true,
+      reason: "Local Esc stop",
+      stoppedAt: 1765033200000,
+    };
+
+    // Local thread inherits local gateway emergency stop.
+    expect(
+      resolveThreadEmergencyStopState({
+        isRemoteThread: false,
+        scopeKey: "t-local",
+        localState: localStopped,
+        remoteStop: null,
+      }),
+    ).toEqual(localStopped);
+
+    // Remote thread MUST NOT bleed local gateway emergency stop.
+    expect(
+      resolveThreadEmergencyStopState({
+        isRemoteThread: true,
+        scopeKey: "remote-a:peer-1",
+        localState: localStopped,
+        remoteStop: null,
+      }),
+    ).toEqual({ emergencyStopped: false, reason: null, stoppedAt: null });
+
+    // Optimistic remote stop surfaces ONLY for the matching remote thread/machine scope.
+    const remoteStop = {
+      scopeKey: "remote-a:peer-1",
+      reason: "Stopped computer use (Esc)",
+      stoppedAt: 1765033500000,
+    };
+    expect(
+      resolveThreadEmergencyStopState({
+        isRemoteThread: true,
+        scopeKey: "remote-a:peer-1",
+        localState: { emergencyStopped: false, reason: null, stoppedAt: null },
+        remoteStop,
+      }),
+    ).toEqual({
+      emergencyStopped: true,
+      reason: "Stopped computer use (Esc)",
+      stoppedAt: 1765033500000,
+    });
+
+    // Switching to a different remote thread automatically clears the previous remote stop.
+    expect(
+      resolveThreadEmergencyStopState({
+        isRemoteThread: true,
+        scopeKey: "remote-b:peer-1",
+        localState: { emergencyStopped: false, reason: null, stoppedAt: null },
+        remoteStop,
+      }),
+    ).toEqual({ emergencyStopped: false, reason: null, stoppedAt: null });
   });
 });

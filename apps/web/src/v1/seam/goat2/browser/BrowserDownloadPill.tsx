@@ -48,7 +48,7 @@ function upsertDownload(record: Goat2PreviewDownloadRecord): void {
   }
   const filtered = store.records.filter((item) => item.id !== record.id);
   filtered.push(record);
-  store.records = sortDownloads(filtered.slice(-20));
+  store.records = sortDownloads(filtered).slice(0, 20);
   notify();
 }
 

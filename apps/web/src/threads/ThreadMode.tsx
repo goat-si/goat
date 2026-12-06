@@ -919,6 +919,44 @@ export function sendComputerUseControl(
   return action === "stop" ? client.stopComputerUse(reason) : client.resumeComputerUse();
 }
 
+export interface ScopedRemoteCuaStop {
+  readonly scopeKey: string;
+  readonly reason: string | null;
+  readonly stoppedAt: number;
+}
+
+/**
+ * Resolves the effective Computer Use emergency-stop state for a thread column (R4B-P1-2).
+ * `HostClient.computerUseState` reflects only the local gateway host, so remote threads must never
+ * inherit local emergency stops and instead track optimistic remote stops scoped to `(viewId, nodeId)`.
+ */
+export function resolveThreadEmergencyStopState(args: {
+  readonly isRemoteThread: boolean;
+  readonly scopeKey: string;
+  readonly localState: {
+    readonly emergencyStopped: boolean;
+    readonly reason: string | null;
+    readonly stoppedAt: number | null;
+  };
+  readonly remoteStop: ScopedRemoteCuaStop | null;
+}): {
+  readonly emergencyStopped: boolean;
+  readonly reason: string | null;
+  readonly stoppedAt: number | null;
+} {
+  if (!args.isRemoteThread) {
+    return args.localState;
+  }
+  if (args.remoteStop !== null && args.remoteStop.scopeKey === args.scopeKey) {
+    return {
+      emergencyStopped: true,
+      reason: args.remoteStop.reason,
+      stoppedAt: args.remoteStop.stoppedAt,
+    };
+  }
+  return { emergencyStopped: false, reason: null, stoppedAt: null };
+}
+
 export async function executeReturnToBotAction(args: {
   readonly cardId: string | null;
   readonly cursorThreadKey?: string | null;
@@ -1307,8 +1345,40 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
       inputRef.current?.focusAtEnd();
     });
   };
+  const isRemoteThread = card?.machine != null || (viewId !== null && threadKeyParts(viewId) !== null);
+  const cuaScopeKey = card?.machine ? `${viewId ?? card.id}:${card.machine.nodeId}` : (viewId ?? "");
+  const [remoteCuaStop, setRemoteCuaStop] = useState<ScopedRemoteCuaStop | null>(null);
+  const effectiveCuaStop = resolveThreadEmergencyStopState({
+    isRemoteThread,
+    scopeKey: cuaScopeKey,
+    localState: snap.computerUseState,
+    remoteStop: remoteCuaStop,
+  });
+  const handleStopComputerUse = async (reason?: string): Promise<CommandResult> => {
+    const targetMachine = card?.machine;
+    const targetScopeKey = cuaScopeKey;
+    const result = await sendComputerUseControl(client, "stop", targetMachine, reason);
+    if (targetMachine && result.ok) {
+      const trimmedReason = reason !== undefined && reason.trim().length > 0 ? reason.trim() : null;
+      setRemoteCuaStop({
+        scopeKey: targetScopeKey,
+        reason: trimmedReason,
+        stoppedAt: Date.now(),
+      });
+    }
+    return result;
+  };
+  const handleResumeComputerUse = async (): Promise<CommandResult> => {
+    const targetMachine = card?.machine;
+    const targetScopeKey = cuaScopeKey;
+    const result = await sendComputerUseControl(client, "resume", targetMachine);
+    if (targetMachine && result.ok) {
+      setRemoteCuaStop((prev) => (prev?.scopeKey === targetScopeKey ? null : prev));
+    }
+    return result;
+  };
   const showCuaStrip = hasActiveComputerUseStrip({
-    emergencyStopped: snap.computerUseState.emergencyStopped,
+    emergencyStopped: effectiveCuaStop.emergencyStopped,
     cursorPhase: desktopCursor?.phase ?? null,
     cursorTargetId: desktopCursor?.targetId ?? null,
     cursorNeedsYou: desktopCursor?.needsYou === true,
@@ -1327,10 +1397,10 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
         cursorThreadKey: viewId,
         resumeComputerUsePause: dock.resumeComputerUsePause,
         openHandoffRequestId: openHandoff?.requestId ?? null,
-        emergencyStopped: snap.computerUseState.emergencyStopped,
+        emergencyStopped: effectiveCuaStop.emergencyStopped,
         resolveHandoff: (threadId, requestId) =>
           run({ type: "resolve_request", threadId, requestId, outcome: "accept", ...(card?.machine ? { machine: card.machine } : {}) }),
-        resumeComputerUse: () => sendComputerUseControl(client, "resume", card?.machine),
+        resumeComputerUse: handleResumeComputerUse,
         clearThreadAgentCursor: (threadKey) => client.clearThreadAgentCursor(threadKey),
         setError,
         translate: (key) => webT(key, undefined, locale),
@@ -1916,17 +1986,17 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
           statusStrip={
             showCuaStrip ? (
               <ThreadComputerUseStrip
-                emergencyStopped={snap.computerUseState.emergencyStopped}
-                emergencyReason={snap.computerUseState.reason}
-                stoppedAt={snap.computerUseState.stoppedAt}
+                emergencyStopped={effectiveCuaStop.emergencyStopped}
+                emergencyReason={effectiveCuaStop.reason}
+                stoppedAt={effectiveCuaStop.stoppedAt}
                 cursorPhase={desktopCursor?.phase ?? null}
                 cursorTargetId={desktopCursor?.targetId ?? null}
                 cursorNeedsYou={desktopCursor?.needsYou === true}
                 dockState={dock.cuaState}
                 hasActiveDockDrawer={dock.active !== null}
                 botName={bot?.name ?? desktopCursor?.label ?? null}
-                onStopComputerUse={(reason) => sendComputerUseControl(client, "stop", card?.machine, reason)}
-                onResumeComputerUse={() => sendComputerUseControl(client, "resume", card?.machine)}
+                onStopComputerUse={handleStopComputerUse}
+                onResumeComputerUse={handleResumeComputerUse}
                 onReturnToBot={handleReturnToBot}
                 {...(dock.resumeComputerUsePause ? { onResumePause: dock.resumeComputerUsePause } : {})}
                 {...(onOpenComputerUseSettings ? { onOpenSettings: onOpenComputerUseSettings } : {})}

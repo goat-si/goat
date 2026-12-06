@@ -273,4 +273,113 @@ describe("AgentDetailDockedComposer Computer Use strip and settings wiring (C-P1
     });
     expect(navCalls).toEqual([{ to: "/settings/computer-use" }]);
   });
+
+  it("never bleeds local gateway emergencyStopped onto a remote child thread and tracks remote stop/resume optimistically (R4B-P1-2)", async () => {
+    const remoteMachine: MachineRef = { nodeId: "peer-studio", name: "Mac Studio" };
+    const card = {
+      id: "child-remote-2",
+      title: "Worker",
+      updatedAt: "2026-12-06T12:00:00Z",
+      archivedAt: null,
+      parent: { threadId: "parent-1" },
+      status: "running",
+      activeRunId: "run-9",
+      machine: remoteMachine,
+    } as unknown as ThreadCard;
+    const viewKey = threadKey("child-remote-2", remoteMachine);
+    const cursor: AgentCursorSnapshot = {
+      identity: {
+        environmentId: "peer-studio",
+        runId: "run-9",
+        turnId: "turn-1",
+        targetId: "desktop:Terminal",
+        generation: 1,
+        sequence: 1,
+      },
+      phase: "acting",
+      point: { fx: 0.4, fy: 0.4 },
+      label: "Scout",
+    };
+
+    // Local gateway is emergency-stopped, but this remote thread must NOT show local stopped state.
+    const { client, command, resumeComputerUse } = buildFakeClient({
+      card,
+      cursor,
+      emergencyStopped: true,
+    });
+    const agent = {
+      key: "agent-child-remote-2",
+      runId: "run-9",
+      itemId: null,
+      origin: "app_owned",
+      canOpenDetail: true,
+      childThreadId: "child-remote-2",
+      viewThreadId: viewKey,
+      parentThreadId: "parent-1",
+      lifecycle: "running",
+      title: "Scout",
+      task: "Run script",
+      summary: null,
+      model: null,
+      effort: null,
+      createdAt: null,
+      updatedAt: null,
+    } as unknown as AgentEntry;
+
+    const loadDetail = vi.fn(async (): Promise<AgentDetailData> => ({
+      kind: "available",
+      activity: null,
+      finalResponse: null,
+    }));
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+          <AgentDetail
+            agent={agent}
+            visible
+            loadDetail={loadDetail}
+            onBack={() => {}}
+            onOpenThread={() => {}}
+            sendMessage={async () => {}}
+          />
+        </HostProvider>,
+      );
+    });
+
+    // Local emergency stop did not bleed into the remote strip.
+    expect(container.querySelector('[data-cua-status-pill="stopped"]')).toBeNull();
+    expect(container.querySelector('[data-cua-status-pill="agent_controlling"]')).not.toBeNull();
+
+    // Stopping the remote thread optimistically transitions the strip to stopped + Resume.
+    const stopBtn = container.querySelector<HTMLButtonElement>('button[data-cua-esc-hint=""]');
+    expect(stopBtn).not.toBeNull();
+    await act(async () => {
+      stopBtn?.click();
+      await Promise.resolve();
+    });
+    expect(command).toHaveBeenCalledWith({
+      type: "stop_computer_use",
+      reason: "Stopped computer use (Esc)",
+      machine: remoteMachine,
+    });
+    expect(container.querySelector('[data-cua-status-pill="stopped"]')).not.toBeNull();
+
+    // Resuming sends resume_computer_use to remoteMachine and clears the optimistic stopped state.
+    const resumeBtn = container.querySelector<HTMLButtonElement>('button[data-cua-esc-resume=""]');
+    expect(resumeBtn).not.toBeNull();
+    await act(async () => {
+      resumeBtn?.click();
+      await Promise.resolve();
+    });
+    expect(resumeComputerUse).not.toHaveBeenCalled();
+    expect(command).toHaveBeenCalledWith({
+      type: "resume_computer_use",
+      machine: remoteMachine,
+    });
+    expect(container.querySelector('[data-cua-status-pill="stopped"]')).toBeNull();
+  });
 });

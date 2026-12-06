@@ -4,7 +4,7 @@
 //   so the URL bar stays clean. Renders a focusable 24x24 (size-6) borderless icon button with ZERO inline text when
 //   using an external engine (aside / ego / other non-builtin) or a remote machine (adding only a tiny sky-blue
 //   corner dot). Full engine name, scope ("This Mac" / "Remote"), machine name, and EngineChoice details open on
-//   hover (Tooltip) and click (Popover, Orca pattern: tooltip suppressed while popover is open).
+//   hover (Tooltip) and click (Popover; tooltip suppressed while popover is open).
 // - "card" (mini-popup top-left hover corner): renders the frosted 24x24 circular logo trigger with the same Tooltip
 //   and Popover (including thread context), showing the sky-blue corner dot only when remote.
 import { useState } from "react";

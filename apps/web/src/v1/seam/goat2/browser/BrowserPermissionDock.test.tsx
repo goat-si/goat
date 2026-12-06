@@ -331,4 +331,62 @@ describe("BrowserDownloadPill (B-P1-1)", () => {
     cleanup = null;
     expect(offUpdate).toHaveBeenCalledTimes(1);
   });
+
+  it("retains the 20 newest downloads when more than 20 accumulate in a session (R4A-P2-1)", async () => {
+    let onUpdateListener: ((record: Goat2PreviewDownloadRecord) => void) | null = null;
+    const bridge: Goat2PreviewDownloadsBridge = {
+      list: vi.fn().mockResolvedValue([]),
+      cancel: vi.fn().mockResolvedValue(true),
+      onUpdate: vi.fn((listener) => {
+        onUpdateListener = listener;
+        return () => undefined;
+      }),
+    };
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+
+    await act(async () => {
+      root.render(<BrowserDownloadPill bridge={bridge} />);
+    });
+
+    await act(async () => {
+      for (let i = 1; i <= 25; i += 1) {
+        onUpdateListener?.({
+          id: `dl-${i}`,
+          url: `https://files.example.test/file-${i}.bin`,
+          filename: `file-${i}.bin`,
+          mimeType: "application/octet-stream",
+          savePath: `/tmp/file-${i}.bin`,
+          totalBytes: 100,
+          receivedBytes: 100,
+          state: "completed",
+          startedAt: 1000 + i,
+          completedAt: 2000 + i,
+          webContentsId: 7,
+        });
+      }
+    });
+
+    const pill = container.querySelector<HTMLButtonElement>("[data-browser-downloads-pill]");
+    expect(pill?.textContent).toContain("20");
+    await act(async () => {
+      pill?.click();
+    });
+
+    const rows = [...document.body.querySelectorAll<HTMLElement>("[data-download-row]")].map((el) =>
+      el.getAttribute("data-download-row"),
+    );
+    expect(rows).toHaveLength(20);
+    expect(rows[0]).toBe("dl-25");
+    expect(rows[1]).toBe("dl-24");
+    expect(rows[19]).toBe("dl-6");
+    expect(rows).not.toContain("dl-1");
+    expect(rows).not.toContain("dl-5");
+  });
 });

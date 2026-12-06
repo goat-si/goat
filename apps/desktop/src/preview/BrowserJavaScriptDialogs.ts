@@ -102,6 +102,7 @@ export function createBrowserJavaScriptDialogs(deps?: {
   readonly now?: () => number;
   readonly onDialogEvent?: (webContentsId: number, record: JavaScriptDialogRecord) => void;
   readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void;
+  readonly onDialogsCancelled?: (webContentsId: number) => void;
 }) {
   const now = deps?.now ?? Date.now;
   const openDialogs = new Map<number, OpenDialog>();
@@ -228,6 +229,11 @@ export function createBrowserJavaScriptDialogs(deps?: {
       if (!open) return;
       open.settled = true;
       openDialogs.delete(guestId);
+      try {
+        deps?.onDialogsCancelled?.(guestId);
+      } catch {
+        // Observer errors must never break dialog cancellation cleanup.
+      }
     };
 
     const onWillPreventUnload = (event: Electron.Event): void => {

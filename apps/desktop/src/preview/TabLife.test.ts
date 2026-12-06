@@ -590,8 +590,16 @@ it("#602 polish: onGuestPromptReset fires on main-frame cross-doc navigation and
   assert.deepEqual(resetCalls, []);
   (guest.listeners.get("did-start-navigation") as ((ev: { isMainFrame: boolean; isSameDocument: boolean }) => void) | undefined)?.({ isMainFrame: true, isSameDocument: false });
   assert.deepEqual(resetCalls, [215]);
-  guest.listeners.get("destroyed")?.();
+  // R4A-P2-2: subframe navigation/unmount triggers -cancel-dialogs without main-frame navigation;
+  // TabLife must forward that cancellation to onGuestPromptReset so no stale prompt dock lingers.
+  (guest.listeners.get("-run-dialog") as ((info: unknown, cb: (ok: boolean, val: string) => void) => void) | undefined)?.(
+    { dialogType: "prompt", messageText: "Subframe?", defaultPromptText: "", frame: { origin: "https://sub.example" } },
+    () => {},
+  );
+  guest.listeners.get("-cancel-dialogs")?.();
   assert.deepEqual(resetCalls, [215, 215]);
+  guest.listeners.get("destroyed")?.();
+  assert.deepEqual(resetCalls, [215, 215, 215]);
 });
 
 it("W9 P0-1: agent tab blocks cross-origin loopback redirect, subresources/WS/DNS-302 via webRequest, and IMDS popups while preserving person tabs", async () => {

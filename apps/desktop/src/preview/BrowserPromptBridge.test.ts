@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
+import { createBrowserJavaScriptDialogs } from "./BrowserJavaScriptDialogs.ts";
 import { createBrowserPromptBridge } from "./BrowserPromptBridge.ts";
 import { installPreviewIpc } from "./ipc.ts";
 import { PREVIEW_PROMPT_LIST_CHANNEL, PREVIEW_PROMPT_RESPOND_CHANNEL } from "./channels.ts";
@@ -129,5 +130,75 @@ describe("B-P0-2: createBrowserPromptBridge", () => {
     assert.deepEqual(await orphanPromise, { accepted: false });
     assert.equal(settled.at(-1)?.reason, "no-listener");
     void mock;
+  });
+
+  it("R4A-P2-2: fires onDialogsCancelled on -cancel-dialogs so subframe prompt cancellation settles BrowserPromptBridge", async () => {
+    const settled: DesktopPreviewPromptSettledEvent[] = [];
+    const bridge = createBrowserPromptBridge({
+      hasPromptListener: () => true,
+      onRequest: () => undefined,
+      onSettled: (ev) => settled.push(ev),
+      createId: () => "prompt-subframe-1",
+    });
+
+    const listeners = new Map<string, (...args: unknown[]) => void>();
+    const guest = {
+      id: 77,
+      isDestroyed: () => false,
+      getURL: () => "https://parent.example",
+      on: (event: string, listener: (...args: unknown[]) => void) => {
+        listeners.set(event, listener);
+      },
+      once: (event: string, listener: (...args: unknown[]) => void) => {
+        listeners.set(event, listener);
+      },
+      off: (event: string) => {
+        listeners.delete(event);
+      },
+      removeAllListeners: (event: string) => {
+        listeners.delete(event);
+      },
+    } as unknown as Electron.WebContents;
+
+    let promptPromise: Promise<{ readonly accepted: boolean; readonly value?: string }> | null = null;
+    const jsDialogs = createBrowserJavaScriptDialogs({
+      onPersonDialog: (presentation) => {
+        promptPromise = bridge.requestPrompt({
+          webContentsId: presentation.webContentsId,
+          origin: presentation.dialog.origin,
+          message: presentation.dialog.message,
+          defaultPromptText: presentation.dialog.defaultPromptText,
+        });
+      },
+      onDialogsCancelled: (webContentsId) => {
+        bridge.cancelForWebContents(webContentsId, "requester-closed");
+      },
+    });
+
+    jsDialogs.install(guest, { isAgentOrBackground: () => false });
+
+    const runDialog = listeners.get("-run-dialog");
+    const cancelDialogs = listeners.get("-cancel-dialogs");
+    assert.ok(runDialog && cancelDialogs);
+
+    // Subframe triggers window.prompt()
+    runDialog(
+      {
+        dialogType: "prompt",
+        messageText: "Enter subframe code",
+        defaultPromptText: "",
+        frame: { origin: "https://child.example" },
+      },
+      () => undefined,
+    );
+    assert.ok(promptPromise);
+    assert.equal(bridge.listPending().length, 1);
+
+    // Subframe navigates/unmounts -> Electron emits -cancel-dialogs without main-frame navigation
+    cancelDialogs();
+
+    assert.deepEqual(await promptPromise, { accepted: false });
+    assert.equal(bridge.listPending().length, 0);
+    assert.deepEqual(settled, [{ requestId: "prompt-subframe-1", reason: "requester-closed" }]);
   });
 });

@@ -122,7 +122,7 @@ export const createTabLife = (deps: {
           return new BrowserWindow(windowOptions);
         }
       : undefined);
-  const jsDialogs = createBrowserJavaScriptDialogs({ now: () => port.now(), ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}) });
+  const jsDialogs = createBrowserJavaScriptDialogs({ now: () => port.now(), ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}), ...(deps.onGuestPromptReset ? { onDialogsCancelled: deps.onGuestPromptReset } : {}) });
   const isAgentOrBackgroundFor = (tabId: string, wc?: Electron.WebContents): boolean => {
     const tab = store.get().get(tabId);
     if (input.isExplicitHumanTakeover?.(tabId) === true || tab?.controller === "human") return false;

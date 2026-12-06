@@ -4,7 +4,7 @@ import type { AgentEntry } from './model'
 import type { CommandResult, LogLine, TurnItem, ContentStreamKind } from '../host/wire'
 import { useClient, useHostSelector, useOptionalHostClient, useThread } from '../host/HostProvider.tsx'
 import { INITIAL_COMPUTER_USE_STATE } from '../host/client.ts'
-import { threadKey } from '../host/threadIdentity.ts'
+import { threadKey, threadKeyParts } from '../host/threadIdentity.ts'
 import { useDesktopAgentCursor } from '../host/useDesktopAgentCursor.ts'
 import { useComposerDock } from '../requests/useDock.tsx'
 import { useWebLocale, useWebT, webT } from '../i18n/index.ts'
@@ -118,7 +118,25 @@ function AgentDetailDockedComposer({
   const cursorThreadKey = childCard ? threadKey(childCard.id, childCard.machine) : childThreadTarget;
   const desktopCursor = useDesktopAgentCursor(hostClient, cursorThreadKey);
   const [cuaError, setCuaError] = useState<string | null>(null);
+  const [remoteCuaStop, setRemoteCuaStop] = useState<{
+    readonly scopeKey: string;
+    readonly reason: string | null;
+    readonly stoppedAt: number;
+  } | null>(null);
   const returningToBotRef = useRef(false);
+  const isRemoteThread = childCard?.machine != null || threadKeyParts(childThreadTarget) !== null;
+  const cuaScopeKey = childCard?.machine
+    ? `${cursorThreadKey}:${childCard.machine.nodeId}`
+    : cursorThreadKey;
+  const effectiveCuaStop = !isRemoteThread
+    ? computerUseState
+    : remoteCuaStop !== null && remoteCuaStop.scopeKey === cuaScopeKey
+      ? {
+          emergencyStopped: true,
+          reason: remoteCuaStop.reason,
+          stoppedAt: remoteCuaStop.stoppedAt,
+        }
+      : { emergencyStopped: false, reason: null, stoppedAt: null };
   const openComputerUseSettings =
     onOpenComputerUseSettings ?? (() => { void navigate({ to: '/settings/computer-use' }); });
   const dock = useComposerDock({
@@ -134,19 +152,33 @@ function AgentDetailDockedComposer({
     onOpenComputerUseSettings: openComputerUseSettings,
     locale,
   });
-  const sendCuaControl = (action: 'stop' | 'resume', stopReason?: string): Promise<CommandResult> => {
-    if (childCard?.machine) {
-      const trimmedReason = stopReason !== undefined && stopReason.trim().length > 0 ? stopReason : undefined;
+  const sendCuaControl = async (action: 'stop' | 'resume', stopReason?: string): Promise<CommandResult> => {
+    const targetMachine = childCard?.machine;
+    const targetScopeKey = cuaScopeKey;
+    if (targetMachine) {
+      const trimmedReason = stopReason !== undefined && stopReason.trim().length > 0 ? stopReason.trim() : undefined;
       const frame: AgentRemoteCuaCommand =
         action === 'stop'
-          ? { type: 'stop_computer_use', ...(trimmedReason !== undefined ? { reason: trimmedReason } : {}), machine: childCard.machine }
-          : { type: 'resume_computer_use', machine: childCard.machine };
-      return (hostClient as unknown as { command(body: AgentRemoteCuaCommand): Promise<CommandResult> }).command(frame);
+          ? { type: 'stop_computer_use', ...(trimmedReason !== undefined ? { reason: trimmedReason } : {}), machine: targetMachine }
+          : { type: 'resume_computer_use', machine: targetMachine };
+      const result = await (hostClient as unknown as { command(body: AgentRemoteCuaCommand): Promise<CommandResult> }).command(frame);
+      if (result.ok) {
+        if (action === 'stop') {
+          setRemoteCuaStop({
+            scopeKey: targetScopeKey,
+            reason: trimmedReason ?? null,
+            stoppedAt: Date.now(),
+          });
+        } else {
+          setRemoteCuaStop((prev) => (prev?.scopeKey === targetScopeKey ? null : prev));
+        }
+      }
+      return result;
     }
     return action === 'stop' ? hostClient.stopComputerUse(stopReason) : hostClient.resumeComputerUse();
   };
   const showCuaStrip = hasActiveComputerUseStrip({
-    emergencyStopped: computerUseState.emergencyStopped,
+    emergencyStopped: effectiveCuaStop.emergencyStopped,
     cursorPhase: desktopCursor?.phase ?? null,
     cursorTargetId: desktopCursor?.targetId ?? null,
     cursorNeedsYou: desktopCursor?.needsYou === true,
@@ -174,7 +206,7 @@ function AgentDetailDockedComposer({
         else setCuaError(result.error?.message ?? webT('cua.returnToBot.failed', undefined, locale));
         return;
       }
-      if (computerUseState.emergencyStopped) {
+      if (effectiveCuaStop.emergencyStopped) {
         const result = await sendCuaControl('resume');
         if (result.ok) hostClient?.clearThreadAgentCursor(cursorThreadKey);
         else setCuaError(result.error?.message ?? webT('cua.returnToBot.failed', undefined, locale));
@@ -220,9 +252,9 @@ function AgentDetailDockedComposer({
   const errorText = dock.error ?? cuaError ?? sendError;
   const cuaStrip = showCuaStrip ? (
     <ThreadComputerUseStrip
-      emergencyStopped={computerUseState.emergencyStopped}
-      emergencyReason={computerUseState.reason}
-      stoppedAt={computerUseState.stoppedAt}
+      emergencyStopped={effectiveCuaStop.emergencyStopped}
+      emergencyReason={effectiveCuaStop.reason}
+      stoppedAt={effectiveCuaStop.stoppedAt}
       cursorPhase={desktopCursor?.phase ?? null}
       cursorTargetId={desktopCursor?.targetId ?? null}
       cursorNeedsYou={desktopCursor?.needsYou === true}
