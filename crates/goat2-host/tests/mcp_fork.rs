@@ -33,6 +33,13 @@ async fn harness() -> Harness {
 }
 
 async fn harness_with_script(script: FakeScript) -> Harness {
+    harness_with_ceiling(script, None).await
+}
+
+async fn harness_with_ceiling(
+    script: FakeScript,
+    ceiling: Option<goat2_contracts::bot::BotSessionCapabilities>,
+) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = LaneAStore::open(dir.path()).unwrap();
     let store = Arc::new(store);
@@ -58,7 +65,7 @@ async fn harness_with_script(script: FakeScript) -> Harness {
         .create(
             &source,
             ThreadCreated {
-                capability_ceiling: None,
+                capability_ceiling: ceiling,
                 kind: ThreadKind::User,
                 title: "source".into(),
                 project_id: None,
@@ -153,6 +160,43 @@ async fn harness_with_script(script: FakeScript) -> Harness {
         fake,
         source,
     }
+}
+
+#[tokio::test]
+async fn fork_cannot_widen_the_callers_persisted_capabilities() {
+    use goat2_contracts::bot::BotSessionCapabilities as Caps;
+    let t = harness_with_ceiling(
+        FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        },
+        Some(Caps::INCOGNITO_CAPABILITIES),
+    )
+    .await;
+    t.fake.set_fork_result(Ok(EngineRef {
+        driver: EngineDriver::Codex,
+        id: "restricted-native-target".into(),
+    }));
+    let who = live_caller(&t, &t.source).await;
+    let mut args = fork_args("restricted-fork");
+    args.capabilities = Some(Caps::PERSONAL_CAPABILITIES);
+    let result = value(t.host.thread_fork(&who, args).await);
+    let fork = ThreadId::new(result["threadId"].as_str().unwrap());
+    assert_eq!(
+        goat2_host::bot::capabilities::effective_thread_capabilities(&t.host, &fork),
+        Caps::INCOGNITO_CAPABILITIES
+    );
+    let lines = t.host.store().read_after(&fork, 0).unwrap();
+    let ceiling = lines.iter().find_map(|line| match &line.event {
+        LogEvent::ThreadCreated(created) => created.capability_ceiling,
+        _ => None,
+    });
+    assert_eq!(
+        ceiling,
+        Some(Caps::INCOGNITO_CAPABILITIES),
+        "the fork must persist its parent's ceiling"
+    );
+    t.host.shutdown().await;
 }
 
 async fn live_caller(t: &Harness, id: &ThreadId) -> Caller {

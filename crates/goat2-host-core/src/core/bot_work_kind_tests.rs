@@ -273,10 +273,51 @@ async fn requested_capabilities_are_captured_on_local_spawn_paths() {
     let mut wider = start("cannot widen parent", None);
     wider.capabilities = Some(Caps::PERSONAL_CAPABILITIES);
     let child = started_card(&host, &host.thread_start(&bot, wider).await);
-    assert_eq!(
-        crate::bot::capabilities::effective_thread_capabilities(&host, &child.id),
-        Caps::NO_PERSONAL_CAPABILITIES
+    let task_args: TaskCreateArgs = serde_json::from_value(serde_json::json!({
+        "task": "task cannot widen parent", "capabilities": Caps::PERSONAL_CAPABILITIES
+    }))
+    .unwrap();
+    let child_task = started_card(&host, &host.task_create(&bot, task_args).await);
+    let mut launch_args = launch("launch cannot widen parent", dir.path(), None);
+    launch_args.capabilities = Some(Caps::PERSONAL_CAPABILITIES);
+    let child_launch = started_card(&host, &host.thread_launch(&bot, launch_args).await);
+    let widened: Vec<_> = [
+        ("thread.start", &child),
+        ("task.create", &child_task),
+        ("thread.launch", &child_launch),
+    ]
+    .into_iter()
+    .filter_map(|(path, child)| {
+        (crate::bot::capabilities::stored_spawn_ceiling(&host, &child.id)
+            != Some(Caps::NO_PERSONAL_CAPABILITIES))
+        .then_some(path)
+    })
+    .collect();
+    assert!(
+        widened.is_empty(),
+        "spawn paths persisted a wider ceiling: {widened:?}"
     );
+    for child in [&child, &child_task, &child_launch] {
+        assert_eq!(
+            crate::bot::capabilities::stored_spawn_ceiling(&host, &child.id),
+            Some(Caps::NO_PERSONAL_CAPABILITIES)
+        );
+        assert_eq!(
+            crate::bot::capabilities::effective_thread_capabilities(&host, &child.id),
+            Caps::NO_PERSONAL_CAPABILITIES
+        );
+    }
+    crate::bot::registry::update_bot(&host, &parent.bot_id, |profile| {
+        profile.capabilities = Some(Caps::PERSONAL_CAPABILITIES)
+    })
+    .unwrap();
+    for child in [&child, &child_task, &child_launch] {
+        assert_eq!(
+            crate::bot::capabilities::effective_thread_capabilities(&host, &child.id),
+            Caps::NO_PERSONAL_CAPABILITIES,
+            "spawned child widened after parent changed"
+        );
+    }
     host.shutdown().await;
 }
 
