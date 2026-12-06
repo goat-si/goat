@@ -519,6 +519,7 @@ async fn bot_threads_retain_existing_bot_persona_and_brief_without_regression() 
         face: None,
         default_model_selection: None,
         exclude_shared_memory: None,
+        capabilities: None,
         approved_fallbacks: None,
     })
     .await

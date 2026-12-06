@@ -15,6 +15,10 @@ fn legacy_isolated_profile_round_trips_without_new_fields() {
     assert_eq!(profile.trust_origin, BotTrustOrigin::LocalOwner);
     assert_eq!(profile.capabilities, None);
     assert_eq!(serde_json::to_value(profile).unwrap(), value);
+    let mut unknown = value;
+    unknown["trustOrigin"] = json!("future_external_origin");
+    let profile: BotProfile = serde_json::from_value(unknown).unwrap();
+    assert_eq!(profile.trust_origin, BotTrustOrigin::Unknown);
 }
 
 fn caps(bits: u8) -> BotSessionCapabilities {

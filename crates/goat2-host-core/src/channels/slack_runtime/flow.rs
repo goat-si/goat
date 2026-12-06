@@ -389,7 +389,12 @@ async fn conversation_thread(
     event: &SlackInboundEvent,
     accepted: &AcceptedSlackInput,
 ) -> Result<Option<(ThreadId, bool)>, String> {
-    let (key, address) = conversation_of(event);
+    let (mut key, address) = conversation_of(event);
+    // An unlinked sender must never resume a conversation that held a linked person's context.
+    if !accepted.linked {
+        key.push_str(":unlinked:");
+        key.push_str(&event.user_id);
+    }
     let store = rt.conversations.clone();
     let lookup = (connection_id.to_owned(), key.clone());
     let existing = tokio::task::spawn_blocking(move || store.by_key(&lookup.0, &lookup.1))
@@ -407,7 +412,11 @@ async fn conversation_thread(
         return Ok(None);
     };
     let hash = short_hash(&[connection_id, &key]);
-    let thread_id = ThreadId::new(format!("thr_slack_{hash}"));
+    let thread_id = ThreadId::new(if accepted.linked {
+        format!("thr_slack_{hash}")
+    } else {
+        format!("thr_slack_unlinked_{hash}")
+    });
     let first = event
         .text
         .lines()

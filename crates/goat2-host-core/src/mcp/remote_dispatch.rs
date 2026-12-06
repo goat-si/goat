@@ -2557,6 +2557,18 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         Ok(h) => h,
         Err(e) => return e,
     };
+    if remote_host.is_some()
+        && outside_client.is_none()
+        && crate::bot::capabilities::effective_thread_capabilities(host, &caller.thread_id)
+            != goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES
+    {
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "capability_denied",
+            "Remote launch cannot carry this thread's restricted capability ceiling.",
+            false,
+        );
+    }
     let notify_on_completion = if outside_client.is_some() {
         false
     } else {
@@ -2957,6 +2969,17 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
     };
 
     if let Some(peer_host) = remote_host {
+        if crate::core::mcp_ops::outside_client_for_caller(caller).is_none()
+            && crate::bot::capabilities::effective_thread_capabilities(host, &caller.thread_id)
+                != goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES
+        {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "capability_denied",
+                "Remote tasks cannot carry this thread's restricted capability ceiling.",
+                false,
+            );
+        }
         if args.continue_from.is_some() {
             return SurfaceResult::err(
                 ErrorCode::InvalidRequest,

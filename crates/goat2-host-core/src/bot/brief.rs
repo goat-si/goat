@@ -251,6 +251,9 @@ pub struct SessionRecord {
     /// rotates the session so the frozen L1 `<goat_memory>` system block is recomputed.
     #[serde(default, skip_serializing_if = "is_false")]
     pub exclude_shared_memory: bool,
+    /// Effective capability ceiling at the time the session was briefed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<goat2_contracts::bot::BotSessionCapabilities>,
     /// The bot's tools when this session was briefed. Any change replaces the session (v1 retires
     /// the bot's sessions on a tools change, `channelBotToolRevocation.ts:43-47` @ 916b5ccc1b2).
     /// Absent in older records and for a bot with every tool.
@@ -623,8 +626,14 @@ pub fn rotation_reason_at(
     if record.engine_ref.as_ref() != Some(engine_ref) {
         return Some("unbriefed");
     }
+    let recorded_caps = record.capabilities.unwrap_or_else(|| {
+        let mut caps = goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES;
+        caps.personal_memory = !record.exclude_shared_memory;
+        caps
+    });
     if record.identity != identity_section(bot)
         || record.exclude_shared_memory != bot.exclude_shared_memory
+        || recorded_caps != super::capabilities::effective_bot_capabilities(bot)
         || record.tools != bot.tools
     {
         return Some("profile");
@@ -998,6 +1007,7 @@ fn build_with_handoff_options_and_range(
         rules: Some(rules_fingerprint()),
         standing_notes: snap.standing,
         exclude_shared_memory: bot.exclude_shared_memory,
+        capabilities: Some(super::capabilities::effective_bot_capabilities(bot)),
         tools: bot.tools.clone(),
         bot_memory_revision,
         delivered_notes: Some(delivered_notes),
@@ -1470,6 +1480,9 @@ mod tests {
         freeze_now(&host, &bot, &engine_ref);
         write_record(&host, &bot, &record).unwrap();
         assert_eq!(rotation_reason(&host, &bot, Some(&engine_ref)), None);
+        record.capabilities = None;
+        write_record(&host, &bot, &record).unwrap();
+        assert_eq!(rotation_reason(&host, &bot, Some(&engine_ref)), None);
 
         // A memory line and a standing note only added: the live session stays.
         std::fs::write(
@@ -1509,6 +1522,14 @@ mod tests {
         isolated.exclude_shared_memory = true;
         assert_eq!(
             rotation_reason(&host, &isolated, Some(&engine_ref)),
+            Some("profile")
+        );
+        let mut narrowed = bot.clone();
+        let mut caps = goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES;
+        caps.history = false;
+        narrowed.capabilities = Some(caps);
+        assert_eq!(
+            rotation_reason(&host, &narrowed, Some(&engine_ref)),
             Some("profile")
         );
 

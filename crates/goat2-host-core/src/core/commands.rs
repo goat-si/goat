@@ -5427,7 +5427,9 @@ async fn execute_11(host: &Host, frame: Command) -> Executed {
             // whether the shared USER.md / MEMORY.md slots are included.
             let exclude_shared_memory = bot_id.as_deref().is_some_and(|id| {
                 host.bot(&goat2_contracts::BotId::new(id))
-                    .is_some_and(|bot| bot.exclude_shared_memory)
+                    .is_none_or(|bot| {
+                        !crate::bot::capabilities::effective_bot_capabilities(&bot).personal_memory
+                    })
             });
             crate::memory::commands::effective_prompt(mem, bot_id, exclude_shared_memory).await
         }
@@ -7511,6 +7513,7 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             default_model_selection,
             instructions,
             exclude_shared_memory,
+            capabilities,
             tools,
             approved_fallbacks,
             ..
@@ -7523,6 +7526,7 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 face,
                 default_model_selection,
                 instructions,
+                capabilities,
                 tools,
                 approved_fallbacks,
             },

@@ -7,6 +7,7 @@ pub mod alerts;
 pub mod asks;
 pub mod attention;
 pub mod brief;
+pub mod capabilities;
 pub mod commands;
 pub mod decisions;
 pub mod expiry;

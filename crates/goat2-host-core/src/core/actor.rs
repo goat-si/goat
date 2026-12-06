@@ -3921,6 +3921,13 @@ impl Actor {
             && sender != &self.id
             && self.host.is_thread_in_plan_mode(sender)
             && !self.host.is_thread_in_plan_mode(&self.id)
+            && !self.host.inner.store.card(sender).is_some_and(|card| {
+                card.kind == goat2_contracts::ThreadKind::Worker
+                    && card
+                        .parent
+                        .as_ref()
+                        .is_some_and(|parent| parent.thread_id == self.id)
+            })
         {
             return Err(Refusal::new(
                 Reason::InteractionModeEscalationDenied,
@@ -3948,6 +3955,15 @@ impl Actor {
             && let Some(reason) = unsupported_plan_reason_now(&self.host, &card)
         {
             return Err(Refusal::passing(Reason::NotAllowed, reason));
+        }
+        if !input.context_records.is_empty()
+            && !crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id)
+                .context_awareness
+        {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "This thread cannot receive personal context.",
+            ));
         }
         let mut mode = if is_agent_or_mcp_input(&input) {
             match input.mode {
@@ -4353,7 +4369,11 @@ impl Actor {
         crate::bot::inputs_bound(&self.host, &run_id, one);
         // Merge trusted steer hints before calling `session.steer` so the engine cannot observe
         // a race where `screen.tab({ mentionId })` arrives before `SteerResult::Accepted` returns.
-        if is_trusted_context_input(q) && !q.context_records.is_empty() {
+        if crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id)
+            .context_awareness
+            && is_trusted_context_input(q)
+            && !q.context_records.is_empty()
+        {
             let steer_hints =
                 crate::screen::ScreenBindingHints::from_context_records(&q.context_records);
             if !steer_hints.is_empty() {
@@ -6269,17 +6289,26 @@ impl Actor {
                         .then(|| std::path::PathBuf::from(&spec.engine.cwd));
                     let disabled_built_in = settings.disabled_built_in_skills.clone();
                     let active_source = crate::skills::skill_source_for_driver(&driver);
+                    let personal_skills = crate::bot::capabilities::effective_thread_capabilities(
+                        &host,
+                        &spec.thread_id,
+                    )
+                    .personal_skills;
                     let session_skills = tokio::task::spawn_blocking(move || {
-                        let extra_dirs = crate::skills::discover_skill_roots_for_driver(
-                            &data_dir,
-                            cwd_path.as_deref(),
-                            home_dir.as_deref(),
-                            active_source,
-                            true,
-                        )
-                        .into_iter()
-                        .map(|r| r.path)
-                        .collect();
+                        let extra_dirs = if personal_skills {
+                            crate::skills::discover_skill_roots_for_driver(
+                                &data_dir,
+                                cwd_path.as_deref(),
+                                home_dir.as_deref(),
+                                active_source,
+                                true,
+                            )
+                            .into_iter()
+                            .map(|r| r.path)
+                            .collect()
+                        } else {
+                            Vec::new()
+                        };
                         crate::skills::builtin::build_session_skills(
                             &data_dir,
                             &skill_caps,
@@ -6301,11 +6330,18 @@ impl Actor {
                             is_bot_thread = card.kind == goat2_contracts::ThreadKind::Bot;
                             let memory_ceiling = host.inner.memory.thread_ceiling(&spec.thread_id);
                             let bot_profile = resolve_owning_bot(&host, &card);
-                            let exclude_shared_memory = bot_profile
-                                .as_ref()
-                                .is_some_and(|b| b.exclude_shared_memory);
-                            let effective =
-                                memory_ceiling.resolve(settings.memory_enabled, &card.kind);
+                            let exclude_shared_memory =
+                                !crate::bot::capabilities::effective_thread_capabilities(
+                                    &host,
+                                    &spec.thread_id,
+                                )
+                                .personal_memory;
+                            let no_personal = !crate::bot::capabilities::personal_memory_access(
+                                &host,
+                                &spec.thread_id,
+                            );
+                            let effective = memory_ceiling
+                                .resolve(settings.memory_enabled && !no_personal, &card.kind);
                             // If resuming an existing provider conversation (`spec.resume`), reuse
                             // its persisted frozen L1 + dedup state so prompt cache & `l1_hash`
                             // stay immutable across idle stops and restarts (Invariant #6, §2 #4).
@@ -6326,7 +6362,7 @@ impl Actor {
                                 reused_l1
                             } else {
                                 let opts = crate::memory::context::SessionMemoryOptions {
-                                    memory_enabled: settings.memory_enabled,
+                                    memory_enabled: settings.memory_enabled && !no_personal,
                                     thread_kind: card.kind.clone(),
                                     ceiling: memory_ceiling,
                                     bot_id: bot_profile
@@ -7025,7 +7061,10 @@ impl Actor {
         }
         // Capture the trusted original before skill bodies, sender notes, screen context, or
         // side-chat/fork material can be interpreted as part of the author's message.
-        let snapshot = if let Some(session) = self.session.as_ref() {
+        let personal_skills =
+            crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id)
+                .personal_skills;
+        let snapshot = if let Some(session) = self.session.as_ref().filter(|_| personal_skills) {
             // Discovery failing or stalling (a hung network folder) leaves the input as written,
             // with no native dispatch: the turn never waits on it past the deadline.
             tokio::time::timeout(
@@ -7073,11 +7112,14 @@ impl Actor {
         let active_source = active_driver
             .as_deref()
             .and_then(crate::skills::skill_source_for_driver);
+        let context_awareness =
+            crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id)
+                .context_awareness;
         let trusted_record_slices: Vec<&[goat2_contracts::ComposerContextRecord]> = batch
             .iter()
             .zip(inputs.iter())
             .map(|(q, _)| {
-                if is_trusted_context_input(q) {
+                if context_awareness && is_trusted_context_input(q) {
                     q.context_records.as_slice()
                 } else {
                     &[]
@@ -7100,13 +7142,17 @@ impl Actor {
         let transformed = tokio::task::spawn_blocking(move || {
             let effective_cwd =
                 crate::skills::effective_workspace_cwd(cwd_path.as_deref(), home_dir.as_deref());
-            let discovered_roots = crate::skills::discover_skill_roots_for_driver(
-                &data_dir,
-                cwd_path.as_deref(),
-                home_dir.as_deref(),
-                active_source,
-                true,
-            );
+            let discovered_roots = if personal_skills {
+                crate::skills::discover_skill_roots_for_driver(
+                    &data_dir,
+                    cwd_path.as_deref(),
+                    home_dir.as_deref(),
+                    active_source,
+                    true,
+                )
+            } else {
+                Vec::new()
+            };
             let ctx = crate::skills::TurnSkillContext {
                 disabled_global_skills: &disabled_global,
                 disabled_built_in_skills: &disabled_builtin,
@@ -7126,13 +7172,15 @@ impl Actor {
                         })
                         .map(|(_, name)| name.to_owned())
                         .collect();
-                    let skill_text = if allow {
+                    let skill_text = if allow && personal_skills {
                         skills.turn_skill_prefix_excluding(
                             &q.text,
                             &ctx,
                             crate::mcp::listed,
                             &eligible,
                         )
+                    } else if allow {
+                        skills.turn_builtin_skill_prefix(&q.text, &ctx, crate::mcp::listed)
                     } else {
                         String::new()
                     };
@@ -7158,6 +7206,7 @@ impl Actor {
                     eng.source_range =
                         range.map(|range| range.start + added.len()..range.end + added.len());
                     if allow
+                        && context_awareness
                         && !q.context_records.is_empty()
                         && let Some(block) =
                             crate::screen::format_context_records_for_prompt_with_threads(
@@ -7527,6 +7576,12 @@ impl Actor {
                 )
                 .map(|b| (engine_ref, b))
             });
+        if !crate::bot::capabilities::personal_memory_access(&self.host, &self.id)
+            && let Some((_, pending)) = brief.as_mut()
+            && let Some(first) = inputs.first_mut()
+        {
+            pending.withhold_notes_in(first);
+        }
         if brief.is_none()
             && let Some(prompt_context) = &fallback_handoff_prompt
         {
@@ -7597,7 +7652,11 @@ impl Actor {
         crate::bot::inputs_bound(&self.host, &run_id, &input_ids);
         let mut binding_hints = crate::screen::ScreenBindingHints::default();
         for q in &batch {
-            if is_trusted_context_input(q) && !q.context_records.is_empty() {
+            if crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id)
+                .context_awareness
+                && is_trusted_context_input(q)
+                && !q.context_records.is_empty()
+            {
                 binding_hints.merge(crate::screen::ScreenBindingHints::from_context_records(
                     &q.context_records,
                 ));
@@ -7712,16 +7771,19 @@ impl Actor {
                 let recall_req = crate::memory::recall::TurnRecallRequest {
                     thread_id: self.id.clone(),
                     turn_id: Some(run_id.as_str().to_owned()),
-                    memory_enabled: memory_settings.memory_enabled,
+                    memory_enabled: memory_settings.memory_enabled
+                        && crate::bot::capabilities::personal_memory_access(&self.host, &self.id),
                     thread_kind: card.kind.clone(),
                     ceiling: self.host.inner.memory.thread_ceiling(&self.id),
                     incognito: false,
                     is_continuation: false,
                     is_bare_slash_command: is_slash,
                     bot_id: bot_profile.as_ref().map(|b| b.bot_id.as_str().to_owned()),
-                    exclude_shared_memory: bot_profile
-                        .as_ref()
-                        .is_some_and(|b| b.exclude_shared_memory),
+                    exclude_shared_memory:
+                        !crate::bot::capabilities::effective_thread_capabilities(
+                            &self.host, &self.id,
+                        )
+                        .personal_memory,
                     current_user_message: current_msg.to_owned(),
                     previous_user_message: prev_user_msg,
                     project_key: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
@@ -9966,12 +10028,14 @@ impl Actor {
                 // answer, touched paths — zero raw tool dumps!) for post-session extraction.
                 if let Some(card) = self.host.inner.store.card(&self.id) {
                     let settings = self.host.inner.settings.get();
+                    let memory_enabled = settings.memory_enabled
+                        && crate::bot::capabilities::personal_memory_access(&self.host, &self.id);
                     let ceiling = self
                         .host
                         .inner
                         .memory
                         .thread_ceiling(&self.id)
-                        .resolve(settings.memory_enabled, &card.kind);
+                        .resolve(memory_enabled, &card.kind);
                     let bot_profile = resolve_owning_bot(&self.host, &card);
                     let final_answer = self
                         .host
@@ -9983,9 +10047,11 @@ impl Actor {
                         run_id: run.run_id.as_str().to_owned(),
                         project_key: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
                         bot_id: bot_profile.as_ref().map(|b| b.bot_id.as_str().to_owned()),
-                        exclude_shared_memory: bot_profile
-                            .as_ref()
-                            .is_some_and(|b| b.exclude_shared_memory),
+                        exclude_shared_memory:
+                            !crate::bot::capabilities::effective_thread_capabilities(
+                                &self.host, &self.id,
+                            )
+                            .personal_memory,
                         is_incognito: false,
                         access_ceiling: ceiling,
                         user_messages: run.digest_capture.user_messages.clone(),
@@ -9997,7 +10063,7 @@ impl Actor {
                     };
                     // Enqueues onto M3's extraction queue with `try_send`: never awaits or blocks
                     // `finish_run`; the extractor applies the incognito/ceiling/zero-signal guards.
-                    if settings.memory_enabled {
+                    if memory_enabled {
                         self.host.inner.memory.on_session_run_completed(digest);
                     }
                 }
@@ -14027,6 +14093,7 @@ mod switch_blocker_tests {
             }),
             instructions: None,
             exclude_shared_memory: None,
+            capabilities: None,
             approved_fallbacks: None,
         })
         .await

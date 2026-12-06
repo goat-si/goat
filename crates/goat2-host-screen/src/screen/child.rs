@@ -1375,6 +1375,7 @@ impl ScreenChild {
             tab_port,
             cursor_phases,
             None,
+            None,
             bindings,
             landed,
             images,
@@ -1392,6 +1393,7 @@ impl ScreenChild {
         tab_port: Option<std::sync::Arc<dyn super::relay::TabPort>>,
         cursor_phases: Option<crate::cursor::ScreenCursorPhases>,
         secret_requests: Option<std::sync::Arc<crate::secrets::SecretRequests>>,
+        vault_policy: Option<std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>>,
         bindings: std::sync::Arc<std::sync::Mutex<Bindings>>,
         landed: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<u64>>>,
         images: std::sync::Arc<std::sync::Mutex<Vec<super::app_port::AppImage>>>,
@@ -2169,6 +2171,19 @@ impl ScreenChild {
                                 if let Some(method) =
                                     super::tabs::TabMethod::route(method_name, tab_target)
                                 {
+                                    if matches!(
+                                        method,
+                                        super::tabs::TabMethod::FillSecret
+                                            | super::tabs::TabMethod::FillLogin
+                                            | super::tabs::TabMethod::FillCard
+                                            | super::tabs::TabMethod::FillOneTimeCode
+                                    ) && vault_policy
+                                        .as_ref()
+                                        .is_some_and(|policy| !policy(thread))
+                                    {
+                                        send_frame(input, &json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"], "error":{"code":"capability_denied", "message":"This thread cannot access personal vaults.", "effectStarted":false, "nothingSent":true}})).await?;
+                                        continue;
+                                    }
                                     let call_id =
                                         frame["callId"].as_u64().ok_or(ChildError::Protocol)?;
                                     // Only a call that can change the tab can have landed; a read that is

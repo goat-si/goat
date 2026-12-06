@@ -1909,6 +1909,10 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         exclude_shared_memory: Option<bool>,
+        /// Replaces this bot's session capability selection when present.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        capabilities: Option<crate::bot::BotSessionCapabilities>,
         /// `BotProfile.tools` (v1 `ChannelUpdateBotInput.tools`): absent leaves them unchanged.
         /// Narrowing them ends the bot's running work (`run.finished` `stoppedBy:
         /// "tools_changed"`) and replaces its session.

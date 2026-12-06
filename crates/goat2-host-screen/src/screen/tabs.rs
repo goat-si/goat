@@ -6274,6 +6274,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn vault_policy_refuses_all_secret_fill_methods_before_dispatch() {
+        let relay = relay();
+        let _desktop = FakeDesktop::attach(&relay, desktop);
+        let s = supervisor(&relay, None);
+        s.set_vault_policy(Arc::new(|_| false));
+        let res = cell(
+            &s,
+            "turn-denied",
+            "c-denied",
+            r#"
+            const t = await screen.openTab({url: 'https://app.example/login'});
+            const out = [];
+            for (const step of [
+                () => t.fillSecret('#pw', 'secret-ref:0123456789abcdef0123456789abcdef'),
+                () => t.fillLogin('secret-ref:0123456789abcdef0123456789abcdef'),
+                () => t.fillCard('secret-ref:0123456789abcdef0123456789abcdef'),
+                () => t.fillOneTimeCode('secret-ref:0123456789abcdef0123456789abcdef'),
+            ]) {
+                try { await step(); out.push('ok'); } catch (e) { out.push(e.code); }
+            }
+            return out;
+        "#,
+        )
+        .await;
+        assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        assert_eq!(
+            res.frame["value"],
+            json!([
+                "capability_denied",
+                "capability_denied",
+                "capability_denied",
+                "capability_denied"
+            ])
+        );
+        assert_eq!(res.possibly_landed_call_ids, vec![1]);
+    }
+
+    #[tokio::test]
     async fn tab_secret_fills_without_store_return_credential_unavailable() {
         let relay = relay();
         let desktop = FakeDesktop::attach(&relay, desktop);

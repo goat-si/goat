@@ -162,6 +162,38 @@
       "description": "A bot. Each bot owns one `bot` thread.",
       "type": "string"
     },
+    "BotSessionCapabilities": {
+      "description": "Personal resources available within a bot session.",
+      "properties": {
+        "chats": {
+          "type": "boolean"
+        },
+        "contextAwareness": {
+          "type": "boolean"
+        },
+        "history": {
+          "type": "boolean"
+        },
+        "personalMemory": {
+          "type": "boolean"
+        },
+        "personalSkills": {
+          "type": "boolean"
+        },
+        "personalVaults": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "personalMemory",
+        "history",
+        "contextAwareness",
+        "personalSkills",
+        "personalVaults",
+        "chats"
+      ],
+      "type": "object"
+    },
     "BotToolAllowlist": {
       "anyOf": [
         {
@@ -6316,6 +6348,17 @@
         },
         "botId": {
           "$ref": "#/$defs/BotId"
+        },
+        "capabilities": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotSessionCapabilities"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Replaces this bot's session capability selection when present."
         },
         "clientRequestId": {
           "maxLength": 256,

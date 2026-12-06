@@ -148,6 +148,7 @@ pub(crate) struct BotChange {
     pub face: Option<BotFace>,
     pub default_model_selection: Option<ModelSelection>,
     pub instructions: Option<String>,
+    pub capabilities: Option<goat2_contracts::bot::BotSessionCapabilities>,
     /// `update_bot.tools` ([super::tools]); None = unchanged.
     pub tools: Option<goat2_contracts::BotTools>,
     /// Replaces `BotProfile.approved_fallbacks` when present.
@@ -290,6 +291,7 @@ pub async fn set_bot_exclude_shared_memory(
             face: None,
             default_model_selection: None,
             instructions: None,
+            capabilities: None,
             tools: None,
             approved_fallbacks: None,
         },
@@ -387,8 +389,28 @@ pub(crate) async fn update_bot_with_memory_isolation(
         if let Some(text) = change.instructions {
             b.instructions = (!text.trim().is_empty()).then_some(text);
         }
+        if let Some(capabilities) = change.capabilities {
+            b.capabilities = Some(capabilities);
+            b.exclude_shared_memory = !capabilities.personal_memory;
+        }
         if let Some(exclude) = exclude_shared_memory {
             b.exclude_shared_memory = exclude;
+            if let Some(caps) = b.capabilities.as_mut() {
+                if exclude {
+                    caps.personal_memory = false;
+                } else if change.capabilities.is_none() {
+                    caps.personal_memory = true;
+                }
+            }
+        }
+        if b.capabilities.is_some_and(|caps| !caps.personal_memory) {
+            b.exclude_shared_memory = true;
+        }
+        if !super::capabilities::effective_bot_capabilities(b).personal_memory {
+            b.exclude_shared_memory = true;
+            if let Some(caps) = b.capabilities.as_mut() {
+                caps.personal_memory = false;
+            }
         }
         if let Some(tools) = change.tools {
             // v1 ChannelBotProfiles.ts:326: narrowed against the stored profile, under the write.
@@ -1107,6 +1129,7 @@ mod tests {
                     default_model_selection: None,
                     instructions: None,
                     exclude_shared_memory: None,
+                    capabilities: None,
                     approved_fallbacks: None,
                 },
             ),
@@ -1361,6 +1384,7 @@ mod tests {
                     default_model_selection: None,
                     instructions: None,
                     exclude_shared_memory: None,
+                    capabilities: None,
                     approved_fallbacks: None,
                 },
             ),
@@ -1872,6 +1896,7 @@ mod tests {
                 default_model_selection: None,
                 instructions: None,
                 exclude_shared_memory: Some(true),
+                capabilities: None,
                 approved_fallbacks: None,
             })
             .await
@@ -1883,6 +1908,36 @@ mod tests {
         assert!(isolated.exclude_shared_memory);
         assert!(!isolated.rendered.contains("SHARED_USER_FACT_WIRE"));
         assert!(isolated.rendered.contains("BOT_ONLY_FACT_WIRE"));
+        let mut caps = goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES;
+        caps.personal_memory = false;
+        let updated = host
+            .command(goat2_contracts::ClientFrame::UpdateBot {
+                tools: None,
+                req_id: "ub-caps".into(),
+                client_request_id: "ub-caps".into(),
+                bot_id: member.bot_id.clone(),
+                name: None,
+                purpose: None,
+                face: None,
+                default_model_selection: None,
+                instructions: None,
+                exclude_shared_memory: None,
+                capabilities: Some(caps),
+                approved_fallbacks: None,
+            })
+            .await
+            .unwrap()
+            .bot
+            .unwrap();
+        assert!(updated.exclude_shared_memory);
+        assert_eq!(updated.capabilities, Some(caps));
+        let restored = super::set_bot_exclude_shared_memory(&host, &member.bot_id, false)
+            .await
+            .unwrap()
+            .bot
+            .unwrap();
+        assert!(!restored.exclude_shared_memory);
+        assert!(restored.capabilities.unwrap().personal_memory);
     }
 
     #[tokio::test]

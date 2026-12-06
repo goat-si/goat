@@ -1069,6 +1069,7 @@ mod tests {
                 default_model_selection: Some(target.clone()),
                 instructions: None,
                 exclude_shared_memory: None,
+                capabilities: None,
                 approved_fallbacks: None,
             })
             .await
@@ -1208,6 +1209,7 @@ mod tests {
                 }),
                 instructions: None,
                 exclude_shared_memory: None,
+                capabilities: None,
                 approved_fallbacks: None,
             })
             .await

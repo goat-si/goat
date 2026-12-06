@@ -290,6 +290,17 @@ pub fn runtime(host: &Host) -> Option<Arc<SlackRuntime>> {
     host.inner.slack.lock().expect("slack runtime").clone()
 }
 
+/// Fail closed when a Slack sender is not currently linked or the link store is unavailable.
+pub(crate) fn sender_is_linked(host: &Host, connection: &str, team: &str, user: &str) -> bool {
+    runtime(host).is_some_and(|rt| {
+        rt.manager.list_linked_users(connection).is_ok_and(|links| {
+            links
+                .iter()
+                .any(|link| link.team_id == team && link.slack_user_id == user)
+        })
+    })
+}
+
 /// Hook (host start): open the Slack state, start the bridge of every enabled connection, and
 /// follow conversation threads for replies.
 pub(crate) fn start(host: &Host) {
