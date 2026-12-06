@@ -1350,6 +1350,64 @@ fn push_unique_redact_rect(out: &mut Vec<RedactRect>, rect: RedactRect) {
     }
 }
 
+/// Extracts secure-element redaction rects from a screenshot capture reply (`capture == true`),
+/// converting screen-absolute `elements[].frame` coordinates into window-local logical points
+/// relative to `map["window_bounds"]` / `map["region"]` / `shot_basis`, failing closed via
+/// `basis_unknown_with_secure` when the window origin is missing, invalid, or resized.
+fn extract_capture_reply_secure_state(
+    map: &mut Map<String, Value>,
+    shot_basis: Option<super::desktop::frames::Rect>,
+) -> (Vec<RedactRect>, bool, bool) {
+    let _ = scrub_secure_elements_in_tree(map);
+    let focused_secure = has_focused_secure_element(map);
+    let mut rects = Vec::new();
+    let mut basis_unknown_with_secure = false;
+    let raw_element_rects = extract_secure_redact_rects(map);
+    if !raw_element_rects.is_empty() {
+        let origin = map
+            .get("window_bounds")
+            .and_then(super::desktop::frames::bounds_of)
+            .or_else(|| {
+                map.get("region")
+                    .and_then(super::desktop::frames::bounds_of)
+            })
+            .or(shot_basis);
+        let valid_origin = origin.filter(|o| {
+            o.x.is_finite()
+                && o.y.is_finite()
+                && o.w.is_finite()
+                && o.h.is_finite()
+                && o.w > 0.0
+                && o.h > 0.0
+        });
+        if let Some(orig) = valid_origin {
+            if shot_basis
+                .is_some_and(|sb| (orig.w - sb.w).abs() > 1.0 || (orig.h - sb.h).abs() > 1.0)
+            {
+                basis_unknown_with_secure = true;
+            } else {
+                for r in raw_element_rects {
+                    push_unique_redact_rect(
+                        &mut rects,
+                        RedactRect {
+                            x: r.x - orig.x,
+                            y: r.y - orig.y,
+                            width: r.width,
+                            height: r.height,
+                        },
+                    );
+                }
+            }
+        } else {
+            basis_unknown_with_secure = true;
+        }
+    }
+    for existing in extract_existing_redact_rects(map) {
+        push_unique_redact_rect(&mut rects, existing);
+    }
+    (rects, focused_secure, basis_unknown_with_secure)
+}
+
 /// Collects window-local secure-element redaction rects (and focused-secure / unknown-basis flags)
 /// from the bound window's active observation tree and cached element frames.
 fn collect_bound_window_secure_state(
@@ -5801,15 +5859,23 @@ impl CuaAppEngine {
                 let mut focused_secure = false;
                 let mut basis_unknown_with_secure = false;
                 let mut redact_rects = if let Some(map) = value.as_object_mut() {
-                    let _ = scrub_secure_elements_in_tree(map);
-                    if has_focused_secure_element(map) {
-                        focused_secure = true;
+                    if capture {
+                        let (reply_rects, reply_focused, reply_basis_unknown) =
+                            extract_capture_reply_secure_state(map, shot_basis);
+                        focused_secure |= reply_focused;
+                        basis_unknown_with_secure |= reply_basis_unknown;
+                        reply_rects
+                    } else {
+                        let _ = scrub_secure_elements_in_tree(map);
+                        if has_focused_secure_element(map) {
+                            focused_secure = true;
+                        }
+                        let mut rects = extract_secure_redact_rects(map);
+                        for existing in extract_existing_redact_rects(map) {
+                            push_unique_redact_rect(&mut rects, existing);
+                        }
+                        rects
                     }
-                    let mut rects = extract_secure_redact_rects(map);
-                    for existing in extract_existing_redact_rects(map) {
-                        push_unique_redact_rect(&mut rects, existing);
-                    }
-                    rects
                 } else {
                     Vec::new()
                 };
@@ -20566,5 +20632,197 @@ select.select([sys.stdin], [], [], 60)
             .await
             .expect_err("focused secure/password field in active tree must block screenshot");
         assert_eq!(focused_err.code(), "secure_input_active");
+    }
+
+    #[test]
+    fn capture_reply_elements_with_nonzero_screen_origin_convert_to_window_local_and_fail_closed() {
+        // Window at non-zero screen origin (500, 300), size 400x300 pt, 2x Retina (800x600 px).
+        // Password field at screen (550, 350, 80, 20) -> window-local (50, 50, 80, 20)
+        // -> 2x pixels [100..260) x [100..140), with 4px margin -> [96..264) x [96..144).
+        let shot_basis = super::super::desktop::frames::Rect {
+            x: 500.0,
+            y: 300.0,
+            w: 400.0,
+            h: 300.0,
+        };
+        let mut reply_map = json!({
+            "window_bounds": {"x": 500, "y": 300, "width": 400, "height": 300},
+            "elements": [
+                {"role": "AXSecureTextField", "value": "topsecret", "frame": {"x": 550, "y": 350, "w": 80, "h": 20}}
+            ]
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let (rects, focused, basis_unknown) =
+            extract_capture_reply_secure_state(&mut reply_map, Some(shot_basis));
+        assert!(!focused);
+        assert!(!basis_unknown);
+        assert_eq!(reply_map["elements"][0]["value"], "[redacted]");
+        assert_eq!(
+            rects,
+            vec![RedactRect {
+                x: 50.0,
+                y: 50.0,
+                width: 80.0,
+                height: 20.0,
+            }]
+        );
+
+        let mut rgba = vec![0u8; 800 * 600 * 4];
+        for px in rgba.chunks_exact_mut(4) {
+            px.copy_from_slice(&[200, 220, 240, 255]);
+        }
+        let raw_png =
+            super::super::private_mode::encode_png_rgba(800, 600, &rgba).expect("encode png");
+        let redacted = redact_image_bytes(
+            &raw_png,
+            "image/png",
+            &rects,
+            RedactCoordSpace::WindowPoints {
+                window_width: 400.0,
+                window_height: 300.0,
+            },
+            Some((800, 600)),
+            DEFAULT_REDACT_MARGIN_PX,
+        )
+        .expect("redaction must succeed");
+        let (pw, ph, pixels) =
+            super::super::private_mode::decode_png_rgba(&redacted).expect("decode png");
+        assert_eq!((pw, ph), (800, 600));
+        // Spot-check interior & corners of [96..264) x [96..144) are opaque black.
+        for (x, y) in [(96u32, 96u32), (180, 120), (263, 143)] {
+            let idx = ((y * pw + x) * 4) as usize;
+            assert_eq!(
+                &pixels[idx..idx + 4],
+                &[0, 0, 0, 255],
+                "pixel ({x},{y}) inside shifted Retina 2x secret box must be black"
+            );
+        }
+        // Outside margin must remain untouched.
+        for (x, y) in [(95u32, 120u32), (264, 120), (10, 10), (700, 500)] {
+            let idx = ((y * pw + x) * 4) as usize;
+            assert_eq!(&pixels[idx..idx + 4], &[200, 220, 240, 255]);
+        }
+
+        // Unknown window origin with secure element must fail closed (basis_unknown == true).
+        let mut no_origin_map = json!({
+            "elements": [
+                {"role": "AXSecureTextField", "frame": {"x": 550, "y": 350, "w": 80, "h": 20}}
+            ]
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let (no_origin_rects, _, no_origin_unknown) =
+            extract_capture_reply_secure_state(&mut no_origin_map, None);
+        assert!(no_origin_rects.is_empty());
+        assert!(no_origin_unknown);
+
+        // Resized window between element bounds and shot_basis must fail closed.
+        let mut resized_map = json!({
+            "window_bounds": {"x": 500, "y": 300, "width": 500, "height": 300},
+            "elements": [
+                {"role": "AXSecureTextField", "frame": {"x": 550, "y": 350, "w": 80, "h": 20}}
+            ]
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let (resized_rects, _, resized_unknown) =
+            extract_capture_reply_secure_state(&mut resized_map, Some(shot_basis));
+        assert!(resized_rects.is_empty());
+        assert!(resized_unknown);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn observe_screenshot_with_inline_elements_at_nonzero_screen_origin_blacks_out_exact_pixels()
+     {
+        use base64::Engine as _;
+        let dir = tempfile::Builder::new()
+            .prefix("cua-redact-inline-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let log = dir.path().join("calls.jsonl");
+
+        // 2x Retina PNG (200x160 px) for a 100x80 pt window at non-zero screen origin (500, 300).
+        let mut rgba = vec![0u8; 200 * 160 * 4];
+        for px in rgba.chunks_exact_mut(4) {
+            px.copy_from_slice(&[210, 230, 250, 255]);
+        }
+        let png_bytes =
+            super::super::private_mode::encode_png_rgba(200, 160, &rgba).expect("encode test png");
+        let png_b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+
+        let extra = format!(
+            r#"
+        if name == "get_window_state":
+            send({{"jsonrpc":"2.0","id":req_id,"result":{{
+                "content":[{{"type":"text","text":"window"}},{{"type":"image","mimeType":"image/png","data":{png_b64:?}}}],
+                "structuredContent":{{
+                    "pid":42,"window_id":7,"window_title":"Vault Inline","snapshot_id":"snap-inline-1",
+                    "window_bounds":{{"x":500,"y":300,"width":100,"height":80}},
+                    "screenshot_width":200,"screenshot_height":160,"screenshot_scale":2.0,
+                    "tree_markdown":"- [0] AXWindow \"Vault Inline\"\n  - [1] AXSecureTextField \"Secret\"",
+                    "elements_complete":True,
+                    "elements":[
+                        {{"element_index":0,"element_token":"t0","role":"AXWindow","label":"Vault Inline","frame":{{"x":500,"y":300,"w":100,"h":80}}}},
+                        {{"element_index":1,"element_token":"t1","parent_index":0,"role":"AXSecureTextField","label":"Secret","value":"pw","frame":{{"x":520,"y":320,"w":20,"h":10}}}}
+                    ]
+                }},
+                "isError":False
+            }}}})
+            handled = True
+"#
+        );
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
+        let exe = write_fake_mcp_executable(dir.path(), "inline-redact-driver", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+        let engine = CuaAppEngine::new(Some(launch), None, desk);
+
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            ),
+        )
+        .await
+        .expect("bind");
+
+        // Call Screenshot directly WITHOUT a prior GetWindowState so elements + image arrive in
+        // the same observe reply on a non-zero screen origin (500, 300).
+        let reply = engine
+            .call(bound_ctx(), AppMethod::Screenshot, json!({}))
+            .await
+            .expect("screenshot with inline elements must redact accurately");
+        let img = reply.image.expect("redacted AppImage");
+        let (pw, ph, pixels) =
+            super::super::private_mode::decode_png_rgba(&img.bytes).expect("decode redacted png");
+        assert_eq!((pw, ph), (200, 160));
+        // Screen (520,320,20,10) - origin (500,300) = window-local (20,20,20,10)
+        // * 2x = [40..80) x [40..60), + 4px margin = [36..84) x [36..64).
+        for y in 36..64 {
+            for x in 36..84 {
+                let idx = ((y * pw + x) * 4) as usize;
+                assert_eq!(
+                    &pixels[idx..idx + 4],
+                    &[0, 0, 0, 255],
+                    "inline-elements Retina 2x pixel ({x},{y}) must be opaque black"
+                );
+            }
+        }
+        assert_eq!(
+            &pixels[(10 * 200 + 10) * 4..(10 * 200 + 10) * 4 + 4],
+            &[210, 230, 250, 255]
+        );
     }
 }

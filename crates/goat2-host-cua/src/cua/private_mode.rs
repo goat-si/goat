@@ -1770,8 +1770,12 @@ pub(crate) fn decode_jpeg_rgb(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), Image
                             return Err(ImageRedactionError::DecodeFailed("jpeg_dc_cat"));
                         }
                         let diff = jpeg_extend(reader.read_bits(s)?, s);
-                        dc_pred[ci] += diff;
-                        coeffs[0] = dc_pred[ci] * i32::from(q[0]);
+                        dc_pred[ci] = dc_pred[ci]
+                            .checked_add(diff)
+                            .ok_or(ImageRedactionError::DecodeFailed("jpeg_dc_overflow"))?;
+                        coeffs[0] = dc_pred[ci]
+                            .checked_mul(i32::from(q[0]))
+                            .ok_or(ImageRedactionError::DecodeFailed("jpeg_dc_overflow"))?;
                         let mut k = 1usize;
                         while k < 64 {
                             let rs = ac_t.decode(&mut reader)?;
@@ -1796,7 +1800,9 @@ pub(crate) fn decode_jpeg_rgb(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), Image
                             }
                             let val = jpeg_extend(reader.read_bits(size)?, size);
                             let nat = JPEG_ZIGZAG[k];
-                            coeffs[nat] = val * i32::from(q[nat]);
+                            coeffs[nat] = val
+                                .checked_mul(i32::from(q[nat]))
+                                .ok_or(ImageRedactionError::DecodeFailed("jpeg_ac_overflow"))?;
                             k += 1;
                         }
                         let pixels = idct_8x8(&coeffs);
@@ -2508,6 +2514,60 @@ mod tests {
                     y1: 154,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn decode_jpeg_fails_closed_on_16bit_dqt_dc_overflow_without_panicking() {
+        // Craft a valid-header Baseline grayscale JPEG (160x8 = 20 MCUs) with 16-bit DQT
+        // (pq=1, q[0]=65535) and repeated DC diff = +2047 per MCU so `dc_pred * q[0]` exceeds
+        // `i32::MAX` by MCU #17. Must fail closed with DecodeFailed("jpeg_dc_overflow"), never panic.
+        let mut jpeg = Vec::new();
+        // SOI
+        jpeg.extend_from_slice(&[0xFF, 0xD8]);
+        // DQT: Pq=1 (16-bit), Tq=0, 64 x 0xFFFF (length = 2 + 1 + 128 = 131 = 0x0083)
+        jpeg.extend_from_slice(&[0xFF, 0xDB, 0x00, 0x83, 0x10]);
+        for _ in 0..64 {
+            jpeg.extend_from_slice(&[0xFF, 0xFF]);
+        }
+        // SOF0: 8-bit, height=8, width=160 (20 MCUs), 1 component (id=1, 1x1, tq=0)
+        jpeg.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x0B, 8, 0, 8, 0, 160, 1, 1, 0x11, 0]);
+        // DHT DC0: 1 symbol of length 1 => bit '0' decodes to category 11
+        jpeg.extend_from_slice(&[
+            0xFF, 0xC4, 0x00, 0x14, 0x00, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11,
+        ]);
+        // DHT AC0: 1 symbol of length 1 => bit '0' decodes to EOB (0x00)
+        jpeg.extend_from_slice(&[
+            0xFF, 0xC4, 0x00, 0x14, 0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00,
+        ]);
+        // SOS: 1 component (id=1, td=0, ta=0), Ss=0, Se=63, Ah/Al=0
+        jpeg.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x08, 1, 1, 0x00, 0, 63, 0]);
+        // Entropy stream: 20 MCUs, each = DC sym 11 (bit 0) + 11 ones (diff=+2047) + AC EOB (bit 0)
+        let mut bw = JpegBitWriter::new(jpeg);
+        for _ in 0..20 {
+            bw.write_bits(0, 1);
+            bw.write_bits(0x7FF, 11);
+            bw.write_bits(0, 1);
+        }
+        let mut bytes = bw.finish();
+        bytes.extend_from_slice(&[0xFF, 0xD9]);
+
+        let rect = RedactRect {
+            x: 0.0,
+            y: 0.0,
+            width: 16.0,
+            height: 8.0,
+        };
+        assert_eq!(
+            redact_image_bytes(
+                &bytes,
+                "image/jpeg",
+                &[rect],
+                RedactCoordSpace::ImagePixels,
+                Some((160, 8)),
+                0,
+            ),
+            Err(ImageRedactionError::DecodeFailed("jpeg_dc_overflow"))
         );
     }
 }

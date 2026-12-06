@@ -333,9 +333,7 @@ enum HelperSafety {
     {
       return "appNotApproved"
     }
-    if let ownerBundleId,
-      !isApprovedApp(bundleId: ownerBundleId, approvedApps: approvedApps)
-    {
+    if !isApprovedApp(bundleId: ownerBundleId ?? "", approvedApps: approvedApps) {
       return "appNotApproved"
     }
     if let sessionRefusal = frameSessionRefusal(sessionInfo: sessionInfo) {

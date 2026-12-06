@@ -400,6 +400,17 @@ struct HelperSafetyTests {
         windowTitle: "Bank — Private Browsing",
         privateModeEnabled: HelperSafety.isPrivateModeEnabled(environment: [:])) == "private")
     check(
+      "frameWindowRefusal refuses nil ownerBundleId when an explicit approvedApps allowlist is active",
+      HelperSafety.frameWindowRefusal(
+        ownerBundleId: nil,
+        approvedApps: ["com.apple.Safari"],
+        isOwnedByHost: false,
+        sessionInfo: [:],
+        focus: .none,
+        targetPid: 42,
+        windowTitle: "Unnamed",
+        privateModeEnabled: false) == "appNotApproved")
+    check(
       "frameWindowRefusal allows ordinary approved window when unlocked and no secure input",
       HelperSafety.frameWindowRefusal(
         ownerBundleId: "com.apple.Notes",
