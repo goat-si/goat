@@ -29,7 +29,7 @@ type phoneSlot struct {
 	// owner is the registered client session holding the slot (set by registerClient), nil until then.
 	owner *live
 	// over marks a slot taken past phoneSlotsPerKey because the key roamed (reservePhoneOrRoamLocked); its handshake's
-	// confirmation closes one older session of the key on another path before the session is served (roamPhone).
+	// confirmation closes one older session of the key before the session is served (roamPhone).
 	over bool
 }
 
@@ -63,8 +63,8 @@ func (b *serviceBook) reservePhoneLocked(conn relay.Conn, key string) (*phoneSlo
 }
 
 // reservePhoneOrRoamLocked is reservePhoneLocked for a listed client's handshake, which may also take one slot past
-// phoneSlotsPerKey when the key's own slots are all that is full and one of them is held by a registered session on
-// another path (the phone moved, say from Wi-Fi direct to a relay on cellular, and its old sockets have not ended yet).
+// phoneSlotsPerKey when the key's own slots are all that is full and one is held by a registered service session.
+// Old sockets can remain open even when the phone returns on the same relay or direct path.
 // The relay and node caps still hold, a key has at most one such slot at a time, and nothing is closed here: message
 // 1 proves nothing fresh (it can be replayed), so only the confirmed handshake closes the older session (roamPhone).
 // serviceBook.mu is held.
@@ -82,13 +82,13 @@ func (b *serviceBook) reservePhoneOrRoamLocked(conn relay.Conn, key string) (*ph
 	return b.takePhoneLocked(s), true
 }
 
-// roamVictimLocked is the oldest registered listed-client session of s's key on a path other than s's, or nil;
+// roamVictimLocked is the oldest registered listed-client session of s's key, or nil;
 // serviceBook.mu is held. With claiming set, d.mu is held too and a session already closing does not count.
 func (b *serviceBook) roamVictimLocked(s *phoneSlot, claiming bool) *live {
 	var victim *live
 	for o := range b.phones.held[s.key] {
 		l := o.owner
-		if o == s || l == nil || l.inv != nil || (o.relay == s.relay && o.peer == s.peer) || claiming && l.closing {
+		if o == s || l == nil || l.inv != nil || claiming && l.closing {
 			continue
 		}
 		if victim == nil || l.k < victim.k {

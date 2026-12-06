@@ -155,11 +155,48 @@ func openOn(t *testing.T, s *slotNode, why string, pending func(*testing.T, *ide
 	return sec
 }
 
+func TestPhoneRoamsOnSameRelay(t *testing.T) {
+	s := roamNode(t)
+	k1, k2 := phone(t), phone(t)
+	s.h.setList(t, 1, k1, k2)
+	relayA := func(t *testing.T, id *ident.Identity) (*session.Pending, error) { return s.pending(t, s.a, id) }
+	var original []*session.Secure
+	for range 4 {
+		original = append(original, openOn(t, s, "original", relayA, k1))
+	}
+	other := openOn(t, s, "other key", relayA, k2)
+	s.total(t, 5)
+	p, err := relayA(t, k1)
+	if err != nil {
+		t.Fatalf("same relay unconfirmed handshake: %v, want message 2", err)
+	}
+	s.total(t, 6)
+	for i, sec := range append(append([]*session.Secure{}, original...), other) {
+		if err := echo(s.ctx, sec, "unconfirmed"); err != nil {
+			t.Fatalf("session %d after unconfirmed handshake: %v", i, err)
+		}
+	}
+	p.Abort(wire.CodeNormal)
+	s.total(t, 5)
+	openOn(t, s, "same relay after roaming", relayA, k1)
+	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
+	defer cancel()
+	if _, err := original[0].Recv(ctx); relay.CodeOf(err) != wire.CodeReplaced {
+		t.Fatalf("oldest session ended with %v, want 4409", err)
+	}
+	s.total(t, 5)
+	for i, sec := range append(original[1:], other) {
+		if err := echo(s.ctx, sec, "after roaming"); err != nil {
+			t.Fatalf("remaining session %d: %v", i, err)
+		}
+	}
+}
+
 // A phone on Wi-Fi holds its 4 phone slots with direct sessions; it walks out onto cellular and its direct sockets
 // go silent without a close. Its next session comes over the relay and is served, and the node closes the key's
 // oldest direct session (4409) instead of refusing the phone 4429 until those sockets time out. Only a confirmed
 // handshake closes anything: an unconfirmed one (a replayed message 1) closes nothing and holds the key's one extra
-// slot, a key never closes another key's session, and the same path and the relay's cap still answer 4429.
+// slot, a key never closes another key's session, and the relay's cap still answers 4429.
 func TestAPhoneThatRoamsFromDirectToARelayWithFourSlotsHeldClosesItsOldestDirectSessionAndIsServed(t *testing.T) {
 	s := roamNode(t)
 	k1, k2, k3 := phone(t), phone(t), phone(t)
@@ -171,14 +208,6 @@ func TestAPhoneThatRoamsFromDirectToARelayWithFourSlotsHeldClosesItsOldestDirect
 		direct = append(direct, openOn(t, s, "k1 on Wi-Fi direct", s.directPending, k1))
 	}
 	s.total(t, 4)
-	// The same path has nothing older elsewhere to give: still busy.
-	if p, err := s.directPending(t, k1); relay.CodeOf(err) != wire.CodeCaps {
-		if p != nil {
-			p.Abort(wire.CodeNormal)
-		}
-		t.Fatalf("a fifth k1 session on the same direct path: %v, want 4429", err)
-	}
-
 	// A replayed message 1 on the relay gets message 2 but never confirms: nothing of k1's is closed, and while it
 	// holds k1's one extra slot a second unconfirmed one is busy.
 	replay, err := relayA(t, k1)
