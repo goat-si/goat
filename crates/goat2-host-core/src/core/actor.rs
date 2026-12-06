@@ -3010,7 +3010,9 @@ impl Actor {
                 let _ = reply.send(result);
             }
             Msg::GoalControl { action, reply } => {
-                Box::pin(self.on_goal_control(action, reply)).await;
+                if let Some(fut) = self.on_goal_control(action, reply) {
+                    fut.await;
+                }
             }
             Msg::Stop { hold, reply } => {
                 if let Some(refused) = brain_refusal() {
@@ -6218,12 +6220,12 @@ impl Actor {
                 }
             } else if !self.stale_session_restartable() {
                 if let Some(pending) = self.pending_goal_control.take() {
-                    Box::pin(self.finish_goal_control(
+                    self.finish_goal_control(
                         pending.action,
                         Some(permit),
                         pending_ref,
                         pending.reply,
-                    ))
+                    )
                     .await;
                     return;
                 }
@@ -6911,12 +6913,12 @@ impl Actor {
                     .memory_withdrawals
                     .session_started(&self.id, pgen);
                 if let Some(pending) = self.pending_goal_control.take() {
-                    Box::pin(self.finish_goal_control(
+                    self.finish_goal_control(
                         pending.action,
                         Some(permit),
                         Some(handle.engine_ref),
                         pending.reply,
-                    ))
+                    )
                     .await;
                 } else {
                     self.begin_run(permit, Some(handle.engine_ref)).await;
@@ -6949,35 +6951,35 @@ impl Actor {
         }
     }
 
-    async fn on_goal_control(
+    fn on_goal_control(
         &mut self,
         action: goat2_contracts::GoalControlAction,
         reply: Reply<goat2_contracts::GoalControlResult>,
-    ) {
+    ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>> {
         if self.is_fenced() {
             let _ = reply.send(Err(fenced_refusal()));
-            return;
+            return None;
         }
         let Some(card) = self.host.inner.store.card(&self.id) else {
             let _ = reply.send(Err(Refusal::new(
                 Reason::ThreadNotFound,
                 format!("thread {} not found", self.id),
             )));
-            return;
+            return None;
         };
         if card.archived_at.is_some() {
             let _ = reply.send(Err(Refusal::new(
                 Reason::NotAllowed,
                 "cannot control the goal of an archived thread",
             )));
-            return;
+            return None;
         }
         if self.pending_goal_control.is_some() {
             let _ = reply.send(Err(Refusal::new(
                 Reason::ThreadRunning,
                 "a goal control request is already in flight",
             )));
-            return;
+            return None;
         }
         let has_live_session = self
             .session
@@ -6985,22 +6987,21 @@ impl Actor {
             .is_some_and(|s| !s.session.is_exited());
         // Pause and Clear on an already-live session run immediately, including while a turn runs.
         if has_live_session && !matches!(action, goat2_contracts::GoalControlAction::Resume) {
-            Box::pin(self.finish_goal_control(action, None, None, reply)).await;
-            return;
+            return Some(self.finish_goal_control(action, None, None, reply));
         }
         if !matches!(self.phase, Phase::Idle) {
             let _ = reply.send(Err(Refusal::new(
                 Reason::ThreadRunning,
                 "a turn is already running in this thread",
             )));
-            return;
+            return None;
         }
         if !has_live_session && card.engine_ref.is_none() {
             let _ = reply.send(Err(Refusal::new(
                 Reason::NotAvailable,
                 "this thread has no active provider session yet",
             )));
-            return;
+            return None;
         }
         self.pending_goal_control = Some(PendingGoalControl { action, reply });
         self.phase = Phase::WaitingPermit;
@@ -7010,17 +7011,19 @@ impl Actor {
             .inner
             .sched
             .acquire_for(Priority::Human, self.id.clone());
+        let tx = self.tx.clone();
         if let Ok(permit) = rx.try_recv() {
             self.start_admitted = true;
             if let Some(wait) = self.permit_wait.take() {
                 wait.abort();
                 self.host.inner.sched.withdraw(&self.id);
             }
-            Box::pin(self.on_permit(permit)).await;
-            return;
+            // Route through the mailbox like `maybe_start` so `on_goal_control` never nests
+            // `on_permit`'s debug future on the `Actor::handle` stack.
+            let _ = tx.send(Msg::Permit(permit));
+            return None;
         }
         self.start_admitted = false;
-        let tx = self.tx.clone();
         let task = tokio::spawn(async move {
             if let Ok(permit) = rx.await {
                 let _ = tx.send(Msg::Permit(permit));
@@ -7029,180 +7032,183 @@ impl Actor {
         if let Some(prev) = self.permit_wait.replace(task.abort_handle()) {
             prev.abort();
         }
+        None
     }
 
-    async fn finish_goal_control(
+    fn finish_goal_control(
         &mut self,
         action: goat2_contracts::GoalControlAction,
         permit: Option<RunPermit>,
         engine_ref: Option<goat2_contracts::EngineRef>,
         reply: Reply<goat2_contracts::GoalControlResult>,
-    ) {
-        let Some((session, driver, pgen)) = self
-            .session
-            .as_ref()
-            .map(|s| (s.session.clone(), s.driver.clone(), s.pgen))
-        else {
-            if permit.is_some() {
-                self.phase = Phase::Idle;
-                self.workspace_hold = None;
-            }
-            let _ = reply.send(Err(Refusal::new(
-                Reason::NotAvailable,
-                "no provider session is running for this thread",
-            )));
-            return;
-        };
-        let Some(card) = self.host.inner.store.card(&self.id) else {
-            if permit.is_some() {
-                self.phase = Phase::Idle;
-                self.workspace_hold = None;
-            }
-            let _ = reply.send(Err(Refusal::new(
-                Reason::ThreadNotFound,
-                format!("thread {} not found", self.id),
-            )));
-            return;
-        };
-        let is_resume = matches!(action, goat2_contracts::GoalControlAction::Resume);
-        let run_id = is_resume.then(|| RunId::new(new_id("run")));
-        if let (Some(run_id), Some(permit)) = (run_id.as_ref(), permit.as_ref()) {
-            let slot = permit.slot();
-            if session.reports_turn_started() {
-                self.host.open_start_gate(
-                    &self.id,
-                    run_id,
-                    pgen,
-                    slot,
-                    crate::screen::ScreenBindingHints::default(),
-                );
-            } else {
-                self.host.runtime_update(&self.id, |rt| {
-                    if rt.active_run.as_ref() != Some(run_id) {
-                        rt.report = None;
-                        rt.notified.clear();
-                        rt.last_answer.clear();
-                    }
-                    rt.busy = true;
-                    rt.active_run = Some(run_id.clone());
-                    rt.stopping = false;
-                    rt.start_hold = None;
-                    rt.start_hold_pending_run = None;
-                    rt.pending_start = None;
-                    rt.run_stop = None;
-                    rt.screen_turn_id = None;
-                    rt.screen_binding_hints = crate::screen::ScreenBindingHints::default();
-                    rt.run_slot = Some(slot);
-                    rt.session_alive = true;
-                    rt.process_generation = pgen;
-                });
-            }
-        }
-        let result = session.goal_control(action, run_id.clone()).await;
-        match result {
-            Ok(outcome) => {
-                let mut events = Vec::new();
-                if card.goal != outcome.goal {
-                    events.push(LogEvent::GoalUpdated(goat2_contracts::GoalUpdated {
-                        goal: outcome.goal.clone(),
-                    }));
-                }
-                match (outcome.resumed_turn_id, run_id, permit) {
-                    (Some(turn_id), Some(run_id), Some(permit)) => {
-                        permit.turn_accepted();
-                        let settings = TurnSettings {
-                            run_id: Some(run_id.clone()),
-                            model_selection: card.engine.model_selection.clone(),
-                            runtime_mode: card.engine.runtime_mode.clone(),
-                            interaction_mode: if self.host.is_thread_in_plan_mode(&self.id) {
-                                goat2_contracts::ProviderInteractionMode::Plan
-                            } else {
-                                goat2_contracts::ProviderInteractionMode::Default
-                            },
-                        };
-                        events.push(LogEvent::RunStarted(RunStarted {
-                            run_id: run_id.clone(),
-                            input_ids: Vec::new(),
-                            generation: self.host.inner.opts.host_generation,
-                            engine_ref,
-                        }));
-                        events.push(LogEvent::RunAccepted(RunAccepted {
-                            run_id: run_id.clone(),
-                            engine_turn_ref: EngineTurnRef {
-                                driver,
-                                id: turn_id.clone(),
-                            },
-                            actual_execution: self.actual_execution(&settings, None),
-                        }));
-                        let recorded = self.append(events).is_some();
-                        session.goal_recorded(outcome.goal.clone(), recorded);
-                        if recorded {
-                            self.forget_settled_turn();
-                            self.turn_runs.push_back((turn_id.clone(), run_id.clone()));
-                            let wait = self.new_wait(&run_id);
-                            self.phase = Phase::Running(ActiveRun {
-                                wait,
-                                run_id,
-                                turn_id,
-                                permit,
-                                runtime_mode: Box::new(card.engine.runtime_mode.clone()),
-                                engine_requests: Vec::new(),
-                                signins: Vec::new(),
-                                usage: None,
-                                steered: Vec::new(),
-                                stopping: false,
-                                no_cascade: false,
-                                cascade_hold: false,
-                                interrupted_by: None,
-                                steers: RunSteers::default(),
-                                digest_capture: Box::new(RunDigestCapture {
-                                    user_messages: Vec::new(),
-                                    touched_paths: Vec::new(),
-                                }),
-                            });
-                        } else {
-                            self.host.refuse_start_gate(&self.id, &run_id);
-                            self.phase = Phase::Idle;
-                            self.workspace_hold = None;
-                        }
-                    }
-                    (_, run_id, permit) => {
-                        if let Some(run_id) = run_id.as_ref() {
-                            self.host.refuse_start_gate(&self.id, run_id);
-                        }
-                        let recorded = if events.is_empty() {
-                            true
-                        } else {
-                            self.append(events).is_some()
-                        };
-                        session.goal_recorded(outcome.goal.clone(), recorded);
-                        if permit.is_some() {
-                            self.phase = Phase::Idle;
-                            self.workspace_hold = None;
-                        }
-                    }
-                }
-                let _ = reply.send(Ok(goat2_contracts::GoalControlResult {
-                    goal: outcome.goal,
-                    cleared: outcome.cleared,
-                }));
-            }
-            Err(err) => {
-                if let Some(run_id) = run_id.as_ref() {
-                    self.host.refuse_start_gate(&self.id, run_id);
-                }
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            let Some((session, driver, pgen)) = self
+                .session
+                .as_ref()
+                .map(|s| (s.session.clone(), s.driver.clone(), s.pgen))
+            else {
                 if permit.is_some() {
                     self.phase = Phase::Idle;
                     self.workspace_hold = None;
                 }
-                let reason = match &err {
-                    goat2_engine_api::EngineError::Unsupported(_) => Reason::NotAvailable,
-                    goat2_engine_api::EngineError::NotAllowed(_) => Reason::NotAllowed,
-                    _ => Reason::Internal,
-                };
-                let _ = reply.send(Err(Refusal::new(reason, err.to_string())));
+                let _ = reply.send(Err(Refusal::new(
+                    Reason::NotAvailable,
+                    "no provider session is running for this thread",
+                )));
+                return;
+            };
+            let Some(card) = self.host.inner.store.card(&self.id) else {
+                if permit.is_some() {
+                    self.phase = Phase::Idle;
+                    self.workspace_hold = None;
+                }
+                let _ = reply.send(Err(Refusal::new(
+                    Reason::ThreadNotFound,
+                    format!("thread {} not found", self.id),
+                )));
+                return;
+            };
+            let is_resume = matches!(action, goat2_contracts::GoalControlAction::Resume);
+            let run_id = is_resume.then(|| RunId::new(new_id("run")));
+            if let (Some(run_id), Some(permit)) = (run_id.as_ref(), permit.as_ref()) {
+                let slot = permit.slot();
+                if session.reports_turn_started() {
+                    self.host.open_start_gate(
+                        &self.id,
+                        run_id,
+                        pgen,
+                        slot,
+                        crate::screen::ScreenBindingHints::default(),
+                    );
+                } else {
+                    self.host.runtime_update(&self.id, |rt| {
+                        if rt.active_run.as_ref() != Some(run_id) {
+                            rt.report = None;
+                            rt.notified.clear();
+                            rt.last_answer.clear();
+                        }
+                        rt.busy = true;
+                        rt.active_run = Some(run_id.clone());
+                        rt.stopping = false;
+                        rt.start_hold = None;
+                        rt.start_hold_pending_run = None;
+                        rt.pending_start = None;
+                        rt.run_stop = None;
+                        rt.screen_turn_id = None;
+                        rt.screen_binding_hints = crate::screen::ScreenBindingHints::default();
+                        rt.run_slot = Some(slot);
+                        rt.session_alive = true;
+                        rt.process_generation = pgen;
+                    });
+                }
             }
-        }
+            let result = session.goal_control(action, run_id.clone()).await;
+            match result {
+                Ok(outcome) => {
+                    let mut events = Vec::new();
+                    if card.goal != outcome.goal {
+                        events.push(LogEvent::GoalUpdated(goat2_contracts::GoalUpdated {
+                            goal: outcome.goal.clone(),
+                        }));
+                    }
+                    match (outcome.resumed_turn_id, run_id, permit) {
+                        (Some(turn_id), Some(run_id), Some(permit)) => {
+                            permit.turn_accepted();
+                            let settings = TurnSettings {
+                                run_id: Some(run_id.clone()),
+                                model_selection: card.engine.model_selection.clone(),
+                                runtime_mode: card.engine.runtime_mode.clone(),
+                                interaction_mode: if self.host.is_thread_in_plan_mode(&self.id) {
+                                    goat2_contracts::ProviderInteractionMode::Plan
+                                } else {
+                                    goat2_contracts::ProviderInteractionMode::Default
+                                },
+                            };
+                            events.push(LogEvent::RunStarted(RunStarted {
+                                run_id: run_id.clone(),
+                                input_ids: Vec::new(),
+                                generation: self.host.inner.opts.host_generation,
+                                engine_ref,
+                            }));
+                            events.push(LogEvent::RunAccepted(RunAccepted {
+                                run_id: run_id.clone(),
+                                engine_turn_ref: EngineTurnRef {
+                                    driver,
+                                    id: turn_id.clone(),
+                                },
+                                actual_execution: self.actual_execution(&settings, None),
+                            }));
+                            let recorded = self.append(events).is_some();
+                            session.goal_recorded(outcome.goal.clone(), recorded);
+                            if recorded {
+                                self.forget_settled_turn();
+                                self.turn_runs.push_back((turn_id.clone(), run_id.clone()));
+                                let wait = self.new_wait(&run_id);
+                                self.phase = Phase::Running(ActiveRun {
+                                    wait,
+                                    run_id,
+                                    turn_id,
+                                    permit,
+                                    runtime_mode: Box::new(card.engine.runtime_mode.clone()),
+                                    engine_requests: Vec::new(),
+                                    signins: Vec::new(),
+                                    usage: None,
+                                    steered: Vec::new(),
+                                    stopping: false,
+                                    no_cascade: false,
+                                    cascade_hold: false,
+                                    interrupted_by: None,
+                                    steers: RunSteers::default(),
+                                    digest_capture: Box::new(RunDigestCapture {
+                                        user_messages: Vec::new(),
+                                        touched_paths: Vec::new(),
+                                    }),
+                                });
+                            } else {
+                                self.host.refuse_start_gate(&self.id, &run_id);
+                                self.phase = Phase::Idle;
+                                self.workspace_hold = None;
+                            }
+                        }
+                        (_, run_id, permit) => {
+                            if let Some(run_id) = run_id.as_ref() {
+                                self.host.refuse_start_gate(&self.id, run_id);
+                            }
+                            let recorded = if events.is_empty() {
+                                true
+                            } else {
+                                self.append(events).is_some()
+                            };
+                            session.goal_recorded(outcome.goal.clone(), recorded);
+                            if permit.is_some() {
+                                self.phase = Phase::Idle;
+                                self.workspace_hold = None;
+                            }
+                        }
+                    }
+                    let _ = reply.send(Ok(goat2_contracts::GoalControlResult {
+                        goal: outcome.goal,
+                        cleared: outcome.cleared,
+                    }));
+                }
+                Err(err) => {
+                    if let Some(run_id) = run_id.as_ref() {
+                        self.host.refuse_start_gate(&self.id, run_id);
+                    }
+                    if permit.is_some() {
+                        self.phase = Phase::Idle;
+                        self.workspace_hold = None;
+                    }
+                    let reason = match &err {
+                        goat2_engine_api::EngineError::Unsupported(_) => Reason::NotAvailable,
+                        goat2_engine_api::EngineError::NotAllowed(_) => Reason::NotAllowed,
+                        _ => Reason::Internal,
+                    };
+                    let _ = reply.send(Err(Refusal::new(reason, err.to_string())));
+                }
+            }
+        })
     }
 
     /// True iff `batch` is non-empty and consists exclusively of non-terminal PR watch progress

@@ -4359,18 +4359,28 @@ impl Host {
     /// Direct non-chat 1-click thread goal control (Resume / Pause / Clear), routed to the
     /// thread actor so it can open/resume a cold engine session when needed and adopt Codex's
     /// auto-resumed goal turn into a real run without injecting chat messages.
-    pub(crate) async fn goal_control(
-        &self,
-        id: &ThreadId,
+    /// Returns a boxed future so `execute_3`'s debug async state machine stays compact.
+    pub(crate) fn goal_control<'a>(
+        &'a self,
+        id: &'a ThreadId,
         action: goat2_contracts::GoalControlAction,
-    ) -> Result<goat2_contracts::GoalControlResult, actor::Refusal> {
-        if self.inner.store.card(id).is_none() {
-            return Err(actor::Refusal::new(
-                crate::api::Reason::ThreadNotFound,
-                format!("thread {id} not found"),
-            ));
-        }
-        commands::ask(self, id, |reply| actor::Msg::GoalControl { action, reply }).await
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<goat2_contracts::GoalControlResult, actor::Refusal>,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            if self.inner.store.card(id).is_none() {
+                return Err(actor::Refusal::new(
+                    crate::api::Reason::ThreadNotFound,
+                    format!("thread {id} not found"),
+                ));
+            }
+            commands::ask(self, id, |reply| actor::Msg::GoalControl { action, reply }).await
+        })
     }
 
     pub(crate) fn publish_start_hold(

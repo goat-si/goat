@@ -7988,6 +7988,8 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "StopHeldTurnOutcome")]
     pub stop_held_turn_outcome: Option<StopHeldTurnOutcome>,
+    // Boxed like the other struct payloads here: `CommandValue` is held by value in many debug
+    // async frames on the command path, so every inline byte costs stack ~180 times over.
     /// Result of `goal_control`: updated native thread goal and clear flag.
     #[serde(
         default,
@@ -7996,7 +7998,7 @@ pub struct CommandValue {
     )]
     #[ts(optional)]
     #[schemars(with = "crate::GoalControlResult")]
-    pub goal_control: Option<crate::GoalControlResult>,
+    pub goal_control: Option<Box<crate::GoalControlResult>>,
     /// Result of `memory_list_files`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
