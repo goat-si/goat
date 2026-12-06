@@ -431,14 +431,21 @@ impl ChildProcess {
         self.end_group(term_until).await
     }
 
-    /// Kill the whole group now (host memory policy, Drop).
+    /// Kill the whole group now (host memory policy, Drop). Non-blocking: detached-job marker
+    /// sweeping is offloaded off the caller's thread so async/tokio workers are never stalled.
     pub fn kill_group(&mut self) {
         self.stdin.take();
         self.signal_group(Signal::Kill);
         let _ = self.child.start_kill();
         #[cfg(unix)]
-        if let Some(marker) = self.detached_marker.as_deref() {
-            unix::kill_detached_marked_now(marker);
+        if let Some(marker) = self.detached_marker.clone() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || unix::kill_detached_marked_now(&marker));
+            } else {
+                let _ = std::thread::Builder::new()
+                    .name("claude-detached-sweep".into())
+                    .spawn(move || unix::kill_detached_marked_now(&marker));
+            }
         }
     }
 
@@ -638,9 +645,9 @@ mod unix {
     }
 
     #[derive(Debug, Clone, Copy)]
-    struct MarkedProc {
-        pid: u32,
-        pgid: u32,
+    pub(super) struct MarkedProc {
+        pub(super) pid: u32,
+        pub(super) pgid: u32,
     }
 
     fn pid_alive(pid: u32) -> bool {
@@ -662,10 +669,49 @@ mod unix {
         }
     }
 
+    /// Parses `ps axeww -o pid=,uid=,pgid=,command=` output, keeping only processes owned by
+    /// `my_uid` (never PID 0/1, `self_pid`, or `parent_pid`) carrying exact `marker`.
+    #[cfg(any(not(target_os = "linux"), test))]
+    pub(super) fn parse_marked_ps_output(
+        text: &str,
+        marker: &str,
+        my_uid: u32,
+        self_pid: u32,
+        parent_pid: u32,
+    ) -> Vec<MarkedProc> {
+        let mut found = Vec::new();
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            let (Some(pid_str), Some(uid_str), Some(pgid_str)) =
+                (words.next(), words.next(), words.next())
+            else {
+                continue;
+            };
+            let (Ok(pid), Ok(uid), Ok(pgid)) = (
+                pid_str.parse::<u32>(),
+                uid_str.parse::<u32>(),
+                pgid_str.parse::<u32>(),
+            ) else {
+                continue;
+            };
+            if pid <= 1 || pid == self_pid || pid == parent_pid || uid != my_uid {
+                continue;
+            }
+            if words.any(|word| word == marker) {
+                found.push(MarkedProc { pid, pgid });
+            }
+        }
+        found
+    }
+
     fn find_marked_processes(marker: &str) -> Vec<MarkedProc> {
         let self_pid = std::process::id();
+        // SAFETY: geteuid and getppid have no side effects.
+        let my_uid = unsafe { libc::geteuid() };
+        let parent_pid = unsafe { libc::getppid() }.max(0) as u32;
         #[cfg(target_os = "linux")]
         {
+            use std::os::unix::fs::MetadataExt;
             let Ok(entries) = std::fs::read_dir("/proc") else {
                 return Vec::new();
             };
@@ -678,7 +724,13 @@ mod unix {
                 let Ok(pid) = name.parse::<u32>() else {
                     continue;
                 };
-                if pid <= 1 || pid == self_pid {
+                if pid <= 1 || pid == self_pid || pid == parent_pid {
+                    continue;
+                }
+                let Ok(meta) = entry.metadata() else {
+                    continue;
+                };
+                if meta.uid() != my_uid {
                     continue;
                 }
                 let Ok(environ) = std::fs::read(format!("/proc/{pid}/environ")) else {
@@ -700,7 +752,7 @@ mod unix {
             // macOS BSD `ps axeww` appends each process's launch environment to `command`
             // (immune to COMMAND_MODE=unix2003; output is parsed in-memory and never logged).
             let mut ps = Command::new("/bin/ps");
-            ps.args(["axeww", "-o", "pid=,pgid=,command="])
+            ps.args(["axeww", "-o", "pid=,uid=,pgid=,command="])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null());
@@ -714,23 +766,7 @@ mod unix {
                 return Vec::new();
             }
             let text = String::from_utf8_lossy(&output.stdout);
-            let mut found = Vec::new();
-            for line in text.lines() {
-                let mut words = line.split_whitespace();
-                let (Some(pid_str), Some(pgid_str)) = (words.next(), words.next()) else {
-                    continue;
-                };
-                let (Ok(pid), Ok(pgid)) = (pid_str.parse::<u32>(), pgid_str.parse::<u32>()) else {
-                    continue;
-                };
-                if pid <= 1 || pid == self_pid {
-                    continue;
-                }
-                if words.any(|word| word == marker) {
-                    found.push(MarkedProc { pid, pgid });
-                }
-            }
-            found
+            parse_marked_ps_output(&text, marker, my_uid, self_pid, parent_pid)
         }
     }
 
@@ -1115,5 +1151,21 @@ mod spawn_safety_tests {
             !alive,
             "detached job pid {detached_pid} must be terminated on shutdown"
         );
+    }
+
+    /// Round 2 P1: macOS detached-job parser must enforce `uid == my_uid` and exclude self/parent.
+    #[test]
+    fn parse_marked_ps_output_scopes_by_uid_and_excludes_self_and_parent() {
+        let marker = "GOAT2_CLAUDE_CLI_MARKER=test-uid-marker";
+        let sample = format!(
+            "  100 501 100 /usr/bin/node server.js {marker}\n\
+               200 501 200 /usr/bin/node parent.js {marker}\n\
+               300 502 300 /usr/bin/node other-user.js {marker}\n\
+               400 501 400 /usr/bin/node detached.js {marker}\n\
+               401 501 401 /usr/bin/node unrelated.js OTHER=1\n"
+        );
+        let matched = unix::parse_marked_ps_output(&sample, marker, 501, 100, 200);
+        let pids: Vec<u32> = matched.into_iter().map(|p| p.pid).collect();
+        assert_eq!(pids, vec![400]);
     }
 }

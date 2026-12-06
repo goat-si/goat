@@ -1228,6 +1228,19 @@ fn pre_expiry_refresh_schedule_matches_renewal_margin_and_earliest_refresh_rules
         classify_refresh_error(Some(401), "unauthorized"),
         RefreshErrorKind::Permanent
     );
+    // P1: HTTP 400/401/403 must stay Permanent even when message text contains a transient word.
+    assert_eq!(
+        classify_refresh_error(Some(401), "unauthorized: session timeout"),
+        RefreshErrorKind::Permanent
+    );
+    assert_eq!(
+        classify_refresh_error(Some(400), "bad request: rate limit"),
+        RefreshErrorKind::Permanent
+    );
+    assert_eq!(
+        classify_refresh_error(Some(403), "forbidden: server_error"),
+        RefreshErrorKind::Permanent
+    );
 }
 
 /// `#49277` parity: fresh tokens skip Codex completely; inside pre-expiry skew Codex runs

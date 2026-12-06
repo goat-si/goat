@@ -1364,8 +1364,9 @@ impl Inner {
 
     /// Redacts a control-channel JSON response while preserving numeric/boolean metrics whose
     /// keys happen to contain `"token"` (e.g. `rawMaxTokens`, `totalTokens` in `get_context_usage`),
-    /// while still scrubbing credential-named string fields (`token`, `apiKey`, `secret`, etc.)
-    /// and every string value through both session secrets and shared redaction rules.
+    /// while scrubbing secret-named strings/objects/arrays (`credentials`, `authToken`, `token`,
+    /// `apiKey`, etc.), secret-bearing map keys (kept apart via `insert_apart`), and every nested
+    /// string value through both session secrets and shared redaction rules.
     fn redact_control_response(&self, value: Value) -> Value {
         match value {
             Value::String(text) => {
@@ -1381,22 +1382,18 @@ impl Inner {
             Value::Object(map) => {
                 let mut out = Map::with_capacity(map.len());
                 for (key, val) in map {
-                    let next = match val {
-                        Value::String(s) => {
-                            let mut probe = json!({ key.as_str(): s });
-                            self.tool_redaction.scrub_output_value(&mut probe);
-                            match probe.get(&key) {
-                                Some(Value::String(scrubbed)) => {
-                                    Value::String(self.redact_secrets(scrubbed))
-                                }
-                                Some(other) => other.clone(),
-                                None => Value::String("[REDACTED]".into()),
-                            }
-                        }
-                        Value::Object(_) | Value::Array(_) => self.redact_control_response(val),
-                        scalar => scalar,
+                    let next = if goat2_secret_redaction::is_secret_name(&key)
+                        && !val.is_null()
+                        && !val.is_number()
+                        && !val.is_boolean()
+                    {
+                        Value::from(goat2_secret_redaction::replacement())
+                    } else {
+                        self.redact_control_response(val)
                     };
-                    out.insert(key, next);
+                    let clean_key =
+                        self.redact_secrets(&self.tool_redaction.scrub_output_text(&key));
+                    goat2_secret_redaction::insert_apart(&mut out, clean_key, next);
                 }
                 Value::Object(out)
             }
@@ -7156,5 +7153,52 @@ for line in sys.stdin:
 
         session.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Round 2 P1: `redact_control_response` must scrub secret-named objects/arrays and
+    /// secret-bearing map keys (keeping colliding redacted keys apart), while preserving numeric
+    /// token counts like `rawMaxTokens`.
+    #[test]
+    fn redact_control_response_scrubs_secret_containers_and_keys_while_preserving_token_counts() {
+        let inner = tool_redaction_tests::test_inner("goat-tok-secret-999", &[]);
+        let scrubbed = inner.redact_control_response(json!({
+            "rawMaxTokens": 200000,
+            "totalTokens": 42000,
+            "credentials": { "raw": "plain-secret-inside-object" },
+            "authToken": ["plain-secret-inside-array"],
+            "token": "plain-secret-string",
+            "note goat-tok-secret-999": "v1",
+            "note [redacted]": "v_collide",
+            "header sk-proj-ABCDEFGHIJKLMNOP1234": "v2",
+            "nested": {
+                "note": "session goat-tok-secret-999"
+            }
+        }));
+        assert_eq!(scrubbed["rawMaxTokens"], json!(200000));
+        assert_eq!(scrubbed["totalTokens"], json!(42000));
+        assert_eq!(scrubbed["credentials"], json!("[REDACTED]"));
+        assert_eq!(scrubbed["authToken"], json!("[REDACTED]"));
+        assert_eq!(scrubbed["token"], json!("[REDACTED]"));
+        let obj = scrubbed.as_object().unwrap();
+        assert!(obj.contains_key("note [redacted]"), "{scrubbed}");
+        assert!(
+            obj.contains_key("note [redacted] 2"),
+            "colliding redacted keys must be kept apart via insert_apart: {scrubbed}"
+        );
+        assert_eq!(obj.get("header [REDACTED]"), Some(&json!("v2")));
+        let serialized = scrubbed.to_string();
+        assert!(
+            !serialized.contains("plain-secret-inside-object"),
+            "{serialized}"
+        );
+        assert!(
+            !serialized.contains("plain-secret-inside-array"),
+            "{serialized}"
+        );
+        assert!(!serialized.contains("goat-tok-secret-999"), "{serialized}");
+        assert!(
+            !serialized.contains("sk-proj-ABCDEFGHIJKLMNOP1234"),
+            "{serialized}"
+        );
     }
 }

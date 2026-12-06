@@ -193,8 +193,12 @@ pub enum RefreshOutcome {
 }
 
 /// Classifies an OAuth/RPC refresh error into transient vs permanent (`#49277` parity:
+/// HTTP 400/401/403 and `invalid_grant`/`invalid_client` are always permanent;
 /// HTTP 408/429/5xx, `temporarily_unavailable`, `server_error`, or timeout are transient).
 pub fn classify_refresh_error(code: Option<i64>, message: &str) -> RefreshErrorKind {
+    if matches!(code, Some(400 | 401 | 403)) {
+        return RefreshErrorKind::Permanent;
+    }
     let lower = message.to_ascii_lowercase();
     if lower.contains("invalid_grant") || lower.contains("invalid_client") {
         return RefreshErrorKind::Permanent;
@@ -1288,18 +1292,20 @@ impl AuthFlows {
         if slot.writer_lingers() {
             return Err((RefreshErrorKind::Transient, STILL_ENDING.into()));
         }
+        let redact = redactor(options, target);
+        let scrub = |raw: &str| goat2_secret_redaction::redact_text(&redact.apply(raw));
         let mut change = self.rejected.begin_change(instance.as_str());
         let codex = match Codex::spawn(options, target) {
             Ok(codex) => codex,
             Err(message) => {
                 change.finish(false);
-                return Err((RefreshErrorKind::Transient, message));
+                return Err((RefreshErrorKind::Transient, scrub(&message)));
             }
         };
         change.watch(codex.pgid());
         let init_res = codex.initialize(options).await;
         let result = match init_res {
-            Err(message) => Err((RefreshErrorKind::Transient, message)),
+            Err(message) => Err((RefreshErrorKind::Transient, scrub(&message))),
             Ok(()) => match codex
                 .call_result(methods::ACCOUNT_READ, json!({"refreshToken": true}))
                 .await
@@ -1307,7 +1313,6 @@ impl AuthFlows {
                 Ok(answer) => match answer.get("account") {
                     Some(account) if account.is_object() => {
                         if account.get("type").and_then(Value::as_str) == Some("chatgpt") {
-                            let redact = redactor(options, target);
                             let email = account
                                 .get("email")
                                 .and_then(Value::as_str)
@@ -1323,7 +1328,7 @@ impl AuthFlows {
                 Err(CallFailure::Timeout) => {
                     Err((RefreshErrorKind::Transient, "refresh timeout".into()))
                 }
-                Err(CallFailure::Transport(msg)) => Err((RefreshErrorKind::Transient, msg)),
+                Err(CallFailure::Transport(msg)) => Err((RefreshErrorKind::Transient, scrub(&msg))),
                 Err(CallFailure::Rpc { code, message }) => {
                     let kind = classify_refresh_error(Some(code), &message);
                     Err((kind, REFRESH_FAILED.into()))

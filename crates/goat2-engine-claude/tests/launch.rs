@@ -780,5 +780,55 @@ fn task_list_id_persists_per_thread_and_adopts_legacy_session_tasks_on_resume() 
         "sess-old-1"
     ));
 
+    // P1 safety: empty/whitespace IDs must return None (never the shared tasks/ root) and must
+    // not adopt or delete the shared tasks/ directory.
+    assert_eq!(claude_task_list_directory(&env, "/tmp", ""), None);
+    assert_eq!(claude_task_list_directory(&env, "/tmp", "   "), None);
+    assert!(!adopt_session_task_list(&env, "/tmp", "", "sess-old-1"));
+    assert!(!adopt_session_task_list(
+        &env,
+        "/tmp",
+        "thread-empty-src",
+        ""
+    ));
+    assert!(
+        config_dir.join("tasks").is_dir(),
+        "shared tasks/ root must stay intact"
+    );
+
+    // P1 safety: symlinked source and dangling-symlink target must be refused (no traversal).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let outside = root.join("outside-secret");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "do-not-copy").unwrap();
+
+        let symlink_src = config_dir.join("tasks").join("sess-symlink-src");
+        symlink(&outside, &symlink_src).unwrap();
+        assert!(
+            !adopt_session_task_list(&env, "/tmp", "thread-no-traversal", "sess-symlink-src"),
+            "symlinked top-level source must be refused"
+        );
+        assert!(
+            !config_dir
+                .join("tasks")
+                .join("thread-no-traversal")
+                .exists(),
+            "no files copied from symlinked source"
+        );
+
+        let dangling_target = config_dir.join("tasks").join("thread-dangling-target");
+        symlink(root.join("nonexistent-outside-dest"), &dangling_target).unwrap();
+        assert!(
+            !adopt_session_task_list(&env, "/tmp", "thread-dangling-target", "sess-old-1"),
+            "dangling symlink target must be refused"
+        );
+        assert!(
+            !root.join("nonexistent-outside-dest").exists(),
+            "must not materialize dangling symlink target"
+        );
+    }
+
     let _ = std::fs::remove_dir_all(&root);
 }
