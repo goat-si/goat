@@ -2,6 +2,7 @@ import type { Ref } from "react";
 import { Keyboard, Pressable, TextInput, View, type TextInputInstance } from "react-native";
 import { useResolveClassNames } from "uniwind";
 
+import { useSafeGT } from "../../i18n/safeGT";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import { WORKSPACE_TOOLBAR, type WorkspaceSearchTab } from "./workspace-tabs-state";
@@ -19,16 +20,17 @@ export function WorkspaceSearchField({
   readonly onBlur?: () => void;
   readonly onClear: () => void;
 }) {
+  const gt = useSafeGT();
   const inputStyle = useResolveClassNames("text-foreground font-sans text-base");
   const placeholderStyle = useResolveClassNames("text-foreground-muted");
   const label =
     props.tab === "pullRequests"
-      ? "Search pull requests"
+      ? gt("Search pull requests")
       : props.tab === "bots"
-        ? "Search bots"
+        ? gt("Search bots")
         : props.tab === "library"
-          ? "Search library"
-          : "Search threads";
+          ? gt("Search library")
+          : gt("Search threads");
   return (
     <GlassSurface
       className="min-w-0 flex-1"
@@ -56,7 +58,7 @@ export function WorkspaceSearchField({
         {props.query ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Clear search"
+            accessibilityLabel={gt("Clear search")}
             onPress={props.onClear}
             className="size-[44px] items-center justify-center"
           >

@@ -70,4 +70,29 @@ describe("mobile translation catalogs", () => {
       });
     }
   });
+
+  it("preserves placeholders across every shipped locale", () => {
+    const english = readCatalog("en");
+    const placeholders = (text: string) =>
+      [...(text.match(/\{[a-zA-Z0-9_]+\}/g) ?? [])].sort();
+    for (const locale of gtConfig.locales) {
+      const catalog = readCatalog(locale);
+      const mismatches = Object.entries(english).flatMap(([key, source]) => {
+        const expected = placeholders(source);
+        const actual = placeholders(catalog[key] ?? "");
+        return JSON.stringify(expected) === JSON.stringify(actual)
+          ? []
+          : [`${locale}:${key} expected ${expected.join(",")} got ${actual.join(",")}`];
+      });
+      expect(mismatches).toEqual([]);
+    }
+  });
+
+  it("keeps Korean terminology consistent (provider = 프로바이더, fork = 분기)", () => {
+    const ko = readCatalog("ko");
+    const offenders = Object.entries(ko)
+      .filter(([, value]) => /제공업체|공급자|포크/.test(value))
+      .map(([key, value]) => `${key}: ${value}`);
+    expect(offenders).toEqual([]);
+  });
 });

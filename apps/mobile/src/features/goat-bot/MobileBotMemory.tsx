@@ -15,6 +15,7 @@ import {
 import type { BotId, ChannelBotNote, ChannelBotNoteScope, EnvironmentId } from "@goat/contracts";
 import { useEffect, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useNowMinuteMs } from "../../lib/clock";
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { channelEnvironment } from "../../state/channels";
@@ -52,13 +53,19 @@ interface MobileBotMemoryProps {
 }
 
 export function MobileBotMemory(props: MobileBotMemoryProps) {
+  const gt = useSafeGT();
   if (props.scoped !== true) return <MobileNotesSection {...props} />;
   return (
     <View className="gap-4">
       {props.botId === undefined ? null : (
-        <MobileNotesSection key={props.botId} {...props} title="This bot" privateId={props.botId} />
+        <MobileNotesSection
+          key={props.botId}
+          {...props}
+          title={gt("This bot")}
+          privateId={props.botId}
+        />
       )}
-      <MobileNotesSection {...props} title="All bots" shared />
+      <MobileNotesSection {...props} title={gt("All bots")} shared />
     </View>
   );
 }
@@ -70,6 +77,7 @@ function MobileNotesSection(
     readonly shared?: boolean;
   },
 ) {
+  const gt = useSafeGT();
   const { environmentId, connected, supported, onDraft, privateId } = props;
   const botName = props.botName ?? "GOAT Bot";
   const readable = environmentId !== null && connected && supported && props.active !== false;
@@ -130,10 +138,10 @@ function MobileNotesSection(
       ) : null}
       {!connected ? (
         <Text className="text-foreground-muted">
-          Notes are unavailable while {botName} is offline.
+          {gt("Notes are unavailable while {botName} is offline.", { botName })}
         </Text>
       ) : !supported ? (
-        <Text className="text-foreground-muted">Notes need a newer GOAT server.</Text>
+        <Text className="text-foreground-muted">{gt("Notes need a newer GOAT server.")}</Text>
       ) : failure !== null ? (
         <View className="gap-1">
           <Text className="text-danger-foreground">{failure.message}</Text>
@@ -143,12 +151,12 @@ function MobileNotesSection(
               onPress={refresh}
               className="min-h-[44px] min-w-[44px] items-center justify-center px-2"
             >
-              <Text className="text-foreground">Try again</Text>
+              <Text className="text-foreground">{gt("Try again")}</Text>
             </Pressable>
           ) : null}
         </View>
       ) : notes.data === null ? (
-        <Text className="text-foreground-muted">Loading notes…</Text>
+        <Text className="text-foreground-muted">{gt("Loading notes…")}</Text>
       ) : (
         <MobileNoteList
           revision={notes.data.revision}
@@ -177,6 +185,7 @@ function MobileNoteList(props: {
   readonly onWordingChange: (key: string, wording: MobileNoteWording | null) => void;
   readonly botName: string;
 }) {
+  const gt = useSafeGT();
   const view = goatBotNotesView({ notes: props.notes, truncated: props.truncated });
   const [showReplaced, setShowReplaced] = useState(false);
   const now = useNowMinuteMs();
@@ -190,19 +199,19 @@ function MobileNoteList(props: {
       ) : null}
       {view.empty === "none" ? (
         <MobileBotPanelEmpty
-          title="No notes yet"
+          title={gt("No notes yet")}
           next={
             props.scope === "shared"
-              ? "Ask to “remember for all bots” to save a shared note."
-              : `Ask ${props.botName} to remember a standing rule.`
+              ? gt("Ask to “remember for all bots” to save a shared note.")
+              : gt("Ask {botName} to remember a standing rule.", { botName: props.botName })
           }
         />
       ) : view.empty === "none_in_window" ? (
         <Text className="text-foreground-muted">
-          No complete note fits in the newest 64 KB of memory.md.
+          {gt("No complete note fits in the newest 64 KB of memory.md.")}
         </Text>
       ) : view.empty === "no_current" ? (
-        <Text className="text-foreground-muted">No current notes.</Text>
+        <Text className="text-foreground-muted">{gt("No current notes.")}</Text>
       ) : (
         places.map(({ note, identity, nth, alike }) => {
           const held = attached.get(note.index);
@@ -235,8 +244,10 @@ function MobileNoteList(props: {
         <View key={key} className="gap-1 border-b border-border py-2">
           <Text className="text-foreground-muted">
             {reason === "gone"
-              ? `“${kept.text}” changed while you wrote. Your new wording:`
-              : `More than one note reads “${kept.text}”, so this wording is kept here:`}
+              ? gt("“{text}” changed while you wrote. Your new wording:", { text: kept.text })
+              : gt("More than one note reads “{text}”, so this wording is kept here:", {
+                  text: kept.text,
+                })}
           </Text>
           <Text selectable className="text-foreground">
             {kept.wording}
@@ -247,14 +258,14 @@ function MobileNoteList(props: {
               onPress={() => void tryCopyTextWithHaptic(kept.wording, { target: "new wording" })}
               className="min-h-[44px] min-w-[44px] items-center justify-center px-2"
             >
-              <Text className="text-foreground">Copy</Text>
+              <Text className="text-foreground">{gt("Copy")}</Text>
             </Pressable>
             <Pressable
               accessibilityRole="button"
               onPress={() => props.onWordingChange(key, null)}
               className="min-h-[44px] min-w-[44px] items-center justify-center px-2"
             >
-              <Text className="text-foreground">Discard</Text>
+              <Text className="text-foreground">{gt("Discard")}</Text>
             </Pressable>
           </View>
         </View>
@@ -267,7 +278,9 @@ function MobileNoteList(props: {
           className="min-h-[44px] min-w-[44px] justify-center px-2"
         >
           <Text className="text-foreground">
-            {showReplaced ? "Hide replaced notes" : `Show replaced notes (${view.replaced.length})`}
+            {showReplaced
+              ? gt("Hide replaced notes")
+              : gt("Show replaced notes ({count})", { count: view.replaced.length })}
           </Text>
         </Pressable>
       ) : null}
@@ -284,7 +297,9 @@ function MobileNoteList(props: {
                 {source !== null ? <Text className="text-foreground-muted">{source}</Text> : null}
                 <Text className="text-foreground-muted">{note.text}</Text>
                 <Text className="text-foreground-muted">
-                  {replacing === null ? "Replaced by a later note" : `Replaced by: “${replacing}”`}
+                  {replacing === null
+                    ? gt("Replaced by a later note")
+                    : gt("Replaced by: “{text}”", { text: replacing })}
                 </Text>
               </View>
             );
@@ -305,6 +320,7 @@ function MobileNoteRow(props: {
   readonly wording: string | null;
   readonly onWordingChange: (wording: string | null) => void;
 }) {
+  const gt = useSafeGT();
   const { note, onDraft, wording } = props;
   const setWording = props.onWordingChange;
   const draft = wording === null ? null : changeNoteDraft(note, wording, props.scope);
@@ -317,7 +333,9 @@ function MobileNoteRow(props: {
       {props.source !== null ? <Text className="text-foreground-muted">{props.source}</Text> : null}
       <Text className="text-foreground">{note.text}</Text>
       {note.replaces !== undefined ? (
-        <Text className="text-foreground-muted">Replaces: “{note.replaces}”</Text>
+        <Text className="text-foreground-muted">
+          {gt("Replaces: “{text}”", { text: note.replaces })}
+        </Text>
       ) : null}
       {wording === null && forgetting && props.heldBack !== null ? (
         <MobileSharedNoteNotice
@@ -335,7 +353,7 @@ function MobileNoteRow(props: {
             className="min-h-[44px] min-w-[44px] items-center justify-center px-2"
           >
             <Text className={canAsk ? "text-foreground" : "text-foreground-muted"}>
-              Ask to change
+              {gt("Ask to change")}
             </Text>
           </Pressable>
           <Pressable
@@ -349,14 +367,14 @@ function MobileNoteRow(props: {
             className="min-h-[44px] min-w-[44px] items-center justify-center px-2"
           >
             <Text className={canAsk ? "text-foreground" : "text-foreground-muted"}>
-              Ask to forget
+              {gt("Ask to forget")}
             </Text>
           </Pressable>
         </View>
       ) : (
         <View className="gap-2">
           <TextInput
-            accessibilityLabel="New wording"
+            accessibilityLabel={gt("New wording")}
             value={wording}
             onChangeText={setWording}
             multiline
@@ -382,7 +400,7 @@ function MobileNoteRow(props: {
                 className="min-h-[44px] min-w-[44px] items-center justify-center px-2"
               >
                 <Text className={draft === null ? "text-foreground-muted" : "text-foreground"}>
-                  Fill message
+                  {gt("Fill message")}
                 </Text>
               </Pressable>
               <Pressable
@@ -390,7 +408,7 @@ function MobileNoteRow(props: {
                 onPress={() => setWording(null)}
                 className="min-h-[44px] min-w-[44px] items-center justify-center px-2"
               >
-                <Text className="text-foreground">Cancel</Text>
+                <Text className="text-foreground">{gt("Cancel")}</Text>
               </Pressable>
             </View>
           )}
@@ -407,6 +425,7 @@ function MobileSharedNoteNotice(props: {
   readonly copyTarget: string;
   readonly onDiscard: () => void;
 }) {
+  const gt = useSafeGT();
   return (
     <View className="gap-1">
       <Text className="text-foreground-muted">{props.message}</Text>
@@ -416,14 +435,14 @@ function MobileSharedNoteNotice(props: {
           onPress={() => void tryCopyTextWithHaptic(props.copy, { target: props.copyTarget })}
           className="min-h-[44px] min-w-[44px] items-center justify-center px-2"
         >
-          <Text className="text-foreground">Copy</Text>
+          <Text className="text-foreground">{gt("Copy")}</Text>
         </Pressable>
         <Pressable
           accessibilityRole="button"
           onPress={props.onDiscard}
           className="min-h-[44px] min-w-[44px] items-center justify-center px-2"
         >
-          <Text className="text-foreground">Discard</Text>
+          <Text className="text-foreground">{gt("Discard")}</Text>
         </Pressable>
       </View>
     </View>

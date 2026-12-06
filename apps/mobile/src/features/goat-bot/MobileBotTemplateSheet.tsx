@@ -1,3 +1,4 @@
+import { useSafeGT } from "../../i18n/safeGT";
 import { offerBotTemplateDraft } from "@goat/client-runtime/goatBot";
 import type { BotProfile, ChannelBotResult, ChannelCreateBotInput } from "@goat/contracts";
 import { GOAT_BOT_TEMPLATES } from "@goat/shared/goatBotNames";
@@ -13,6 +14,7 @@ export function MobileBotTemplateSheet(props: {
   close: () => void;
   openBot: (bot: BotProfile) => void;
 }) {
+  const gt = useSafeGT();
   const [template, select] = useState<Template>();
   const [name, setName] = useState("");
   const [request, setRequest] = useState<string>();
@@ -48,7 +50,7 @@ export function MobileBotTemplateSheet(props: {
     }
     if (result.templateAutomationPending) {
       setCreated(result.bot);
-      setError("1 routine could not be added");
+      setError(gt("1 routine could not be added"));
       return;
     }
     open(result.bot, template.firstMessage);
@@ -63,7 +65,7 @@ export function MobileBotTemplateSheet(props: {
       }}
     >
       <ScrollView className="flex-1 bg-screen" contentContainerClassName="gap-4 p-5 pt-12">
-        <Text className="text-xl font-semibold text-foreground">From a template</Text>
+        <Text className="text-xl font-semibold text-foreground">{gt("From a template")}</Text>
         {template === undefined ? (
           GOAT_BOT_TEMPLATES.map((item) => (
             <Pressable
@@ -85,9 +87,9 @@ export function MobileBotTemplateSheet(props: {
             <Text className="text-lg font-medium text-foreground">
               {template.face} {template.name}
             </Text>
-            <Text className="font-medium text-foreground">Name</Text>
+            <Text className="font-medium text-foreground">{gt("Name")}</Text>
             <TextInput
-              accessibilityLabel="Name"
+              accessibilityLabel={gt("Name")}
               className="rounded-md border border-border p-2 text-foreground"
               value={name}
               onChangeText={setName}
@@ -96,9 +98,11 @@ export function MobileBotTemplateSheet(props: {
             />
             <Text className="text-foreground">{template.purpose}</Text>
             <Text className="text-foreground">{template.instructions}</Text>
-            <Text className="text-foreground">Paused · {template.automation.title}</Text>
+            <Text className="text-foreground">
+              {gt("Paused · {title}", { title: template.automation.title })}
+            </Text>
             <Text className="text-foreground-muted">{template.automation.prompt}</Text>
-            <Text className="font-medium text-foreground">First message draft</Text>
+            <Text className="font-medium text-foreground">{gt("First message draft")}</Text>
             <Text className="text-foreground">{template.firstMessage}</Text>
             {error && (
               <Text accessibilityRole="alert" className="text-foreground">
@@ -111,7 +115,7 @@ export function MobileBotTemplateSheet(props: {
               onPress={() => void create()}
             >
               <Text className="text-primary">
-                {busy ? "Creating…" : error ? "Retry" : "Create bot"}
+                {busy ? gt("Creating…") : error ? gt("Retry") : gt("Create bot")}
               </Text>
             </Pressable>
             {created && (
@@ -120,18 +124,18 @@ export function MobileBotTemplateSheet(props: {
                 disabled={busy}
                 onPress={() => open(created, template.firstMessage)}
               >
-                <Text className="text-primary">Open bot</Text>
+                <Text className="text-primary">{gt("Open bot")}</Text>
               </Pressable>
             )}
             {request === undefined && (
               <Pressable accessibilityRole="button" onPress={() => select(undefined)}>
-                <Text className="text-primary">Choose another template</Text>
+                <Text className="text-primary">{gt("Choose another template")}</Text>
               </Pressable>
             )}
           </View>
         )}
         <Pressable accessibilityRole="button" disabled={busy} onPress={props.close}>
-          <Text className="text-primary">Cancel</Text>
+          <Text className="text-primary">{gt("Cancel")}</Text>
         </Pressable>
       </ScrollView>
     </Modal>
