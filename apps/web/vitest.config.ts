@@ -56,7 +56,7 @@ export default defineConfig({
         plugins: [react({ compiler: true })], // as the app ships (vite.config.ts)
         test: {
           name: "browser",
-          include: [`${ghostty}/*.browser.test.ts`, "src/v1/browser/*.browser.test.ts", "src/v1/seam/**/*.browser.test.tsx", "src/shell/*.browser.test.ts"],
+          include: [`${ghostty}/*.browser.test.ts`, "src/v1/browser/*.browser.test.ts", "src/v1/seam/**/*.browser.test.tsx", "src/shell/*.browser.test.ts", "src/bot-home/*.browser.test.tsx"],
           exclude: ["src/**/*.performance.browser.test.tsx"],
           // One localStorage per test file: parallel files otherwise share the origin's and rehydrate each other's state.
           setupFiles: ["./src/test/isolateBrowserStorage.ts"],

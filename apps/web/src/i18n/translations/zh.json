@@ -2751,6 +2751,7 @@
   "botHome.showMore": "展开更多",
   "botHome.showLess": "收起",
   "botHome.readReceipt": "已读",
+  "botHome.readReceiptAt": "已读 · {time}",
   "botSidebar.search": "搜索",
   "botSidebar.searchLabel": "搜索与命令",
   "botSidebar.newBot": "新建",

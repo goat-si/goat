@@ -2751,6 +2751,7 @@
   "botHome.showMore": "Mehr anzeigen",
   "botHome.showLess": "Weniger anzeigen",
   "botHome.readReceipt": "Gelesen",
+  "botHome.readReceiptAt": "Gelesen · {time}",
   "botSidebar.search": "Suchen",
   "botSidebar.searchLabel": "Suche und Befehle",
   "botSidebar.newBot": "Neu",

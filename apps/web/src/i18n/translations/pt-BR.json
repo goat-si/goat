@@ -2751,6 +2751,7 @@
   "botHome.showMore": "Mostrar mais",
   "botHome.showLess": "Mostrar menos",
   "botHome.readReceipt": "Lida",
+  "botHome.readReceiptAt": "Lida · {time}",
   "botSidebar.search": "Buscar",
   "botSidebar.searchLabel": "Buscar e comandos",
   "botSidebar.newBot": "Novo",

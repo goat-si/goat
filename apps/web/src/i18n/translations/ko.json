@@ -2751,6 +2751,7 @@
   "botHome.showMore": "더 보기",
   "botHome.showLess": "접기",
   "botHome.readReceipt": "읽음",
+  "botHome.readReceiptAt": "읽음 · {time}",
   "botSidebar.search": "검색",
   "botSidebar.searchLabel": "검색 및 명령",
   "botSidebar.newBot": "새로 만들기",

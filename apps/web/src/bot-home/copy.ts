@@ -119,6 +119,7 @@ function buildBotHomeCopy(locale: WebLocale) {
     showMore: t("botHome.showMore", undefined, locale),
     showLess: t("botHome.showLess", undefined, locale),
     readReceipt: t("botHome.readReceipt", undefined, locale),
+    readReceiptAt: t("botHome.readReceiptAt", undefined, locale),
   };
 }
 

@@ -2751,6 +2751,7 @@
   "botHome.showMore": "もっと見る",
   "botHome.showLess": "折りたたむ",
   "botHome.readReceipt": "既読",
+  "botHome.readReceiptAt": "既読 · {time}",
   "botSidebar.search": "検索",
   "botSidebar.searchLabel": "検索とコマンド",
   "botSidebar.newBot": "新規",

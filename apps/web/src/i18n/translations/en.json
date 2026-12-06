@@ -2751,6 +2751,7 @@
   "botHome.showMore": "Show more",
   "botHome.showLess": "Show less",
   "botHome.readReceipt": "Read",
+  "botHome.readReceiptAt": "Read · {time}",
   "botSidebar.search": "Search",
   "botSidebar.searchLabel": "Search and commands",
   "botSidebar.newBot": "New",

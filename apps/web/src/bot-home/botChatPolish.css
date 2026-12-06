@@ -397,10 +397,11 @@
   width: 100%;
 }
 
-/* Quiet read receipt ("Read" / "읽음") under the latest read user bubble */
+/* Quiet read receipt ("Read · 3:12 AM" / "읽음 · 오전 3:12") hugging the latest read user bubble's bottom-right edge */
 [data-bot-polish] [data-bot-slot="read-receipt"] {
   display: flex;
   justify-content: flex-end;
+  margin-top: -2px;
   width: 100%;
 }
 .bot-read-receipt {
@@ -410,6 +411,7 @@
   font-weight: 400;
   line-height: 14px;
   padding-inline-end: 4px;
+  white-space: nowrap;
   user-select: none;
 }
 

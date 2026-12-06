@@ -137,19 +137,32 @@ export function isLongBotBubble(text: string): boolean {
  * `input.delivered` (`outcome: "accepted"`), `checkpoint.fold.activeRunInputIds`, or a subsequent bot reply.
  */
 export function latestReadUserMessageId(lines: readonly LogLine[] | undefined): string | null {
+  return latestReadUserMessage(lines)?.messageId ?? null;
+}
+
+export interface ReadUserMessage {
+  readonly messageId: string;
+  /** When the person sent it (the accepting line's time); null when only a checkpoint knew the input. */
+  readonly sentAt: string | null;
+}
+
+/** The latest user message the bot has read (see `latestReadUserMessageId`), with the time it was sent. */
+export function latestReadUserMessage(lines: readonly LogLine[] | undefined): ReadUserMessage | null {
   if (!lines || lines.length === 0) return null;
-  const entries: Array<{ readonly inputId: string; readonly messageId: string; read: boolean }> = [];
-  const byInputId = new Map<string, { readonly inputId: string; readonly messageId: string; read: boolean }>();
+  type Entry = { readonly inputId: string; readonly messageId: string; sentAt: string | null; read: boolean };
+  const entries: Entry[] = [];
+  const byInputId = new Map<string, Entry>();
   const nonUserInputIds = new Set<string>();
   const preReadInputIds = new Set<string>();
 
-  const registerUser = (inputId: string, messageId: string, alreadyRead = false) => {
+  const registerUser = (inputId: string, messageId: string, alreadyRead = false, sentAt: string | null = null) => {
     const existing = byInputId.get(inputId);
     if (existing) {
       if (alreadyRead) existing.read = true;
+      existing.sentAt ??= sentAt;
       return existing;
     }
-    const entry = { inputId, messageId, read: alreadyRead || preReadInputIds.has(inputId) };
+    const entry: Entry = { inputId, messageId, sentAt, read: alreadyRead || preReadInputIds.has(inputId) };
     entries.push(entry);
     byInputId.set(inputId, entry);
     return entry;
@@ -184,7 +197,7 @@ export function latestReadUserMessageId(lines: readonly LogLine[] | undefined): 
       case "input.accepted": {
         if (line.from.kind === "user") {
           const messageId = line.clientRequestId ? userMessageIdForRequest(line.clientRequestId) : line.inputId;
-          registerUser(line.inputId, messageId);
+          registerUser(line.inputId, messageId, false, line.at);
         } else {
           nonUserInputIds.add(line.inputId);
         }
@@ -220,7 +233,7 @@ export function latestReadUserMessageId(lines: readonly LogLine[] | undefined): 
         if (line.item.type === "user_message") {
           if (line.item.createdBy === "agent" || line.item.createdBy === "system") break;
           const existing = byInputId.get(line.item.messageId);
-          if (!existing) registerUser(line.item.messageId, line.item.messageId);
+          if (!existing) registerUser(line.item.messageId, line.item.messageId, false, line.at);
         } else if (line.item.type === "assistant_message" && !line.item.streaming && line.item.text.trim().length > 0) {
           for (const entry of entries) entry.read = true;
         }
@@ -233,7 +246,7 @@ export function latestReadUserMessageId(lines: readonly LogLine[] | undefined): 
 
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i];
-    if (entry?.read) return entry.messageId;
+    if (entry?.read) return { messageId: entry.messageId, sentAt: entry.sentAt };
   }
   return null;
 }

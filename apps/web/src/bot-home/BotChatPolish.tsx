@@ -4,7 +4,7 @@
 import { useReducer, useState, type ReactNode } from "react";
 import type { BotResultWatermarkSeed } from "../host/botNotifyDedup.ts";
 import type { LogLine } from "../host/wire.ts";
-import { botAnswers, latestReadUserMessageId, replyExcerpt, withReplyQuote, type BotAnswer } from "./botChatText.ts";
+import { botAnswers, latestReadUserMessage, replyExcerpt, withReplyQuote, type BotAnswer } from "./botChatText.ts";
 import { initialUnread, unreadReducer, type UnreadAction, type UnreadState } from "./botChatUnread.ts";
 import { BotTimelineOverlay } from "./BotTimelineOverlay.tsx";
 import { BotActionChip, CloseGlyph, ReplyGlyph } from "./BotSvgChips.tsx";
@@ -15,6 +15,8 @@ export interface BotChatPolish {
   readonly threadId: string | null;
   readonly answers: readonly BotAnswer[];
   readonly latestReadUserMessageId: string | null;
+  /** When that message was sent, shown beside its Read receipt; null when the log does not say. */
+  readonly latestReadUserMessageSentAt: string | null;
   readonly reply: BotAnswer | null;
   readonly startReply: (answer: BotAnswer) => void;
   readonly cancelReply: () => void;
@@ -41,7 +43,7 @@ export function useBotChatPolish({ threadId, lines, resultSeed, caughtUp, focusC
   readonly focusComposer: () => void;
 }): BotChatPolish {
   const answers = botAnswers(lines, resultSeed);
-  const readUserMessageId = latestReadUserMessageId(lines);
+  const readUserMessage = latestReadUserMessage(lines);
   const keys = answers.map((answer) => answer.key);
   const [unread, dispatchUnread] = useReducer(unreadReducer, null, () => initialUnread(threadId, keys));
   // New answers are folded into the unread state as they render (React's "adjust state while rendering" pattern).
@@ -56,7 +58,8 @@ export function useBotChatPolish({ threadId, lines, resultSeed, caughtUp, focusC
   return {
     threadId,
     answers,
-    latestReadUserMessageId: readUserMessageId,
+    latestReadUserMessageId: readUserMessage?.messageId ?? null,
+    latestReadUserMessageSentAt: readUserMessage?.sentAt ?? null,
     reply,
     startReply: (answer) => {
       setView((v) => ({ ...v, replyKey: answer.key }));

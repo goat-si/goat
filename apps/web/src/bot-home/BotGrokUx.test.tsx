@@ -390,7 +390,9 @@ describe("BotChat Grok UX integration (multi-bubble grouping, long-bubble fold, 
     });
     await flush();
     const firstUser = host.querySelector<HTMLElement>('[data-timeline-row-kind="message"][data-message-role="user"][data-message-id="req:cr-1"]');
-    expect(firstUser?.querySelector('[data-bot-slot="read-receipt"]')?.textContent).toBe("읽음");
+    // The receipt carries the time the message was sent, as the mobile Bot chat does ("읽음 · 오전 9:00").
+    const sent = new Intl.DateTimeFormat("ko", { hour: "numeric", minute: "2-digit" }).format(new Date("2026-12-05T00:00:01Z"));
+    expect(firstUser?.querySelector('[data-bot-slot="read-receipt"]')?.textContent).toBe(`읽음 · ${sent}`);
     expect(host.querySelectorAll('[data-bot-slot="read-receipt"]')).toHaveLength(1);
     // And live footer shows bouncing thinking bubble (no coding working row)
     expect(host.querySelector('[data-timeline-row-kind="working"]')).toBeNull();

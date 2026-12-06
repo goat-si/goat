@@ -2751,6 +2751,7 @@
   "botHome.showMore": "Показать больше",
   "botHome.showLess": "Свернуть",
   "botHome.readReceipt": "Прочитано",
+  "botHome.readReceiptAt": "Прочитано · {time}",
   "botSidebar.search": "Поиск",
   "botSidebar.searchLabel": "Поиск и команды",
   "botSidebar.newBot": "Новый",

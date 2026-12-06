@@ -19,6 +19,7 @@ import {
   TableGlyph,
 } from "./BotSvgChips.tsx";
 import { useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
+import { useWebLocale } from "../i18n/index.ts";
 import type { BotChatPolish } from "./BotChatPolish.tsx";
 
 type SlotKind = "actions" | "meta-actions" | "fold" | "table" | "divider" | "read-receipt";
@@ -259,13 +260,25 @@ function placeSlots(
       userRow.dataset.messageId === latestReadId;
     if (isLatestRead && body) {
       const slot = existing ?? makeSlot("read-receipt");
-      if (body.lastElementChild !== slot) body.append(slot);
+      // Right under the bubble, above v1's hover row (time, copy, revert) that keeps its height while invisible.
+      const bubble = userBubble(body);
+      if (bubble) {
+        if (bubble.nextElementSibling !== slot) bubble.after(slot);
+      } else if (body.lastElementChild !== slot) body.append(slot);
       push("read-receipt", slot, null);
     } else {
       existing?.remove();
     }
   }
   return out;
+}
+
+/** v1's user bubble: the body child that carries the message's author heading (MessageAuthorHeading). */
+function userBubble(body: HTMLElement): HTMLElement | null {
+  for (const child of body.children) {
+    if (child instanceof HTMLElement && child.dataset.botSlot === undefined && child.querySelector(":scope > h3") !== null) return child;
+  }
+  return null;
 }
 
 function sameSlots(a: readonly SlotEntry[], b: readonly SlotEntry[]): boolean {
@@ -439,7 +452,7 @@ function SlotContent({
 }) {
   if (slot.kind === "table") return slot.table ? <CopyTableButton table={slot.table} copy={copy} /> : null;
   if (slot.kind === "divider") return <UnreadDivider copy={copy} />;
-  if (slot.kind === "read-receipt") return <span className="bot-read-receipt">{copy.readReceipt}</span>;
+  if (slot.kind === "read-receipt") return <ReadReceipt sentAt={polish.latestReadUserMessageSentAt} copy={copy} />;
   const answer = polish.answers.find((a) => a.key === slot.answerKey);
   if (!answer) return null;
   if (slot.kind === "fold") {
@@ -458,6 +471,14 @@ function SlotContent({
     );
   }
   return <MessageActions answer={answer} withCopy={slot.kind === "actions"} copy={copy} onReply={() => polish.startReply(answer)} />;
+}
+
+/** "Read · 3:12 AM" / "읽음 · 오전 3:12", as the mobile Bot chat shows it; just "Read" when the send time is unknown. */
+function ReadReceipt({ sentAt, copy }: { readonly sentAt: string | null; readonly copy: BotHomeCopy }) {
+  const locale = useWebLocale();
+  const date = sentAt === null ? null : new Date(sentAt);
+  const time = date === null || Number.isNaN(date.getTime()) ? null : new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(date);
+  return <span className="bot-read-receipt">{time === null ? copy.readReceipt : fill(copy.readReceiptAt, { time })}</span>;
 }
 
 function CopyTableButton({ table, copy }: { readonly table: HTMLTableElement; readonly copy: BotHomeCopy }) {
