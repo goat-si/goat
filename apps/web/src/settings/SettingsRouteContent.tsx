@@ -110,7 +110,7 @@ export function SettingsRouteContent({ ui, setUi, rail, renderTopBar, responsive
               />
             } />
         : ui.settingsPath === SETTINGS_ACCOUNT_PATH
-          ? <SettingsPage main={<AccountSettingsMain cloudAuthEnabled={false} onOpenMachines={() => setUi({ settingsPath: SETTINGS_MACHINES_PATH, settingsSearch: {} })} />} />
+          ? <SettingsPage main={<AccountSettingsMain cloudAuthEnabled={true} onOpenMachines={() => setUi({ settingsPath: SETTINGS_MACHINES_PATH, settingsSearch: {} })} onOpenFleetControlCenter={() => setUi({ mode: "fleet", fleetTab: "table" })} />} />
         : ui.settingsPath === SETTINGS_APPEARANCE_PATH
           ? <SettingsPage main={<AppearanceSettingsMain />} />
         : ui.settingsPath === SETTINGS_COMPUTER_USE_PATH
@@ -121,7 +121,7 @@ export function SettingsRouteContent({ ui, setUi, rail, renderTopBar, responsive
               setUi(botId ? { mode: "bots", botId, panelThreadId: null } : { mode: "threads", threadId });
             }} />} />
         : ui.settingsPath === SETTINGS_DEVICES_PATH
-          ? <SettingsPage main={<DevicesSettingsMain />} />
+          ? <SettingsPage main={<DevicesSettingsMain onOpenFleetControlCenter={() => setUi({ mode: "fleet", fleetTab: "devices" })} />} />
         : ui.settingsPath === SETTINGS_INTEGRATIONS_PATH
         ? <SettingsPage main={
             <V1Boundary data-settings-page="integrations" style={{ backgroundColor: "var(--background)", display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, overflow: "auto", paddingBlock: 28 }}>
@@ -143,6 +143,7 @@ export function SettingsRouteContent({ ui, setUi, rail, renderTopBar, responsive
                 hash={settingsHash}
                 subpage={ui.settingsSearch?.subpage === "home" || ui.settingsSearch?.subpage === "relay" ? ui.settingsSearch.subpage : undefined}
                 onSelect={(machine) => { setSettingsHash(""); setUi({ settingsSearch: { machine } }); }}
+                onOpenFleetControlCenter={() => setUi({ mode: "fleet", fleetTab: "table" })}
                 onSubpageChange={(subpage) => {
                   setSettingsHash(subpage ? `#${subpage}` : "");
                   setUi((s) => {

@@ -1,10 +1,20 @@
 import { HostErrorText } from "../i18n/HostErrorText";
 // Settings › Account (UX-P10-ACCOUNT): live local machine identity, linked machines & paired devices
-// summary from HostClient, honest Cloud sign-in planned state when cloud auth is not yet enabled,
+// summary from HostClient, live Cloud sign-in via /api/account/* when cloudAuthEnabled is true,
 // and full interactive account profile + inline AccountSignInSheet when a session is supplied.
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import type { FleetMachine } from "@goat2/contracts-rs";
 import { confirmDialog } from "@v1/surfaces";
+import {
+  beginCloudSignIn,
+  cancelCloudSignIn,
+  refreshCloudAccountStatus,
+  signOutCloudAccount,
+  submitCloudInviteRedeem,
+  toAccountSessionState,
+  toEarlyAccessSummary,
+  useCloudAccountStore,
+} from "../auth/cloudAccountClient.ts";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
 import type { FleetFeed } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
@@ -83,6 +93,7 @@ export interface AccountSettingsPageProps {
   readonly onContinueLocalOnly?: ((enabled: boolean) => Promise<void> | void) | undefined;
   readonly onRetry?: (() => Promise<void> | void) | undefined;
   readonly onOpenMachines?: (() => void) | undefined;
+  readonly onOpenFleetControlCenter?: (() => void) | undefined;
   readonly onOpenExternalUrl?: ((url: string) => void) | undefined;
   readonly earlyAccess?: EarlyAccessSummary | null | undefined;
   readonly onRedeemEarlyAccessCode?:
@@ -291,12 +302,15 @@ export function AccountSettingsMain({
   onContinueLocalOnly,
   onRetry,
   onOpenMachines,
+  onOpenFleetControlCenter,
   onOpenExternalUrl,
   earlyAccess,
   onRedeemEarlyAccessCode,
 }: AccountSettingsPageProps) {
   const webT = useWebT();
   const client = useOptionalHostClient();
+  const useLiveCloudAccount = cloudAuthEnabled && session === undefined;
+  const cloudAccount = useCloudAccountStore(useLiveCloudAccount);
   const { state: machineIdentity } = useMachineIdentity();
   const ownerIdentity =
     machineIdentity.status === "ready" && machineIdentity.identity.machineName != null ? machineIdentity.identity : null;
@@ -328,17 +342,46 @@ export function AccountSettingsMain({
     };
   }, [client, needPhonesFeed]);
 
+  const liveCloudSession = useLiveCloudAccount ? toAccountSessionState(cloudAccount) : undefined;
+  const resolvedEarlyAccess =
+    earlyAccess !== undefined
+      ? earlyAccess
+      : useLiveCloudAccount
+        ? toEarlyAccessSummary(cloudAccount.data?.earlyAccess ?? null)
+        : undefined;
+  const effectiveOnStartSignIn =
+    onStartSignIn ?? (useLiveCloudAccount ? () => beginCloudSignIn("google") : undefined);
+  const effectiveOnCancelSignIn = onCancelSignIn ?? (useLiveCloudAccount ? () => cancelCloudSignIn() : undefined);
+  const effectiveOnSignOut =
+    onSignOut ??
+    (useLiveCloudAccount
+      ? async () => {
+          await signOutCloudAccount();
+        }
+      : undefined);
+  const effectiveOnRetry =
+    onRetry ??
+    (useLiveCloudAccount
+      ? async () => {
+          await refreshCloudAccountStatus();
+        }
+      : undefined);
+  const effectiveOnRedeemEarlyAccessCode =
+    onRedeemEarlyAccessCode ?? (useLiveCloudAccount ? (code: string) => submitCloudInviteRedeem(code) : undefined);
+
   const hasLocalOnlyControl = onContinueLocalOnly !== undefined;
   const baseSession: EffectiveAccountState =
     session !== undefined
       ? session
-      : client !== null && connection === "connecting"
-        ? { status: "loading" }
-        : client !== null && connection === "closed"
-          ? { status: "disconnected" }
-          : cloudAuthEnabled
-            ? { status: "signed_out", localOnly: hasLocalOnlyControl && readLocalOnlyPreference() }
-            : { status: "planned" };
+      : liveCloudSession !== undefined
+        ? liveCloudSession
+        : client !== null && connection === "connecting"
+          ? { status: "loading" }
+          : client !== null && connection === "closed"
+            ? { status: "disconnected" }
+            : cloudAuthEnabled
+              ? { status: "signed_out", localOnly: hasLocalOnlyControl && readLocalOnlyPreference() }
+              : { status: "planned" };
 
   const baseScope =
     baseSession.status === "signing_in"
@@ -400,32 +443,32 @@ export function AccountSettingsMain({
   };
 
   const handleStartSignIn = () => {
-    if (!onStartSignIn) return;
+    if (!effectiveOnStartSignIn) return;
     const scopeAtStart = baseScope;
     void runAction("sign_in", async () => {
-      const flow = await onStartSignIn();
+      const flow = await effectiveOnStartSignIn();
       writeLocalOnlyPreference(false);
       if (mountedRef.current && isAccountSignInFlow(flow)) setScopedInlineFlow({ scope: scopeAtStart, flow });
     });
   };
   const handleCancelSignIn = () => {
     void runAction("cancel_sign_in", async () => {
-      await onCancelSignIn?.();
+      await effectiveOnCancelSignIn?.();
       if (mountedRef.current) setScopedInlineFlow(null);
     });
   };
   const handleSignOut = (displayName: string) => {
-    if (!onSignOut || busyAction !== null) return;
+    if (!effectiveOnSignOut || busyAction !== null) return;
     void runAction("sign_out", async () => {
       const confirmed = await confirmDialog(webT("settings.account.signOutConfirm", { name: displayName }), {
         variant: "destructive",
       });
       if (!confirmed || !mountedRef.current) return;
-      await onSignOut();
+      await effectiveOnSignOut();
     });
   };
   const handleRetry = () => {
-    if (onRetry) void runAction("retry", onRetry);
+    if (effectiveOnRetry) void runAction("retry", effectiveOnRetry);
   };
   const handleContinueLocalOnly = (enabled: boolean) => {
     if (!hasLocalOnlyControl) return;
@@ -465,16 +508,30 @@ export function AccountSettingsMain({
   const showEnableLocalInCard3 =
     hasLocalOnlyControl && !isLocalOnly && (effectiveSession.status === "signed_out" || effectiveSession.status === "unavailable");
   const showDisableLocalInCard3 = hasLocalOnlyControl && isLocalOnly;
-  const showSwitchToSignInInCard3 = isLocalOnly && onStartSignIn !== undefined;
+  const showSwitchToSignInInCard3 = isLocalOnly && effectiveOnStartSignIn !== undefined;
   const accountSectionTitle =
-    session === undefined ? webT("settings.account.cloudSignInSection") : webT("settings.account.profileSection");
+    session === undefined && liveCloudSession === undefined
+      ? webT("settings.account.cloudSignInSection")
+      : webT("settings.account.profileSection");
 
   return (
     <div data-settings-page="account" style={PAGE_SHELL}>
       <div style={PAGE_COLUMN}>
-        <header style={STACK_4}>
-          <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{webT("settings.account.title")}</h1>
-          <p style={{ ...text(13, MUTED), margin: 0 }}>{webT("settings.account.subtitle")}</p>
+        <header style={ROW_BETWEEN}>
+          <div style={STACK_4}>
+            <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{webT("settings.account.title")}</h1>
+            <p style={{ ...text(13, MUTED), margin: 0 }}>{webT("settings.account.subtitle")}</p>
+          </div>
+          {onOpenFleetControlCenter ? (
+            <button
+              type="button"
+              data-settings-open-fleet-control-center=""
+              onClick={onOpenFleetControlCenter}
+              style={SECONDARY_BUTTON}
+            >
+              {webT("fleet.openControlCenter")}
+            </button>
+          ) : null}
         </header>
 
         {/* Card 1: This machine — live local machine identity, linked machines & paired devices */}
@@ -601,7 +658,7 @@ export function AccountSettingsMain({
                     ) : null}
                   </div>
                 </div>
-                {onSignOut ? (
+                {effectiveOnSignOut ? (
                   <button
                     type="button"
                     data-account-sign-out=""
@@ -653,7 +710,7 @@ export function AccountSettingsMain({
               flow={effectiveSession.flow}
               busy={busyAction !== null}
               error={actionError}
-              onCancel={onCancelSignIn !== undefined || inlineFlow !== null ? handleCancelSignIn : undefined}
+              onCancel={effectiveOnCancelSignIn !== undefined || inlineFlow !== null ? handleCancelSignIn : undefined}
               onOpenExternalUrl={onOpenExternalUrl}
             />
           )}
@@ -669,9 +726,9 @@ export function AccountSettingsMain({
                   <HostErrorText message={effectiveSession.error} />
                 </div>
               ) : null}
-              {onStartSignIn || (hasLocalOnlyControl && !effectiveSession.localOnly) ? (
+              {effectiveOnStartSignIn || (hasLocalOnlyControl && !effectiveSession.localOnly) ? (
                 <div style={ACTION_ROW}>
-                  {onStartSignIn ? (
+                  {effectiveOnStartSignIn ? (
                     <button
                       type="button"
                       data-account-sign-in=""
@@ -726,7 +783,7 @@ export function AccountSettingsMain({
                   </div>
                 </div>
               ) : null}
-              {onRetry ? (
+              {effectiveOnRetry ? (
                 <div style={ACTION_ROW}>
                   <button
                     type="button"
@@ -778,8 +835,8 @@ export function AccountSettingsMain({
           ) : null}
         </section>
 
-        {earlyAccess !== undefined || onRedeemEarlyAccessCode !== undefined ? (
-          <EarlyAccessRedeemCard earlyAccess={earlyAccess} onRedeemCode={onRedeemEarlyAccessCode} />
+        {resolvedEarlyAccess !== undefined || effectiveOnRedeemEarlyAccessCode !== undefined ? (
+          <EarlyAccessRedeemCard earlyAccess={resolvedEarlyAccess} onRedeemCode={effectiveOnRedeemEarlyAccessCode} />
         ) : null}
 
         {/* Card 3: Local-Only Mode (shown only when caller/host supports toggling local-only mode) */}

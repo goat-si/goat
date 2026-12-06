@@ -1586,8 +1586,8 @@ export declare const previewAnnotations: {
   readonly summary: (message: string) => string;
 };
 
-/** Fleet: the header, Table | Analysis tabs, FleetGraph and the Machines table, over the host's fleet feed. */
-export type V1FleetTab = "table" | "analysis";
+/** Fleet: the header, Table | Devices | Routing | Analysis tabs, FleetGraph and the Machines table, over the host's fleet feed. */
+export type V1FleetTab = "table" | "devices" | "routing" | "analysis";
 export declare const V1FleetScreen: ComponentType<{
   readonly snapshot: import("@goat2/contracts-rs").FleetSnapshot | null;
   readonly unavailable: string | null;
@@ -1611,8 +1611,16 @@ export declare const V1FleetScreen: ComponentType<{
   readonly onOpenControlPlaneDetails?: (() => void) | undefined;
   /** The host's security alerts (identity alerts), drawn above the graph and under the Analysis header. */
   readonly alerts?: ReactNode;
-  /** Drawn beside the Table | Analysis tabs (Add a machine). */
+  /** Drawn beside the tabs (Add a machine). */
   readonly headerAction?: ReactNode;
+  /** Compact full-width hairline Control Band beneath the Fleet header. */
+  readonly controlBand?: ReactNode;
+  /** Devices tab panel content (Physical iOS/Android + Paired Mobile Devices). */
+  readonly devicesPanel?: ReactNode;
+  /** Routing tab panel content (Tailscale Proxy Routing + Runtime Tiers). */
+  readonly routingPanel?: ReactNode;
+  /** Compact non-table bottom strip beneath FleetMachinesTable. */
+  readonly tableFooter?: ReactNode;
 }>;
 /** The Machines sidebar beside Fleet: search, Overview, This machine, Your machines, Machine settings…. */
 /** v1's QR renderer (components/ui/qr-code.tsx, vendored Nayuki encoder): Settings › Machines' Pair a device. */
@@ -1624,6 +1632,8 @@ export declare const V1FleetSidebar: ComponentType<{
   readonly selectedMachineId: string | null;
   readonly onSelectMachine: (machineId: string | null) => void;
   readonly onOpenSettings: () => void;
+  readonly onOpenDevices?: (() => void) | undefined;
+  readonly devicesActive?: boolean | undefined;
 }>;
 
 /** P6-U (#6E) + Wave A-3: Live Usage Dashboard over GOAT 2 W4-1 ProviderUsage + the local CLI usage ledger (the only source of token/cost totals; cards only name the GOAT threads behind CLI sessions). */

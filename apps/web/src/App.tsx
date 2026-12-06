@@ -90,6 +90,9 @@ import { hasChunkReloadGuard, LazyRouteBoundary, LazyRouteLoaded, workspaceRecov
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
 import { DevImportOfferBanner } from "./onboarding/DevImportOfferBanner.tsx";
 import { FirstRunIdentityGate } from "./onboarding/FirstRunIdentityGate.tsx";
+import { CloudAuthGate } from "./auth/CloudAuthGate.tsx";
+import { configureCloudAccountFakeScene, isAuthGateFakeScene } from "./auth/cloudAccountClient.ts";
+import { configureFleetRuntimeFakeMode } from "./fleet/fleetRuntimeClient.ts";
 import { CodeJoinGate } from "./onboarding/CodeJoinGate.tsx";
 import { CodeJoinDock } from "./onboarding/CodeJoinDock.tsx";
 import { useRemoteReadSync } from "./threads/useRemoteReadSync.ts";
@@ -118,6 +121,10 @@ const railCount = (r: BotRowData) => (r.card ? cardNeedsYouCount(r.card) : r.sta
 
 export function App({ ui: store, scene }: { ui: UiStore; scene: string | null }) {
   useDesktopStrings();
+  if (isAuthGateFakeScene(scene)) {
+    configureCloudAccountFakeScene(scene);
+    configureFleetRuntimeFakeMode(scene === "fleet-unified");
+  }
   if (scene === "2D0-1") return <div style={{ height: "100%", overflow: "auto" }}><FaceGallery renderFace={(face, size, state) => <GalleryFace face={face} size={size} state={state} />} /></div>;
   // The inbox bridge stays mounted in every mode: the rail count and the inbox read it (gap G6).
   // Thread notifications run in every mode too (P5-N; v1 starts them at app start).
@@ -953,6 +960,9 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}<ConfirmUpdateWorkspace /></RootErrorBoundary>
         : <LazyRouteBoundary route={recoveryRoute}>{screen}<LazyRouteLoaded route={recoveryRoute} /><ConfirmUpdateWorkspace /></LazyRouteBoundary>}
       {!scene ? <DevImportOfferBanner /> : null}
+      {(!client.getSnapshot().demo && !scene) || scene === "auth-gate" || scene === "auth-gate-device" || scene === "auth-gate-waitlist" ? (
+        <CloudAuthGate forceVisible={scene === "auth-gate" || scene === "auth-gate-device" || scene === "auth-gate-waitlist"} />
+      ) : null}
       {!scene ? <FirstRunIdentityGate onHome={openGoatHome} /> : null}
       {!scene ? <CodeJoinGate /> : null}
       {!scene ? <CodeJoinDock /> : null}

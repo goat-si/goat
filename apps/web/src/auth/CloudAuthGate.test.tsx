@@ -1,0 +1,350 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setWebLocaleForTest } from "../i18n/index.ts";
+import {
+  __resetCloudAccountStoreForTests,
+  buildFakeAccountSnapshot,
+  completeCloudAccountLogin,
+  fetchCloudAccountStatus,
+  isAuthGateFakeScene,
+  logoutCloudAccount,
+  parseCloudAccountStatus,
+  redeemCloudInviteCode,
+  startCloudAccountLogin,
+  toAccountSessionState,
+  toEarlyAccessSummary,
+  type CloudAccountStoreSnapshot,
+} from "./cloudAccountClient.ts";
+import { CloudAuthGate, type CloudAuthGateProps } from "./CloudAuthGate.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+const cleanups: Array<() => void> = [];
+
+beforeEach(() => {
+  __resetCloudAccountStoreForTests();
+  setWebLocaleForTest("en");
+});
+
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+  __resetCloudAccountStoreForTests();
+  document.body.innerHTML = "";
+  document.documentElement.lang = "en";
+  setWebLocaleForTest(null);
+  vi.restoreAllMocks();
+});
+
+function mountGate(props: CloudAuthGateProps = {}): {
+  readonly container: HTMLDivElement;
+  readonly rerender: (next: CloudAuthGateProps) => void;
+} {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root: Root = createRoot(container);
+  cleanups.push(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+  act(() => {
+    root.render(<CloudAuthGate {...props} />);
+  });
+  return {
+    container,
+    rerender: (next) => {
+      act(() => {
+        root.render(<CloudAuthGate {...next} />);
+      });
+    },
+  };
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+describe("cloudAccountClient contract parsing & HTTP client", () => {
+  it("recognizes all 4 deterministic fake scenes and enforces allowProxy=false", () => {
+    expect(isAuthGateFakeScene("auth-gate")).toBe(true);
+    expect(isAuthGateFakeScene("auth-gate-device")).toBe(true);
+    expect(isAuthGateFakeScene("auth-gate-waitlist")).toBe(true);
+    expect(isAuthGateFakeScene("fleet-unified")).toBe(true);
+    expect(isAuthGateFakeScene("fleet")).toBe(false);
+    expect(isAuthGateFakeScene(null)).toBe(false);
+
+    const parsed = parseCloudAccountStatus({
+      authenticated: true,
+      authGateRequired: false,
+      status: "signed_in",
+      loginUrl: "https://auth.trygoat.ai",
+      providers: { google: "enabled", github: "disabled" },
+      account: {
+        accountId: "acct_123",
+        email: "owner@example.com",
+        displayName: "Fleet Owner",
+        provider: "google",
+      },
+      earlyAccess: {
+        status: "earlyAccess",
+        relayAllowed: true,
+        tier: "pro",
+        hostsUsed: 2,
+        maxHosts: 15,
+        phonesUsed: 1,
+        maxPhones: 5,
+        allowProxy: true, // must be forced false client-side too
+        monthlyCapBytes: 1_000_000_000,
+      },
+    });
+    expect(parsed).not.toBeNull();
+    expect(parsed?.authenticated).toBe(true);
+    expect(parsed?.earlyAccess?.allowProxy).toBe(false);
+    expect(parsed?.providers).toEqual({ google: "enabled", github: "disabled" });
+  });
+
+  it("maps CloudAccountStoreSnapshot cleanly to AccountSessionState and EarlyAccessSummary", () => {
+    const unified = buildFakeAccountSnapshot("fleet-unified");
+    const session = toAccountSessionState(unified);
+    expect(session?.status).toBe("signed_in");
+    if (session?.status === "signed_in") {
+      expect(session.profile.email).toBe("jun@lidgeai.com");
+      expect(session.profile.plan?.name).toBe("Ultra");
+    }
+    const ea = toEarlyAccessSummary(unified.data?.earlyAccess ?? null);
+    expect(ea?.tier).toBe("ultra");
+    expect(ea?.relayAllowed).toBe(true);
+    expect(ea?.allowProxy).toBe(false);
+  });
+
+  it("calls /api/account/{status,login,login/complete,redeem,logout} with Authorization header", async () => {
+    const calls: Array<{ url: string; method: string; auth: string | null; body: string | null }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const headers = new Headers(init?.headers);
+      calls.push({
+        url,
+        method: init?.method ?? "GET",
+        auth: headers.get("Authorization"),
+        body: typeof init?.body === "string" ? init.body : null,
+      });
+      if (url.endsWith("/api/account/status")) {
+        return jsonResponse({
+          authenticated: false,
+          authGateRequired: true,
+          status: "anonymous",
+          loginUrl: "https://auth.trygoat.ai",
+          providers: { google: "enabled", github: "disabled" },
+          account: null,
+          earlyAccess: null,
+        });
+      }
+      if (url.endsWith("/api/account/login")) {
+        return jsonResponse({
+          provider: "google",
+          deviceCode: "dev_abc",
+          userCode: "WXYZ-1234",
+          verificationUri: "https://auth.trygoat.ai/device",
+          expiresAtMs: Date.now() + 600_000,
+          intervalSec: 5,
+        });
+      }
+      if (url.endsWith("/api/account/login/complete")) {
+        return jsonResponse({
+          authenticated: true,
+          authGateRequired: false,
+          status: "signed_in",
+          loginUrl: "https://auth.trygoat.ai",
+          providers: { google: "enabled", github: "disabled" },
+          account: {
+            accountId: "acct_1",
+            email: "jun@trygoat.ai",
+            displayName: "Jun",
+            provider: "google",
+          },
+          earlyAccess: {
+            status: "waitlist",
+            relayAllowed: false,
+            tier: "waitlist",
+            hostsUsed: 0,
+            maxHosts: 0,
+            phonesUsed: 0,
+            maxPhones: 0,
+            allowProxy: false,
+            monthlyCapBytes: 0,
+          },
+        });
+      }
+      if (url.endsWith("/api/account/redeem")) {
+        return jsonResponse({
+          earlyAccess: {
+            status: "earlyAccess",
+            relayAllowed: true,
+            tier: "pro",
+            hostsUsed: 1,
+            maxHosts: 15,
+            phonesUsed: 0,
+            maxPhones: 5,
+            allowProxy: false,
+            monthlyCapBytes: 1_000_000_000,
+          },
+          message: "Redeemed",
+        });
+      }
+      return jsonResponse({
+        authenticated: false,
+        authGateRequired: true,
+        status: "anonymous",
+        loginUrl: "https://auth.trygoat.ai",
+        providers: { google: "enabled", github: "disabled" },
+        account: null,
+        earlyAccess: null,
+      });
+    });
+
+    const cfg = { baseUrl: "http://127.0.0.1:4193", token: "secret-tok" };
+    const status = await fetchCloudAccountStatus(cfg, fetchMock);
+    expect(status.authGateRequired).toBe(true);
+
+    const login = await startCloudAccountLogin(cfg, "google", undefined, fetchMock);
+    expect(login.userCode).toBe("WXYZ-1234");
+
+    const completed = await completeCloudAccountLogin(
+      cfg,
+      { provider: "google", deviceCode: "dev_abc" },
+      fetchMock,
+    );
+    expect(completed?.authenticated).toBe(true);
+
+    const redeemed = await redeemCloudInviteCode(cfg, "GOAT-ABCD-1234", undefined, fetchMock);
+    expect(redeemed.earlyAccess?.tier).toBe("pro");
+    expect(redeemed.earlyAccess?.allowProxy).toBe(false);
+
+    const loggedOut = await logoutCloudAccount(cfg, fetchMock);
+    expect(loggedOut.authenticated).toBe(false);
+
+    expect(calls.every((c) => c.auth === "Bearer secret-tok")).toBe(true);
+    expect(calls.map((c) => `${c.method} ${new URL(c.url).pathname}`)).toEqual([
+      "GET /api/account/status",
+      "POST /api/account/login",
+      "POST /api/account/login/complete",
+      "POST /api/account/redeem",
+      "POST /api/account/logout",
+    ]);
+  });
+});
+
+describe("CloudAuthGate component", () => {
+  it("renders unauthenticated sign-in gate with Google primary and GitHub disabled caption", () => {
+    const snap = buildFakeAccountSnapshot("auth-gate");
+    const { container } = mountGate({ snapshotOverride: snap });
+
+    expect(container.querySelector("[data-cloud-auth-gate]")).not.toBeNull();
+    expect(container.textContent).toContain("Sign in to GOAT 2");
+    const googleBtn = container.querySelector<HTMLButtonElement>("[data-auth-gate-google]");
+    const githubBtn = container.querySelector<HTMLButtonElement>("[data-auth-gate-github]");
+    expect(googleBtn).not.toBeNull();
+    expect(googleBtn?.disabled).toBe(false);
+    expect(githubBtn).not.toBeNull();
+    expect(githubBtn?.disabled).toBe(true);
+    expect(container.textContent).toContain("GitHub sign-in is not enabled on this server yet.");
+  });
+
+  it("renders inline device code, timer, safe browser open, and expired regeneration state", () => {
+    const opened: string[] = [];
+    const deviceSnap = buildFakeAccountSnapshot("auth-gate-device");
+    const { container, rerender } = mountGate({
+      snapshotOverride: deviceSnap,
+      onOpenExternalUrl: (url) => opened.push(url),
+    });
+
+    expect(container.querySelector("[data-auth-gate-user-code]")?.textContent).toBe("8HZE-9X0V");
+    expect(container.querySelector('[role="timer"]')?.textContent).toContain("Expires in");
+
+    const openBtn = container.querySelector<HTMLButtonElement>("[data-auth-gate-open-browser]");
+    expect(openBtn).not.toBeNull();
+    act(() => {
+      openBtn?.click();
+    });
+    expect(opened).toEqual(["https://auth.trygoat.ai/device?code=8HZE-9X0V"]);
+
+    // Expired code state shows regeneration affordance cleanly
+    const expiredSnap: CloudAccountStoreSnapshot = {
+      ...deviceSnap,
+      loginExpired: true,
+    };
+    rerender({ snapshotOverride: expiredSnap });
+    expect(container.textContent).toContain("Code expired");
+    expect(container.querySelector("[data-auth-gate-regenerate]")).not.toBeNull();
+  });
+
+  it("renders waitlist invite redemption gate and preserves input on invalid format", () => {
+    const waitlistSnap = buildFakeAccountSnapshot("auth-gate-waitlist");
+    const { container } = mountGate({ snapshotOverride: waitlistSnap });
+
+    expect(container.textContent).toContain("Early access required");
+    const input = container.querySelector<HTMLInputElement>("[data-auth-gate-invite-input]");
+    const form = container.querySelector<HTMLFormElement>("form");
+    expect(input).not.toBeNull();
+    expect(form).not.toBeNull();
+
+    // Submit invalid format -> preserves value and shows validation alert
+    act(() => {
+      if (input) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+        setter?.call(input, "BAD-CODE");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    });
+    act(() => {
+      form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(input?.value).toBe("BAD-CODE");
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+  });
+
+  it("renders offline/host-error recovery panel with retry and host details disclosure", () => {
+    const errorSnap: CloudAccountStoreSnapshot = {
+      phase: "error",
+      data: null,
+      error: "Connection refused on 127.0.0.1:4193",
+      pendingLogin: null,
+      loginExpired: false,
+      loginError: null,
+      busyAction: null,
+      nowMs: Date.now(),
+      fakeMode: null,
+    };
+    const { container } = mountGate({ snapshotOverride: errorSnap, forceVisible: true });
+
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+    expect(container.querySelector("[data-auth-gate-retry]")).not.toBeNull();
+    const detailsBtn = container.querySelector<HTMLButtonElement>('button[aria-expanded]');
+    expect(detailsBtn).not.toBeNull();
+    expect(container.textContent).not.toContain("Connection refused");
+    act(() => {
+      detailsBtn?.click();
+    });
+    expect(container.textContent).toContain("Connection refused");
+  });
+
+  it("renders nothing when already authenticated with an active non-waitlist tier", () => {
+    const readySnap = buildFakeAccountSnapshot("fleet-unified");
+    const { container } = mountGate({ snapshotOverride: readySnap });
+    expect(container.querySelector("[data-cloud-auth-gate]")).toBeNull();
+    expect(container.innerHTML).toBe("");
+  });
+
+  it("localizes cleanly in Korean with zero em-dashes", () => {
+    setWebLocaleForTest("ko");
+    const snap = buildFakeAccountSnapshot("auth-gate");
+    const { container } = mountGate({ snapshotOverride: snap });
+    expect(container.textContent).toContain("GOAT 2에 로그인");
+    expect(container.textContent).toContain("Google로 계속");
+    expect(container.textContent).not.toContain("—");
+  });
+});

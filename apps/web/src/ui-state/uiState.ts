@@ -11,8 +11,8 @@ import {
 
 export interface UiState {
   mode: "bots" | "threads" | "settings" | "inbox" | "fleet" | "usage" | "routines" | "pulls";
-  /** Fleet's tab (Paper M7 Table, M7a Analysis); Table by default. */
-  fleetTab?: "table" | "analysis";
+  /** Fleet's tab (Table, Devices, Routing, Analysis); Table by default. */
+  fleetTab?: "table" | "devices" | "routing" | "analysis";
   botId: string;
   sidebarOpen: boolean;
   panelOpen: boolean;
