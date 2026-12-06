@@ -30,13 +30,19 @@ import { AppText as Text } from "./ui/AppText";
 import { Sheet } from "./ui/Sheet";
 import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
 import { getMobileTerminalTheme } from "../features/terminal/terminalTheme";
+import { useSafeGT } from "../i18n/safeGT";
 
-function ContextField(props: { label: string; value: string | null | undefined; code?: boolean }) {
+function ContextField(props: {
+  label: string;
+  value: string | null | undefined;
+  code?: boolean;
+  codeKind?: "html" | "styles";
+}) {
   if (!props.value) return null;
   return (
     <View className="gap-1">
       <Text className="text-xs text-foreground-muted">{props.label}</Text>
-      {props.code && (props.label === "HTML" || props.label === "Styles") ? (
+      {props.code && props.codeKind ? (
         <View
           className="overflow-hidden rounded-xl border border-border"
           style={{ height: Math.min(260, Math.max(100, props.value.split("\n").length * 22 + 36)) }}
@@ -44,7 +50,7 @@ function ContextField(props: { label: string; value: string | null | undefined; 
           <SourceFileSurface
             embedded
             contents={props.value}
-            path={props.label === "HTML" ? "element.html" : "styles.css"}
+            path={props.codeKind === "html" ? "element.html" : "styles.css"}
           />
         </View>
       ) : (
@@ -61,6 +67,7 @@ function ContextField(props: { label: string; value: string | null | undefined; 
 }
 
 function ContextSource(props: { source: ElementContextSource | null }) {
+  const gt = useSafeGT();
   const source = props.source;
   if (!source) return null;
   const location = source.fileName
@@ -68,7 +75,7 @@ function ContextSource(props: { source: ElementContextSource | null }) {
     : null;
   return (
     <ContextField
-      label="Source"
+      label={gt("Source")}
       value={[source.functionName, location].filter(Boolean).join("\n")}
       code
     />

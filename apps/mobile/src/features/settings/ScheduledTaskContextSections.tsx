@@ -17,12 +17,24 @@ import {
   withProject,
   withThreadMode,
 } from "./scheduledTaskDraft";
+import { type SafeGTFn, useSafeGT } from "../../i18n/safeGT";
 
-const THREAD_MODE_LABELS: Record<ScheduledTaskThreadMode, string> = {
-  new_thread: "New thread each run",
-  continue: "One thread, same conversation",
-  fresh_session: "One thread, fresh session",
-};
+const THREAD_MODES: readonly ScheduledTaskThreadMode[] = [
+  "new_thread",
+  "continue",
+  "fresh_session",
+];
+
+function threadModeLabel(gt: SafeGTFn, mode: ScheduledTaskThreadMode): string {
+  switch (mode) {
+    case "new_thread":
+      return gt("New thread each run");
+    case "continue":
+      return gt("One thread, same conversation");
+    case "fresh_session":
+      return gt("One thread, fresh session");
+  }
+}
 
 function PickerRow(props: {
   readonly label: string;
@@ -84,30 +96,32 @@ export function ScheduledTaskContextSections({
   readonly onPickModel: () => void;
   readonly onPickBranch: () => void;
 }) {
+  const gt = useSafeGT();
   if (draft.task?.goatBotRoutine === true)
     return (
-      <SettingsSection title="GOAT Bot">
+      <SettingsSection title={gt("GOAT Bot")}>
         <View className="min-h-14 flex-row items-center gap-3 px-4 py-3">
-          <Text className="text-lg text-foreground">Model</Text>
+          <Text className="text-lg text-foreground">{gt("Model")}</Text>
           <Text className="min-w-0 flex-1 text-right text-base text-foreground-muted">
-            {"GOAT Bot's model"}
+            {gt("GOAT Bot's model")}
           </Text>
         </View>
         <Text className="border-t border-border-subtle px-4 py-3 text-sm text-foreground-muted">
-          This routine sends its prompt to GOAT Bot. GOAT Bot answers with its own model settings,
-          so a model chosen here would not be used.
+          {gt(
+            "This routine sends its prompt to GOAT Bot. GOAT Bot answers with its own model settings, so a model chosen here would not be used.",
+          )}
         </Text>
       </SettingsSection>
     );
   const modelOptions = buildModelOptions(config, null, undefined, draft.projectId);
   return (
     <>
-      <SettingsSection title="Context">
+      <SettingsSection title={gt("Context")}>
         <SelectRow
-          label="Project"
+          label={gt("Project")}
           value={
             projects.find((project) => project.id === draft.projectId)?.title ??
-            (projects.length ? "Choose project" : "No projects available")
+            (projects.length ? gt("Choose project") : gt("No projects available"))
           }
           actions={projects.map((project) => ({
             id: project.id,
@@ -147,7 +161,7 @@ export function ScheduledTaskContextSections({
           }}
         />
         <PickerRow
-          label="Model"
+          label={gt("Model")}
           borderTop
           value={
             modelOptions.find(
@@ -156,7 +170,7 @@ export function ScheduledTaskContextSections({
                 option.selection.model === draft.modelSelection?.model,
             )?.label ??
             draft.modelSelection?.model ??
-            (modelOptions.length ? "Choose model" : "No models available")
+            (modelOptions.length ? gt("Choose model") : gt("No models available"))
           }
           onPress={onPickModel}
           disabled={locked}
@@ -165,27 +179,31 @@ export function ScheduledTaskContextSections({
 
       {config?.environment?.capabilities?.scheduledTaskThreadModes === true ? (
         <SettingsSection
-          title="Destination"
+          title={gt("Destination")}
           footer={
             draft.threadMode === "new_thread"
-              ? "Each run starts a new thread."
+              ? gt("Each run starts a new thread.")
               : keepsThread(draft)
-                ? (draft.threadMode === "continue"
-                    ? "Each run continues this conversation."
-                    : "Each run starts a fresh session in this thread, without earlier runs' context.") +
-                  " Deleting the thread also deletes this task."
-                : (draft.threadMode === "continue"
-                    ? "Runs continue one conversation."
-                    : "Runs share one thread, each in a fresh session without earlier runs' context.") +
-                  " The first run starts the thread. Deleting it also deletes this task."
+                ? draft.threadMode === "continue"
+                  ? gt("Each run continues this conversation. Deleting the thread also deletes this task.")
+                  : gt(
+                      "Each run starts a fresh session in this thread, without earlier runs' context. Deleting the thread also deletes this task.",
+                    )
+                : draft.threadMode === "continue"
+                  ? gt(
+                      "Runs continue one conversation. The first run starts the thread. Deleting it also deletes this task.",
+                    )
+                  : gt(
+                      "Runs share one thread, each in a fresh session without earlier runs' context. The first run starts the thread. Deleting it also deletes this task.",
+                    )
           }
         >
           <SelectRow
-            label="Runs go to"
-            value={THREAD_MODE_LABELS[draft.threadMode]}
-            actions={(Object.keys(THREAD_MODE_LABELS) as ScheduledTaskThreadMode[]).map((mode) => ({
+            label={gt("Runs go to")}
+            value={threadModeLabel(gt, draft.threadMode)}
+            actions={THREAD_MODES.map((mode) => ({
               id: mode,
-              title: THREAD_MODE_LABELS[mode],
+              title: threadModeLabel(gt, mode),
               state: draft.threadMode === mode ? "on" : undefined,
             }))}
             onSelect={(id) => {
@@ -196,30 +214,30 @@ export function ScheduledTaskContextSections({
         </SettingsSection>
       ) : null}
 
-      <SettingsSection title="Workspace">
+      <SettingsSection title={gt("Workspace")}>
         <SelectRow
-          label="Run in"
+          label={gt("Run in")}
           value={
             draft.workspace === "worktree"
-              ? "New worktree"
+              ? gt("New worktree")
               : draft.workspace === "root"
-                ? "Project checkout"
-                : "Specific checkout"
+                ? gt("Project checkout")
+                : gt("Specific checkout")
           }
           actions={[
             {
               id: "worktree",
-              title: "New worktree",
+              title: gt("New worktree"),
               state: draft.workspace === "worktree" ? "on" : undefined,
             },
             {
               id: "root",
-              title: "Project checkout",
+              title: gt("Project checkout"),
               state: draft.workspace === "root" ? "on" : undefined,
             },
             {
               id: "existing_worktree",
-              title: "Specific checkout",
+              title: gt("Specific checkout"),
               state: draft.workspace === "existing_worktree" ? "on" : undefined,
             },
           ]}
@@ -230,7 +248,7 @@ export function ScheduledTaskContextSections({
         />
         {draft.workspace === "worktree" ? (
           <PickerRow
-            label="Base branch"
+            label={gt("Base branch")}
             value={resolveNewTaskBranchLabel({
               branchName: baseBranch,
               startFromOrigin: draft.startFromOrigin,
@@ -243,7 +261,7 @@ export function ScheduledTaskContextSections({
         ) : null}
         {draft.workspace === "existing_worktree" ? (
           <FormField
-            label="Checkout path"
+            label={gt("Checkout path")}
             disabled={saving}
             value={draft.checkoutPath}
             borderTop

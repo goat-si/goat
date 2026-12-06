@@ -12,8 +12,10 @@ import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { planClaudeAccount } from "./claude-account-plan";
 import type { SettingsTarget } from "./settings-environment-filter";
+import { useSafeGT } from "../../i18n/safeGT";
 
 export function AddClaudeAccount({ environment }: { readonly environment: SettingsTarget }) {
+  const gt = useSafeGT();
   const environmentId = environment.environmentId;
   const permitted = useAtomValue(
     serverEnvironment.mutateProviderInstance.permissionAtom(environmentId),
@@ -59,7 +61,7 @@ export function AddClaudeAccount({ environment }: { readonly environment: Settin
         if (saved._tag === "Failure") {
           const failure = squashAtomCommandFailure(saved);
           setError(
-            failure instanceof Error ? failure.message : "Could not add the Claude account.",
+            failure instanceof Error ? failure.message : gt("Could not add the Claude account."),
           );
           return;
         }
@@ -76,21 +78,22 @@ export function AddClaudeAccount({ environment }: { readonly environment: Settin
     return (
       <ListActionRow
         icon="plus"
-        label="Add Claude account"
-        description="Use a Claude config folder already signed in on this environment."
+        label={gt("Add Claude account")}
+        description={gt("Use a Claude config folder already signed in on this environment.")}
         disabled={!enabled}
         onPress={() => setAdding(true)}
       />
     );
   return (
     <View className="gap-2 px-4 py-3">
-      <Text
-        textRole="footnote"
-        className="text-foreground-muted"
-      >{`Enter a Claude config folder on ${environment.label} that is already signed in.`}</Text>
+      <Text textRole="footnote" className="text-foreground-muted">
+        {gt("Enter a Claude config folder on {environment} that is already signed in.", {
+          environment: environment.label,
+        })}
+      </Text>
       <TextInput
-        accessibilityLabel="Account name"
-        placeholder="Name, e.g. Work"
+        accessibilityLabel={gt("Account name")}
+        placeholder={gt("Name, e.g. Work")}
         value={name}
         onChangeText={setName}
         editable={!pending}
@@ -98,8 +101,8 @@ export function AddClaudeAccount({ environment }: { readonly environment: Settin
         className="rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground"
       />
       <TextInput
-        accessibilityLabel="Claude config folder"
-        placeholder="Config folder, e.g. ~/.claude-work"
+        accessibilityLabel={gt("Claude config folder")}
+        placeholder={gt("Config folder, e.g. ~/.claude-work")}
         value={directory}
         onChangeText={setDirectory}
         editable={!pending}
@@ -115,13 +118,13 @@ export function AddClaudeAccount({ environment }: { readonly environment: Settin
       <View className="flex-row justify-end gap-2">
         <ControlPill
           variant="pill"
-          label="Cancel"
+          label={gt("Cancel")}
           disabled={pending}
           onPress={() => setAdding(false)}
         />
         <ControlPill
           variant="primary"
-          label="Add"
+          label={gt("Add")}
           disabled={!enabled || pending}
           onPress={() => void save()}
         />

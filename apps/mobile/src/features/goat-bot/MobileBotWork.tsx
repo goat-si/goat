@@ -58,6 +58,7 @@ import { useMobileTaskScreen } from "./useMobileTaskScreen";
 import type { MobileTaskApprovalObservation } from "./useMobileBotTaskLookup";
 import { MobileTaskHeader } from "./MobileTaskHeader";
 import { GOAT_BOT_NEW_ROUTINE_DRAFT } from "./goatBotDraftRequests";
+import { useSafeGT } from "../../i18n/safeGT";
 import { MobileBotRoutines } from "./MobileBotRoutines";
 import { MobileBotActionChip } from "./MobileBotSvgChips";
 import type { MobileBotHomeFocus } from "./useGoatBotEventTargets";
@@ -147,6 +148,7 @@ export function MobileBotWork(props: {
   const home = useMobileGoatBotHomeMode();
   const chips = props.taskChips ?? NO_TASK_CHIPS;
   // The sheet reaches the bottom of the screen; its last entry clears the home indicator.
+  const gt = useSafeGT();
   const insets = useSafeAreaInsets();
   const bottomInset = insets.bottom + 24;
   // Android draws the sheet edge to edge, so Close starts below the status bar.
@@ -628,6 +630,7 @@ export function MobileBotWork(props: {
       if (listData !== null || (props.chatTasks ?? []).length > 0) {
         homeItems.push(
           ...mobileBotTaskListItems({
+            gt,
             botName,
             chips,
             ticking: open && (props.seen ?? props.visible) && peekEntry === null,

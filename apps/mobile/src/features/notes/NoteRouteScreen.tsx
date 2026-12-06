@@ -40,6 +40,18 @@ import {
   useNotesOutbox,
   useNoteDraftAccess,
 } from "./notes-state";
+import { type SafeGTFn, useSafeGT } from "../../i18n/safeGT";
+
+function noteStatusLabel(gt: SafeGTFn, status: NoteStatus): string {
+  switch (status) {
+    case "idea":
+      return gt("idea");
+    case "doing":
+      return gt("doing");
+    case "done":
+      return gt("done");
+  }
+}
 
 type NoteParams = { environmentId: string; path: string; create?: boolean };
 export function NoteRouteScreen({ route }: StaticScreenProps<NoteParams>) {
@@ -52,6 +64,7 @@ export function NoteRouteScreen({ route }: StaticScreenProps<NoteParams>) {
 }
 
 function NoteContent(props: NoteParams) {
+  const gt = useSafeGT();
   const environmentId = EnvironmentId.make(props.environmentId);
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -113,14 +126,18 @@ function NoteContent(props: NoteParams) {
   const editorHolding = editorPending && liveUnavailable === null;
   usePreventRemove(dirty || saving || editorHolding, ({ data }) => {
     if (saving) return;
-    Alert.alert("Unsaved note", "Save your edits on this phone before leaving, or discard them.", [
-      { text: "Keep editing", style: "cancel" },
-      {
-        text: "Discard edits",
-        style: "destructive",
-        onPress: () => navigation.dispatch(data.action),
-      },
-    ]);
+    Alert.alert(
+      gt("Unsaved note"),
+      gt("Save your edits on this phone before leaving, or discard them."),
+      [
+        { text: gt("Keep editing"), style: "cancel" },
+        {
+          text: gt("Discard edits"),
+          style: "destructive",
+          onPress: () => navigation.dispatch(data.action),
+        },
+      ],
+    );
   });
   useEffect(() => {
     let active = true;
@@ -271,7 +288,7 @@ function NoteContent(props: NoteParams) {
       localBody.current !== target.body ||
       localStatus.current !== target.status
     ) {
-      setError("This note has edits on this phone. Save or discard them before deleting.");
+      setError(gt("This note has edits on this phone. Save or discard them before deleting."));
       return;
     }
     // A draft can be saved or restored while the confirmation is open.
@@ -279,7 +296,7 @@ function NoteContent(props: NoteParams) {
       .getSnapshot()
       .some((entry) => entry.environmentId === environmentId && entry.path === props.path);
     if (draft) {
-      setError("This phone has edits for this note. Sync or discard them before deleting.");
+      setError(gt("This phone has edits for this note. Sync or discard them before deleting."));
       return;
     }
     deletingRef.current = true;
@@ -300,7 +317,7 @@ function NoteContent(props: NoteParams) {
     if (current) {
       adopt(current);
       setError(
-        "This note changed on the hub. Review it, then delete it again if you still want to.",
+        gt("This note changed on the hub. Review it, then delete it again if you still want to."),
       );
     } else setError(notesError(failure));
   };
@@ -321,7 +338,9 @@ function NoteContent(props: NoteParams) {
     beginEdit("live");
     setDirty(true);
     setError(
-      "The editor restarted before it sent your latest typing. Check the note; the last few edits may be missing.",
+      gt(
+        "The editor restarted before it sent your latest typing. Check the note; the last few edits may be missing.",
+      ),
     );
   };
   /** Saves what the live editor holds now, after it confirms React Native has all of it. */
@@ -332,7 +351,7 @@ function NoteContent(props: NoteParams) {
     // A recovery loss while waiting already says what happened; keep that warning.
     if (epoch !== recoveryEpoch.current) return;
     if (!synced) {
-      setError("The editor did not answer, so nothing was saved. Try Save again.");
+      setError(gt("The editor did not answer, so nothing was saved. Try Save again."));
       return;
     }
     await save(localBody.current, nextStatus ?? localStatus.current);
@@ -352,25 +371,25 @@ function NoteContent(props: NoteParams) {
   const sourceReason = liveUnavailable ?? (support.kind === "source" ? support.reason : null);
   const canEditBody = canWrite && row?.state !== "conflict";
   const syncText = saving
-    ? "Saving on phone…"
+    ? gt("Saving on phone…")
     : dirty
-      ? "Unsaved edits"
+      ? gt("Unsaved edits")
       : row
         ? noteSyncLabel(noteSyncState(row))
         : !restored
-          ? "Loading saved edits…"
+          ? gt("Loading saved edits…")
           : props.create && !note && !row
-            ? "New note · save on phone to create"
+            ? gt("New note · save on phone to create")
             : !bodyAvailable
-              ? "Not loaded"
+              ? gt("Not loaded")
               : !connected
-                ? "Offline · showing last loaded note"
-                : "Synced with hub";
+                ? gt("Offline · showing last loaded note")
+                : gt("Synced with hub");
   const saveButton = (
     <Button
       fullWidth
       tone="primary"
-      label={saving ? "Saving…" : "Save on phone"}
+      label={saving ? gt("Saving…") : gt("Save on phone")}
       disabled={!canWrite || saving || !restored || editorHolding}
       onPress={() => void saveCurrent()}
     />
@@ -396,7 +415,7 @@ function NoteContent(props: NoteParams) {
       ) : null}
       <View className="flex-row flex-wrap gap-2">
         <Button
-          label="Refresh / sync"
+          label={gt("Refresh / sync")}
           tone="secondary"
           disabled={busy || dirty}
           onPress={() => {
@@ -406,17 +425,19 @@ function NoteContent(props: NoteParams) {
         />
         {row ? (
           <Button
-            label="Discard saved edits"
+            label={gt("Discard saved edits")}
             tone="secondary"
             disabled={busy || Boolean(row.inFlight)}
             onPress={() => {
               Alert.alert(
-                "Discard saved edits?",
-                "This removes this phone's draft. It does not delete a note already saved on the hub.",
+                gt("Discard saved edits?"),
+                gt(
+                  "This removes this phone's draft. It does not delete a note already saved on the hub.",
+                ),
                 [
-                  { text: "Cancel", style: "cancel" },
+                  { text: gt("Cancel"), style: "cancel" },
                   {
-                    text: "Discard",
+                    text: gt("Discard"),
                     style: "destructive",
                     onPress: () => {
                       void notesOutbox
@@ -425,7 +446,9 @@ function NoteContent(props: NoteParams) {
                           if (removed) navigation.goBack();
                           else
                             setError(
-                              "The draft changed or started syncing. Review it before discarding.",
+                              gt(
+                                "The draft changed or started syncing. Review it before discarding.",
+                              ),
                             );
                         })
                         .catch((error: unknown) => setError(notesError(error)));
@@ -439,7 +462,7 @@ function NoteContent(props: NoteParams) {
         {row?.state === "conflict" ? (
           <Button
             tone="primary"
-            label="Compare versions"
+            label={gt("Compare versions")}
             onPress={() => navigation.navigate("NoteConflict", { environmentId, path: props.path })}
           />
         ) : null}
@@ -448,7 +471,7 @@ function NoteContent(props: NoteParams) {
         <Button
           fullWidth
           tone="primary"
-          label="Retry saving on phone"
+          label={gt("Retry saving on phone")}
           disabled={saving || !canWrite || editorHolding}
           onPress={() => void saveCurrent()}
         />
@@ -458,7 +481,7 @@ function NoteContent(props: NoteParams) {
           {(["idea", "doing", "done"] as const).map((value) => (
             <Button
               key={value}
-              label={value}
+              label={noteStatusLabel(gt, value)}
               tone={status === value ? "primary" : "secondary"}
               disabled={!canWrite || busy || editorHolding || row?.state === "conflict"}
               selected={status === value}
@@ -480,26 +503,30 @@ function NoteContent(props: NoteParams) {
       <Button
         fullWidth
         tone="primary"
-        label="Start work from this note"
+        label={gt("Start work from this note")}
         disabled={!canStart || !note || Boolean(row) || editing || busy || dirty || editorHolding}
         onPress={() => navigation.navigate("NoteStartWork", { environmentId, path: props.path })}
       />
       <Button
         fullWidth
         tone="danger"
-        label={deleting ? "Deleting…" : "Delete note"}
+        label={deleting ? gt("Deleting…") : gt("Delete note")}
         disabled={!canDelete}
         onPress={() => {
           if (!note) return;
           const target = note;
-          Alert.alert("Delete note?", `“${target.title}” will be removed from Notes on the hub.`, [
-            { text: "Cancel", style: "cancel" },
-            {
-              text: "Delete",
-              style: "destructive",
-              onPress: () => void deleteNote(target),
-            },
-          ]);
+          Alert.alert(
+            gt("Delete note?"),
+            gt("“{title}” will be removed from Notes on the hub.", { title: target.title }),
+            [
+              { text: gt("Cancel"), style: "cancel" },
+              {
+                text: gt("Delete"),
+                style: "destructive",
+                onPress: () => void deleteNote(target),
+              },
+            ],
+          );
         }}
       />
       {(note?.threads ?? row?.current?.threads ?? []).map((link) => (
@@ -591,7 +618,7 @@ function NoteContent(props: NoteParams) {
               save={
                 dirty || (props.create && !note && !row)
                   ? {
-                      label: saving ? "Saving…" : "Save on phone",
+                      label: saving ? gt("Saving…") : gt("Save on phone"),
                       disabled: !canWrite || saving || !restored || editorHolding,
                       onPress: () => void saveCurrent(),
                     }
@@ -625,7 +652,7 @@ function NoteContent(props: NoteParams) {
             {editing ? (
               <>
                 <TextInput
-                  accessibilityLabel="Note markdown"
+                  accessibilityLabel={gt("Note markdown")}
                   multiline
                   autoFocus
                   textAlignVertical="top"
@@ -652,7 +679,7 @@ function NoteContent(props: NoteParams) {
                   onCheckbox={(event) => {
                     const next = applyNoteCheckboxEvent(localBody.current, event);
                     if (next === null) {
-                      setError("Use Edit markdown for this checkbox.");
+                      setError(gt("Use Edit markdown for this checkbox."));
                       // Native toggles optimistically before emitting the event.
                       setCheckboxRender((value) => value + 1);
                     } else if (next !== localBody.current) void save(next, localStatus.current);
@@ -660,7 +687,7 @@ function NoteContent(props: NoteParams) {
                 />
                 <Button
                   fullWidth
-                  label="Edit markdown"
+                  label={gt("Edit markdown")}
                   tone="secondary"
                   disabled={!canWrite || busy || row?.state === "conflict"}
                   onPress={() => beginEdit("source")}
@@ -670,7 +697,9 @@ function NoteContent(props: NoteParams) {
             {footer}
           </>
         ) : (
-          <Text className="text-foreground-muted">Connect to the hub to open this note.</Text>
+          <Text className="text-foreground-muted">
+            {gt("Connect to the hub to open this note.")}
+          </Text>
         )}
       </NoteEditorScrollView>
     </View>

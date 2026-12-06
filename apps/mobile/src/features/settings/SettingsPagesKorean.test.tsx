@@ -17,6 +17,7 @@ const decisions = vi.hoisted(() => ({
 }));
 
 vi.mock("../../i18n/I18nProvider", () => ({ useGT: () => translate }));
+vi.mock("../../i18n/safeGT", () => ({ useSafeGT: () => translate }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   View: (props: { children?: ReactNode }) => <div>{props.children}</div>,

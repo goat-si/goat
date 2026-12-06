@@ -18,6 +18,7 @@ import { useSelectedThreadGitState } from "../../../state/use-selected-thread-gi
 import { useSelectedThreadWorktree } from "../../../state/use-selected-thread-worktree";
 import { vcsEnvironment } from "../../../state/vcs";
 import { GitActionFailure, SheetActionButton } from "./gitSheetComponents";
+import { useSafeGT } from "../../../i18n/safeGT";
 
 type GitBranchesSheetProps = StaticScreenProps<{
   readonly environmentId: string;
@@ -25,6 +26,7 @@ type GitBranchesSheetProps = StaticScreenProps<{
 }>;
 
 export function GitBranchesSheet(_props: GitBranchesSheetProps) {
+  const gt = useSafeGT();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
@@ -95,14 +97,14 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
       ) : null}
       {Platform.OS === "android" ? (
         <AndroidSheetHeader
-          title="Branches & worktrees"
+          title={gt("Branches & worktrees")}
           onBack={() => navigation.goBack()}
           hideBottomBorder
         />
       ) : (
         <SheetHeader
           presentation="native"
-          title="Branches & worktrees"
+          title={gt("Branches & worktrees")}
           onClose={() => navigation.goBack()}
         />
       )}
@@ -124,18 +126,18 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
           <GitActionFailure />
           <View className="bg-card android:gap-3 android:rounded-[20px] android:p-4 ios:gap-2 ios:rounded-[18px] ios:border ios:border-border ios:px-4 ios:py-4">
             <Text className="android:text-foreground android:text-base android:font-goat-medium ios:text-foreground-secondary ios:text-2xs ios:font-goat-bold ios:tracking-[1px] ios:uppercase">
-              New branch
+              {gt("New branch")}
             </Text>
             <TextInput
               value={newBranchName}
               onChangeText={setNewBranchName}
               placeholder="feature/mobile-polish"
-              accessibilityLabel="New branch name"
+              accessibilityLabel={gt("New branch name")}
               className="android:rounded-xl android:bg-sheet-solid ios:rounded-[18px]"
             />
             <SheetActionButton
               icon="plus"
-              label="Create & checkout"
+              label={gt("Create & checkout")}
               tone="primary"
               disabled={!canManageBranchRefs || busy || newBranchName.trim().length === 0}
               onPress={() => {
@@ -152,31 +154,31 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
 
           <View className="bg-card android:gap-3 android:rounded-[20px] android:p-4 ios:gap-2 ios:rounded-[18px] ios:border ios:border-border ios:px-4 ios:py-4">
             <Text className="android:text-foreground android:text-base android:font-goat-medium ios:text-foreground-secondary ios:text-2xs ios:font-goat-bold ios:tracking-[1px] ios:uppercase">
-              New worktree
+              {gt("New worktree")}
             </Text>
             {Platform.OS === "android" ? (
-              <Text className="text-foreground-secondary text-sm">Base branch</Text>
+              <Text className="text-foreground-secondary text-sm">{gt("Base branch")}</Text>
             ) : null}
             <TextInput
               value={worktreeBaseBranch}
               onChangeText={setWorktreeBaseBranchOverride}
               placeholder="main"
-              accessibilityLabel="Worktree base branch"
+              accessibilityLabel={gt("Worktree base branch")}
               className="android:rounded-xl android:bg-sheet-solid ios:rounded-[18px]"
             />
             {Platform.OS === "android" ? (
-              <Text className="text-foreground-secondary text-sm">New branch</Text>
+              <Text className="text-foreground-secondary text-sm">{gt("New branch")}</Text>
             ) : null}
             <TextInput
               value={worktreeBranchName}
               onChangeText={setWorktreeBranchName}
               placeholder="feature/mobile-thread"
-              accessibilityLabel="Worktree branch name"
+              accessibilityLabel={gt("Worktree branch name")}
               className="android:rounded-xl android:bg-sheet-solid ios:rounded-[18px]"
             />
             <SheetActionButton
               icon="square.split.2x1"
-              label="Create worktree"
+              label={gt("Create worktree")}
               tone="primary"
               disabled={
                 !(gitActions.canCreateWorktree ?? canManageBranchRefs) ||
@@ -201,27 +203,27 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
 
           <View className="gap-2">
             <Text className="text-foreground-secondary android:px-4 android:pb-1 android:pt-3 android:text-sm android:font-goat-medium ios:text-2xs ios:font-goat-bold ios:tracking-[1px] ios:uppercase">
-              Existing branches
+              {gt("Existing branches")}
             </Text>
             {branchesLoading ? (
               <Text className="text-foreground-secondary text-sm font-medium android:px-4">
-                Loading branches...
+                {gt("Loading branches...")}
               </Text>
             ) : null}
             {!branchesLoading && availableBranches.length === 0 ? (
               <Text className="text-foreground-secondary text-sm font-medium android:px-4">
-                No local branches found.
+                {gt("No local branches found.")}
               </Text>
             ) : null}
             {availableBranches.map((branch) => {
               const disabled = disabledExistingBranches.has(branch.name);
               const subtitle = branch.worktreePath
                 ? branch.worktreePath === currentWorktreePath
-                  ? "Checked out in this thread"
-                  : "Checked out in another worktree"
+                  ? gt("Checked out in this thread")
+                  : gt("Checked out in another worktree")
                 : branch.isDefault
-                  ? "Default branch"
-                  : "Local branch";
+                  ? gt("Default branch")
+                  : gt("Local branch");
 
               return (
                 <Pressable
@@ -258,7 +260,7 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
             {branchPages.data?.nextCursor != null ? (
               <SheetActionButton
                 icon="arrow.down.circle"
-                label="Load more"
+                label={gt("Load more")}
                 disabled={branchPages.isFetchingNextPage}
                 onPress={branchPages.loadNext}
               />

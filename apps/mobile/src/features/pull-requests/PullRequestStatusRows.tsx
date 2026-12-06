@@ -34,6 +34,7 @@ import {
 import { pullRequestTarget, type PullRequestParams } from "./usePullRequestDiff";
 import { usePullRequestAction } from "./usePullRequestAction";
 import { usePullRequestAgentActions } from "./usePullRequestAgentActions";
+import { useSafeGT } from "../../i18n/safeGT";
 
 type RowProps = { readonly pr: PullRequestDetail; readonly params: PullRequestParams };
 const STATUS_ACTIONS: readonly PullRequestAction[] = [
@@ -54,6 +55,7 @@ const CHECK_PRIORITY = {
 };
 
 export function PullRequestStatusMenu(props: RowProps) {
+  const gt = useSafeGT();
   const action = usePullRequestAction(props.params, props.pr);
   const actions = STATUS_ACTIONS.filter(action.available);
   const status = pullRequestStatus(props.pr);
@@ -62,7 +64,7 @@ export function PullRequestStatusMenu(props: RowProps) {
   const trigger = (
     <Pressable
       accessibilityRole={actions.length ? "button" : undefined}
-      accessibilityLabel={`${term} status, ${status.label}`}
+      accessibilityLabel={gt("{term} status, {status}", { term, status: status.label })}
       disabled={!actions.length}
       className="min-h-8 flex-row items-center gap-1.5 active:opacity-70"
     >
@@ -76,7 +78,7 @@ export function PullRequestStatusMenu(props: RowProps) {
   if (!actions.length) return trigger;
   return (
     <Menu
-      title={`${term} status`}
+      title={gt("{term} status", { term })}
       actions={actions.map((id) => ({
         id,
         title: pullRequestActionLabel(id, terminology),
@@ -91,7 +93,9 @@ export function PullRequestStatusMenu(props: RowProps) {
           action.confirm(
             selected,
             pullRequestActionLabel("revert", terminology),
-            `Open a new ${terminology.singular} that reverses these changes?`,
+            gt("Open a new {singular} that reverses these changes?", {
+              singular: terminology.singular,
+            }),
           );
         else void action.perform(selected);
       }}
@@ -102,6 +106,7 @@ export function PullRequestStatusMenu(props: RowProps) {
 }
 
 export function PullRequestChecksRow(props: RowProps) {
+  const gt = useSafeGT();
   const linked = parsePullRequestAnchor(props.params.navigationUrl)?.kind === "checks";
   const [expanded, setExpanded] = useState(linked);
   const [seenNavigation, setSeenNavigation] = useState(props.params.navigationId);
@@ -120,7 +125,7 @@ export function PullRequestChecksRow(props: RowProps) {
         tint={checks.tint}
         value={checks.count}
         compact
-        accessibilityLabel={`Checks, ${checks.label}`}
+        accessibilityLabel={gt("Checks, {label}", { label: checks.label })}
         expanded={expanded}
         onPress={() => setExpanded(!expanded)}
       />
@@ -132,18 +137,22 @@ export function PullRequestChecksRow(props: RowProps) {
           className="pl-8"
         >
           {props.pr.state === "open" && props.pr.checks.some(isFailingCheck) ? (
-            <PullRequestAgentRow {...props} task="feedback" title="Fix failing checks" />
+            <PullRequestAgentRow {...props} task="feedback" title={gt("Fix failing checks")} />
           ) : null}
           {action.available("approve-workflows") ? (
             <PullRequestCardRow
-              title="Approve workflows"
+              title={gt("Approve workflows")}
               icon="checkmark"
-              detail={`${props.pr.workflowApprovalsRequired} waiting for approval`}
+              detail={gt("{count} waiting for approval", {
+                count: props.pr.workflowApprovalsRequired,
+              })}
               onPress={() =>
                 action.confirm(
                   "approve-workflows",
-                  "Approve workflows",
-                  `Allow this ${definition.changeRequest.singular}'s workflows to run? Review the workflow changes first.`,
+                  gt("Approve workflows"),
+                  gt("Allow this {singular}'s workflows to run? Review the workflow changes first.", {
+                    singular: definition.changeRequest.singular,
+                  }),
                 )
               }
             />
@@ -166,10 +175,12 @@ export function PullRequestChecksRow(props: RowProps) {
               );
             })}
           {!props.pr.checks.length ? (
-            <Text className="px-4 py-3 text-xs text-foreground-muted">No checks reported.</Text>
+            <Text className="px-4 py-3 text-xs text-foreground-muted">
+              {gt("No checks reported.")}
+            </Text>
           ) : null}
           <PullRequestCardRow
-            title="Open checks on provider"
+            title={gt("Open checks on provider")}
             icon="arrow.up.right"
             onPress={() =>
               void tryOpenExternalUrl(
@@ -185,22 +196,23 @@ export function PullRequestChecksRow(props: RowProps) {
 }
 
 export function PullRequestBranchRow(props: RowProps) {
+  const gt = useSafeGT();
   const action = usePullRequestAction(props.params, props.pr);
   const agent = usePullRequestAgentActions(props.params, props.pr);
   const methods = action.available("update-branch") ? allowedUpdateMethods(props.pr) : [];
   const canResolve =
     agent.canAsk && props.pr.state === "open" && props.pr.mergeability === "conflicting";
-  const summary = action.busy ? "Updating…" : pullRequestBranchSummary(props.pr);
+  const summary = action.busy ? gt("Updating…") : pullRequestBranchSummary(props.pr);
   const clean = props.pr.mergeability === "mergeable";
   const conflicting = props.pr.mergeability === "conflicting";
   const row = (
     <PullRequestCardRow
       title={
         props.pr.mergeability === "conflicting"
-          ? `Conflicts with ${props.pr.baseBranch}`
+          ? gt("Conflicts with {branch}", { branch: props.pr.baseBranch })
           : clean
-            ? `No conflicts with ${props.pr.baseBranch}`
-            : "Branch"
+            ? gt("No conflicts with {branch}", { branch: props.pr.baseBranch })
+            : gt("Branch")
       }
       icon={
         conflicting ? PullRequestGlyph.conflicting : clean ? "checkmark.circle" : "arrow.branch"
@@ -219,16 +231,20 @@ export function PullRequestBranchRow(props: RowProps) {
       }
       compact
       menu={methods.length > 0 || canResolve}
-      accessibilityLabel={`Branch, ${summary}`}
+      accessibilityLabel={gt("Branch, {summary}", { summary })}
     />
   );
   if (!methods.length && !canResolve) return row;
   return (
     <Menu
-      title="Branch"
+      title={gt("Branch")}
       actions={[
         ...(canResolve ? [agent.menuAction("conflicts")] : []),
-        ...methods.map((id) => ({ id, title: `Update with ${id}`, image: "arrow.up.circle" })),
+        ...methods.map((id) => ({
+          id,
+          title: gt("Update with {method}", { method: id }),
+          image: "arrow.up.circle",
+        })),
       ]}
       onPressAction={({ nativeEvent }) => {
         const method = methods.find((id) => id === nativeEvent.event);
@@ -242,6 +258,7 @@ export function PullRequestBranchRow(props: RowProps) {
 }
 
 export function PullRequestReviewersRow(props: RowProps) {
+  const gt = useSafeGT();
   const [expanded, setExpanded] = useState(false);
   const navigation = useNavigation();
   const activity = useEnvironmentQuery(
@@ -278,38 +295,52 @@ export function PullRequestReviewersRow(props: RowProps) {
           exiting={PR_ROW_EXIT}
           className="pl-8"
         >
-          {summary.reviews.map((review) => (
-            <View
-              key={review.id}
-              accessibilityLabel={`${review.author?.login ?? "Unknown reviewer"}, ${review.reviewState === "APPROVED" ? (review.outdated ? "Approved before the latest commit" : "Approved") : review.reviewState === "CHANGES_REQUESTED" ? "Changes requested" : "Commented"}`}
-              className="min-h-14 flex-row items-center gap-3 px-4 py-2"
-            >
-              <SymbolView
-                name={
-                  review.reviewState === "APPROVED"
-                    ? "checkmark"
-                    : review.reviewState === "CHANGES_REQUESTED"
-                      ? "plusminus"
-                      : "bubble.left"
-                }
-                size={18}
-                tintColorClassName={
-                  review.reviewState === "APPROVED" && !review.outdated
-                    ? "accent-adaptive-emerald-600-400"
-                    : review.reviewState === "CHANGES_REQUESTED"
-                      ? "accent-danger-foreground"
-                      : "accent-icon-muted"
-                }
-              />
-              <PullRequestAvatar actor={review.author} size={32} />
-              <Text className="min-w-0 flex-1 text-sm font-goat-medium" numberOfLines={1}>
-                {review.author?.login ?? "Unknown reviewer"}
-              </Text>
-              {review.outdated ? (
-                <Text className="shrink-0 text-sm text-foreground-muted">Outdated</Text>
-              ) : null}
-            </View>
-          ))}
+          {summary.reviews.map((review) => {
+            const reviewerName = review.author?.login ?? gt("Unknown reviewer");
+            const reviewStateLabel =
+              review.reviewState === "APPROVED"
+                ? review.outdated
+                  ? gt("Approved before the latest commit")
+                  : gt("Approved")
+                : review.reviewState === "CHANGES_REQUESTED"
+                  ? gt("Changes requested")
+                  : gt("Commented");
+            return (
+              <View
+                key={review.id}
+                accessibilityLabel={gt("{reviewer}, {status}", {
+                  reviewer: reviewerName,
+                  status: reviewStateLabel,
+                })}
+                className="min-h-14 flex-row items-center gap-3 px-4 py-2"
+              >
+                <SymbolView
+                  name={
+                    review.reviewState === "APPROVED"
+                      ? "checkmark"
+                      : review.reviewState === "CHANGES_REQUESTED"
+                        ? "plusminus"
+                        : "bubble.left"
+                  }
+                  size={18}
+                  tintColorClassName={
+                    review.reviewState === "APPROVED" && !review.outdated
+                      ? "accent-adaptive-emerald-600-400"
+                      : review.reviewState === "CHANGES_REQUESTED"
+                        ? "accent-danger-foreground"
+                        : "accent-icon-muted"
+                  }
+                />
+                <PullRequestAvatar actor={review.author} size={32} />
+                <Text className="min-w-0 flex-1 text-sm font-goat-medium" numberOfLines={1}>
+                  {reviewerName}
+                </Text>
+                {review.outdated ? (
+                  <Text className="shrink-0 text-sm text-foreground-muted">{gt("Outdated")}</Text>
+                ) : null}
+              </View>
+            );
+          })}
           {props.pr.reviewers
             .filter(
               (reviewer) =>
@@ -318,7 +349,7 @@ export function PullRequestReviewersRow(props: RowProps) {
             .map((reviewer) => (
               <View
                 key={reviewer.login}
-                accessibilityLabel={`${reviewer.login}, Review requested`}
+                accessibilityLabel={gt("{login}, Review requested", { login: reviewer.login })}
                 className="min-h-14 flex-row items-center gap-3 px-4 py-2"
               >
                 <SymbolView name="clock" size={18} tintColorClassName="accent-icon-muted" />
@@ -330,13 +361,13 @@ export function PullRequestReviewersRow(props: RowProps) {
             ))}
           {canRequest ? (
             <PullRequestCardRow
-              title="Request review"
+              title={gt("Request review")}
               icon="person.badge.plus"
               onPress={() => navigation.navigate("PullRequestReviewers", props.params)}
             />
           ) : (
             <PullRequestCardRow
-              title="View reviewers on provider"
+              title={gt("View reviewers on provider")}
               icon="arrow.up.right"
               onPress={() => void tryOpenExternalUrl(props.pr.url, "pull-request")}
             />

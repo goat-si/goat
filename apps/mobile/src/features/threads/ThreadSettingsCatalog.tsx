@@ -44,6 +44,7 @@ import {
   type ThreadSettingsSessionValue,
 } from "./thread-settings-session";
 import { visibleCatalogModels, providerSectionIsCollapsed } from "./thread-settings-sheet-state";
+import { useSafeGT } from "../../i18n/safeGT";
 
 const PRIMARY_PROVIDER_DRIVERS: ReadonlySet<string> = new Set([
   "claudeAgent",
@@ -68,6 +69,7 @@ function ProviderHeader(props: {
   readonly modelCount: number;
   readonly onToggle: () => void;
 }) {
+  const gt = useSafeGT();
   const content = (
     <>
       <ProviderIcon iconUrl={props.iconUrl} provider={props.driver} size={15} />
@@ -94,7 +96,11 @@ function ProviderHeader(props: {
   if (props.collapsible) {
     return (
       <Pressable
-        accessibilityLabel={`${props.label}, ${props.modelCount} models`}
+        accessibilityLabel={
+          props.modelCount === 1
+            ? gt("{label}, 1 model", { label: props.label })
+            : gt("{label}, {count} models", { label: props.label, count: props.modelCount })
+        }
         accessibilityRole="button"
         accessibilityState={{ expanded: !props.collapsed }}
         className="mx-4 mt-1 min-h-11 flex-row items-center gap-2 rounded-xl px-1 pt-2 active:opacity-60 android:min-h-12"
@@ -269,6 +275,7 @@ function buildThreadSettingsCatalogItems(
 }
 
 function ThreadSettingsCatalogList(props: { readonly onPicked: () => void }) {
+  const gt = useSafeGT();
   const insets = useSafeAreaInsets();
   // The keyboard covers the list's bottom, and on iOS the search toolbar rides above it.
   const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : 0));
@@ -312,7 +319,7 @@ function ThreadSettingsCatalogList(props: { readonly onPicked: () => void }) {
       .then((result) => {
         setIsRefreshingProviders(false);
         const error = providerCatalogRefreshError(result);
-        if (error) Dialog.alert("Could not refresh models", error);
+        if (error) Dialog.alert(gt("Could not refresh models"), error);
       });
   };
   const [listLoaded, setListLoaded] = useState(false);
@@ -352,10 +359,10 @@ function ThreadSettingsCatalogList(props: { readonly onPicked: () => void }) {
             {session.favoritesOnly &&
             session.providerFilter === null &&
             session.searchQuery.trim().length === 0
-              ? "No favorite models"
+              ? gt("No favorite models")
               : hasActiveCatalogFilter
-                ? "No matching models"
-                : "No available models"}
+                ? gt("No matching models")
+                : gt("No available models")}
           </Text>
         </View>
       );
@@ -417,13 +424,13 @@ function ThreadSettingsCatalogList(props: { readonly onPicked: () => void }) {
                   />
                 </View>
                 <TextInput
-                  accessibilityLabel="Find a model"
+                  accessibilityLabel={gt("Find a model")}
                   autoCapitalize="none"
                   autoCorrect={false}
                   className="min-w-0 flex-1 px-2 py-0 text-base text-foreground"
                   style={{ minHeight: 56, includeFontPadding: false, textAlignVertical: "center" }}
                   onChangeText={session.setSearchQuery}
-                  placeholder="Find a model"
+                  placeholder={gt("Find a model")}
                   placeholderTextColorClassName="accent-placeholder"
                   selectionColorClassName="accent-focus/32"
                   cursorColorClassName="accent-focus"
@@ -432,7 +439,7 @@ function ThreadSettingsCatalogList(props: { readonly onPicked: () => void }) {
                 />
                 {session.searchQuery.length > 0 ? (
                   <IconButton
-                    accessibilityLabel="Clear model search"
+                    accessibilityLabel={gt("Clear model search")}
                     icon="xmark"
                     onPress={() => session.setSearchQuery("")}
                   />
@@ -467,6 +474,7 @@ export function ThreadSettingsCatalogScreen(props: {
   readonly onBack: () => void;
   readonly onPicked: () => void;
 }) {
+  const gt = useSafeGT();
   const session = useThreadSettingsSession();
   const usesNativeMailSearchToolbar = useThreadSettingsMailSearchToolbar();
   const hasCustomCatalogFilter =
@@ -475,7 +483,7 @@ export function ThreadSettingsCatalogScreen(props: {
     session.showLegacy ||
     session.manageHidden;
   const providerFilters = [
-    { id: "all-providers", title: "All providers", value: null },
+    { id: "all-providers", title: gt("All providers"), value: null },
     ...session.providerGroups.map((group) => ({
       id: `provider:${group.providerKey}`,
       title: group.providerLabel,
@@ -485,7 +493,7 @@ export function ThreadSettingsCatalogScreen(props: {
   const toggles = [
     {
       id: "favorites-only",
-      title: "Favorites only",
+      title: gt("Favorites only"),
       isOn: session.favoritesOnly,
       toggle: () => session.setFavoritesOnly(!session.favoritesOnly),
     },
@@ -493,7 +501,7 @@ export function ThreadSettingsCatalogScreen(props: {
       ? [
           {
             id: "show-legacy",
-            title: "Show legacy models",
+            title: gt("Show legacy models"),
             isOn: session.showLegacy,
             toggle: () => session.setShowLegacy(!session.showLegacy),
           },
@@ -501,17 +509,17 @@ export function ThreadSettingsCatalogScreen(props: {
       : []),
     {
       id: "manage-hidden",
-      title: "Manage hidden models",
+      title: gt("Manage hidden models"),
       isOn: session.manageHidden,
       toggle: () => session.setManageHidden(!session.manageHidden),
     },
   ];
   const filterMenu = {
-    title: "Model filters",
+    title: gt("Model filters"),
     items: [
       {
         type: "submenu" as const,
-        title: "Provider",
+        title: gt("Provider"),
         items: providerFilters.map((filter) => ({
           type: "action" as const,
           title: filter.title,
@@ -532,15 +540,15 @@ export function ThreadSettingsCatalogScreen(props: {
     <>
       {Platform.OS === "android" ? (
         <AndroidScreenHeader
-          title="Models"
+          title={gt("Models")}
           onBack={props.onBack}
           hideBottomBorder
           trailing={
             <AndroidAnchoredMenu
-              title="Model filters"
+              title={gt("Model filters")}
               actions={[
                 {
-                  title: "Provider",
+                  title: gt("Provider"),
                   subactions: providerFilters.map((filter) => ({
                     id: filter.id,
                     title: filter.title,
@@ -565,7 +573,7 @@ export function ThreadSettingsCatalogScreen(props: {
             >
               {(open) => (
                 <IconButton
-                  accessibilityLabel="Filter models"
+                  accessibilityLabel={gt("Filter models")}
                   icon="line.3.horizontal.decrease"
                   selected={hasCustomCatalogFilter}
                   variant={hasCustomCatalogFilter ? "tonal" : "standard"}
@@ -594,7 +602,7 @@ export function ThreadSettingsCatalogScreen(props: {
                     ? "line.3.horizontal.decrease.circle.fill"
                     : "line.3.horizontal.decrease",
                   onSearchTextChange: session.setSearchQuery,
-                  placeholder: "Find a model",
+                  placeholder: gt("Find a model"),
                   searchTextChangeId: "thread-settings-model-search-text",
                   showsSearchDismissButton: true,
                 }),
@@ -610,7 +618,7 @@ export function ThreadSettingsCatalogScreen(props: {
                   obscureBackground: false,
                   onCancelButtonPress: () => session.setSearchQuery(""),
                   onChangeText: (event) => session.setSearchQuery(event.nativeEvent.text),
-                  placeholder: "Find a model",
+                  placeholder: gt("Find a model"),
                 }
               : undefined,
         }}
@@ -619,21 +627,21 @@ export function ThreadSettingsCatalogScreen(props: {
         <ThreadSettingsCatalogList onPicked={props.onPicked} />
       </ScreenContent>
       {Platform.OS === "ios" && props.onClose ? (
-        <SheetHeader presentation="native" title="Models" onClose={props.onClose} />
+        <SheetHeader presentation="native" title={gt("Models")} onClose={props.onClose} />
       ) : null}
       {Platform.OS === "ios" && !usesNativeMailSearchToolbar ? (
         <Toolbar placement="bottom">
           <Toolbar.Menu
-            accessibilityLabel="Filter models"
+            accessibilityLabel={gt("Filter models")}
             icon={
               hasCustomCatalogFilter
                 ? "line.3.horizontal.decrease.circle.fill"
                 : "line.3.horizontal.decrease.circle"
             }
-            title="Model filters"
+            title={gt("Model filters")}
           >
-            <Toolbar.Menu title="Provider">
-              <Toolbar.Label>Provider</Toolbar.Label>
+            <Toolbar.Menu title={gt("Provider")}>
+              <Toolbar.Label>{gt("Provider")}</Toolbar.Label>
               {providerFilters.map((filter) => (
                 <Toolbar.MenuAction
                   key={filter.id}

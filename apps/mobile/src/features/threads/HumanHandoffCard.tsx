@@ -38,6 +38,26 @@ import { useEnvironmentScope } from "../../state/session";
 import { serverEnvironment, sshHost } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../../components/ui/Button";
+import { type SafeGTFn, useSafeGT } from "../../i18n/safeGT";
+
+function handoffStateLabel(gt: SafeGTFn, state: Handoff["state"]): string {
+  switch (state) {
+    case "completed":
+      return gt("Approved");
+    case "declined":
+      return gt("Declined");
+    case "cancelled":
+      return gt("Cancelled");
+    case "expired":
+      return gt("Expired");
+    case "failed":
+      return gt("Failed");
+    case "pending":
+      return gt("Pending");
+    case "opened":
+      return gt("Opened");
+  }
+}
 
 type HumanHandoffCardProps = {
   environmentId: EnvironmentId;
@@ -82,6 +102,7 @@ export function HumanHandoffCard(props: HumanHandoffCardProps) {
 }
 
 function HumanHandoffCardContent(props: HumanHandoffCardProps) {
+  const gt = useSafeGT();
   const { handoff } = props;
   const isSsh = handoff.target.path.startsWith("ssh.");
   const isComputerUse = handoff.target.path === COMPUTER_USE_GRANT_HANDOFF_PATH;
@@ -98,18 +119,7 @@ function HumanHandoffCardContent(props: HumanHandoffCardProps) {
   const navigation = useNavigation();
   const isKeyAuth = handoff.kind === "terminal" && handoff.target.path === "ssh.host_prepare";
   const canCancel = handoff.target.path !== "ssh.host_add" && !isKeyAuth && !isAppRequest;
-  const resolvedLabel =
-    isSsh || isProvider
-      ? {
-          completed: "Approved",
-          declined: "Declined",
-          cancelled: "Cancelled",
-          expired: "Expired",
-          failed: "Failed",
-          pending: "Pending",
-          opened: "Opened",
-        }[handoff.state]
-      : handoff.state;
+  const resolvedLabel = isSsh || isProvider ? handoffStateLabel(gt, handoff.state) : handoff.state;
   const isRuntimeUpdate =
     handoff.kind === "approval" && handoff.target.path === "ssh.runtime_update";
   const canManageProviders = useEnvironmentScope(
@@ -204,7 +214,7 @@ function HumanHandoffCardContent(props: HumanHandoffCardProps) {
         const result = await open({ environmentId: props.environmentId, input });
         if (generation !== lifetime.current) return;
         if (result._tag === "Success") setHuman(result.value.human);
-        else setError("Could not open this handoff. Check its status and your permissions.");
+        else setError(gt("Could not open this handoff. Check its status and your permissions."));
       } else {
         const result = await respond({
           environmentId: props.environmentId,
@@ -263,7 +273,7 @@ function HumanHandoffCardContent(props: HumanHandoffCardProps) {
             {liveUntil !== null && !props.inherited ? (
               <Button
                 tone="secondary"
-                label="End computer use"
+                label={gt("End computer use")}
                 disabled={busy || offline || !allowed}
                 onPress={() => void act("cancelled")}
               />
@@ -272,22 +282,29 @@ function HumanHandoffCardContent(props: HumanHandoffCardProps) {
         ) : (
           <Text className="font-sans text-sm text-foreground-muted">
             {(isBrowserClaim ? handoff.resultMessage : undefined) ??
-              (handoff.resolvedBy ? `${resolvedLabel} by ${handoff.resolvedBy}` : resolvedLabel)}
+              (handoff.resolvedBy
+                ? gt("{status} by {user}", {
+                    status: resolvedLabel,
+                    user: handoff.resolvedBy,
+                  })
+                : resolvedLabel)}
           </Text>
         )
       ) : props.inherited ? (
         <Text className="font-sans text-sm text-foreground-muted">
-          Review this request in its original thread.
+          {gt("Review this request in its original thread.")}
         </Text>
       ) : (
         <>
           {offline ? (
-            <Text className="font-sans text-sm text-foreground-muted">Reconnect to answer.</Text>
+            <Text className="font-sans text-sm text-foreground-muted">
+              {gt("Reconnect to answer.")}
+            </Text>
           ) : null}
           {human === null ? (
             <Button
               tone="primary"
-              label="Review request"
+              label={gt("Review request")}
               disabled={busy || offline || !canOpen || ((isSsh || isProvider) && !canTarget)}
               onPress={() => void act("opened")}
             />
@@ -296,7 +313,7 @@ function HumanHandoffCardContent(props: HumanHandoffCardProps) {
               {isProviderSetup ? (
                 <Button
                   tone="primary"
-                  label="Open setup"
+                  label={gt("Open setup")}
                   disabled={busy || offline || !allowed || !canTarget}
                   onPress={openProviderSetup}
                 />
@@ -305,7 +322,7 @@ function HumanHandoffCardContent(props: HumanHandoffCardProps) {
               {human.fingerprint ? (
                 <>
                   <Text className="font-sans text-sm text-foreground-muted">
-                    If your server provider shows a host key, check that it matches.
+                    {gt("If your server provider shows a host key, check that it matches.")}
                   </Text>
                   <Text selectable className="font-mono text-sm text-foreground">
                     {human.fingerprint}
@@ -315,24 +332,25 @@ function HumanHandoffCardContent(props: HumanHandoffCardProps) {
               {human.url ? (
                 <Button
                   tone="primary"
-                  label="Open sign-in page"
+                  label={gt("Open sign-in page")}
                   onPress={() =>
                     void Linking.openURL(human.url!).catch(() =>
-                      setError("Could not open the sign-in page."),
+                      setError(gt("Could not open the sign-in page.")),
                     )
                   }
                 />
               ) : null}
               {human.userCode ? (
                 <Text selectable className="font-mono text-base text-foreground">
-                  Code: {human.userCode}
+                  {gt("Code: {code}", { code: human.userCode })}
                 </Text>
               ) : null}
               {human.command ? (
                 <>
                   <Text className="font-sans text-sm text-foreground-muted">
-                    Run this in your own terminal on the computer that runs GOAT. If the server asks
-                    for a password, enter it there; GOAT never sees it.
+                    {gt(
+                      "Run this in your own terminal on the computer that runs GOAT. If the server asks for a password, enter it there; GOAT never sees it.",
+                    )}
                   </Text>
                   <Text selectable className="font-mono text-sm text-foreground">
                     {human.command}
@@ -340,20 +358,20 @@ function HumanHandoffCardContent(props: HumanHandoffCardProps) {
                 </>
               ) : null}
               <Text className="font-sans text-xs text-foreground-muted">
-                Only you see these details. The agent never does.
+                {gt("Only you see these details. The agent never does.")}
               </Text>
               <Button
                 tone="primary"
                 label={
                   isAppRequest
-                    ? "Allow for this conversation"
+                    ? gt("Allow for this conversation")
                     : isRuntimeUpdate
-                      ? "Update now"
+                      ? gt("Update now")
                       : handoff.kind === "approval"
-                        ? "Approve"
+                        ? gt("Approve")
                         : isKeyAuth
-                          ? "I've added the key"
-                          : "I've completed this step"
+                          ? gt("I've added the key")
+                          : gt("I've completed this step")
                 }
                 disabled={
                   busy ||
@@ -367,7 +385,7 @@ function HumanHandoffCardContent(props: HumanHandoffCardProps) {
               {isAppRequest ? (
                 <Button
                   tone="primary"
-                  label={`Always allow ${handoff.apps?.join(", ")}`}
+                  label={gt("Always allow {apps}", { apps: handoff.apps?.join(", ") ?? "" })}
                   disabled={busy || offline || !allowed || !canTarget}
                   onPress={() => void act("completed", "always")}
                 />
@@ -377,7 +395,7 @@ function HumanHandoffCardContent(props: HumanHandoffCardProps) {
           {!isRuntimeUpdate ? (
             <Button
               tone="primary"
-              label="Decline"
+              label={gt("Decline")}
               disabled={busy || offline || !allowed || ((isSsh || isProvider) && !canTarget)}
               onPress={() => void act("declined")}
             />
@@ -385,7 +403,7 @@ function HumanHandoffCardContent(props: HumanHandoffCardProps) {
           {canCancel ? (
             <Button
               tone="primary"
-              label={isRuntimeUpdate ? "Cancel" : "Cancel request"}
+              label={isRuntimeUpdate ? gt("Cancel") : gt("Cancel request")}
               disabled={
                 busy ||
                 offline ||
@@ -406,7 +424,7 @@ function HumanHandoffCardContent(props: HumanHandoffCardProps) {
           ) : null}
           <Button
             tone="primary"
-            label="Check provider status"
+            label={gt("Check provider status")}
             disabled={busy || offline || !canRefresh}
             onPress={() => void checkProviderRoute()}
           />
@@ -442,6 +460,7 @@ function VisibleSshHandoffProgress({
   environmentId: EnvironmentId;
   handoff: Handoff;
 }) {
+  const gt = useSafeGT();
   const registry = useContext(RegistryContext);
   const target = useMemo(
     () => ({
@@ -485,14 +504,18 @@ function VisibleSshHandoffProgress({
   if (progress === null)
     return query._tag === "Failure" ? (
       <Text accessibilityRole="alert">
-        Could not read host progress. Check your connection and permissions.
+        {gt("Could not read host progress. Check your connection and permissions.")}
       </Text>
     ) : null;
   const text = approvalExpired
     ? progress.kind === "available" && handoff.target.path === "ssh.runtime_update"
-      ? `This approval expired before GOAT could update ${progress.host}. Ask again.`
+      ? gt("This approval expired before GOAT could update {host}. Ask again.", {
+          host: progress.host,
+        })
       : progress.kind === "available"
-        ? `This approval expired before GOAT could set up ${progress.host}. Ask the agent again.`
+        ? gt("This approval expired before GOAT could set up {host}. Ask the agent again.", {
+            host: progress.host,
+          })
         : null
     : sshHostProgressText(progress);
   const recovery = approvalExpired ? null : sshHostProgressRecovery(progress);
@@ -504,8 +527,9 @@ function VisibleSshHandoffProgress({
     <View accessibilityLiveRegion="polite" className="gap-1">
       {progress.kind === "available" && handoff.state === "completed" && delay !== null ? (
         <Text>
-          Approved · GOAT is{" "}
-          {handoff.target.path === "ssh.runtime_update" ? "updating" : "setting up"} {progress.host}
+          {handoff.target.path === "ssh.runtime_update"
+            ? gt("Approved · GOAT is updating {host}", { host: progress.host })
+            : gt("Approved · GOAT is setting up {host}", { host: progress.host })}
         </Text>
       ) : null}
       {text ? <Text>{text}</Text> : null}
@@ -515,21 +539,23 @@ function VisibleSshHandoffProgress({
           <Text selectable className="font-mono text-sm text-foreground">
             {publicKey}
           </Text>
-          <CopyTextButton accessibilityLabel="Copy public key" text={publicKey} />
+          <CopyTextButton accessibilityLabel={gt("Copy public key")} text={publicKey} />
         </View>
       ) : null}
       {progress.kind === "available" ? (
         <Button
           tone="primary"
-          label="Refresh host status"
+          label={gt("Refresh host status")}
           disabled={query.waiting}
           onPress={() => sshHost.refreshHandoffProgress(registry, target)}
         />
       ) : null}
       {sshHostProgressComplete(progress) && progress.kind === "available" ? (
         <Text>
-          {progress.host} is ready for agents on this environment. It won't appear as its own
-          environment in the sidebar.
+          {gt(
+            "{host} is ready for agents on this environment. It won't appear as its own environment in the sidebar.",
+            { host: progress.host },
+          )}
         </Text>
       ) : null}
     </View>

@@ -1,4 +1,5 @@
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { isAtomCommandInterrupted } from "@goat/client-runtime/state/runtime";
 import * as Dialog from "../../components/ui/Dialog";
 import { SettingsRow } from "./components/SettingsRow";
@@ -67,11 +68,41 @@ import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { isSourceControlProviderOffered } from "@goat/client-runtime/operations/projects";
 import { sourceControlClients } from "@goat/client-runtime/source-control-clients";
 import { AgentWorkspaceTerminalSettings } from "./AgentWorkspaceTerminalSettings";
-import {
-  MESSAGE_NAMED_SKILL_SETTINGS,
-  PAGE_TITLES,
-  type SettingsPage,
-} from "./settingsServerControlConstants";
+import { type SettingsPage } from "./settingsServerControlConstants";
+
+function pageTitle(page: SettingsPage, gt: SafeGTFn): string {
+  switch (page) {
+    case "new-threads":
+      return gt("New threads");
+    case "source-control":
+      return gt("Source control");
+    case "agent-behavior":
+      return gt("Agent behavior");
+    case "maintenance":
+      return gt("Maintenance");
+  }
+}
+
+function localizedSkill(name: BuiltInSkillName, gt: SafeGTFn) {
+  if (name === "goat-discipline") {
+    return {
+      name,
+      title: gt("Development discipline skill"),
+      subtitle: gt(
+        "Built in. On a turn whose message names $goat-discipline, agents get GOAT's longer guidance for code changes. Off keeps it out of the $ menu and out of turns.",
+      ),
+      projectDescription: gt("Load it in this project when a message names $goat-discipline."),
+    };
+  }
+  return {
+    name,
+    title: gt("GOAT Docs skill"),
+    subtitle: gt(
+      "Built in. On a turn whose message names $goat-docs, agents answer questions about GOAT from its user guides and cite them. Off keeps it out of the $ menu and out of turns.",
+    ),
+    projectDescription: gt("Load it in this project when a message names $goat-docs."),
+  };
+}
 
 const PAGE_PROJECT_KEYS: Record<SettingsPage, readonly ProjectScopedServerSettingKey[]> = {
   "new-threads": ["defaultThreadEnvMode", "worktreeSubmodules", "defaultRuntimeMode"],
@@ -93,86 +124,7 @@ const PAGE_PROJECT_KEYS: Record<SettingsPage, readonly ProjectScopedServerSettin
   maintenance: ["continueThreadsAfterServerUpdate", "codexTurnsSurviveServerStop"],
 };
 
-const SUBMODULE_CHOICES: ReadonlyArray<{
-  readonly mode: WorktreeSubmodules | null;
-  readonly label: string;
-  readonly description: string;
-}> = [
-  {
-    mode: null,
-    label: "Inherit",
-    description: "Use the repository's goat.json, or initialize recursively.",
-  },
-  { mode: "recursive", label: "Recursive", description: "Initialize nested submodules too." },
-  {
-    mode: "top-level",
-    label: "Top level only",
-    description: "Skip submodules declared inside other submodules.",
-  },
-  { mode: "none", label: "Skip", description: "Leave submodules empty for a setup script." },
-];
-
-const WORKSPACE_CHOICES: ReadonlyArray<{
-  readonly mode: ThreadEnvMode | null;
-  readonly label: string;
-  readonly description: string;
-}> = [
-  {
-    mode: null,
-    label: "Inherit",
-    description: "Use the repository's goat.json, or Local.",
-  },
-  {
-    mode: "local",
-    label: "Local",
-    description: "Start new threads in the existing workspace.",
-  },
-  {
-    mode: "worktree",
-    label: "New worktree",
-    description: "Give each new thread a separate checkout.",
-  },
-];
-
-const STREAMING_CHOICES: ReadonlyArray<{
-  readonly mode: ResponseStreamingMode;
-  readonly label: string;
-  readonly description: string;
-}> = [
-  {
-    mode: "turn",
-    label: "After the turn",
-    description: "Show the answer when the agent finishes.",
-  },
-  {
-    mode: "paragraph",
-    label: "Finished paragraphs",
-    description: "Show each paragraph or code block as it completes.",
-  },
-];
-
-const TOOL_LISTING_CHOICES: ReadonlyArray<{
-  readonly listing: AgentToolListing;
-  readonly label: string;
-  readonly description: string;
-}> = [
-  {
-    listing: "core",
-    label: "Core",
-    description: "Two GOAT tools that look up and run the rest.",
-  },
-  {
-    listing: "full",
-    label: "All tools",
-    description: "Every tool up front. Can make each agent's first prompt much larger.",
-  },
-  {
-    listing: "core_eval",
-    label: "Core + goat_eval",
-    description:
-      "Core, plus goat_eval to run several GOAT calls as one program. Opt-in while measured.",
-  },
-];
+// choices localized inside ServerSettingsDetail
 
 export function SettingsEnvironmentNewThreadsRouteScreen() {
   return <ServerSettingsDetail page="new-threads" />;
@@ -199,6 +151,27 @@ function ServerSettingsDetail(props: {
   /** Set when the composer's computer use setup link opens this page for its environment. */
   readonly focusEnvironmentId?: EnvironmentId | undefined;
 }) {
+  const gt = useSafeGT();
+  const submoduleChoices: ReadonlyArray<{ readonly mode: WorktreeSubmodules | null; readonly label: string; readonly description: string }> = [
+    { mode: null, label: gt("Inherit"), description: gt("Use the repository's goat.json, or initialize recursively.") },
+    { mode: "recursive", label: gt("Recursive"), description: gt("Initialize nested submodules too.") },
+    { mode: "top-level", label: gt("Top level only"), description: gt("Skip submodules declared inside other submodules.") },
+    { mode: "none", label: gt("Skip"), description: gt("Leave submodules empty for a setup script.") },
+  ];
+  const workspaceChoices: ReadonlyArray<{ readonly mode: ThreadEnvMode | null; readonly label: string; readonly description: string }> = [
+    { mode: null, label: gt("Inherit"), description: gt("Use the repository's goat.json, or Local.") },
+    { mode: "local", label: gt("Local"), description: gt("Start new threads in the existing workspace.") },
+    { mode: "worktree", label: gt("New worktree"), description: gt("Give each new thread a separate checkout.") },
+  ];
+  const streamingChoices: ReadonlyArray<{ readonly mode: ResponseStreamingMode; readonly label: string; readonly description: string }> = [
+    { mode: "turn", label: gt("After the turn"), description: gt("Show the answer when the agent finishes.") },
+    { mode: "paragraph", label: gt("Finished paragraphs"), description: gt("Show each paragraph or code block as it completes.") },
+  ];
+  const toolListingChoices: ReadonlyArray<{ readonly listing: AgentToolListing; readonly label: string; readonly description: string }> = [
+    { listing: "core", label: gt("Core"), description: gt("Two GOAT tools that look up and run the rest.") },
+    { listing: "full", label: gt("All tools"), description: gt("Every tool up front. Can make each agent's first prompt much larger.") },
+    { listing: "core_eval", label: gt("Core + goat_eval"), description: gt("Core, plus goat_eval to run several GOAT calls as one program. Opt-in while measured.") },
+  ];
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const { selectedTargets, projectGroups, selectedProjectKey, focusEnvironment } =
@@ -240,16 +213,18 @@ function ServerSettingsDetail(props: {
   const skillOn = (entry: { settings: ServerSettings }, skill = "computer-use") =>
     !entry.settings.disabledBuiltInSkills.includes(skill);
   const computerUseAdvanced = useComputerUseAdvanced();
-  const supportedSkills = MESSAGE_NAMED_SKILL_SETTINGS.filter(
-    (skill) =>
-      targets.length > 0 &&
-      targets.every((target) =>
-        environmentDeliversBuiltInSkill(
-          target.environment.serverConfig.environment.capabilities,
-          skill.name,
+  const supportedSkills = (["goat-discipline", "goat-docs"] as const)
+    .filter(
+      (name) =>
+        targets.length > 0 &&
+        targets.every((target) =>
+          environmentDeliversBuiltInSkill(
+            target.environment.serverConfig.environment.capabilities,
+            name,
+          ),
         ),
-      ),
-  );
+    )
+    .map((name) => localizedSkill(name, gt));
   const skillValues = (name: BuiltInSkillName) =>
     displayTargets.map((target) => ({
       enabled: resolveProjectBuiltInSkillEnabled(
@@ -384,7 +359,7 @@ function ServerSettingsDetail(props: {
     <>
       <SettingsEnvironmentFilterHeader />
       <SettingsScreen
-        title={PAGE_TITLES[props.page]}
+        title={pageTitle(props.page, gt)}
         trailing={<AndroidSettingsEnvironmentFilter />}
       >
         <ScrollView
@@ -397,14 +372,14 @@ function ServerSettingsDetail(props: {
           {!hasConnectedSelection || reference === null ? (
             <Text className="px-2 text-base text-foreground-muted">
               {projectSelected
-                ? "Select a project with a checkout on a connected environment."
-                : "Use the filter above to select a connected environment."}
+                ? gt("Select a project with a checkout on a connected environment.")
+                : gt("Use the filter above to select a connected environment.")}
             </Text>
           ) : (
             <>
               {projectSelected ? (
                 <SettingsProjectOverridesSection
-                  projectLabel={selectedProject?.label ?? "Unavailable project"}
+                  projectLabel={selectedProject?.label ?? gt("Unavailable project")}
                   hasOverrides={targets.some((target) => {
                     const projectId = target.projectId;
                     return (
@@ -430,14 +405,14 @@ function ServerSettingsDetail(props: {
               {props.page === "new-threads" ? (
                 <>
                   <SettingsSection
-                    title="Default workspace"
+                    title={gt("Default workspace")}
                     trailing={
                       pendingWrites === 0 && isMixed("defaultThreadEnvMode") ? (
                         <MixedValuesLabel projectSelected={projectSelected} />
                       ) : null
                     }
                   >
-                    {WORKSPACE_CHOICES.filter(
+                    {workspaceChoices.filter(
                       (choice) => choice.mode !== null || !projectSelected,
                     ).map((choice, index) => (
                       <SettingsChoiceRow
@@ -455,14 +430,14 @@ function ServerSettingsDetail(props: {
                     ))}
                   </SettingsSection>
                   <SettingsSection
-                    title="Worktree submodules"
+                    title={gt("Worktree submodules")}
                     trailing={
                       pendingWrites === 0 && isMixed("worktreeSubmodules") ? (
                         <MixedValuesLabel projectSelected={projectSelected} />
                       ) : null
                     }
                   >
-                    {SUBMODULE_CHOICES.filter(
+                    {submoduleChoices.filter(
                       (choice) => choice.mode !== null || !projectSelected,
                     ).map((choice, index) => (
                       <SettingsChoiceRow
@@ -480,7 +455,7 @@ function ServerSettingsDetail(props: {
                     ))}
                   </SettingsSection>
                   <SettingsSection
-                    title="Default permissions"
+                    title={gt("Default permissions")}
                     trailing={
                       pendingWrites === 0 && uniform("defaultRuntimeMode") === null ? (
                         <MixedValuesLabel projectSelected={projectSelected} />
@@ -500,7 +475,7 @@ function ServerSettingsDetail(props: {
                     ))}
                   </SettingsSection>
                   <SettingsSection
-                    title="Keep Codex turns running"
+                    title={gt("Keep Codex turns running")}
                     trailing={
                       pendingWrites === 0 && uniform("codexTurnsSurviveServerStop") === null ? (
                         <MixedValuesLabel projectSelected={projectSelected} />
@@ -509,15 +484,15 @@ function ServerSettingsDetail(props: {
                   >
                     {(
                       [
-                        { mode: "off", label: "Off" },
-                        { mode: "restart", label: "Restarts and updates (default)" },
-                        { mode: "always", label: "Also after quitting the app" },
+                        { mode: "off", label: gt("Off") },
+                        { mode: "restart", label: gt("Restarts and updates (default)") },
+                        { mode: "always", label: gt("Also after quitting the app") },
                       ] as const
                     ).map((choice, index) => (
                       <SettingsChoiceRow
                         key={choice.mode}
                         label={choice.label}
-                        description="Keep the current Codex turn running on macOS or Linux."
+                        description={gt("Keep the current Codex turn running on macOS or Linux.")}
                         selected={uniform("codexTurnsSurviveServerStop") === choice.mode}
                         separated={index > 0}
                         disabled={
@@ -528,7 +503,7 @@ function ServerSettingsDetail(props: {
                     ))}
                   </SettingsSection>
                   <SettingsSection
-                    title="Codex app-servers"
+                    title={gt("Codex app-servers")}
                     trailing={
                       pendingWrites === 0 && uniform("codexAppServerIsolation") === null ? (
                         <MixedValuesLabel projectSelected={projectSelected} />
@@ -537,21 +512,21 @@ function ServerSettingsDetail(props: {
                   >
                     {(
                       [
-                        { mode: "thread", label: "One per thread" },
-                        { mode: "shared", label: "Shared" },
+                        { mode: "thread", label: gt("One per thread") },
+                        { mode: "shared", label: gt("Shared") },
                       ] as const
                     ).map((choice, index) => (
                       <SettingsChoiceRow
                         key={choice.mode}
                         label={
                           choice.mode === CODEX_APP_SERVER_ISOLATION_DEFAULT
-                            ? `${choice.label} (default)`
+                            ? gt("{label} (default)", { label: choice.label })
                             : choice.label
                         }
                         description={
                           projectSelected
-                            ? "Environment-wide setting. Select All projects to change it."
-                            : "Applies to new Codex threads. Existing threads keep their process."
+                            ? gt("Environment-wide setting. Select All projects to change it.")
+                            : gt("Applies to new Codex threads. Existing threads keep their process.")
                         }
                         selected={uniform("codexAppServerIsolation") === choice.mode}
                         separated={index > 0}
@@ -573,11 +548,13 @@ function ServerSettingsDetail(props: {
                     disabled={disabledFor("branchNamingMode")}
                     onChange={write}
                   />
-                  <SettingsSection title="Pull requests">
+                  <SettingsSection title={gt("Pull requests")}>
                     <SettingsSwitchRow
                       icon={PullRequestGlyph.merged}
-                      label="Remove agent credits when merging"
-                      subtitle="Remove recognized agent credits from merge and squash messages on hosts that support it, keeping human co-authors. Includes auto-merge. Excludes merge queues, stack merges, and existing commits."
+                      label={gt("Remove agent credits when merging")}
+                      subtitle={gt(
+                        "Remove recognized agent credits from merge and squash messages on hosts that support it, keeping human co-authors. Includes auto-merge. Excludes merge queues, stack merges, and existing commits.",
+                      )}
                       value={uniform("removeAgentCreditsOnMerge")}
                       disabled={disabledFor("removeAgentCreditsOnMerge")}
                       onValueChange={(value) => write({ removeAgentCreditsOnMerge: value })}
@@ -585,8 +562,8 @@ function ServerSettingsDetail(props: {
                   </SettingsSection>
                   {projectSelected ? null : (
                     <SettingsSection
-                      title="Project sources"
-                      footer="Hosts offered when adding or publishing a project."
+                      title={gt("Project sources")}
+                      footer={gt("Hosts offered when adding or publishing a project.")}
                     >
                       {sourceControlClients.definitions.map((definition) => {
                         const offered = displayTargets.map((target) =>
@@ -612,31 +589,33 @@ function ServerSettingsDetail(props: {
                       })}
                     </SettingsSection>
                   )}
-                  <SettingsSection title="Default branch">
+                  <SettingsSection title={gt("Default branch")}>
                     <SettingsSwitchRow
                       icon="arrow.down.circle"
-                      label="Automatically pull"
-                      subtitle="Keep the default branch current when there are no local changes."
+                      label={gt("Automatically pull")}
+                      subtitle={gt("Keep the default branch current when there are no local changes.")}
                       value={uniform("defaultAutoPull")}
                       disabled={disabledFor("defaultAutoPull")}
                       onValueChange={(value) => write({ defaultAutoPull: value })}
                     />
                   </SettingsSection>
-                  <SettingsSection title="Clones">
+                  <SettingsSection title={gt("Clones")}>
                     <SettingsSwitchRow
                       icon="folder"
-                      label="Clone into host folders"
-                      subtitle="Clones go to github.com/owner/repo under the Add project folder, like ghq."
+                      label={gt("Clone into host folders")}
+                      subtitle={gt("Clones go to github.com/owner/repo under the Add project folder, like ghq.")}
                       value={uniform("ghqCloneLayout")}
                       disabled={disabledFor("ghqCloneLayout")}
                       onValueChange={(value) => write({ ghqCloneLayout: value })}
                     />
                   </SettingsSection>
-                  <SettingsSection title="Worktrees">
+                  <SettingsSection title={gt("Worktrees")}>
                     <SettingsSwitchRow
                       icon="arrow.triangle.branch"
-                      label="Start from remote"
-                      subtitle="Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing."
+                      label={gt("Start from remote")}
+                      subtitle={gt(
+                        "Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing.",
+                      )}
                       value={uniform("newWorktreesStartFromOrigin")}
                       disabled={disabledFor("newWorktreesStartFromOrigin")}
                       onValueChange={(value) => write({ newWorktreesStartFromOrigin: value })}
@@ -674,13 +653,13 @@ function ServerSettingsDetail(props: {
                           ([undefined, true, false] as const).map((enabled, index) => (
                             <SettingsChoiceRow
                               key={String(enabled)}
-                              label={enabled === undefined ? "Inherit" : enabled ? "On" : "Off"}
+                              label={enabled === undefined ? gt("Inherit") : enabled ? gt("On") : gt("Off")}
                               description={
                                 enabled === undefined
-                                  ? "Follow the environment."
+                                  ? gt("Follow the environment.")
                                   : enabled
                                     ? skill.projectDescription
-                                    : "Keep it out of this project's $ menu and turns."
+                                    : gt("Keep it out of this project's $ menu and turns.")
                               }
                               selected={!skillMixed && skillReference?.override === enabled}
                               separated={index > 0}
@@ -708,14 +687,14 @@ function ServerSettingsDetail(props: {
                     );
                   })}
                   <SettingsSection
-                    title="Response streaming"
+                    title={gt("Response streaming")}
                     trailing={
                       pendingWrites === 0 && uniform("responseStreamingMode") === null ? (
                         <MixedValuesLabel projectSelected={projectSelected} />
                       ) : null
                     }
                   >
-                    {STREAMING_CHOICES.map((choice, index) => (
+                    {streamingChoices.map((choice, index) => (
                       <SettingsChoiceRow
                         key={choice.mode}
                         label={choice.label}
@@ -727,11 +706,11 @@ function ServerSettingsDetail(props: {
                       />
                     ))}
                   </SettingsSection>
-                  <SettingsSection title="Preview browser">
+                  <SettingsSection title={gt("Preview browser")}>
                     <SettingsSwitchRow
                       icon="globe"
-                      label="Agent browser access"
-                      subtitle="Allow agents to use the in-app preview browser."
+                      label={gt("Agent browser access")}
+                      subtitle={gt("Allow agents to use the in-app preview browser.")}
                       value={uniform("enableAgentBrowserAccess")}
                       disabled={disabledFor("enableAgentBrowserAccess")}
                       onValueChange={(value) => write({ enableAgentBrowserAccess: value })}
@@ -746,19 +725,23 @@ function ServerSettingsDetail(props: {
                       onChange={(blockedBrowserHosts) => write({ blockedBrowserHosts })}
                     />
                   </SettingsSection>
-                  <SettingsSection title="Computer use">
+                  <SettingsSection title={gt("Computer use")}>
                     <SettingsSwitchRow
                       icon="desktopcomputer"
-                      label="Computer use"
-                      subtitle="Allow agents to see and use apps on the selected environments' computers. By default every app and foreground action is allowed without asking, including unattended work. A Mac also needs Accessibility and Screen Recording, granted at that Mac. A computer without a usable screen says why it cannot turn on."
+                      label={gt("Computer use")}
+                      subtitle={gt(
+                        "Allow agents to see and use apps on the selected environments' computers. By default every app and foreground action is allowed without asking, including unattended work. A Mac also needs Accessibility and Screen Recording, granted at that Mac. A computer without a usable screen says why it cannot turn on.",
+                      )}
                       value={uniform("enableCua")}
                       disabled={disabledFor("enableCua")}
                       onValueChange={(value) => write({ enableCua: value })}
                     />
                     <SettingsSwitchRow
                       icon="desktopcomputer"
-                      label="Strict input guards"
-                      subtitle="Off by default: all apps and foreground actions are allowed. On restores approvals, protected and denied app rules, unattended-origin limits, and input checks."
+                      label={gt("Strict input guards")}
+                      subtitle={gt(
+                        "Off by default: all apps and foreground actions are allowed. On restores approvals, protected and denied app rules, unattended-origin limits, and input checks.",
+                      )}
                       value={uniform("cuaStrictInputGuards")}
                       disabled={disabledFor("cuaStrictInputGuards")}
                       onValueChange={(value) => write({ cuaStrictInputGuards: value })}
@@ -789,7 +772,7 @@ function ServerSettingsDetail(props: {
                                   (target) => target.environment.environmentId === environmentId,
                                 )?.environment.label ?? environmentId;
                               Dialog.alert(
-                                "Could not remove the app",
+                                gt("Could not remove the app"),
                                 `${label}: ${commandFailureText(result)}`,
                               );
                             })
@@ -805,8 +788,10 @@ function ServerSettingsDetail(props: {
                       <>
                         <SettingsSwitchRow
                           icon="desktopcomputer"
-                          label="Computer Use skill"
-                          subtitle="Built in. Teaches agents to work one window at a time: look, act once, check the result, and hand sign-ins and other private steps to you. Off keeps the tools without the skill."
+                          label={gt("Computer Use skill")}
+                          subtitle={gt(
+                            "Built in. Teaches agents to work one window at a time: look, act once, check the result, and hand sign-ins and other private steps to you. Off keeps the tools without the skill.",
+                          )}
                           value={computerUseSkillOn}
                           disabled={disabledFor("disabledBuiltInSkills")}
                           onValueChange={(value) =>
@@ -815,8 +800,10 @@ function ServerSettingsDetail(props: {
                         />
                         <SettingsSwitchRow
                           icon="desktopcomputer"
-                          label="Screen Code skill"
-                          subtitle="Built in. Teaches agents to run bounded screen cells on attached browser or desktop targets. Off keeps the tools without this guide."
+                          label={gt("Screen Code skill")}
+                          subtitle={gt(
+                            "Built in. Teaches agents to run bounded screen cells on attached browser or desktop targets. Off keeps the tools without this guide.",
+                          )}
                           value={screenCodeSkillOn}
                           disabled={disabledFor("disabledBuiltInSkills")}
                           onValueChange={(value) =>
@@ -827,19 +814,19 @@ function ServerSettingsDetail(props: {
                     ) : null}
                   </SettingsSection>
                   <SettingsSection
-                    title="GOAT tools agents see"
+                    title={gt("GOAT tools agents see")}
                     trailing={
                       pendingWrites === 0 && uniform("agentToolListing") === null ? (
                         <MixedValuesLabel projectSelected={projectSelected} />
                       ) : null
                     }
                   >
-                    {TOOL_LISTING_CHOICES.map((choice, index) => (
+                    {toolListingChoices.map((choice, index) => (
                       <SettingsChoiceRow
                         key={choice.listing}
                         label={
                           choice.listing === DEFAULT_SERVER_SETTINGS.agentToolListing
-                            ? `${choice.label} (default)`
+                            ? gt("{label} (default)", { label: choice.label })
                             : choice.label
                         }
                         description={choice.description}
@@ -872,13 +859,13 @@ function ServerSettingsDetail(props: {
                     />
                   ) : null}
                   {!projectSelected ? (
-                    <SettingsSection title="Manage environments">
+                    <SettingsSection title={gt("Manage environments")}>
                       {selectedTargets.map((target) => (
                         <SettingsRow
                           key={target.environmentId}
                           icon="server.rack"
                           label={target.label}
-                          value="Server and provider updates"
+                          value={gt("Server and provider updates")}
                           onPress={() =>
                             navigation.navigate("SettingsEnvironmentDetail", {
                               environmentId: target.environmentId,
@@ -888,28 +875,28 @@ function ServerSettingsDetail(props: {
                       ))}
                     </SettingsSection>
                   ) : null}
-                  <SettingsSection title="Power">
+                  <SettingsSection title={gt("Power")}>
                     <SettingsSwitchRow
                       icon="bolt.circle"
-                      label="Keep awake while agents work"
+                      label={gt("Keep awake while agents work")}
                       subtitle={
                         supportsKeepAwake
-                          ? "Prevent idle sleep during active runs on the selected servers. Closing a laptop lid can still put it to sleep."
-                          : "One or more selected servers does not support this setting."
+                          ? gt("Prevent idle sleep during active runs on the selected servers. Closing a laptop lid can still put it to sleep.")
+                          : gt("One or more selected servers does not support this setting.")
                       }
                       disabled={disabledFor("keepAwakeWhileAgentsWork") || !supportsKeepAwake}
                       value={uniform("keepAwakeWhileAgentsWork")}
                       onValueChange={(value) => write({ keepAwakeWhileAgentsWork: value })}
                     />
                   </SettingsSection>
-                  <SettingsSection title="Updates">
+                  <SettingsSection title={gt("Updates")}>
                     <SettingsSwitchRow
                       icon="arrow.clockwise"
-                      label="Check provider updates"
+                      label={gt("Check provider updates")}
                       subtitle={
                         projectSelected
-                          ? "Environment-wide setting. Select All projects to change it."
-                          : "Check installed provider CLIs for newer versions and fetch model catalog updates. When off, new models may not appear."
+                          ? gt("Environment-wide setting. Select All projects to change it.")
+                          : gt("Check installed provider CLIs for newer versions and fetch model catalog updates. When off, new models may not appear.")
                       }
                       value={uniform("enableProviderUpdateChecks")}
                       disabled={disabledFor("enableProviderUpdateChecks")}
@@ -918,13 +905,13 @@ function ServerSettingsDetail(props: {
                     <View className="border-t border-border-subtle">
                       <SettingsSwitchRow
                         icon="arrow.down.circle"
-                        label="Automatic server updates"
+                        label={gt("Automatic server updates")}
                         subtitle={
                           projectSelected
-                            ? "Environment-wide setting. Select All projects to change it."
+                            ? gt("Environment-wide setting. Select All projects to change it.")
                             : supportsAutomaticServerUpdates
-                              ? "When this server runs as a background service, install new releases from its channel while no threads are running. A failed update rolls back."
-                              : "Update this server to change this setting."
+                              ? gt("When this server runs as a background service, install new releases from its channel while no threads are running. A failed update rolls back.")
+                              : gt("Update this server to change this setting.")
                         }
                         value={uniform("automaticServerUpdates")}
                         disabled={
@@ -936,11 +923,11 @@ function ServerSettingsDetail(props: {
                     <View className="border-t border-border-subtle">
                       <SettingsSwitchRow
                         icon="arrow.uturn.forward"
-                        label="Continue after restart"
+                        label={gt("Continue after restart")}
                         subtitle={
                           supportsContinuation
-                            ? "Resume interrupted threads after an update or restart."
-                            : "Update older servers to control restart continuation."
+                            ? gt("Resume interrupted threads after an update or restart.")
+                            : gt("Update older servers to control restart continuation.")
                         }
                         value={uniform("continueThreadsAfterServerUpdate")}
                         disabled={
@@ -970,16 +957,17 @@ function ServerSettingsDetail(props: {
 }
 
 function MixedValuesLabel(props: { readonly projectSelected: boolean }) {
+  const gt = useSafeGT();
   return (
     <Text
       accessibilityLabel={
         props.projectSelected
-          ? "Selected project checkouts use different values"
-          : "Selected environments use different values"
+          ? gt("Selected project checkouts use different values")
+          : gt("Selected environments use different values")
       }
       className="px-2 text-sm text-foreground-muted android:px-4"
     >
-      Mixed
+      {gt("Mixed")}
     </Text>
   );
 }

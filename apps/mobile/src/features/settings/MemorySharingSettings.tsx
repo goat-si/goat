@@ -1,4 +1,5 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { useSafeGT } from "../../i18n/safeGT";
 import {
   type EnvironmentId,
   MemoryOperationId,
@@ -72,6 +73,7 @@ export function MemoryAdministration({
   onSharingRefresh?: () => void;
   sync?: MemorySyncStatus | null;
 }) {
+  const gt = useSafeGT();
   const registry = useContext(RegistryContext);
   const { savedConnectionsById } = useSavedRemoteConnections();
   const { connectedEnvironments } = useRemoteConnectionStatus();
@@ -146,7 +148,9 @@ export function MemoryAdministration({
         readPreparedConnection(attempt.deviceId) !== attempt.connection)
     ) {
       recover(
-        "Device connection changed. Setup may be incomplete. Review the latest devices, then Replace key to recover or Remove to clean up.",
+        gt(
+          "Device connection changed. Setup may be incomplete. Review the latest devices, then Replace key to recover or Remove to clean up.",
+        ),
       );
     }
   });
@@ -159,7 +163,7 @@ export function MemoryAdministration({
     };
   }, []);
   const name = (id: EnvironmentId) =>
-    environments.find((e) => e.environmentId === id)?.label ?? "Unknown device";
+    environments.find((e) => e.environmentId === id)?.label ?? gt("Unknown device");
   const live = () =>
     mounted.current && connection !== null && readPreparedConnection(environmentId) === connection;
   const writable = (id: EnvironmentId) => registry.get(memory.hubSettingsUpdate.permissionAtom(id));
@@ -205,12 +209,12 @@ export function MemoryAdministration({
       const result = await getHub({ environmentId, input: {} });
       if (!current || generation !== loadGeneration.current) return;
       if (result._tag === "Success") setHub(result.value);
-      else setError("Could not load sharing settings.");
+      else setError(gt("Could not load sharing settings."));
       if (registry.get(memory.ownerSourceReadPolicyGet.permissionAtom(environmentId))) {
         const policy = await getOwner({ environmentId, input: {} });
         if (!current || generation !== loadGeneration.current) return;
         if (policy._tag === "Success") setOwner(policy.value);
-        else setError("Could not load original conversation access.");
+        else setError(gt("Could not load original conversation access."));
       }
     })();
     return () => {
@@ -232,11 +236,11 @@ export function MemoryAdministration({
     if (result._tag === "Failure") {
       if (versionConflict(result.cause)) {
         recover(
-          "Sharing changed on another device. Review the latest settings before trying again.",
+          gt("Sharing changed on another device. Review the latest settings before trying again."),
         );
         return;
       }
-      setError("Sharing update failed. Retry to continue the same request.");
+      setError(gt("Sharing update failed. Retry to continue the same request."));
       return;
     }
     intent.current = null;
@@ -272,9 +276,11 @@ export function MemoryAdministration({
       setPending(null);
     } else if (versionConflict(result.cause)) {
       recover(
-        "Conversation access changed on another device. Review the latest settings before trying again.",
+        gt(
+          "Conversation access changed on another device. Review the latest settings before trying again.",
+        ),
       );
-    } else setError("Could not update access. Retry to continue the same request.");
+    } else setError(gt("Could not update access. Retry to continue the same request."));
   }
   async function addDevice(action: "provisionMember" | "rotateMemberCredential") {
     if (
@@ -288,18 +294,20 @@ export function MemoryAdministration({
     )
       return;
     if (!readPreparedConnection(device)) {
-      setError("Connect the device in Settings → Connections first.");
+      setError(gt("Connect the device in Settings → Connections first."));
       return;
     }
     try {
       decodeHubAddress(endpoint);
     } catch {
-      setError("Enter a valid Hub address using HTTPS, or HTTP for localhost.");
+      setError(gt("Enter a valid Hub address using HTTPS, or HTTP for localhost."));
       return;
     }
     if (loopbackAddress(endpoint)) {
       setError(
-        "Localhost points to the device itself. Enter a hub address reachable from the other device.",
+        gt(
+          "Localhost points to the device itself. Enter a hub address reachable from the other device.",
+        ),
       );
       return;
     }
@@ -315,7 +323,7 @@ export function MemoryAdministration({
         if (!live() || generation !== attemptGeneration.current) return;
         if (readPreparedConnection(device) !== deviceConnection) {
           recover(
-            "Device connection changed. Review the latest devices before setting it up again.",
+            gt("Device connection changed. Review the latest devices before setting it up again."),
           );
           return;
         }
@@ -362,7 +370,9 @@ export function MemoryAdministration({
       const attempt = deviceAttempt.current;
       if (attempt && readPreparedConnection(attempt.deviceId) !== attempt.connection) {
         recover(
-          "Device connection changed. Setup may be incomplete. Review the latest devices, then Replace key to recover or Remove to clean up.",
+          gt(
+            "Device connection changed. Setup may be incomplete. Review the latest devices, then Replace key to recover or Remove to clean up.",
+          ),
         );
         return;
       }
@@ -377,18 +387,22 @@ export function MemoryAdministration({
         "dimension" in failure.capacity &&
         failure.capacity.dimension === "members"
       ) {
-        recover("Device limit reached. Remove a device to add another.");
+        recover(gt("Device limit reached. Remove a device to add another."));
         return;
       }
       if (failure instanceof Error && failure.message === "revision_changed") {
         recover(
-          "Device settings changed during setup. Setup may be incomplete. Review the latest devices, then Replace key to recover or Remove to clean up.",
+          gt(
+            "Device settings changed during setup. Setup may be incomplete. Review the latest devices, then Replace key to recover or Remove to clean up.",
+          ),
         );
         return;
       }
       if (live())
         setError(
-          "Device setup did not finish. Retry to continue. If you reload, use Replace key on the device row to recover, or Remove to clean up.",
+          gt(
+            "Device setup did not finish. Retry to continue. If you reload, use Replace key on the device row to recover, or Remove to clean up.",
+          ),
         );
     } finally {
       if (live() && generation === attemptGeneration.current) setBusy(false);
@@ -412,26 +426,26 @@ export function MemoryAdministration({
   };
   return (
     <>
-      <SettingsSection title="Sharing">
+      <SettingsSection title={gt("Sharing")}>
         <Copy>
           {!hub
             ? error
-              ? "Sharing unavailable"
-              : "Loading sharing…"
+              ? gt("Sharing unavailable")
+              : gt("Loading sharing…")
             : hub.settings.mode === "hub"
-              ? "This device is the hub"
+              ? gt("This device is the hub")
               : hub.settings.mode === "member"
-                ? `Shares memory with ${name(hub.settings.hubEnvironmentId)}`
-                : "Memory off"}
+                ? gt("Shares memory with {device}", { device: name(hub.settings.hubEnvironmentId) })
+                : gt("Memory off")}
         </Copy>
-        {hub?.settings.mode === "hub" ? <Copy>Memory is on.</Copy> : null}
+        {hub?.settings.mode === "hub" ? <Copy>{gt("Memory is on.")}</Copy> : null}
         {sync && hub && hub.settings.mode !== "disabled" ? (
           <Copy>{presentMemorySync(sync).label}</Copy>
         ) : null}
         {hub ? (
           hub.settings.mode === "disabled" ? (
             <Action
-              label="Make this device the hub"
+              label={gt("Make this device the hub")}
               disabled={blocked}
               onPress={() =>
                 void saveHub({
@@ -444,7 +458,7 @@ export function MemoryAdministration({
             />
           ) : (
             <Action
-              label="Turn sharing off"
+              label={gt("Turn sharing off")}
               disabled={blocked}
               onPress={() => setConfirm("disable")}
             />
@@ -452,10 +466,10 @@ export function MemoryAdministration({
         ) : null}
         {confirm === "disable" && hub ? (
           <View>
-            <Copy>Stop sharing on this device?</Copy>
-            <Copy>Saved memories stay.</Copy>
+            <Copy>{gt("Stop sharing on this device?")}</Copy>
+            <Copy>{gt("Saved memories stay.")}</Copy>
             <Action
-              label="Stop sharing"
+              label={gt("Stop sharing")}
               disabled={blocked}
               onPress={() =>
                 void saveHub({
@@ -467,7 +481,7 @@ export function MemoryAdministration({
               }
             />
             <Action
-              label="Cancel"
+              label={gt("Cancel")}
               disabled={busy || pending !== null}
               onPress={() => setConfirm(null)}
             />
@@ -477,17 +491,19 @@ export function MemoryAdministration({
           <>
             <Copy>{error}</Copy>
             <Action
-              label={recovery ? "Review latest settings" : "Retry"}
+              label={recovery ? gt("Review latest settings") : gt("Retry")}
               disabled={busy}
               onPress={retry}
             />
             {pending !== null ? (
               <Action
-                label="Stop retrying"
+                label={gt("Stop retrying")}
                 disabled={busy}
                 onPress={() =>
                   recover(
-                    "Setup may be incomplete. Review the latest settings. Use Replace key to recover or Remove to clean up.",
+                    gt(
+                      "Setup may be incomplete. Review the latest settings. Use Replace key to recover or Remove to clean up.",
+                    ),
                   )
                 }
               />
@@ -496,26 +512,26 @@ export function MemoryAdministration({
         ) : null}
       </SettingsSection>
       {hub?.settings.mode === "hub" ? (
-        <SettingsSection title="Devices">
+        <SettingsSection title={gt("Devices")}>
           {members
             .filter((m) => m.environmentId !== environmentId)
             .map((member) => {
               const id = member.environmentId;
               const connected = candidates.some((c) => c.environmentId === id);
               const reason = !connected
-                ? "Connect this device in Settings → Connections to replace its key."
+                ? gt("Connect this device in Settings → Connections to replace its key.")
                 : !writable(id)
-                  ? "Settings write permission is required to replace this key."
+                  ? gt("Settings write permission is required to replace this key.")
                   : null;
               return (
                 <View key={id}>
                   <Copy>{name(id)}</Copy>
                   {member.status === "pending_ack" ? (
-                    <Copy>Waiting for the device to confirm</Copy>
+                    <Copy>{gt("Waiting for the device to confirm")}</Copy>
                   ) : null}
                   {reason ? <Copy>{reason}</Copy> : null}
                   <Action
-                    label={`Replace key for ${name(id)}`}
+                    label={gt("Replace key for {device}", { device: name(id) })}
                     disabled={blocked || !!reason}
                     onPress={() => {
                       setDevice(id);
@@ -523,21 +539,21 @@ export function MemoryAdministration({
                     }}
                   />
                   <Action
-                    label={`Remove ${name(id)}`}
+                    label={gt("Remove {device}", { device: name(id) })}
                     disabled={blocked}
                     onPress={() => setConfirm(id)}
                   />
                 </View>
               );
             })}
-          <Copy>Add device</Copy>
-          <Copy>Choose a connected device that supports memory.</Copy>
+          <Copy>{gt("Add device")}</Copy>
+          <Copy>{gt("Choose a connected device that supports memory.")}</Copy>
           {candidates
             .filter((e) => !knownMembers.has(e.environmentId))
             .map((e) => (
               <Action
                 key={e.environmentId}
-                label={`Add ${e.label}`}
+                label={gt("Add {device}", { device: e.label })}
                 disabled={blocked}
                 onPress={() => {
                   setDevice(e.environmentId);
@@ -546,16 +562,18 @@ export function MemoryAdministration({
               />
             ))}
           {!candidates.some((e) => !knownMembers.has(e.environmentId)) ? (
-            <Copy>Connect another device in Settings → Connections first.</Copy>
+            <Copy>{gt("Connect another device in Settings → Connections first.")}</Copy>
           ) : null}
           {(confirm === "add" || confirm === "rotate") && device ? (
             <>
               <Copy>
-                {confirm === "add" ? `Add ${name(device)}?` : `Replace key for ${name(device)}?`}
+                {confirm === "add"
+                  ? gt("Add {device}?", { device: name(device) })
+                  : gt("Replace key for {device}?", { device: name(device) })}
               </Copy>
-              <Copy>Hub address</Copy>
+              <Copy>{gt("Hub address")}</Copy>
               <TextInput
-                accessibilityLabel="Hub address"
+                accessibilityLabel={gt("Hub address")}
                 value={endpoint}
                 onChangeText={setEndpoint}
                 editable={!blocked}
@@ -565,14 +583,18 @@ export function MemoryAdministration({
               />
               <Copy>
                 {loopbackAddress(endpoint)
-                  ? "Localhost points to the device itself. Enter a hub address reachable from the other device."
-                  : "Address the device uses to reach this hub. Check that the device can reach it; saving an address does not verify connectivity."}
+                  ? gt(
+                      "Localhost points to the device itself. Enter a hub address reachable from the other device.",
+                    )
+                  : gt(
+                      "Address the device uses to reach this hub. Check that the device can reach it; saving an address does not verify connectivity.",
+                    )}
               </Copy>
               {!writable(device) ? (
-                <Copy>Settings write permission is required on this device.</Copy>
+                <Copy>{gt("Settings write permission is required on this device.")}</Copy>
               ) : null}
               <Action
-                label="Confirm"
+                label={gt("Confirm")}
                 disabled={blocked || !writable(device) || loopbackAddress(endpoint)}
                 onPress={() =>
                   void addDevice(
@@ -581,7 +603,7 @@ export function MemoryAdministration({
                 }
               />
               <Action
-                label="Cancel"
+                label={gt("Cancel")}
                 disabled={busy || pending !== null}
                 onPress={() => setConfirm(null)}
               />
@@ -589,10 +611,10 @@ export function MemoryAdministration({
           ) : null}
           {confirm && confirm !== "disable" && confirm !== "add" && confirm !== "rotate" ? (
             <>
-              <Copy>{`Remove ${name(confirm)}?`}</Copy>
-              <Copy>This device will lose access to shared memory.</Copy>
+              <Copy>{gt("Remove {device}?", { device: name(confirm) })}</Copy>
+              <Copy>{gt("This device will lose access to shared memory.")}</Copy>
               <Action
-                label="Remove device"
+                label={gt("Remove device")}
                 tone="danger"
                 disabled={blocked}
                 onPress={() =>
@@ -605,7 +627,7 @@ export function MemoryAdministration({
                 }
               />
               <Action
-                label="Cancel"
+                label={gt("Cancel")}
                 disabled={busy || pending !== null}
                 onPress={() => setConfirm(null)}
               />
@@ -614,19 +636,20 @@ export function MemoryAdministration({
         </SettingsSection>
       ) : null}
       {hub && hub.settings.mode !== "disabled" ? (
-        <SettingsSection title="Original conversations">
+        <SettingsSection title={gt("Original conversations")}>
           <Copy>
-            When a memory points to a conversation on this device, these devices can open the
-            original. Removing a device applies to later requests and to results still on the hub.
+            {gt(
+              "When a memory points to a conversation on this device, these devices can open the original. Removing a device applies to later requests and to results still on the hub.",
+            )}
           </Copy>
           {policy?.desiredRequesterEnvironmentIds.map((id) => (
             <View key={id}>
               <Copy>{name(id)}</Copy>
               {policy.pendingEnrollments.find((e) => e.requesterEnvironmentId === id) ? (
-                <Copy>Waiting for the device to confirm</Copy>
+                <Copy>{gt("Waiting for the device to confirm")}</Copy>
               ) : null}
               <Action
-                label={`Remove conversation access for ${name(id)}`}
+                label={gt("Remove conversation access for {device}", { device: name(id) })}
                 disabled={busy || recovery || !canOwner || pending !== null}
                 onPress={() => void saveOwner(id)}
               />
@@ -640,7 +663,7 @@ export function MemoryAdministration({
             )
             .map((r) => (
               <Copy key={r.requesterEnvironmentId}>
-                {name(r.requesterEnvironmentId)} · Removal pending
+                {gt("{device} · Removal pending", { device: name(r.requesterEnvironmentId) })}
               </Copy>
             ))}
           {candidates
@@ -648,12 +671,12 @@ export function MemoryAdministration({
             .map((e) => (
               <Action
                 key={e.environmentId}
-                label={`Allow ${e.label}`}
+                label={gt("Allow {device}", { device: e.label })}
                 disabled={busy || recovery || !canOwner || !owner || pending !== null}
                 onPress={() => void saveOwner(e.environmentId)}
               />
             ))}
-          {!canOwner ? <Copy>Settings write permission is required.</Copy> : null}
+          {!canOwner ? <Copy>{gt("Settings write permission is required.")}</Copy> : null}
         </SettingsSection>
       ) : null}
     </>

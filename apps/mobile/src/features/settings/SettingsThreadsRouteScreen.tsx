@@ -18,7 +18,7 @@ import { SettingsProjectOverridesSection } from "./components/SettingsProjectOve
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { ToolCallVisibilitySection } from "./ToolCallVisibilitySection";
-import { useGT } from "../../i18n/I18nProvider";
+import { useSafeGT } from "../../i18n/safeGT";
 import {
   AndroidSettingsEnvironmentFilter,
   SettingsEnvironmentFilterHeader,
@@ -36,7 +36,7 @@ import {
 } from "./settings-scoped-server";
 
 export function SettingsThreadsRouteScreen() {
-  const gt = useGT();
+  const gt = useSafeGT();
   const insets = useSafeAreaInsets();
 
   return (
@@ -65,6 +65,7 @@ export function SettingsThreadsRouteScreen() {
 const AUTO_SETTLE_DEFAULT_DAYS = DEFAULT_SERVER_SETTINGS.sidebarAutoSettleAfterDays ?? 7;
 
 function AutoSettleSettingsRows() {
+  const gt = useSafeGT();
   const { selectedTargets, projectGroups, selectedProjectKey } = useSettingsEnvironmentFilter();
   const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
   const writableEnvironments = useEnvironmentsWithScope(selectedTargets, AuthSettingsWriteScope);
@@ -174,7 +175,7 @@ function AutoSettleSettingsRows() {
     <View className="gap-6">
       {projectSelected ? (
         <SettingsProjectOverridesSection
-          projectLabel={selectedProject?.label ?? "Unavailable project"}
+          projectLabel={selectedProject?.label ?? gt("Unavailable project")}
           hasOverrides={hasProjectOverrides}
           supportsOverrides={supportsProjectOverrides}
           pending={pendingWrites > 0}
@@ -183,36 +184,40 @@ function AutoSettleSettingsRows() {
         />
       ) : null}
       {!projectSelected ? (
-        <SettingsSection title="Usage limits">
+        <SettingsSection title={gt("Usage limits")}>
           <SettingsSwitchRow
             icon="clock"
-            label="Resume after usage limits"
-            subtitle="Automatically resume threads when their usage limits reset. You can cancel auto-resume in each thread."
+            label={gt("Resume after usage limits")}
+            subtitle={gt(
+              "Automatically resume threads when their usage limits reset. You can cancel auto-resume in each thread.",
+            )}
             value={uniformMobileSetting(displayTargets, "autoResumeLimitedThreads")}
             disabled={disabled}
             onValueChange={(value) => writeToAll({ autoResumeLimitedThreads: value })}
           />
           <SettingsSwitchRow
             icon="clock"
-            label="Snooze until limits reset"
-            subtitle="Snooze threads until their usage limits reset. Enable auto-resume to continue the agent after the reset."
+            label={gt("Snooze until limits reset")}
+            subtitle={gt(
+              "Snooze threads until their usage limits reset. Enable auto-resume to continue the agent after the reset.",
+            )}
             value={uniformMobileSetting(displayTargets, "snoozeLimitedThreads")}
             disabled={disabled}
             onValueChange={(value) => writeToAll({ snoozeLimitedThreads: value })}
           />
         </SettingsSection>
       ) : null}
-      <SettingsSection title="Auto-settle">
+      <SettingsSection title={gt("Auto-settle")}>
         <SettingsSwitchRow
           icon="arrow.triangle.branch"
-          label="Auto-settle merged threads"
+          label={gt("Auto-settle merged threads")}
           value={referenceSettings.sidebarAutoSettleOnMerge}
           disabled={disabled}
           onValueChange={(value) => writeToAll({ sidebarAutoSettleOnMerge: value })}
         />
         <SettingsSwitchRow
           icon="clock"
-          label="Auto-settle inactive threads"
+          label={gt("Auto-settle inactive threads")}
           value={afterDays !== null}
           disabled={disabled}
           onValueChange={(value) =>
@@ -222,7 +227,9 @@ function AutoSettleSettingsRows() {
         {afterDays !== null ? (
           <View className="flex-row items-center gap-4 px-4 py-4 android:min-h-14 android:py-3">
             <View className="w-[22px] android:w-6" />
-            <Text className="flex-1 text-foreground text-lg android:text-base">Inactive days</Text>
+            <Text className="flex-1 text-foreground text-lg android:text-base">
+              {gt("Inactive days")}
+            </Text>
             <AutoSettleDaysField
               value={afterDays}
               disabled={disabled}
@@ -232,14 +239,14 @@ function AutoSettleSettingsRows() {
         ) : null}
       </SettingsSection>
       {pendingWrites === 0 && mismatches.length > 0 ? (
-        <SettingsSection title="Across environments">
+        <SettingsSection title={gt("Across environments")}>
           <View className="gap-3 p-4">
-            <Text className="text-base text-foreground">Auto-settle defaults differ</Text>
+            <Text className="text-base text-foreground">{gt("Auto-settle defaults differ")}</Text>
             <Text className="text-sm text-foreground-muted">
               {mismatches.map((mismatch) => mismatch.label).join(", ")}
             </Text>
             <Button
-              label="Apply auto-settle defaults"
+              label={gt("Apply auto-settle defaults")}
               tone="secondary"
               disabled={disabled}
               onPress={() => writeToAll(autoSettlePatch)}
@@ -252,7 +259,7 @@ function AutoSettleSettingsRows() {
 }
 
 function BetaSettingsSection() {
-  const gt = useGT();
+  const gt = useSafeGT();
   const savePreferences = useAtomSet(updateMobilePreferencesAtom);
   const preferences = useAtomValue(mobilePreferencesAtom);
   const workingShelfEnabled =
@@ -278,7 +285,7 @@ function BetaSettingsSection() {
 }
 
 function InteractionModeSettingsSection() {
-  const gt = useGT();
+  const gt = useSafeGT();
   return (
     <Text className="px-2 text-sm text-foreground-muted">
       {gt("Build and Plan are available in thread settings when the selected engine supports Plan mode.")}
@@ -287,7 +294,7 @@ function InteractionModeSettingsSection() {
 }
 
 function NewThreadProjectSettingsSection() {
-  const gt = useGT();
+  const gt = useSafeGT();
   const savePreferences = useAtomSet(updateMobilePreferencesAtom);
   const preferences = useAtomValue(mobilePreferencesAtom);
   return (
@@ -306,7 +313,7 @@ function NewThreadProjectSettingsSection() {
 }
 
 function ThreadListSettingsSection() {
-  const gt = useGT();
+  const gt = useSafeGT();
   const savePreferences = useAtomSet(updateMobilePreferencesAtom);
   const preferences = useAtomValue(mobilePreferencesAtom);
   return (
