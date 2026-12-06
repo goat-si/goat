@@ -173,11 +173,15 @@ it("lists each machine's projects, finds a machine by project and keeps the proj
 
   // Mac mini has no goat: the draft there starts without a project; back on this machine it is goat again.
   await openList();
-  await userEvent.keyboard("mini{Enter}");
+  await userEvent.keyboard("mini");
+  await expect.poll(() => rows().map((row) => row.dataset.machineRow)).toEqual(["mini-node"]);
+  await userEvent.keyboard("{Enter}");
   await expect.poll(() => readNewThreadDraft().hostProjects.map((p) => p.id)).toEqual(["site"]);
   expect(newThreadProject().title).toBe("No project");
   await openList();
-  await userEvent.keyboard("This machine{Enter}");
+  await userEvent.keyboard("This machine");
+  await expect.poll(() => rows().map((row) => row.dataset.machineRow)).toEqual(["this-machine"]);
+  await userEvent.keyboard("{Enter}");
   await expect.poll(() => readNewThreadDraft().machine).toBeNull();
   expect(newThreadProject().workspaceRoot).toBe("/Users/jun/code/goat");
 });
@@ -202,21 +206,23 @@ it("renders v1 DraftHeroHeadline and styled Workspace control across remote proj
 
   await expect.poll(() => trigger()?.textContent).toBe("This machine");
   await openList();
-  await userEvent.keyboard("studio{Enter}");
+  await userEvent.keyboard("studio");
+  await expect.poll(() => rows().map((row) => row.dataset.machineRow)).toEqual(["studio-node"]);
+  await userEvent.keyboard("{Enter}");
   await expect.poll(() => trigger()?.textContent).toBe("Mac Studio");
   await expect.poll(() => document.querySelector<HTMLElement>("[data-draft-project-trigger]")?.textContent).toContain("goat");
   expect(document.querySelector('select[aria-label="Project"]')).toBeNull();
   expect(document.querySelector('select[aria-label="Workspace"]')).toBeNull();
 
   // Open styled v1 Workspace menu on Mac Studio (goat is in worktreeProjectIds) and switch to New worktree.
-  const workspaceBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Workspace"]');
-  expect(workspaceBtn).not.toBeNull();
-  expect(workspaceBtn?.textContent).toContain("Local");
-  await userEvent.click(workspaceBtn!);
-  const newWorktreeItem = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find((el) => el.textContent?.includes("New worktree"));
-  expect(newWorktreeItem).toBeDefined();
-  await userEvent.click(newWorktreeItem!);
-  await expect.poll(() => workspaceBtn?.textContent).toContain("New worktree");
+  await expect.poll(() => document.querySelector<HTMLButtonElement>('button[aria-label="Workspace"]')?.textContent).toContain("Local");
+  const workspaceBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Workspace"]')!;
+  await userEvent.click(workspaceBtn);
+  const findNewWorktreeItem = () =>
+    Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find((el) => el.textContent?.includes("New worktree")) ?? null;
+  await expect.poll(findNewWorktreeItem).not.toBeNull();
+  await userEvent.click(findNewWorktreeItem()!);
+  await expect.poll(() => workspaceBtn.textContent).toContain("New worktree");
 
   // Switch project on Mac Studio to non-git remote-api through v1's styled DraftHeroHeadline combobox: stays on Mac Studio and hides Workspace.
   await userEvent.click(document.querySelector<HTMLElement>("[data-draft-project-trigger]")!);
@@ -228,5 +234,5 @@ it("renders v1 DraftHeroHeadline and styled Workspace control across remote proj
   await userEvent.click(remoteApiOption);
   await expect.poll(() => document.querySelector<HTMLElement>("[data-draft-project-trigger]")?.textContent).toContain("remote-api");
   expect(readNewThreadDraft().machine?.nodeId).toBe("studio-node");
-  expect(document.querySelector('button[aria-label="Workspace"]')).toBeNull();
+  await expect.poll(() => document.querySelector('button[aria-label="Workspace"]')).toBeNull();
 });
