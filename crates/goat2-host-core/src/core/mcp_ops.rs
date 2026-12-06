@@ -11467,15 +11467,15 @@ mod handoff_tests {
     }
 
     #[tokio::test]
-    async fn screen_host_refuses_seventeenth_app_call_without_sending() {
+    async fn screen_host_refuses_call_past_cell_limit_without_sending() {
         use crate::screen::app_port::fake::FakeApp;
         crate::screen::test_support::ensure_helper();
         let app = Arc::new(FakeApp::new());
         let (_dir, host, _, caller) = test_host_with_app(Some(app.clone()));
-        let value = screen_value(&host,&caller,"for (let i=0;i<16;i++) await screen.list_apps(); try { await screen.list_apps(); return 'sent' } catch(e) { return ({code:e.code,nothingSent:e.nothingSent,message:e.message}) }").await;
+        let value = screen_value(&host,&caller,"for (let i=0;i<64;i++) await screen.list_apps(); try { await screen.list_apps(); return 'sent' } catch(e) { return ({code:e.code,nothingSent:e.nothingSent,message:e.message}) }").await;
         assert_eq!(value["nothingSent"], true, "{value}");
         assert_eq!(value["code"], "call_limit", "{value}");
-        assert_eq!(app.calls().len(), 16);
+        assert_eq!(app.calls().len(), 64);
     }
 
     #[tokio::test]
