@@ -10,6 +10,11 @@ function revision(cards: Cards): Revision {
   return value;
 }
 
+/** Identity and direct predecessor of this publication, without retaining either card map. */
+export function cardRevision(cards: Cards): Readonly<Revision> {
+  return revision(cards);
+}
+
 /** Record one publication without retaining its predecessor map. */
 export function publishCardRevision(previous: Cards, next: Cards, ids: ReadonlySet<string> | null): void {
   if (previous === next || ids === null) {
@@ -17,6 +22,11 @@ export function publishCardRevision(previous: Cards, next: Cards, ids: ReadonlyS
     return;
   }
   revisions.set(next, { token: {}, previous: revision(previous).token, ids: [...ids] });
+}
+
+/** A published replacement map cannot change in place while observed. Unversioned maps carry no such guarantee. */
+export function isPublishedReplacement(cards: Cards): boolean {
+  return revisions.get(cards)?.previous !== undefined;
 }
 
 /** Only direct immutable successors have an authoritative changed-key set. */

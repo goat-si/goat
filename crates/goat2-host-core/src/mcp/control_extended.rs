@@ -596,6 +596,7 @@ async fn handle_bot_update(host: &Host, caller: &Caller, args: Value) -> Surface
     };
 
     let frame = ClientFrame::UpdateBot {
+        tools: None,
         req_id: "mcp".to_owned(),
         client_request_id: crate::control::command_key(caller, PATH, &args.client_request_id),
         bot_id: bot_id.clone(),

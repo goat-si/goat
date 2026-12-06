@@ -21,8 +21,8 @@ pub use goat2_thread_store::CardUpdate as StoreCardUpdate;
 /// Fault hooks of lane A's store, for tests that drive the write gate through the host.
 #[cfg(any(test, feature = "test-support"))]
 pub use goat2_thread_store::Faults as StoreFaults;
-use goat2_thread_store::{CardFilter, Store, StoreOptions};
 pub use goat2_thread_store::{Result as StoreResult, StartupReport, StoreError};
+use goat2_thread_store::{Store, StoreOptions};
 
 /// Request id of the resend request for an unknown run (`resend:<runId>`).
 pub use goat2_thread_store::fold::resend_request_id;
@@ -157,6 +157,9 @@ pub trait ThreadStore: Send + Sync + 'static {
     }
     /// Every card, ordered by `cardSeq`.
     fn cards(&self) -> Vec<ThreadCard>;
+    fn card_count(&self) -> usize {
+        self.cards().len()
+    }
     /// Cards with `cardSeq` after the cursor; every card + a reset when the cursor is from
     /// another epoch, past the end or before a deletion.
     fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter;
@@ -606,9 +609,11 @@ impl ThreadStore for LaneAStore {
     }
 
     fn cards(&self) -> Vec<ThreadCard> {
-        let mut cards = self.store.find(&CardFilter::default());
-        cards.sort_by_key(|c| c.card_seq);
-        cards
+        self.store.cards_after(None).cards
+    }
+
+    fn card_count(&self) -> usize {
+        self.store.card_count()
     }
 
     fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter {

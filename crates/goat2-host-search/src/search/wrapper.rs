@@ -480,6 +480,10 @@ impl ThreadStore for SearchingStore {
         self.inner.cards()
     }
 
+    fn card_count(&self) -> usize {
+        self.inner.card_count()
+    }
+
     fn cards_after(&self, after: Option<&goat2_contracts::CardCursor>) -> CardsAfter {
         self.inner.cards_after(after)
     }

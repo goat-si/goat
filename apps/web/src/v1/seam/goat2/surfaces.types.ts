@@ -769,6 +769,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   footer?: import("react").ReactNode;
   /** S5c-C2: a caption under bot replies (what each ran on, confirmed facts only), by assistant message id. */
   replyCaptions?: ReadonlyMap<string, import("react").ReactNode> | undefined;
+  /** Bot threads: what the lines a thread_reset dropped showed about delivered results (host/botNotifyDedup.ts). */
+  botResultSeed?: import("../../../host/botNotifyDedup.ts").BotResultWatermarkSeed | undefined;
   /** Older log pages (v1 TimelineHistoryControl). */
   history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly error?: string | null; readonly onLoadOlder: () => void } | undefined;
   cwd?: string | undefined;
@@ -1382,7 +1384,13 @@ export declare function useV1ThreadComposerState(input: {
 
 /** The needs-you inbox from v1 (lane F, gap G6; structure/71): v1's DecisionInbox page, its sidebar row, the summary count. */
 /** A bot's answer drawn by v1's ChatMarkdown, as the thread timeline draws an assistant message (gap G8); brings its own [data-v1] boundary. */
-export declare const V1BotMarkdown: ComponentType<{ readonly text: string; readonly streaming?: boolean; readonly streamingId?: string }>;
+export declare const V1BotMarkdown: ComponentType<{
+  readonly text: string;
+  readonly streaming?: boolean;
+  readonly streamingId?: string;
+  readonly threadId?: string | null | undefined;
+  readonly cwd?: string | null | undefined;
+}>;
 /** The inbox list; an item opens its thread (where the dock answers it, structure/70). */
 export declare const V1InboxScreen: ComponentType<{ readonly onOpenThread: (threadId: string) => void }>;
 export declare function useV1InboxSummary(): { readonly count: number; readonly total: number };
@@ -1391,6 +1399,7 @@ export declare function setGoat2InboxSource(source: {
   readonly connected: boolean;
   readonly waiting: ReadonlyArray<string>;
   readonly unwatched?: ReadonlyArray<string>;
+  readonly outdated?: ReadonlyArray<string>;
   readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
   readonly threads: Readonly<Record<string, {
     readonly open: ReadonlyArray<import("@goat2/contracts-rs").RequestOpened & { readonly at?: string }>;

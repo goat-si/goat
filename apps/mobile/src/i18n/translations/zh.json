@@ -1,4 +1,9 @@
 {
+  "89bf790b43318522": "智能体光标",
+  "5930b4d730b901ae": "有人正在操作",
+  "389ffd75dc4de59d": "已隐藏：GOAT 还无法确定是谁在使用此页面",
+  "b9e26b11cda6184d": "在 GOAT 浏览器中 · {device}",
+  "1c4ee5e2bcd6e67a": "在 GOAT 浏览器中",
   "fa557c70277902b8": "此主机上无法查看已更改的文件。",
   "1ac4fe79621b62c4": "此主机不提供活动记录。",
   "5aec39a4f29af9f7": "此设备无法使用文件。",
@@ -141,7 +146,12 @@
   "29ea79cb3aeabe1a": "Answer",
   "bae39f59ac63ef6a": "Main assistant",
   "64e5ec9a8e573dc4": "Member bot",
-  "3de672e0264489de": "New chat or bot",
+  "e430a19d2a330c23": "New bot",
+  "2e1eaac2442b50b7": "its computer",
+  "ed8eadcfd3bb975c": "Unavailable until a computer with GOAT Bot connects",
+  "909217a93e0e12cd": "Unavailable while {computer} is offline",
+  "87053178d986102f": "Update GOAT on {computer} to add bots",
+  "2a7b34b440ce4716": "You don't have permission to add bots on {computer}",
   "af4706ab3403ca6c": "Now",
   "085f3d64c434cafd": "Bots",
   "880b2c2e4532c26e": "Bot activity",
@@ -686,5 +696,7 @@
   "42a02a4b27828027": "不可用",
   "8bd4debf3479adec": "{provider}，{status}",
   "bdc0b4461091d084": "要通过 Tailscale 配对，请在这部手机和电脑上都开启 Tailscale，并登录同一个 tailnet。",
-  "60211092e5e19da2": "没有账户时，只有在这部手机上打开 GOAT 时才会收到提醒。"
+  "60211092e5e19da2": "没有账户时，只有在这部手机上打开 GOAT 时才会收到提醒。",
+  "217df8805d3b4f9e": "在 {machine} 上更新 GOAT 2",
+  "d28251613c0bd8ae": "打开实时视图"
 }

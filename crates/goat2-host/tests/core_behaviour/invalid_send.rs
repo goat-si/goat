@@ -23,6 +23,8 @@ fn mcp_send(target: &ThreadId, text: &str, mode: InputMode) -> ThreadSendArgs {
         text: text.into(),
         mode: Some(mode),
         client_request_id: None,
+        wait_for_reply: None,
+        wait_timeout_ms: None,
     }
 }
 

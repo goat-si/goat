@@ -1,6 +1,10 @@
 import { deadlineStore, minuteTick } from "@goat/client-runtime/clock";
 import { useState, useSyncExternalStore } from "react";
 
+import { useAppActive } from "./appState";
+
+const NOOP_SUBSCRIBE = () => () => undefined;
+
 /** Re-renders once when `deadlineMs` (epoch ms) is reached; `null` never passes. */
 export function useDeadlinePassed(deadlineMs: number | null): boolean {
   const store = deadlineStore(deadlineMs);
@@ -29,9 +33,15 @@ export function minuteTickToEpochMs(minute: string): number {
   return Date.parse(`${minute}:00Z`);
 }
 
-/** Epoch ms floored to the minute, advancing each wall-clock minute. */
-export function useNowMinuteMs(): number {
+/**
+ * Epoch ms floored to the minute, advancing each wall-clock minute while `enabled`
+ * and the app is active. Pauses subscribing in background or when disabled so the
+ * shared 60s timer does not wake idle or backgrounded screens.
+ */
+export function useNowMinuteMs(enabled = true): number {
+  const appActive = useAppActive();
+  const subscribe = enabled && appActive ? minuteTick.subscribe : NOOP_SUBSCRIBE;
   return minuteTickToEpochMs(
-    useSyncExternalStore(minuteTick.subscribe, minuteTick.getSnapshot, minuteTick.getSnapshot),
+    useSyncExternalStore(subscribe, minuteTick.getSnapshot, minuteTick.getSnapshot),
   );
 }

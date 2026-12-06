@@ -1,3 +1,4 @@
+import { useWelcomeDefault } from "../onboarding/useWelcomeDefault.ts";
 import { localizeHostError } from "../i18n/hostErrors";
 import { effectiveThreadCwd, effectiveWritableThreadCwd } from "../host/threadCwd.ts";
 // Thread mode (T0 1N65-1, T1 1NEM-1, T4 1OXX-1). The boards were redrawn from GOAT v1 code
@@ -16,6 +17,7 @@ import { hasCompactableConversation, isPlainCompactCommand, trimComposerMessage 
 import { setupSkipCommand } from "./setupRetry.ts";
 import { TimelineReplaySkeleton, useSettledLines } from "./settledLines.tsx";
 import { QueuedMessages } from "./QueuedMessages.tsx";
+import { PressureHoldBanner } from "./PressureHoldBanner.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useMachineInterest, useMachineOpenState, useThread, useThreadView } from "../host/HostProvider.tsx";
 import { keyMachine, resolveLauncherOwnerKey, resolveThreadOpenKey, THREAD_LINK_AMBIGUOUS, threadKey, threadKeyNodeId, threadKeyParts } from "../host/threadIdentity.ts";
@@ -55,7 +57,7 @@ import {
 } from "./useReadBaselines.ts";
 import { duration } from "../lib/format.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
-import { DEFAULT_SELECTION, ModelChip, modelChangePending, startableSelection, selectionToSend, useModelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
+import { ModelChip, modelChangePending, startableSelection, selectionToSend, useModelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
 import { useProviderLock } from "../providers/lock.ts";
 import { useMachineProviders } from "../providers/machineProviders.ts";
 import { useRemoteMoreThreadCommands, useRemoteThreadCommands } from "../host/remoteThreadCommands.ts";
@@ -1179,10 +1181,11 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   // Gap G9 / G16: once the thread has started, its provider is locked unless the host advertises `providerHandoff: true`
   // and both providers support context handoff; a new thread picks freely.
   const providerLock = useProviderLock(card);
-  // Until the person picks (or a project applies its model), a new thread runs the catalog's default (defaultSelection).
+  // A draft starts without a model until a person or project supplies one.
   const [pickedNewSelection, setPickedNewSelection] = useState<{ machine: string; selection: Selection } | null>(null); const selectionMachine = newTarget.selectionMachineKey; const setNewSelection = (selection: Selection | null) => setPickedNewSelection(selection ? { machine: selectionMachine, selection } : null);
-  const newSelection = selectionForMachine(pickedNewSelection, selectionMachine, providerEntries, !card && newTarget.machine !== null);
-  const displayedSelection = card ? modelChange.selection ?? DEFAULT_SELECTION : newSelection ?? DEFAULT_SELECTION;
+  const savedDefault = useWelcomeDefault();
+  const newSelection = selectionForMachine(pickedNewSelection, selectionMachine, providerEntries, !card && newTarget.machine !== null) ?? (newTarget.machine ? null : savedDefault);
+  const displayedSelection = card ? modelChange.selection ?? card.engine.modelSelection : newSelection;
   const usage = useProviderUsage(displayedSelection);
   const contextUsage = view?.usage?.usage ?? card?.contextUsage ?? null;
   const locale = useWebLocale();
@@ -1237,7 +1240,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
   const planModeEnabled = interactionModeAvailable({
     bot: card?.kind === "bot",
     remote: Boolean(card ? card.machine : newTarget.machine),
-    supported: providerEntries?.find((p) => p.instanceId === displayedSelection.instanceId)?.planMode?.supported === true,
+    supported: providerEntries?.find((p) => p.instanceId === displayedSelection?.instanceId)?.planMode?.supported === true,
   });
   const interactionMode = !planModeEnabled ? "default" : card
     ? (interactionPending?.threadId === card.id ? interactionPending.mode : effectiveCardMode)
@@ -1525,13 +1528,13 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
       return true;
     });
   }, [sideChatOf, hidden, splitPane]);
-  const activeProvider = providerEntries?.find((p) => p.instanceId === displayedSelection.instanceId);
+  const activeProvider = providerEntries?.find((p) => p.instanceId === displayedSelection?.instanceId);
   const activeProviderDriver = activeProvider?.driver ?? null;
   const providerCwd = card ? effectiveThreadCwd(card) : (newTarget.machine ? null : (newTarget.cwd ?? null));
   // Workspace provider commands are listed by this host for a folder; a remote thread's folder is on its machine.
   const workspaceCommands = useV1ProviderCommands(activeProvider, card?.machine ? null : providerCwd);
   const engineSelection = card?.engine.modelSelection ?? displayedSelection;
-  const engineProvider = providerEntries?.find((p) => p.instanceId === engineSelection.instanceId) ?? null;
+  const engineProvider = providerEntries?.find((p) => p.instanceId === engineSelection?.instanceId) ?? null;
   const contextFallbackMaxTokens = resolveContextWindowFallbackMaxTokens(engineSelection, providerEntries);
   const contextModelName = resolveContextWindowModelDisplayName(engineSelection, providerEntries);
   const modelPending = useModelChangePending(card?.id ?? null);
@@ -1861,6 +1864,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
       )}
       <div ref={attachComposerArea} data-chat-composer-area="" style={{ display: "flex", flexDirection: "column", flexShrink: 0, paddingInlineStart: card ? "var(--chat-lane-inset-start, 0px)" : 0, paddingInlineEnd: card ? "var(--chat-lane-inset-end, 0px)" : 0 }}>
         <StatusBanners items={statusBanners} maxWidth={672} paddingInline="clamp(16px, 4.5cqi, 48px)" workspace={card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={card.id} threadId={card.id} worktreePath={card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${card.status}`} /> : null} />
+        {card && <PressureHoldBanner threadId={card.id} machine={card.machine} />}
         {notice && <div role="alert" data-side-chat-notice="" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {notice.text} · <button type="button" aria-label={webT("thread.dismiss", undefined, locale)} onClick={notice.dismiss} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.dismiss", undefined, locale)}</button>
         </div>}

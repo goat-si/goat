@@ -1069,6 +1069,26 @@ fn the_mcp_update_arguments_become_a_patch() {
 }
 
 #[test]
+fn repository_actions_setting_survives_restart_and_is_project_scoped() {
+    let env = env();
+    let projects = env.open();
+    projects.create(create("p1", &env.repo("a"))).unwrap();
+    projects.create(create("p2", &env.repo("b"))).unwrap();
+    let input: goat2_contracts::ProjectUpdateInput = serde_json::from_value(json!({
+        "projectId": "p1", "repositoryActionsEnabled": false
+    }))
+    .unwrap();
+    projects.update(ProjectPatch::from(input)).unwrap();
+    projects.update(ProjectPatch::new(pid("p1"))).unwrap();
+    drop(projects);
+    let projects = env.open();
+    let p1 = serde_json::to_value(projects.get(&pid("p1"), false).unwrap()).unwrap();
+    let p2 = serde_json::to_value(projects.get(&pid("p2"), false).unwrap()).unwrap();
+    assert_eq!(p1["repositoryActionsEnabled"], false);
+    assert_ne!(p2["repositoryActionsEnabled"], false);
+}
+
+#[test]
 fn the_live_list_follows_every_change() {
     let env = env();
     let projects = env.open();

@@ -43,10 +43,42 @@ pub enum SlackTransportError {
     Unavailable(String),
     #[error("Slack refused: {0}")]
     Refused(String),
+    /// Slack answered `ok: false` (or a 4xx): nothing was done. `slack_error` is Slack's own code
+    /// (`not_allowed`, `missing_scope`, ...), already redacted by the helper.
+    #[error("Slack answered {slack_error}: {message}")]
+    Slack {
+        slack_error: String,
+        message: String,
+    },
     #[error("the Slack helper failed ({code}): {message}")]
     Failed { code: String, message: String },
     #[error("the Slack helper did not answer within {0:?}")]
     Timeout(Duration),
+}
+
+impl SlackTransportError {
+    /// Slack's own error code, when Slack refused the call.
+    pub fn slack_error(&self) -> Option<&str> {
+        match self {
+            Self::Slack { slack_error, .. } => Some(slack_error),
+            _ => None,
+        }
+    }
+
+    /// The workspace or app cannot use this Slack method (Lane 1 `SLACK_NATIVE_UNAVAILABLE_ERRORS`):
+    /// the host falls back (a reaction for a status, the outbox for a stream).
+    pub fn native_unavailable(&self) -> bool {
+        matches!(
+            self.slack_error(),
+            Some(
+                "unknown_method"
+                    | "method_not_supported"
+                    | "not_allowed"
+                    | "missing_scope"
+                    | "feature_not_enabled"
+            )
+        )
+    }
 }
 
 /// The host's side of the Slack helper's JSONL protocol; tests replace it with a fake.
@@ -264,6 +296,14 @@ fn transport_error(error: &Value) -> SlackTransportError {
     match code.as_str() {
         "refused" => SlackTransportError::Refused(message),
         "unavailable" => SlackTransportError::Unavailable(message),
+        "slack_error" => SlackTransportError::Slack {
+            slack_error: error
+                .get("slackError")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_owned(),
+            message,
+        },
         _ => SlackTransportError::Failed { code, message },
     }
 }

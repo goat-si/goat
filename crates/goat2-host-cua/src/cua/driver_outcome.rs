@@ -156,6 +156,31 @@ pub const REFUSAL_DETAILS: &[&str] = &[
     "automation_pending",
     "outside_manifest",
     "blocked_url",
+    "confirmation_required",
+    "consent_required",
+    "approval_required",
+    "interactive_auth_required",
+    "requires_user_approval",
+    "accessibility_denied",
+    "screen_recording_denied",
+    "automation_denied",
+    "screenshot_required",
+    "foreground_user_active",
+    "permissions_pending",
+    "window_moving",
+    "stale_snapshot",
+    "hit_test_unstable",
+    "temporary_unavailable",
+    "session_cleanup_pending",
+    "aborted_by_user",
+    "session_revoked",
+    "unauthorized_peer",
+    "lease_root_unavailable",
+    "capture_masking_unavailable",
+    "unsupported_platform",
+    "unrestricted_disabled",
+    "action_outcome_mismatch",
+    "typed_output_mismatch",
 ];
 
 pub fn refusal_detail(value: Option<&Value>) -> Option<&'static str> {
@@ -403,7 +428,12 @@ fn classified_safety(
             None,
         );
     }
-    if effect == EffectKind::Write && str_of(structured.get("effect")) == Some("unverifiable") {
+    if effect == EffectKind::Write
+        && (str_of(structured.get("effect")) == Some("unverifiable")
+            || structured.get("readback_available") == Some(&Value::Bool(false))
+            || structured.get("readback_unreadable") == Some(&Value::Bool(true))
+            || str_of(structured.get("post_action_readback")) == Some("unreadable"))
+    {
         return classify(effect, OutcomeStatus::Indeterminate, Some(true), None);
     }
     let effect_absent = structured.get("effect").is_none();
@@ -446,6 +476,7 @@ fn classified_safety(
             "user_interacting"
                 | "user_actively_typing"
                 | "recent_hid_keydown_would_misdirect"
+                | "foreground_user_active"
                 | "desktop_busy"
                 | "desktop_lease_unavailable"
         )
@@ -519,10 +550,20 @@ pub fn driver_refused(tool: Option<&str>, message: &Value, args: Option<&Value>)
 /// What a GOAT refusal asks the agent to do next; unlisted details wait for a person or GOAT.
 fn refusal_category(detail: &str) -> RefusalCategory {
     match detail {
-        "target_busy" | "app_busy" | "invalid_target" | "wrong_display" | "app_not_approved" => {
-            RefusalCategory::Reobserve
-        }
-        "capture_hide_unconfirmed" | "pointer_busy" => RefusalCategory::Transient,
+        "target_busy"
+        | "app_busy"
+        | "invalid_target"
+        | "wrong_display"
+        | "app_not_approved"
+        | "screenshot_required"
+        | "stale_snapshot" => RefusalCategory::Reobserve,
+        "capture_hide_unconfirmed"
+        | "pointer_busy"
+        | "window_moving"
+        | "hit_test_unstable"
+        | "temporary_unavailable"
+        | "session_cleanup_pending"
+        | "permissions_pending" => RefusalCategory::Transient,
         "foreground_not_approved"
         | "desktop_capture_off"
         | "screen_shared"

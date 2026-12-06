@@ -1464,8 +1464,14 @@ impl Store {
                 };
                 match rows {
                     Ok(rows) => {
-                        for row in rows {
-                            store.load_row(row, &mut to_recover, &mut report)?;
+                        let mut rows = rows.into_iter();
+                        while rows.len() != 0 {
+                            // Bound transient decoded cards on large installations.
+                            let batch: Vec<_> = rows.by_ref().take(1024).collect();
+                            let decoded = index::decode_clean_rows(&batch)?;
+                            for (row, doc) in batch.into_iter().zip(decoded) {
+                                store.load_row(row, doc, &mut to_recover, &mut report)?;
+                            }
                         }
                         timings.load_ms = ms(t);
                     }
@@ -1924,16 +1930,13 @@ impl Store {
         // `openResends`): correct it before installing the card in memory.
         fold::refresh_counts(&mut slot.card, &slot.fold);
         let id = slot.id.clone();
-        let mut card = slot.card.clone();
         {
             let mut shared = lock(&self.shared);
             // Cards keep their stored cardSeq; new or out-of-range ones get the next one.
-            let publish = card.card_seq == 0 || card.card_seq >= shared.next_card_seq;
-            shared.put(&mut card, &slot.fold, publish);
-            shared.next_card_seq = shared.next_card_seq.max(card.card_seq + 1);
+            let publish = slot.card.card_seq == 0 || slot.card.card_seq >= shared.next_card_seq;
+            shared.put(&mut slot.card, &slot.fold, publish);
+            shared.next_card_seq = shared.next_card_seq.max(slot.card.card_seq + 1);
         }
-        slot.card.card_seq = card.card_seq;
-        slot.card.children = card.children;
         self.slots
             .write()
             .unwrap_or_else(|p| p.into_inner())
@@ -1943,6 +1946,7 @@ impl Store {
     fn load_row(
         &self,
         row: index::Row,
+        clean_doc: Option<CardFile>,
         to_recover: &mut Vec<ThreadId>,
         report: &mut StartupReport,
     ) -> Result<()> {
@@ -1952,6 +1956,8 @@ impl Store {
         // earlier thread with the same id.
         let doc = if row.creating {
             None
+        } else if !needs_check {
+            clean_doc
         } else {
             row.doc.as_deref().and_then(index::decode_doc)
         };
@@ -2076,14 +2082,19 @@ impl Store {
     /// recorded its row, finish indexing it (or roll back an incomplete/corrupt folder so the
     /// delete receipt remains retryable).
     fn reconcile_restore_intents(&self, report: &mut StartupReport) -> Result<()> {
-        let mut entries = self.thread_entries()?;
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
+        let mut entries = Vec::new();
+        for entry in self.thread_entries()? {
             let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            let Some(id_str) = name.strip_prefix(RESTORE_INTENT_PREFIX) else {
-                continue;
-            };
+            if let Some(id) = name
+                .to_str()
+                .and_then(|s| s.strip_prefix(RESTORE_INTENT_PREFIX))
+            {
+                entries.push((id.to_owned(), entry));
+            }
+        }
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        for (id, entry) in entries {
+            let id_str = id.as_str();
             let intent_path = entry.path();
             if self.read_only.is_some() {
                 report.leave(
@@ -4775,6 +4786,11 @@ impl Store {
         Self::cards_after_locked(&lock(&self.shared), after)
     }
 
+    /// Number of indexed cards, without copying the snapshot.
+    pub fn card_count(&self) -> usize {
+        lock(&self.shared).cards.len()
+    }
+
     /// The newest `cardSeq` the store has numbered (the cursor `cards_after` would answer), read
     /// without copying the card set.
     pub fn card_head(&self) -> u64 {
@@ -5562,6 +5578,17 @@ pub mod testing {
     /// the pause off.
     pub fn pause_deletes(store: &Store, barriers: Option<[Arc<std::sync::Barrier>; 4]>) {
         *lock(&store.delete_pause) = barriers;
+    }
+
+    /// Distinct index-loaded slots whose log has been touched since this clean reopen.
+    pub fn verified_slots(store: &Store) -> usize {
+        store
+            .slots
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .filter(|slot| !matches!(lock(slot).health, Health::Unverified))
+            .count()
     }
 
     /// How many append handles the store holds open.

@@ -128,13 +128,113 @@ pub fn load_project_scripts_for_root(
 
 /// Resolves the effective setup script for a worktree using `<data_dir>/projects.json`'s
 /// `project.scripts` for `project_root`, falling back to `worktree/goat.json` (or `t3.json`).
+/// Serializes policy writes with the final file-action check and process spawn.
+pub static REPOSITORY_ACTION_POLICY_LOCK: Mutex<()> = Mutex::new(());
+
+fn project_for_repository_policy(
+    data_dir: &Path,
+    project_root: &Path,
+) -> std::io::Result<Option<goat2_contracts::Project>> {
+    let path = data_dir.join(crate::projects::PROJECTS_FILE_NAME);
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let file: goat2_contracts::ProjectsFile = serde_json::from_slice(&bytes)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            let key = project_root_key(project_root);
+            Ok(file.projects.into_iter().find(|p| {
+                p.deleted_at.is_none()
+                    && project_root_key(Path::new(p.workspace_root.as_str())) == key
+            }))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Returns the selected script and whether it came from an untrusted repository file.
+pub fn resolve_project_setup_with_source(
+    data_dir: &Path,
+    project_root: &Path,
+    worktree: &Path,
+) -> std::io::Result<Option<(ProjectScriptSpec, bool)>> {
+    let project = project_for_repository_policy(data_dir, project_root)?;
+    if let Some(project) = project {
+        if !project.scripts.is_empty() {
+            return Ok(project_scripts_setup_script(&project.scripts).map(|s| (s, false)));
+        }
+        if project.repository_actions_enabled == Some(false) {
+            return Ok(None);
+        }
+    }
+    Ok(goat_json_setup_script(worktree).map(|s| (s, true)))
+}
+
 pub fn resolve_setup_script_for_project(
     data_dir: &Path,
     project_root: &Path,
     worktree: &Path,
 ) -> Option<ProjectScriptSpec> {
-    let project_scripts = load_project_scripts_for_root(data_dir, project_root);
-    resolve_setup_script(&project_scripts, worktree)
+    resolve_project_setup_with_source(data_dir, project_root, worktree)
+        .ok()
+        .flatten()
+        .map(|(s, _)| s)
+}
+
+/// Why the selected repository action may no longer start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RepositoryActionRefusal {
+    #[error("Repository actions are disabled for this project")]
+    Disabled,
+    #[error("Repository setup action changed before execution")]
+    Changed,
+}
+
+pub fn repository_action_is_disabled(error: &std::io::Error) -> bool {
+    matches!(
+        error
+            .get_ref()
+            .and_then(|e| e.downcast_ref::<RepositoryActionRefusal>()),
+        Some(RepositoryActionRefusal::Disabled)
+    )
+}
+
+fn copy_spawn_error(error: &std::io::Error) -> std::io::Error {
+    if let Some(refusal) = error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<RepositoryActionRefusal>())
+    {
+        std::io::Error::new(error.kind(), *refusal)
+    } else {
+        std::io::Error::new(error.kind(), error.to_string())
+    }
+}
+
+/// Revalidate a file action and spawn synchronously before releasing the policy lock.
+pub fn with_repository_action_spawn<T>(
+    data_dir: &Path,
+    project_root: &Path,
+    worktree: &Path,
+    expected: &ProjectScriptSpec,
+    spawn: impl FnOnce() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let _guard = REPOSITORY_ACTION_POLICY_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if project_for_repository_policy(data_dir, project_root)?
+        .is_some_and(|p| p.scripts.is_empty() && p.repository_actions_enabled == Some(false))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            RepositoryActionRefusal::Disabled,
+        ));
+    }
+    match resolve_project_setup_with_source(data_dir, project_root, worktree)? {
+        Some((actual, true)) if actual == *expected => spawn(),
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            RepositoryActionRefusal::Changed,
+        )),
+    }
 }
 
 /// v1 `projectScriptRuntimeEnv` (`projectScripts.ts:96-108`) with its legacy `T3CODE_*` names
@@ -177,6 +277,14 @@ pub struct SetupScriptEnvOptions<'a> {
     pub scratch_dir: Option<&'a Path>,
     /// User home directory used to locate the single machine-shared `pnpm` store.
     pub home: Option<&'a Path>,
+}
+
+/// Controls cancellation, repository policy revalidation, and start acknowledgment.
+#[derive(Default)]
+pub struct SetupScriptGuardOptions<'a> {
+    pub cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    pub file_policy_data_dir: Option<&'a Path>,
+    pub started_tx: Option<tokio::sync::oneshot::Sender<std::io::Result<()>>>,
 }
 
 static PROBED_PNPM_STORE_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -1290,7 +1398,19 @@ pub fn seed_project_setup_script_approval_if_unapproved(
     project_root: &Path,
     scripts: &[goat2_contracts::ProjectScript],
 ) -> Result<Option<String>, ScriptDigestError> {
-    let Some(setup) = resolve_setup_script(scripts, project_root) else {
+    let _policy = REPOSITORY_ACTION_POLICY_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let setup = if scripts.is_empty() {
+        resolve_project_setup_with_source(data_dir, project_root, project_root)
+            .map_err(|e| ScriptDigestError::StoreUnreadable {
+                detail: e.to_string(),
+            })?
+            .and_then(|(script, file)| file.then_some(script))
+    } else {
+        project_scripts_setup_script(scripts)
+    };
+    let Some(setup) = setup else {
         return Ok(None);
     };
     let _guard = APPROVAL_STORE_LOCK
@@ -1354,6 +1474,18 @@ pub fn sync_project_setup_script_approval(
     project_root: &Path,
     scripts: &[goat2_contracts::ProjectScript],
 ) -> Result<Option<String>, ScriptDigestError> {
+    let _policy = REPOSITORY_ACTION_POLICY_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let file_setup = if scripts.is_empty() {
+        resolve_project_setup_with_source(data_dir, project_root, project_root)
+            .map_err(|e| ScriptDigestError::StoreUnreadable {
+                detail: e.to_string(),
+            })?
+            .and_then(|(script, file)| file.then_some(script))
+    } else {
+        None
+    };
     let _guard = APPROVAL_STORE_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -1380,7 +1512,7 @@ pub fn sync_project_setup_script_approval(
         return Ok(digest);
     }
 
-    if let Some(goat_setup) = goat_json_setup_script(project_root)
+    if let Some(goat_setup) = file_setup
         && let Ok(existing_digest) = verify_setup_script_digest_for_project(
             project_root,
             project_root,
@@ -1437,6 +1569,9 @@ pub fn seed_existing_project_approvals_once(
     data_dir: &Path,
     projects: &[goat2_contracts::Project],
 ) -> Result<usize, ScriptDigestError> {
+    let _policy = REPOSITORY_ACTION_POLICY_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     let _guard = APPROVAL_STORE_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -1451,9 +1586,22 @@ pub fn seed_existing_project_approvals_once(
         if project.deleted_at.is_some() || project.archived_at.is_some() {
             continue;
         }
+        if project.scripts.is_empty() && project.repository_actions_enabled == Some(false) {
+            continue;
+        }
         let root = Path::new(project.workspace_root.as_str());
         if !root.is_dir() {
             continue;
+        }
+        if project.scripts.is_empty() {
+            let current = resolve_project_setup_with_source(data_dir, root, root).map_err(|e| {
+                ScriptDigestError::StoreUnreadable {
+                    detail: e.to_string(),
+                }
+            })?;
+            if !matches!(current, Some((_, true))) {
+                continue;
+            }
         }
         let setup = if upgrade_goat_json_only {
             if !project.scripts.is_empty()
@@ -1679,8 +1827,60 @@ pub async fn run_setup_script_cancellable(
     worktree: &Path,
     opts: &SetupScriptEnvOptions<'_>,
     on_line: Arc<dyn Fn(&str) + Send + Sync>,
-    mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    cancel: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> std::io::Result<SetupCompletion> {
+    run_setup_script_guarded(
+        shell,
+        script,
+        project_root,
+        worktree,
+        opts,
+        on_line,
+        SetupScriptGuardOptions {
+            cancel,
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+#[cfg(unix)]
+pub async fn run_setup_script_guarded(
+    shell: &Path,
+    script: &ProjectScriptSpec,
+    project_root: &Path,
+    worktree: &Path,
+    opts: &SetupScriptEnvOptions<'_>,
+    on_line: Arc<dyn Fn(&str) + Send + Sync>,
+    guard: SetupScriptGuardOptions<'_>,
+) -> std::io::Result<SetupCompletion> {
+    run_setup_script_guarded_with_started(
+        shell,
+        script,
+        project_root,
+        worktree,
+        opts,
+        on_line,
+        guard,
+    )
+    .await
+}
+
+#[cfg(unix)]
+pub async fn run_setup_script_guarded_with_started(
+    shell: &Path,
+    script: &ProjectScriptSpec,
+    project_root: &Path,
+    worktree: &Path,
+    opts: &SetupScriptEnvOptions<'_>,
+    on_line: Arc<dyn Fn(&str) + Send + Sync>,
+    guard: SetupScriptGuardOptions<'_>,
+) -> std::io::Result<SetupCompletion> {
+    let SetupScriptGuardOptions {
+        mut cancel,
+        file_policy_data_dir,
+        started_tx,
+    } = guard;
     if cancel.as_ref().is_some_and(|c| *c.borrow()) {
         return Err(setup_stopped());
     }
@@ -1708,7 +1908,17 @@ pub async fn run_setup_script_cancellable(
     cmd.process_group(0);
     // The person's own setup commands (often npm or pnpm): no inspector from the host's environment.
     goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), true);
-    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())?;
+    let mut spawn = || goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn());
+    let spawned = if let Some(data_dir) = file_policy_data_dir {
+        with_repository_action_spawn(data_dir, project_root, worktree, script, spawn)
+    } else {
+        spawn()
+    };
+    if let Some(tx) = started_tx {
+        let status = spawned.as_ref().map(|_| ()).map_err(copy_spawn_error);
+        let _ = tx.send(status);
+    }
+    let mut child = spawned?;
     // The command holds the parent's copies of the pipe's write end; without them the reader sees
     // the end of output once the script (and anything it left running) closes its own.
     drop(cmd);
@@ -1833,6 +2043,64 @@ pub async fn run_setup_script_cancellable(
     _cancel: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> std::io::Result<SetupCompletion> {
     run_setup_script_with_options(shell, script, project_root, worktree, opts, on_line).await
+}
+
+#[cfg(not(unix))]
+pub async fn run_setup_script_guarded(
+    shell: &Path,
+    script: &ProjectScriptSpec,
+    project_root: &Path,
+    worktree: &Path,
+    opts: &SetupScriptEnvOptions<'_>,
+    on_line: Arc<dyn Fn(&str) + Send + Sync>,
+    guard: SetupScriptGuardOptions<'_>,
+) -> std::io::Result<SetupCompletion> {
+    run_setup_script_cancellable(
+        shell,
+        script,
+        project_root,
+        worktree,
+        opts,
+        on_line,
+        guard.cancel,
+    )
+    .await
+}
+
+#[cfg(not(unix))]
+pub async fn run_setup_script_guarded_with_started(
+    shell: &Path,
+    script: &ProjectScriptSpec,
+    project_root: &Path,
+    worktree: &Path,
+    opts: &SetupScriptEnvOptions<'_>,
+    on_line: Arc<dyn Fn(&str) + Send + Sync>,
+    guard: SetupScriptGuardOptions<'_>,
+) -> std::io::Result<SetupCompletion> {
+    let SetupScriptGuardOptions {
+        cancel,
+        file_policy_data_dir,
+        started_tx,
+    } = guard;
+    let result = run_setup_script_guarded(
+        shell,
+        script,
+        project_root,
+        worktree,
+        opts,
+        on_line,
+        SetupScriptGuardOptions {
+            cancel,
+            file_policy_data_dir,
+            started_tx: None,
+        },
+    )
+    .await;
+    if let Some(tx) = started_tx {
+        let status = result.as_ref().map(|_| ()).map_err(copy_spawn_error);
+        let _ = tx.send(status);
+    }
+    result
 }
 
 /// How a setup script ended by Stop reads: `ErrorKind::Interrupted`.

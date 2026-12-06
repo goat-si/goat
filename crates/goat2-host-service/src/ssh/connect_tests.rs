@@ -265,7 +265,7 @@ impl FleetJoin for FakeJoin {
 
 fn setup() -> (tempfile::TempDir, Arc<FakeSsh>, SshConnector, FakeJoin) {
     let home = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(home.path().join(".ssh")).unwrap();
+    super::super::pin::test_ssh_dir(home.path());
     std::fs::write(home.path().join(".ssh/config"), "Host devbox\n  HostName 10.0.0.5\n  Port 2222\n  User jun\nInclude ~/.ssh/goat2-pen/config\n").unwrap();
     std::fs::create_dir_all(home.path().join(".ssh/goat2-pen")).unwrap();
     std::fs::write(
@@ -775,4 +775,138 @@ async fn a_windows_host_is_found_by_its_pen_identity_read_through_powershell() {
 fn the_posix_identity_read_sets_the_default_pen_home() {
     let src = include_str!("connect.rs");
     assert!(src.contains(r#"GOAT2_PEN_HOME="$HOME/.goat2/pen" goat2-pen identity --json"#));
+}
+
+/// R2 P1-a, Windows, end to end with real OpenSSH: what an older build left in goat2-hosts is made owner-only or
+/// refused by connect itself before any ssh reads it. A conf another account may change is refused with GOAT's
+/// reason and no ssh starts (OpenSSH would stop on it with "Bad permissions"); old files only this user, SYSTEM and
+/// Administrators can change are made owner-only and connect goes on to the host (here a closed local port).
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_connect_secures_or_refuses_old_managed_files_before_any_ssh() {
+    use super::super::host_key::ProcessSshRunner;
+    use super::super::pin::{conf_text, pin_path};
+
+    /// Real OpenSSH reading this test's ~/.ssh/config (Windows OpenSSH finds ~ from the profile, not HOME).
+    struct RealSsh {
+        config: PathBuf,
+        inner: ProcessSshRunner,
+        calls: StdMutex<usize>,
+    }
+    #[async_trait]
+    impl SshRunner for RealSsh {
+        async fn ssh(
+            &self,
+            args: Vec<String>,
+            t: Duration,
+        ) -> Result<SshExecOutput, SshTransportError> {
+            *self.calls.lock().unwrap() += 1;
+            let mut all = vec!["-F".to_owned(), self.config.to_string_lossy().into_owned()];
+            all.extend(args);
+            self.inner.ssh(all, t).await
+        }
+        fn ssh_program(&self) -> Result<PathBuf, SshTransportError> {
+            self.inner.ssh_program()
+        }
+    }
+    let icacls = |path: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("icacls")
+            .arg(path)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "icacls {args:?} failed");
+    };
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let alias = "goat2-127-0-0-1-1a2b3c4d";
+    let old_home = |loose_conf: bool| {
+        let home = tempfile::tempdir().unwrap();
+        super::super::pin::test_ssh_dir(home.path());
+        let hosts = hosts_dir(home.path());
+        std::fs::create_dir(&hosts).unwrap();
+        // What a Windows profile gives a folder: SYSTEM and Administrators may change it too.
+        icacls(
+            &hosts,
+            &[
+                "/grant",
+                "*S-1-5-18:(OI)(CI)F",
+                "/grant",
+                "*S-1-5-32-544:(OI)(CI)F",
+            ],
+        );
+        let resolved = ResolvedSsh {
+            hostname: "127.0.0.1".into(),
+            port: closed,
+            user: "ops".into(),
+            ..ResolvedSsh::default()
+        };
+        let key = super::super::host_key::CollectedKey {
+            algorithm: "ssh-ed25519".into(),
+            key_base64: KEY_A.into(),
+        };
+        let conf = hosts.join(format!("{alias}.conf"));
+        std::fs::write(&conf, conf_text(home.path(), alias, &resolved, &key)).unwrap();
+        std::fs::write(
+            pin_path(home.path(), alias),
+            format!("{alias} ssh-ed25519 {KEY_A}\n"),
+        )
+        .unwrap();
+        if loose_conf {
+            icacls(&conf, &["/grant", "*S-1-1-0:M"]);
+        }
+        let config = home.path().join(".ssh").join("config");
+        std::fs::write(&config, format!("Include {}/*.conf\n", hosts.display())).unwrap();
+        let runner = Arc::new(RealSsh {
+            config,
+            inner: ProcessSshRunner {
+                home: Some(home.path().to_path_buf()),
+                ..ProcessSshRunner::default()
+            },
+            calls: StdMutex::new(0),
+        });
+        let connector = SshConnector::new(
+            runner.clone(),
+            home.path().to_path_buf(),
+            home.path().join("scratch"),
+        );
+        (home, runner, connector)
+    };
+    let join = FakeJoin::default();
+
+    // A conf another account may change: refused with GOAT's reason before any ssh.
+    let (home, runner, connector) = old_home(true);
+    let r = connector.connect(&join, alias, None, None, None).await;
+    let message = r.message.clone().unwrap_or_default();
+    assert!(!message.contains("Bad permissions"), "{r:?}");
+    assert_eq!(
+        r.failure,
+        Some(SshConnectFailure::SshConfigConflict),
+        "{r:?}"
+    );
+    assert!(message.contains("could have changed"), "{r:?}");
+    assert_eq!(*runner.calls.lock().unwrap(), 0, "no ssh may start: {r:?}");
+    drop(home);
+
+    // Old files only this user, SYSTEM and Administrators may change: made owner-only, then connect reaches the host.
+    let (home, runner, connector) = old_home(false);
+    let r = connector.connect(&join, alias, None, None, None).await;
+    let message = r.message.clone().unwrap_or_default();
+    assert!(!message.contains("Bad permissions"), "{r:?}");
+    assert_eq!(r.step, SshConnectStep::Reachability, "{r:?}");
+    assert_eq!(r.failure, Some(SshConnectFailure::Unreachable), "{r:?}");
+    assert!(*runner.calls.lock().unwrap() > 0);
+    for path in [
+        hosts_dir(home.path()),
+        hosts_dir(home.path()).join(format!("{alias}.conf")),
+        pin_path(home.path(), alias),
+    ] {
+        assert!(
+            goat2_host_kit::owner_acl::is_owner_only(&path).unwrap(),
+            "{} is not owner-only",
+            path.display()
+        );
+    }
 }

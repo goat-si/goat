@@ -36,6 +36,7 @@ import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 
 export function ThreadFileNavigatorPane(props: {
   readonly cwd: string;
+  readonly rootDirectoryPath?: string;
   readonly threadId?: string | null;
   readonly environmentId: EnvironmentId;
   readonly headerInset: number;
@@ -43,7 +44,12 @@ export function ThreadFileNavigatorPane(props: {
   readonly selectedPath: string | null;
   readonly onSelectFile: (path: string) => void;
 }) {
-  const workspaceKey = JSON.stringify([props.environmentId, props.cwd, props.threadId ?? null]);
+  const workspaceKey = JSON.stringify([
+    props.environmentId,
+    props.cwd,
+    props.rootDirectoryPath ?? "",
+    props.threadId ?? null,
+  ]);
   // The pane stays mounted across thread switches; a query only filters the workspace it was typed in.
   const [search, setSearch] = useState({ workspaceKey, query: "" });
   const searchQuery = search.workspaceKey === workspaceKey ? search.query : "";
@@ -80,6 +86,7 @@ export function ThreadFileNavigatorPane(props: {
   const entriesQuery = useFileTreeEntries({
     environmentId: props.environmentId,
     cwd: canReadFiles ? props.cwd : null,
+    ...(props.rootDirectoryPath ? { rootDirectoryPath: props.rootDirectoryPath } : {}),
     searchQuery,
     threadId: props.threadId,
   });

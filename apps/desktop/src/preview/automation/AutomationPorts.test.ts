@@ -2,6 +2,8 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
+import { hasCompleteMetadataSources, readObservationCookies } from "../Manager.ts";
+import { eventFrame } from "../../screen/ScreenRelay.ts";
 import { deadlineClock, DispatchExpiredError, type AgentTabRef, type AutomationEvent, type CdpLease } from "./AutomationPort.ts";
 import { createAutomationPorts, MAX_AGENT_TABS_PER_THREAD, runtimeTabIdFor } from "./AutomationPorts.ts";
 
@@ -38,6 +40,8 @@ function harness(openWaitMs = 1000) {
   let sendResult: unknown = {};
   let sendFails = false;
   let sources: unknown = null;
+  let sourcesThrow = false;
+  let sourcesReads = 0;
   /** The tab source's navigate waits past the caller's deadline (a busy page) and does not act. */
   let navigateExpires = false;
   /** Main drops the renderer request: its deadline passed before it could be sent (Manager.rendererDeadline). */
@@ -60,7 +64,7 @@ function harness(openWaitMs = 1000) {
       },
     },
     tabs: {
-      observeSources: async (id) => (devtools ? "devtools_open" : tabs.get(id)?.webContentsId ? (sources as never) : null),
+      observeSources: async (id) => { sourcesReads++; if (sourcesThrow) throw new Error("collection failed"); return devtools ? "devtools_open" : tabs.get(id)?.webContentsId ? (sources as never) : null; },
       cdp: async (id) =>
         devtools
           ? "devtools_open"
@@ -115,6 +119,8 @@ function harness(openWaitMs = 1000) {
     setSendResult: (value: unknown) => (sendResult = value),
     setSendFails: (value: boolean) => (sendFails = value),
     setSources: (value: unknown) => (sources = value),
+    setSourcesThrow: (value: boolean) => (sourcesThrow = value),
+    sourcesReads: () => sourcesReads,
     setNavigateExpires: (value: boolean) => (navigateExpires = value),
     setRendererLate: (value: boolean) => (rendererLate = value),
   };
@@ -122,6 +128,138 @@ function harness(openWaitMs = 1000) {
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const E = "0".repeat(32);
 const id = (seq: number) => `${E}.host-1:${seq}`;
+
+test("relay owner frames never contain page metadata for any source or controller", async () => {
+  const h = harness();
+  const events: AutomationEvent[] = [];
+  const port = h.ports.portFor(THREAD);
+  port.subscribe((event) => events.push(event));
+  h.setSources(echoPage("field-secret"));
+  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
+  await flush();
+  const runtime = h.attach(7, { navStatus: { kind: "Loading", url: "https://example.com/private", title: "Private" } });
+  await opening;
+  await flush();
+  h.setSources({ ...echoPage("field-secret"), cookies: [], cookiesComplete: false });
+  h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), navStatus: { kind: "Loading", url: "https://example.com/fail", title: "Failure" } });
+  await flush();
+  const page = echoPage("field-secret");
+  h.setSources({ ...page, frameTree: { ...page.frameTree, childFrames: [{ frame: { id: "child", url: "https://other.test/" } }] } });
+  h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), navStatus: { kind: "Loading", url: "https://example.com/child", title: "Child" } });
+  await flush();
+  h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), controller: "human" });
+  await flush();
+  const unknown = { kind: "state", ref: { threadId: THREAD, tabId: runtime, generation: 1 }, surfaceGeneration: 1, controller: "unknown", nav: { phase: "idle", canGoBack: false, canGoForward: false } } as unknown as AutomationEvent;
+  const frames = [...events, unknown].map((event) => eventFrame(THREAD, event)).filter((frame) => frame?.type === "screen_tab_event" && frame.kind === "state");
+  assert.ok(frames.filter((frame) => frame?.controller === "agent").length >= 3, "successful, failed-cookie, and cross-origin states must each emit an owner");
+  assert.ok(frames.some((frame) => frame?.controller === "human"));
+  assert.ok(frames.some((frame) => frame?.controller === "unknown"));
+  assert.ok(frames.every((frame) => !("title" in frame!) && !("url" in frame!)), "owner relay frames must never contain title or URL");
+  assert.equal(h.sourcesReads(), 0, "owner reports do not collect page content");
+});
+
+test("cookie source failure withholds metadata while retaining the agent owner", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const events: AutomationEvent[] = [];
+  port.subscribe((event) => events.push(event));
+  const cookies = await readObservationCookies(async () => { throw new Error("cookie read failed"); }, "https://example.com/");
+  h.setSources({ ...echoPage("different-field-secret"), ...cookies });
+  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
+  await flush();
+  const secret = "cookie-secret-79";
+  h.attach(7, { navStatus: { kind: "Loading", url: `https://example.com/${secret}`, title: secret } });
+  await opening;
+  await flush();
+  const reports = events.filter((event) => event.kind === "state" && event.controller === "agent");
+  assert.ok(reports.length > 0, "owner record must still flow");
+  assert.ok(reports.every((event) => !("title" in event) && !("url" in event)), "incomplete cookies must withhold metadata");
+  assert.deepEqual(cookies, { cookies: [], cookiesComplete: false });
+  assert.deepEqual(await readObservationCookies(async () => ({ cookies: [{ name: "sid", value: "safe" }] }), "https://example.com/"), { cookies: [{ name: "sid", value: "safe" }], cookiesComplete: true });
+  const page = echoPage("different-field-secret");
+  const metrics = { metrics: [{ name: "Nodes", value: 3 }] };
+  assert.equal(hasCompleteMetadataSources(page.snapshot, { nodes: page.ax }, { frameTree: page.frameTree }, metrics), true);
+  assert.equal(hasCompleteMetadataSources(page.snapshot, {}, { frameTree: page.frameTree }, metrics), false);
+  assert.equal(hasCompleteMetadataSources(page.snapshot, { nodes: page.ax }, { frameTree: page.frameTree }, {}), false);
+  assert.equal(hasCompleteMetadataSources({ strings: [], documents: [] }, { nodes: [] }, { frameTree: page.frameTree }, metrics), false);
+  events.length = 0;
+  h.setSources({ ...echoPage("different-field-secret"), metadataSourcesComplete: false });
+  const runtime = [...h.tabs.keys()][0] as string;
+  h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), navStatus: { kind: "Loading", url: "https://example.com/changed", title: "changed" } });
+  await flush();
+  assert.ok(events.some((event) => event.kind === "state" && event.controller === "agent"));
+  assert.ok(events.every((event) => !("title" in event) && !("url" in event)), "incomplete page sources must withhold metadata");
+});
+
+test("owner reports omit page secrets even when collection is unavailable", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const events: AutomationEvent[] = [];
+  port.subscribe((event) => events.push(event));
+  const secret = "s3ssionCookieValue42";
+  h.setSources(echoPage(secret));
+  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
+  await flush();
+  const runtime = h.attach(7, { navStatus: { kind: "Loading", url: `https://example.com/${secret}`, title: secret } });
+  await opening;
+  await flush();
+  assert.ok(events.some((event) => event.kind === "state" && event.controller === "agent"));
+  assert.ok(!JSON.stringify(events).includes(secret), "first owner report must not leak the cookie");
+  for (const failure of ["unavailable", "throws"] as const) {
+    events.length = 0;
+    h.setSources(failure === "unavailable" ? "unavailable" : null);
+    h.setSourcesThrow(failure === "throws");
+    h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), navStatus: { kind: "Loading", url: `https://example.com/${failure}`, title: failure } });
+    await flush();
+    const reports = events.filter((event) => event.kind === "state" && event.controller === "agent");
+    assert.ok(reports.length > 0, "owner record must still flow");
+    assert.ok(reports.every((event) => !("title" in event) && !("url" in event)), `metadata must be withheld when collection ${failure}`);
+  }
+});
+
+test("takeover and guest replacement never produce owner metadata", async () => {
+  for (const mode of ["human", "replacement"] as const) {
+    const h = harness();
+    const events: AutomationEvent[] = [];
+    const port = h.ports.portFor(THREAD);
+    port.subscribe((event) => events.push(event));
+    let release!: (value: unknown) => void;
+    h.setSources(new Promise((resolve) => { release = resolve; }));
+    const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
+    await flush();
+    const runtime = h.attach(7, { navStatus: { kind: "Loading", url: "https://example.com/", title: "Example" } });
+    await opening;
+    const current = h.tabs.get(runtime) as DesktopPreviewTabState;
+    h.set(runtime, mode === "human" ? { ...current, controller: "human" } : { ...current, webContentsId: 8 });
+    release(echoPage("test-secret-value"));
+    await flush();
+    const metadata = events.filter((event) => event.kind === "state" && "title" in event);
+    assert.equal(metadata.length, 0);
+    if (mode === "replacement") assert.ok(events.some((event) => event.kind === "state" && event.ref.generation === 2));
+  }
+});
+
+test("agent and human ownership reports omit navigation metadata", async () => {
+  const h = harness();
+  h.setSources(echoPage("test-secret-value"));
+  const events: AutomationEvent[] = [];
+  const port = h.ports.portFor(THREAD);
+  port.subscribe((event) => events.push(event));
+  const opening = port.openAgentTab({ requestId: id(1), url: "https://example.com/" });
+  await flush();
+  const runtime = h.attach(7, { navStatus: { kind: "Loading", url: "https://example.com/", title: "Example" } });
+  await opening;
+  await flush();
+  const agent = events.find((event) => event.kind === "state" && event.controller === "agent") as AutomationEvent & { title?: string; url?: string };
+  assert.equal(agent.title, undefined);
+  assert.equal(agent.url, undefined);
+  const current = h.tabs.get(runtime) as DesktopPreviewTabState;
+  h.set(runtime, { ...current, controller: "human" });
+  await flush();
+  const person = events.at(-1) as AutomationEvent & { title?: string; url?: string };
+  assert.equal(person.title, undefined);
+  assert.equal(person.url, undefined);
+});
 
 test("human takeover is emitted and an idle tab can be claimed again", async () => {
   const h = harness();
@@ -543,6 +681,8 @@ test("I2 fix-forward: destroy ends every live lease", async () => {
 /** A one-document page: a password field holding a value and a text run that echoes it, plus a heading. */
 const echoPage = (secret: string) => ({
   title: "Login",
+  cookiesComplete: true,
+  metadataSourcesComplete: true,
   cookies: [{ name: "sid", value: "s3ssionCookieValue42" }],
   ax: [{ backendDOMNodeId: 3, role: { value: "heading" }, name: { value: "Sign in" } }],
   frameTree: { frame: { id: "F0", url: "https://login.example/" } },
@@ -592,6 +732,25 @@ test("I3a observe: Chromium snapshots -> masked, delivered observation; field va
   assert.equal(((await other.observe(ref)) as { reason?: string }).reason, "not_owner");
   h.setDevtools(true);
   assert.equal(((await port.observe(ref)) as { reason?: string }).reason, "devtools_open");
+});
+
+test("owner reports omit learned secrets without consuming agent delivery history", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const privateEvents: AutomationEvent[] = [];
+  const ordinaryEvents: AutomationEvent[] = [];
+  port.subscribe((event) => privateEvents.push(event));
+  port.subscribe((event) => ordinaryEvents.push(event));
+  const { ref, runtime } = await openTab(h, port);
+  h.setSources(echoPage("Zq8Wn4Tr6"));
+  const observed = await port.observe(ref);
+  assert.ok(!("kind" in observed));
+  assert.deepEqual(observed.delivery, { recipient: THREAD, seq: 1, historyReset: true });
+  const current = h.tabs.get(runtime) as DesktopPreviewTabState;
+  h.set(runtime, { ...current, navStatus: { kind: "Loading", url: "https://example.test/", title: "Zq8Wn4Tr6" } });
+  await flush();
+  assert.ok(!JSON.stringify(privateEvents.at(-1)).includes("Zq8Wn4Tr6"));
+  assert.ok(!JSON.stringify(ordinaryEvents.at(-1)).includes("https://example.test/"));
 });
 
 test("I3b logs: console, exceptions and failed requests, masked and scrubbed, paged by since; collector ends with the tab", async () => {

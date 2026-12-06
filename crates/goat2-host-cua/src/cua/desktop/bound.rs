@@ -171,6 +171,35 @@ pub fn with_timing(value: Value, timing: &Value, budget: usize) -> Value {
     }
 }
 
+/// Opt-in read parameters supported by `0.73.1-goat.2` drivers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DesktopReadExtras {
+    pub diff_from_snapshot_id: Option<String>,
+    pub compact_tree: bool,
+    pub settle_before_read_ms: Option<u64>,
+}
+
+/// Applies validated opt-in `0.73.1-goat.2` read parameters onto a `get_window_state` payload.
+pub fn apply_desktop_read_extras(args: &mut Value, extras: &DesktopReadExtras) {
+    let Some(map) = args.as_object_mut() else {
+        return;
+    };
+    if let Some(base) = extras
+        .diff_from_snapshot_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        map.insert("diff_from_snapshot_id".into(), json!(base));
+    }
+    if extras.compact_tree {
+        map.insert("compact_tree".into(), json!(true));
+    }
+    if let Some(ms) = extras.settle_before_read_ms {
+        map.insert("settle_before_read_ms".into(), json!(ms));
+    }
+}
+
 /// v1 buildDesktopReadArgs.
 #[allow(clippy::too_many_arguments)]
 pub fn build_desktop_read_args(

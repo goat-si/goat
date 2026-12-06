@@ -1,12 +1,13 @@
 import { EnvironmentRegistry, EnvironmentSupervisor } from "@goat/client-runtime/connection";
 import { createEnvironmentCommand } from "@goat/client-runtime/state/runtime";
 import type { EnvironmentId } from "@goat/contracts";
+import type { BrowserOwnersState } from "@goat/client-runtime/goat2/browser-owners";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "./atom-registry";
@@ -191,4 +192,40 @@ export function useHostComputerUseState(
   }, [environmentId, enabled]);
 
   return state;
+}
+
+type BrowserOwnerClient = Record<string, ((input: { threadId: string }) => Stream.Stream<BrowserOwnersState, unknown>) | undefined>;
+
+const browserOwnersAtom = (key: string) => {
+  const [environmentId, threadId] = key.split("\0") as [EnvironmentId, string];
+  return connectionAtomRuntime.atom(Stream.unwrap(Effect.gen(function* () {
+    const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+    return registry.runStream(environmentId, Stream.unwrap(Effect.gen(function* () {
+      const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+      return SubscriptionRef.changes(supervisor.session).pipe(Stream.switchMap((session) => {
+        if (Option.isNone(session)) return Stream.succeed<BrowserOwnersState | null>(null);
+        const method = (session.value.client as unknown as BrowserOwnerClient)["goat2.subscribeBrowserOwners"];
+        if (!method) return Stream.succeed<BrowserOwnersState | null>(null);
+        return method({ threadId }).pipe(Stream.catch(() => Stream.succeed(null)));
+      }));
+    })));
+  })));
+};
+
+/** Ephemeral owner evidence is scoped to this connection and thread, and is discarded on loss. */
+export function useGoat2BrowserOwners(environmentId: EnvironmentId, threadId: string, enabled: boolean): BrowserOwnersState | null {
+  const key = `${environmentId}\0${threadId}`;
+  const atom = useMemo(() => browserOwnersAtom(key), [key, enabled]);
+  const [current, setCurrent] = useState<{ atom: typeof atom; value: BrowserOwnersState | null } | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    let active = true;
+    const apply = (result: AsyncResult.AsyncResult<BrowserOwnersState | null, unknown>) => {
+      if (active) setCurrent({ atom, value: AsyncResult.isSuccess(result) ? result.value : null });
+    };
+    apply(appAtomRegistry.get(atom));
+    const unsubscribe = appAtomRegistry.subscribe(atom, apply);
+    return () => { active = false; unsubscribe(); };
+  }, [key, enabled, atom]);
+  return enabled && current?.atom === atom ? current.value : null;
 }

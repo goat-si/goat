@@ -78,10 +78,25 @@ export function TurnThreadCards(props: {
   readonly threadId: ThreadId;
 }) {
   const byRun = use(TurnThreadTargetsContext);
-  const [showAll, setShowAll] = useState(false);
-  const known = useKnownMachines(props.environmentId);
   const targets = props.runId === null ? undefined : byRun.get(props.runId);
   if (targets === undefined || targets.length === 0) return null;
+  return (
+    <TurnThreadCardsList
+      targets={targets}
+      environmentId={props.environmentId}
+      threadId={props.threadId}
+    />
+  );
+}
+
+function TurnThreadCardsList(props: {
+  readonly targets: ReadonlyArray<MobileTurnThreadTarget>;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}) {
+  const [showAll, setShowAll] = useState(false);
+  const known = useKnownMachines(props.environmentId);
+  const { targets } = props;
   const shown = showAll ? targets : targets.slice(0, VISIBLE_CARDS);
   const hidden = targets.length - shown.length;
   // A thread relayed from another machine starts its children there: a card without a host is on that machine.

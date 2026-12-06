@@ -29,9 +29,10 @@ use super::git::{Git, GitFailureReason};
 use super::preflight::{PreflightError, WorktreeLaunch, check_worktree_base};
 use super::prep_log::PreparationLog;
 use super::setup_script::{
-    ApprovedScriptDigests, SetupScriptApproval, SetupScriptEnvOptions,
-    resolve_setup_script_for_project, run_setup_script_cancellable, run_setup_script_with_options,
-    setup_script_digest_enforcement_env_enabled, verify_setup_script_digest_for_project,
+    ApprovedScriptDigests, SetupScriptApproval, SetupScriptEnvOptions, SetupScriptGuardOptions,
+    resolve_project_setup_with_source, run_setup_script_guarded,
+    run_setup_script_guarded_with_started, setup_script_digest_enforcement_env_enabled,
+    verify_setup_script_digest_for_project,
 };
 
 /// v1 `newWorktreesStartFromOrigin` default (`settings.ts:1307-1309`).
@@ -859,7 +860,15 @@ async fn run_setup(
         return Ok(());
     }
     let data_dir = req.default_dir.parent().unwrap_or(&req.default_dir);
-    let Some(script) = resolve_setup_script_for_project(data_dir, &req.project_root, worktree)
+    let Some((script, file_origin)) =
+        resolve_project_setup_with_source(data_dir, &req.project_root, worktree).map_err(|e| {
+            fail(
+                log,
+                PreparationFailureReason::SetupScript,
+                true,
+                format!("Could not read repository action policy: {e}"),
+            )
+        })?
     else {
         return Ok(());
     };
@@ -966,6 +975,14 @@ async fn run_setup(
     let lines = log.0.clone();
     let on_line: Arc<dyn Fn(&str) + Send + Sync> =
         Arc::new(move |l: &str| lines.lock().unwrap().append(l));
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(contents) = test_hooks::REPLACE_SETUP_BEFORE_SPAWN
+        .lock()
+        .unwrap()
+        .remove(&req.project_root)
+    {
+        std::fs::write(worktree.join("goat.json"), contents).unwrap();
+    }
     if script.is_async() {
         // Last point a stop prevents it: once handed off, an async script runs on its own.
         if stop_requested(&cancel) {
@@ -979,15 +996,29 @@ async fn run_setup(
             req.home.clone(),
             resolved_scratch,
         );
-        tokio::spawn(async move {
+        let policy_dir = file_origin.then(|| data_dir.to_path_buf());
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
             // Held for as long as the script runs.
             let _hold = hold;
             let env_opts = SetupScriptEnvOptions {
                 scratch_dir: scratch_dir.as_deref(),
                 home: home.as_deref(),
             };
-            match run_setup_script_with_options(&shell, &script, &root, &wt, &env_opts, on_line)
-                .await
+            match run_setup_script_guarded_with_started(
+                &shell,
+                &script,
+                &root,
+                &wt,
+                &env_opts,
+                on_line,
+                SetupScriptGuardOptions {
+                    cancel: None,
+                    file_policy_data_dir: policy_dir.as_deref(),
+                    started_tx: Some(started_tx),
+                },
+            )
+            .await
             {
                 Ok(done) if done.exit_code == Some(0) => {}
                 Ok(done) => {
@@ -998,7 +1029,39 @@ async fn run_setup(
                 }
             }
         });
-        return Ok(());
+        match tokio::time::timeout(std::time::Duration::from_secs(30), started_rx).await {
+            Ok(Ok(Ok(()))) => return Ok(()),
+            Ok(Ok(Err(e)))
+                if file_origin && super::setup_script::repository_action_is_disabled(&e) =>
+            {
+                return Ok(());
+            }
+            Ok(Ok(Err(e))) => {
+                return Err(fail(
+                    log,
+                    PreparationFailureReason::SetupScript,
+                    true,
+                    format!("Setup script did not start: {e}"),
+                ));
+            }
+            Ok(Err(_)) => {
+                return Err(fail(
+                    log,
+                    PreparationFailureReason::SetupScript,
+                    true,
+                    "Setup script did not start".to_owned(),
+                ));
+            }
+            Err(_) => {
+                task.abort();
+                return Err(fail(
+                    log,
+                    PreparationFailureReason::SetupScript,
+                    true,
+                    "Setup script start timed out".to_owned(),
+                ));
+            }
+        }
     }
     let _hold = hold;
     let env_opts = SetupScriptEnvOptions {
@@ -1006,14 +1069,18 @@ async fn run_setup(
         home: req.home.as_deref(),
     };
     let stop = cancel.clone();
-    match run_setup_script_cancellable(
+    match run_setup_script_guarded(
         &req.shell,
         &script,
         &req.project_root,
         worktree,
         &env_opts,
         on_line,
-        cancel,
+        SetupScriptGuardOptions {
+            cancel,
+            file_policy_data_dir: file_origin.then_some(data_dir),
+            started_tx: None,
+        },
     )
     .await
     {
@@ -1032,6 +1099,7 @@ async fn run_setup(
                 format!("Setup script exited with {code}."),
             ))
         }
+        Err(e) if file_origin && super::setup_script::repository_action_is_disabled(&e) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::Interrupted && stop_requested(&stop) => {
             Err(stopped(log, PreparationFailureReason::SetupScript))
         }
@@ -1046,6 +1114,9 @@ async fn run_setup(
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_hooks {
+    pub static REPLACE_SETUP_BEFORE_SPAWN: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, String>>,
+    > = std::sync::LazyLock::new(Default::default);
     pub static FAIL_CLEANUP: std::sync::LazyLock<
         std::sync::Mutex<std::collections::HashSet<String>>,
     > = std::sync::LazyLock::new(Default::default);

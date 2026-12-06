@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 244] = [
+pub const ROOTS: [&str; 248] = [
     "PullRequestPermissionsResult",
     "PullRequestActionInput",
     "PullRequestUpdateInput",
@@ -78,6 +78,9 @@ pub const ROOTS: [&str; 244] = [
     "ThreadStartMcpResult",
     "ThreadLaunchMcpInput",
     "ThreadLaunchMcpResult",
+    "ThreadReplyWait",
+    "ThreadReplyOutcome",
+    "ThreadRepliesSnapshot",
     "ReviewFindingsRecordMcpInput",
     "ReviewFindingsRecordMcpResult",
     "MachineRef",
@@ -87,6 +90,7 @@ pub const ROOTS: [&str; 244] = [
     "FleetAgentWork",
     "FleetMachine",
     "FleetSnapshot",
+    "FleetRelayUsage",
     "FleetAlert",
     "FleetSummary",
     "FleetMachineSummary",
@@ -370,6 +374,9 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ThreadStartMcpResult>(&cfg)?;
         export::<ThreadLaunchMcpInput>(&cfg)?;
         export::<ThreadLaunchMcpResult>(&cfg)?;
+        export::<ThreadReplyWait>(&cfg)?;
+        export::<ThreadReplyOutcome>(&cfg)?;
+        export::<ThreadRepliesSnapshot>(&cfg)?;
         export::<ReviewFindingsRecordMcpInput>(&cfg)?;
         export::<ReviewFindingsRecordMcpResult>(&cfg)?;
         export::<MachineRef>(&cfg)?;
@@ -379,6 +386,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<FleetAgentWork>(&cfg)?;
         export::<FleetMachine>(&cfg)?;
         export::<FleetSnapshot>(&cfg)?;
+        export::<FleetRelayUsage>(&cfg)?;
         export::<FleetAlert>(&cfg)?;
         export::<FleetSummary>(&cfg)?;
         export::<FleetMachineSummary>(&cfg)?;
@@ -668,6 +676,7 @@ pub fn render_limits() -> String {
         CARD_TITLE_MAX_CHARS,
         NEEDS_YOU_SUMMARY_MAX_CHARS,
         CARD_EXCERPT_MAX_CHARS,
+        LATEST_RUN_REASON_MAX_CHARS,
         CARD_PULL_REQUESTS_MAX,
         CHILD_SUMMARY_MAX_BYTES,
         BLOB_THRESHOLD_BYTES,
@@ -900,6 +909,9 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ThreadStartMcpResult>(&mut files, "ThreadStartMcpResult");
     schema_file::<ThreadLaunchMcpInput>(&mut files, "ThreadLaunchMcpInput");
     schema_file::<ThreadLaunchMcpResult>(&mut files, "ThreadLaunchMcpResult");
+    schema_file::<ThreadReplyWait>(&mut files, "ThreadReplyWait");
+    schema_file::<ThreadReplyOutcome>(&mut files, "ThreadReplyOutcome");
+    schema_file::<ThreadRepliesSnapshot>(&mut files, "ThreadRepliesSnapshot");
     schema_file::<ReviewFindingsRecordMcpInput>(&mut files, "ReviewFindingsRecordMcpInput");
     schema_file::<ReviewFindingsRecordMcpResult>(&mut files, "ReviewFindingsRecordMcpResult");
     schema_file::<MachineRef>(&mut files, "MachineRef");
@@ -909,6 +921,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<FleetAgentWork>(&mut files, "FleetAgentWork");
     schema_file::<FleetMachine>(&mut files, "FleetMachine");
     schema_file::<FleetSnapshot>(&mut files, "FleetSnapshot");
+    schema_file::<FleetRelayUsage>(&mut files, "FleetRelayUsage");
     schema_file::<FleetAlert>(&mut files, "FleetAlert");
     schema_file::<FleetSummary>(&mut files, "FleetSummary");
     schema_file::<FleetMachineSummary>(&mut files, "FleetMachineSummary");
@@ -1145,6 +1158,9 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "thread_start_mcp_result",
         "thread_launch_mcp_input",
         "thread_launch_mcp_result",
+        "thread_reply_wait",
+        "thread_reply_outcome",
+        "thread_replies_snapshot",
         "review_findings_record_mcp_input",
         "review_findings_record_mcp_result",
         "machine_ref",
@@ -1157,6 +1173,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "fleet_agent_work",
         "fleet_machine",
         "fleet_snapshot",
+        "fleet_relay_usage",
         "fleet_alert",
         "fleet_summary",
         "fleet_machine_summary",

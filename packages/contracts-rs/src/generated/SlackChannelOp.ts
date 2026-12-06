@@ -13,4 +13,8 @@ export type SlackChannelOp = { "op": "get_settings" } | { "op": "configure",
 /**
  * Absent: this host's one Slack connection.
  */
-connectionId?: string, enabled: boolean, authMode: SlackAuthMode, unlinkedRuntimeModeCeiling: RuntimeMode, channelScope: SlackChannelScope, allowedChannelIds: Array<string>, botBindings: Array<SlackBotBinding>, credentials?: SlackCredentialsInput, } | { "op": "test_ping", connectionId: string, } | { "op": "reconnect", connectionId: string, } | { "op": "disconnect", connectionId: string, } | { "op": "issue_link_code", connectionId: string, } | { "op": "unlink_user", connectionId: string, slackUserId: string, };
+connectionId?: string, enabled: boolean, authMode: SlackAuthMode, unlinkedRuntimeModeCeiling: RuntimeMode, channelScope: SlackChannelScope, allowedChannelIds: Array<string>, botBindings: Array<SlackBotBinding>, credentials?: SlackCredentialsInput, } | { "op": "test_ping", connectionId: string, } | { "op": "reconnect", connectionId: string, } | { "op": "disconnect", connectionId: string, } | { "op": "issue_link_code", connectionId: string, } | { "op": "unlink_user", connectionId: string, slackUserId: string, } | { "op": "list_channels",
+/**
+ * Absent: this host's one Slack connection.
+ */
+connectionId?: string, };

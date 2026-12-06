@@ -1,4 +1,9 @@
 {
+  "89bf790b43318522": "Agent cursor",
+  "5930b4d730b901ae": "A person is in control",
+  "389ffd75dc4de59d": "Hidden: GOAT can't tell yet who is using this page",
+  "b9e26b11cda6184d": "in GOAT browser · {device}",
+  "1c4ee5e2bcd6e67a": "in GOAT browser",
   "fa557c70277902b8": "Changed files aren't available on this host.",
   "1ac4fe79621b62c4": "Activity isn't available on this host.",
   "5aec39a4f29af9f7": "Files are not available for this machine.",
@@ -141,7 +146,12 @@
   "29ea79cb3aeabe1a": "Answer",
   "bae39f59ac63ef6a": "Main assistant",
   "64e5ec9a8e573dc4": "Member bot",
-  "3de672e0264489de": "New chat or bot",
+  "e430a19d2a330c23": "New bot",
+  "2e1eaac2442b50b7": "its computer",
+  "ed8eadcfd3bb975c": "Unavailable until a computer with GOAT Bot connects",
+  "909217a93e0e12cd": "Unavailable while {computer} is offline",
+  "87053178d986102f": "Update GOAT on {computer} to add bots",
+  "2a7b34b440ce4716": "You don't have permission to add bots on {computer}",
   "af4706ab3403ca6c": "Now",
   "085f3d64c434cafd": "Bots",
   "880b2c2e4532c26e": "Bot activity",
@@ -686,5 +696,7 @@
   "42a02a4b27828027": "Unavailable",
   "8bd4debf3479adec": "{provider}, {status}",
   "bdc0b4461091d084": "To pair over Tailscale, turn on Tailscale on both this phone and the machine, signed in to the same tailnet.",
-  "60211092e5e19da2": "Without an account, this phone gets alerts only while GOAT is open on it."
+  "60211092e5e19da2": "Without an account, this phone gets alerts only while GOAT is open on it.",
+  "217df8805d3b4f9e": "Update GOAT 2 on {machine}",
+  "d28251613c0bd8ae": "Open live view"
 }

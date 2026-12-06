@@ -803,6 +803,17 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("thread.interrupt");
         SurfaceResult::ok(json!({}))
     }
+    async fn authorize_thread_resend(
+        &self,
+        _: &api::Caller,
+        _: &api::ThreadResendArgs,
+    ) -> Result<(), api::SurfaceError> {
+        Ok(())
+    }
+    async fn thread_resend(&self, _: &api::Caller, _: api::ThreadResendArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.resend");
+        SurfaceResult::ok(json!({}))
+    }
     async fn thread_stop(&self, _: &api::Caller, _: api::ThreadStopArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("thread.stop");
         SurfaceResult::ok(json!({}))
@@ -1755,6 +1766,7 @@ fn registry_examples_decode() {
                 "thread.interrupt" => {
                     serde_json::from_value::<api::ThreadInterruptArgs>(a).map(|_| ())
                 }
+                "thread.resend" => serde_json::from_value::<api::ThreadResendArgs>(a).map(|_| ()),
                 "queued_run.start" => {
                     serde_json::from_value::<api::QueuedRunStartArgs>(a).map(|_| ())
                 }
@@ -2261,7 +2273,8 @@ fn registry_schema_fields_match_structs() {
             }
             "thread.status" => fields::<api::ThreadStatusArgs>(e),
             "origin.report" => fields::<api::OriginReportArgs>(e),
-            "thread.send" => fields::<api::ThreadSendArgs>(e),
+            // The second example sets the reply wait fields, which are omitted when absent.
+            "thread.send" => fields_of::<api::ThreadSendArgs>(e, e["examples"][1]["args"].clone()),
             "worktree.list" => fields::<api::WorktreeListArgs>(e),
             "thread.send_attachments" => fields::<api::ThreadSendAttachmentsArgs>(e),
             "attachment.prepare_upload" => fields::<api::AttachmentPrepareUploadArgs>(e),
@@ -2307,12 +2320,17 @@ fn registry_schema_fields_match_structs() {
             "thread.list" => fields::<api::ThreadListArgs>(e),
             "thread.wait" => fields_of::<api::ThreadWaitArgs>(
                 e,
-                json!({"threadId": "<threadId>", "timeoutMs": 60000, "host": "peer-a"}),
+                json!({"threadId": "<threadId>", "timeoutMs": 60000, "host": "peer-a",
+                    "afterSeq": 41, "inputId": "<inputId>", "returnReply": true}),
             ),
             // The second example names a host, so every optional field is set.
             "thread.stop" => fields_of::<api::ThreadStopArgs>(e, e["examples"][1]["args"].clone()),
             "thread.interrupt" => {
                 fields_of::<api::ThreadInterruptArgs>(e, e["examples"][1]["args"].clone())
+            }
+            // The second example names a host, so every field is set.
+            "thread.resend" => {
+                fields_of::<api::ThreadResendArgs>(e, e["examples"][1]["args"].clone())
             }
             "queued_run.start" => fields::<api::QueuedRunStartArgs>(e),
             "host.status" => fields::<api::HostStatusArgs>(e),
@@ -2716,6 +2734,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "thread.wait"
                 | "thread.stop"
                 | "thread.interrupt"
+                | "thread.resend"
                 | "thread.report_result"
                 | "user.send"
                 | "request.ask"

@@ -70,6 +70,13 @@ export function ThreadMarkdownVideo(props: {
           ? asset._tag === "Failure"
           : routed.uri === null && routed.loading !== true
       }
+      onRetry={
+        "resource" in source
+          ? () => {
+              void refreshAssetUrl();
+            }
+          : undefined
+      }
       actionsSource={
         "uri" in source
           ? routedActionsSource(source.actionsSource, routed.uri)

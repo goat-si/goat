@@ -255,7 +255,7 @@ func closeAll(conns []net.Conn) {
 
 // serveService delivers a confirmed service stream to the program that holds its name (contract
 // "Local delivery") and splices it like a tcp stream.
-func (d *Daemon) serveService(ctx context.Context, sec *session.Secure) {
+func (d *Daemon) serveService(ctx context.Context, sec *session.Secure, relayURL string) {
 	if !d.svc.acquire() {
 		sec.Close(wire.CodeCaps)
 		return
@@ -282,7 +282,7 @@ func (d *Daemon) serveService(ctx context.Context, sec *session.Secure) {
 	defer conn.Close()
 	defer d.svc.uncommit(reg, conn)
 	releaseSlot()
-	if err := stream.Splice(ctx, sec, conn, conn, conn.CloseWrite); err != nil && !stream.Delivered(err) {
+	if err := stream.Splice(ctx, d.meterAccepted(sec, relayURL), conn, conn, conn.CloseWrite); err != nil && !stream.Delivered(err) {
 		// As in serveTCP: the program reads a reset, not a clean end, when the caller's stream stopped short of its FIN.
 		conn.SetLinger(0)
 	}

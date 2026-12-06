@@ -591,6 +591,19 @@ pub enum ClientFrame {
         machine: crate::MachineRef,
         enabled: bool,
     },
+    /// Retry a supported bound remote machine immediately; advertised by its link status.
+    #[serde(deserialize_with = "closed_retry_machine")]
+    #[schemars(extend("additionalProperties" = false))]
+    RetryMachine {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[schemars(with = "ClosedMachineRef")]
+        machine: crate::MachineRef,
+    },
     /// Subscribe to the entire live fleet snapshot, on subscribe and on change.
     #[serde(deserialize_with = "closed_subscribe_fleet")]
     #[schemars(extend("additionalProperties" = false))]
@@ -1137,6 +1150,10 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         auto_pull: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        repository_actions_enabled: Option<bool>,
         /// Only the known icon kinds (v1 `ProjectIconOverride`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -1746,6 +1763,12 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         exclude_shared_memory: Option<bool>,
+        /// `BotProfile.tools` (v1 `ChannelUpdateBotInput.tools`): absent leaves them unchanged.
+        /// Narrowing them ends the bot's running work (`run.finished` `stoppedBy:
+        /// "tools_changed"`) and replaces its session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        tools: Option<crate::bot::BotTools>,
         /// Replaces `BotProfile.approvedFallbacks` (an empty list clears it); absent keeps it.
         /// Checked against the bot's model after this change ([crate::validate_approved_fallbacks]):
         /// `invalid_request` names the entry that fails.
@@ -1792,6 +1815,18 @@ pub enum ClientFrame {
         bot_id: BotId,
     },
     ListBotNotes {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        bot_id: BotId,
+    },
+    /// The bot's work rows from the host's work ledger (`CommandValue.botWork`); live changes
+    /// come as `bot_work_changed` on the cards subscription. Empty while the ledger does not run
+    /// (`host_status.botWorkLedger` false).
+    ListBotWork {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         req_id: String,
@@ -2346,6 +2381,27 @@ pub enum ClientFrame {
         sub_id: String,
         item_id: ItemId,
     },
+    /// List local commits issued for a thread, optionally scoped to a turn.
+    #[serde(deserialize_with = "closed_vcs_commits")]
+    #[schemars(extend("additionalProperties" = false))]
+    VcsCommits {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        thread_id: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "RunId")]
+        run_id: Option<RunId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
     /// A thread's changed files for one Changes tab scope, without patches (lane P3-D). Answer:
     /// `vcs_diff` with the same `reqId`, or `error` naming it. `runId` picks a turn for the `turn`
     /// scope (the latest when absent). `ignoreWhitespace` defaults to true (v1 `getTurnDiff`).
@@ -2355,6 +2411,18 @@ pub enum ClientFrame {
         req_id: String,
         thread_id: ThreadId,
         scope: crate::vcs::DiffScope,
+        /// Full raw object ID for the commit scope; the host also checks issued membership.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "optional_commit_sha"
+        )]
+        #[ts(optional)]
+        #[schemars(
+            with = "String",
+            regex(pattern = "^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
+        )]
+        commit_sha: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         run_id: Option<RunId>,
@@ -5273,6 +5341,16 @@ pub enum ClientFrame {
         controller: Option<crate::screen_relay::ScreenTabController>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
+        #[schemars(with = "String")]
+        #[schemars(length(max = 4096))]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "String")]
+        #[schemars(length(max = 4096))]
+        url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
         #[schemars(with = "crate::screen_relay::ScreenTabReset")]
         reset: Option<crate::screen_relay::ScreenTabReset>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5801,6 +5879,76 @@ pub enum ClientFrame {
             regex(pattern = r"^[^\x00-\x1f\x7f-\x9f]+$")
         )]
         alias: String,
+    },
+    /// The online devices on this machine's tailnet that are not in this fleet yet, each with whether GOAT 2 answers
+    /// there (Add a machine, first run J2). Never replayed: a repeat reads Tailscale and asks the devices again. Local
+    /// UI socket only.
+    #[serde(deserialize_with = "closed_tailnet_peers_list")]
+    #[schemars(extend("additionalProperties" = false))]
+    TailnetPeersList {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
+    /// Join the fleet of the GOAT machine at a tailnet or LAN address with a six-digit code (first run J2 -> J3, Pen
+    /// v1.10 Code join): this machine's Pen reaches that machine's directly, both show the same code, and the answer
+    /// carries it. The join waits until `code_join_finish`. Refused when this machine is in a fleet with others.
+    /// Never replayed. Local UI socket only.
+    #[serde(deserialize_with = "closed_code_join_start")]
+    #[schemars(extend("additionalProperties" = false))]
+    CodeJoinStart {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        /// The other machine's address, as `tailnet_peers_list` gives it (an IP literal).
+        #[schemars(length(min = 2, max = 45), regex(pattern = r"^[0-9A-Fa-f:.]+$"))]
+        address: String,
+        /// This machine's name in the joined fleet; absent keeps its Pen name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(
+            with = "String",
+            length(min = 1, max = 32),
+            regex(pattern = r"^[a-z0-9][a-z0-9._-]*$")
+        )]
+        name: Option<String>,
+    },
+    /// End a code join this machine started: `confirm` true when its person saw the same code on both screens
+    /// (then waits until the other machine's person accepts, at most 10 minutes), false when the codes differ or the
+    /// person cancels. Never replayed. Local UI socket only.
+    #[serde(deserialize_with = "closed_code_join_finish")]
+    #[schemars(extend("additionalProperties" = false))]
+    CodeJoinFinish {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[schemars(length(min = 16, max = 16), regex(pattern = r"^[A-Za-z0-9_-]{16}$"))]
+        join_id: String,
+        confirm: bool,
+    },
+    /// Accept or decline a machine waiting in `host_status.codeJoins` (the Home's dock, J4). Accepting admits it
+    /// once its own person confirmed the code too. Local UI socket only.
+    #[serde(deserialize_with = "closed_code_join_answer")]
+    #[schemars(extend("additionalProperties" = false))]
+    CodeJoinAnswer {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[schemars(length(min = 16, max = 16), regex(pattern = r"^[A-Za-z0-9_-]{16}$"))]
+        id: String,
+        accept: bool,
     },
     /// Read this machine's owner name, machine name and how it reaches its other machines (first run, account
     /// menu). Never replayed: a repeat reads Pen and Tailscale again. Local UI socket only.
@@ -6501,6 +6649,9 @@ impl ClientFrame {
             | Self::SetMachineInterest {
                 client_request_id, ..
             }
+            | Self::RetryMachine {
+                client_request_id, ..
+            }
             | Self::SetMachineEnabled {
                 client_request_id, ..
             }
@@ -6730,6 +6881,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::ListBotNotes {
+                client_request_id, ..
+            }
+            | Self::ListBotWork {
                 client_request_id, ..
             }
             | Self::WorkStallWait {
@@ -7026,6 +7180,18 @@ impl ClientFrame {
             | Self::SshForget {
                 client_request_id, ..
             }
+            | Self::TailnetPeersList {
+                client_request_id, ..
+            }
+            | Self::CodeJoinStart {
+                client_request_id, ..
+            }
+            | Self::CodeJoinFinish {
+                client_request_id, ..
+            }
+            | Self::CodeJoinAnswer {
+                client_request_id, ..
+            }
             | Self::IdentityRead {
                 client_request_id, ..
             }
@@ -7205,6 +7371,10 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub notes: Option<ChannelListBotNotesResult>,
+    /// Result of `list_bot_work`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bot_work: Option<Vec<crate::bot::BotWorkRow>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub turn_item: Option<TurnItem>,
@@ -7738,6 +7908,42 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::SshHostPrepareResult")]
     pub ssh_host_prepare: Option<Box<crate::SshHostPrepareResult>>,
+    /// Result of `code_join_start`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::CodeJoinStarted")]
+    pub code_join_started: Option<Box<crate::CodeJoinStarted>>,
+    /// Result of `code_join_finish`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::CodeJoinResult")]
+    pub code_join_result: Option<Box<crate::CodeJoinResult>>,
+    /// Result of `code_join_answer`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::CodeJoinAnswer")]
+    pub code_join_answer: Option<Box<crate::CodeJoinAnswer>>,
+    /// Result of `tailnet_peers_list`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::TailnetPeerList")]
+    pub tailnet_peers: Option<Box<crate::TailnetPeerList>>,
     /// Result of `ssh_hosts_list`.
     #[serde(
         default,
@@ -8311,6 +8517,10 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         screen_relay: bool,
+        /// The relay accepts redacted browser-owner metadata on tab events.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        screen_relay_owner_metadata: bool,
         /// True while a desktop adapter is attached to this host's screen relay, so screen cells
         /// can drive its tabs (P3-S). Meaningful only together with `screenRelay`: the host sends
         /// it only when both hold, and a client ignores it without `screenRelay`. Omitted when
@@ -8361,11 +8571,43 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         bot_stall_alerts: bool,
+        /// True when this host keeps the bot work ledger (`GOAT2_BOT_WATCHDOG`) and serves its rows
+        /// (`list_bot_work`, `bot_work_changed`). Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        bot_work_ledger: bool,
         /// True when this host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH).
         /// The UI draws Add a machine only then. Omitted when false, as a host before this field sends.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         ssh_connect: bool,
+        /// True when this host answers `tailnet_peers_list` (this tailnet's machines not in this fleet yet). Omitted
+        /// when false, as a host before this field sends.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        tailnet_peers: bool,
+        /// True when this host answers `code_join_start`, `code_join_finish` and `code_join_answer` (Pen v1.10
+        /// code join). Omitted when false, as a host before this field sends.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        code_join: bool,
+        /// Machines waiting to join this fleet through this machine with a code (the Home's dock, J4), soonest to
+        /// expire first; at most 4. Omitted when none.
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "crate::code_join::code_joins"
+        )]
+        #[ts(optional, as = "Option<Vec<crate::CodeJoinRequest>>")]
+        #[schemars(length(max = 4))]
+        code_joins: Vec<crate::CodeJoinRequest>,
+        /// True when this host keeps `BotProfile.tools` from `update_bot.tools` (and stops a bot's
+        /// work when they narrow). The bot Tools editor shows only then: an older host drops the
+        /// field and answers ok (GOAT 1 gated it on `capabilities.goatBotTools`,
+        /// `GoatBotEditBotDialog.tsx:33` @ 916b5ccc1b2). Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        bot_tools: bool,
         /// True when this host answers `identity_read` and `identity_set` (owner and machine name, first run).
         /// Omitted when false, as a host before this field sends.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -8965,6 +9207,25 @@ pub enum HostFrame {
         #[ts(type = "number")]
         #[schemars(with = "u64")]
         sequence: u64,
+        /// Redacted navigation metadata, present only for an agent-owned tab.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_owner_metadata"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String")]
+        #[schemars(length(max = 4096))]
+        title: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_owner_metadata"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String")]
+        #[schemars(length(max = 4096))]
+        url: Option<String>,
         /// True on a closing transition; the tab is absent from later replays.
         #[serde(default, skip_serializing_if = "crate::serde_util::is_false")]
         #[ts(as = "Option<bool>", optional)]
@@ -9104,6 +9365,20 @@ pub enum HostFrame {
         #[schemars(with = "InheritedHistory")]
         inherited_history: Option<InheritedHistory>,
     },
+    /// Answer to [ClientFrame::VcsCommits].
+    VcsCommits {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
+        req_id: String,
+        thread_id: ThreadId,
+        list: crate::vcs::LocalGitCommitList,
+    },
     /// Answer to [ClientFrame::VcsDiff] (lane P3-D).
     VcsDiff {
         /// Forwarded origin; absent for this host.
@@ -9198,6 +9473,12 @@ pub enum HostFrame {
     },
     /// A bot was removed (on the `subscribe_cards` stream).
     BotRemoved { sub_id: String, bot_id: BotId },
+    /// A bot's work rows changed (on the `subscribe_cards` stream; host work ledger).
+    BotWorkChanged {
+        sub_id: String,
+        bot_id: BotId,
+        rows: Vec<crate::bot::BotWorkRow>,
+    },
     /// Terminal output. `cursor.position` is the buffer position after this frame; frames of one
     /// subscription are contiguous unless `gap` (older output was dropped, or the client fell behind)
     /// or `reset` (a new attach: clear the view first). `data` never splits a UTF-8 character; bytes
@@ -9570,6 +9851,9 @@ closed_frame!(closed_refresh_providers, (String, String, Option<ProviderInstance
 closed_frame!(closed_set_machine_interest, (String, String, crate::MachineRef, MachineInterest), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, #[serde(deserialize_with = "closed_machine_ref")] machine: crate::MachineRef, level: MachineInterest
 }, |r: Raw| (r.req_id, r.client_request_id, r.machine, r.level));
+closed_frame!(closed_retry_machine, (String, String, crate::MachineRef), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, #[serde(deserialize_with = "closed_machine_ref")] machine: crate::MachineRef
+}, |r: Raw| (r.req_id, r.client_request_id, r.machine));
 closed_frame!(closed_set_machine_enabled, (String, String, crate::MachineRef, bool), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, #[serde(deserialize_with = "closed_machine_ref")] machine: crate::MachineRef, enabled: bool
 }, |r: Raw| (r.req_id, r.client_request_id, r.machine, r.enabled));
@@ -9600,6 +9884,15 @@ closed_frame!(closed_close_permission_guide, crate::screen_relay::ScreenRelayReq
 closed_frame!(closed_screen_tab_cancel, crate::screen_relay::ScreenRelayRequestId, {
     id: crate::screen_relay::ScreenRelayRequestId
 }, |r: Raw| r.id);
+fn present_owner_metadata<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
+    let value = String::deserialize(d)?;
+    if value.chars().count() > 4096 {
+        return Err(serde::de::Error::custom("invalid browser owner metadata"));
+    }
+    Ok(Some(value))
+}
 #[allow(clippy::type_complexity)]
 fn closed_screen_tab_event<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -9609,6 +9902,8 @@ fn closed_screen_tab_event<'de, D: serde::Deserializer<'de>>(
         crate::screen_relay::ScreenTabRef,
         crate::screen_relay::ScreenTabEventKind,
         Option<crate::screen_relay::ScreenTabController>,
+        Option<String>,
+        Option<String>,
         Option<crate::screen_relay::ScreenTabReset>,
         Option<crate::screen_relay::ScreenTabNavPhase>,
         Option<bool>,
@@ -9625,6 +9920,10 @@ fn closed_screen_tab_event<'de, D: serde::Deserializer<'de>>(
         kind: crate::screen_relay::ScreenTabEventKind,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         controller: Option<crate::screen_relay::ScreenTabController>,
+        #[serde(default, deserialize_with = "present_owner_metadata")]
+        title: Option<String>,
+        #[serde(default, deserialize_with = "present_owner_metadata")]
+        url: Option<String>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         reset: Option<crate::screen_relay::ScreenTabReset>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
@@ -9642,6 +9941,8 @@ fn closed_screen_tab_event<'de, D: serde::Deserializer<'de>>(
         r.tab_ref,
         r.kind,
         r.controller,
+        r.title,
+        r.url,
         r.reset,
         r.nav_phase,
         r.can_go_back,
@@ -9885,6 +10186,28 @@ closed_frame!(closed_ssh_forget, (String, String, String), {
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(deserialize_with = "crate::ssh_connect::ssh_target")] alias: String,
 }, |r: Raw| (r.req_id, r.client_request_id, r.alias));
+closed_frame!(closed_code_join_start, (String, String, String, Option<String>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "crate::code_join::join_address")] address: String,
+    #[serde(default, deserialize_with = "crate::code_join::join_name_opt")] name: Option<String>,
+}, |r: Raw| (r.req_id, r.client_request_id, r.address, r.name));
+closed_frame!(closed_code_join_finish, (String, String, String, bool), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "crate::code_join::request_id")] join_id: String,
+    confirm: bool,
+}, |r: Raw| (r.req_id, r.client_request_id, r.join_id, r.confirm));
+closed_frame!(closed_code_join_answer, (String, String, String, bool), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "crate::code_join::request_id")] id: String,
+    accept: bool,
+}, |r: Raw| (r.req_id, r.client_request_id, r.id, r.accept));
+closed_frame!(closed_tailnet_peers_list, (String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+}, |r: Raw| (r.req_id, r.client_request_id));
 closed_frame!(closed_identity_read, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
@@ -10207,6 +10530,7 @@ type UpdateProjectFields = (
     Option<crate::ProjectText>,
     Option<Option<ModelSelection>>,
     Option<bool>,
+    Option<bool>,
     Option<Option<crate::KnownProjectIcon>>,
     Option<Option<crate::ProjectText>>,
     Option<Option<crate::card::ThreadEnvModeKnown>>,
@@ -10227,6 +10551,7 @@ fn closed_update_project<'de, D: serde::Deserializer<'de>>(
         input.workspace_root,
         input.default_model_selection,
         input.auto_pull,
+        input.repository_actions_enabled,
         input.project_icon,
         input.favicon_path,
         input.default_thread_env_mode,
@@ -10436,6 +10761,36 @@ fn valid_pr_ref(pr: &crate::PullRequestRef) -> bool {
 }
 
 #[allow(clippy::type_complexity)]
+type VcsCommitsFields = (String, ThreadId, Option<RunId>, Option<crate::MachineRef>);
+
+fn closed_vcs_commits<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<VcsCommitsFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        thread_id: ThreadId,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        run_id: Option<RunId>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    Ok((r.req_id, r.thread_id, r.run_id, r.machine))
+}
+
+fn optional_commit_sha<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let value = crate::serde_util::present_nonnull::<D, String>(d)?;
+    if value.as_ref().is_some_and(|s| {
+        (s.len() != 40 && s.len() != 64) || !s.bytes().all(|b| b.is_ascii_hexdigit())
+    }) {
+        return Err(serde::de::Error::custom("invalid commit SHA"));
+    }
+    Ok(value)
+}
+
 type VcsDiffFileContentsFields = (
     String,
     ThreadId,

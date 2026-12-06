@@ -164,8 +164,12 @@ describe("new bot pin offer (A3)", () => {
       setter?.call(name, "Helper");
       name.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    // The model defaults to the provider catalog's default once the host's providers arrive.
-    await waitFor(() => !q(document.body, "[data-new-bot-more]")?.textContent?.includes("No model available"), "a default model");
+    // Part 10 O5: with no saved default the catalog's first model is not a choice, so the person picks one.
+    await waitFor(() => !q(document.body, "[data-new-bot-more]")?.textContent?.includes("No model available"), "the providers");
+    const more = q(document.body, "button[data-new-bot-more]") as HTMLButtonElement;
+    if (more.getAttribute("aria-expanded") !== "true") await click(more, "More options");
+    await click(await waitFor(() => q(document.body, '[data-new-bot] button[aria-haspopup="dialog"]'), "the model picker"), "the model picker");
+    await click(await waitFor(() => q(document.body, "button[data-model-row]"), "a model row"), "a model row");
     await click(q(document.body, '[aria-label="Create bot"]'), "Create bot");
     const offer = await waitFor(() => q(container, '[data-pin-suggestion="offer"]'), "the pin offer (dialog says: " + (q(document.body, "[data-new-bot] [role=alert]")?.textContent ?? "nothing") + ")");
     const botId = store.get().botId;

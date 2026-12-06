@@ -287,9 +287,11 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
 
     // HostStatus::thread_pr_tracking omitted when false, present when true.
     let status = HostFrame::HostStatus {
+        bot_tools: false,
         sub_id: "hs".into(),
         pressure: HostPressure {
             level: HostPressureLevel::Ok,
+            hard_hold: None,
             since: "2026-12-04T09:00:00Z".into(),
             reasons: vec![],
             load_per_core: None,
@@ -309,6 +311,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         },
         folders_not_responding: Vec::new(),
         bot_stall_alerts: false,
+        bot_work_ledger: false,
         phones: None,
         push: false,
         workspace_files_thread_scope: false,
@@ -333,6 +336,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         computer_use_permission_guide: false,
         screen_relay: false,
         screen_relay_ready: false,
+        screen_relay_owner_metadata: false,
         git_text_generation: false,
         forge: false,
         vcs_live_status: false,
@@ -342,6 +346,9 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         slack_channel: false,
         remote_thread_context: false,
         ssh_connect: false,
+        code_join: false,
+        code_joins: Vec::new(),
+        tailnet_peers: false,
         machine_identity: false,
         decision_free_text: false,
         fleet_usage: false,

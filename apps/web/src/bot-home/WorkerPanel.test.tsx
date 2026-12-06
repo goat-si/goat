@@ -274,6 +274,19 @@ describe("WorkerPanel Work Peek", () => {
     expect(failedHost.querySelector("[data-worker-result]")?.textContent).toContain("Open the thread to see what went wrong.");
   });
 
+  it("says a task stopped because the bot's tools changed, with the host's reason (PRD part7/index done-condition 2)", () => {
+    setWebLocaleForTest("en");
+    const { transport, client, cardsSub } = setup();
+    const stopped = makeWorkerCard("t-tools", { status: "idle", latestRunOutcome: "tools_changed", latestRunReason: "Stopped: Scout's tools changed", latestAnswerExcerpt: "Half of the release notes." });
+    delete stopped.activeRunStartedAt;
+    transport.emit({ type: "card_changed", subId: cardsSub.subId, card: stopped });
+    transport.emit({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
+    const host = mountPanel(client, "t-tools");
+    expect(host.querySelector("button[data-worker-stop]")).toBeNull();
+    expect(host.querySelector("[data-worker-result-outcome]")?.textContent).toBe("Stopped: tools changed");
+    expect(host.querySelector("[data-worker-result]")?.textContent).toContain("Stopped: Scout's tools changed");
+  });
+
   it("tells loading, a missing task and a failed load apart, with a way out of each", () => {
     setWebLocaleForTest("en");
     const { transport, client, cardsSub, threadSub } = setup();

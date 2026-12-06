@@ -1,13 +1,12 @@
-// W3-Chat S2g (Grok Bot hands-on RM-05/08/11): the bot chat's reply quote, unread tracking and document viewer state,
-// and the layer around the v1 timeline that holds the message actions, unread pill and in-place document viewer.
+// W3-Chat S2g (Grok Bot hands-on RM-05/11): the bot chat's reply quote and unread tracking state,
+// and the layer around the v1 timeline that holds the message actions and unread pill.
 // BotChat (App.tsx) owns the composer; this hook only tells it what to send with a reply and when a send happened.
-import { useReducer, useRef, useState, type ReactNode } from "react";
-import { flushSync } from "react-dom";
+import { useReducer, useState, type ReactNode } from "react";
+import type { BotResultWatermarkSeed } from "../host/botNotifyDedup.ts";
 import type { LogLine } from "../host/wire.ts";
 import { botAnswers, latestReadUserMessageId, replyExcerpt, withReplyQuote, type BotAnswer } from "./botChatText.ts";
 import { initialUnread, unreadReducer, type UnreadAction, type UnreadState } from "./botChatUnread.ts";
 import { BotTimelineOverlay } from "./BotTimelineOverlay.tsx";
-import { BotDocumentViewer } from "./BotDocumentViewer.tsx";
 import { BotActionChip, CloseGlyph, ReplyGlyph } from "./BotSvgChips.tsx";
 import { useBotHomeCopy } from "./copy.ts";
 import "./botChatPolish.css";
@@ -23,9 +22,6 @@ export interface BotChatPolish {
   readonly quoteOutgoing: (outgoing: string, typed: string) => string;
   /** Called after a message went out with the reply it quoted (null when none); a reply chosen meanwhile stays. */
   readonly afterSend: (quoted: BotAnswer | null) => void;
-  readonly documentAnswer: BotAnswer | null;
-  readonly openDocument: (answer: BotAnswer, opener: HTMLElement | null) => void;
-  readonly closeDocument: () => void;
   readonly unread: UnreadState;
   readonly dispatchUnread: (action: UnreadAction) => void;
 }
@@ -33,17 +29,18 @@ export interface BotChatPolish {
 interface PolishView {
   readonly threadId: string | null;
   readonly replyKey: string | null;
-  readonly documentKey: string | null;
 }
 
-export function useBotChatPolish({ threadId, lines, caughtUp, focusComposer }: {
+export function useBotChatPolish({ threadId, lines, resultSeed, caughtUp, focusComposer }: {
   readonly threadId: string | null;
   readonly lines: readonly LogLine[] | undefined;
+  /** What the lines dropped by a thread_reset showed about delivered results (host/botNotifyDedup.ts). */
+  readonly resultSeed?: BotResultWatermarkSeed | undefined;
   /** The thread view finished replaying its log; answers before that are history, never new. */
   readonly caughtUp: boolean;
   readonly focusComposer: () => void;
 }): BotChatPolish {
-  const answers = botAnswers(lines);
+  const answers = botAnswers(lines, resultSeed);
   const readUserMessageId = latestReadUserMessageId(lines);
   const keys = answers.map((answer) => answer.key);
   const [unread, dispatchUnread] = useReducer(unreadReducer, null, () => initialUnread(threadId, keys));
@@ -51,12 +48,10 @@ export function useBotChatPolish({ threadId, lines, caughtUp, focusComposer }: {
   if (unread.threadId !== threadId) dispatchUnread({ type: "reset", threadId, keys });
   else if (unreadReducer(unread, { type: "answers", keys, baseline: !caughtUp }) !== unread) dispatchUnread({ type: "answers", keys, baseline: !caughtUp });
 
-  const [view, setView] = useState<PolishView>({ threadId, replyKey: null, documentKey: null });
-  if (view.threadId !== threadId) setView({ threadId, replyKey: null, documentKey: null });
-  const current = view.threadId === threadId ? view : { threadId, replyKey: null, documentKey: null };
+  const [view, setView] = useState<PolishView>({ threadId, replyKey: null });
+  if (view.threadId !== threadId) setView({ threadId, replyKey: null });
+  const current = view.threadId === threadId ? view : { threadId, replyKey: null };
   const reply = answers.find((answer) => answer.key === current.replyKey) ?? null;
-  const documentAnswer = answers.find((answer) => answer.key === current.documentKey) ?? null;
-  const opener = useRef<HTMLElement | null>(null);
 
   return {
     threadId,
@@ -76,41 +71,27 @@ export function useBotChatPolish({ threadId, lines, caughtUp, focusComposer }: {
       if (quoted) setView((v) => (v.replyKey === quoted.key ? { ...v, replyKey: null } : v));
       dispatchUnread({ type: "sent" });
     },
-    documentAnswer,
-    openDocument: (answer, openerEl) => {
-      opener.current = openerEl;
-      setView((v) => ({ ...v, documentKey: answer.key }));
-    },
-    closeDocument: () => {
-      // Commit the close first: the timeline stops being inert, so the browser lets focus back onto the opener.
-      flushSync(() => setView((v) => ({ ...v, documentKey: null })));
-      const back = opener.current;
-      opener.current = null;
-      if (back?.isConnected) back.focus();
-      else focusComposer();
-    },
     unread,
     dispatchUnread,
   };
 }
 
-/** Wraps the v1 timeline: places the bot chat's actions in its rows and overlays the empty state, unread pill and document viewer. */
+/** Wraps the v1 timeline: places the bot chat's actions in its rows and overlays the empty state and unread pill. */
 export function BotChatTranscriptLayer({ polish, emptyState = null, children }: { readonly polish: BotChatPolish; readonly emptyState?: ReactNode; readonly children: ReactNode }) {
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
-  const timelineCovered = polish.documentAnswer !== null || emptyState !== null;
+  const timelineCovered = emptyState !== null;
   return (
     <div
       ref={setRoot}
       data-bot-polish=""
       style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, position: "relative", width: "100%" }}
     >
-      {/* The open document or empty state covers the timeline: take covered controls out of the tab order (the composer is outside). */}
+      {/* The empty state covers the timeline: take covered controls out of the tab order (the composer is outside). */}
       <div inert={timelineCovered} style={{ display: "contents" }}>
         {children}
       </div>
       {emptyState}
       <BotTimelineOverlay root={root} polish={polish} />
-      {polish.documentAnswer ? <BotDocumentViewer key={polish.documentAnswer.key} answer={polish.documentAnswer} polish={polish} /> : null}
     </div>
   );
 }

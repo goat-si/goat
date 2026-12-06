@@ -40,11 +40,22 @@ pub trait WsHost: Send + Sync + 'static {
     fn store(&self) -> Arc<dyn ThreadStore>;
     /// Current bot profiles.
     fn bots(&self) -> Vec<BotProfile>;
+    /// The bot's work rows (S5, `bot_work_changed`): sent with every cards answer too, so a
+    /// subscription that lagged or reset gets the rows it may have missed. Empty by default.
+    fn bot_work_rows(&self, _bot_id: &goat2_contracts::BotId) -> Vec<goat2_contracts::BotWorkRow> {
+        Vec::new()
+    }
     /// A card as clients see it: the stored card with host-derived state overlaid (`unread`, and
     /// `fenced` from the host's memory). Every card a cards subscription hands out goes through this.
     fn serve_card(&self, card: ThreadCard) -> ThreadCard {
         card
     }
+    /// Serve an initial answer without reading historical logs. The flag requests a later refresh.
+    fn serve_snapshot_card(&self, card: ThreadCard) -> (ThreadCard, bool) {
+        (self.serve_card(card), false)
+    }
+    /// Resolve snapshot cards whose historical unread state was not cached.
+    fn refresh_snapshot_cards(&self, _threads: Vec<ThreadId>) {}
     /// Threads whose card carries host-only state now (fenced threads): a resumed cards
     /// subscription sends them even when their cardSeq is at or below its cursor.
     fn overlaid_threads(&self) -> Vec<ThreadId> {
@@ -502,9 +513,32 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_bot_stall_alerts(&self) -> bool {
         false
     }
+    /// The bot work ledger runs and its rows are served (S5): sent as `host_status.botWorkLedger`.
+    fn serves_bot_work_ledger(&self) -> bool {
+        false
+    }
     /// This host answers `ssh_hosts_list`, `ssh_connect` and `ssh_forget` (Add a machine over SSH): sent as
     /// `host_status.sshConnect`.
     fn serves_ssh_connect(&self) -> bool {
+        false
+    }
+    /// This host answers `code_join_start`, `code_join_finish` and `code_join_answer`: sent as
+    /// `host_status.codeJoin`.
+    fn serves_code_join(&self) -> bool {
+        false
+    }
+    /// Machines waiting to join through this one with a code: sent as `host_status.codeJoins` (the host wakes the
+    /// status feed when the list changes).
+    fn code_joins(&self) -> Vec<goat2_contracts::CodeJoinRequest> {
+        Vec::new()
+    }
+    /// This host answers `tailnet_peers_list`: sent as `host_status.tailnetPeers`.
+    fn serves_tailnet_peers(&self) -> bool {
+        false
+    }
+    /// This host keeps `update_bot.tools` (lane goat2_p7_host_events S1): sent as
+    /// `host_status.botTools`.
+    fn serves_bot_tools(&self) -> bool {
         false
     }
     /// This host answers `identity_read` and `identity_set` (owner and machine name, first run): sent as
@@ -801,6 +835,31 @@ pub trait McpHost: Send + Sync + 'static {
     async fn thread_turn_diff(&self, caller: &Caller, args: ThreadTurnDiffArgs) -> SurfaceResult;
     async fn thread_list(&self, caller: &Caller, args: ThreadListArgs) -> SurfaceResult;
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult;
+    /// `resources/read goat://threads/<id>/replies` (lane goat2_mcp_reply_delivery S2): the thread's
+    /// [goat2_contracts::ThreadRepliesSnapshot], under `thread.read`'s authorization.
+    async fn thread_replies_read(&self, _caller: &Caller, _thread_id: ThreadId) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "thread replies are not available on this host",
+            false,
+        )
+    }
+    /// `subscriptions/listen` on a thread's replies resource: a receiver that yields once per change
+    /// (a run start or end, a request opened or answered; a burst coalesces into one), until the receiver is dropped.
+    /// Same authorization as [McpHost::thread_replies_read].
+    fn thread_replies_watch(
+        &self,
+        _caller: &Caller,
+        _thread_id: &ThreadId,
+    ) -> Result<tokio::sync::mpsc::Receiver<()>, Box<SurfaceError>> {
+        Err(Box::new(SurfaceError::new(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "thread replies are not available on this host",
+            false,
+        )))
+    }
     async fn thread_stop(&self, caller: &Caller, args: ThreadStopArgs) -> SurfaceResult;
     async fn authorize_thread_interrupt(
         &self,
@@ -808,6 +867,15 @@ pub trait McpHost: Send + Sync + 'static {
         args: &ThreadInterruptArgs,
     ) -> Result<(), SurfaceError>;
     async fn thread_interrupt(&self, caller: &Caller, args: ThreadInterruptArgs) -> SurfaceResult;
+    /// Refuses a `thread.resend` the caller may not make before its key is reserved, with the
+    /// same error the execution would give.
+    async fn authorize_thread_resend(
+        &self,
+        caller: &Caller,
+        args: &ThreadResendArgs,
+    ) -> Result<(), SurfaceError>;
+    /// `thread.resend`: answer a thread's pending "The engine could not start. Retry or drop?".
+    async fn thread_resend(&self, caller: &Caller, args: ThreadResendArgs) -> SurfaceResult;
     async fn report_result(&self, caller: &Caller, args: ReportResultArgs) -> SurfaceResult;
     async fn user_send(&self, caller: &Caller, args: UserSendArgs) -> SurfaceResult;
     async fn request_ask(&self, caller: &Caller, args: RequestAskArgs) -> SurfaceResult;

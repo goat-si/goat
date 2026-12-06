@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// Settings › Channels (Slack) on the phone: the honest desktop-only state with the manifest tools, token entry with
-// the prefix check and one-tap move on a live host, and the live panel's link code with Copy "link CODE".
+// Settings › Channels (Slack) on the phone: the honest desktop-only state with the manifest tools, the setup notice that
+// sends token entry to the desktop app, and the live panel's token-free ops (Test ping, Reconnect, link code, Unlink).
 import { slackManifestBundle } from "@goat/client-runtime/goat2/slack-channel";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -63,13 +63,6 @@ const press = async (node: HTMLElement | null) => {
   expect(node).not.toBeNull();
   await act(async () => node?.click());
 };
-const type = async (input: HTMLElement | null, value: string) => {
-  const el = input as HTMLInputElement;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(el, value);
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-};
 const tok = (prefix: string) => [prefix, "1111", "2222", "abcdef"].join("-");
 const CONFIG = {
   connectionId: "slack-main", enabled: true, hasAppToken: true, hasBotToken: true, hasSigningSecret: false,
@@ -104,26 +97,29 @@ describe("Settings › Channels (Slack) on the phone", () => {
     expect(byTestId(none, "slack-notice-unsupported")?.textContent).toContain("Update GOAT");
   });
 
-  it("on a live host before setup: moves a misplaced token with one tap and connects with both", async () => {
-    const run = vi.fn<MobileSlackChannel["run"]>().mockResolvedValue({ ok: true, result: { config: CONFIG, linkedUsers: [] } });
+  it("on a live host before setup: points to the desktop app for tokens, offers the manifest tools, never configure", async () => {
+    const run = vi.fn<MobileSlackChannel["run"]>();
     const el = await mount(<MobileSlackChannelBody slack={slack({ kind: "ready", computer: "Studio", config: null, linkedUsers: [] }, run)} />);
+    expect(byTestId(el, "slack-status-text")?.textContent).toBe("Studio: Not set up");
     expect(byTestId(el, "slack-manifest-card")).not.toBeNull();
-    await type(byTestId(el, "slack-token-appToken"), tok("xoxb"));
-    expect(byTestId(el, "slack-token-check-appToken")?.textContent).toContain("Bot Token (xoxb-)");
-    expect(byTestId(el, "slack-token-check-appToken")?.textContent).not.toContain(tok("xoxb"));
-    await press(byTestId(el, "slack-token-swap-appToken"));
-    expect((byTestId(el, "slack-token-botToken") as HTMLInputElement).value).toBe(tok("xoxb"));
-    expect((byTestId(el, "slack-token-appToken") as HTMLInputElement).value).toBe("");
-
-    await press(byTestId(el, "slack-connect"));
+    const notice = byTestId(el, "slack-notice-setup")?.textContent ?? "";
+    expect(notice).toContain("desktop app on Studio: Settings › Channels › Slack");
+    expect(notice).toContain("Test ping, Reconnect and link codes work here");
+    // No token fields and no Connect: configure is LocalUiOnly on the phone socket (phone.rs slack_channel_policy).
+    expect(byTestId(el, "slack-token-entry")).toBeNull();
+    expect(byTestId(el, "slack-connect")).toBeNull();
+    expect(el.querySelector("input")).toBeNull();
     expect(run).not.toHaveBeenCalled();
-    expect(byTestId(el, "slack-token-message")?.textContent).toContain("Add both");
+  });
 
-    await type(byTestId(el, "slack-token-appToken"), tok("xapp"));
-    await press(byTestId(el, "slack-connect"));
-    expect(run).toHaveBeenCalledWith(expect.objectContaining({
-      op: "configure", enabled: true, authMode: "linked", credentials: { appToken: tok("xapp"), botToken: tok("xoxb"), clearCredentials: false },
-    }));
+  it("before setup with one token stored: still no token entry on the phone", async () => {
+    const run = vi.fn<MobileSlackChannel["run"]>();
+    const half = { ...CONFIG, hasBotToken: false, status: "disabled" as const };
+    const el = await mount(<MobileSlackChannelBody slack={slack({ kind: "ready", computer: "Studio", config: half, linkedUsers: [] }, run)} />);
+    expect(byTestId(el, "slack-notice-setup")).not.toBeNull();
+    expect(byTestId(el, "slack-token-entry")).toBeNull();
+    expect(byTestId(el, "slack-disconnect")).toBeNull();
+    expect(run).not.toHaveBeenCalled();
   });
 
   it("on a live configured host: link code with Copy \"link CODE\", ping, and unlink", async () => {
@@ -140,6 +136,9 @@ describe("Settings › Channels (Slack) on the phone", () => {
     expect(byTestId(el, "slack-status-text")?.textContent).toBe("Studio: Connected");
     expect(byTestId(el, "slack-status")?.textContent).toContain("T01WORK");
     expect(byTestId(el, "slack-manifest-card")).toBeNull();
+    // Disconnect is LocalUiOnly on the phone socket: no button, a calm pointer to the desktop app instead.
+    expect(byTestId(el, "slack-disconnect")).toBeNull();
+    expect(byTestId(el, "slack-desktop-hint")?.textContent).toContain("desktop app on Studio");
 
     await press(byTestId(el, "slack-generate"));
     expect(run).toHaveBeenCalledWith({ op: "issue_link_code", connectionId: "slack-main" });
@@ -151,8 +150,16 @@ describe("Settings › Channels (Slack) on the phone", () => {
     await press(byTestId(el, "slack-ping"));
     expect(byTestId(el, "slack-action-feedback")?.textContent).toBe("Slack answered in 42 ms.");
 
+    await press(byTestId(el, "slack-reconnect"));
+    expect(run).toHaveBeenCalledWith({ op: "reconnect", connectionId: "slack-main" });
+    expect(byTestId(el, "slack-action-feedback")?.textContent).toBe("Reconnect requested.");
+
     await press(byTestId(el, "slack-unlink-U01ALICE"));
     expect(run).toHaveBeenCalledWith({ op: "unlink_user", connectionId: "slack-main", slackUserId: "U01ALICE" });
+    const sent = run.mock.calls.map(([op]) => op.op);
+    expect(sent).toEqual(["issue_link_code", "test_ping", "reconnect", "unlink_user"]);
+    expect(sent).not.toContain("configure");
+    expect(sent).not.toContain("disconnect");
   });
 
   it("shows a failed ping as an error and never shows token-shaped text from the computer", async () => {
