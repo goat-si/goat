@@ -833,7 +833,13 @@ fn initialization_failure_is_reported() {
 
 #[test]
 fn bundle_ids_are_bounded_and_success_is_allowed() {
-    let mut record = Record::new(&context(), AppMethod::LaunchApp, None, true, None);
+    let mut record = Record::new(
+        &context(),
+        AppMethod::LaunchApp,
+        Some(Effect::NotSent),
+        true,
+        None,
+    );
     record.set_bundle(Some("dev.example.Sidebar-2_helper"));
     record.classify(None);
     let value = serde_json::to_value(&record).unwrap();
@@ -861,7 +867,7 @@ fn accepts_real_thread_id_prefix() {
 }
 
 #[test]
-fn refusals_use_closed_reasons_and_never_keep_target_identifiers() {
+fn refusals_use_closed_reasons_keep_resolved_target_and_never_leak_free_form_text() {
     for (code, expected) in [
         ("plan_mode_read_only", "plan_mode_read_only"),
         ("computer_use_disabled", "computer_use_disabled"),
@@ -873,6 +879,8 @@ fn refusals_use_closed_reasons_and_never_keep_target_identifiers() {
         ("timeout", "timeout"),
         ("screen_paused", "screen_paused"),
         ("app_excluded", "app_excluded"),
+        ("driver_refused", "driver_refused"),
+        ("browser_surface_required", "browser_surface_required"),
         ("SECRET-CANARY", "other_refusal"),
     ] {
         let mut record = Record::new(
@@ -882,6 +890,7 @@ fn refusals_use_closed_reasons_and_never_keep_target_identifiers() {
             false,
             Some(7),
         );
+        record.set_bundle(Some("com.apple.TextEdit"));
         record.classify(Some(&crate::screen::app_port::AppError::new(
             code,
             "SECRET-CANARY free-form error",
@@ -890,8 +899,84 @@ fn refusals_use_closed_reasons_and_never_keep_target_identifiers() {
         let json = serde_json::to_string(&record).unwrap();
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(value["refusal"], expected);
-        assert!(value["window"].is_null());
-        assert!(value["bundle"].is_null());
+        assert_eq!(value["window"], 7);
+        assert_eq!(value["bundle"], "com.apple.TextEdit");
         assert!(!json.contains("free-form error"));
+        assert!(!json.contains("SECRET-CANARY"));
+    }
+}
+
+#[test]
+fn confirmed_writes_recoverable_refusals_resolve_ms_and_unknown_privacy() {
+    // Confirmed write logs as "completed" with separated resolve_ms.
+    let mut confirmed = Record::new(
+        &context(),
+        AppMethod::Click,
+        Some(Effect::Started),
+        true,
+        Some(12),
+    );
+    confirmed.mark_completed();
+    confirmed.set_bundle(Some("com.apple.TextEdit"));
+    confirmed.set_resolve_ms(Some(45));
+    confirmed.classify(None);
+    let val = serde_json::to_value(&confirmed).unwrap();
+    assert_eq!(val["outcome"], "completed");
+    assert_eq!(val["duration_ms"], 12);
+    assert_eq!(val["resolve_ms"], 45);
+    assert_eq!(val["window"], 7);
+    assert_eq!(val["bundle"], "com.apple.TextEdit");
+
+    // Tier 2 recoverable pass-through refusal logs "refused_recoverable" with sanitized raw_code.
+    let mut recoverable = Record::new(
+        &context(),
+        AppMethod::Click,
+        Some(Effect::NotSent),
+        true,
+        Some(5),
+    );
+    recoverable.set_bundle(Some("com.apple.TextEdit"));
+    recoverable.mark_refused_recoverable("driver_refused", Some("target_obstructed"));
+    let val = serde_json::to_value(&recoverable).unwrap();
+    assert_eq!(val["outcome"], "refused_recoverable");
+    assert_eq!(val["refusal"], "driver_refused");
+    assert_eq!(val["raw_code"], "target_obstructed");
+    assert_eq!(val["window"], 7);
+    assert_eq!(val["bundle"], "com.apple.TextEdit");
+
+    // PII in raw_code is sanitized to driver_refused_unknown.
+    let mut tainted = Record::new(
+        &context(),
+        AppMethod::Click,
+        Some(Effect::NotSent),
+        true,
+        Some(5),
+    );
+    tainted.mark_refused_recoverable("driver_refused", Some("SECRET_CANARY /path/to/file"));
+    let raw_json = serde_json::to_string(&tainted).unwrap();
+    let val: serde_json::Value = serde_json::from_str(&raw_json).unwrap();
+    assert_eq!(val["raw_code"], "driver_refused_unknown");
+    assert!(!raw_json.contains("SECRET_CANARY"));
+
+    // Ok(Effect::Unknown), Err(Effect::Unknown), and Phase::Attempted suppress target identifiers
+    // even when set_bundle / set_window are invoked explicitly.
+    for (effect, succeeded, expected_phase) in [
+        (None, false, "attempted"),
+        (Some(Effect::Unknown), true, "unknown"),
+        (Some(Effect::Unknown), false, "unknown"),
+    ] {
+        let mut suppressed = Record::new(&context(), AppMethod::Click, effect, succeeded, Some(10));
+        suppressed.set_window(Some(99));
+        suppressed.set_bundle(Some("com.apple.TextEdit"));
+        let val = serde_json::to_value(&suppressed).unwrap();
+        assert_eq!(val["outcome"], expected_phase);
+        assert!(
+            val["window"].is_null(),
+            "set_window must no-op on {expected_phase}"
+        );
+        assert!(
+            val["bundle"].is_null(),
+            "set_bundle must no-op on {expected_phase}"
+        );
     }
 }

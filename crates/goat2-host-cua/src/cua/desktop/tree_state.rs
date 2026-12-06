@@ -146,11 +146,15 @@ fn breaks_line(text: &str) -> bool {
     text.contains(['\r', '\n', '\u{2028}', '\u{2029}'])
 }
 
-pub fn parse_desktop_tree_state(
+/// Parses desktop tree state, with `trust_markdown_numbers = true` when `tree_markdown` was
+/// already rebuilt safely from structured `elements[]` (e.g., multiline `depth`/`within` slicing
+/// where element values were JSON-escaped onto single lines).
+pub fn parse_desktop_tree_state_structured(
     state: &Map<String, Value>,
     filtered: bool,
     query: Option<&DesktopQuery>,
     interactive: bool,
+    trust_markdown_numbers: bool,
 ) -> DesktopTreeState {
     let elements: Vec<Entry> = state
         .get("elements")
@@ -161,7 +165,15 @@ pub fn parse_desktop_tree_state(
         .filter_map(Value::as_object)
         .cloned()
         .collect();
-    let markdown = tree_of(state, &elements, filtered);
+    let markdown = if trust_markdown_numbers {
+        state
+            .get("tree_markdown")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    } else {
+        tree_of(state, &elements, filtered)
+    };
     let source = string(state.get("tree_diff"))
         .or_else(|| string(state.get("tree_markdown")))
         .unwrap_or("");
@@ -200,7 +212,7 @@ pub fn parse_desktop_tree_state(
         .chain(actions)
         .all(|value| value.as_str().is_none_or(|s| !breaks_line(s)))
     });
-    let lift_from = if can_lift_names_from_tree(&elements, &markdown) {
+    let lift_from = if !trust_markdown_numbers && can_lift_names_from_tree(&elements, &markdown) {
         markdown.as_str()
     } else {
         ""
@@ -258,10 +270,11 @@ pub fn parse_desktop_tree_state(
             .collect(),
         None => rows.clone(),
     };
+    let skip_verify = filtered || trust_markdown_numbers;
     let tree_text = fast_shown_tree(
         &markdown,
-        if filtered { None } else { Some(&elements) },
-        filtered,
+        if skip_verify { None } else { Some(&elements) },
+        skip_verify,
     );
     let shown_text = if query.is_some() || interactive {
         let keep: HashSet<usize> = shown.iter().filter_map(|row| row.index).collect();
@@ -276,4 +289,13 @@ pub fn parse_desktop_tree_state(
         shown,
         shown_text,
     }
+}
+
+pub fn parse_desktop_tree_state(
+    state: &Map<String, Value>,
+    filtered: bool,
+    query: Option<&DesktopQuery>,
+    interactive: bool,
+) -> DesktopTreeState {
+    parse_desktop_tree_state_structured(state, filtered, query, interactive, false)
 }

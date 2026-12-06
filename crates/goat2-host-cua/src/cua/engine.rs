@@ -41,23 +41,35 @@ use super::cursor_sync::{
     forget_all_host_cursors, forget_host_cursor, start_driver_cursor_session, sync_driver_cursor,
     with_cursor_session,
 };
-use super::desktop::bound::BoundWindow;
+use super::desktop::bound::{
+    BoundWindow, apply_input_forwarding, driver_versions_for_input, normalize_input_forwarding,
+};
 use super::desktop::driver_replies::{
     DispatchCategory, driver_error, driver_refusal_code, driver_result, driver_retry_after_ms,
     driver_structured_payload, driver_value,
 };
-use super::desktop::evidence::{EvidenceDriver, seed_batch_baseline};
+use super::desktop::evidence::{
+    EvidenceDriver, finish_cell_tracker, seed_batch_baseline, without_unproven_close,
+};
 use super::desktop::guards::{GuardInput, preflight_desktop_batch};
-use super::desktop::host::{ListKey, with_holders};
+use super::desktop::host::{ListKey, needs_app_listing, with_holders};
 use super::desktop::input_plan::{
-    DriverVersions, apply_foreground_delivery, inspect_batch_member, pointer_state_for,
-    prepare_desktop_input, requests_foreground_delivery, validate_menu_input, without_window_watch,
+    apply_foreground_delivery, inspect_batch_member, pointer_state_for, prepare_desktop_input,
+    requests_foreground_delivery, validate_menu_input, without_window_watch,
 };
 use super::desktop::observations::ScreenObservations;
 use super::desktop::observe::{ObserveCall, ObserveDeps, ObserveDriver, run_observe};
 use super::desktop::settle::{SettleProbe, WindowSettleOptions, wait_for_window_settle};
+use super::desktop::stale_targets::StaleTargets;
 use super::desktop::target_points::apply_desktop_pointer_args;
-use super::desktop::windows::{CellWindowTracker, listing_proves_absent, match_bind_window};
+use super::desktop::tree_effect::{TreeBaseline, confirm_by_tree};
+use super::desktop::tree_state::parse_desktop_tree_state;
+use super::desktop::window_closure::{WindowClosure, window_closure};
+use super::desktop::window_intent::hit_close_button;
+use super::desktop::windows::{
+    CellWindowTracker, CellWindowsOutcome, WindowEntry, diff_input_windows, listing_proves_absent,
+    match_bind_window, parse_window_list,
+};
 use super::driver::{
     CuaDriver, DriverCallbacks, DriverKillHandle, DriverLaunch, DriverStartupPhase,
     DriverTransport, EnvelopeReply, OverlayHideOutcome, PendingOverlayWait, StartupPhaseTracker,
@@ -324,6 +336,19 @@ struct Inner {
     bound: HashMap<(ThreadId, String), BoundWindow>,
     /// Runs that explicitly called `end_foreground` to relinquish foreground delivery.
     foreground_ended: HashSet<(ThreadId, RunId)>,
+    /// Duration (ms) spent in cold driver resolve/startup during the current call, if any.
+    last_driver_resolve_ms: Option<u64>,
+    /// Per-thread stale/dropped target reasons for actionable rebind guidance (`DF-205`).
+    stale_targets: HashMap<ThreadId, StaleTargets>,
+    /// Per-(thread, cell_id) window trackers across reads, batches, and verified inputs (`DF-205`).
+    cell_trackers: HashMap<(ThreadId, String), CellWindowTracker>,
+    /// Recent pid window lists captured on `bind_app` (`(thread, pid) -> (cell_id, windows)`).
+    bound_windows_cache: HashMap<(ThreadId, u64), (String, Vec<WindowEntry>)>,
+    /// Deduplicated `list_apps` cache `(driver_generation, fetched_at, app_rows)` (`DF-603`).
+    last_apps_list: Option<(u64, std::time::Instant, Vec<Value>)>,
+    /// Batch call keys `(thread, cell_id, call_id)` whose browser surface was already verified as
+    /// native across all members during `preflight_batch` (`DF-410`).
+    preflighted_browser_groups: HashSet<(ThreadId, String, u64)>,
     observations: HashMap<ThreadId, ScreenObservations>,
     epoch: u64,
 }
@@ -334,6 +359,67 @@ impl Inner {
     fn retain_alive_unconfirmed_stops(&mut self) -> bool {
         self.unconfirmed_stops.retain(|handle| handle.is_alive());
         !self.unconfirmed_stops.is_empty()
+    }
+
+    fn drop_bound_target(
+        &mut self,
+        thread: &ThreadId,
+        target_id: &str,
+        reason: &str,
+    ) -> Option<BoundWindow> {
+        let removed = self.bound.remove(&(thread.clone(), target_id.to_owned()));
+        if let Some(bound) = removed.as_ref() {
+            self.stale_targets
+                .entry(thread.clone())
+                .or_default()
+                .record_dropped(target_id, bound.bundle_id.clone(), bound.window_id, reason);
+        }
+        self.observations
+            .entry(thread.clone())
+            .or_default()
+            .evict_target(target_id);
+        removed
+    }
+
+    fn drop_thread_targets(&mut self, thread: &ThreadId, reason: &str) {
+        let ids: Vec<String> = self
+            .bound
+            .keys()
+            .filter(|(t, _)| t == thread)
+            .map(|(_, id)| id.clone())
+            .collect();
+        for id in ids {
+            self.drop_bound_target(thread, &id, reason);
+        }
+        self.cell_trackers.retain(|(t, _), _| t != thread);
+        self.bound_windows_cache.retain(|(t, _), _| t != thread);
+    }
+
+    fn drop_revoked_app_targets(&mut self, thread: &ThreadId, revoked_key: &str, reason: &str) {
+        let ids: Vec<String> = self
+            .bound
+            .iter()
+            .filter(|((t, _), b)| {
+                t == thread && app_key(b.bundle_id.as_deref().unwrap_or(&b.app_id)) == revoked_key
+            })
+            .map(|((_, id), _)| id.clone())
+            .collect();
+        for id in ids {
+            self.drop_bound_target(thread, &id, reason);
+        }
+    }
+
+    fn cell_tracker_mut(&mut self, thread: &ThreadId, cell_id: &str) -> &mut CellWindowTracker {
+        if self.cell_trackers.len() >= 256
+            && !self
+                .cell_trackers
+                .contains_key(&(thread.clone(), cell_id.to_owned()))
+        {
+            self.cell_trackers.clear();
+        }
+        self.cell_trackers
+            .entry((thread.clone(), cell_id.to_owned()))
+            .or_default()
     }
 }
 
@@ -698,6 +784,8 @@ struct EngineStopHandle {
     ready: Arc<std::sync::Mutex<Option<(std::time::Instant, AppReadiness)>>>,
     pause: Arc<std::sync::Mutex<ScreenPause>>,
     in_flight_threads: Arc<std::sync::Mutex<HashMap<ThreadId, usize>>>,
+    pending_approval_count: Arc<std::sync::atomic::AtomicUsize>,
+    embedded_callbacks: Arc<std::sync::Mutex<Option<DriverCallbacks>>>,
     active_kill: Arc<std::sync::Mutex<Option<DriverKillHandle>>>,
     capture_cancel_dirty: Arc<std::sync::atomic::AtomicBool>,
     unconfirmed_stop_fenced: Arc<std::sync::atomic::AtomicBool>,
@@ -791,6 +879,12 @@ impl EngineStopHandle {
         }
         inner.resume_cards.clear();
         inner.pending_approvals.clear();
+        self.pending_approval_count
+            .store(0, std::sync::atomic::Ordering::Release);
+        *self
+            .embedded_callbacks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         let confirmed = CuaAppEngine::stop_driver_and_monitor(
             &self.active_kill,
             &self.capture_cancel_dirty,
@@ -803,6 +897,17 @@ impl EngineStopHandle {
             inner.unconfirmed_stop_fence = true;
             self.unconfirmed_stop_fenced
                 .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.overlay_bridge
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear_active_for_suppression();
+            hide_active_overlay_with_reason(&self.active_kill, "stop_unconfirmed");
+            pause_all_cursors_with(
+                &self.cursor_phases,
+                &self.active_cursor_targets,
+                CursorHideReason::Ended,
+            );
+            self.live_frames_signal.bump();
         }
         self.activity.clear_all();
         halted.into_iter().collect()
@@ -870,6 +975,14 @@ pub struct CuaAppEngine {
     in_flight_calls: Arc<std::sync::atomic::AtomicUsize>,
     /// Reference-counted active threads for in-flight computer-use calls.
     in_flight_threads: Arc<std::sync::Mutex<HashMap<ThreadId, usize>>>,
+    /// Lock-free mirror of `inner.pending_approvals.len()` so `personStop` is accepted while an
+    /// approval prompt is pending (`DF-705`).
+    pending_approval_count: Arc<std::sync::atomic::AtomicUsize>,
+    /// Active safety callbacks (`on_emergency_stop` / `on_human_input`) retained for
+    /// `EmbeddedDaemon` drivers (`WL-106`/`WL-207`).
+    embedded_callbacks: Arc<std::sync::Mutex<Option<DriverCallbacks>>>,
+    /// Host strict-input-guards toggle (default `true`, matching v1 strict-by-default) (`DF-411`).
+    strict_input_guards_default: Arc<std::sync::atomic::AtomicBool>,
     /// True while the OS session is locked (screen lock / sleep / user switched away).
     session_locked: Arc<std::sync::atomic::AtomicBool>,
     /// Whether macOS Input Monitoring (physical Esc tap) is currently known to be available
@@ -1518,21 +1631,23 @@ impl Drop for CuaAppEngine {
 
 /// The driver as the observe path reads it.
 struct ObserveVia<'a> {
+    engine: &'a CuaAppEngine,
     driver: &'a CuaDriver,
     timed_out: std::sync::atomic::AtomicBool,
     settled: std::sync::atomic::AtomicU64,
 }
 
 impl<'a> ObserveVia<'a> {
-    fn new(driver: &'a CuaDriver) -> Self {
+    fn new(engine: &'a CuaAppEngine, driver: &'a CuaDriver) -> Self {
         Self {
+            engine,
             driver,
             timed_out: std::sync::atomic::AtomicBool::new(false),
             settled: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
-    fn note_reply(&self, envelope: &Value) {
+    fn note_reply(&self, envelope: &Value) -> bool {
         if is_driver_call_timed_out(envelope) {
             self.timed_out
                 .store(true, std::sync::atomic::Ordering::Release);
@@ -1540,6 +1655,8 @@ impl<'a> ObserveVia<'a> {
             self.settled
                 .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         }
+        self.engine
+            .dispatch_embedded_daemon_signals_for_driver(self.driver, envelope)
     }
 
     fn snapshot(&self) -> (bool, u64) {
@@ -1577,7 +1694,12 @@ impl ObserveDriver for ObserveVia<'_> {
                 instant_of(deadline_ms),
             )
             .await;
-        self.note_reply(&reply.envelope);
+        if self.note_reply(&reply.envelope) {
+            return Err(Box::new(fail(
+                "stopped_by_person",
+                "Stopped computer use (Esc).",
+            )));
+        }
         Ok(reply)
     }
     async fn list_windows(
@@ -1589,7 +1711,12 @@ impl ObserveDriver for ObserveVia<'_> {
             .driver
             .call_envelope("list_windows", json!({"pid": pid}), instant_of(deadline_ms))
             .await;
-        self.note_reply(&reply.envelope);
+        if self.note_reply(&reply.envelope) {
+            return Err(Box::new(fail(
+                "stopped_by_person",
+                "Stopped computer use (Esc).",
+            )));
+        }
         Ok(reply)
     }
     fn now_ms(&self) -> i64 {
@@ -1602,6 +1729,7 @@ impl ObserveDriver for ObserveVia<'_> {
 
 /// The driver as the launch path reads it.
 struct LaunchVia<'a> {
+    engine: &'a CuaAppEngine,
     driver: &'a CuaDriver,
     generation: u64,
     deadline: tokio::time::Instant,
@@ -1628,6 +1756,15 @@ impl super::desktop::launch::LaunchDriver for LaunchVia<'_> {
             .driver
             .call_envelope(tool, forwarded.clone(), self.deadline)
             .await;
+        if self
+            .engine
+            .dispatch_embedded_daemon_signals_for_driver(self.driver, &reply.envelope)
+        {
+            return Err(Box::new(fail(
+                "stopped_by_person",
+                "Stopped computer use (Esc).",
+            )));
+        }
         if let Some(error) = driver_error(&reply.envelope, Some(tool), Some(&forwarded)) {
             return Err(Box::new(error));
         }
@@ -1724,6 +1861,9 @@ impl super::desktop::wait::WaitDriver for UnlockedWaitVia<'_> {
         let reply = driver
             .call_envelope(tool, forwarded.clone(), self.deadline)
             .await;
+        let person_stopped = self
+            .engine
+            .dispatch_embedded_daemon_signals(&inner, &reply.envelope);
         CuaAppEngine::record_driver_call_outcome(&mut inner, &reply.envelope);
         if is_driver_connection_lost(&reply.envelope)
             || inner
@@ -1734,6 +1874,12 @@ impl super::desktop::wait::WaitDriver for UnlockedWaitVia<'_> {
             self.engine.handle_driver_drop_locked(&mut inner).await;
         }
         drop(inner);
+        if person_stopped {
+            return Err(Box::new(fail(
+                "stopped_by_person",
+                "Stopped computer use (Esc).",
+            )));
+        }
         if let Some(error) = driver_error(&reply.envelope, Some(tool), Some(&forwarded)) {
             return Err(Box::new(error));
         }
@@ -1749,6 +1895,7 @@ impl super::desktop::wait::WaitDriver for UnlockedWaitVia<'_> {
 
 /// The driver as bounded window-settle observation reads it.
 struct SettleVia<'a> {
+    engine: &'a CuaAppEngine,
     driver: &'a CuaDriver,
 }
 
@@ -1771,6 +1918,15 @@ impl SettleProbe for SettleVia<'_> {
             .driver
             .call_envelope("list_windows", args.clone(), instant_of(deadline_ms))
             .await;
+        if self
+            .engine
+            .dispatch_embedded_daemon_signals_for_driver(self.driver, &reply.envelope)
+        {
+            return Err(Box::new(fail(
+                "stopped_by_person",
+                "Stopped computer use (Esc).",
+            )));
+        }
         if let Some(error) = driver_error(&reply.envelope, Some("list_windows"), Some(&args)) {
             return Err(Box::new(error));
         }
@@ -1843,7 +1999,7 @@ impl CuaAppEngine {
         let initial_escape_tap = if uses_helper {
             false
         } else {
-            super::permissions::input_monitoring_granted()
+            Self::host_escape_tap_available()
         };
         let live_frames_signal = super::live_frames::LiveStateSignal::new();
         let live_control_state =
@@ -1876,6 +2032,12 @@ impl CuaAppEngine {
                 bindings: HashMap::new(),
                 bound: HashMap::new(),
                 foreground_ended: HashSet::new(),
+                last_driver_resolve_ms: None,
+                stale_targets: HashMap::new(),
+                cell_trackers: HashMap::new(),
+                bound_windows_cache: HashMap::new(),
+                last_apps_list: None,
+                preflighted_browser_groups: HashSet::new(),
                 observations: HashMap::new(),
                 epoch: 0,
             })),
@@ -1905,6 +2067,9 @@ impl CuaAppEngine {
             activity_expiry_task: Arc::new(std::sync::Mutex::new(None)),
             in_flight_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             in_flight_threads: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            pending_approval_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            embedded_callbacks: Arc::new(std::sync::Mutex::new(None)),
+            strict_input_guards_default: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             session_locked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             escape_tap_available: Arc::new(std::sync::atomic::AtomicBool::new(initial_escape_tap)),
             activity_tx: tokio::sync::watch::channel(CuaActivityState {
@@ -2270,6 +2435,7 @@ impl CuaAppEngine {
             self.send_active_overlay(cmd);
         }
         if !is_subagent {
+            inner.drop_thread_targets(&thread, "turn_ended");
             self.activity_handle().clear_thread(&thread);
             self.live_control_state.revoke_thread(&thread);
         }
@@ -2331,11 +2497,305 @@ impl CuaAppEngine {
             || self.probe.as_ref().is_some_and(|l| l.helper.is_some())
     }
 
+    /// Whether the host itself has a live global Input Monitoring / physical Esc hook.
+    /// On macOS this queries `CGPreflightListenEventAccess`; on non-macOS hosts it reflects
+    /// actual hook capability (`false` unless a cross-OS Esc hook reports availability) instead
+    /// of blindly returning `true` (`WL-106`/`WL-207`).
+    pub fn host_escape_tap_available() -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            super::permissions::input_monitoring_granted()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
+    fn has_configured_driver(&self) -> bool {
+        self.data_dir.is_some() || self.launch.is_some() || self.probe.is_some()
+    }
+
+    /// Configures strict input guards (paste block, chat send guard, table-cell edit guard).
+    /// Defaults to `true` (`DF-411`).
+    pub fn set_strict_input_guards(&self, strict: bool) {
+        self.strict_input_guards_default
+            .store(strict, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Current strict-input-guards policy applied onto bound windows before every input (`DF-411`).
+    pub fn strict_input_guards(&self) -> bool {
+        self.strict_input_guards_default
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// Updates whether the active helper/host has Input Monitoring for physical Esc emergency stop.
+    /// Transitioning `false -> true` flags a clean driver restart/rebind so the helper/driver
+    /// picks up the newly granted tap (`DF-705`).
     pub fn update_escape_tap_available(&self, available: bool) {
-        self.escape_tap_available
-            .store(available, std::sync::atomic::Ordering::SeqCst);
+        let prev = self
+            .escape_tap_available
+            .swap(available, std::sync::atomic::Ordering::SeqCst);
+        if !prev && available {
+            self.restart_driver
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.invalidate_readiness();
+        }
         self.publish_activity();
+    }
+
+    /// Builds the `on_emergency_stop` and `on_human_input` callbacks shared by `McpStdio` helper
+    /// channels and `EmbeddedDaemon` transport paths (`DF-705`, `WL-106`/`WL-207`).
+    fn build_driver_callbacks(&self) -> DriverCallbacks {
+        let stop_handle = self.stop_handle();
+        let in_flight_calls = self.in_flight_calls.clone();
+        let pending_approval_count = self.pending_approval_count.clone();
+        let activity_estop = self.activity_handle();
+        let on_emergency_stop: super::driver::EmergencyStopCallback =
+            Arc::new(move |reason: String| {
+                let in_flight = in_flight_calls.load(std::sync::atomic::Ordering::Acquire) > 0;
+                let (has_session, within_lease) = activity_estop.has_live_session_or_lease();
+                let has_pending_approval =
+                    pending_approval_count.load(std::sync::atomic::Ordering::Acquire) > 0;
+                if !in_flight && !within_lease && !has_session && !has_pending_approval {
+                    tracing::debug!(
+                        target: "goat2_host::cua::engine",
+                        reason = %reason,
+                        "ignoring helper/daemon personStop while computer use is idle"
+                    );
+                    return;
+                }
+                let (_now, normalized, newly_stopped, inflight_threads) =
+                    stop_handle.trigger_emergency_stop_now(&reason);
+                let cleanup = stop_handle.clone();
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    rt.spawn(async move {
+                        let halted = {
+                            let mut locked = cleanup.inner.lock().await;
+                            cleanup
+                                .finish_cleanup_locked(&mut locked, inflight_threads)
+                                .await
+                        };
+                        if newly_stopped {
+                            cleanup
+                                .record_emergency_stop_for(&halted, &normalized)
+                                .await;
+                        }
+                    });
+                }
+            });
+        let pause_hi = self.pause.clone();
+        let in_flight_hi = self.in_flight_calls.clone();
+        let activity_hi = self.activity_handle();
+        let cursor_phases_hi = self.cursor_phases.clone();
+        let active_cursor_targets_hi = self.active_cursor_targets.clone();
+        let active_kill_hi = self.active_kill.clone();
+        let overlay_bridge_hi = self.overlay_bridge.clone();
+        let live_frames_signal_hi = self.live_frames_signal.clone();
+        let live_control_state_hi = self.live_control_state.clone();
+        let on_human_input: super::driver::HumanInputCallback = Arc::new(move |at, kind| {
+            let has_live_lease = live_control_state_hi.has_any_lease();
+            if !ORDINARY_INPUT_PAUSES && !has_live_lease {
+                return;
+            }
+            let now = now_ms();
+            let in_flight = in_flight_hi.load(std::sync::atomic::Ordering::Acquire) > 0;
+            let (_, within_lease) = activity_hi.has_live_session_or_lease();
+            if !within_lease && !in_flight && !has_live_lease {
+                return;
+            }
+            let paused = {
+                let mut pause = pause_hi.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = pause.human_input(now, &[(at, kind)]);
+                pause.is_paused()
+            };
+            if paused {
+                // Privacy Rule 4: local desktop human input ALWAYS wins over remote live view.
+                live_control_state_hi.revoke_all();
+                pause_all_cursors_with(
+                    &cursor_phases_hi,
+                    &active_cursor_targets_hi,
+                    CursorHideReason::HumanInput,
+                );
+                let mut bridge = overlay_bridge_hi.lock().unwrap_or_else(|e| e.into_inner());
+                bridge.clear_active_for_suppression();
+                hide_active_overlay_with_reason(&active_kill_hi, "human_input");
+                live_frames_signal_hi.bump();
+            }
+        });
+        DriverCallbacks {
+            on_emergency_stop: Some(on_emergency_stop),
+            on_human_input: Some(on_human_input),
+        }
+    }
+
+    /// Triggers the active `EmbeddedDaemon` emergency-stop callback (or fails closed directly via
+    /// `self.stop_handle()` when `self.embedded_callbacks` is `None`), respecting the
+    /// active/pending-approval guard. Returns `true` when emergency stop was triggered
+    /// (`WL-106`/`WL-207`).
+    pub fn trigger_embedded_daemon_emergency_stop(&self, reason: &str) -> bool {
+        let in_flight = self
+            .in_flight_calls
+            .load(std::sync::atomic::Ordering::Acquire)
+            > 0;
+        let (has_session, within_lease) = self.activity_handle().has_live_session_or_lease();
+        let has_pending_approval = self
+            .pending_approval_count
+            .load(std::sync::atomic::Ordering::Acquire)
+            > 0;
+        if !in_flight && !within_lease && !has_session && !has_pending_approval {
+            tracing::debug!(
+                target: "goat2_host::cua::engine",
+                reason = %reason,
+                "ignoring helper/daemon personStop while computer use is idle"
+            );
+            return false;
+        }
+        let cb = self
+            .embedded_callbacks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|c| c.on_emergency_stop.clone());
+        if let Some(cb) = cb {
+            cb(reason.to_owned());
+            return true;
+        }
+        // Fail closed even when `embedded_callbacks` is `None` (e.g., pending approval before
+        // driver spawn or after a transport drop): stop directly via `self.stop_handle()`.
+        let stop_handle = self.stop_handle();
+        let (_now, normalized, newly_stopped, inflight_threads) =
+            stop_handle.trigger_emergency_stop_now(reason);
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                let halted = {
+                    let mut locked = stop_handle.inner.lock().await;
+                    stop_handle
+                        .finish_cleanup_locked(&mut locked, inflight_threads)
+                        .await
+                };
+                if newly_stopped {
+                    stop_handle
+                        .record_emergency_stop_for(&halted, &normalized)
+                        .await;
+                }
+            });
+        }
+        true
+    }
+
+    /// Reports a human-input event into the active `EmbeddedDaemon` `on_human_input` callback
+    /// (or handles it directly when `self.embedded_callbacks` is `None`), returning `true` when
+    /// processed (`WL-106`/`WL-207`).
+    pub fn report_embedded_daemon_human_input(
+        &self,
+        at: i64,
+        kind: Option<super::input_log::InputKind>,
+    ) -> bool {
+        let cb = self
+            .embedded_callbacks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|c| c.on_human_input.clone());
+        if let Some(cb) = cb {
+            cb(at, kind);
+            return true;
+        }
+        let has_live_lease = self.live_control_state.has_any_lease();
+        if !ORDINARY_INPUT_PAUSES && !has_live_lease {
+            return false;
+        }
+        let now = now_ms();
+        let in_flight = self
+            .in_flight_calls
+            .load(std::sync::atomic::Ordering::Acquire)
+            > 0;
+        let (_, within_lease) = self.activity_handle().has_live_session_or_lease();
+        if !within_lease && !in_flight && !has_live_lease {
+            return false;
+        }
+        let paused = {
+            let mut pause = self.pause.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = pause.human_input(now, &[(at, kind)]);
+            pause.is_paused()
+        };
+        if paused {
+            self.live_control_state.revoke_all();
+            pause_all_cursors_with(
+                &self.cursor_phases,
+                &self.active_cursor_targets,
+                CursorHideReason::HumanInput,
+            );
+            let mut bridge = self
+                .overlay_bridge
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            bridge.clear_active_for_suppression();
+            hide_active_overlay_with_reason(&self.active_kill, "human_input");
+            self.live_frames_signal.bump();
+        }
+        true
+    }
+
+    /// Inspects an `EmbeddedDaemon` driver reply envelope for embedded safety signals
+    /// (`personStop`, `emergency_stopped`, `aborted_by_user`, `humanInput`) and dispatches them.
+    /// Returns `true` when a hard stop signal (`personStop` / `emergency_stopped` /
+    /// `aborted_by_user`) was present in `structuredContent` (even when `isError` is `false`).
+    fn dispatch_embedded_daemon_signals_for_driver(
+        &self,
+        driver: &CuaDriver,
+        envelope: &Value,
+    ) -> bool {
+        if driver.transport() != DriverTransport::EmbeddedDaemon {
+            return false;
+        }
+        let Some(structured) = envelope
+            .get("result")
+            .and_then(|r| r.get("structuredContent"))
+        else {
+            return false;
+        };
+        let mut stopped = false;
+        if let Some(person_stop) = structured
+            .get("personStop")
+            .filter(|v| !v.is_null() && v.as_bool() != Some(false))
+        {
+            let reason = person_stop
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(EMERGENCY_STOP_ESC_REASON);
+            let _ = self.trigger_embedded_daemon_emergency_stop(reason);
+            stopped = true;
+        } else if matches!(
+            structured
+                .get("refusal")
+                .and_then(|r| r.get("code"))
+                .or_else(|| structured.get("code"))
+                .and_then(Value::as_str),
+            Some("emergency_stopped" | "aborted_by_user")
+        ) {
+            let _ = self.trigger_embedded_daemon_emergency_stop(EMERGENCY_STOP_ESC_REASON);
+            stopped = true;
+        }
+        if let Some(hi) = structured.get("humanInput") {
+            let at = hi.get("at").and_then(Value::as_i64).unwrap_or_else(now_ms);
+            let kind = match hi.get("kind").and_then(Value::as_str) {
+                Some("keyboard") => Some(super::input_log::InputKind::Keyboard),
+                Some("pointer") => Some(super::input_log::InputKind::Pointer),
+                _ => None,
+            };
+            let _ = self.report_embedded_daemon_human_input(at, kind);
+        }
+        stopped
+    }
+
+    fn dispatch_embedded_daemon_signals(&self, inner: &Inner, envelope: &Value) -> bool {
+        inner
+            .driver
+            .as_ref()
+            .is_some_and(|d| self.dispatch_embedded_daemon_signals_for_driver(d, envelope))
     }
 
     /// Attaches the host-owned agent cursor phase tracker for live cursor snapshot emissions.
@@ -2459,7 +2919,7 @@ impl CuaAppEngine {
         } else {
             if !self.uses_helper() {
                 self.escape_tap_available.store(
-                    super::permissions::input_monitoring_granted(),
+                    Self::host_escape_tap_available(),
                     std::sync::atomic::Ordering::SeqCst,
                 );
             }
@@ -2475,6 +2935,8 @@ impl CuaAppEngine {
             ready: self.ready.clone(),
             pause: self.pause.clone(),
             in_flight_threads: self.in_flight_threads.clone(),
+            pending_approval_count: self.pending_approval_count.clone(),
+            embedded_callbacks: self.embedded_callbacks.clone(),
             active_kill: self.active_kill.clone(),
             capture_cancel_dirty: self.capture_cancel_dirty.clone(),
             unconfirmed_stop_fenced: self.unconfirmed_stop_fenced.clone(),
@@ -3473,7 +3935,18 @@ impl CuaAppEngine {
             inner.unconfirmed_stop_fence = true;
             self.unconfirmed_stop_fenced
                 .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.overlay_bridge
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear_active_for_suppression();
+            hide_active_overlay_with_reason(&self.active_kill, "stop_unconfirmed");
+            self.hide_all_cursors(CursorHideReason::Ended);
+            self.live_frames_signal.bump();
         }
+        *self
+            .embedded_callbacks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         let _ = self.set_cursor_badge_fields(
             1,
             self.pause().is_paused() || !inner.pending_approvals.is_empty(),
@@ -3490,6 +3963,15 @@ impl CuaAppEngine {
 
     fn mark_unconfirmed_stop_locked(&self, inner: &mut Inner) {
         *self.ready.lock().expect("ready cache") = None;
+        *self
+            .embedded_callbacks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        self.overlay_bridge
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear_active_for_suppression();
+        hide_active_overlay_with_reason(&self.active_kill, "stop_unconfirmed");
         self.hide_all_cursors(CursorHideReason::Ended);
         let released = inner.leases.release_all();
         let now = now_ms();
@@ -3507,6 +3989,7 @@ impl CuaAppEngine {
         for bound in inner.bound.values_mut() {
             retire_driver_reads(bound);
         }
+        self.live_frames_signal.bump();
     }
 
     /// Clears the unconfirmed-stop follow-up fence after recovery verification confirms no
@@ -3531,6 +4014,8 @@ impl CuaAppEngine {
         self.unconfirmed_stop_fenced
             .store(false, std::sync::atomic::Ordering::SeqCst);
         *self.ready.lock().expect("ready cache") = None;
+        self.sync_overlay_settings();
+        self.live_frames_signal.bump();
     }
 
     pub fn is_stop_fenced(&self) -> bool {
@@ -3747,6 +4232,7 @@ impl CuaAppEngine {
             return Err(Self::crash_loop_error());
         }
         inner.respawn_timestamps.push_back(now_instant);
+        let cold_resolve_started = std::time::Instant::now();
         // Re-resolve and cryptographically verify the helper immediately before spawning it.
         self.startup_phase.set(DriverStartupPhase::Resolve);
         let launch = tokio::time::timeout_at(
@@ -3767,79 +4253,9 @@ impl CuaAppEngine {
         let manifest = capability_manifest(&apps, None);
         let mask_policy = DisplayMaskPolicy::default_security(is_private_mode_enabled_from_env());
         let mask_env = mask_policy.to_driver_env();
-        let stop_handle = self.stop_handle();
-        let in_flight_calls = self.in_flight_calls.clone();
-        let activity_estop = self.activity_handle();
-        let on_emergency_stop: super::driver::EmergencyStopCallback =
-            Arc::new(move |reason: String| {
-                let in_flight = in_flight_calls.load(std::sync::atomic::Ordering::Acquire) > 0;
-                let (has_session, within_lease) = activity_estop.has_live_session_or_lease();
-                if !in_flight && !within_lease && !has_session {
-                    tracing::debug!(
-                        target: "goat2_host::cua::engine",
-                        reason = %reason,
-                        "ignoring helper fd 3 personStop while computer use is idle"
-                    );
-                    return;
-                }
-                let (_now, normalized, newly_stopped, inflight_threads) =
-                    stop_handle.trigger_emergency_stop_now(&reason);
-                let cleanup = stop_handle.clone();
-                if let Ok(rt) = tokio::runtime::Handle::try_current() {
-                    rt.spawn(async move {
-                        let halted = {
-                            let mut locked = cleanup.inner.lock().await;
-                            cleanup
-                                .finish_cleanup_locked(&mut locked, inflight_threads)
-                                .await
-                        };
-                        if newly_stopped {
-                            cleanup
-                                .record_emergency_stop_for(&halted, &normalized)
-                                .await;
-                        }
-                    });
-                }
-            });
-        let pause_hi = self.pause.clone();
-        let in_flight_hi = self.in_flight_calls.clone();
-        let activity_hi = self.activity_handle();
-        let cursor_phases_hi = self.cursor_phases.clone();
-        let active_cursor_targets_hi = self.active_cursor_targets.clone();
-        let active_kill_hi = self.active_kill.clone();
-        let overlay_bridge_hi = self.overlay_bridge.clone();
-        let live_frames_signal_hi = self.live_frames_signal.clone();
-        let live_control_state_hi = self.live_control_state.clone();
-        let on_human_input: super::driver::HumanInputCallback = Arc::new(move |at, kind| {
-            let has_live_lease = live_control_state_hi.has_any_lease();
-            if !ORDINARY_INPUT_PAUSES && !has_live_lease {
-                return;
-            }
-            let now = now_ms();
-            let in_flight = in_flight_hi.load(std::sync::atomic::Ordering::Acquire) > 0;
-            let (_, within_lease) = activity_hi.has_live_session_or_lease();
-            if !within_lease && !in_flight && !has_live_lease {
-                return;
-            }
-            let paused = {
-                let mut pause = pause_hi.lock().unwrap_or_else(|e| e.into_inner());
-                let _ = pause.human_input(now, &[(at, kind)]);
-                pause.is_paused()
-            };
-            if paused {
-                // Privacy Rule 4: local desktop human input ALWAYS wins over remote live view.
-                live_control_state_hi.revoke_all();
-                pause_all_cursors_with(
-                    &cursor_phases_hi,
-                    &active_cursor_targets_hi,
-                    CursorHideReason::HumanInput,
-                );
-                let mut bridge = overlay_bridge_hi.lock().unwrap_or_else(|e| e.into_inner());
-                bridge.clear_active_for_suppression();
-                hide_active_overlay_with_reason(&active_kill_hi, "human_input");
-                live_frames_signal_hi.bump();
-            }
-        });
+        let callbacks = self.build_driver_callbacks();
+        let embedded_callbacks_for_driver =
+            (transport == DriverTransport::EmbeddedDaemon).then(|| self.build_driver_callbacks());
         self.startup_phase.set(DriverStartupPhase::Spawn);
         let started = self
             .start_within_deadline(
@@ -3848,10 +4264,7 @@ impl CuaAppEngine {
                     &launch,
                     transport,
                     &manifest,
-                    DriverCallbacks {
-                        on_emergency_stop: Some(on_emergency_stop),
-                        on_human_input: Some(on_human_input),
-                    },
+                    callbacks,
                     &mask_env,
                     Some(&self.startup_phase),
                 ),
@@ -3887,6 +4300,10 @@ impl CuaAppEngine {
         // Register the lock-free kill handle immediately so Esc / Stop all can kill the child
         // even during initial cursor sync.
         *self.active_kill.lock().unwrap_or_else(|e| e.into_inner()) = Some(driver.kill_handle());
+        *self
+            .embedded_callbacks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = embedded_callbacks_for_driver;
 
         inner.generation += 1;
         inner.timeout_suspect = false;
@@ -3975,6 +4392,7 @@ impl CuaAppEngine {
             driver.send_overlay(json!({"op": "hide", "reason": "idle", "overlayOnly": true}));
         }
         inner.admitted = wanted;
+        inner.last_apps_list = None;
         self.live_frames_signal.bump();
         for bound in inner.bound.values_mut() {
             retire_driver_reads(bound);
@@ -3982,6 +4400,12 @@ impl CuaAppEngine {
         for observations in inner.observations.values_mut() {
             *observations = ScreenObservations::default();
         }
+        inner.last_driver_resolve_ms = Some(
+            cold_resolve_started
+                .elapsed()
+                .as_millis()
+                .min(u64::MAX as u128) as u64,
+        );
         Ok(inner.driver.insert(driver))
     }
 
@@ -3991,6 +4415,10 @@ impl CuaAppEngine {
         if self.desk.take_revoke_all() {
             inner.approvals.drop_cached_allows();
             inner.leases.release_all();
+            let all_keys: Vec<(ThreadId, String)> = inner.bound.keys().cloned().collect();
+            for (thread, target_id) in all_keys {
+                inner.drop_bound_target(&thread, &target_id, "permission_denied");
+            }
             self.live_approved
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -4011,6 +4439,7 @@ impl CuaAppEngine {
             inner.leases.release_app(&thread, &revoked);
             self.live_control_state.revoke_app(Some(&thread), &revoked);
             let revoked_key = app_key(&revoked);
+            inner.drop_revoked_app_targets(&thread, &revoked_key, "permission_denied");
             if let Some(apps) = self
                 .live_approved
                 .lock()
@@ -4084,6 +4513,10 @@ impl CuaAppEngine {
             ) {
                 self.record_live_denied(&ctx.thread, app);
                 if inner.pending_approvals.remove(&pending_key) {
+                    self.pending_approval_count.store(
+                        inner.pending_approvals.len(),
+                        std::sync::atomic::Ordering::Release,
+                    );
                     self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
                 }
                 return Err(not_sent(
@@ -4101,6 +4534,10 @@ impl CuaAppEngine {
                     .answer(&ctx.thread, &ctx.run_id, app, AppAnswer::Deny);
                 self.record_live_denied(&ctx.thread, app);
                 if inner.pending_approvals.remove(&pending_key) {
+                    self.pending_approval_count.store(
+                        inner.pending_approvals.len(),
+                        std::sync::atomic::Ordering::Release,
+                    );
                     self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
                 }
                 return Err(not_sent(
@@ -4113,6 +4550,10 @@ impl CuaAppEngine {
             // narrowing runtime_mode during the run immediately stops capture without an explicit grant.
             self.live_frames_signal.bump();
             if inner.pending_approvals.remove(&pending_key) {
+                self.pending_approval_count.store(
+                    inner.pending_approvals.len(),
+                    std::sync::atomic::Ordering::Release,
+                );
                 self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
             }
             return Ok(());
@@ -4124,6 +4565,10 @@ impl CuaAppEngine {
             AppVerdict::Allowed => {
                 self.record_live_approved(&ctx.thread, app);
                 if inner.pending_approvals.remove(&pending_key) {
+                    self.pending_approval_count.store(
+                        inner.pending_approvals.len(),
+                        std::sync::atomic::Ordering::Release,
+                    );
                     self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
                 }
                 return Ok(());
@@ -4131,6 +4576,10 @@ impl CuaAppEngine {
             AppVerdict::Denied => {
                 self.record_live_denied(&ctx.thread, app);
                 if inner.pending_approvals.remove(&pending_key) {
+                    self.pending_approval_count.store(
+                        inner.pending_approvals.len(),
+                        std::sync::atomic::Ordering::Release,
+                    );
                     self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
                 }
                 return Err(not_sent(
@@ -4166,6 +4615,10 @@ impl CuaAppEngine {
             // Keep FullAccess auto-admission out of `live_approved` (explicit grants only).
             self.live_frames_signal.bump();
             if inner.pending_approvals.remove(&pending_key) {
+                self.pending_approval_count.store(
+                    inner.pending_approvals.len(),
+                    std::sync::atomic::Ordering::Release,
+                );
                 self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
             }
             return Ok(());
@@ -4196,6 +4649,10 @@ impl CuaAppEngine {
             ));
         }
         if inner.pending_approvals.insert(pending_key) {
+            self.pending_approval_count.store(
+                inner.pending_approvals.len(),
+                std::sync::atomic::Ordering::Release,
+            );
             self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
         }
         self.pause_thread_cursors(&ctx.thread, CursorHideReason::Idle);
@@ -4216,7 +4673,18 @@ impl CuaAppEngine {
         inner: &'a mut Inner,
         ctx: &AppCallCtx,
     ) -> Result<&'a mut BoundWindow, AppError> {
-        let stale = || {
+        let target_id = ctx
+            .target_ref
+            .as_ref()
+            .and_then(|r| r.get("id"))
+            .and_then(Value::as_str);
+        let stale = |stale_map: &HashMap<ThreadId, StaleTargets>| {
+            if let Some(st) = stale_map.get(&ctx.thread)
+                && let Some(id) = target_id
+                && st.stale_target_step_for(None, id, None).is_some()
+            {
+                return app_error(&st.stale_target_for(None, Some(id)));
+            }
             not_sent(
                 "stale_reference",
                 "The target is not bound on this host.",
@@ -4225,25 +4693,45 @@ impl CuaAppEngine {
         };
         let (binding, key) = match (ctx.binding, Self::bound_key(ctx)) {
             (Some(b), Some(k)) => (b, k),
-            _ => return Err(stale()),
+            _ => return Err(stale(&inner.stale_targets)),
         };
-        let pid = u64::try_from(binding.pid).map_err(|_| stale())?;
+        let pid = match u64::try_from(binding.pid) {
+            Ok(pid) => pid,
+            Err(_) => return Err(stale(&inner.stale_targets)),
+        };
         if !inner.bound.contains_key(&key) {
-            let (app_id, bundle_id) = inner
+            let Some((app_id, bundle_id)) = inner
                 .bindings
                 .get(&(ctx.thread.clone(), pid, binding.window_id))
                 .cloned()
-                .ok_or_else(stale)?;
+            else {
+                return Err(stale(&inner.stale_targets));
+            };
             let target_ref = ctx.target_ref.clone().expect("keyed above");
             let mut bound = BoundWindow::new(target_ref, pid, binding.window_id, app_id);
             bound.bundle_id = bundle_id;
             bound.connection_generation = inner.generation;
+            if let Some((cell_id, windows)) =
+                inner.bound_windows_cache.get(&(ctx.thread.clone(), pid))
+            {
+                bound.bound_windows = Some(windows.clone());
+                bound.bound_in_cell_id = Some(cell_id.clone());
+            }
             inner.bound.insert(key.clone(), bound);
         }
-        let bound = inner.bound.get_mut(&key).expect("inserted");
-        if bound.pid != pid || bound.window_id != binding.window_id {
-            return Err(stale());
+        let stale_err = if inner
+            .bound
+            .get(&key)
+            .is_some_and(|b| b.pid != pid || b.window_id != binding.window_id)
+        {
+            Some(stale(&inner.stale_targets))
+        } else {
+            None
+        };
+        if let Some(err) = stale_err {
+            return Err(err);
         }
+        let bound = inner.bound.get_mut(&key).expect("inserted");
         if let Some(target_ref) = &ctx.target_ref {
             bound.target_ref = target_ref.clone();
         }
@@ -4286,6 +4774,9 @@ impl CuaAppEngine {
                 let reply = driver
                     .call_envelope(tool, scoped.clone(), ctx.deadline)
                     .await;
+                if self.dispatch_embedded_daemon_signals_for_driver(driver, &reply.envelope) {
+                    return Err(Self::emergency_stopped_error());
+                }
                 let manifest_refused = is_list_windows_manifest_refusal(&reply.envelope);
                 if manifest_refused && !is_driver_connection_lost(&reply.envelope) {
                     let unfiltered = json!({});
@@ -4305,6 +4796,7 @@ impl CuaAppEngine {
                 (reply, empty, None)
             }
         };
+        let person_stopped = self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
         Self::record_driver_call_outcome(inner, &reply.envelope);
         if is_driver_connection_lost(&reply.envelope)
             || inner
@@ -4313,6 +4805,9 @@ impl CuaAppEngine {
                 .is_some_and(CuaDriver::is_connection_lost)
         {
             self.handle_driver_drop_locked(inner).await;
+        }
+        if person_stopped {
+            return Err(Self::emergency_stopped_error());
         }
         if let Some(error) = driver_error(&reply.envelope, Some(tool), Some(&used_filter)) {
             return Err(app_error(&error));
@@ -4324,12 +4819,73 @@ impl CuaAppEngine {
         let value_ref = filtered_value
             .as_ref()
             .or_else(|| driver_value(&reply.envelope));
+        if key == ListKey::Apps
+            && let Some(apps) = value_ref
+                .and_then(|v| v.get("apps"))
+                .and_then(Value::as_array)
+        {
+            inner.last_apps_list =
+                Some((inner.generation, std::time::Instant::now(), apps.clone()));
+        }
         let holders = inner.leases.app_holders(&ctx.thread, now_ms());
+        let affordable = ctx
+            .deadline
+            .saturating_duration_since(tokio::time::Instant::now())
+            >= Duration::from_millis(1000);
+        let app_rows: Option<Vec<Value>> = if needs_app_listing(key, &holders, affordable) {
+            let cached = inner
+                .last_apps_list
+                .as_ref()
+                .and_then(|(cached_gen, at, rows)| {
+                    (*cached_gen == inner.generation && at.elapsed() < Duration::from_secs(2))
+                        .then(|| rows.clone())
+                });
+            if let Some(rows) = cached {
+                Some(rows)
+            } else if let Some(live_driver) = inner.driver.as_ref()
+                && !live_driver.is_connection_lost()
+            {
+                let apps_reply = live_driver
+                    .call_envelope("list_apps", json!({}), ctx.deadline)
+                    .await;
+                let person_stopped =
+                    self.dispatch_embedded_daemon_signals(inner, &apps_reply.envelope);
+                Self::record_driver_call_outcome(inner, &apps_reply.envelope);
+                if is_driver_connection_lost(&apps_reply.envelope)
+                    || inner
+                        .driver
+                        .as_ref()
+                        .is_some_and(CuaDriver::is_connection_lost)
+                {
+                    self.handle_driver_drop_locked(inner).await;
+                    if person_stopped {
+                        return Err(Self::emergency_stopped_error());
+                    }
+                    None
+                } else if person_stopped {
+                    return Err(Self::emergency_stopped_error());
+                } else if driver_error(&apps_reply.envelope, Some("list_apps"), None).is_none()
+                    && let Some(rows) = driver_value(&apps_reply.envelope)
+                        .and_then(|v| v.get("apps"))
+                        .and_then(Value::as_array)
+                {
+                    inner.last_apps_list =
+                        Some((inner.generation, std::time::Instant::now(), rows.clone()));
+                    Some(rows.clone())
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let discovered = with_holders(
             value_ref,
             key,
             Some(&holders),
-            None,
+            app_rows.as_deref(),
             ctx.limits.return_bytes as usize,
         );
         Ok(AppReply {
@@ -4434,6 +4990,7 @@ impl CuaAppEngine {
             .await?
             .call_envelope("list_apps", json!({}), ctx.deadline)
             .await;
+        let person_stopped = self.dispatch_embedded_daemon_signals(inner, &apps.envelope);
         Self::record_driver_call_outcome(inner, &apps.envelope);
         if is_driver_connection_lost(&apps.envelope)
             || inner
@@ -4442,6 +4999,9 @@ impl CuaAppEngine {
                 .is_some_and(CuaDriver::is_connection_lost)
         {
             self.handle_driver_drop_locked(inner).await;
+        }
+        if person_stopped {
+            return Err(Self::emergency_stopped_error());
         }
         if let Some(error) = driver_error(&apps.envelope, Some("list_apps"), None) {
             return Err(app_error(&error));
@@ -4515,6 +5075,8 @@ impl CuaAppEngine {
                 ctx.deadline,
             )
             .await;
+        let mut person_stopped =
+            self.dispatch_embedded_daemon_signals_for_driver(driver, &windows.envelope);
         let mut absence_unproven = false;
         let has_window = |reply: &EnvelopeReply| {
             driver_value(&reply.envelope)
@@ -4525,7 +5087,8 @@ impl CuaAppEngine {
                         .any(|w| w.get("window_id") == Some(&json!(requested)))
                 })
         };
-        if filter.is_some()
+        if !person_stopped
+            && filter.is_some()
             && driver_value(&windows.envelope)
                 .and_then(|v| v.get("windows"))
                 .is_some_and(Value::is_array)
@@ -4535,6 +5098,8 @@ impl CuaAppEngine {
             windows = driver
                 .call_envelope("list_windows", json!({}), ctx.deadline)
                 .await;
+            person_stopped =
+                self.dispatch_embedded_daemon_signals_for_driver(driver, &windows.envelope);
             bundle_filtered = false;
         }
         if is_driver_connection_lost(&windows.envelope)
@@ -4546,6 +5111,9 @@ impl CuaAppEngine {
             self.handle_driver_drop_locked(inner).await;
         }
         Self::record_driver_call_outcome(inner, &windows.envelope);
+        if person_stopped {
+            return Err(Self::emergency_stopped_error());
+        }
         if let Some(error) = driver_error(&windows.envelope, Some("list_windows"), None) {
             return Err(app_error(&error));
         }
@@ -4627,6 +5195,25 @@ impl CuaAppEngine {
             (ctx.thread.clone(), pid, requested),
             (app_id.clone(), row_bundle.clone()),
         );
+        if let Some(parsed_windows) = parse_window_list(driver_value(&windows.envelope), pid, None)
+        {
+            inner.bound_windows_cache.insert(
+                (ctx.thread.clone(), pid),
+                (ctx.cell_id.clone(), parsed_windows.clone()),
+            );
+            let tracker = inner.cell_tracker_mut(&ctx.thread, &ctx.cell_id);
+            tracker.record_hints(pid, Some(&parsed_windows));
+            tracker.record_before(pid, Some(&parsed_windows));
+            for b in inner
+                .bound
+                .iter_mut()
+                .filter(|((t, _), b)| t == &ctx.thread && b.pid == pid)
+                .map(|(_, b)| b)
+            {
+                b.bound_windows = Some(parsed_windows.clone());
+                b.bound_in_cell_id = Some(ctx.cell_id.clone());
+            }
+        }
         if let Ok(pid32) = u32::try_from(pid) {
             self.record_live_target(super::live_frames::LiveTargetInfo {
                 thread_id: ctx.thread.clone(),
@@ -4701,6 +5288,22 @@ impl CuaAppEngine {
         if capture && args_map.get("cached_zoom") == Some(&Value::Bool(true)) {
             return self.cached_zoom(inner, ctx, args_map, generation).await;
         }
+        let known_windows: Option<Vec<WindowEntry>> = inner
+            .cell_trackers
+            .get(&(ctx.thread.clone(), ctx.cell_id.clone()))
+            .and_then(|t| t.hints(target_pid))
+            .map(<[WindowEntry]>::to_vec)
+            .or_else(|| {
+                Self::bound_key(ctx)
+                    .and_then(|k| inner.bound.get(&k))
+                    .and_then(|b| b.bound_windows.clone())
+            })
+            .or_else(|| {
+                inner
+                    .bound_windows_cache
+                    .get(&(ctx.thread.clone(), target_pid))
+                    .map(|(_, w)| w.clone())
+            });
         let Inner {
             driver,
             bound,
@@ -4763,7 +5366,7 @@ impl CuaAppEngine {
         let args = args.as_object().unwrap_or(&empty);
         let mut deps = ObserveDeps {
             observations: observations.entry(ctx.thread.clone()).or_default(),
-            known_windows: None,
+            known_windows: known_windows.as_deref(),
             epoch,
         };
         // Restored only after the capture settled and its picture passed the privacy check.
@@ -4831,7 +5434,7 @@ impl CuaAppEngine {
             self.pause_cursor_target_by_key(&key, CursorHideReason::Capture);
             capture_guard.mark_capture_started();
             let mut evict_bound = false;
-            let via = ObserveVia::new(driver);
+            let via = ObserveVia::new(self, driver);
             let captured =
                 capture_with_hidden_cursor(driver, restore_cursor, ctx.deadline, || async {
                     run_observe(&via, &mut deps, bound, &call, args)
@@ -4874,7 +5477,8 @@ impl CuaAppEngine {
                         .take()
                         .map(|w| w.finish(|| self.is_secure_input_active()));
                     if evict_bound {
-                        if let Some(removed) = inner.bound.remove(&key)
+                        if let Some(removed) =
+                            inner.drop_bound_target(&ctx.thread, &key.1, "invalidated")
                             && let Ok(pid32) = u32::try_from(removed.pid)
                         {
                             self.remove_live_target(&ctx.thread, pid32, removed.window_id);
@@ -4942,42 +5546,37 @@ impl CuaAppEngine {
                     None,
                 );
             }
-            let via = ObserveVia::new(driver);
-            let res = run_observe(&via, &mut deps, bound, &call, args)
-                .await
-                .inspect_err(|error| {
-                    if error.evict_target {
-                        observations
-                            .entry(ctx.thread.clone())
-                            .or_default()
-                            .evict_target(&key.1);
-                        if let Some(removed) = inner.bound.remove(&key)
-                            && let Ok(pid32) = u32::try_from(removed.pid)
-                        {
-                            self.remove_live_target(&ctx.thread, pid32, removed.window_id);
-                        }
-                        self.hide_cursor_target_by_key(&key, CursorHideReason::Ended);
-                        let mut bridge = self
-                            .overlay_bridge
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        let mut hide_cmd = bridge.unbind_target(&ctx.thread, &target_id);
-                        let win_key = format!("window:{overlay_window_id}");
-                        if win_key != target_id {
-                            let next = bridge.unbind_target(&ctx.thread, &win_key);
-                            hide_cmd = hide_cmd.or(next);
-                        }
-                        if key.1 != target_id && key.1 != win_key {
-                            let next = bridge.unbind_target(&ctx.thread, &key.1);
-                            hide_cmd = hide_cmd.or(next);
-                        }
-                        if let Some(cmd) = hide_cmd {
-                            self.send_active_overlay(cmd);
-                        }
-                    }
-                });
+            let via = ObserveVia::new(self, driver);
+            let res = run_observe(&via, &mut deps, bound, &call, args).await;
             let (timed_out, settled) = via.snapshot();
             ObserveVia::apply_stats(inner, timed_out, settled);
+            if let Err(error) = &res
+                && error.evict_target
+            {
+                if let Some(removed) = inner.drop_bound_target(&ctx.thread, &key.1, "invalidated")
+                    && let Ok(pid32) = u32::try_from(removed.pid)
+                {
+                    self.remove_live_target(&ctx.thread, pid32, removed.window_id);
+                }
+                self.hide_cursor_target_by_key(&key, CursorHideReason::Ended);
+                let mut bridge = self
+                    .overlay_bridge
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let mut hide_cmd = bridge.unbind_target(&ctx.thread, &target_id);
+                let win_key = format!("window:{overlay_window_id}");
+                if win_key != target_id {
+                    let next = bridge.unbind_target(&ctx.thread, &win_key);
+                    hide_cmd = hide_cmd.or(next);
+                }
+                if key.1 != target_id && key.1 != win_key {
+                    let next = bridge.unbind_target(&ctx.thread, &key.1);
+                    hide_cmd = hide_cmd.or(next);
+                }
+                if let Some(cmd) = hide_cmd {
+                    self.send_active_overlay(cmd);
+                }
+            }
             if let Some(live_driver) = inner.driver.as_ref() {
                 self.flush_daemon_cursor_forgets(live_driver).await;
             }
@@ -5237,6 +5836,7 @@ impl CuaAppEngine {
         let reply = driver
             .call_envelope("zoom", forwarded.clone(), ctx.deadline)
             .await;
+        let person_stopped = self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
         Self::record_driver_call_outcome(inner, &reply.envelope);
         if is_driver_connection_lost(&reply.envelope)
             || inner
@@ -5245,6 +5845,9 @@ impl CuaAppEngine {
                 .is_some_and(CuaDriver::is_connection_lost)
         {
             self.handle_driver_drop_locked(inner).await;
+        }
+        if person_stopped {
+            return Err(Self::emergency_stopped_error());
         }
         if let Some(error) = driver_error(&reply.envelope, Some("zoom"), Some(&forwarded)) {
             return Err(app_error(&error));
@@ -5284,7 +5887,10 @@ impl CuaAppEngine {
         ctx: &AppCallCtx,
         tool: &'static str,
         args: &Value,
+        batch_info: Option<(u64, u64)>,
     ) -> Result<AppReply, AppError> {
+        let grouped = batch_info.is_some_and(|(_, size)| size > 1);
+        let is_batch_end = batch_info.is_some_and(|(idx, size)| size > 1 && idx + 1 >= size);
         let (app, target_pid, target_window_id) = {
             let bound = Self::bound_window(inner, ctx)?;
             (
@@ -5308,6 +5914,7 @@ impl CuaAppEngine {
         let key = Self::bound_key(ctx).expect("bound above");
         let empty = Map::new();
         let args_map = args.as_object().unwrap_or(&empty);
+        let verify = args_map.get("verify") == Some(&Value::Bool(true));
         let wants_foreground = tool == "bring_to_front" || requests_foreground_delivery(args_map);
         let foreground_granted = if wants_foreground {
             let run_key = (ctx.thread.clone(), ctx.run_id.clone());
@@ -5334,92 +5941,179 @@ impl CuaAppEngine {
                 timeout_ms: super::desktop::settle::DEFAULT_SETTLE_TIMEOUT_MS,
             })
         });
-        let observations = inner.observations.entry(ctx.thread.clone()).or_default();
-        // Resolves the driver token behind an element ref of the bound window's latest
-        // observation; a ref of another target or surface generation resolves to nothing.
-        let resolve = |el: &Map<String, Value>, b: &BoundWindow| {
-            let text = |k: &str| el.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
-            let element = super::desktop::observations::ElementRef {
-                id: text("id"),
-                target_id: text("targetId"),
-                observation_id: text("observationId"),
-                surface_generation: el.get("surfaceGeneration").and_then(Value::as_u64)?,
-            };
-            if element.target_id != b.target_id || element.surface_generation != b.epoch {
-                return None;
+        let tracker_key = (ctx.thread.clone(), ctx.cell_id.clone());
+        let (
+            bound_pid,
+            bound_window_id,
+            full_rows_baseline,
+            prepared,
+            forwarded,
+            window_point,
+            clear_clicked,
+        ) = {
+            if inner.cell_trackers.len() >= 256 && !inner.cell_trackers.contains_key(&tracker_key) {
+                inner.cell_trackers.clear();
             }
-            observations
-                .index
-                .resolve_element(&element)
-                .map(str::to_owned)
+            let driver_version = inner
+                .driver
+                .as_ref()
+                .map_or(super::pin::DRIVER_VERSION, CuaDriver::version)
+                .to_owned();
+            let strict_guards = self.strict_input_guards();
+            let (normalized_args, forwarding_opts) =
+                normalize_input_forwarding(tool, args_map).map_err(|e| app_error(&e))?;
+            let Inner {
+                bound: bound_map,
+                observations: obs_map,
+                cell_trackers,
+                generation,
+                ..
+            } = inner;
+            let observations = obs_map.entry(ctx.thread.clone()).or_default();
+            let tracker = cell_trackers.entry(tracker_key.clone()).or_default();
+            // Resolves the driver token behind an element ref of the bound window's latest
+            // observation; a ref of another target or surface generation resolves to nothing.
+            let resolve = |el: &Map<String, Value>, b: &BoundWindow| {
+                let text = |k: &str| el.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+                let element = super::desktop::observations::ElementRef {
+                    id: text("id"),
+                    target_id: text("targetId"),
+                    observation_id: text("observationId"),
+                    surface_generation: el.get("surfaceGeneration").and_then(Value::as_u64)?,
+                };
+                if element.target_id != b.target_id || element.surface_generation != b.epoch {
+                    return None;
+                }
+                observations
+                    .index
+                    .resolve_element(&element)
+                    .map(str::to_owned)
+            };
+            let bound = bound_map.get_mut(&key).expect("bound above");
+            bound.apply_input_guard_policy(Some(strict_guards));
+            let has_coordinate_args = [
+                "x",
+                "y",
+                "point",
+                "window_point",
+                "from_x",
+                "from_y",
+                "to_x",
+                "to_y",
+                "fromEnd",
+                "toEnd",
+                "regionId",
+                "window_basis",
+            ]
+            .iter()
+            .any(|k| args_map.contains_key(*k));
+            if has_coordinate_args
+                && bound.connection_generation != 0
+                && bound.connection_generation != *generation
+            {
+                return Err(not_sent(
+                    "stale_reference",
+                    "The target or element is from an older read.",
+                    "Observe the window again and use the new references.",
+                ));
+            }
+            super::desktop::browser_surface::guard(bound, tool, args_map, &resolve)?;
+            let (bound_pid, bound_window_id) = (bound.pid, bound.window_id);
+            let full_rows_baseline = bound
+                .full_rows
+                .as_ref()
+                .filter(|rows| !rows.is_empty())
+                .map(|rows| TreeBaseline {
+                    rows: rows.clone(),
+                    window_id: bound_window_id,
+                    connection_generation: generation.to_string(),
+                });
+            let prepared = prepare_desktop_input(
+                tool,
+                &normalized_args,
+                bound,
+                &resolve,
+                Some(tracker),
+                driver_versions_for_input(&driver_version),
+            )
+            .map_err(|e| app_error(&e))?;
+            let mut forwarded = if cfg!(target_os = "macos") {
+                without_window_watch(tool, &prepared.forwarded, args_map)
+            } else {
+                prepared.forwarded.clone()
+            };
+            apply_input_forwarding(tool, &forwarding_opts, &mut forwarded);
+            apply_foreground_delivery(tool, &mut forwarded, args_map, foreground_granted);
+            let window_point = {
+                let bound_ref: &BoundWindow = bound;
+                let token_of = |el: &Map<String, Value>| resolve(el, bound_ref);
+                let state = pointer_state_for(bound_ref, cfg!(target_os = "macos"), &token_of);
+                let ptr = apply_desktop_pointer_args(tool, args_map, &mut forwarded, &state)
+                    .map_err(|e| app_error(&e))?;
+                ptr.window_point.or_else(|| {
+                    if tool == "drag"
+                        && forwarded.get("coordinate_space").and_then(Value::as_str)
+                            == Some("window_points")
+                    {
+                        let tx = forwarded.get("to_x").and_then(Value::as_f64)?;
+                        let ty = forwarded.get("to_y").and_then(Value::as_f64)?;
+                        (tx.is_finite() && ty.is_finite()).then_some((tx, ty))
+                    } else {
+                        None
+                    }
+                })
+            };
+            if let Some(clicked) = prepared.admission.clicked_table_cell.clone() {
+                bound.last_clicked_table_cell = Some(clicked);
+            }
+            let clear_clicked = prepared.admission.clear_clicked_table_cell;
+            (
+                bound_pid,
+                bound_window_id,
+                full_rows_baseline,
+                prepared,
+                forwarded,
+                window_point,
+                clear_clicked,
+            )
         };
-        let bound = inner.bound.get_mut(&key).expect("bound above");
-        let has_coordinate_args = [
-            "x",
-            "y",
-            "point",
-            "window_point",
-            "from_x",
-            "from_y",
-            "to_x",
-            "to_y",
-            "fromEnd",
-            "toEnd",
-            "regionId",
-            "window_basis",
-        ]
-        .iter()
-        .any(|k| args_map.contains_key(*k));
-        if has_coordinate_args
-            && bound.connection_generation != 0
-            && bound.connection_generation != inner.generation
-        {
-            return Err(not_sent(
-                "stale_reference",
-                "The target or element is from an older read.",
-                "Observe the window again and use the new references.",
-            ));
-        }
-        super::desktop::browser_surface::guard(bound, tool, args_map, &resolve)?;
-        let (bound_pid, bound_window_id) = (bound.pid, bound.window_id);
-        let prepared = prepare_desktop_input(
-            tool,
-            args_map,
-            bound,
-            &resolve,
-            None,
-            DriverVersions::default(),
-        )
-        .map_err(|e| app_error(&e))?;
-        let mut forwarded = if cfg!(target_os = "macos") {
-            without_window_watch(tool, &prepared.forwarded, args_map)
-        } else {
-            prepared.forwarded.clone()
-        };
-        apply_foreground_delivery(tool, &mut forwarded, args_map, foreground_granted);
-        let window_point = {
-            let bound_ref: &BoundWindow = bound;
-            let token_of = |el: &Map<String, Value>| resolve(el, bound_ref);
-            let state = pointer_state_for(bound_ref, cfg!(target_os = "macos"), &token_of);
-            let ptr = apply_desktop_pointer_args(tool, args_map, &mut forwarded, &state)
-                .map_err(|e| app_error(&e))?;
-            ptr.window_point.or_else(|| {
-                if tool == "drag"
-                    && forwarded.get("coordinate_space").and_then(Value::as_str)
-                        == Some("window_points")
-                {
-                    let tx = forwarded.get("to_x").and_then(Value::as_f64)?;
-                    let ty = forwarded.get("to_y").and_then(Value::as_f64)?;
-                    (tx.is_finite() && ty.is_finite()).then_some((tx, ty))
+        let _ = &prepared;
+        // For `verify: true` inputs, establish a pre-input window baseline on the cell tracker.
+        let before_windows: Option<Vec<WindowEntry>> = if verify {
+            let existing = inner
+                .cell_trackers
+                .get(&tracker_key)
+                .and_then(|t| t.latest(bound_pid).or_else(|| t.hints(bound_pid)))
+                .map(<[WindowEntry]>::to_vec)
+                .or_else(|| inner.bound.get(&key).and_then(|b| b.bound_windows.clone()));
+            let list = if let Some(known) = existing {
+                Some(known)
+            } else if let Some(driver) = inner.driver.as_ref()
+                && !driver.is_connection_lost()
+            {
+                let before_reply = driver
+                    .call_envelope("list_windows", json!({"pid": bound_pid}), ctx.deadline)
+                    .await;
+                let person_stopped =
+                    self.dispatch_embedded_daemon_signals(inner, &before_reply.envelope);
+                Self::record_driver_call_outcome(inner, &before_reply.envelope);
+                if person_stopped {
+                    return Err(Self::emergency_stopped_error());
+                }
+                if driver_error(&before_reply.envelope, Some("list_windows"), None).is_none() {
+                    parse_window_list(driver_value(&before_reply.envelope), bound_pid, None)
                 } else {
                     None
                 }
-            })
+            } else {
+                None
+            };
+            let tracker = inner.cell_tracker_mut(&ctx.thread, &ctx.cell_id);
+            tracker.record_before(bound_pid, list.as_deref());
+            list
+        } else {
+            None
         };
-        if let Some(clicked) = prepared.admission.clicked_table_cell.clone() {
-            bound.last_clicked_table_cell = Some(clicked);
-        }
-        let clear_clicked = prepared.admission.clear_clicked_table_cell;
         let reply = match self
             .send_input(
                 inner,
@@ -5443,7 +6137,169 @@ impl CuaAppEngine {
         {
             bound.last_clicked_table_cell = None;
         }
-        let mut out = input_reply(tool, &reply, window_point);
+        let mut result = driver_result(tool, &reply);
+        let hit_close = hit_close_button(tool, result.value.as_ref());
+        let mut verified_windows_report: Option<Value> = None;
+        if verify
+            && !self.is_emergency_stopped()
+            && !self.pause().is_paused()
+            && let Some(driver) = inner.driver.as_ref()
+            && !driver.is_connection_lost()
+        {
+            let after_reply = driver
+                .call_envelope("list_windows", json!({"pid": bound_pid}), ctx.deadline)
+                .await;
+            let person_stopped =
+                self.dispatch_embedded_daemon_signals(inner, &after_reply.envelope);
+            Self::record_driver_call_outcome(inner, &after_reply.envelope);
+            if person_stopped {
+                return Err(AppError::new(
+                    "stopped_by_person",
+                    "A person stopped computer use.",
+                    Effect::Unknown,
+                ));
+            }
+            let after_err = driver_error(&after_reply.envelope, Some("list_windows"), None);
+            let after_windows = if after_err.is_none() {
+                parse_window_list(driver_value(&after_reply.envelope), bound_pid, None)
+            } else {
+                None
+            };
+            let closure = if after_err.is_none() {
+                i64::try_from(bound_pid).ok().map(|p| {
+                    window_closure(driver_value(&after_reply.envelope), p, bound_window_id)
+                })
+            } else {
+                None
+            };
+            inner
+                .cell_tracker_mut(&ctx.thread, &ctx.cell_id)
+                .record_after(
+                    bound_pid,
+                    before_windows.as_deref(),
+                    after_windows.as_deref(),
+                );
+            if let Some(after) = after_windows.as_ref()
+                && let Some(bound) = inner.bound.get_mut(&key)
+            {
+                bound.bound_windows = Some(after.clone());
+            }
+            let (win_report, win_evidence) = diff_input_windows(
+                before_windows.as_deref(),
+                after_windows.as_deref(),
+                bound_window_id,
+                closure.map(WindowClosure::as_str),
+            );
+            for ev in win_evidence {
+                if !result.evidence.contains(&ev) {
+                    result.evidence.push(ev);
+                }
+            }
+            result.evidence.truncate(16);
+            verified_windows_report = Some(win_report);
+            if hit_close && closure != Some(WindowClosure::Closed) {
+                result = without_unproven_close(tool, result);
+            }
+        } else if grouped || hit_close {
+            result = without_unproven_close(tool, result);
+        }
+        // Wire `confirm_by_tree` for `SuspectedNoop` writes when a whole-tree baseline exists.
+        if result.category == DispatchCategory::SuspectedNoop
+            && let Some(baseline) = full_rows_baseline.as_ref()
+            && !self.is_emergency_stopped()
+            && !self.pause().is_paused()
+            && let Some(driver) = inner.driver.as_ref()
+            && !driver.is_connection_lost()
+        {
+            let gen_str = inner.generation.to_string();
+            let dl_ms = deadline_ms(ctx.deadline);
+            let read_args = super::desktop::bound::build_desktop_read_args(
+                bound_pid,
+                bound_window_id,
+                false,
+                false,
+                false,
+                super::desktop::observe_read::READ_BOUNDS[0],
+                None,
+                None,
+            );
+            let confirmed = confirm_by_tree(
+                result,
+                Some(baseline),
+                || async {
+                    let env = driver
+                        .call_envelope("get_window_state", read_args, ctx.deadline)
+                        .await;
+                    if self.dispatch_embedded_daemon_signals_for_driver(driver, &env.envelope) {
+                        return Err(fail("stopped_by_person", "Stopped computer use (Esc)."));
+                    }
+                    if let Some(err) = driver_error(&env.envelope, Some("get_window_state"), None) {
+                        return Err(err);
+                    }
+                    let Some(state) = driver_value(&env.envelope).and_then(Value::as_object) else {
+                        return Ok(None);
+                    };
+                    let parsed = parse_desktop_tree_state(state, false, None, false);
+                    Ok(Some(TreeBaseline {
+                        rows: parsed.rows,
+                        window_id: bound_window_id,
+                        connection_generation: gen_str,
+                    }))
+                },
+                dl_ms,
+                now_ms(),
+                hit_close,
+            )
+            .await
+            .map_err(|e| app_error(&e))?;
+            result = confirmed;
+        }
+        let mut out = input_reply_from_result(tool, &reply, result, window_point);
+        if let (Some(map), Some(win_report)) = (out.value.as_object_mut(), verified_windows_report)
+        {
+            map.insert("windows".into(), win_report);
+        }
+        if (is_batch_end || verify)
+            && !self.is_emergency_stopped()
+            && !self.pause().is_paused()
+            && let Some(driver) = inner.driver.as_ref()
+            && !driver.is_connection_lost()
+            && inner.cell_trackers.contains_key(&tracker_key)
+        {
+            let via = DriverEvidenceVia {
+                engine: self,
+                driver,
+            };
+            let tracker_ref = inner.cell_trackers.get(&tracker_key);
+            match finish_cell_tracker(&via, tracker_ref, verify, Some(deadline_ms(ctx.deadline)))
+                .await
+            {
+                Ok(cell_outcome) => {
+                    if let Some(map) = out.value.as_object_mut() {
+                        if let Some(opened) = cell_outcome.windows_opened {
+                            map.insert("windowsOpened".into(), Value::Array(opened));
+                        }
+                        if let Some(trunc) = cell_outcome.windows_opened_truncated {
+                            map.insert("windowsOpenedTruncated".into(), json!(trunc));
+                        }
+                        if let Some(unver) = cell_outcome.windows_opened_unverified {
+                            map.insert("windowsOpenedUnverified".into(), json!(unver));
+                        }
+                    }
+                }
+                Err(err) if err.code == "stopped_by_person" => {
+                    return Err(AppError::new(
+                        "stopped_by_person",
+                        "A person stopped computer use.",
+                        Effect::Unknown,
+                    ));
+                }
+                Err(_) => {}
+            }
+            if is_batch_end {
+                inner.cell_trackers.remove(&tracker_key);
+            }
+        }
         if let Some(opts) = settle_opts
             && !self.is_emergency_stopped()
             && !self.pause().is_paused()
@@ -5451,7 +6307,10 @@ impl CuaAppEngine {
             && !driver.is_connection_lost()
         {
             let settle_json = match wait_for_window_settle(
-                &SettleVia { driver },
+                &SettleVia {
+                    engine: self,
+                    driver,
+                },
                 bound_pid,
                 bound_window_id,
                 opts,
@@ -5460,6 +6319,13 @@ impl CuaAppEngine {
             .await
             {
                 Ok(settled) => settled.to_json(),
+                Err(err) if err.code == "stopped_by_person" => {
+                    return Err(AppError::new(
+                        "stopped_by_person",
+                        "A person stopped computer use.",
+                        Effect::Unknown,
+                    ));
+                }
                 Err(err) => json!({
                     "settled": false,
                     "outcome": "pending",
@@ -5518,6 +6384,7 @@ impl CuaAppEngine {
             return Err(Self::driver_unavailable_error());
         };
         let via = LaunchVia {
+            engine: self,
             driver,
             generation: inner.generation,
             deadline: ctx.deadline,
@@ -5687,10 +6554,26 @@ impl CuaAppEngine {
         self.driver(inner, Some(&app), ctx.deadline).await?;
         let key = Self::bound_key(ctx).expect("bound above");
         let empty = Map::new();
-        let bound = inner.bound.get_mut(&key).expect("bound above");
-        let path = validate_menu_input(args.as_object().unwrap_or(&empty), bound, None)
-            .map_err(|e| app_error(&e))?;
-        let forwarded = json!({"pid": bound.pid, "window_id": bound.window_id, "path": path});
+        let tracker_key = (ctx.thread.clone(), ctx.cell_id.clone());
+        let (path, bound_pid, bound_window_id) = {
+            if inner.cell_trackers.len() >= 256 && !inner.cell_trackers.contains_key(&tracker_key) {
+                inner.cell_trackers.clear();
+            }
+            let strict_guards = self.strict_input_guards();
+            let Inner {
+                bound: bound_map,
+                cell_trackers,
+                ..
+            } = inner;
+            let bound = bound_map.get_mut(&key).expect("bound above");
+            bound.apply_input_guard_policy(Some(strict_guards));
+            let tracker = cell_trackers.entry(tracker_key).or_default();
+            let path =
+                validate_menu_input(args.as_object().unwrap_or(&empty), bound, Some(tracker))
+                    .map_err(|e| app_error(&e))?;
+            (path, bound.pid, bound.window_id)
+        };
+        let forwarded = json!({"pid": bound_pid, "window_id": bound_window_id, "path": path});
         let reply = match self
             .send_input(inner, ctx, &key, "invoke_menu", forwarded, &app, None)
             .await?
@@ -5751,8 +6634,7 @@ impl CuaAppEngine {
         let first = match read(false).await {
             Ok(g) => {
                 if let Some(avail) = g.input_monitoring {
-                    self.escape_tap_available.store(avail, Ordering::SeqCst);
-                    self.publish_activity();
+                    self.update_escape_tap_available(avail);
                 }
                 g
             }
@@ -5798,8 +6680,7 @@ impl CuaAppEngine {
         let mut last = Some(first);
         if first_prompt && let Ok(g) = read(true).await {
             if let Some(avail) = g.input_monitoring {
-                self.escape_tap_available.store(avail, Ordering::SeqCst);
-                self.publish_activity();
+                self.update_escape_tap_available(avail);
             }
             let complete = g.complete();
             last = Some(g);
@@ -5870,8 +6751,7 @@ impl CuaAppEngine {
             }
             if let Ok(g) = read(false).await {
                 if let Some(avail) = g.input_monitoring {
-                    self.escape_tap_available.store(avail, Ordering::SeqCst);
-                    self.publish_activity();
+                    self.update_escape_tap_available(avail);
                 }
                 let complete = g.complete();
                 last = Some(g);
@@ -5961,6 +6841,12 @@ impl CuaAppEngine {
             return Err(Self::emergency_stopped_error());
         }
         if inner.unconfirmed_stop_fence && *need != AppNeed::None {
+            self.pause_all_cursors(CursorHideReason::Ended);
+            self.overlay_bridge
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear_active_for_suppression();
+            hide_active_overlay_with_reason(&self.active_kill, "stop_unconfirmed");
             return Err(Self::driver_stop_unconfirmed_error());
         }
         let paused = Self::screen_paused_error;
@@ -6059,6 +6945,16 @@ impl CuaAppEngine {
     }
 
     fn ensure_input_monitor_locked(&self, inner: &mut Inner, for_live_control: bool) {
+        // Avoid spawning a redundant host-side polling InputMonitor when the active helper already
+        // streams native `humanInput` events over fd 3 (`DF-705`).
+        if inner
+            .driver
+            .as_ref()
+            .is_some_and(CuaDriver::helper_owns_overlay)
+        {
+            inner.monitor = None;
+            return;
+        }
         if (ORDINARY_INPUT_PAUSES || for_live_control) && inner.monitor.is_none() {
             let (pause, active) = (self.pause.clone(), self.active_until.clone());
             let cursor_phases = self.cursor_phases.clone();
@@ -6269,6 +7165,7 @@ impl CuaAppEngine {
             .call_envelope(tool, forwarded.clone(), ctx.deadline)
             .await;
         drop(span);
+        let person_stopped = self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
         Self::record_driver_call_outcome(inner, &reply.envelope);
         let mut driver_dropped = false;
         if is_driver_connection_lost(&reply.envelope)
@@ -6282,6 +7179,17 @@ impl CuaAppEngine {
                 guard.disarm();
             }
             self.handle_driver_drop_locked(inner).await;
+        }
+        if person_stopped && driver_error(&reply.envelope, Some(tool), Some(&forwarded)).is_none() {
+            if let Some(guard) = acting_guard.as_mut() {
+                guard.disarm();
+            }
+            drop(_resumed_cursor_guard);
+            return Err(AppError::new(
+                "stopped_by_person",
+                "A person stopped computer use.",
+                Effect::Unknown,
+            ));
         }
         if !driver_dropped {
             if let Some(guard) = acting_guard.as_mut() {
@@ -6430,6 +7338,7 @@ impl CuaAppEngine {
                 .call_envelope("list_apps", json!({}), ctx.deadline)
                 .await
         };
+        let person_stopped = self.dispatch_embedded_daemon_signals(inner, &apps_reply.envelope);
         if is_driver_connection_lost(&apps_reply.envelope)
             || inner
                 .driver
@@ -6437,6 +7346,9 @@ impl CuaAppEngine {
                 .is_some_and(CuaDriver::is_connection_lost)
         {
             self.handle_driver_drop_locked(inner).await;
+        }
+        if person_stopped {
+            return Err(Self::emergency_stopped_error());
         }
         if let Some(err) = driver_error(&apps_reply.envelope, Some("list_apps"), None) {
             return Err(app_error(&err));
@@ -6514,6 +7426,7 @@ impl CuaAppEngine {
                     .call_envelope("menu_bar_extras", sys_args.clone(), ctx.deadline)
                     .await
             };
+            let person_stopped = self.dispatch_embedded_daemon_signals(inner, &sys_reply.envelope);
             if is_driver_connection_lost(&sys_reply.envelope)
                 || inner
                     .driver
@@ -6521,6 +7434,9 @@ impl CuaAppEngine {
                     .is_some_and(CuaDriver::is_connection_lost)
             {
                 self.handle_driver_drop_locked(inner).await;
+            }
+            if person_stopped {
+                return Err(Self::emergency_stopped_error());
             }
             if let Some(err) = driver_error(
                 &sys_reply.envelope,
@@ -6558,6 +7474,7 @@ impl CuaAppEngine {
                 .call_envelope("menu_bar_extras", list_val.clone(), ctx.deadline)
                 .await
         };
+        let person_stopped = self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
         Self::record_driver_call_outcome(inner, &reply.envelope);
         if is_driver_connection_lost(&reply.envelope)
             || inner
@@ -6566,6 +7483,9 @@ impl CuaAppEngine {
                 .is_some_and(CuaDriver::is_connection_lost)
         {
             self.handle_driver_drop_locked(inner).await;
+        }
+        if person_stopped {
+            return Err(Self::emergency_stopped_error());
         }
         if let Some(err) = driver_error(&reply.envelope, Some("menu_bar_extras"), Some(&list_val)) {
             return Err(app_error(&err));
@@ -6999,10 +7919,43 @@ fn refused_app_reply(envelope: &Value, error: &ScreenRunError) -> AppReply {
     }
 }
 
-/// An input's reply: the driver's verdict as the effect (refused = nothing sent, unverifiable =
-/// unknown, else started), with pointer annotation.
-fn input_reply(tool: &str, reply: &Value, window_point: Option<(f64, f64)>) -> AppReply {
-    let result = driver_result(tool, reply);
+struct DriverEvidenceVia<'a> {
+    engine: &'a CuaAppEngine,
+    driver: &'a CuaDriver,
+}
+
+#[async_trait]
+impl EvidenceDriver for DriverEvidenceVia<'_> {
+    async fn list_windows(&self, pid: u64, deadline_ms: i64) -> Result<Value, Box<ScreenRunError>> {
+        let reply = self
+            .driver
+            .call_envelope("list_windows", json!({"pid": pid}), instant_of(deadline_ms))
+            .await;
+        if self
+            .engine
+            .dispatch_embedded_daemon_signals_for_driver(self.driver, &reply.envelope)
+        {
+            return Err(Box::new(fail(
+                "stopped_by_person",
+                "Stopped computer use (Esc).",
+            )));
+        }
+        Ok(reply.envelope)
+    }
+
+    fn now_ms(&self) -> i64 {
+        now_ms()
+    }
+}
+
+/// An input's reply from a pre-classified `DispatchResult` (after `without_unproven_close`,
+/// `verify: true` window diffing, or `confirm_by_tree`).
+fn input_reply_from_result(
+    tool: &str,
+    reply: &Value,
+    result: super::desktop::driver_replies::DispatchResult,
+    window_point: Option<(f64, f64)>,
+) -> AppReply {
     let possible_commit = driver_outcome_safety(Some(tool), reply, None).possible_commit;
     let effect = match result.category {
         DispatchCategory::Refused if !possible_commit => Effect::NotSent,
@@ -7066,6 +8019,13 @@ fn input_reply(tool: &str, reply: &Value, window_point: Option<(f64, f64)>) -> A
     }
 }
 
+/// An input's reply: the driver's verdict as the effect (refused = nothing sent, unverifiable =
+/// unknown, else started), with pointer annotation.
+fn input_reply(tool: &str, reply: &Value, window_point: Option<(f64, f64)>) -> AppReply {
+    let result = driver_result(tool, reply);
+    input_reply_from_result(tool, reply, result, window_point)
+}
+
 /// Retires driver-held snapshots, screenshots, and element tokens after a driver replacement.
 fn retire_driver_reads(bound: &mut BoundWindow) {
     bound.browser_surface.clear();
@@ -7095,17 +8055,49 @@ fn category_name(category: DispatchCategory) -> &'static str {
 }
 
 impl CuaAppEngine {
+    /// Finishes and removes a cell's [CellWindowTracker], querying `list_windows` within the
+    /// remaining cell deadline unless `skip_end_read` is set (`DF-205`).
+    pub async fn finish_cell_windows(
+        &self,
+        thread: &ThreadId,
+        cell_id: &str,
+        skip_end_read: bool,
+        cell_deadline_ms: Option<i64>,
+    ) -> Result<CellWindowsOutcome, AppError> {
+        let mut inner = self.inner.lock().await;
+        let tracker = inner
+            .cell_trackers
+            .remove(&(thread.clone(), cell_id.to_owned()));
+        let Some(tracker) = tracker else {
+            return Ok(CellWindowsOutcome::default());
+        };
+        if skip_end_read {
+            return Ok(tracker.finish(None));
+        }
+        let Some(driver) = inner.driver.as_ref().filter(|d| !d.is_connection_lost()) else {
+            return Ok(tracker.finish(None));
+        };
+        let via = DriverEvidenceVia {
+            engine: self,
+            driver,
+        };
+        finish_cell_tracker(&via, Some(&tracker), false, cell_deadline_ms)
+            .await
+            .map_err(|e| app_error(&e))
+    }
+
     async fn call_inner(
         &self,
         ctx: AppCallCtx,
         method: AppMethod,
         args: Value,
     ) -> Result<AppReply, AppError> {
-        let grouped = args
-            .get("batch")
-            .and_then(|b| b.get("size"))
-            .and_then(Value::as_u64)
-            .is_some_and(|n| n > 1);
+        let batch_info = args.get("batch").and_then(|b| {
+            let size = b.get("size")?.as_u64()?;
+            let index = b.get("index").and_then(Value::as_u64).unwrap_or(0);
+            Some((index, size))
+        });
+        let grouped = batch_info.is_some_and(|(_, size)| size > 1);
         // A grouped input's cell marker (batch: {index, size}) is for the cell's group admission
         // only; v1 strips it before any desktop call (DesktopInputPlan.ts:56 desktopCallArgs) and
         // the pinned driver refuses unknown arguments.
@@ -7205,6 +8197,7 @@ impl CuaAppEngine {
             ));
         };
         let inner = &mut *inner_guard;
+        inner.last_driver_resolve_ms = None;
         // Re-check after waiting for grants / acquiring inner lock so toggling Computer Use off
         // or pressing Esc mid-flight still fails closed immediately.
         if self.desk.plan_mode(&ctx.thread).await {
@@ -7292,15 +8285,46 @@ impl CuaAppEngine {
         if inner.unconfirmed_stop_fence {
             return Err(Self::driver_stop_unconfirmed_error());
         }
-        if grouped
-            && (method == AppMethod::InvokeMenu
-                || method == AppMethod::SelectText
-                || method == AppMethod::Hover
-                || input_tool(method).is_some())
-            && let Ok(bound) = Self::bound_window(inner, &ctx)
-            && let Some(error) = super::desktop::browser_surface::group_refusal(bound)
-        {
-            return Err(error);
+        if grouped {
+            let group_tool = match method {
+                AppMethod::InvokeMenu => Some("invoke_menu"),
+                AppMethod::SelectText => Some("select_text"),
+                AppMethod::Hover => Some("move_cursor"),
+                other => input_tool(other),
+            };
+            let preflighted = inner.preflighted_browser_groups.remove(&(
+                ctx.thread.clone(),
+                ctx.cell_id.clone(),
+                ctx.call_id,
+            ));
+            if !preflighted
+                && let Some(tool_name) = group_tool
+                && let Ok(_) = Self::bound_window(inner, &ctx)
+                && let Some(key) = Self::bound_key(&ctx)
+                && let Some(bound) = inner.bound.get(&key)
+            {
+                let empty = Map::new();
+                let args_map = args.as_object().unwrap_or(&empty);
+                let obs = inner.observations.get(&ctx.thread);
+                let resolve = |el: &Map<String, Value>, b: &BoundWindow| -> Option<String> {
+                    let text = |k: &str| el.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+                    let element = super::desktop::observations::ElementRef {
+                        id: text("id"),
+                        target_id: text("targetId"),
+                        observation_id: text("observationId"),
+                        surface_generation: el.get("surfaceGeneration").and_then(Value::as_u64)?,
+                    };
+                    if element.target_id != b.target_id || element.surface_generation != b.epoch {
+                        return None;
+                    }
+                    obs?.index.resolve_element(&element).map(str::to_owned)
+                };
+                if let Some(error) = super::desktop::browser_surface::group_refusal_for(
+                    bound, tool_name, args_map, &resolve,
+                ) {
+                    return Err(error);
+                }
+            }
         }
         let _in_flight = InFlightGuard::enter(
             &self.in_flight_calls,
@@ -7351,7 +8375,8 @@ impl CuaAppEngine {
                 image: None,
             });
         }
-        let already_paused_or_stopped = self.is_emergency_stopped() || self.pause().is_paused();
+        let already_paused_or_stopped =
+            self.is_emergency_stopped() || self.pause().is_paused() || self.is_stop_fenced();
         let _cursor_guard = if already_paused_or_stopped {
             None
         } else {
@@ -7416,12 +8441,15 @@ impl CuaAppEngine {
             AppMethod::Screenshot => self.observe(inner, &ctx, &args, true).await,
             AppMethod::EndForeground | AppMethod::WaitFor => unreachable!("handled above"),
             AppMethod::ListMenuBarExtras => self.list_menu_bar_extras(inner, &ctx, &args).await,
-            AppMethod::Hover => self.input(inner, &ctx, "move_cursor", &args).await,
+            AppMethod::Hover => {
+                self.input(inner, &ctx, "move_cursor", &args, batch_info)
+                    .await
+            }
             AppMethod::InvokeMenu => self.invoke_menu(inner, &ctx, &args).await,
             AppMethod::LaunchApp => self.launch(inner, &ctx, &args).await,
             AppMethod::SelectText => self.select_text(inner, &ctx, &args).await,
             other => match input_tool(other) {
-                Some(tool) => self.input(inner, &ctx, tool, &args).await,
+                Some(tool) => self.input(inner, &ctx, tool, &args, batch_info).await,
                 None => Err(not_sent(
                     "unsupported",
                     "This app method is not available in this build yet.",
@@ -7429,6 +8457,77 @@ impl CuaAppEngine {
                 )),
             },
         }
+    }
+
+    /// Resolves host-trusted `(bundle_or_app_id, window_id)` for audit attribution without
+    /// reading untrusted caller arguments (`args`) or copying arbitrary free-form text.
+    fn resolve_audit_target(
+        &self,
+        ctx: &AppCallCtx,
+        reply: Option<&AppReply>,
+    ) -> (Option<String>, Option<u64>) {
+        let mut bundle: Option<String> = None;
+        let mut window: Option<u64> = ctx.binding.map(|b| b.window_id).filter(|w| *w > 0);
+        let reply_binding = reply.and_then(|r| r.value.get("binding"));
+        let reply_window = reply_binding
+            .and_then(|b| b.get("windowId").or_else(|| b.get("window_id")))
+            .and_then(Value::as_u64)
+            .filter(|w| *w > 0);
+        let reply_pid = reply_binding
+            .and_then(|b| b.get("pid"))
+            .and_then(Value::as_u64)
+            .filter(|p| *p > 0);
+        let effective_pid_window: Option<(u64, u64)> = ctx
+            .binding
+            .and_then(|b| u64::try_from(b.pid).ok().map(|p| (p, b.window_id)))
+            .or_else(|| reply_pid.zip(reply_window));
+
+        if let Ok(inner) = self.inner.try_lock() {
+            if let Some(key) = Self::bound_key(ctx)
+                && let Some(bound) = inner.bound.get(&key)
+            {
+                bundle = bound
+                    .bundle_id
+                    .clone()
+                    .or_else(|| Some(bound.app_id.clone()));
+                window = window.or(Some(bound.window_id));
+            }
+            if bundle.is_none()
+                && let Some((pid, wid)) = effective_pid_window
+                && let Some((app_id, bundle_id)) =
+                    inner.bindings.get(&(ctx.thread.clone(), pid, wid))
+            {
+                bundle = bundle_id.clone().or_else(|| Some(app_id.clone()));
+            }
+        }
+        if bundle.is_none()
+            && let Some((pid, wid)) = effective_pid_window
+            && let Ok(pid32) = u32::try_from(pid)
+        {
+            let map = self.live_targets.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entries) = map.get(&ctx.thread)
+                && let Some(info) = entries
+                    .iter()
+                    .find(|e| e.pid == pid32 && e.window_id == wid)
+            {
+                bundle = info.bundle_id.clone().or_else(|| Some(info.app_id.clone()));
+            }
+        }
+        if window.is_none() {
+            window = reply_window;
+        }
+        if bundle.is_none() {
+            bundle = reply_binding
+                .and_then(|b| {
+                    b.get("bundleId")
+                        .or_else(|| b.get("bundle_id"))
+                        .or_else(|| b.get("appId"))
+                        .or_else(|| b.get("app_id"))
+                        .and_then(Value::as_str)
+                })
+                .map(str::to_owned);
+        }
+        (bundle, window)
     }
 
     fn record_live_target(&self, info: super::live_frames::LiveTargetInfo) {
@@ -7808,10 +8907,10 @@ impl super::live_control::DesktopLiveControlProvider for EngineDesktopLiveContro
                 "Sensitive content is hidden in live view.",
             ));
         }
-        if !cfg!(test) && !super::status::serves() {
+        if !cfg!(test) && !super::status::serves() && !engine.has_configured_driver() {
             return Err(LiveViewControlError::new(
                 "not_supported",
-                "Desktop computer-use interactive control is currently supported on macOS only.",
+                "No desktop computer-use driver is configured on this machine.",
             ));
         }
         let run_active = engine.desk.run_active(thread_id).await
@@ -8148,6 +9247,7 @@ impl super::live_control::DesktopLiveControlProvider for EngineDesktopLiveContro
         let forwarded = with_cursor_session(args);
         let reply = driver.call_envelope(tool, forwarded, deadline).await;
         drop(span);
+        let person_stopped = engine.dispatch_embedded_daemon_signals(&inner, &reply.envelope);
 
         if is_driver_connection_lost(&reply.envelope)
             || inner
@@ -8156,9 +9256,21 @@ impl super::live_control::DesktopLiveControlProvider for EngineDesktopLiveContro
                 .is_some_and(CuaDriver::is_connection_lost)
         {
             engine.handle_driver_drop_locked(&mut inner).await;
+            if person_stopped || engine.is_emergency_stopped() {
+                return Err(LiveViewControlError::new(
+                    "stopped",
+                    "Computer use is stopped.",
+                ));
+            }
             return Err(LiveViewControlError::new(
                 "not_available",
                 "Computer use driver disconnected.",
+            ));
+        }
+        if person_stopped || engine.is_emergency_stopped() {
+            return Err(LiveViewControlError::new(
+                "stopped",
+                "Computer use is stopped.",
             ));
         }
         if is_driver_call_timed_out(&reply.envelope)
@@ -8273,6 +9385,62 @@ impl super::live_control::DesktopLiveControlProvider for EngineDesktopLiveContro
     }
 }
 
+fn is_valid_driver_executable(path: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Evaluates cross-OS (non-macOS) readiness from the resolved executable path and live
+/// `permissions::probe_platform_preflight` diagnostics, failing closed on missing/invalid
+/// executables or any blocking preflight condition.
+fn evaluate_non_macos_readiness(
+    executable: Option<&std::path::Path>,
+    preflight: &super::permissions::PlatformPreflightDiagnostics,
+) -> AppReadiness {
+    let Some(exe) = executable else {
+        return AppReadiness::NotReady {
+            code: "computer_use_driver_missing",
+            next_step: "Install a GOAT 2 build that includes computer use.",
+        };
+    };
+    if !is_valid_driver_executable(exe) {
+        return AppReadiness::NotReady {
+            code: "computer_use_driver_missing",
+            next_step: "Install a GOAT 2 build that includes computer use.",
+        };
+    }
+    if preflight.has_blocking() {
+        let missing_uia = preflight
+            .blocking_issues
+            .iter()
+            .any(|issue| issue.contains("cua-driver-uia.exe"));
+        return if missing_uia {
+            AppReadiness::NotReady {
+                code: "computer_use_driver_missing",
+                next_step: "Reinstall a complete GOAT 2 build so the Windows UI Automation helper sits beside the driver, then make a new request.",
+            }
+        } else {
+            AppReadiness::NotReady {
+                code: "computer_use_unavailable",
+                next_step: "Start GOAT 2 inside an interactive desktop session with display access configured, then make a new request.",
+            }
+        };
+    }
+    AppReadiness::Ready
+}
+
 #[async_trait]
 impl AppEngine for CuaAppEngine {
     async fn is_plan_mode(&self, thread: &ThreadId) -> bool {
@@ -8299,16 +9467,60 @@ impl AppEngine for CuaAppEngine {
             };
         }
         if !super::status::serves() {
-            return AppReadiness::NotReady {
-                code: "computer_use_unavailable",
-                next_step: "Computer use runs on macOS for now.",
+            let cached_ready = self.ready.lock().expect("ready cache").clone();
+            if let Some((at, ready)) = cached_ready.as_ref()
+                && at.elapsed() < READY_FOR
+            {
+                return ready.clone();
+            }
+            let (probe, _diagnostic) = self.resolve_probe().await;
+            let configured = probe.or_else(|| self.launch.clone());
+            let exe = configured.as_ref().map(|c| c.executable.clone());
+            let preflight = if exe.as_deref().is_some_and(is_valid_driver_executable) {
+                let exe_for_probe = exe.clone();
+                match tokio::task::spawn_blocking(move || {
+                    super::permissions::probe_platform_preflight(exe_for_probe.as_deref(), None)
+                })
+                .await
+                {
+                    Ok(diag) => diag,
+                    Err(_) => {
+                        let mut failed =
+                            super::permissions::PlatformPreflightDiagnostics::default();
+                        failed
+                            .blocking_issues
+                            .push("Platform preflight probe task failed.".to_owned());
+                        failed
+                    }
+                }
+            } else {
+                super::permissions::PlatformPreflightDiagnostics::default()
             };
-        }
-        if let Some((at, ready)) = self.ready.lock().expect("ready cache").clone()
-            && at.elapsed() < READY_FOR
-        {
+            let ready = evaluate_non_macos_readiness(exe.as_deref(), &preflight);
+            if ready == AppReadiness::Ready {
+                let escape_avail = self
+                    .escape_tap_available
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    || Self::host_escape_tap_available();
+                self.update_escape_tap_available(escape_avail);
+                self.grants_missing
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                if self.is_stop_fenced() {
+                    self.confirm_driver_recovery().await;
+                }
+            }
+            *self.ready.lock().expect("ready cache") =
+                Some((std::time::Instant::now(), ready.clone()));
             return ready;
         }
+        let cached_ready = self.ready.lock().expect("ready cache").clone();
+        if let Some((at, ready)) = cached_ready.as_ref()
+            && at.elapsed() < READY_FOR
+        {
+            return ready.clone();
+        }
+        // Always re-probe TCC grants once `READY_FOR` expires (never bypass indefinitely while a
+        // driver is running) so mid-session TCC revocation is caught promptly.
         let (probe, diagnostic) = self.resolve_probe().await;
         if probe.is_none() && self.launch.is_none() {
             return AppReadiness::NotReady {
@@ -8328,7 +9540,7 @@ impl AppEngine for CuaAppEngine {
         } else {
             probed
                 .input_monitoring
-                .unwrap_or_else(super::permissions::input_monitoring_granted)
+                .unwrap_or_else(Self::host_escape_tap_available)
         };
         self.update_escape_tap_available(escape_avail);
         let answer = probed.permissions;
@@ -8379,7 +9591,7 @@ impl AppEngine for CuaAppEngine {
         method: AppMethod,
         args: Value,
     ) -> Result<AppReply, AppError> {
-        let started = std::time::Instant::now();
+        let (pre_bundle, pre_window) = self.resolve_audit_target(&ctx, None);
         let attempt = super::audit_log::Record::new(&ctx, method, None, false, None);
         let desk = self.desk.clone();
         let attempt_res = tokio::task::spawn_blocking(move || desk.audit(&attempt))
@@ -8401,32 +9613,72 @@ impl AppEngine for CuaAppEngine {
                 ));
             }
         }
-        let result = self.call_inner(ctx.clone(), method, args).await;
+        // Measure action duration starting after the pre-audit write completes, and separate any
+        // cold driver resolve/startup latency recorded inside `driver()`.
+        let action_started = std::time::Instant::now();
+        let result = self.call_inner(ctx.clone(), method, args.clone()).await;
+        let resolve_ms = self
+            .inner
+            .try_lock()
+            .ok()
+            .and_then(|mut inner| inner.last_driver_resolve_ms.take());
         let effect = match &result {
             Ok(reply) => reply.effect,
             Err(error) => error.effect(),
+        };
+        let is_ok_unknown = matches!(&result, Ok(reply) if reply.effect == Effect::Unknown);
+        let action_elapsed_ms = action_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        let duration_ms = match resolve_ms {
+            Some(r) => action_elapsed_ms.saturating_sub(r),
+            None => action_elapsed_ms,
         };
         let mut terminal = super::audit_log::Record::new(
             &ctx,
             method,
             Some(effect),
             result.is_ok(),
-            Some(started.elapsed().as_millis().min(u64::MAX as u128) as u64),
+            Some(duration_ms),
         );
-        // Only successful calls may name a target, and only from the engine's resolved binding.
-        // Attempts and every refused/unknown outcome keep window and bundle empty.
-        if result.is_ok()
-            && let Some(key) = Self::bound_key(&ctx)
-            && let Ok(inner) = self.inner.try_lock()
-        {
-            terminal.set_bundle(
-                inner
-                    .bound
-                    .get(&key)
-                    .and_then(|bound| bound.bundle_id.as_deref()),
-            );
+        if let Some(r) = resolve_ms {
+            terminal.set_resolve_ms(Some(r));
         }
-        terminal.classify(result.as_ref().err());
+        // Attempts and `Ok(Effect::Unknown)` stay privacy-clean without target identifiers;
+        // every other terminal record (including ALL refusals and errors) carries resolved target
+        // `bundle` and `window` (`DF-805`).
+        if !is_ok_unknown {
+            let (post_bundle, post_window) = self.resolve_audit_target(&ctx, result.as_ref().ok());
+            terminal.set_window(post_window.or(pre_window));
+            terminal.set_bundle(post_bundle.or(pre_bundle).as_deref());
+        }
+        match &result {
+            Ok(reply) => {
+                let category = reply.value.get("category").and_then(Value::as_str);
+                let refusal_obj = reply.value.get("refusal").and_then(Value::as_object);
+                if category == Some("refused")
+                    && refusal_obj
+                        .and_then(|r| r.get("recoverable"))
+                        .and_then(Value::as_bool)
+                        == Some(true)
+                {
+                    let code = refusal_obj
+                        .and_then(|r| r.get("code"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("driver_refused");
+                    let raw_code = refusal_obj
+                        .and_then(|r| r.get("refusalCode"))
+                        .and_then(Value::as_str);
+                    terminal.mark_refused_recoverable(code, raw_code);
+                } else {
+                    if category == Some("confirmed") && reply.effect == Effect::Started {
+                        terminal.mark_completed();
+                    }
+                    terminal.classify(None);
+                }
+            }
+            Err(error) => {
+                terminal.classify(Some(error));
+            }
+        }
         let desk = self.desk.clone();
         let terminal_res = tokio::task::spawn_blocking(move || desk.audit(&terminal))
             .await
@@ -8472,17 +9724,66 @@ impl AppEngine for CuaAppEngine {
         };
         let inner = &mut *inner_guard;
 
-        // First check browser surface group refusal on any bound desktop target in this batch.
-        for (idx, (ctx, method, _)) in calls.iter().enumerate() {
-            let is_group_guarded = matches!(
-                method,
-                AppMethod::InvokeMenu | AppMethod::SelectText | AppMethod::Hover
-            ) || input_tool(*method).is_some();
-            if is_group_guarded
-                && let Ok(bound) = Self::bound_window(inner, ctx)
-                && let Some(err) = super::desktop::browser_surface::group_refusal(bound)
+        let strict_guards = self.strict_input_guards();
+        // First ensure each bound window exists and sync its `strict_input_guards` policy, then
+        // inspect ALL browser-surface batch members atomically (`DF-410`, `DF-411`).
+        let mut stripped_batch_args: Vec<(usize, &'static str, Map<String, Value>)> =
+            Vec::with_capacity(calls.len());
+        let empty_map = Map::new();
+        for (idx, (ctx, method, raw_args)) in calls.iter().enumerate() {
+            let tool_name = match method {
+                AppMethod::InvokeMenu => "invoke_menu",
+                AppMethod::SelectText => "select_text",
+                AppMethod::Hover => "move_cursor",
+                other => match input_tool(*other) {
+                    Some(t) => t,
+                    None => continue,
+                },
+            };
+            if let Ok(bound) = Self::bound_window(inner, ctx) {
+                bound.apply_input_guard_policy(Some(strict_guards));
+            }
+            let mut args_map = raw_args
+                .as_object()
+                .cloned()
+                .unwrap_or_else(|| empty_map.clone());
+            args_map.remove("batch");
+            args_map.remove("targetRef");
+            stripped_batch_args.push((idx, tool_name, args_map));
+        }
+        {
+            let batch_members: Vec<(usize, Option<&BoundWindow>, &str, &Map<String, Value>)> =
+                stripped_batch_args
+                    .iter()
+                    .map(|(idx, tool_name, args_map)| {
+                        let bound =
+                            Self::bound_key(&calls[*idx].0).and_then(|k| inner.bound.get(&k));
+                        (*idx, bound, *tool_name, args_map)
+                    })
+                    .collect();
+            let resolve_batch =
+                |idx: usize, el: &Map<String, Value>, b: &BoundWindow| -> Option<String> {
+                    let text = |k: &str| el.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+                    let element = super::desktop::observations::ElementRef {
+                        id: text("id"),
+                        target_id: text("targetId"),
+                        observation_id: text("observationId"),
+                        surface_generation: el.get("surfaceGeneration").and_then(Value::as_u64)?,
+                    };
+                    if element.target_id != b.target_id || element.surface_generation != b.epoch {
+                        return None;
+                    }
+                    inner
+                        .observations
+                        .get(&calls[idx].0.thread)?
+                        .index
+                        .resolve_element(&element)
+                        .map(str::to_owned)
+                };
+            if let Some((idx, err)) =
+                super::desktop::browser_surface::group_refusal_batch(&batch_members, &resolve_batch)
             {
-                let halted = ctx.call_id;
+                let halted = calls[idx].0.call_id;
                 return Some(
                     calls
                         .iter()
@@ -8515,26 +9816,22 @@ impl AppEngine for CuaAppEngine {
             strict_input_guards: Option<bool>,
         }
 
-        let empty_map = Map::new();
         let mut prepared: Vec<Result<PreparedBatchMember, (u64, ScreenRunError)>> =
             Vec::with_capacity(calls.len());
         let mut target_pids: Vec<(u64, i64)> = Vec::new();
-        for (ctx, method, raw_args) in calls {
-            let tool_name = match method {
-                AppMethod::InvokeMenu => "invoke_menu",
-                AppMethod::SelectText => "select_text",
-                AppMethod::Hover => "move_cursor",
-                other => match input_tool(*other) {
-                    Some(t) => t,
-                    None => continue,
-                },
+        for (idx, tool_name, raw_args_map) in &stripped_batch_args {
+            let (ctx, _, _) = &calls[*idx];
+            let mut args_map = match normalize_input_forwarding(tool_name, raw_args_map) {
+                Ok((norm, _)) => norm,
+                Err(err) => {
+                    prepared.push(Err((ctx.call_id, *err)));
+                    continue;
+                }
             };
-            let mut args_map = raw_args
-                .as_object()
-                .cloned()
-                .unwrap_or_else(|| empty_map.clone());
-            args_map.remove("batch");
-            args_map.remove("targetRef");
+            // `normalize_input_forwarding` already validated `holdMs` for `driver_versions_for_input`.
+            if *tool_name == "press_key" {
+                args_map.remove("holdMs");
+            }
             let key = Self::bound_key(ctx);
             let bound = key.as_ref().and_then(|k| inner.bound.get(k));
             let obs = inner.observations.get(&ctx.thread);
@@ -8617,36 +9914,73 @@ impl AppEngine for CuaAppEngine {
             );
         }
 
-        // Seed batch window baseline when a driver is active (wires `seed_batch_baseline`).
-        if let Some(driver) = inner.driver.as_ref()
-            && !driver.is_connection_lost()
+        // Mark all preflighted browser-group calls so `call_inner` does not re-refuse verified
+        // native browser dialog batches one-by-one (`DF-410`).
+        if inner.preflighted_browser_groups.len() >= 1024 {
+            inner.preflighted_browser_groups.clear();
+        }
+        for (ctx, _, _) in calls {
+            inner.preflighted_browser_groups.insert((
+                ctx.thread.clone(),
+                ctx.cell_id.clone(),
+                ctx.call_id,
+            ));
+        }
+
+        // Seed and persist the cell's `CellWindowTracker` baseline when a driver is active.
+        if let Some((first_ctx, _, _)) = calls.first()
+            && inner
+                .driver
+                .as_ref()
+                .is_some_and(|d| !d.is_connection_lost())
         {
-            struct BatchEvidenceVia<'a> {
-                driver: &'a CuaDriver,
+            let tracker_key = (first_ctx.thread.clone(), first_ctx.cell_id.clone());
+            if inner.cell_trackers.len() >= 256 && !inner.cell_trackers.contains_key(&tracker_key) {
+                inner.cell_trackers.clear();
             }
-            #[async_trait]
-            impl EvidenceDriver for BatchEvidenceVia<'_> {
-                async fn list_windows(
-                    &self,
-                    pid: u64,
-                    deadline_ms: i64,
-                ) -> Result<Value, Box<ScreenRunError>> {
-                    let reply = self
-                        .driver
-                        .call_envelope("list_windows", json!({"pid": pid}), instant_of(deadline_ms))
-                        .await;
-                    Ok(reply.envelope)
+            let pid_baselines: Vec<(u64, i64, bool, Option<Vec<WindowEntry>>)> = target_pids
+                .into_iter()
+                .map(|(pid, dl_ms)| {
+                    let cached = inner
+                        .bound_windows_cache
+                        .get(&(first_ctx.thread.clone(), pid));
+                    let bound_in_cell = cached.is_some_and(|(cell, _)| cell == &first_ctx.cell_id);
+                    let windows = cached.map(|(_, w)| w.clone());
+                    (pid, dl_ms, bound_in_cell, windows)
+                })
+                .collect();
+            let Inner {
+                driver,
+                cell_trackers,
+                ..
+            } = inner;
+            if let Some(driver) = driver.as_ref() {
+                let via = DriverEvidenceVia {
+                    engine: self,
+                    driver,
+                };
+                let tracker = cell_trackers.entry(tracker_key).or_default();
+                for (pid, dl_ms, bound_in_cell, windows) in pid_baselines {
+                    let _ = seed_batch_baseline(
+                        &via,
+                        tracker,
+                        pid,
+                        true,
+                        bound_in_cell,
+                        windows.as_deref(),
+                        dl_ms,
+                        1500,
+                    )
+                    .await;
+                    if self.is_emergency_stopped() {
+                        return Some(
+                            calls
+                                .iter()
+                                .map(|(c, _, _)| (c.call_id, Self::emergency_stopped_error()))
+                                .collect(),
+                        );
+                    }
                 }
-                fn now_ms(&self) -> i64 {
-                    now_ms()
-                }
-            }
-            let via = BatchEvidenceVia { driver };
-            let mut tracker = CellWindowTracker::default();
-            for (pid, dl_ms) in target_pids {
-                let _ =
-                    seed_batch_baseline(&via, &mut tracker, pid, true, false, None, dl_ms, 1500)
-                        .await;
             }
         }
         None
@@ -9110,8 +10444,136 @@ read line
         assert!(records[2]["window"].is_null());
         assert!(records[2]["bundle"].is_null());
         assert_eq!(records[3]["refusal"], "computer_use_emergency_stopped");
-        assert!(records[3]["window"].is_null());
-        assert!(records[3]["bundle"].is_null());
+        assert_eq!(records[3]["window"], 7);
+        assert_eq!(records[3]["bundle"], "com.apple.TextEdit");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn audit_attributes_recoverable_refusals_confirmed_writes_and_unknown_privacy() {
+        let dir = tempfile::Builder::new()
+            .prefix("cua-audit-df805-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let extra = r#"
+        if name == "get_window_state":
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
+                "pid":42,"window_id":7,"window_title":"Doc",
+                "window_bounds":{"x":0,"y":0,"width":400,"height":300},
+                "tree_markdown":"- [0] AXWindow \"Doc\"\n  - [1] AXButton \"Save\"\n  - [2] AXButton \"Blocked\"\n  - [3] AXButton \"Unknown\"",
+                "elements_complete":True,"snapshot_id":"snap-audit",
+                "elements":[
+                    {"element_index":0,"element_token":"t0","role":"AXWindow","label":"Doc","frame":{"x":0,"y":0,"w":400,"h":300}},
+                    {"element_index":1,"element_token":"t1","parent_index":0,"role":"AXButton","label":"Save","actions":["AXPress"],"frame":{"x":10,"y":10,"w":50,"h":20}},
+                    {"element_index":2,"element_token":"t2","parent_index":0,"role":"AXButton","label":"Blocked","actions":["AXPress"],"frame":{"x":70,"y":10,"w":50,"h":20}},
+                    {"element_index":3,"element_token":"t3","parent_index":0,"role":"AXButton","label":"Unknown","actions":["AXPress"],"frame":{"x":130,"y":10,"w":50,"h":20}}
+                ]
+            })})
+            handled = True
+        elif name == "click":
+            tok = args.get("element_token")
+            if tok == "t1":
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed"})})
+                handled = True
+            elif tok == "t2":
+                send({"jsonrpc":"2.0","id":req_id,"result":err_result({
+                    "effect":"refused",
+                    "code":"target_obstructed"
+                },"button covered")})
+                handled = True
+            elif tok == "t3":
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"unverifiable"})})
+                handled = True
+"#;
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+        let exe = write_fake_mcp_executable(dir.path(), "audit-df805-driver", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+        let engine = CuaAppEngine::new(Some(launch), None, desk.clone());
+        wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            ),
+        )
+        .await
+        .expect("bind");
+        // Cold bind_app must record separated resolve_ms on its terminal audit record.
+        {
+            let recs = desk.audit_records.lock().unwrap();
+            assert!(
+                recs.last().unwrap().get("resolve_ms").is_some(),
+                "cold resolve must separate resolve_ms: {:?}",
+                recs.last()
+            );
+            assert_eq!(recs.last().unwrap()["bundle"], "com.apple.TextEdit");
+            assert_eq!(recs.last().unwrap()["window"], 7);
+        }
+        let obs = engine
+            .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
+            .await
+            .expect("observe");
+        let elements = obs.value["elements"].as_array().unwrap();
+        let ref_of = |idx: u64| elements.iter().find(|e| e["index"] == idx).unwrap()["ref"].clone();
+        desk.audit_records.lock().unwrap().clear();
+
+        // 1. Confirmed write -> outcome == "completed" with bundle & window.
+        let ok = engine
+            .call(
+                bound_ctx(),
+                AppMethod::Click,
+                json!({"elementRef": ref_of(1)}),
+            )
+            .await
+            .expect("confirmed click");
+        assert_eq!(ok.value["category"], "confirmed");
+
+        // 2. Tier 2 pass-through refusal -> outcome == "refused_recoverable", raw_code, bundle & window.
+        let pass = engine
+            .call(
+                bound_ctx(),
+                AppMethod::Click,
+                json!({"elementRef": ref_of(2)}),
+            )
+            .await
+            .expect("recoverable refusal");
+        assert_eq!(pass.value["category"], "refused");
+        assert_eq!(pass.value["refusal"]["recoverable"], true);
+
+        // 3. Ok(Effect::Unknown) -> outcome == "unknown", window: null, bundle: null (privacy).
+        let unk = engine
+            .call(
+                bound_ctx(),
+                AppMethod::Click,
+                json!({"elementRef": ref_of(3)}),
+            )
+            .await
+            .expect("unverifiable click");
+        assert_eq!(unk.effect, Effect::Unknown);
+
+        let recs = desk.audit_records.lock().unwrap();
+        assert_eq!(recs.len(), 6);
+        assert_eq!(recs[1]["outcome"], "completed");
+        assert_eq!(recs[1]["bundle"], "com.apple.TextEdit");
+        assert_eq!(recs[1]["window"], 7);
+
+        assert_eq!(recs[3]["outcome"], "refused_recoverable");
+        assert_eq!(recs[3]["refusal"], "driver_refused");
+        assert_eq!(recs[3]["raw_code"], "target_obstructed");
+        assert_eq!(recs[3]["bundle"], "com.apple.TextEdit");
+        assert_eq!(recs[3]["window"], 7);
+
+        assert_eq!(recs[5]["outcome"], "unknown");
+        assert!(recs[5]["window"].is_null());
+        assert!(recs[5]["bundle"].is_null());
     }
 
     #[cfg(unix)]
@@ -9688,23 +11150,13 @@ read line
     async fn without_a_driver_nothing_is_sent_and_readiness_says_so() {
         let engine = CuaAppEngine::new(None, None, Arc::new(Desk::default()));
         let ready = engine.readiness(&ThreadId::new("t")).await;
-        if cfg!(target_os = "macos") {
-            assert_eq!(
-                ready,
-                AppReadiness::NotReady {
-                    code: "computer_use_driver_missing",
-                    next_step: "Install a GOAT 2 build that includes computer use."
-                }
-            );
-        } else {
-            assert!(matches!(
-                ready,
-                AppReadiness::NotReady {
-                    code: "computer_use_unavailable",
-                    ..
-                }
-            ));
-        }
+        assert_eq!(
+            ready,
+            AppReadiness::NotReady {
+                code: "computer_use_driver_missing",
+                next_step: "Install a GOAT 2 build that includes computer use."
+            }
+        );
         let error = engine
             .call(ctx(None, None), AppMethod::ListApps, json!({}))
             .await
@@ -17486,15 +18938,17 @@ select.select([sys.stdin], [], [], 60)
             send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
                 "pid":42,"window_id":7,"window_title":"Doc",
                 "window_bounds":{"x":0,"y":0,"width":400,"height":300},
-                "tree_markdown":"- [0] AXWindow \"Doc\"",
+                "tree_markdown":"- [0] AXWindow \"Doc\"\n  - [1] AXButton \"Pass\"\n  - [2] AXButton \"Hard\"",
                 "elements_complete":True,"snapshot_id":"snap-w1a",
                 "elements":[
-                    {"element_index":0,"element_token":"t0","role":"AXWindow","label":"Doc","frame":{"x":0,"y":0,"w":400,"h":300}}
+                    {"element_index":0,"element_token":"t0","role":"AXWindow","label":"Doc","frame":{"x":0,"y":0,"w":400,"h":300}},
+                    {"element_index":1,"element_token":"t1","parent_index":0,"role":"AXButton","label":"Pass","actions":["AXPress"],"frame":{"x":10,"y":10,"w":50,"h":20}},
+                    {"element_index":2,"element_token":"t2","parent_index":0,"role":"AXButton","label":"Hard","actions":["AXPress"],"frame":{"x":70,"y":10,"w":50,"h":20}}
                 ]
             })})
             handled = True
         elif name == "click":
-            if args.get("x") == 11:
+            if args.get("element_token") == "t1" or args.get("x") == 11:
                 send({"jsonrpc":"2.0","id":req_id,"result":err_result({
                     "effect":"refused",
                     "code":"future_unknown_code_xyz",
@@ -17502,7 +18956,7 @@ select.select([sys.stdin], [], [], 60)
                     "next_call": {"tool": "get_window_state", "arguments": {"pid": 42}}
                 },"unknown operational refusal")})
                 handled = True
-            elif args.get("x") == 22:
+            elif args.get("element_token") == "t2" or args.get("x") == 22:
                 send({"jsonrpc":"2.0","id":req_id,"result":err_result({
                     "effect":"refused",
                     "code":"accessibility_denied"
@@ -17555,17 +19009,20 @@ select.select([sys.stdin], [], [], 60)
         )
         .await
         .expect("bind");
-        engine
+        let obs = engine
             .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
             .await
             .expect("observe window bounds");
+        let elems = obs.value["elements"].as_array().unwrap();
+        let ref_pass = elems.iter().find(|e| e["index"] == 1).unwrap()["ref"].clone();
+        let ref_hard = elems.iter().find(|e| e["index"] == 2).unwrap()["ref"].clone();
 
         // 1. Tier 2 unknown driver refusal -> non-fatal Ok(AppReply) Pass-Through!
         let pass = engine
             .call(
                 bound_ctx(),
                 AppMethod::Click,
-                json!({"x": 11, "y": 11, "coordinate_space": "window_points"}),
+                json!({"elementRef": ref_pass}),
             )
             .await
             .expect("future_unknown_code_xyz must return non-fatal Pass-Through AppReply");
@@ -17587,7 +19044,7 @@ select.select([sys.stdin], [], [], 60)
             .call(
                 bound_ctx(),
                 AppMethod::Click,
-                json!({"x": 22, "y": 22, "coordinate_space": "window_points"}),
+                json!({"elementRef": ref_hard}),
             )
             .await
             .expect_err("accessibility_denied must Hard-Block");
@@ -17692,11 +19149,7 @@ select.select([sys.stdin], [], [], 60)
         ctx2.call_id = 102;
         let refused_batch = engine
             .preflight_batch(&[
-                (
-                    ctx1,
-                    AppMethod::Click,
-                    json!({"x": 10, "y": 10, "coordinate_space": "window_points"}),
-                ),
+                (ctx1, AppMethod::Click, json!({"elementRef": ref_pass})),
                 (ctx2, AppMethod::PressKey, json!({"key": "ctrl+v"})),
             ])
             .await
@@ -17710,5 +19163,840 @@ select.select([sys.stdin], [], [], 60)
             refused_batch[1].1.detail().map(|d| d.as_str()),
             Some("clipboard_paste_blocked")
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn evidence_pipeline_wires_window_tracker_other_windows_close_guard_confirm_by_tree_and_stale_targets()
+     {
+        let dir = tempfile::Builder::new()
+            .prefix("cua-evidence-df205-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let extra = r#"
+        state_reads = globals().get("_state_reads", 0)
+        win_reads = globals().get("_win_reads", 0)
+        if name == "list_windows":
+            win_reads += 1
+            globals()["_win_reads"] = win_reads
+            # Initial bind sees window 7 and sibling window 8 (for obs.otherWindows).
+            # After click/verify, window 9 opens so CellWindowTracker / verify report it.
+            windows = [
+                {"window_id": 7, "pid": 42, "title": "Doc", "bounds": {"x": 0, "y": 0, "width": 400, "height": 300}, "is_on_screen": True, "layer": 0},
+                {"window_id": 8, "pid": 42, "title": "Inspector", "bounds": {"x": 420, "y": 0, "width": 200, "height": 300}, "is_on_screen": True, "layer": 0}
+            ]
+            auth_ids = [7, 8]
+            if win_reads >= 2:
+                windows.append({"window_id": 9, "pid": 42, "title": "Popup", "bounds": {"x": 100, "y": 100, "width": 240, "height": 180}, "is_on_screen": True, "layer": 0})
+                auth_ids.append(9)
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
+                "enumeration_complete": True,
+                "authoritative_window_ids": auth_ids,
+                "windows": windows
+            })})
+            handled = True
+        elif name == "get_window_state":
+            state_reads += 1
+            globals()["_state_reads"] = state_reads
+            label_after = "Apply" if state_reads == 1 else "Applied"
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
+                "pid":42,"window_id":7,"window_title":"Doc",
+                "window_bounds":{"x":0,"y":0,"width":400,"height":300},
+                "tree_markdown":f"- [0] AXWindow \"Doc\"\n  - [1] AXButton \"{label_after}\"\n  - [2] AXButton \"Close\"",
+                "elements_complete":True,"snapshot_id":f"snap-{state_reads}",
+                "elements":[
+                    {"element_index":0,"element_token":"t0","role":"AXWindow","label":"Doc","frame":{"x":0,"y":0,"w":400,"h":300}},
+                    {"element_index":1,"element_token":"t1","parent_index":0,"role":"AXButton","label":label_after,"actions":["AXPress"],"frame":{"x":10,"y":10,"w":60,"h":24}},
+                    {"element_index":2,"element_token":"t2","parent_index":0,"role":"AXButton","label":"Close","actions":["AXPress"],"frame":{"x":80,"y":10,"w":60,"h":24}}
+                ]
+            })})
+            handled = True
+        elif name == "click":
+            tok = args.get("element_token")
+            if tok == "t1":
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"suspected_noop"})})
+                handled = True
+            elif tok == "t2":
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
+                    "effect":"confirmed",
+                    "hit":{"role":"AXButton","name":"close button"}
+                })})
+                handled = True
+"#;
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+        let exe = write_fake_mcp_executable(dir.path(), "evidence-driver", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+        let engine = CuaAppEngine::new(Some(launch), None, desk.clone());
+
+        let mut bind_c = startup_ctx();
+        bind_c.cell_id = "cell-ev".into();
+        wait_fake_driver_startup(
+            &log,
+            engine.call(
+                bind_c,
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            ),
+        )
+        .await
+        .expect("bind");
+
+        let mut obs_c = bound_ctx();
+        obs_c.cell_id = "cell-ev".into();
+        let obs = engine
+            .call(obs_c, AppMethod::GetWindowState, json!({}))
+            .await
+            .expect("observe");
+        // known_windows from bind populates obs.otherWindows.
+        let other = obs.value["otherWindows"]
+            .as_array()
+            .expect("otherWindows populated from CellWindowTracker/bound_windows");
+        assert_eq!(other.len(), 1);
+        assert_eq!(other[0]["window_id"], 8);
+        assert_eq!(other[0]["title"], "Inspector");
+
+        let elems = obs.value["elements"].as_array().unwrap();
+        let ref_apply = elems.iter().find(|e| e["index"] == 1).unwrap()["ref"].clone();
+        let ref_close = elems.iter().find(|e| e["index"] == 2).unwrap()["ref"].clone();
+
+        // 1. confirm_by_tree promotes suspected_noop -> confirmed when tree changed, and verify: true reports opened window 9.
+        let mut click_c = bound_ctx();
+        click_c.cell_id = "cell-ev".into();
+        click_c.deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        let apply = engine
+            .call(
+                click_c,
+                AppMethod::Click,
+                json!({"elementRef": ref_apply, "verify": true}),
+            )
+            .await
+            .expect("apply click");
+        assert_eq!(apply.value["category"], "confirmed");
+        let evs = apply.value["evidence"].as_array().unwrap();
+        assert!(
+            evs.iter().any(|e| e
+                .as_str()
+                .is_some_and(|s| s.starts_with("observed:tree_changed:"))),
+            "confirm_by_tree evidence missing: {evs:?}"
+        );
+        assert_eq!(apply.value["windows"]["opened"][0]["window_id"], 9);
+
+        // 2. Unverified close button hit is demoted by without_unproven_close to unverifiable.
+        let mut close_c = bound_ctx();
+        close_c.cell_id = "cell-ev".into();
+        let close = engine
+            .call(close_c, AppMethod::Click, json!({"elementRef": ref_close}))
+            .await
+            .expect("close click");
+        assert_eq!(close.value["category"], "unverifiable");
+        assert_eq!(close.effect, Effect::Unknown);
+
+        // 3. finish_cell_windows finishes the cell tracker and reports windowsOpened.
+        let finished = engine
+            .finish_cell_windows(&ThreadId::new("thread-a"), "cell-ev", false, None)
+            .await
+            .expect("finish_cell_windows");
+        assert!(
+            finished
+                .windows_opened
+                .as_ref()
+                .is_some_and(|w| w.iter().any(|x| x["window_id"] == 9)),
+            "expected window 9 in finished cell outcome: {finished:?}"
+        );
+
+        // 4. StaleTargets tracks dropped bindings on turn end and gives stale_reference.
+        engine
+            .on_turn_ended("thread-a", 1, TurnEndReason::Stop)
+            .await;
+        {
+            let inner = engine.inner.lock().await;
+            let step = inner
+                .stale_targets
+                .get(&ThreadId::new("thread-a"))
+                .and_then(|st| st.stale_target_step_for(None, "t1", None))
+                .expect("StaleTargets must record turn_ended drop");
+            assert!(step.contains("earlier turn"), "{step}");
+            assert!(step.contains("com.apple.TextEdit"), "{step}");
+        }
+        // Clear bindings as a new turn would, then verify bound_window consults StaleTargets.
+        engine.inner.lock().await.bindings.clear();
+        let stale_err = engine
+            .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
+            .await
+            .expect_err("stale target must be refused");
+        assert_eq!(stale_err.code(), "stale_reference");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn list_windows_deduplicates_list_apps_and_marks_held_windows() {
+        let dir = tempfile::Builder::new()
+            .prefix("cua-list-dedup-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let extra = r#"
+        if name == "list_apps":
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
+                "apps":[
+                    {"pid": 42, "name": "TextEdit", "bundle_id": "com.apple.TextEdit"},
+                    {"pid": 99, "name": "Notes", "bundle_id": "com.apple.Notes"}
+                ]
+            })})
+            handled = True
+        elif name == "list_windows":
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
+                "windows":[
+                    {"window_id": 7, "pid": 42, "title": "Doc"},
+                    {"window_id": 11, "pid": 99, "title": "Note"}
+                ]
+            })})
+            handled = True
+"#;
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+        let exe = write_fake_mcp_executable(dir.path(), "list-dedup-driver", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let desk = Arc::new(Desk::default());
+        let engine = CuaAppEngine::new(Some(launch), None, desk);
+
+        // Thread "holder" holds a lease on com.apple.TextEdit (different pid 100 so only app-key match finds pid 42!).
+        {
+            let mut inner = engine.inner.lock().await;
+            inner.leases.record_use(
+                &ThreadId::new("holder"),
+                &AppNeed::App {
+                    pid: 100,
+                    window_id: 1,
+                    app: Some("com.apple.TextEdit".into()),
+                },
+                now_ms(),
+            );
+        }
+
+        // First list_apps caches app rows; subsequent list_windows reuses them without a second list_apps RPC.
+        let mut c1 = startup_ctx();
+        c1.thread = ThreadId::new("caller");
+        wait_fake_driver_startup(&log, engine.call(c1, AppMethod::ListApps, json!({})))
+            .await
+            .expect("list_apps");
+
+        let mut c2 = ctx(None, None);
+        c2.thread = ThreadId::new("caller");
+        let win = engine
+            .call(c2, AppMethod::ListWindows, json!({}))
+            .await
+            .expect("list_windows");
+        let rows = win.value["windows"].as_array().unwrap();
+        assert_eq!(
+            rows[0]["inUse"], true,
+            "pid 42 must be marked inUse via app listing"
+        );
+        assert_eq!(rows[0]["holderThreadId"], "holder");
+        assert!(rows[1].get("inUse").is_none());
+        assert!(win.value.get("holdersUnknown").is_none());
+
+        let list_apps_count = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .filter(|line| {
+                serde_json::from_str::<Value>(line)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("tool")
+                            .and_then(Value::as_str)
+                            .map(|s| s == "list_apps")
+                    })
+                    .unwrap_or(false)
+            })
+            .count();
+        assert_eq!(
+            list_apps_count, 1,
+            "list_windows must reuse cached list_apps instead of firing a duplicate RPC"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn escape_tap_transition_restarts_driver_and_person_stop_triggers_during_pending_approval()
+     {
+        let dir = tempfile::Builder::new()
+            .prefix("cua-df705-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, "");
+        let exe = write_fake_mcp_executable(dir.path(), "df705-driver", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let desk = Arc::new(Desk::default());
+        // Leave `desk.answer = None` so `approved()` opens a pending approval and returns `app_needs_approval`.
+        let engine = CuaAppEngine::new(Some(launch), None, desk.clone());
+
+        // On non-macOS, host_escape_tap_available reflects real hook capability (false), not blind true.
+        #[cfg(not(target_os = "macos"))]
+        assert!(
+            !CuaAppEngine::host_escape_tap_available(),
+            "non-macOS host_escape_tap_available must not blindly return true"
+        );
+
+        // Transition false -> true sets restart_driver so the driver rebinds the Esc tap.
+        engine.update_escape_tap_available(false);
+        engine
+            .restart_driver
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        engine.update_escape_tap_available(true);
+        assert!(
+            engine
+                .restart_driver
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "false -> true escape_tap_available transition must arm restart_driver"
+        );
+        // Repeating true -> true does not re-arm restart_driver.
+        engine
+            .restart_driver
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        engine.update_escape_tap_available(true);
+        assert!(
+            !engine
+                .restart_driver
+                .load(std::sync::atomic::Ordering::SeqCst)
+        );
+
+        // Open a pending approval (with no active session or lease yet) and verify personStop triggers emergency stop.
+        let err = engine
+            .call(
+                startup_ctx(),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            )
+            .await
+            .expect_err("unapproved app must ask for approval");
+        assert_eq!(err.code(), "app_needs_approval");
+        assert_eq!(
+            engine
+                .pending_approval_count
+                .load(std::sync::atomic::Ordering::Acquire),
+            1
+        );
+
+        let callbacks = engine.build_driver_callbacks();
+        callbacks
+            .on_emergency_stop
+            .expect("on_emergency_stop callback")(EMERGENCY_STOP_ESC_REASON.to_owned());
+        assert!(
+            engine.is_emergency_stopped(),
+            "personStop must trigger emergency stop while an approval prompt is pending"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn embedded_daemon_wires_emergency_stop_human_input_callbacks_and_cross_os_readiness() {
+        let dir = tempfile::Builder::new()
+            .prefix("cua-emb-cb-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let log = dir.path().join("daemon-calls.jsonl");
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, "");
+        let exe = write_fake_mcp_executable(dir.path(), "emb-cb-driver", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+        let engine = CuaAppEngine::new(Some(launch.clone()), Some(launch), desk.clone())
+            .with_transport_override(DriverTransport::EmbeddedDaemon);
+
+        // Cross-OS readiness must NOT return "macOS for now" when a direct transport is configured.
+        let readiness = engine.readiness(&ThreadId::new("thread-a")).await;
+        if let AppReadiness::NotReady { next_step, .. } = &readiness {
+            assert!(
+                !next_step.contains("macOS for now"),
+                "configured cross-OS transport must not hit macOS-for-now hard-refusal: {readiness:?}"
+            );
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let preflight =
+                super::super::permissions::probe_platform_preflight(Some(&launch.executable), None);
+            if preflight.has_blocking() {
+                assert!(
+                    matches!(readiness, AppReadiness::NotReady { .. }),
+                    "blocking cross-OS preflight must fail closed: {readiness:?}"
+                );
+            } else {
+                assert_eq!(readiness, AppReadiness::Ready);
+            }
+        }
+
+        // Start EmbeddedDaemon via bind_app and verify EmbeddedDaemon callbacks are wired.
+        wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            ),
+        )
+        .await
+        .expect("bind over EmbeddedDaemon");
+        assert_eq!(
+            engine
+                .inner
+                .lock()
+                .await
+                .driver
+                .as_ref()
+                .map(CuaDriver::transport),
+            Some(DriverTransport::EmbeddedDaemon)
+        );
+        // Active session is touched on bind; EmbeddedDaemon emergency-stop callback must trigger immediately.
+        assert!(engine.trigger_embedded_daemon_emergency_stop("person_esc"));
+        assert!(
+            engine.is_emergency_stopped(),
+            "EmbeddedDaemon emergency-stop callback must trigger host-wide emergency stop"
+        );
+        assert!(engine.resume_from_emergency_stop());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn engine_wires_strict_input_guards_hold_ms_and_replace_forwarding() {
+        let dir = tempfile::Builder::new()
+            .prefix("cua-df307-df411-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let extra = r#"
+        if name == "press_key":
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed"})})
+            handled = True
+        elif name == "type_text":
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed"})})
+            handled = True
+"#;
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+        let exe = write_fake_mcp_executable(dir.path(), "df307-driver", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+        let engine = CuaAppEngine::new(Some(launch), None, desk);
+
+        wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            ),
+        )
+        .await
+        .expect("bind");
+
+        // Strict input guards block paste by default; disabling strict_input_guards allows it.
+        let blocked = engine
+            .call(
+                bound_ctx(),
+                AppMethod::PressKey,
+                json!({"key": "v", "modifiers": ["ctrl"]}),
+            )
+            .await
+            .expect_err("strict guards must block ctrl+v");
+        assert_eq!(blocked.code(), "permission_denied");
+
+        engine.set_strict_input_guards(false);
+        engine
+            .call(
+                bound_ctx(),
+                AppMethod::PressKey,
+                json!({"key": "v", "modifiers": ["ctrl"]}),
+            )
+            .await
+            .expect("disabling strict_input_guards allows ctrl+v");
+
+        // holdMs -> duration_ms and type_text replace: true forward cleanly to the driver.
+        engine
+            .call(
+                bound_ctx(),
+                AppMethod::PressKey,
+                json!({"key": "a", "holdMs": 180}),
+            )
+            .await
+            .expect("holdMs forwarded");
+        engine
+            .call(
+                bound_ctx(),
+                AppMethod::TypeText,
+                json!({"text": "replaced", "replace": true}),
+            )
+            .await
+            .expect("replace forwarded");
+
+        let logged: Vec<Value> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .collect();
+        assert!(
+            logged
+                .iter()
+                .any(|e| e["tool"] == "press_key" && e["args"]["duration_ms"] == 180),
+            "expected duration_ms=180 in driver log: {logged:?}"
+        );
+        assert!(
+            logged
+                .iter()
+                .any(|e| e["tool"] == "type_text" && e["args"]["replace"] == true),
+            "expected replace=true in driver log: {logged:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn unbound_refused_call_never_leaks_untrusted_args_bundle_id_into_audit_jsonl() {
+        struct FileAuditDesk {
+            log: std::sync::Mutex<super::super::audit_log::AuditLog>,
+        }
+        #[async_trait]
+        impl ApprovalDesk for FileAuditDesk {
+            async fn ask(&self, _: &ThreadId, _: &RunId, _: &str) -> Result<(), ()> {
+                Ok(())
+            }
+            async fn answer(&self, _: &ThreadId, _: &RunId, _: &str) -> Option<AppAnswer> {
+                None
+            }
+            fn audit(&self, record: &super::super::audit_log::Record) -> std::io::Result<()> {
+                self.log.lock().unwrap().append(record)
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let audit_log = super::super::audit_log::AuditLog::open(dir.path()).unwrap();
+        let desk = Arc::new(FileAuditDesk {
+            log: std::sync::Mutex::new(audit_log),
+        });
+        let engine = CuaAppEngine::new(None, None, desk);
+
+        let err = engine
+            .call(
+                ctx(None, None),
+                AppMethod::BindApp,
+                json!({
+                    "bundle_id": "SECRET-CANARY-123",
+                    "bundleId": "SECRET-CANARY-123",
+                    "app_id": "SECRET-CANARY-123",
+                    "window_id": 999
+                }),
+            )
+            .await
+            .expect_err("unbound call without driver must be refused");
+        assert_eq!(err.code(), "computer_use_driver_missing");
+
+        let audit_path = dir.path().join("computer-audit.jsonl");
+        let raw = std::fs::read_to_string(&audit_path).expect("computer-audit.jsonl exists");
+        assert!(
+            !raw.contains("SECRET-CANARY-123"),
+            "untrusted caller args.bundle_id must NEVER leak into computer-audit.jsonl: {raw}"
+        );
+        for line in raw.lines() {
+            let rec: Value = serde_json::from_str(line).unwrap();
+            assert!(
+                rec["bundle"].is_null(),
+                "unbound refused call must not attribute caller bundle_id: {rec}"
+            );
+            assert!(
+                rec["window"].is_null(),
+                "unbound refused call must not attribute caller window_id: {rec}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_macos_readiness_fails_closed_on_invalid_executable_or_blocking_preflight() {
+        let dir = tempfile::tempdir().unwrap();
+        let clean = super::super::permissions::PlatformPreflightDiagnostics::default();
+
+        // Missing path and directory path both fail closed as driver_missing.
+        assert!(matches!(
+            evaluate_non_macos_readiness(None, &clean),
+            AppReadiness::NotReady {
+                code: "computer_use_driver_missing",
+                ..
+            }
+        ));
+        assert!(matches!(
+            evaluate_non_macos_readiness(Some(&dir.path().join("missing-driver")), &clean),
+            AppReadiness::NotReady {
+                code: "computer_use_driver_missing",
+                ..
+            }
+        ));
+        assert!(matches!(
+            evaluate_non_macos_readiness(Some(dir.path()), &clean),
+            AppReadiness::NotReady {
+                code: "computer_use_driver_missing",
+                ..
+            }
+        ));
+
+        // Non-executable regular file fails closed on Unix.
+        let non_exec = dir.path().join("not-executable");
+        std::fs::write(&non_exec, b"#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(matches!(
+                evaluate_non_macos_readiness(Some(&non_exec), &clean),
+                AppReadiness::NotReady {
+                    code: "computer_use_driver_missing",
+                    ..
+                }
+            ));
+        }
+
+        // Valid executable file with blocking display preflight fails closed as unavailable.
+        let exec = dir.path().join("driver-bin");
+        std::fs::write(&exec, b"#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut no_display = super::super::permissions::PlatformPreflightDiagnostics::default();
+        no_display
+            .blocking_issues
+            .push("No graphical Linux display session detected".into());
+        assert!(matches!(
+            evaluate_non_macos_readiness(Some(&exec), &no_display),
+            AppReadiness::NotReady {
+                code: "computer_use_unavailable",
+                ..
+            }
+        ));
+
+        // Missing Windows sibling UIA helper fails closed as driver_missing.
+        let mut missing_uia = super::super::permissions::PlatformPreflightDiagnostics::default();
+        missing_uia
+            .blocking_issues
+            .push("Missing sibling Windows UI Automation helper cua-driver-uia.exe.".into());
+        assert!(matches!(
+            evaluate_non_macos_readiness(Some(&exec), &missing_uia),
+            AppReadiness::NotReady {
+                code: "computer_use_driver_missing",
+                ..
+            }
+        ));
+
+        // Valid executable + clean preflight is Ready.
+        assert_eq!(
+            evaluate_non_macos_readiness(Some(&exec), &clean),
+            AppReadiness::Ready
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn macos_readiness_reprobes_after_ready_for_expires_even_with_running_driver() {
+        let dir = tempfile::Builder::new()
+            .prefix("cua-macos-reprobe-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let extra = r#"
+        if name == "check_permissions":
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
+                "accessibility": False,
+                "screen_recording": False,
+                "source": {"attribution": "host", "embedded": True, "pid": os.getpid(), "responsible_pid": os.getpid()}
+            })})
+            handled = True
+"#;
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+        let exe = write_fake_mcp_executable(dir.path(), "reprobe-driver", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let desk = Arc::new(Desk::default());
+        let engine = CuaAppEngine::new(Some(launch.clone()), Some(launch), desk);
+
+        // Start a healthy running driver first.
+        wait_fake_driver_startup(
+            &log,
+            engine.call(startup_ctx(), AppMethod::ListApps, json!({})),
+        )
+        .await
+        .expect("start driver");
+        assert!(
+            engine
+                .inner
+                .lock()
+                .await
+                .driver
+                .as_ref()
+                .is_some_and(|d| !d.is_connection_lost()),
+            "driver must be running and healthy"
+        );
+
+        // Seed an expired Ready cache entry (past READY_FOR).
+        let expired = std::time::Instant::now()
+            .checked_sub(READY_FOR + Duration::from_secs(1))
+            .expect("instant subtraction");
+        *engine.ready.lock().unwrap() = Some((expired, AppReadiness::Ready));
+
+        // Readiness MUST re-probe instead of indefinitely reusing cached Ready.
+        let readiness = engine.readiness(&ThreadId::new("thread-a")).await;
+        assert!(
+            matches!(readiness, AppReadiness::NotReady { .. }),
+            "expired READY_FOR on macOS must re-probe TCC grants even with a running driver, got {readiness:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn embedded_daemon_emergency_stop_fails_closed_without_callbacks_and_handles_non_input_person_stop()
+     {
+        let dir = tempfile::Builder::new()
+            .prefix("cua-emb-p14-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let log = dir.path().join("daemon-calls.jsonl");
+        let extra = r#"
+        if name == "list_apps":
+            if os.environ.get("STOP_ON_LIST_APPS") == "1" or os.path.exists(LOG_PATH + ".stop_list"):
+                send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"apps": [], "personStop": "person_esc"})})
+                handled = True
+        elif name == "get_window_state":
+            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({
+                "elements": [],
+                "window": {"window_id": 7, "pid": 42, "title": "Doc"},
+                "personStop": "person_esc"
+            })})
+            handled = True
+"#;
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+        let exe = write_fake_mcp_executable(dir.path(), "emb-p14-driver", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let desk = Arc::new(Desk::default());
+        let engine = CuaAppEngine::new(Some(launch.clone()), Some(launch), desk.clone())
+            .with_transport_override(DriverTransport::EmbeddedDaemon);
+
+        // 1. With embedded_callbacks == None and engine completely idle, trigger returns false.
+        assert!(engine.embedded_callbacks.lock().unwrap().is_none());
+        assert!(!engine.trigger_embedded_daemon_emergency_stop("person_esc"));
+        assert!(!engine.is_emergency_stopped());
+
+        // 2. With embedded_callbacks == None and a pending approval active, emergency stop MUST
+        //    fail closed via stop_handle()!
+        let err = engine
+            .call(
+                startup_ctx(),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            )
+            .await
+            .expect_err("unapproved bind opens pending approval");
+        assert_eq!(err.code(), "app_needs_approval");
+        *engine.embedded_callbacks.lock().unwrap() = None;
+        assert!(
+            engine.trigger_embedded_daemon_emergency_stop("person_esc"),
+            "emergency stop must fail closed via stop_handle() even when embedded_callbacks is None"
+        );
+        assert!(engine.is_emergency_stopped());
+        assert!(engine.resume_from_emergency_stop());
+
+        // 3. Non-send_input EmbeddedDaemon RPCs (list_apps and observe/get_window_state) returning
+        //    personStop in structuredContent with isError == false MUST fail closed and trigger
+        //    host-wide emergency stop!
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+        wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            ),
+        )
+        .await
+        .expect("bind over EmbeddedDaemon");
+
+        // Trigger personStop with isError == false on observe (GetWindowState).
+        let obs_err = engine
+            .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
+            .await
+            .expect_err("observe reply carrying personStop with isError=false must fail closed");
+        assert!(
+            matches!(
+                obs_err.code(),
+                "stopped_by_person" | "computer_use_emergency_stopped"
+            ),
+            "expected stop error code on observe personStop, got {}",
+            obs_err.code()
+        );
+        assert!(
+            engine.is_emergency_stopped(),
+            "observe personStop must activate host-wide emergency stop"
+        );
+        assert!(engine.resume_from_emergency_stop());
+
+        // Trigger personStop with isError == false on list_apps.
+        std::fs::write(format!("{}.stop_list", log.display()), b"1").unwrap();
+        let list_err = engine
+            .call(startup_ctx(), AppMethod::ListApps, json!({}))
+            .await
+            .expect_err("list_apps reply carrying personStop with isError=false must fail closed");
+        assert!(
+            matches!(
+                list_err.code(),
+                "stopped_by_person" | "computer_use_emergency_stopped"
+            ),
+            "expected stop error code on list_apps personStop, got {}",
+            list_err.code()
+        );
+        assert!(
+            engine.is_emergency_stopped(),
+            "list_apps personStop must activate host-wide emergency stop"
+        );
+
+        // Verify driver_error directly treats structuredContent.personStop with isError=false as
+        // a hard stopped_by_person error.
+        let env = json!({
+            "status": "settled",
+            "result": {
+                "isError": false,
+                "structuredContent": {
+                    "apps": [],
+                    "personStop": "person_esc"
+                }
+            }
+        });
+        let derr = driver_error(&env, Some("list_apps"), None)
+            .expect("driver_error must treat personStop with isError=false as hard stop");
+        assert_eq!(derr.code, "stopped_by_person");
     }
 }

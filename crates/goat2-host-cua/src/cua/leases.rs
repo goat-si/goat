@@ -152,11 +152,140 @@ fn foreground(value: &Value, depth: usize) -> bool {
     }
 }
 
-/// v1 requiresForeground(): calls that take the desktop whatever window they name. Batches always
-/// do here: GOAT 2 offers no background-scoped batch yet.
+/// Checks that an optional target object inside a `run_steps` step stays strictly within
+/// `app_scope` (`{ pid, window_id }`) and optional host-resolved `host_app`.
+fn step_object_stays_within_scope(
+    obj: &serde_json::Map<String, Value>,
+    scope_pid: u32,
+    scope_window_id: u64,
+    host_app: Option<&str>,
+) -> bool {
+    if obj.contains_key("scope") {
+        return false;
+    }
+    if let Some(pid_val) = obj.get("pid")
+        && positive(Some(pid_val)) != Some(u64::from(scope_pid))
+    {
+        return false;
+    }
+    if let Some(wid_val) = obj.get("window_id").or_else(|| obj.get("windowId"))
+        && positive(Some(wid_val)) != Some(scope_window_id)
+    {
+        return false;
+    }
+    for key in ["app", "bundle_id", "bundleId", "app_id", "appId"] {
+        if let Some(val) = obj.get(key) {
+            let matches_host = host_app.is_some_and(|h| {
+                val.as_str()
+                    .is_some_and(|s| !s.is_empty() && app_key(s) == app_key(h))
+            });
+            if !matches_host {
+                return false;
+            }
+        }
+    }
+    if let Some(target) = obj.get("target") {
+        let Some(target_obj) = target.as_object() else {
+            return false;
+        };
+        if target_obj.get("kind").and_then(Value::as_str) != Some("window") {
+            return false;
+        }
+        if positive(target_obj.get("pid")) != Some(u64::from(scope_pid)) {
+            return false;
+        }
+        if positive(
+            target_obj
+                .get("window_id")
+                .or_else(|| target_obj.get("windowId")),
+        ) != Some(scope_window_id)
+        {
+            return false;
+        }
+        for key in ["app", "bundle_id", "bundleId", "app_id", "appId"] {
+            if let Some(val) = target_obj.get(key) {
+                let matches_host = host_app.is_some_and(|h| {
+                    val.as_str()
+                        .is_some_and(|s| !s.is_empty() && app_key(s) == app_key(h))
+                });
+                if !matches_host {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// True ONLY when `args["steps"]` is a non-empty array where every step invokes a tool in `READS`
+/// or `WINDOW_MUTATIONS` (no nested `run_steps`/`run_script`, no foreground/pointer-move flags)
+/// and has no target (`pid`/`window_id`/`target`/`scope`/app identifier) outside `app_scope`.
+fn run_steps_within_app_scope(
+    args: &Value,
+    scope_pid: u32,
+    scope_window_id: u64,
+    host_app: Option<&str>,
+) -> bool {
+    let Some(steps) = args.get("steps").and_then(Value::as_array) else {
+        return false;
+    };
+    if steps.is_empty() {
+        return false;
+    }
+    steps.iter().all(|step| {
+        let Some(step_obj) = step.as_object() else {
+            return false;
+        };
+        let Some(tool) = step_obj
+            .get("tool")
+            .or_else(|| step_obj.get("op"))
+            .or_else(|| step_obj.get("action"))
+            .and_then(Value::as_str)
+        else {
+            return false;
+        };
+        if !READS.contains(&tool) && !WINDOW_MUTATIONS.contains(&tool) {
+            return false;
+        }
+        if foreground(step, 0) || super::input_log::moves_pointer(step) {
+            return false;
+        }
+        if !step_object_stays_within_scope(step_obj, scope_pid, scope_window_id, host_app) {
+            return false;
+        }
+        for nested_key in ["args", "arguments"] {
+            if let Some(nested) = step_obj.get(nested_key) {
+                let Some(nested_obj) = nested.as_object() else {
+                    return false;
+                };
+                if super::input_log::moves_pointer(nested)
+                    || !step_object_stays_within_scope(
+                        nested_obj,
+                        scope_pid,
+                        scope_window_id,
+                        host_app,
+                    )
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    })
+}
+
+/// v1 requiresForeground(): calls that take the desktop whatever window they name.
+/// `"run_script"` always requires desktop scope; `"run_steps"` may stay scoped only when a valid
+/// `app_scope` and strictly scoped steps are verified in [need_for].
 fn requires_foreground(tool: &str, args: &Value) -> bool {
     if tool == "move_cursor" {
         return super::input_log::moves_pointer(args);
+    }
+    if tool == "run_script" {
+        return true;
+    }
+    if tool == "run_steps" {
+        return args.get("app_scope").is_none() || foreground(args, 0);
     }
     BATCH_TOOLS.contains(&tool)
         || tool == "bring_to_front"
@@ -170,13 +299,47 @@ fn positive(value: Option<&Value>) -> Option<u64> {
 
 /// What a cua-driver call needs, from its tool and arguments: a port of v1 callResource
 /// (ComputerUseCallReservations.ts:83-101). Reads need nothing; launch, bring-to-front,
-/// foreground delivery, real pointer moves and batches take the desktop; a window input needs
-/// its app only when it names an exact positive pid and window_id, otherwise it takes the
-/// desktop; a malformed target is invalid. `app` is the app key the caller resolved for the pid.
+/// foreground delivery, real pointer moves, `run_script`, and unscoped or cross-target batches
+/// take the desktop; `run_steps` with a valid `app_scope` (`{ pid, window_id }`) and a non-empty
+/// list of strictly in-scope `READS`/`WINDOW_MUTATIONS` steps leases only that app; a window
+/// input needs its app only when it names an exact positive pid and window_id, otherwise it takes
+/// the desktop; a malformed target or `app_scope` is invalid. `app` is the host-resolved app key
+/// for the pid (never read from untrusted caller arguments).
 pub fn need_for(tool: &str, args: &Value, app: Option<&str>) -> AppNeed {
-    let desktop = requires_foreground(tool, args);
-    if BATCH_TOOLS.contains(&tool) {
+    if tool == "run_script" {
         return AppNeed::Every;
+    }
+    let desktop = requires_foreground(tool, args);
+    if tool == "run_steps" {
+        let Some(scope) = args.get("app_scope") else {
+            return AppNeed::Every;
+        };
+        let Some(scope_obj) = scope.as_object() else {
+            return AppNeed::Invalid;
+        };
+        if scope_obj.get("pid").is_some() && positive(scope_obj.get("pid")).is_none() {
+            return AppNeed::Invalid;
+        }
+        if scope_obj.get("window_id").is_some() && positive(scope_obj.get("window_id")).is_none() {
+            return AppNeed::Invalid;
+        }
+        if desktop {
+            return AppNeed::Every;
+        }
+        let Some(pid) = positive(scope_obj.get("pid")).and_then(|p| u32::try_from(p).ok()) else {
+            return AppNeed::Every;
+        };
+        let Some(window_id) = positive(scope_obj.get("window_id")) else {
+            return AppNeed::Every;
+        };
+        if !run_steps_within_app_scope(args, pid, window_id, app) {
+            return AppNeed::Every;
+        }
+        return AppNeed::App {
+            pid,
+            window_id,
+            app: app.map(str::to_owned),
+        };
     }
     if !WINDOW_MUTATIONS.contains(&tool) {
         return if !desktop && READS.contains(&tool) {
@@ -1144,5 +1307,152 @@ mod tests {
             admit(&pause, &leases, &t("a"), &app(7, "x"), 1_000_002),
             Ok(())
         );
+    }
+
+    #[test]
+    fn background_batch_with_app_scope_leases_only_that_app() {
+        let scoped = json!({
+            "app_scope": {"pid": 7, "window_id": 3, "bundle_id": "com.apple.TextEdit"},
+            "steps": [{"tool": "click", "x": 10, "y": 10}]
+        });
+        assert_eq!(
+            need_for("run_steps", &scoped, Some("com.apple.TextEdit")),
+            AppNeed::App {
+                pid: 7,
+                window_id: 3,
+                app: Some("com.apple.TextEdit".into())
+            }
+        );
+        // Thread A holding a lease on TextEdit does not block thread B's background batch on Notes.
+        let mut leases = AppLeases::default();
+        leases.record_use(&t("a"), &app(7, "com.apple.TextEdit"), 1_000);
+        let pause = ScreenPause::default();
+        let other_batch = need_for(
+            "run_steps",
+            &json!({
+                "app_scope": {"pid": 8, "window_id": 9, "bundle_id": "com.apple.Notes"},
+                "steps": [{"tool": "type_text", "text": "hi"}]
+            }),
+            Some("com.apple.Notes"),
+        );
+        assert_eq!(admit(&pause, &leases, &t("b"), &other_batch, 2_000), Ok(()));
+
+        // A foreground step inside app_scope escalates back to AppNeed::Every.
+        let fg_step = json!({
+            "app_scope": {"pid": 7, "window_id": 3},
+            "steps": [{"tool": "bring_to_front"}]
+        });
+        assert_eq!(
+            need_for("run_steps", &fg_step, Some("com.apple.TextEdit")),
+            AppNeed::Every
+        );
+        // Malformed app_scope on run_steps is rejected as Invalid.
+        assert_eq!(
+            need_for(
+                "run_steps",
+                &json!({"app_scope": {"pid": 0, "window_id": 3}, "steps": [{"tool": "click"}]}),
+                None
+            ),
+            AppNeed::Invalid
+        );
+        assert_eq!(
+            need_for(
+                "run_steps",
+                &json!({"app_scope": "bad", "steps": [{"tool": "click"}]}),
+                None
+            ),
+            AppNeed::Invalid
+        );
+
+        // Untrusted app_scope.bundle_id / app_scope.app is never trusted when host-resolved app is None.
+        assert_eq!(
+            need_for(
+                "run_steps",
+                &json!({
+                    "app_scope": {"pid": 7, "window_id": 3, "bundle_id": "com.untrusted.Spoof"},
+                    "steps": [{"tool": "click", "x": 10, "y": 10}]
+                }),
+                None
+            ),
+            AppNeed::App {
+                pid: 7,
+                window_id: 3,
+                app: None
+            }
+        );
+
+        // run_script ALWAYS gets AppNeed::Every, even when app_scope is supplied.
+        assert_eq!(
+            need_for(
+                "run_script",
+                &json!({
+                    "app_scope": {"pid": 7, "window_id": 3, "bundle_id": "com.apple.TextEdit"},
+                    "steps": [{"tool": "click", "x": 10, "y": 10}]
+                }),
+                Some("com.apple.TextEdit")
+            ),
+            AppNeed::Every
+        );
+        assert_eq!(
+            need_for("run_script", &json!({"app_scope": "bad"}), None),
+            AppNeed::Every
+        );
+
+        // Empty or missing steps escalates to AppNeed::Every.
+        assert_eq!(
+            need_for(
+                "run_steps",
+                &json!({"app_scope": {"pid": 7, "window_id": 3}, "steps": []}),
+                Some("com.apple.TextEdit")
+            ),
+            AppNeed::Every
+        );
+        assert_eq!(
+            need_for(
+                "run_steps",
+                &json!({"app_scope": {"pid": 7, "window_id": 3}}),
+                Some("com.apple.TextEdit")
+            ),
+            AppNeed::Every
+        );
+
+        // Cross-target steps (different pid/window_id, nested target, desktop target, nested batch,
+        // or pointer move) escalate to AppNeed::Every.
+        for escaping in [
+            json!({
+                "app_scope": {"pid": 7, "window_id": 3},
+                "steps": [{"tool": "click", "pid": 8, "window_id": 3}]
+            }),
+            json!({
+                "app_scope": {"pid": 7, "window_id": 3},
+                "steps": [{"tool": "click", "args": {"pid": 7, "window_id": 99}}]
+            }),
+            json!({
+                "app_scope": {"pid": 7, "window_id": 3},
+                "steps": [{"tool": "click", "target": {"kind": "window", "pid": 8, "window_id": 3}}]
+            }),
+            json!({
+                "app_scope": {"pid": 7, "window_id": 3},
+                "steps": [{"tool": "click", "target": {"kind": "desktop", "display_id": "primary"}}]
+            }),
+            json!({
+                "app_scope": {"pid": 7, "window_id": 3},
+                "steps": [{"tool": "run_steps", "steps": [{"tool": "click"}]}]
+            }),
+            json!({
+                "app_scope": {"pid": 7, "window_id": 3},
+                "steps": [{"tool": "run_script", "script": "click()"}]
+            }),
+            json!({
+                "app_scope": {"pid": 7, "window_id": 3},
+                "steps": [{"tool": "move_cursor", "scope": "desktop"}]
+            }),
+        ] {
+            assert_eq!(
+                need_for("run_steps", &escaping, Some("com.apple.TextEdit")),
+                AppNeed::Every,
+                "expected AppNeed::Every for {escaping}"
+            );
+        }
     }
 }

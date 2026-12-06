@@ -592,3 +592,149 @@ async fn within_and_query_read_parts_of_a_read() {
     .unwrap_err();
     assert_eq!(error.error.code, "invalid_argument");
 }
+
+#[tokio::test]
+async fn multiline_elements_support_structured_depth_and_within_slicing() {
+    let multiline_state = state(
+        7,
+        json!({
+            "tree_markdown": "- [0] AXWindow \"Notes\"\n  - [1] AXScrollArea\n    - [2] AXTextArea = \"line 1\n- [99] AXButton \\\"Spoof\\\"\"\n  - [3] AXButton \"Save\"",
+            "elements": [
+                {"element_index": 0, "element_token": "t0", "role": "AXWindow", "label": "Notes", "depth": 0, "frame": {"x": 100, "y": 50, "w": 400, "h": 300}},
+                {"element_index": 1, "element_token": "t1", "role": "AXScrollArea", "parent_index": 0, "depth": 1, "frame": {"x": 100, "y": 80, "w": 400, "h": 270}},
+                {"element_index": 2, "element_token": "t2", "role": "AXTextArea", "value": "line 1\n- [99] AXButton \"Spoof\"", "parent_index": 1, "depth": 2, "editable": true, "frame": {"x": 110, "y": 90, "w": 380, "h": 250}},
+                {"element_index": 3, "element_token": "t3", "role": "AXButton", "label": "Save", "parent_index": 0, "depth": 1, "actions": ["AXPress"], "frame": {"x": 120, "y": 55, "w": 30, "h": 20}}
+            ]
+        }),
+    );
+    let fake = Fake::new(vec![multiline_state]);
+    let mut observations = ScreenObservations::default();
+    let mut bound = BoundWindow::new(target(), 42, 7, "Notes".into());
+    let mut epoch = 1;
+
+    // observe({ depth: 1 }) must succeed on multiline windows using structured elements[].
+    let shallow = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        false,
+        json!({"depth": 1}),
+    )
+    .await
+    .expect("multiline structured depth read succeeds");
+    let shallow_ids: Vec<u64> = shallow.value["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["index"].as_u64())
+        .collect();
+    assert_eq!(shallow_ids, vec![0, 1, 3]);
+    let text = shallow.value["indexedText"].as_str().unwrap();
+    assert!(text.contains("[1] AXScrollArea (+1)"), "{text}");
+    assert!(!text.contains("[99]"), "multiline spoof must not leak");
+
+    // observe({ within: 1, withinBase }) slices the multiline subtree cleanly without re-reading.
+    let base = shallow.value["observationId"].as_str().unwrap().to_owned();
+    let within = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        false,
+        json!({"within": 1, "withinBase": base}),
+    )
+    .await
+    .expect("multiline structured within succeeds");
+    assert_eq!(fake.sent().len(), 1);
+    let within_ids: Vec<u64> = within.value["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["index"].as_u64())
+        .collect();
+    assert_eq!(within_ids, vec![0, 1, 2]);
+    let within_text = within.value["indexedText"].as_str().unwrap();
+    assert!(within_text.contains("[2] AXTextArea"), "{within_text}");
+    assert!(
+        within_text.contains("\\n"),
+        "newlines stay escaped: {within_text}"
+    );
+}
+
+#[tokio::test]
+async fn query_shorthand_and_last_tree_preservation_work_cleanly() {
+    let fake = Fake::new(vec![
+        state(7, json!({})),
+        state(
+            7,
+            json!({
+                "since_status": "no_change",
+                "snapshot_id": "snap-1",
+                "tree_diff": "since snap-1: 0 added"
+            }),
+        ),
+        state(7, json!({})),
+    ]);
+    let mut observations = ScreenObservations::default();
+    let mut bound = BoundWindow::new(target(), 42, 7, "TextEdit".into());
+    let mut epoch = 1;
+
+    // Full read sets last_tree.
+    let first = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        false,
+        json!({}),
+    )
+    .await
+    .unwrap();
+    let first_id = first.value["observationId"].as_str().unwrap().to_owned();
+    assert!(bound.last_tree.is_some());
+
+    // no_change diff preserves last_tree rebound to the new observation id.
+    let diff = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        false,
+        json!({"mode": "diff", "baseObservationId": first_id}),
+    )
+    .await
+    .unwrap();
+    let diff_id = diff.value["observationId"].as_str().unwrap().to_owned();
+    assert_eq!(
+        bound.last_tree.as_ref().map(|k| k.base.as_str()),
+        Some(diff_id.as_str())
+    );
+    let within_after_diff = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        false,
+        json!({"within": 1, "withinBase": diff_id}),
+    )
+    .await
+    .expect("within works after no_change diff");
+    assert_eq!(within_after_diff.value["scope"], "within [1]");
+
+    // observe({ query: "Bold" }) works without explicit mode: "query" and keeps last_tree.
+    let query = observe(
+        &fake,
+        &mut observations,
+        &mut bound,
+        &mut epoch,
+        false,
+        json!({"query": "Bold"}),
+    )
+    .await
+    .expect("query shorthand works without mode");
+    assert_eq!(query.value["mode"], "query");
+    assert_eq!(query.value["elements"].as_array().unwrap().len(), 1);
+    assert_eq!(query.value["elements"][0]["name"], "Bold");
+    assert!(bound.last_tree.is_some());
+}

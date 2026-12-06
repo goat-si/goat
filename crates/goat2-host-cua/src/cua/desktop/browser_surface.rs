@@ -341,6 +341,56 @@ fn refusal(r: Reason) -> AppError {
 pub fn group_refusal(bound: &BoundWindow) -> Option<AppError> {
     is_browser(bound).then(|| refusal(Reason::Unverified))
 }
+
+/// Refined single-call browser group refusal (`DF-410`):
+/// - Non-browser windows and non-guarded methods (such as native menu bar `invoke_menu`) are not
+///   refused as web content.
+/// - If this member itself targets web content, the address bar, or invalid mixed targets, report
+///   that exact refusal reason instead of generic `Reason::Unverified`.
+/// - Otherwise (when sibling members were not preflighted together), refuse `Reason::Unverified`
+///   so an unverified sibling cannot ride along.
+pub fn group_refusal_for(
+    bound: &BoundWindow,
+    method: &str,
+    args: &Map<String, Value>,
+    resolve: &impl Fn(&Map<String, Value>, &BoundWindow) -> Option<String>,
+) -> Option<AppError> {
+    if !is_browser(bound) || !guarded(method) {
+        return None;
+    }
+    match guard(bound, method, args, resolve) {
+        Err(exact) => Some(exact),
+        Ok(()) => Some(refusal(Reason::Unverified)),
+    }
+}
+
+/// Full-batch browser surface inspection used by `preflight_batch` (`DF-410`):
+/// inspects every guarded member before any of them is sent. Allows batches where EVERY member is
+/// verified native browser chrome/dialog/sheet, and returns `(offending_index, exact_error)` if
+/// any member targets web content, the address bar, or an unverified browser element.
+pub fn group_refusal_batch<'a, F>(
+    members: &[(
+        usize,
+        Option<&'a BoundWindow>,
+        &'a str,
+        &'a Map<String, Value>,
+    )],
+    resolve: &F,
+) -> Option<(usize, AppError)>
+where
+    F: Fn(usize, &Map<String, Value>, &BoundWindow) -> Option<String>,
+{
+    for &(idx, bound, method, args) in members {
+        let Some(bound) = bound else { continue };
+        if !is_browser(bound) || !guarded(method) {
+            continue;
+        }
+        if let Err(err) = guard(bound, method, args, &|el, b| resolve(idx, el, b)) {
+            return Some((idx, err));
+        }
+    }
+    None
+}
 pub fn guard(
     bound: &BoundWindow,
     method: &str,

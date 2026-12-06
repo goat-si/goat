@@ -20,12 +20,13 @@ use super::frames::{bounds_of, element_frames, same_rect, window_origin};
 use super::guards::inspect_tree_elements;
 use super::observations::{Mode, RenderInput, ScreenObservations};
 use super::observe_depth::{
-    numbers_in, public_structure_reason, strip_partial_note, structure_problem, tree_to_depth,
+    can_slice_structured, numbers_in, public_structure_reason, strip_partial_note,
+    structure_problem, structured_tree_to_depth, structured_tree_within, tree_to_depth,
     tree_within, with_child_counts,
 };
 use super::observe_read::{
     DesktopPages, DesktopReadReason, ObservedDraftInput, READ_BOUNDS, bare_role,
-    bounded_read_detail, build_observed_draft, desktop_query, driver_query, frames_omission,
+    bounded_read_detail, build_observed_draft, desktop_query_arg, driver_query, frames_omission,
     listed_of, observe_scope, place_in_window, query_omission, render_failure,
     render_page_observation, screen_placement,
 };
@@ -33,7 +34,9 @@ use super::sheets::normalize_sheet_state;
 use super::target_points::{
     ImagePart, PointsStale, ScreenshotInput, build_screenshot_capture, tree_window_basis,
 };
-use super::tree_state::{NAMED_BY_TEXT_ROLES, parse_desktop_tree_state};
+use super::tree_state::{
+    NAMED_BY_TEXT_ROLES, parse_desktop_tree_state, parse_desktop_tree_state_structured,
+};
 use super::windows::{
     PRIMITIVE_RESULT_TOO_LARGE, WindowEntry, check_window_reply_state, other_windows_of,
     parse_window_list, sheet_parent_id,
@@ -338,33 +341,51 @@ fn observe_within(
         .unwrap_or("")
         .to_owned();
     let kept_entries = entries_of(&kept.state);
-    if let Some(problem) = structure_problem(&tree, &listed_of(&kept_entries)) {
-        let mut error = err(
-            "unsupported",
-            format!(
-                "Part of this read cannot be shown on its own: {problem}. Use observe({{after}}) or observe({{query}})."
-            ),
-        );
-        error.error.public_message = Some(public_structure_reason(problem));
-        return Err(error);
-    }
-    let Some(sub) = tree_within(&tree, index) else {
-        return Err(err(
-            "stale_reference",
-            format!("No [{index}] in the latest read; use a number from observe()."),
-        ));
+    let (sub, kept_numbers, used_structured) = if let Some(problem) =
+        structure_problem(&tree, &listed_of(&kept_entries))
+    {
+        if problem == "some text in this window spans lines"
+            && let Some((sub, indices)) = structured_tree_within(&kept_entries, index)
+        {
+            (sub, indices, true)
+        } else if problem == "some text in this window spans lines"
+            && can_slice_structured(&kept_entries)
+        {
+            return Err(err(
+                "stale_reference",
+                format!("No [{index}] in the latest read; use a number from observe()."),
+            ));
+        } else {
+            let mut error = err(
+                "unsupported",
+                format!(
+                    "Part of this read cannot be shown on its own: {problem}. Use observe({{after}}) or observe({{query}})."
+                ),
+            );
+            error.error.public_message = Some(public_structure_reason(problem));
+            return Err(error);
+        }
+    } else {
+        let Some(sub) = tree_within(&tree, index) else {
+            return Err(err(
+                "stale_reference",
+                format!("No [{index}] in the latest read; use a number from observe()."),
+            ));
+        };
+        let nums = numbers_in(&sub);
+        (sub, nums, false)
     };
     let mut state = kept.state.clone();
     state.insert("tree_markdown".into(), json!(sub));
     state.insert(
         "elements".into(),
-        Value::Array(kept_elements(&kept.state, &numbers_in(&sub))),
+        Value::Array(kept_elements(&kept.state, &kept_numbers)),
     );
     state.insert(
         "elements_complete".into(),
         json!(kept.state.get("elements_complete") == Some(&Value::Bool(true)) && !kept.cut),
     );
-    let tree = parse_desktop_tree_state(&state, false, None, false);
+    let tree = parse_desktop_tree_state_structured(&state, false, None, false, used_structured);
     let origin = window_origin(&kept_entries);
     // Frames stay only while the window is where the read measured it.
     let placed_origin = origin.filter(|o| bound.frames_basis.is_some_and(|b| same_rect(*o, b)));
@@ -560,12 +581,14 @@ pub async fn run_observe(
     }
     let started_at = driver.now_ms();
     let mode = args.get("mode").and_then(Value::as_str);
-    let query = if !capture && mode == Some("query") {
-        desktop_query(args.get("query"))
+    let has_query_arg = args.get("query").is_some_and(|v| !v.is_null());
+    let query_mode = !capture && (mode == Some("query") || (mode.is_none() && has_query_arg));
+    let query = if query_mode {
+        desktop_query_arg(args.get("query"))
     } else {
         None
     };
-    if !capture && mode == Some("query") && query.is_none() {
+    if query_mode && query.is_none() {
         return Err(err(
             "invalid_argument",
             "Query by {role, name, text, id}: name at least one.",
@@ -902,41 +925,74 @@ pub async fn run_observe(
         let raw = strip_partial_note(string(state.get("tree_markdown")).unwrap_or(""));
         let mut tree_state = state.clone();
         let mut depth_cut = None;
+        let mut used_structured_depth = false;
         if let Some(depth) = depth {
+            let state_entries = entries_of(&state);
             let problem = if is_diff {
                 Some("it came back as a diff")
             } else {
-                structure_problem(&raw.tree, &listed_of(&entries_of(&state)))
+                structure_problem(&raw.tree, &listed_of(&state_entries))
             };
             if let Some(problem) = problem {
-                reader.retired = true;
-                retire(bound, deps.observations);
-                let mut error = err(
-                    "unsupported",
-                    format!(
-                        "This window was read, but {problem}, so it cannot be shown by depth. Use observe(), observe({{after}}) or observe({{query}})."
+                if problem == "some text in this window spans lines"
+                    && let Some(cut) = structured_tree_to_depth(&state_entries, depth)
+                {
+                    tree_state.insert("tree_markdown".into(), json!(cut.text));
+                    tree_state.insert(
+                        "elements".into(),
+                        Value::Array(kept_elements(&state, &cut.kept_indices)),
+                    );
+                    tree_state.insert(
+                        "elements_complete".into(),
+                        json!(
+                            state.get("elements_complete") == Some(&Value::Bool(true))
+                                && !cut.dropped
+                                && !raw.cut
+                        ),
+                    );
+                    depth_cut = Some(super::observe_depth::ToDepth {
+                        text: cut.text,
+                        counts: cut.counts,
+                        dropped: cut.dropped,
+                    });
+                    used_structured_depth = true;
+                } else {
+                    reader.retired = true;
+                    retire(bound, deps.observations);
+                    let mut error = err(
+                        "unsupported",
+                        format!(
+                            "This window was read, but {problem}, so it cannot be shown by depth. Use observe(), observe({{after}}) or observe({{query}})."
+                        ),
+                    );
+                    error.error.public_message = Some(public_structure_reason(problem));
+                    return Err(error);
+                }
+            } else {
+                let cut = tree_to_depth(&raw.tree, depth);
+                tree_state.insert("tree_markdown".into(), json!(cut.text));
+                tree_state.insert(
+                    "elements".into(),
+                    Value::Array(kept_elements(&state, &numbers_in(&cut.text))),
+                );
+                tree_state.insert(
+                    "elements_complete".into(),
+                    json!(
+                        state.get("elements_complete") == Some(&Value::Bool(true))
+                            && !cut.dropped
+                            && !raw.cut
                     ),
                 );
-                error.error.public_message = Some(public_structure_reason(problem));
-                return Err(error);
+                depth_cut = Some(cut);
             }
-            let cut = tree_to_depth(&raw.tree, depth);
-            tree_state.insert("tree_markdown".into(), json!(cut.text));
-            tree_state.insert(
-                "elements".into(),
-                Value::Array(kept_elements(&state, &numbers_in(&cut.text))),
-            );
-            tree_state.insert(
-                "elements_complete".into(),
-                json!(
-                    state.get("elements_complete") == Some(&Value::Bool(true))
-                        && !cut.dropped
-                        && !raw.cut
-                ),
-            );
-            depth_cut = Some(cut);
         }
-        let tree = parse_desktop_tree_state(&tree_state, filtered, query.as_ref(), interactive);
+        let tree = parse_desktop_tree_state_structured(
+            &tree_state,
+            filtered,
+            query.as_ref(),
+            interactive,
+            used_structured_depth,
+        );
         // A depth read shows part of the window, but guards, frames and named actions cover all
         // of it, so an element first shown by observe({within}) is checked like a whole read's.
         let whole = if depth_cut.is_some() {
@@ -1165,22 +1221,31 @@ pub async fn run_observe(
                 dropped,
                 screen,
             });
-            // A whole read keeps its raw tree so observe({within}) can show part of it.
-            bound.last_tree = (!is_diff
-                && !filtered
-                && query.is_none()
-                && !interactive
-                && !crate::cua::js::js_trim(&raw.tree).is_empty())
-            .then(|| {
+            // Preserve `last_tree` cleanly (`DF-603`): any unfiltered whole read (including
+            // unfiltered query/interactive/depth reads whose driver response already carries the
+            // full tree) keeps its raw tree for `observe({within})`, and a `no_change` diff
+            // rebinds the existing kept tree to the new observation id instead of discarding it.
+            let has_usable_raw = !crate::cua::js::js_trim(&raw.tree).is_empty()
+                || can_slice_structured(&whole.elements);
+            bound.last_tree = if !is_diff && !filtered && has_usable_raw {
                 let mut kept_state = state.clone();
                 kept_state.insert("tree_markdown".into(), json!(raw.tree));
-                KeptTree {
+                Some(KeptTree {
                     base: id.clone(),
                     reason,
                     state: kept_state,
                     cut: raw.cut || truncated_state,
-                }
-            });
+                })
+            } else if is_diff
+                && current_status.as_deref() == Some("no_change")
+                && let Some(mut previous) = bound.last_tree.take()
+                && base_observation_id.as_deref() == Some(previous.base.as_str())
+            {
+                previous.base = id.clone();
+                Some(previous)
+            } else {
+                None
+            };
             let timing = timing(driver, started_at, reader.driver_ms, parse_ms, render_ms);
             let mut value = observation.as_object().cloned().unwrap_or_default();
             if let Some(snapshot) = snapshot_id {

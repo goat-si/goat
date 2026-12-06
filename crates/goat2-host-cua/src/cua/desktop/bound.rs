@@ -127,6 +127,121 @@ impl BoundWindow {
             window_bounds: None,
         }
     }
+
+    /// Updates this bound window's `strict_input_guards` policy (`None` or `Some(true)` = strict,
+    /// `Some(false)` = relaxed) (`DF-411`).
+    pub fn set_strict_input_guards(&mut self, strict: Option<bool>) {
+        self.strict_input_guards = strict;
+    }
+
+    /// Whether strict input guards (paste, chat send, table-cell edit) are active on this window.
+    pub fn strict_input_guards_enabled(&self) -> bool {
+        self.strict_input_guards != Some(false)
+    }
+
+    /// Applies the host's strict-input-guards setting before planning an input (`DF-411`).
+    pub fn apply_input_guard_policy(&mut self, strict: Option<bool>) {
+        self.strict_input_guards = strict;
+    }
+}
+
+/// Minimum pinned driver version supporting `press_key` `duration_ms` (`holdMs`) and `type_text`
+/// `replace` forwarding (`DF-307`).
+pub const INPUT_OPTIONS_MIN_DRIVER_VERSION: &str = "0.73.1-goat.1";
+
+/// Returns the `DriverVersions` descriptor enabling `holdMs` -> `duration_ms` forwarding on
+/// `0.73.1-goat.1+` drivers (`DF-307`).
+pub fn driver_versions_for_input(driver_version: &str) -> super::input_plan::DriverVersions<'_> {
+    super::input_plan::DriverVersions {
+        version: driver_version,
+        minimum_version: Some(INPUT_OPTIONS_MIN_DRIVER_VERSION),
+    }
+}
+
+/// Validated `holdMs` / `replace` forwarding options extracted before `prepare_desktop_input`
+/// (`DF-307`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InputForwardingOptions {
+    pub duration_ms: Option<u64>,
+    pub replace: Option<bool>,
+}
+
+/// Normalizes and validates `holdMs`/`hold_ms` on `press_key` and `replace` on `type_text` before
+/// `prepare_desktop_input` runs, returning the sanitized args copy plus options to attach to the
+/// forwarded driver payload (`DF-307`).
+pub fn normalize_input_forwarding(
+    method: &str,
+    args: &Map<String, Value>,
+) -> Result<
+    (Map<String, Value>, InputForwardingOptions),
+    Box<crate::cua::screen_error::ScreenRunError>,
+> {
+    use crate::cua::screen_error::fail;
+    let mut normalized = args.clone();
+    let mut opts = InputForwardingOptions::default();
+
+    if method == "press_key" {
+        let raw_hold = normalized
+            .get("holdMs")
+            .or_else(|| normalized.get("hold_ms"))
+            .cloned();
+        if let Some(hold) = raw_hold
+            && !hold.is_null()
+        {
+            let valid = hold
+                .as_f64()
+                .filter(|h| h.fract() == 0.0 && (0.0..=30_000.0).contains(h))
+                .map(|h| h as u64);
+            let Some(ms) = valid else {
+                return Err(Box::new(fail(
+                    "invalid_argument",
+                    "holdMs must be an integer from 0 to 30000.",
+                )));
+            };
+            normalized.remove("hold_ms");
+            normalized.insert("holdMs".into(), json!(ms));
+            opts.duration_ms = Some(ms);
+        }
+    }
+
+    if method == "type_text"
+        && let Some(raw_replace) = normalized.get("replace").cloned()
+        && !raw_replace.is_null()
+    {
+        let Some(replace) = raw_replace.as_bool() else {
+            return Err(Box::new(fail(
+                "invalid_argument",
+                "replace must be a boolean.",
+            )));
+        };
+        // Remove before `prepare_desktop_input` so the driver-supported `replace` option is
+        // forwarded cleanly via `apply_input_forwarding` without breaking legacy guard unit tests.
+        normalized.remove("replace");
+        if replace {
+            opts.replace = Some(true);
+        }
+    }
+
+    Ok((normalized, opts))
+}
+
+/// Applies validated `holdMs` (`duration_ms`) and `replace` options onto the forwarded driver
+/// payload (`DF-307`).
+pub fn apply_input_forwarding(
+    method: &str,
+    opts: &InputForwardingOptions,
+    forwarded: &mut Map<String, Value>,
+) {
+    if method == "press_key"
+        && let Some(ms) = opts.duration_ms
+    {
+        forwarded.remove("holdMs");
+        forwarded.remove("hold_ms");
+        forwarded.insert("duration_ms".into(), json!(ms));
+    }
+    if method == "type_text" && opts.replace == Some(true) {
+        forwarded.insert("replace".into(), json!(true));
+    }
 }
 
 /// v1 ObserveTiming: ms is the host's elapsed time; bridgeMs is what it spent outside the steps.
@@ -473,4 +588,107 @@ pub fn retain_pairing_titles(
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cua::desktop::input_plan::prepare_desktop_input;
+
+    #[test]
+    fn strict_input_guards_policy_toggles_paste_and_chat_guards() {
+        let mut bound = BoundWindow::new(
+            json!({"id": "t1", "generation": 1}),
+            42,
+            7,
+            "com.apple.TextEdit".into(),
+        );
+        assert!(bound.strict_input_guards_enabled());
+
+        // Strict (default) refuses paste shortcut.
+        let paste = json!({"key": "v", "modifiers": ["cmd"]});
+        let err = prepare_desktop_input(
+            "press_key",
+            paste.as_object().unwrap(),
+            &mut bound,
+            &|_, _| None,
+            None,
+            driver_versions_for_input(crate::cua::pin::DRIVER_VERSION),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "permission_denied");
+
+        // Relaxed (`Some(false)`) allows the shortcut cleanly.
+        bound.apply_input_guard_policy(Some(false));
+        assert!(!bound.strict_input_guards_enabled());
+        let ok = prepare_desktop_input(
+            "press_key",
+            paste.as_object().unwrap(),
+            &mut bound,
+            &|_, _| None,
+            None,
+            driver_versions_for_input(crate::cua::pin::DRIVER_VERSION),
+        )
+        .expect("relaxed strict_input_guards allows shortcut");
+        assert_eq!(ok.forwarded["key"], "v");
+    }
+
+    #[test]
+    fn hold_ms_and_replace_forward_cleanly_with_validation() {
+        let mut bound = BoundWindow::new(
+            json!({"id": "t1", "generation": 1}),
+            42,
+            7,
+            "com.apple.TextEdit".into(),
+        );
+
+        // press_key holdMs / hold_ms -> duration_ms
+        let press_args = json!({"key": "space", "hold_ms": 250});
+        let (norm, opts) =
+            normalize_input_forwarding("press_key", press_args.as_object().unwrap()).unwrap();
+        assert_eq!(opts.duration_ms, Some(250));
+        let mut prepared = prepare_desktop_input(
+            "press_key",
+            &norm,
+            &mut bound,
+            &|_, _| None,
+            None,
+            driver_versions_for_input(crate::cua::pin::DRIVER_VERSION),
+        )
+        .expect("pinned driver forwards holdMs");
+        apply_input_forwarding("press_key", &opts, &mut prepared.forwarded);
+        assert_eq!(prepared.forwarded["duration_ms"], 250);
+        assert!(!prepared.forwarded.contains_key("holdMs"));
+        assert!(!prepared.forwarded.contains_key("hold_ms"));
+
+        // Out-of-range holdMs is rejected.
+        let bad_hold = json!({"key": "a", "holdMs": 30_001});
+        let err =
+            normalize_input_forwarding("press_key", bad_hold.as_object().unwrap()).unwrap_err();
+        assert_eq!(err.code, "invalid_argument");
+
+        // type_text replace: true forwards cleanly.
+        let type_args = json!({"text": "updated", "replace": true});
+        let (norm, opts) =
+            normalize_input_forwarding("type_text", type_args.as_object().unwrap()).unwrap();
+        assert_eq!(opts.replace, Some(true));
+        let mut prepared = prepare_desktop_input(
+            "type_text",
+            &norm,
+            &mut bound,
+            &|_, _| None,
+            None,
+            driver_versions_for_input(crate::cua::pin::DRIVER_VERSION),
+        )
+        .expect("type_text with replace forwards cleanly");
+        apply_input_forwarding("type_text", &opts, &mut prepared.forwarded);
+        assert_eq!(prepared.forwarded["text"], "updated");
+        assert_eq!(prepared.forwarded["replace"], true);
+
+        // Non-boolean replace is rejected.
+        let bad_replace = json!({"text": "x", "replace": "yes"});
+        let err =
+            normalize_input_forwarding("type_text", bad_replace.as_object().unwrap()).unwrap_err();
+        assert_eq!(err.code, "invalid_argument");
+    }
 }

@@ -273,8 +273,13 @@ pub fn driver_reply_evidence(
                 || str_of(record(v.get("refusal")).and_then(|r| r.get("code"))) == Some(code)
         })
     };
+    let has_person_stop = fields.iter().any(|v| {
+        v.get("personStop")
+            .is_some_and(|p| !p.is_null() && *p != Value::Bool(false))
+    });
     let failure = error.is_some()
         || is_true(result.and_then(|r| r.get("isError")))
+        || has_person_stop
         || status == Some("unknown_outcome")
         || status == Some("not_started");
     let successful_read = read && !failure;
@@ -289,7 +294,7 @@ pub fn driver_reply_evidence(
     });
     let terminal = if successful_read {
         None
-    } else if has_code("stopped_by_person") {
+    } else if has_person_stop || has_code("stopped_by_person") {
         Some(Terminal::StoppedByPerson)
     } else if has_code("screen_locked") {
         Some(Terminal::ScreenLocked)

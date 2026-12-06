@@ -440,3 +440,78 @@ fn browser_key_is_excluded_from_desktop_browser_surface() {
         );
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn browser_group_refusal_reports_exact_web_reason_and_allows_verified_native_batch() {
+    let (engine, dir, refs) = browser_fixture("com.google.Chrome").await;
+
+    // 1. Direct grouped call targeting web content reports exact Web reason (not generic Unverified).
+    let web_err = engine
+        .call(
+            bound_ctx(),
+            AppMethod::Click,
+            json!({"elementRef": refs[2], "batch": {"index": 0, "size": 2}}),
+        )
+        .await
+        .expect_err("web content in group refused");
+    assert_eq!(web_err.code(), "browser_surface_required");
+    assert_eq!(
+        web_err.message(),
+        "That element is web content in a browser; screen.app() does not drive pages."
+    );
+
+    // 2. preflight_batch inspecting ALL members rejects mixed [native, web] pinpointing index 1 with exact Web reason.
+    let mut c1 = bound_ctx();
+    c1.call_id = 11;
+    let mut c2 = bound_ctx();
+    c2.call_id = 12;
+    let mixed = engine
+        .preflight_batch(&[
+            (c1.clone(), AppMethod::Click, json!({"elementRef": refs[5]})),
+            (c2.clone(), AppMethod::Click, json!({"elementRef": refs[2]})),
+        ])
+        .await
+        .expect("mixed native+web batch must be refused");
+    assert_eq!(mixed[0].1.code(), "not_run");
+    assert_eq!(mixed[1].1.code(), "browser_surface_required");
+    assert_eq!(
+        mixed[1].1.message(),
+        "That element is web content in a browser; screen.app() does not drive pages."
+    );
+
+    // 3. preflight_batch allows a batch whose EVERY member is a verified native browser sheet element.
+    let mut n1 = bound_ctx();
+    n1.call_id = 21;
+    let mut n2 = bound_ctx();
+    n2.call_id = 22;
+    let native_ok = engine
+        .preflight_batch(&[
+            (n1.clone(), AppMethod::Click, json!({"elementRef": refs[5]})),
+            (
+                n2.clone(),
+                AppMethod::TypeText,
+                json!({"elementRef": refs[5], "text": "ok"}),
+            ),
+        ])
+        .await;
+    assert!(
+        native_ok.is_none(),
+        "verified native browser dialog batch must pass preflight_batch: {native_ok:?}"
+    );
+    // And executing the preflighted native member in the batch succeeds.
+    engine
+        .call(
+            n1,
+            AppMethod::Click,
+            json!({"elementRef": refs[5], "batch": {"index": 0, "size": 2}}),
+        )
+        .await
+        .expect("preflighted native sheet batch member executes cleanly");
+    let calls = std::fs::read_to_string(dir.path().join("browser-calls.jsonl")).unwrap();
+    assert!(
+        calls
+            .lines()
+            .any(|line| serde_json::from_str::<Value>(line).unwrap()["tool"] == "click")
+    );
+}
