@@ -5,6 +5,7 @@
 
 pub mod alerts;
 pub mod asks;
+pub mod async_promise;
 pub mod attention;
 pub mod brief;
 pub mod commands;

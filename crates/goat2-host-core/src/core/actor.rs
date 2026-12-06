@@ -3123,7 +3123,7 @@ impl Actor {
                 Msg::InputWithCeiling(input, ceiling, reply) => {
                     let result = match self.check_tui_free().await {
                         Ok(()) => {
-                            self.accept_with_ceiling(input, Vec::new(), false, Some(ceiling))
+                            self.accept_with_ceiling(input, Vec::new(), false, Some(ceiling), None)
                                 .await
                         }
                         Err(refusal) => Err(refusal),
@@ -4078,18 +4078,25 @@ impl Actor {
         pre: Vec<LogEvent>,
         automatic: bool,
     ) -> BoxFuture<'_, Result<InputAck, Refusal>> {
-        self.accept_with_ceiling(input, pre, automatic, None)
+        self.accept_with_ceiling(input, pre, automatic, None, None)
     }
 
     #[inline(never)]
-    fn accept_with_ceiling(
-        &mut self,
+    fn accept_with_ceiling<'a>(
+        &'a mut self,
         input: NewInput,
         pre: Vec<LogEvent>,
         automatic: bool,
         runtime_mode_ceiling: Option<goat2_contracts::RuntimeMode>,
-    ) -> BoxFuture<'_, Result<InputAck, Refusal>> {
-        Box::pin(self.accept_with_ceiling_inner(input, pre, automatic, runtime_mode_ceiling))
+        child_report: Option<(&'a ChildOutcome, &'a str)>,
+    ) -> BoxFuture<'a, Result<InputAck, Refusal>> {
+        Box::pin(self.accept_with_ceiling_inner(
+            input,
+            pre,
+            automatic,
+            runtime_mode_ceiling,
+            child_report,
+        ))
     }
 
     async fn accept_with_ceiling_inner(
@@ -4098,7 +4105,19 @@ impl Actor {
         pre: Vec<LogEvent>,
         automatic: bool,
         runtime_mode_ceiling: Option<goat2_contracts::RuntimeMode>,
+        child_report: Option<(&ChildOutcome, &str)>,
     ) -> Result<InputAck, Refusal> {
+        if matches!(input.from, InputSource::System)
+            && let Some(origin) = input
+                .client_request_id
+                .strip_prefix("guard:fake-async-promise:")
+            && crate::bot::guards::nudge_is_stale(&self.host, &self.id, &RunId::new(origin))
+        {
+            return Err(Refusal::passing(
+                Reason::NotAllowed,
+                "promise guard superseded by a human message",
+            ));
+        }
         // A mode this build does not know never reaches the log, from any sender.
         if matches!(input.mode, Some(InputMode::Unknown(_))) {
             return Err(unknown_send_mode());
@@ -4455,6 +4474,14 @@ impl Actor {
                 on_refused,
             )?;
             crate::send_trace::mark("write_accepted_done");
+        }
+        // Install before steering: the engine may send a result before steer() answers.
+        if card.kind == ThreadKind::Bot
+            && let Some((outcome, title)) = child_report
+        {
+            crate::bot::guards::watch_child_report(
+                &self.host, &self.id, outcome, title, &input_id, None,
+            );
         }
         // A message reached the thread while a run waits on its model (a child's report, a
         // person's or agent's follow-up): thread activity, as any thread event is in v1's stall
@@ -10706,6 +10733,10 @@ impl Actor {
                     .clear_in_flight(&self.id, &run.run_id);
             }
         }
+        let promise_answer = self.host.runtime_of(&self.id).and_then(|rt| {
+            (rt.kind == Some(ThreadKind::Bot) && outcome == RunOutcome::Completed)
+                .then_some(rt.last_answer)
+        });
         if let Some(rt) = self.host.runtime_of(&self.id)
             && let Some(kind) = rt.kind
         {
@@ -10719,6 +10750,19 @@ impl Actor {
             );
         }
         drop(fenced);
+        if let Some(answer) = promise_answer {
+            // A Pool quorum check or a busy fence must not hold this actor indefinitely.
+            if Box::pin(tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                crate::bot::guards::check_promise(&self.host, &self.id, &run.run_id, &answer),
+            ))
+            .await
+            .is_err()
+            {
+                tracing::warn!(thread = %self.id, "promise guard timed out");
+            }
+        }
+        crate::bot::guards::schedule_finished(&self.host, &run.run_id);
         if run.no_cascade {
             // Interrupted on its own: the waits on its children end with it, the children run on.
             self.host.drop_waiters_of(&run.run_id);
@@ -10960,7 +11004,13 @@ impl Actor {
             }
             // The waiter went away in between: fall through to a normal wake.
             let _ = self
-                .accept_with(wake_input(&outcome, &child_title), Vec::new(), false)
+                .accept_with_ceiling(
+                    wake_input(&outcome, &child_title),
+                    Vec::new(),
+                    false,
+                    None,
+                    Some((&outcome, &child_title)),
+                )
                 .await;
             return;
         }
@@ -10973,10 +11023,12 @@ impl Actor {
             }
         }
         let _ = self
-            .accept_with(
+            .accept_with_ceiling(
                 wake_input(&outcome, &child_title),
                 vec![LogEvent::ChildReported(reported)],
                 false,
+                None,
+                Some((&outcome, &child_title)),
             )
             .await;
     }
@@ -11192,6 +11244,13 @@ impl Actor {
             }));
         }
         let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
+        if run
+            .interrupted_by
+            .as_ref()
+            .is_some_and(|i| i.stopped_by == Some(goat2_contracts::StoppedBy::Person))
+        {
+            crate::bot::guards::child_reports_answered_by_thread(&self.host, &self.id);
+        }
         let children_stopped = if cascade {
             self.stop_wait_children_with_hold(&run_id, hold)
         } else {
@@ -11261,6 +11320,9 @@ impl Actor {
         if !stop_fence_matches(expected_run, active) {
             return Ok(None);
         }
+        if mark_person {
+            crate::bot::guards::child_reports_answered_by_thread(&self.host, &self.id);
+        }
         // A queued start not begun yet does not happen: its input stays queued.
         self.start_only = None;
         if hold {
@@ -11326,6 +11388,9 @@ impl Actor {
                     run.cascade_hold = true;
                 }
                 let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
+                if mark_person && !already_stopping {
+                    crate::bot::guards::child_reports_stopped(&self.host, &run_id);
+                }
                 self.stop_wait_children_with_hold(&run_id, cascade_hold);
                 // A fenced watchdog Stop acknowledges the already-stopping run without sending
                 // a second interrupt, which could fail and tear down the engine session.

@@ -166,6 +166,7 @@ struct Shared {
     /// Answers for the next turn starts of any thread with nothing queued for itself.
     next_turn_results: VecDeque<TurnStartResult>,
     steer_results: HashMap<ThreadId, VecDeque<SteerResult>>,
+    steer_hold: Option<tokio::sync::watch::Receiver<bool>>,
     /// When set, start_continuation answers Declined (the engine no longer holds the key).
     decline_continuations: bool,
     /// The driver the fake reports in its EngineRef (default Codex).
@@ -607,6 +608,13 @@ impl FakeEngine {
     pub fn hold_probes(&self) -> ProbeHold {
         let (open, held) = tokio::sync::watch::channel(false);
         self.shared.lock().expect("fake").probe_hold = Some(held);
+        ProbeHold(open)
+    }
+
+    /// Hold steer answers until the returned handle is released.
+    pub fn hold_steers(&self) -> ProbeHold {
+        let (open, held) = tokio::sync::watch::channel(false);
+        self.shared.lock().expect("fake").steer_hold = Some(held);
         ProbeHold(open)
     }
 
@@ -1718,31 +1726,35 @@ impl EngineSession for FakeSession {
     }
 
     async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
-        let mut shared = self.engine.shared.lock().expect("fake");
-        shared
-            .steer_inputs
-            .entry(self.thread_id.clone())
-            .or_default()
-            .push(inputs.clone());
-        for input in &inputs {
+        let (result, hold) = {
+            let mut shared = self.engine.shared.lock().expect("fake");
             shared
-                .input_kinds
-                .push((self.thread_id.clone(), input.kind.clone()));
-            shared
-                .input_attachments
-                .push((self.thread_id.clone(), input.attachments.clone()));
-        }
-        let result = shared
-            .steer_results
-            .get_mut(&self.thread_id)
-            .and_then(VecDeque::pop_front)
-            .unwrap_or(SteerResult::Accepted);
-        shared.calls.push(FakeCall::Steer {
-            thread_id: self.thread_id.clone(),
-            turn_id: turn_id.to_owned(),
-            input_ids: ids(&inputs),
-            texts: inputs.into_iter().map(|input| input.text).collect(),
-        });
+                .steer_inputs
+                .entry(self.thread_id.clone())
+                .or_default()
+                .push(inputs.clone());
+            for input in &inputs {
+                shared
+                    .input_kinds
+                    .push((self.thread_id.clone(), input.kind.clone()));
+                shared
+                    .input_attachments
+                    .push((self.thread_id.clone(), input.attachments.clone()));
+            }
+            let result = shared
+                .steer_results
+                .get_mut(&self.thread_id)
+                .and_then(VecDeque::pop_front)
+                .unwrap_or(SteerResult::Accepted);
+            shared.calls.push(FakeCall::Steer {
+                thread_id: self.thread_id.clone(),
+                turn_id: turn_id.to_owned(),
+                input_ids: ids(&inputs),
+                texts: inputs.into_iter().map(|input| input.text).collect(),
+            });
+            (result, shared.steer_hold.clone())
+        };
+        wait_for_release(hold).await;
         result
     }
 

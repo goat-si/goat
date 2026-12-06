@@ -7762,7 +7762,12 @@ impl McpHost for Host {
             creator_cwd,
         };
         match self.inner.scheduled_tasks.create_task(req) {
-            Ok(view) => SurfaceResult::ok(view),
+            Ok(view) => {
+                if caller.kind == ThreadKind::Bot {
+                    crate::bot::guards::schedule_created(self, &caller.run_id);
+                }
+                SurfaceResult::ok(view)
+            }
             Err(e) => schedule_error_to_surface(e),
         }
     }
@@ -8893,6 +8898,7 @@ impl McpHost for Host {
         if let Err(e) = self.append(&caller.thread_id, events) {
             return internal(e);
         }
+        crate::bot::guards::child_reports_answered_by_thread(self, &caller.thread_id);
         // A worker's ask goes to the thread that started it first (O-1, v1 DecisionRouting).
         if caller.kind == ThreadKind::Worker {
             tokio::spawn(crate::bot::routing::opened(

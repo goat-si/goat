@@ -18,6 +18,116 @@ use crate::stall::StallRecorder;
 
 const T0: u64 = 1_000_000;
 
+#[tokio::test]
+async fn unconfirmed_brain_refuses_promise_notice_and_child_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+    let mut options = HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into());
+    options.bot_guards.child_result_fallback_after = Duration::from_millis(100);
+    options.bot_guards.check_every = Duration::from_millis(20);
+    let host = Host::open(
+        options,
+        Arc::new(store),
+        Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    let thread = host
+        .bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap()
+        .session_thread_id;
+    crate::bot::guards::watch(&host, &thread, &goat2_contracts::InputId::new("human"));
+    let run = goat2_contracts::RunId::new("test-run");
+    host.append(
+        &thread,
+        vec![
+            goat2_contracts::LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                input_id: goat2_contracts::InputId::new("human"),
+                from: goat2_contracts::InputSource::User,
+                mode: goat2_contracts::InputMode::Followup,
+                text: "check".into(),
+                attachments: vec![],
+                context_records: vec![],
+                client_request_id: "human".into(),
+                created_by: None,
+                sender_thread_id: None,
+                creation_source: None,
+                kind: None,
+                source: None,
+                request_hash: None,
+                starts_run: true,
+                model_override: None,
+            }),
+            goat2_contracts::LogEvent::RunStarted(goat2_contracts::RunStarted {
+                run_id: run.clone(),
+                input_ids: vec![goat2_contracts::InputId::new("human")],
+                generation: 1,
+                engine_ref: None,
+            }),
+            goat2_contracts::LogEvent::InputDelivered(goat2_contracts::InputDelivered {
+                input_id: goat2_contracts::InputId::new("human"),
+                run_id: run.clone(),
+                delivered_as: goat2_contracts::DeliveredAs::Turn,
+                outcome: goat2_contracts::DeliveryOutcome::Accepted,
+            }),
+            goat2_contracts::LogEvent::RunFinished(goat2_contracts::RunFinished {
+                run_id: run.clone(),
+                outcome: goat2_contracts::RunOutcome::Completed,
+                stopped_by: None,
+                reason: None,
+                token_usage: None,
+                model_unavailable: None,
+            }),
+        ],
+    )
+    .unwrap();
+    crate::bot::guards::check_promise(&host, &thread, &run, "I'll check later.").await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !host.store().read_after(&thread, 0).unwrap().iter().any(|line| {
+            matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(input) if input.client_request_id == "guard:fake-async-promise:test-run")
+        }) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    write_journal(
+        dir.path(),
+        &JoinJournal {
+            machine: Some("m-a".into()),
+            enrolled: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    host.inner.bot.pool_on.store(true, Ordering::Relaxed);
+    crate::bot::guards::check_promise(&host, &thread, &run, "I'll check later.").await;
+    let outcome = crate::core::ChildOutcome {
+        child_thread_id: ThreadId::new("child"),
+        child_run_id: None,
+        status: goat2_contracts::ChildResultStatus::Completed,
+        summary: "done".into(),
+        cursor: goat2_contracts::ThreadCursor {
+            epoch: goat2_contracts::Epoch::new("e"),
+            seq: 0,
+        },
+    };
+    crate::bot::guards::watch_child_report(
+        &host,
+        &thread,
+        &outcome,
+        "child",
+        &goat2_contracts::InputId::new("wake"),
+        None,
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let lines = host.store().read_after(&thread, 0).unwrap();
+    assert!(!lines.iter().any(|line| matches!(&line.event, goat2_contracts::LogEvent::UserNotified(n) if n.kind == NotifyKind::Notice || (n.kind == NotifyKind::Result && n.source == Some(goat2_contracts::NotificationSource::Fallback)))));
+    host.shutdown().await;
+}
+
 /// The record every machine shares, with the record clock the test moves.
 #[derive(Default)]
 struct Shared {
