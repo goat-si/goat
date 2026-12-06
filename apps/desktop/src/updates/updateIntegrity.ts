@@ -1,6 +1,6 @@
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { createHash, createPublicKey, createVerify, timingSafeEqual, verify } from "node:crypto";
-import { lstat, open, readdir, readFile, realpath } from "node:fs/promises";
+import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 
 export interface ArtifactFingerprint {
@@ -26,7 +26,9 @@ export interface BundleSnapshot {
 
 const SHA512_HEX_RE = /^[0-9a-f]{128}$/iu;
 const CONTENT_RANGE_RE = /^bytes (\d+)-(\d+)\/(\d+)$/iu;
-const DEFAULT_MAX_IN_MEMORY_ED25519_BYTES = 256 * 1024 * 1024; // 256 MiB
+// Desktop archives (e.g. macOS DMG ~357 MiB, Linux tarballs ~300 MiB) exceed 256 MiB while
+// Node's single-buffer fs.readFile ceiling is 2 GiB; 1 GiB gives headroom while bounding memory.
+export const DEFAULT_MAX_IN_MEMORY_ED25519_BYTES = 1024 * 1024 * 1024; // 1 GiB
 
 export function parseSha512Hex(raw: unknown): string | null {
   if (raw === undefined) return null;
@@ -120,19 +122,10 @@ export async function hashFileOnDisk(filePath: string): Promise<{
   };
 }
 
-/**
- * Verifies a detached cryptographic signature over a file on disk:
- * - RSA/ECDSA keys stream the file in 64 KiB chunks via `createVerify` (avoiding full-file buffering).
- * - Ed25519/Ed448 keys enforce a bounded single-pass read cap before calling `crypto.verify`.
- */
-export async function verifyDetachedSignatureFile(
-  filePath: string,
-  fileSizeBytes: number,
-  signature: Buffer,
-  trustedPublicKeysPem: readonly string[],
-  signatureAlgorithm: string | null,
-  maxEd25519Bytes = DEFAULT_MAX_IN_MEMORY_ED25519_BYTES,
-): Promise<boolean> {
+function partitionVerificationKeys(trustedPublicKeysPem: readonly string[]): {
+  readonly streamKeys: Array<ReturnType<typeof createPublicKey>>;
+  readonly oneShotKeys: Array<ReturnType<typeof createPublicKey>>;
+} {
   const streamKeys: Array<ReturnType<typeof createPublicKey>> = [];
   const oneShotKeys: Array<ReturnType<typeof createPublicKey>> = [];
   for (const pem of trustedPublicKeysPem) {
@@ -147,6 +140,33 @@ export async function verifyDetachedSignatureFile(
       // Ignore unparseable key entries and keep trying remaining trusted keys.
     }
   }
+  return { streamKeys, oneShotKeys };
+}
+
+/**
+ * Returns true when every parseable trusted key requires one-shot in-memory Ed25519/Ed448
+ * verification (no streaming RSA/ECDSA key is present).
+ */
+export function keysRequireInMemoryEd25519(trustedPublicKeysPem: readonly string[]): boolean {
+  const { streamKeys, oneShotKeys } = partitionVerificationKeys(trustedPublicKeysPem);
+  return oneShotKeys.length > 0 && streamKeys.length === 0;
+}
+
+/**
+ * Verifies a detached cryptographic signature over a file on disk:
+ * - RSA/ECDSA keys stream the file in 64 KiB chunks via `createVerify` (avoiding full-file buffering).
+ * - Ed25519/Ed448 keys enforce a bounded single-pass read cap (checked against both reported and
+ *   on-disk descriptor size) before calling `crypto.verify`.
+ */
+export async function verifyDetachedSignatureFile(
+  filePath: string,
+  fileSizeBytes: number,
+  signature: Buffer,
+  trustedPublicKeysPem: readonly string[],
+  signatureAlgorithm: string | null,
+  maxEd25519Bytes = DEFAULT_MAX_IN_MEMORY_ED25519_BYTES,
+): Promise<boolean> {
+  const { streamKeys, oneShotKeys } = partitionVerificationKeys(trustedPublicKeysPem);
 
   if (streamKeys.length > 0) {
     const alg = signatureAlgorithm ?? "sha256";
@@ -180,7 +200,23 @@ export async function verifyDetachedSignatureFile(
     if (fileSizeBytes > maxEd25519Bytes) {
       throw new UpdateDiagnostic("updateDiagnostic50");
     }
-    const data = await readFile(filePath);
+    const handle = await open(filePath, "r");
+    let data: Buffer;
+    try {
+      const st = await handle.stat();
+      if (!st.isFile()) {
+        return false;
+      }
+      if (st.size > maxEd25519Bytes) {
+        throw new UpdateDiagnostic("updateDiagnostic50");
+      }
+      data = await handle.readFile();
+    } finally {
+      await handle.close();
+    }
+    if (data.byteLength > maxEd25519Bytes) {
+      throw new UpdateDiagnostic("updateDiagnostic50");
+    }
     for (const key of oneShotKeys) {
       try {
         if (verify(null, data, key, signature)) {
