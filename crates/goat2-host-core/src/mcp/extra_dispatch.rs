@@ -4264,6 +4264,7 @@ async fn handle_ssh_thread_launch(host: &Host, caller: &Caller, args: Value) -> 
         return invalid_params("title must not be empty.");
     }
     let launch_args = ThreadLaunchArgs {
+        capabilities: None,
         interaction_mode: None,
         title: args.title,
         host: Some(args.host),

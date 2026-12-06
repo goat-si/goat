@@ -46,3 +46,21 @@ fn intersection_is_a_monotonic_meet() {
         }
     }
 }
+
+#[test]
+fn thread_start_round_trips_requested_capability_ceiling() {
+    let value = json!({"task":"work", "capabilities": {
+        "personalMemory":false, "history":false, "contextAwareness":false,
+        "personalSkills":false, "personalVaults":false, "chats":true
+    }});
+    let input: goat2_contracts::ThreadStartMcpInput =
+        serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(
+        input.capabilities,
+        Some(BotSessionCapabilities::INCOGNITO_CAPABILITIES)
+    );
+    let encoded = serde_json::to_value(input).unwrap();
+    assert_eq!(encoded["capabilities"], value["capabilities"]);
+    let invalid = json!({"task":"work", "capabilities":null});
+    assert!(serde_json::from_value::<goat2_contracts::ThreadStartMcpInput>(invalid).is_err());
+}

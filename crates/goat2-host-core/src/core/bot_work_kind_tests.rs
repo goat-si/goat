@@ -233,8 +233,56 @@ fn refused_invalid(result: &SurfaceResult) {
     assert!(error.message.contains("botWorkKind"), "{result:?}");
 }
 
+#[tokio::test]
+async fn requested_capabilities_are_captured_on_local_spawn_paths() {
+    use goat2_contracts::bot::BotSessionCapabilities as Caps;
+    let (host, dir) = make_host().await;
+    let bot = bot_caller(&host, "capability-ceiling").await;
+    let requested = Caps::INCOGNITO_CAPABILITIES;
+
+    let mut start_args = start("start with a ceiling", None);
+    start_args.capabilities = Some(requested);
+    let started = started_card(&host, &host.thread_start(&bot, start_args).await);
+    assert_eq!(
+        crate::bot::capabilities::effective_thread_capabilities(&host, &started.id),
+        requested
+    );
+
+    let task_args: TaskCreateArgs = serde_json::from_value(serde_json::json!({
+        "task": "task with a ceiling", "capabilities": requested
+    }))
+    .unwrap();
+    let task = started_card(&host, &host.task_create(&bot, task_args).await);
+    assert_eq!(
+        crate::bot::capabilities::effective_thread_capabilities(&host, &task.id),
+        requested
+    );
+
+    let mut launch_args = launch("launch with a ceiling", dir.path(), None);
+    launch_args.capabilities = Some(requested);
+    let launched = started_card(&host, &host.thread_launch(&bot, launch_args).await);
+    assert_eq!(
+        crate::bot::capabilities::effective_thread_capabilities(&host, &launched.id),
+        requested
+    );
+    let parent = crate::bot::registry::bot_of_thread(&host, &bot.thread_id).unwrap();
+    crate::bot::registry::update_bot(&host, &parent.bot_id, |profile| {
+        profile.capabilities = Some(Caps::NO_PERSONAL_CAPABILITIES)
+    })
+    .unwrap();
+    let mut wider = start("cannot widen parent", None);
+    wider.capabilities = Some(Caps::PERSONAL_CAPABILITIES);
+    let child = started_card(&host, &host.thread_start(&bot, wider).await);
+    assert_eq!(
+        crate::bot::capabilities::effective_thread_capabilities(&host, &child.id),
+        Caps::NO_PERSONAL_CAPABILITIES
+    );
+    host.shutdown().await;
+}
+
 fn start(task: &str, kind: Option<BotWorkKindKnown>) -> ThreadStartMcpInput {
     ThreadStartMcpInput {
+        capabilities: None,
         bot_work_kind: kind,
         ..thread_start_input(task)
     }
@@ -242,6 +290,7 @@ fn start(task: &str, kind: Option<BotWorkKindKnown>) -> ThreadStartMcpInput {
 
 fn launch(title: &str, cwd: &std::path::Path, kind: Option<BotWorkKindKnown>) -> ThreadLaunchArgs {
     ThreadLaunchArgs {
+        capabilities: None,
         title: title.into(),
         host: None,
         project_id: None,
@@ -316,6 +365,7 @@ async fn thread_start_and_task_create_record_a_bots_kind_and_refuse_a_persons() 
         .task_create(
             &bot,
             TaskCreateArgs {
+                capabilities: None,
                 task: "write the summary".into(),
                 title: None,
                 cwd: None,

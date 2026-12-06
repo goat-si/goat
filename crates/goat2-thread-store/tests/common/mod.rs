@@ -17,6 +17,7 @@ pub fn tid(s: &str) -> ThreadId {
 
 pub fn created(title: &str, cwd: &str) -> ThreadCreated {
     ThreadCreated {
+        capability_ceiling: None,
         kind: ThreadKind::User,
         title: title.into(),
         project_id: Some(ProjectId::new("proj-1")),

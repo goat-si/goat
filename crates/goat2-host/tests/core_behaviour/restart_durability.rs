@@ -502,6 +502,7 @@ async fn completed_wait_result_is_not_rewoken_after_restart() {
                 host.thread_start(
                     &me,
                     ThreadStartMcpInput {
+                        capabilities: None,
                         interaction_mode: None,
                         task: "wait result".into(),
                         mode: Some(StartMode::Wait),
@@ -659,6 +660,7 @@ async fn continued_round_without_accepted_input_does_not_reuse_its_previous_repo
                     .thread_start(
                         &parent_caller,
                         ThreadStartMcpInput {
+                            capabilities: None,
                             interaction_mode: None,
                             task: "review round 1".into(),
                             role: Some(goat2_contracts::ThreadStartMcpRole::Review),
@@ -699,6 +701,7 @@ async fn continued_round_without_accepted_input_does_not_reuse_its_previous_repo
                 .thread_start(
                     &parent_caller,
                     ThreadStartMcpInput {
+                        capabilities: None,
                         interaction_mode: None,
                         task: "review round 2".into(),
                         role: Some(goat2_contracts::ThreadStartMcpRole::Review),

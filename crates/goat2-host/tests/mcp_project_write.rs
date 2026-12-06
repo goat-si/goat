@@ -167,6 +167,7 @@ async fn updates_use_bot_scoped_receipts_and_project_frames() {
             .create(
                 &ThreadId::new(id),
                 goat2_contracts::ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::Bot,
                     title: id.into(),
                     project_id: None,

@@ -6742,6 +6742,7 @@ mod shutdown_tests {
         .unwrap();
         card.engine.cwd = repo.to_string_lossy().into_owned();
         let created = goat2_contracts::ThreadCreated {
+            capability_ceiling: None,
             kind: goat2_contracts::ThreadKind::User,
             title: "source".into(),
             project_id: None,
@@ -7071,6 +7072,7 @@ mod shutdown_tests {
             .create(
                 &thread,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: "seal".into(),
                     project_id: None,
@@ -7175,6 +7177,7 @@ mod shutdown_tests {
             .create(
                 &ThreadId::new("t"),
                 goat2_contracts::ThreadCreated {
+                    capability_ceiling: None,
                     kind: goat2_contracts::ThreadKind::User,
                     title: "t".into(),
                     project_id: None,
@@ -7610,6 +7613,7 @@ mod tool_output_seal_tests {
             // workspace.worktreePath points to the worktree.
             card.engine.cwd = repo.to_string_lossy().into_owned();
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: title.into(),
                 project_id: None,
@@ -7910,6 +7914,7 @@ mod tool_output_seal_tests {
             .create(
                 &tid,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: "removed-wt".into(),
                     project_id: Some(project_id),
@@ -8115,6 +8120,7 @@ mod tool_output_seal_tests {
             .unwrap();
             card.engine.cwd = repo.to_string_lossy().into_owned();
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: title.into(),
                 project_id: None,

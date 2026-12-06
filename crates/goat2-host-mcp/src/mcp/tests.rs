@@ -415,6 +415,7 @@ impl McpHost for Fake {
         self.authorize_thread_fork(
             caller,
             &api::ThreadForkArgs {
+                capabilities: None,
                 thread_id: None,
                 source_point: api::MergeBackSourcePoint::LatestStable,
                 title: None,
@@ -840,6 +841,7 @@ impl McpHost for Fake {
         self.authorize_thread_fork(
             caller,
             &api::ThreadForkArgs {
+                capabilities: None,
                 thread_id: None,
                 source_point: api::MergeBackSourcePoint::LatestStable,
                 title: None,

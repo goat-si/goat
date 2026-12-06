@@ -2195,6 +2195,7 @@ mod tests {
             .create(
                 &thread_id,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: "stream".into(),
                     project_id: None,
@@ -2611,6 +2612,7 @@ mod tests {
             .create(
                 &thread_id,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: "s3".into(),
                     project_id: None,

@@ -270,6 +270,7 @@ async fn merge_back_refuses_incomplete_run_and_invalid_lineage() {
         .create(
             &source,
             goat2_contracts::ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "fork".into(),
                 project_id: card.project_id.clone(),
@@ -471,6 +472,7 @@ async fn merge_back_durable_replay_and_busy_target() {
         .create(
             &source,
             goat2_contracts::ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "fork".into(),
                 project_id: card.project_id.clone(),
@@ -655,6 +657,7 @@ async fn merge_back_expired_key_accepts_different_source_and_target() {
             .create(
                 source,
                 goat2_contracts::ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: "fork".into(),
                     project_id: card.project_id.clone(),
@@ -1321,6 +1324,7 @@ async fn child_cap_depth_and_child_wake_order() {
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
+                    capabilities: None,
                     interaction_mode: None,
                     task: format!("task {i}"),
                     ..thread_start_input("")
@@ -1334,6 +1338,7 @@ async fn child_cap_depth_and_child_wake_order() {
         .thread_start(
             &me,
             ThreadStartMcpInput {
+                capabilities: None,
                 interaction_mode: None,
                 task: "task 5".into(),
                 ..thread_start_input("")
@@ -1360,6 +1365,7 @@ async fn child_cap_depth_and_child_wake_order() {
         .thread_start(
             &worker,
             ThreadStartMcpInput {
+                capabilities: None,
                 interaction_mode: None,
                 task: "grandchild".into(),
                 ..thread_start_input("")
@@ -1411,6 +1417,7 @@ async fn stop_holds_queue_stops_wait_children_and_keeps_async_children() {
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
+                    capabilities: None,
                     interaction_mode: None,
                     task: "async".into(),
                     ..thread_start_input("")
@@ -1424,6 +1431,7 @@ async fn stop_holds_queue_stops_wait_children_and_keeps_async_children() {
         host.thread_start(
             &me2,
             ThreadStartMcpInput {
+                capabilities: None,
                 interaction_mode: None,
                 task: "wait".into(),
                 mode: Some(StartMode::Wait),
@@ -1502,6 +1510,7 @@ async fn wait_mode_returns_the_result_without_an_extra_parent_input() {
         host.thread_start(
             &me,
             ThreadStartMcpInput {
+                capabilities: None,
                 interaction_mode: None,
                 task: "quick".into(),
                 mode: Some(StartMode::Wait),
@@ -1821,6 +1830,7 @@ async fn restart_settles_runs_and_wakes_parents() {
                     .thread_start(
                         &me,
                         ThreadStartMcpInput {
+                            capabilities: None,
                             interaction_mode: None,
                             task: "child".into(),
                             ..thread_start_input("")
@@ -1985,6 +1995,7 @@ async fn stop_cancels_a_wait_child_that_has_not_started_yet() {
         host.thread_start(
             &me,
             ThreadStartMcpInput {
+                capabilities: None,
                 interaction_mode: None,
                 task: "slow".into(),
                 mode: Some(StartMode::Wait),
@@ -2047,6 +2058,7 @@ async fn parallel_child_starts_cannot_pass_the_cap() {
                 host.thread_start(
                     &me,
                     ThreadStartMcpInput {
+                        capabilities: None,
                         interaction_mode: None,
                         task: format!("t{i}"),
                         ..thread_start_input("")
@@ -2087,6 +2099,7 @@ async fn four_parents_waiting_on_children_do_not_starve_them() {
             host.thread_start(
                 &me,
                 ThreadStartMcpInput {
+                    capabilities: None,
                     interaction_mode: None,
                     task: "child".into(),
                     mode: Some(StartMode::Wait),
@@ -2185,6 +2198,7 @@ async fn child_report_and_wake_input_are_written_together() {
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
+                    capabilities: None,
                     interaction_mode: None,
                     task: "c".into(),
                     ..thread_start_input("")
@@ -2241,6 +2255,7 @@ async fn a_wait_result_lost_in_a_crash_wakes_the_parent_after_restart() {
                 host.thread_start(
                     &me,
                     ThreadStartMcpInput {
+                        capabilities: None,
                         interaction_mode: None,
                         task: "c".into(),
                         mode: Some(StartMode::Wait),
@@ -2297,6 +2312,7 @@ async fn mcp_keys_survive_a_restart() {
                     .thread_start(
                         &me,
                         ThreadStartMcpInput {
+                            capabilities: None,
                             interaction_mode: None,
                             task: "c".into(),
                             client_request_id: Some("start-key".into()),
@@ -2335,6 +2351,7 @@ async fn mcp_keys_survive_a_restart() {
         .thread_start(
             &me,
             ThreadStartMcpInput {
+                capabilities: None,
                 interaction_mode: None,
                 task: "c".into(),
                 client_request_id: Some("start-key".into()),
@@ -2395,6 +2412,7 @@ async fn a_keyed_retry_finishes_a_half_made_child() {
         .create(
             &child,
             goat2_contracts::ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::Worker,
                 title: "half".into(),
                 project_id: None,
@@ -2421,6 +2439,7 @@ async fn a_keyed_retry_finishes_a_half_made_child() {
         .thread_start(
             &me,
             ThreadStartMcpInput {
+                capabilities: None,
                 interaction_mode: None,
                 task: "the task".into(),
                 client_request_id: Some("half-key".into()),
@@ -2458,6 +2477,7 @@ async fn recovery_cut_short_by_a_crash_is_finished_by_the_next_start() {
                 host.thread_start(
                     &me,
                     ThreadStartMcpInput {
+                        capabilities: None,
                         interaction_mode: None,
                         task: "c".into(),
                         mode: Some(StartMode::Wait),
@@ -2518,6 +2538,7 @@ async fn keyed_send_is_found_past_the_recent_lines() {
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
+                    capabilities: None,
                     interaction_mode: None,
                     task: "c".into(),
                     ..thread_start_input("")
@@ -2588,6 +2609,7 @@ async fn recovery_tells_apart_two_results_of_the_same_child() {
                     .thread_start(
                         &me,
                         ThreadStartMcpInput {
+                            capabilities: None,
                             interaction_mode: None,
                             task: "c".into(),
                             ..thread_start_input("")
@@ -2669,6 +2691,7 @@ async fn a_keyed_wait_mode_retry_still_waits() {
         .thread_start(
             &me,
             ThreadStartMcpInput {
+                capabilities: None,
                 interaction_mode: None,
                 task: "c".into(),
                 mode: Some(StartMode::Wait),
@@ -2687,6 +2710,7 @@ async fn a_keyed_wait_mode_retry_still_waits() {
         host.thread_start(
             &me2,
             ThreadStartMcpInput {
+                capabilities: None,
                 interaction_mode: None,
                 task: "c".into(),
                 mode: Some(StartMode::Wait),
@@ -2725,6 +2749,7 @@ async fn an_unreadable_log_refuses_a_keyed_write() {
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
+                    capabilities: None,
                     interaction_mode: None,
                     task: "c".into(),
                     ..thread_start_input("")
@@ -6194,6 +6219,7 @@ async fn a_fenced_child_reads_as_fenced_to_its_parent_and_stops_counting_as_runn
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
+                    capabilities: None,
                     interaction_mode: None,
                     task: "child work".into(),
                     ..thread_start_input("")
@@ -7475,6 +7501,7 @@ async fn a_parent_hears_at_once_that_its_child_was_fenced() {
         .thread_start(
             &me,
             ThreadStartMcpInput {
+                capabilities: None,
                 interaction_mode: None,
                 task: "child work".into(),
                 ..thread_start_input("")
@@ -7901,6 +7928,7 @@ async fn direct_child_followup_registers_before_restart() {
                     .thread_start(
                         &me,
                         ThreadStartMcpInput {
+                            capabilities: None,
                             interaction_mode: None,
                             task: "first child run".into(),
                             ..thread_start_input("")
@@ -8354,6 +8382,7 @@ async fn mcp_child(t: &T, parent: &ThreadId, key: &str) -> ThreadId {
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
+                    capabilities: None,
                     interaction_mode: None,
                     task: key.into(),
                     ..thread_start_input("")
@@ -8936,6 +8965,7 @@ async fn an_mcp_call_right_after_the_engine_starts_its_turn_is_accepted() {
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
+                    capabilities: None,
                     interaction_mode: None,
                     task: "early".into(),
                     ..thread_start_input("")
@@ -8984,6 +9014,7 @@ async fn a_declined_start_stops_the_wait_children_an_agent_started_meanwhile() {
         host.thread_start(
             &me,
             ThreadStartMcpInput {
+                capabilities: None,
                 interaction_mode: None,
                 task: "waited".into(),
                 mode: Some(StartMode::Wait),
@@ -10433,6 +10464,7 @@ async fn a_person_stop_marks_the_run_and_a_parent_stop_does_not() {
         .thread_start(
             &me,
             ThreadStartMcpInput {
+                capabilities: None,
                 interaction_mode: None,
                 task: "child work".into(),
                 ..thread_start_input("")
@@ -10563,6 +10595,7 @@ async fn a_person_stop_is_marked_through_a_restart_and_its_cascade_is_not() {
                     .thread_start(
                         &me,
                         ThreadStartMcpInput {
+                            capabilities: None,
                             interaction_mode: None,
                             task: "async".into(),
                             ..thread_start_input("")
@@ -10575,6 +10608,7 @@ async fn a_person_stop_is_marked_through_a_restart_and_its_cascade_is_not() {
                 host.thread_start(
                     &me,
                     ThreadStartMcpInput {
+                        capabilities: None,
                         interaction_mode: None,
                         task: "wait".into(),
                         mode: Some(StartMode::Wait),
@@ -10692,6 +10726,7 @@ async fn a_person_stop_while_a_parent_stop_is_ending_the_turn_does_not_mark_it()
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
+                    capabilities: None,
                     interaction_mode: None,
                     task: "child".into(),
                     ..thread_start_input("")
@@ -10825,6 +10860,7 @@ async fn fail_before_send_wakes_waiting_parent_immediately_with_reason() {
         t.host.thread_start(
             &me,
             ThreadStartMcpInput {
+                capabilities: None,
                 interaction_mode: None,
                 task: "run child".into(),
                 mode: Some(StartMode::Wait),
@@ -10866,6 +10902,7 @@ async fn after_run_preserves_run_finished_reason_in_child_report() {
         .thread_start(
             &me,
             ThreadStartMcpInput {
+                capabilities: None,
                 interaction_mode: None,
                 task: "do work".into(),
                 ..thread_start_input("")
@@ -11095,6 +11132,7 @@ async fn fail_before_send_on_second_run_does_not_reuse_previous_runs_report_or_a
         .thread_start(
             &me,
             ThreadStartMcpInput {
+                capabilities: None,
                 interaction_mode: None,
                 task: "run 1".into(),
                 ..thread_start_input("")
@@ -11418,6 +11456,7 @@ async fn mcp_and_agent_thread_send_always_steers_and_preserves_interrupt_and_hum
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
+                    capabilities: None,
                     interaction_mode: None,
                     task: "child go".into(),
                     ..thread_start_input("")
@@ -11588,6 +11627,7 @@ async fn child_wake_steers_into_running_followup_parent_and_degrades_without_ste
                 .thread_start(
                     &me,
                     ThreadStartMcpInput {
+                        capabilities: None,
                         interaction_mode: None,
                         task: "child work".into(),
                         ..thread_start_input("")
@@ -11637,6 +11677,7 @@ async fn child_wake_steers_into_running_followup_parent_and_degrades_without_ste
                 .thread_start(
                     &me,
                     ThreadStartMcpInput {
+                        capabilities: None,
                         interaction_mode: None,
                         task: "child work".into(),
                         ..thread_start_input("")

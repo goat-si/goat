@@ -87,6 +87,7 @@ async fn provider_list_projects_real_host_state_without_sign_in_secrets() {
         .create(
             &id,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "caller".into(),
                 project_id: None,
@@ -278,6 +279,7 @@ async fn provider_list_masks_short_stored_secrets_and_redacts_before_truncating(
         .create(
             &id,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "caller".into(),
                 project_id: None,

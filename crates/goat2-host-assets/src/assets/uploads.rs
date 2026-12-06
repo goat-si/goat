@@ -2286,6 +2286,7 @@ mod tests {
                 .create(
                     &thread,
                     goat2_contracts::ThreadCreated {
+                        capability_ceiling: None,
                         kind: goat2_contracts::ThreadKind::User,
                         title: "uploads".into(),
                         project_id: None,

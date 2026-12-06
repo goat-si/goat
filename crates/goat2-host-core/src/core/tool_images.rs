@@ -311,6 +311,7 @@ mod tests {
             .create(
                 &id,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: "img test".into(),
                     project_id: None,

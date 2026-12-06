@@ -622,6 +622,16 @@ pub(crate) async fn handle_command(host: &Host, request: SlackChannelOp) -> Comm
             connection_id,
             slack_user_id,
         } => {
+            let capability_fence = host.inner.memory.send_fence_pause().await.ok_or_else(|| {
+                command_error(
+                    Reason::NotAvailable,
+                    "a policy-protected send is still in progress",
+                )
+            })?;
+            host.inner
+                .memory
+                .invalidate_capability_policy()
+                .map_err(|err| command_error(Reason::Internal, err))?;
             let manager = rt.manager.clone();
             let id = connection_id.clone();
             blocking(move || {
@@ -633,6 +643,8 @@ pub(crate) async fn handle_command(host: &Host, request: SlackChannelOp) -> Comm
             })
             .await
             .map_err(|err| manager_error(&rt, &connection_id, err))?;
+            host.withdraw_live_memory(None);
+            drop(capability_fence);
             settings(&rt, &connection_id).await?
         }
         SlackChannelOp::ListChannels { connection_id } => {

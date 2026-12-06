@@ -13,6 +13,20 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "capabilities": {
+          "type": "object",
+          "description": "A per-spawn ceiling; each capability can only narrow the caller.",
+          "properties": {
+            "personalMemory": { "type": "boolean" },
+            "history": { "type": "boolean" },
+            "contextAwareness": { "type": "boolean" },
+            "personalSkills": { "type": "boolean" },
+            "personalVaults": { "type": "boolean" },
+            "chats": { "type": "boolean" }
+          },
+          "required": ["personalMemory", "history", "contextAwareness", "personalSkills", "personalVaults", "chats"],
+          "additionalProperties": false
+        },
         "title": { "type": "string" },
         "host": { "type": "string" },
         "projectId": { "type": "string" },
@@ -116,6 +130,20 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "capabilities": {
+          "type": "object",
+          "description": "A per-spawn ceiling; each capability can only narrow the caller.",
+          "properties": {
+            "personalMemory": { "type": "boolean" },
+            "history": { "type": "boolean" },
+            "contextAwareness": { "type": "boolean" },
+            "personalSkills": { "type": "boolean" },
+            "personalVaults": { "type": "boolean" },
+            "chats": { "type": "boolean" }
+          },
+          "required": ["personalMemory", "history", "contextAwareness", "personalSkills", "personalVaults", "chats"],
+          "additionalProperties": false
+        },
         "task": { "type": "string" },
         "title": { "type": "string" },
         "cwd": { "type": "string" },

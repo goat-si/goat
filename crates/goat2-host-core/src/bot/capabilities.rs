@@ -122,30 +122,94 @@ pub fn effective_bot_capabilities(bot: &BotProfile) -> BotSessionCapabilities {
     effective
 }
 
-pub(crate) fn bot_personal_memory_access(bot: &BotProfile) -> bool {
-    if bot.trust_origin == BotTrustOrigin::LocalOwner && bot.capabilities.is_none() {
-        true
-    } else {
-        effective_bot_capabilities(bot).personal_memory
+/// Intersect the ceilings of every local ancestor. Missing or remote ancestry fails closed.
+pub fn effective_thread_capabilities(host: &Host, thread_id: &ThreadId) -> BotSessionCapabilities {
+    thread_capabilities(host, thread_id)
+}
+
+/// A bot may still use its own notes when shared account memory is isolated.
+pub(crate) fn personal_memory_access(host: &Host, thread_id: &ThreadId) -> bool {
+    let Some(card) = host.inner.store.card(thread_id) else {
+        return false;
+    };
+    match crate::core::actor::resolve_owning_bot_status(host, &card) {
+        crate::core::actor::OwningBotResolution::Found(_) => true,
+        crate::core::actor::OwningBotResolution::NotABot => {
+            effective_thread_capabilities(host, thread_id).personal_memory
+        }
+        crate::core::actor::OwningBotResolution::OrphanedBot => false,
+    }
+}
+pub(crate) fn stored_spawn_ceiling(
+    host: &Host,
+    thread_id: &ThreadId,
+) -> Option<BotSessionCapabilities> {
+    let (lines, _) = host.inner.store.read_page(thread_id, 2, 1).ok()?;
+    match &lines.first()?.event {
+        goat2_contracts::LogEvent::ThreadCreated(created) => created.capability_ceiling,
+        _ => None,
     }
 }
 
-/// Intersect the ceilings of every local ancestor. Missing or remote ancestry fails closed.
-pub fn effective_thread_capabilities(host: &Host, thread_id: &ThreadId) -> BotSessionCapabilities {
-    thread_capabilities(host, thread_id, false)
-}
-
-/// Legacy profiles excluded shared memory but retained their bot-local notes. Explicit
-/// capability selections remove those notes when their personal-memory bit is false.
-pub(crate) fn personal_memory_access(host: &Host, thread_id: &ThreadId) -> bool {
-    thread_capabilities(host, thread_id, true).personal_memory
-}
-
-fn thread_capabilities(
+/// Capture the immutable ceiling at creation, before the new thread can run.
+pub(crate) fn spawn_ceiling(
     host: &Host,
-    thread_id: &ThreadId,
-    legacy_bot_memory: bool,
-) -> BotSessionCapabilities {
+    id: &ThreadId,
+    thread: &crate::core::commands::NewThread,
+    requested: Option<BotSessionCapabilities>,
+) -> Option<BotSessionCapabilities> {
+    // The registry creates a bot's root thread before it writes the new profile. Until that
+    // profile exists, normal capability lookup already treats the root as an orphan.
+    let pending_bot_root = thread.kind == ThreadKind::Bot
+        && thread.parent.is_none()
+        && thread.launched_by.is_none()
+        && thread.side_chat_of.is_none()
+        && thread
+            .bot_id
+            .as_ref()
+            .is_some_and(|id| host.bot(id).is_none());
+    let scoped = requested.is_some()
+        || thread.parent.is_some()
+        || thread.launched_by.is_some()
+        || thread.side_chat_of.is_some()
+        || (thread.bot_id.is_some() && !pending_bot_root)
+        || id.as_str().starts_with("thr_slack_unlinked_");
+    if !scoped {
+        return None;
+    }
+    let mut caps = requested.unwrap_or(BotSessionCapabilities::PERSONAL_CAPABILITIES);
+    fn inherit(host: &Host, ancestor: &ThreadId, caps: &mut BotSessionCapabilities) {
+        *caps = caps.intersect(effective_thread_capabilities(host, ancestor));
+    }
+    if let Some(parent) = &thread.parent {
+        inherit(host, &parent.thread_id, &mut caps);
+    }
+    if let Some(launch) = &thread.launched_by {
+        if launch.environment_id.is_some() {
+            caps = BotSessionCapabilities::NO_PERSONAL_CAPABILITIES;
+        } else {
+            inherit(host, &ThreadId::new(launch.thread_id.as_str()), &mut caps);
+        }
+    }
+    if let Some(side) = &thread.side_chat_of {
+        inherit(host, side, &mut caps);
+    }
+    if let Some(bot_id) = &thread.bot_id
+        && !pending_bot_root
+    {
+        if let Some(bot) = host.bot(bot_id) {
+            caps = caps.intersect(effective_bot_capabilities(&bot));
+        } else {
+            caps = BotSessionCapabilities::NO_PERSONAL_CAPABILITIES;
+        }
+    }
+    if id.as_str().starts_with("thr_slack_unlinked_") {
+        caps = BotSessionCapabilities::NO_PERSONAL_CAPABILITIES;
+    }
+    Some(caps)
+}
+
+fn thread_capabilities(host: &Host, thread_id: &ThreadId) -> BotSessionCapabilities {
     let mut caps = BotSessionCapabilities::PERSONAL_CAPABILITIES;
     let mut pending = vec![thread_id.clone()];
     let mut visited = std::collections::HashSet::new();
@@ -159,6 +223,17 @@ fn thread_capabilities(
         let Some(card) = host.inner.store.card(&id) else {
             return BotSessionCapabilities::NO_PERSONAL_CAPABILITIES;
         };
+        let Ok((lines, _)) = host.inner.store.read_page(&id, 2, 1) else {
+            return BotSessionCapabilities::NO_PERSONAL_CAPABILITIES;
+        };
+        let Some(goat2_contracts::LogEvent::ThreadCreated(created)) =
+            lines.first().map(|line| &line.event)
+        else {
+            return BotSessionCapabilities::NO_PERSONAL_CAPABILITIES;
+        };
+        if let Some(ceiling) = created.capability_ceiling {
+            caps = caps.intersect(ceiling);
+        }
         if id.as_str().starts_with("thr_slack_unlinked_") {
             return BotSessionCapabilities::NO_PERSONAL_CAPABILITIES;
         }
@@ -191,11 +266,7 @@ fn thread_capabilities(
             .and_then(|id| host.bot(id))
             .or_else(|| super::registry::bot_of_thread(host, &id));
         if let Some(bot) = bot {
-            let mut bot_caps = effective_bot_capabilities(&bot);
-            if legacy_bot_memory {
-                bot_caps.personal_memory = bot_personal_memory_access(&bot);
-            }
-            caps = caps.intersect(bot_caps);
+            caps = caps.intersect(effective_bot_capabilities(&bot));
         } else if card.bot_id.is_some() || card.kind == ThreadKind::Bot {
             return BotSessionCapabilities::NO_PERSONAL_CAPABILITIES;
         }

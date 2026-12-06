@@ -20,6 +20,15 @@ use ts_rs::TS;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[schemars(extend("not" = {"required":["model","target"],"properties":{"model":{"type":"string"},"target":{"type":"object","required":["model"],"properties":{"model":{"type":"string"}}}}}))]
 pub struct ThreadStartMcpInput {
+    /// Optional per-spawn ceiling; it can only narrow the caller's capabilities.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::bot::BotSessionCapabilities")]
+    pub capabilities: Option<crate::bot::BotSessionCapabilities>,
     /// At most 65536 UTF-8 bytes. JSON Schema counts characters and cannot express this byte bound.
     #[schemars(length(min = 1, max = 65536), regex(pattern = r"\S"))]
     pub task: String,
@@ -299,6 +308,12 @@ impl<'de> Deserialize<'de> for ThreadStartMcpOptions {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ThreadStartRaw {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    capabilities: Option<crate::bot::BotSessionCapabilities>,
     task: String,
     #[serde(default)]
     title: Option<String>,
@@ -371,6 +386,7 @@ impl<'de> Deserialize<'de> for ThreadStartMcpInput {
             return Err(de::Error::custom("invalid thread start input"));
         }
         Ok(Self {
+            capabilities: r.capabilities,
             task: r.task,
             title: r.title,
             cwd: r.cwd,
@@ -398,6 +414,7 @@ impl Serialize for ThreadStartMcpInput {
             .transpose()
             .map_err(|_| serde::ser::Error::custom("invalid thread start input"))?;
         let r = ThreadStartRaw {
+            capabilities: self.capabilities,
             task: self.task.clone(),
             title: self.title.clone(),
             cwd: self.cwd.clone(),

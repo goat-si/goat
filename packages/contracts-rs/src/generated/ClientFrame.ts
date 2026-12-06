@@ -612,7 +612,11 @@ attachments?: Array<ChatAttachmentInput>, workspaceStrategy?: WorkspaceStrategy,
  * `not_available`; one that cannot run it refuses with `CommandError.details` a
  * [crate::ModelUnavailable]. The input never steers a running turn: it starts its own run.
  */
-modelOverride?: ReplyModelOverride, } | { "type": "fork_thread", reqId: string, clientRequestId: string, threadId: ThreadId, parent?: ThreadId, runId?: RunId,
+modelOverride?: ReplyModelOverride, } | { "type": "fork_thread",
+/**
+ * Optional ceiling captured on the new fork.
+ */
+capabilities?: BotSessionCapabilities, reqId: string, clientRequestId: string, threadId: ThreadId, parent?: ThreadId, runId?: RunId,
 /**
  * At most 200 Unicode scalars; whitespace-only uses the default, otherwise preserved.
  */

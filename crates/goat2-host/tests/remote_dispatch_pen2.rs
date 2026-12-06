@@ -572,6 +572,7 @@ async fn local_thread_launch_creates_starts_and_wakes_launcher() {
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
+                    capabilities: None,
                     interaction_mode: None,
                     title: "Local Feature Lane".into(),
                     host: None,
@@ -672,6 +673,7 @@ async fn remote_thread_launch_and_task_create_over_pen2_peer_rpc() {
 
     // 1. Remote thread.launch over Pen 2.
     let launch_args = ThreadLaunchArgs {
+        capabilities: None,
         interaction_mode: None,
         title: "Remote Pen2 Worker".into(),
         host: Some("peer-b".into()),
@@ -722,6 +724,7 @@ async fn remote_thread_launch_and_task_create_over_pen2_peer_rpc() {
         .thread_launch(
             &restricted_caller,
             ThreadLaunchArgs {
+                capabilities: None,
                 interaction_mode: None,
                 title: "Escalated".into(),
                 host: Some("peer-b".into()),
@@ -763,6 +766,7 @@ async fn remote_thread_launch_and_task_create_over_pen2_peer_rpc() {
             .task_create(
                 &full_caller,
                 TaskCreateArgs {
+                    capabilities: None,
                     interaction_mode: None,
                     task: "Run targeted check on Peer B".into(),
                     title: Some("Remote Task Check".into()),
@@ -807,6 +811,7 @@ async fn remote_thread_launch_and_task_create_over_pen2_peer_rpc() {
         .thread_launch(
             &worker_caller,
             ThreadLaunchArgs {
+                capabilities: None,
                 interaction_mode: None,
                 title: "Recursive Launch".into(),
                 host: None,
@@ -886,6 +891,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
             .thread_launch(
                 &coord_1,
                 ThreadLaunchArgs {
+                    capabilities: None,
                     interaction_mode: None,
                     title: "Scoped Worker B".into(),
                     host: Some("peer-b".into()),
@@ -1202,6 +1208,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                 .create(
                     &id,
                     goat2_contracts::ThreadCreated {
+                        capability_ceiling: None,
                         kind: ThreadKind::User,
                         title: format!("{label}-{i}: {}", "long title ".repeat(15)),
                         project_id: None,
@@ -1467,6 +1474,7 @@ async fn remote_send_respects_mode_and_worker_scope() {
             .thread_launch(
                 &restricted,
                 ThreadLaunchArgs {
+                    capabilities: None,
                     interaction_mode: None,
                     title: "own child".into(),
                     host: Some("peer-b".into()),
@@ -1563,6 +1571,7 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
+                    capabilities: None,
                     interaction_mode: None,
                     title: "Reporting Worker".into(),
                     host: Some("peer-b".into()),
@@ -1823,6 +1832,7 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
+                    capabilities: None,
                     interaction_mode: None,
                     title: "To Offline".into(),
                     host: Some("unknown-peer".into()),
@@ -1846,6 +1856,7 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
             .task_create(
                 &coord_caller,
                 TaskCreateArgs {
+                    capabilities: None,
                     interaction_mode: None,
                     task: "To Offline".into(),
                     title: None,
@@ -1936,6 +1947,7 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
         .thread_launch(
             &coord_caller,
             ThreadLaunchArgs {
+                capabilities: None,
                 interaction_mode: None,
                 title: "After Revoke".into(),
                 host: Some("peer-b".into()),
@@ -2069,6 +2081,7 @@ async fn remote_completion_wake_survives_origin_outage_longer_than_old_retry_win
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
+                    capabilities: None,
                     interaction_mode: None,
                     title: "Outage Worker".into(),
                     host: Some("peer-b".into()),
@@ -2153,6 +2166,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
+                    capabilities: None,
                     interaction_mode: None,
                     title: "Local Launched Child".into(),
                     host: None,
@@ -2199,6 +2213,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
             .task_create(
                 &coord_caller,
                 TaskCreateArgs {
+                    capabilities: None,
                     interaction_mode: None,
                     task: "Run local subagent work".into(),
                     title: Some("Local Subagent".into()),
@@ -2240,6 +2255,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
+                    capabilities: None,
                     interaction_mode: None,
                     title: "Remote Launched Child".into(),
                     host: Some("peer-b".into()),
@@ -2284,6 +2300,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
             .task_create(
                 &coord_caller,
                 TaskCreateArgs {
+                    capabilities: None,
                     interaction_mode: None,
                     task: "Run remote delegated task".into(),
                     title: Some("Remote Delegated Task".into()),
@@ -2488,6 +2505,7 @@ async fn restore_watchers_backfills_legacy_local_and_remote_launched_by_even_wit
     let remote_task_id = ThreadId::new("thr_legacy_remote_task");
 
     let mk_created = |kind: ThreadKind, title: &str| ThreadCreated {
+        capability_ceiling: None,
         kind,
         title: title.to_owned(),
         project_id: None,
@@ -2764,6 +2782,7 @@ async fn thread_launch_emits_thread_created_timeline_item_without_duplicates_and
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
+                    capabilities: None,
                     interaction_mode: None,
                     title: "Local Timeline Launch".into(),
                     host: None,
@@ -2787,6 +2806,7 @@ async fn thread_launch_emits_thread_created_timeline_item_without_duplicates_and
 
     // 2. Remote thread.launch emits TurnItemBody::ThreadCreated; retry (deduplicated) must not duplicate.
     let remote_args = ThreadLaunchArgs {
+        capabilities: None,
         interaction_mode: None,
         title: "Remote Timeline Launch".into(),
         host: Some("peer-b".into()),
@@ -2820,6 +2840,7 @@ async fn thread_launch_emits_thread_created_timeline_item_without_duplicates_and
             .task_create(
                 &coord_caller,
                 TaskCreateArgs {
+                    capabilities: None,
                     interaction_mode: None,
                     task: "Local subagent task".into(),
                     title: Some("Local Subagent".into()),
@@ -2853,6 +2874,7 @@ async fn thread_launch_emits_thread_created_timeline_item_without_duplicates_and
             .task_create(
                 &coord_caller,
                 TaskCreateArgs {
+                    capabilities: None,
                     interaction_mode: None,
                     task: "Remote delegated task".into(),
                     title: Some("Remote Subagent".into()),
@@ -3092,6 +3114,7 @@ async fn the_owner_answers_child_machines_from_its_ledger_and_viewers_skip_unkno
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
+                    capabilities: None,
                     interaction_mode: None,
                     title: "Child on C".into(),
                     host: Some("peer-c".into()),
@@ -3195,6 +3218,7 @@ async fn thread_wait_interrupt_stop_and_list_work_for_locally_launched_threads()
                 host.thread_launch(
                     &caller,
                     ThreadLaunchArgs {
+                        capabilities: None,
                         interaction_mode: None,
                         title,
                         host: None,
@@ -3415,6 +3439,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             .task_create(
                 &coord_caller,
                 TaskCreateArgs {
+                    capabilities: None,
                     interaction_mode: None,
                     task: "Review changes in isolated worktree".into(),
                     title: Some("Worktree Reviewer".into()),
@@ -3474,6 +3499,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             .task_create(
                 &coord_caller,
                 TaskCreateArgs {
+                    capabilities: None,
                     interaction_mode: None,
                     task: "Run remote worktree check".into(),
                     title: Some("Remote Worktree Worker".into()),
@@ -3535,6 +3561,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             .thread_start(
                 &coord_caller,
                 ThreadStartMcpInput {
+                    capabilities: None,
                     interaction_mode: None,
                     task: "Run on local machine".into(),
                     role: Some(ThreadStartMcpRole::Implementation),
@@ -3559,6 +3586,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             .thread_start(
                 &coord_caller,
                 ThreadStartMcpInput {
+                    capabilities: None,
                     interaction_mode: None,
                     task: "Run on remote machine".into(),
                     role: Some(ThreadStartMcpRole::Research),
@@ -3579,6 +3607,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
         .task_create(
             &coord_caller,
             TaskCreateArgs {
+                capabilities: None,
                 interaction_mode: None,
                 task: "Conflicting host and machine".into(),
                 title: None,
@@ -3613,6 +3642,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             .task_create(
                 &coord_caller,
                 TaskCreateArgs {
+                    capabilities: None,
                     interaction_mode: None,
                     task: "Round 1 review".into(),
                     title: Some("Review Child".into()),
@@ -3647,6 +3677,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
         .task_create(
             &coord_caller,
             TaskCreateArgs {
+                capabilities: None,
                 interaction_mode: None,
                 task: "Round 2 too early".into(),
                 title: None,
@@ -3703,6 +3734,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
         .task_create(
             &other_caller,
             TaskCreateArgs {
+                capabilities: None,
                 interaction_mode: None,
                 task: "Hijack round 2".into(),
                 title: None,
@@ -3734,6 +3766,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
     // runtimeMode, remote host/machine.
     let conflict_cases = [
         TaskCreateArgs {
+            capabilities: None,
             interaction_mode: None,
             task: "Missing role".into(),
             title: None,
@@ -3752,6 +3785,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             bot_work_kind: None,
         },
         TaskCreateArgs {
+            capabilities: None,
             interaction_mode: None,
             task: "Non-review role".into(),
             title: None,
@@ -3770,6 +3804,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             bot_work_kind: None,
         },
         TaskCreateArgs {
+            capabilities: None,
             interaction_mode: None,
             task: "/slash-command".into(),
             title: None,
@@ -3788,6 +3823,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             bot_work_kind: None,
         },
         TaskCreateArgs {
+            capabilities: None,
             interaction_mode: None,
             task: "Change model".into(),
             title: None,
@@ -3806,6 +3842,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             bot_work_kind: None,
         },
         TaskCreateArgs {
+            capabilities: None,
             interaction_mode: None,
             task: "Change isolation".into(),
             title: None,
@@ -3824,6 +3861,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             bot_work_kind: None,
         },
         TaskCreateArgs {
+            capabilities: None,
             interaction_mode: None,
             task: "Change runtimeMode".into(),
             title: None,
@@ -3842,6 +3880,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             bot_work_kind: None,
         },
         TaskCreateArgs {
+            capabilities: None,
             interaction_mode: None,
             task: "Remote continuation".into(),
             title: None,
@@ -3873,6 +3912,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
     // Valid continuation reuses the same child thread, parses as ThreadStartMcpResult, and dedupes.
     let cards_before_continue = peer_a.host.store().cards().len();
     let cont_args = TaskCreateArgs {
+        capabilities: None,
         interaction_mode: None,
         task: "Round 2 review follow-up".into(),
         title: None,
@@ -4288,6 +4328,7 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
+                    capabilities: None,
                     interaction_mode: None,
                     title: "Legacy Target Launch".into(),
                     generate_title: None,
@@ -4430,6 +4471,7 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
             .thread_launch(
                 &bot_caller,
                 ThreadLaunchArgs {
+                    capabilities: None,
                     title: "Legacy Target Launch".into(),
                     generate_title: None,
                     host: Some("peer-legacy".into()),
@@ -4528,6 +4570,7 @@ async fn a_bots_remote_launch_and_task_record_its_work_kind_on_the_peer() {
             .thread_launch(
                 &bot_caller,
                 ThreadLaunchArgs {
+                    capabilities: None,
                     title: "Remote coding".into(),
                     host: Some("peer-b".into()),
                     project_id: None,
@@ -4559,6 +4602,7 @@ async fn a_bots_remote_launch_and_task_record_its_work_kind_on_the_peer() {
             .task_create(
                 &bot_caller,
                 TaskCreateArgs {
+                    capabilities: None,
                     task: "Summarize the logs on Peer B".into(),
                     title: None,
                     cwd: Some("/tmp".into()),
@@ -4611,6 +4655,7 @@ async fn thread_wait_on_launched_thread_suppresses_duplicate_completion_wake() {
             .thread_launch(
                 &coord_caller,
                 ThreadLaunchArgs {
+                    capabilities: None,
                     interaction_mode: None,
                     title: "Watched Launch".into(),
                     generate_title: None,
@@ -4715,6 +4760,7 @@ async fn remote_thread_context_reads_remote_same_id_thread_and_fails_closed() {
             .create(
                 &shared_id,
                 goat2_contracts::ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: title.into(),
                     project_id: None,
@@ -5035,6 +5081,7 @@ async fn remote_launch_files_by_cwd_and_refuses_a_worktree_without_a_repository(
     .await;
     let launch = |cwd: Option<String>, strategy: Option<goat2_contracts::WorkspaceStrategy>| {
         ThreadLaunchArgs {
+            capabilities: None,
             title: "remote placement".into(),
             host: Some("peer-b".into()),
             project_id: None,
@@ -5175,6 +5222,7 @@ async fn remote_launch_running(
             .thread_launch(
                 coord,
                 ThreadLaunchArgs {
+                    capabilities: None,
                     title: format!("Remote {key}"),
                     host: Some("peer-b".into()),
                     project_id: None,
@@ -6298,6 +6346,7 @@ async fn a_remote_launch_racing_a_tools_narrowing_leaves_nothing_running() {
         host.thread_launch(
             &caller,
             ThreadLaunchArgs {
+                capabilities: None,
                 title: "In flight".into(),
                 host: Some("peer-b".into()),
                 project_id: None,
@@ -6465,6 +6514,7 @@ async fn a_remote_cancel_reaches_the_threads_the_remote_worker_started_there() {
         .thread_start(
             &worker,
             goat2_host::api::ThreadStartMcpInput {
+                capabilities: None,
                 interaction_mode: None,
                 task: "Help with it".into(),
                 ..goat2_host::api::thread_start_input("")
@@ -6521,6 +6571,7 @@ async fn peer_launch_and_send_text_is_never_authored_for_native_skills() {
             .thread_launch(
                 &coord,
                 ThreadLaunchArgs {
+                    capabilities: None,
                     title: "Remote skills".into(),
                     host: Some("peer-b".into()),
                     project_id: None,

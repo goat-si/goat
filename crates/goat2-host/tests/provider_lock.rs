@@ -471,6 +471,7 @@ async fn mcp_thread_start_refuses_a_model_of_another_driver() {
         .thread_start(
             &me,
             ThreadStartMcpInput {
+                capabilities: None,
                 interaction_mode: None,
                 task: "review".into(),
                 model: Some("claude-sonnet-5-5".into()),
@@ -493,6 +494,7 @@ async fn mcp_thread_start_refuses_a_model_of_another_driver() {
         .thread_start(
             &me,
             ThreadStartMcpInput {
+                capabilities: None,
                 interaction_mode: None,
                 task: "review".into(),
                 model: Some("acct2-model".into()),
@@ -515,6 +517,7 @@ async fn mcp_thread_start_refuses_a_model_of_another_driver() {
         .thread_start(
             &me,
             ThreadStartMcpInput {
+                capabilities: None,
                 interaction_mode: None,
                 task: "review".into(),
                 model: Some("gpt-6.1-terra".into()),

@@ -18,6 +18,7 @@ fn at(ms: i64) -> String {
 
 fn thread(kind: ThreadKind) -> (ThreadCard, Fold) {
     let created = ThreadCreated {
+        capability_ceiling: None,
         kind,
         title: "t".into(),
         project_id: None,
@@ -1058,6 +1059,7 @@ mod promote_and_delete_receipt_tests {
         host.create(
             &tid,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: format!("Thread {id}"),
                 project_id: None,
@@ -1880,6 +1882,7 @@ mod promote_and_delete_receipt_tests {
         host.create(
             &parent_id,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "Parent".into(),
                 project_id: None,
@@ -1903,6 +1906,7 @@ mod promote_and_delete_receipt_tests {
         host.create(
             &child_id,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::Worker,
                 title: "Child Worker".into(),
                 project_id: None,
@@ -1942,6 +1946,7 @@ mod promote_and_delete_receipt_tests {
         host.create(
             &archived_child,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::Worker,
                 title: "Archived Child".into(),
                 project_id: None,

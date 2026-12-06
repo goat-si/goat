@@ -62,6 +62,7 @@ async fn start_child(t: &T, parent: &Caller, task: &str) -> ThreadId {
         .thread_start(
             parent,
             ThreadStartMcpInput {
+                capabilities: None,
                 task: task.into(),
                 ..thread_start_input("")
             },

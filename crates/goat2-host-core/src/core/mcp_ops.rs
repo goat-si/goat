@@ -20,7 +20,7 @@ use goat2_contracts::{
 use serde_json::json;
 
 use super::actor::{InputAck, Msg, NewInput};
-use super::commands::{NewThread, ask, create_thread_with_workspace};
+use super::commands::{NewThread, ask};
 use super::{ChildOutcome, Host};
 use crate::api::{
     AskKind, Caller, DecisionRequestArgs, ErrorCode, Handoff, HandoffObservation,
@@ -2114,6 +2114,13 @@ impl Host {
         continue_from: goat2_contracts::ProjectText,
     ) -> SurfaceResult {
         use goat2_contracts::{ThreadEnvMode, ThreadStartMcpIsolation, ThreadStartMcpRole};
+        if args.capabilities.is_some() {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "continueFrom cannot change capabilities",
+            );
+        }
         if args.interaction_mode.is_some() {
             return err(
                 ErrorCode::InvalidRequest,
@@ -5146,6 +5153,7 @@ impl McpHost for Host {
                 self,
                 caller,
                 crate::api::TaskCreateArgs {
+                    capabilities: args.capabilities,
                     interaction_mode: args.interaction_mode,
                     task: args.task,
                     title: args.title,
@@ -5189,6 +5197,17 @@ impl McpHost for Host {
             ))
         });
         if let Some(existing) = child_id.as_ref().and_then(|id| self.inner.store.card(id)) {
+            if let Some(requested) = args.capabilities {
+                let saved = crate::bot::capabilities::stored_spawn_ceiling(self, &existing.id)
+                    .unwrap_or(goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES);
+                if !saved.is_subset_of(requested) {
+                    return err(
+                        ErrorCode::Conflict,
+                        "idempotency_conflict",
+                        "The existing child has a wider capability ceiling than this request.",
+                    );
+                }
+            }
             let Some(parent) = self.inner.store.card(&caller.thread_id) else {
                 return internal("caller thread missing");
             };
@@ -5485,7 +5504,8 @@ impl McpHost for Host {
         let child_strategy = (args.isolation
             == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree))
         .then(|| (child_root.as_path(), child_worktree_strategy(Some(&parent))));
-        let child = match create_thread_with_workspace(
+        let capability_fence = self.inner.memory.send_fence_read().await;
+        let child = match crate::core::commands::create_thread_with_workspace_and_capabilities(
             self,
             child_id,
             NewThread {
@@ -5512,10 +5532,12 @@ impl McpHost for Host {
                 bot_work_kind,
             },
             child_strategy,
+            args.capabilities,
         ) {
             Ok(card) => card,
             Err(e) => return internal(e),
         };
+        drop(capability_fence);
         if let Some(lane) = lane.as_mut() {
             lane.bind(&child.id);
         }
@@ -6098,6 +6120,21 @@ impl McpHost for Host {
                 SurfaceResult::err(
                     ErrorCode::PermissionDenied,
                     "interaction_mode_escalation_denied",
+                    r.message,
+                    false,
+                )
+            }
+            Err(r)
+                if matches!(
+                    r.code,
+                    crate::api::Reason::CrossContextCapabilityDenied
+                        | crate::api::Reason::ReadOnlyWorkerParentOnly
+                        | crate::api::Reason::CapabilityDenied
+                ) =>
+            {
+                SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    r.code.as_str(),
                     r.message,
                     false,
                 )
@@ -8045,6 +8082,7 @@ impl McpHost for Host {
         };
         let worktree = fork_worktree_options(args.workspace);
         let command = crate::api::Command::ForkThread {
+            capabilities: args.capabilities,
             req_id: "mcp".into(),
             client_request_id: mcp_command_key(caller, "thread.fork", &args.client_request_id),
             thread_id: args.thread_id.unwrap_or_else(|| caller.thread_id.clone()),
@@ -14148,9 +14186,12 @@ mod mcp3b_contract_tests {
         let memory = host
             .memory_status(&caller, crate::api::MemoryStatusArgs {})
             .await;
-        assert_eq!(
-            memory.error().map(|e| e.reason.as_str()),
-            Some("capability_denied")
+        assert!(memory.is_ok());
+        let scope = super::caller_bot_memory_scope(&host, &caller);
+        assert!(scope.exclude_shared_memory);
+        assert!(
+            crate::memory::access::authorize_bot_path(&caller.thread_id, &scope, "USER.md")
+                .is_err()
         );
         let read_args: ThreadReadArgs =
             serde_json::from_value(json!({"threadId": main.session_thread_id})).unwrap();
@@ -14302,9 +14343,9 @@ mod mcp3b_contract_tests {
             Msg::InputWithCeiling(input, recipient_card.engine.runtime_mode.clone(), tx)
         })
         .await;
-        assert!(
-            admitted.is_err(),
-            "recipient admitted a message after sender capabilities narrowed"
+        assert_eq!(
+            admitted.unwrap_err().code,
+            crate::api::Reason::CrossContextCapabilityDenied
         );
         host.shutdown().await;
     }
@@ -14344,11 +14385,48 @@ mod mcp3b_contract_tests {
             crate::bot::capabilities::effective_thread_capabilities(&host, &grandchild),
             goat2_contracts::bot::BotSessionCapabilities::NO_PERSONAL_CAPABILITIES
         );
+        crate::bot::registry::update_bot(&host, &bot.bot_id, |b| {
+            b.capabilities =
+                Some(goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES)
+        })
+        .unwrap();
+        assert_eq!(
+            crate::bot::capabilities::effective_thread_capabilities(&host, &bot.session_thread_id),
+            goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES,
+            "the parent really did widen"
+        );
+        assert_eq!(
+            crate::bot::capabilities::effective_thread_capabilities(&host, &child),
+            goat2_contracts::bot::BotSessionCapabilities::NO_PERSONAL_CAPABILITIES,
+            "a child keeps its spawn ceiling when its parent is widened"
+        );
         host.shutdown().await;
+        drop(host);
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let reopened = Host::open(
+            HostOptions::new(
+                dir.path().to_path_buf(),
+                1,
+                "ui-token".into(),
+                dir.path().display().to_string(),
+            ),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        reopened.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        reopened.start(&[]).await.unwrap();
+        assert_eq!(
+            crate::bot::capabilities::effective_thread_capabilities(&reopened, &child),
+            goat2_contracts::bot::BotSessionCapabilities::NO_PERSONAL_CAPABILITIES,
+            "the captured ceiling survives a host restart"
+        );
+        reopened.shutdown().await;
     }
 
     #[tokio::test]
-    async fn explicit_memory_denial_differs_from_legacy_shared_isolation() {
+    async fn explicit_and_legacy_memory_isolation_have_the_same_scope() {
         use goat2_contracts::bot::BotSessionCapabilities as Caps;
         let (_dir, host, _, _) = make_host();
         let bot = crate::bot::registry::create_bot(
@@ -14374,17 +14452,98 @@ mod mcp3b_contract_tests {
             !crate::bot::capabilities::effective_thread_capabilities(&host, &bot.session_thread_id)
                 .personal_memory
         );
-        assert!(crate::bot::capabilities::personal_memory_access(
-            &host,
-            &bot.session_thread_id
-        ));
+        let caller = Caller {
+            thread_id: bot.session_thread_id.clone(),
+            run_id: RunId::new("scope"),
+            process_generation: 1,
+            kind: ThreadKind::Bot,
+        };
+        let legacy_scope = super::caller_bot_memory_scope(&host, &caller);
+        assert!(legacy_scope.exclude_shared_memory);
+        let own = format!("bots/{}/MEMORY.md", bot.bot_id);
+        let own_path = host.inner.memory.memory_root().join(&own);
+        std::fs::create_dir_all(own_path.parent().unwrap()).unwrap();
+        std::fs::write(&own_path, "- BOT_LOCAL_SCOPE_TEST\n").unwrap();
+        assert!(
+            crate::memory::access::authorize_bot_path(&caller.thread_id, &legacy_scope, &own)
+                .is_ok()
+        );
+        assert!(
+            crate::memory::access::authorize_bot_path(&caller.thread_id, &legacy_scope, "USER.md")
+                .is_err()
+        );
+        let legacy_read = host
+            .memory_read(
+                &caller,
+                crate::api::MemoryReadArgs {
+                    path: own.clone(),
+                    include_history: None,
+                },
+            )
+            .await;
+        assert!(
+            legacy_read.is_ok(),
+            "legacy bot-local memory should be readable: {legacy_read:?}"
+        );
+        let edit = |path: String, content: &str| crate::api::MemoryEditArgs {
+            path,
+            content: content.into(),
+            base_revision: None,
+            allow_shrink: None,
+            source_id: None,
+            client_request_id: None,
+        };
+        let legacy_write = host
+            .memory_edit(&caller, edit(own.clone(), "- legacy bot-local note\n"))
+            .await;
+        assert!(
+            legacy_write.is_ok(),
+            "legacy bot-local memory should be writable: {legacy_write:?}"
+        );
         let caps = Caps::INCOGNITO_CAPABILITIES;
         crate::bot::registry::update_bot(&host, &bot.bot_id, |b| b.capabilities = Some(caps))
             .unwrap();
-        assert!(!crate::bot::capabilities::personal_memory_access(
-            &host,
-            &bot.session_thread_id
-        ));
+        let explicit_scope = super::caller_bot_memory_scope(&host, &caller);
+        assert_eq!(legacy_scope, explicit_scope);
+        assert!(
+            crate::memory::access::authorize_bot_path(&caller.thread_id, &explicit_scope, &own)
+                .is_ok()
+        );
+        assert!(
+            crate::memory::access::authorize_bot_path(
+                &caller.thread_id,
+                &explicit_scope,
+                "USER.md"
+            )
+            .is_err()
+        );
+        let explicit_read = host
+            .memory_read(
+                &caller,
+                crate::api::MemoryReadArgs {
+                    path: own.clone(),
+                    include_history: None,
+                },
+            )
+            .await;
+        assert!(
+            explicit_read.is_ok(),
+            "explicit isolation should preserve bot-local memory: {explicit_read:?}"
+        );
+        let explicit_write = host
+            .memory_edit(&caller, edit(own, "- explicit bot-local note\n"))
+            .await;
+        assert!(
+            explicit_write.is_ok(),
+            "explicit isolation should permit bot-local writes: {explicit_write:?}"
+        );
+        let shared_write = host
+            .memory_edit(&caller, edit("USER.md".into(), "- forbidden shared note\n"))
+            .await;
+        assert_eq!(
+            shared_write.error().map(|e| e.reason.as_str()),
+            Some("capability_denied")
+        );
         host.shutdown().await;
     }
 
@@ -14519,6 +14678,7 @@ mod mcp3b_contract_tests {
             .thread_launch(
                 &caller,
                 ThreadLaunchArgs {
+                    capabilities: None,
                     interaction_mode: None,
                     title: "Launched Local Thread".into(),
                     host: None,

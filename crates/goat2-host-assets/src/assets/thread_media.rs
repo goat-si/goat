@@ -33,6 +33,7 @@ mod tests {
             .create(
                 &tid,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: "test".into(),
                     project_id: None,
@@ -220,6 +221,7 @@ mod tests {
         // Create a real card for the second thread: its own blobs anchor must not be a link.
         let card = store.card(&tid).unwrap();
         let make = |engine_ref| ThreadCreated {
+            capability_ceiling: None,
             kind: ThreadKind::User,
             title: "test".into(),
             project_id: None,

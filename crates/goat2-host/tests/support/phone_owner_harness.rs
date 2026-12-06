@@ -29,6 +29,7 @@
             .create(
                 &thread_id,
                 ThreadCreated {
+                    capability_ceiling: None,
                     title: "Phone test".into(),
                     engine: EngineConfig {
                         model_selection: ModelSelection {

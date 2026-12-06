@@ -3888,7 +3888,8 @@ impl Actor {
         }
         // Capability and tool profile writes hold this fence exclusively. Keep it through the
         // admission write so a policy cannot change after the recheck but before the input lands.
-        let capability_fence = if matches!(input.created_by, Some(goat2_contracts::Actor::Agent))
+        let capability_fence = if runtime_mode_ceiling.is_some()
+            && matches!(input.created_by, Some(goat2_contracts::Actor::Agent))
             && input.sender_thread_id.is_some()
             && matches!(
                 input.creation_source,
@@ -3947,11 +3948,22 @@ impl Actor {
                     "recipient runtime mode exceeds the sender's current mode",
                 ));
             }
-            if !matches!(verdict, crate::bot::capabilities::EscalationVerdict::Allow) {
-                return Err(Refusal::new(
-                    Reason::NotAllowed,
-                    "message capability escalation was denied at admission",
-                ));
+            match verdict {
+                crate::bot::capabilities::EscalationVerdict::Allow => {}
+                crate::bot::capabilities::EscalationVerdict::HardBlock { reason, message } => {
+                    let code = if reason == "read_only_worker_parent_only" {
+                        Reason::ReadOnlyWorkerParentOnly
+                    } else {
+                        Reason::CrossContextCapabilityDenied
+                    };
+                    return Err(Refusal::new(code, message));
+                }
+                crate::bot::capabilities::EscalationVerdict::NeedsHumanApproval(_) => {
+                    return Err(Refusal::new(
+                        Reason::CrossContextCapabilityDenied,
+                        "message escalation requires human approval",
+                    ));
+                }
             }
             let direct_parent = sender.kind == ThreadKind::Worker
                 && sender
@@ -3960,7 +3972,7 @@ impl Actor {
                     .is_some_and(|parent| parent.thread_id == card.id);
             if !sender_caps.chats && !direct_parent {
                 return Err(Refusal::new(
-                    Reason::NotAllowed,
+                    Reason::CapabilityDenied,
                     "message capability was denied at admission",
                 ));
             }
@@ -12411,6 +12423,7 @@ mod preparation_fence_tests {
             .create(
                 id,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: "preparation".into(),
                     project_id: None,
@@ -12768,6 +12781,7 @@ mod fork_guard_tests {
             .create(
                 &id,
                 goat2_contracts::ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: "plan".into(),
                     project_id: None,
@@ -12986,6 +13000,7 @@ mod fork_guard_tests {
                 .create(
                     &id,
                     goat2_contracts::ThreadCreated {
+                        capability_ceiling: None,
                         kind: ThreadKind::User,
                         title: format!("stored {provider}"),
                         project_id: None,
@@ -13213,6 +13228,7 @@ mod fork_guard_tests {
             .create(
                 &id,
                 goat2_contracts::ThreadCreated {
+                    capability_ceiling: None,
                     kind: goat2_contracts::ThreadKind::User,
                     title: "merge target".into(),
                     project_id: None,
@@ -13436,6 +13452,7 @@ mod fork_guard_tests {
             .create(
                 &source,
                 goat2_contracts::ThreadCreated {
+                    capability_ceiling: None,
                     kind: goat2_contracts::ThreadKind::User,
                     title: "source".into(),
                     project_id: None,
@@ -13566,6 +13583,7 @@ mod external_mcp_session_tests {
             .create(
                 &thread_id,
                 goat2_contracts::ThreadCreated {
+                    capability_ceiling: None,
                     kind: goat2_contracts::ThreadKind::User,
                     title: "external mcp test".into(),
                     project_id: None,
@@ -14280,6 +14298,7 @@ mod switch_blocker_tests {
         host.create(
             &tid,
             goat2_contracts::ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "Engine Scratch".into(),
                 project_id: None,
@@ -14458,7 +14477,7 @@ mod switch_blocker_tests {
     }
 
     #[tokio::test]
-    async fn personal_memory_revocation_during_a_running_turn_withholds_notes() {
+    async fn personal_memory_revocation_during_a_running_turn_withholds_shared_memory() {
         use crate::api::WsHost;
         use crate::core::HostOptions;
         use crate::engine::fake::FakeEngine;
@@ -14466,6 +14485,12 @@ mod switch_blocker_tests {
         use std::time::Duration;
 
         let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("memory")).unwrap();
+        std::fs::write(
+            dir.path().join("memory/USER.md"),
+            "- SHARED_CAPABILITY_FENCE\n",
+        )
+        .unwrap();
         let fake = Arc::new(FakeEngine::new(Default::default()));
         let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
         let host = Host::open(
@@ -14512,6 +14537,18 @@ mod switch_blocker_tests {
             .await
             .expect("turn prepared")
             .unwrap();
+        let initial = fake
+            .start_instructions()
+            .last()
+            .cloned()
+            .flatten()
+            .unwrap()
+            .append_system_prompt
+            .unwrap();
+        assert!(
+            initial.contains("SHARED_CAPABILITY_FENCE"),
+            "the initial session must carry the shared memory"
+        );
         let mut caps = goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES;
         caps.personal_memory = false;
         host.command(ClientFrame::UpdateBot {
@@ -14539,9 +14576,21 @@ mod switch_blocker_tests {
         .await
         .expect("turn started");
         let turn = fake.turn_texts(&tid)[0].clone();
+        let current = fake
+            .start_instructions()
+            .last()
+            .cloned()
+            .flatten()
+            .unwrap()
+            .append_system_prompt
+            .unwrap();
         assert!(
-            !turn.contains("NOTE_CAPABILITY_FENCE"),
-            "revoked note reached engine: {turn}"
+            !current.contains("SHARED_CAPABILITY_FENCE"),
+            "revoked shared memory remained in the current session"
+        );
+        assert!(
+            current.contains("NOTE_CAPABILITY_FENCE") || turn.contains("NOTE_CAPABILITY_FENCE"),
+            "bot-local note should remain available"
         );
         assert!(turn.contains("deploy now please"));
         host.shutdown().await;

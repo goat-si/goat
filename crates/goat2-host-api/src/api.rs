@@ -121,6 +121,9 @@ pub struct ProviderAddableListArgs {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadForkArgs {
+    /// Optional per-spawn ceiling, intersected with the source and caller ceilings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<goat2_contracts::bot::BotSessionCapabilities>,
     pub thread_id: Option<ThreadId>,
     pub source_point: MergeBackSourcePoint,
     pub title: Option<String>,

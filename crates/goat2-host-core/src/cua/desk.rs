@@ -2839,6 +2839,7 @@ mod tests {
         let t = ThreadId::new("t");
         let run = RunId::new("r1");
         let created = ThreadCreated {
+            capability_ceiling: None,
             kind: ThreadKind::User,
             title: "t".into(),
             project_id: None,

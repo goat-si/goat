@@ -58,6 +58,7 @@ async fn harness_with_script(script: FakeScript) -> Harness {
         .create(
             &source,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "source".into(),
                 project_id: None,
@@ -193,6 +194,7 @@ fn caller(id: &ThreadId) -> Caller {
 }
 fn fork_args(key: &str) -> ThreadForkArgs {
     ThreadForkArgs {
+        capabilities: None,
         thread_id: None,
         source_point: goat2_host::api::MergeBackSourcePoint::LatestStable,
         title: None,
@@ -228,11 +230,17 @@ async fn fork_accepts_latest_stable_and_explicit_run() {
         run_id: "run".into(),
     };
     explicit.title = Some("  Example fork  ".into());
+    explicit.capabilities =
+        Some(goat2_contracts::bot::BotSessionCapabilities::INCOGNITO_CAPABILITIES);
     let run = value(t.host.thread_fork(&who, explicit).await);
     assert_ne!(latest["threadId"], run["threadId"]);
     // Stored trimmed, as v1's TrimmedNonEmptyString decodes it.
     let fork = ThreadId::new(run["threadId"].as_str().unwrap());
     assert_eq!(t.host.store().card(&fork).unwrap().title, "Example fork");
+    assert_eq!(
+        goat2_host::bot::capabilities::effective_thread_capabilities(&t.host, &fork),
+        goat2_contracts::bot::BotSessionCapabilities::INCOGNITO_CAPABILITIES
+    );
     let mut missing = fork_args("missing");
     missing.source_point = goat2_host::api::MergeBackSourcePoint::Run {
         run_id: "missing".into(),
@@ -303,6 +311,7 @@ async fn fork_scope_replay_and_caller_key_namespace() {
         .create(
             &source2,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "other".into(),
                 project_id: None,
@@ -368,6 +377,7 @@ async fn merge_back_scope_and_acceptance() {
         .create(
             &child,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "child".into(),
                 project_id: card.project_id.clone(),
@@ -422,6 +432,7 @@ async fn merge_back_scope_and_acceptance() {
         .create(
             &stranger,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "unrelated".into(),
                 project_id: None,
@@ -489,6 +500,7 @@ async fn merge_back_to_child_refuses_ended_caller() {
     let target = ThreadId::new("merge-child-target");
     let source = ThreadId::new("merge-child-source");
     let created = |forked_from| ThreadCreated {
+        capability_ceiling: None,
         kind: ThreadKind::User,
         title: "child".into(),
         project_id: None,
@@ -587,6 +599,7 @@ async fn fork_caps_runtime_mode_at_callers_mode() {
     let mut engine = t.host.store().card(&t.source).unwrap().engine;
     engine.runtime_mode = RuntimeMode::ApprovalRequired;
     let created = ThreadCreated {
+        capability_ceiling: None,
         kind: ThreadKind::User,
         title: "parent".into(),
         project_id: None,
@@ -610,6 +623,7 @@ async fn fork_caps_runtime_mode_at_callers_mode() {
         .create(
             &source,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::Worker,
                 title: "source".into(),
                 project_id: None,

@@ -2558,9 +2558,11 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         Err(e) => return e,
     };
     if remote_host.is_some()
-        && outside_client.is_none()
-        && crate::bot::capabilities::effective_thread_capabilities(host, &caller.thread_id)
-            != goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES
+        && (args.capabilities.is_some_and(|caps| {
+            caps != goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES
+        }) || (outside_client.is_none()
+            && crate::bot::capabilities::effective_thread_capabilities(host, &caller.thread_id)
+                != goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES))
     {
         return SurfaceResult::err(
             ErrorCode::PermissionDenied,
@@ -2782,7 +2784,8 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             })
     });
     let workspace_root = std::path::PathBuf::from(&cwd);
-    let card = match create_thread_with_workspace(
+    let capability_fence = host.inner.memory.send_fence_read().await;
+    let card = match crate::core::commands::create_thread_with_workspace_and_capabilities(
         host,
         None,
         NewThread {
@@ -2804,6 +2807,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         },
         args.workspace_strategy
             .map(|s| (workspace_root.as_path(), s)),
+        args.capabilities,
     ) {
         Ok(card) => card,
         Err(e) => {
@@ -2815,6 +2819,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             );
         }
     };
+    drop(capability_fence);
 
     // Bind local launcher relationship BEFORE starting the initial message so completion/reports
     // can never race ahead of the binding. Outside clients have no calling thread to notify.
@@ -2969,9 +2974,11 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
     };
 
     if let Some(peer_host) = remote_host {
-        if crate::core::mcp_ops::outside_client_for_caller(caller).is_none()
+        if args.capabilities.is_some_and(|caps| {
+            caps != goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES
+        }) || (crate::core::mcp_ops::outside_client_for_caller(caller).is_none()
             && crate::bot::capabilities::effective_thread_capabilities(host, &caller.thread_id)
-                != goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES
+                != goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES)
         {
             return SurfaceResult::err(
                 ErrorCode::PermissionDenied,
@@ -3186,6 +3193,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
     });
     let role = args.role;
     let input = ThreadStartMcpInput {
+        capabilities: args.capabilities,
         interaction_mode: args.interaction_mode,
         task: args.task,
         title: args.title,
@@ -5985,6 +5993,7 @@ fn boxed_ui_thread_control<'a>(
             goat2_contracts::ClientFrame::ForkThread {
                 req_id: fork_req,
                 client_request_id,
+                capabilities,
                 thread_id,
                 parent,
                 run_id,
@@ -5994,6 +6003,7 @@ fn boxed_ui_thread_control<'a>(
             } => goat2_contracts::ClientFrame::ForkThread {
                 req_id: fork_req,
                 client_request_id: format!("{}:ui-fork:{client_request_id}", peer.node_id),
+                capabilities,
                 thread_id,
                 parent,
                 run_id,

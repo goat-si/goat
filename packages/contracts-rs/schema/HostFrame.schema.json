@@ -21844,6 +21844,10 @@
           "$ref": "#/$defs/BotWorkKind",
           "description": "What the starting bot dispatched this thread for; the fold copies it to\n`ThreadCard.botWorkKind`. Absent when no bot's thread started it; null is invalid."
         },
+        "capabilityCeiling": {
+          "$ref": "#/$defs/BotSessionCapabilities",
+          "description": "Immutable ceiling captured when this thread was spawned; absent in legacy records."
+        },
         "clientRequestId": {
           "description": "Idempotency key retained for retry reconciliation, 1..=256 UTF-16 units; not user content.",
           "maxLength": 256,

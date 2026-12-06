@@ -139,6 +139,20 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "capabilities": {
+          "type": "object",
+          "description": "A per-spawn ceiling; each capability can only narrow the caller.",
+          "properties": {
+            "personalMemory": { "type": "boolean" },
+            "history": { "type": "boolean" },
+            "contextAwareness": { "type": "boolean" },
+            "personalSkills": { "type": "boolean" },
+            "personalVaults": { "type": "boolean" },
+            "chats": { "type": "boolean" }
+          },
+          "required": ["personalMemory", "history", "contextAwareness", "personalSkills", "personalVaults", "chats"],
+          "additionalProperties": false
+        },
         "task": {
           "type": "string"
         },
@@ -330,6 +344,20 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "capabilities": {
+          "type": "object",
+          "description": "A per-spawn ceiling; each capability can only narrow the caller.",
+          "properties": {
+            "personalMemory": { "type": "boolean" },
+            "history": { "type": "boolean" },
+            "contextAwareness": { "type": "boolean" },
+            "personalSkills": { "type": "boolean" },
+            "personalVaults": { "type": "boolean" },
+            "chats": { "type": "boolean" }
+          },
+          "required": ["personalMemory", "history", "contextAwareness", "personalSkills", "personalVaults", "chats"],
+          "additionalProperties": false
+        },
         "threadId": {
           "type": "string",
           "minLength": 1,

@@ -422,6 +422,7 @@ async fn conversation_thread(
         .lines()
         .find(|l| !l.trim().is_empty())
         .unwrap_or("message");
+    let capability_fence = host.inner.memory.send_fence_read().await;
     let created = create_thread(
         host,
         Some(thread_id.clone()),
@@ -444,6 +445,7 @@ async fn conversation_thread(
             project_id: None,
         },
     );
+    drop(capability_fence);
     match created {
         Ok(_) | Err(StoreError::ThreadExists(_)) => {}
         Err(err) => return Err(err.to_string()),

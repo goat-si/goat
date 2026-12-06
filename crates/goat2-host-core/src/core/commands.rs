@@ -1476,10 +1476,21 @@ pub(crate) fn create_thread(
 pub(crate) fn create_thread_with_workspace(
     host: &Host,
     id: Option<ThreadId>,
-    mut t: NewThread,
+    t: NewThread,
     workspace: Option<(&std::path::Path, goat2_contracts::WorkspaceStrategy)>,
 ) -> Result<ThreadCard, StoreError> {
+    create_thread_with_workspace_and_capabilities(host, id, t, workspace, None)
+}
+
+pub(crate) fn create_thread_with_workspace_and_capabilities(
+    host: &Host,
+    id: Option<ThreadId>,
+    mut t: NewThread,
+    workspace: Option<(&std::path::Path, goat2_contracts::WorkspaceStrategy)>,
+    requested: Option<goat2_contracts::bot::BotSessionCapabilities>,
+) -> Result<ThreadCard, StoreError> {
     let id = id.unwrap_or_else(|| ThreadId::new(new_id("thr")));
+    let capability_ceiling = crate::bot::capabilities::spawn_ceiling(host, &id, &t, requested);
     // Every new thread (a remote peer's launch too) is created here, on the host that runs it.
     crate::worktree::home_path::expand_engine_folder(&mut t.engine);
     let follow_up_mode = match &t.kind {
@@ -1501,6 +1512,7 @@ pub(crate) fn create_thread_with_workspace(
     let appended = match host.create(
         &id,
         ThreadCreated {
+            capability_ceiling,
             kind: t.kind,
             title: t.title,
             project_id: t.project_id,
@@ -5448,6 +5460,7 @@ async fn execute_0(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         Command::ForkThread {
             client_request_id,
             thread_id,
+            capabilities,
             parent,
             run_id,
             title,
@@ -5455,12 +5468,15 @@ async fn execute_0(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             ..
         } => super::fork::coordinator::fork_thread(
             host,
-            client_request_id,
-            thread_id,
-            parent,
-            run_id,
-            title,
-            worktree,
+            super::fork::coordinator::ForkRequest {
+                request_id: client_request_id,
+                source_id: thread_id,
+                parent,
+                run_id,
+                title,
+                worktree,
+                requested: capabilities,
+            },
         )
         .await
         .map(|id| thread_value(&id)),
@@ -12652,6 +12668,7 @@ mod dedupe_tests {
             .create(
                 &local,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: "local".into(),
                     project_id: None,
@@ -13469,6 +13486,7 @@ mod dedupe_tests {
             ThreadId::new("concurrent-merge-caller")
         };
         let created = |forked_from| ThreadCreated {
+            capability_ceiling: None,
             kind: ThreadKind::User,
             title: "merge".into(),
             project_id: None,

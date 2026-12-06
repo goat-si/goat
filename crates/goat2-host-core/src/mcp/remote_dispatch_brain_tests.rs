@@ -252,6 +252,7 @@ fn active(host: &Host, thread: &ThreadId, kind: ThreadKind) -> Caller {
 
 fn launch(title: &str) -> crate::api::ThreadLaunchArgs {
     crate::api::ThreadLaunchArgs {
+        capabilities: None,
         title: title.into(),
         host: Some(RECEIVER.into()),
         project_id: None,

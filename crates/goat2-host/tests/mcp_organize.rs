@@ -89,6 +89,7 @@ async fn organize_checks_ownership_and_pins_child() {
             .create(
                 &ThreadId::from(id),
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::Worker,
                     title: id.into(),
                     project_id: None,

@@ -206,6 +206,15 @@ pub struct GoalUpdated {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadCreated {
+    /// Immutable ceiling captured when this thread was spawned; absent in legacy records.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::bot::BotSessionCapabilities")]
+    pub capability_ceiling: Option<crate::bot::BotSessionCapabilities>,
     pub kind: ThreadKind,
     pub title: String,
     pub project_id: Option<ProjectId>,

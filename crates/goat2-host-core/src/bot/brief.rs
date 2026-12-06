@@ -254,9 +254,9 @@ pub struct SessionRecord {
     /// Effective capability ceiling at the time the session was briefed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<goat2_contracts::bot::BotSessionCapabilities>,
-    /// Whether the previous session could read bot-local memory, including legacy profiles.
+    /// Whether the session was briefed with an explicit capability selection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub personal_memory_access: Option<bool>,
+    pub capabilities_explicit: Option<bool>,
     /// The bot's tools when this session was briefed. Any change replaces the session (v1 retires
     /// the bot's sessions on a tools change, `channelBotToolRevocation.ts:43-47` @ 916b5ccc1b2).
     /// Absent in older records and for a bot with every tool.
@@ -637,8 +637,7 @@ pub fn rotation_reason_at(
     if record.identity != identity_section(bot)
         || record.exclude_shared_memory != bot.exclude_shared_memory
         || recorded_caps != super::capabilities::effective_bot_capabilities(bot)
-        || record.personal_memory_access.unwrap_or(true)
-            != super::capabilities::bot_personal_memory_access(bot)
+        || record.capabilities_explicit.unwrap_or(false) != bot.capabilities.is_some()
         || record.tools != bot.tools
     {
         return Some("profile");
@@ -1013,7 +1012,7 @@ fn build_with_handoff_options_and_range(
         standing_notes: snap.standing,
         exclude_shared_memory: bot.exclude_shared_memory,
         capabilities: Some(super::capabilities::effective_bot_capabilities(bot)),
-        personal_memory_access: Some(super::capabilities::bot_personal_memory_access(bot)),
+        capabilities_explicit: Some(bot.capabilities.is_some()),
         tools: bot.tools.clone(),
         bot_memory_revision,
         delivered_notes: Some(delivered_notes),

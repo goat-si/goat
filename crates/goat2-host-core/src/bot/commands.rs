@@ -419,10 +419,10 @@ pub(crate) async fn update_bot_with_memory_isolation(
         .bot(bot_id)
         .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
     let before_caps = super::capabilities::effective_bot_capabilities(&candidate);
-    let before_memory = super::capabilities::bot_personal_memory_access(&candidate);
+    let before_explicit = candidate.capabilities.is_some();
     apply_memory_capabilities(&mut candidate, change.capabilities, exclude_shared_memory);
     let caps_changed = before_caps != super::capabilities::effective_bot_capabilities(&candidate)
-        || before_memory != super::capabilities::bot_personal_memory_access(&candidate);
+        || before_explicit != candidate.capabilities.is_some();
     if caps_changed {
         host.inner
             .memory
@@ -1975,6 +1975,13 @@ mod tests {
             .unwrap();
         assert!(updated.exclude_shared_memory);
         assert_eq!(updated.capabilities, Some(caps));
+        let explicit = preview(&host, 3).await;
+        assert_eq!(
+            explicit.exclude_shared_memory,
+            isolated.exclude_shared_memory
+        );
+        assert!(!explicit.rendered.contains("SHARED_USER_FACT_WIRE"));
+        assert!(explicit.rendered.contains("BOT_ONLY_FACT_WIRE"));
         assert_ne!(
             host.inner
                 .memory

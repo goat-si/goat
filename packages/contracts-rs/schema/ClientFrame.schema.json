@@ -9781,6 +9781,10 @@
       "additionalProperties": false,
       "description": "Fork an existing thread. An absent runId selects the latest stable boundary. The\ncommand_result returns the target in CommandValue.threadId. clientRequestId makes retries\nidempotent; changed arguments with the same key yield idempotency_conflict. Refusals include\nnot_available, not_allowed and unknown_outcome.\nWhen parent is set, the fork is created as that thread's child with the same admission as\nthread.start children. This can also refuse with thread_not_found, child_budget or\nnot_allowed (including the worker/depth limit). Reusing clientRequestId with a different,\nadded or removed parent yields idempotency_conflict. Absent parent creates a top-level fork.\nA missing source also yields thread_not_found, including for a top-level fork.\nAfter the 30-second native fork deadline, unknown_outcome means the engine may still create\na native thread late. No GOAT thread exists in that case; a same-key retry forks natively\nagain, leaving the earlier engine-side thread orphaned.",
       "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/BotSessionCapabilities",
+          "description": "Optional ceiling captured on the new fork."
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,

@@ -1393,7 +1393,7 @@ impl ScreenChild {
         tab_port: Option<std::sync::Arc<dyn super::relay::TabPort>>,
         cursor_phases: Option<crate::cursor::ScreenCursorPhases>,
         secret_requests: Option<std::sync::Arc<crate::secrets::SecretRequests>>,
-        vault_policy: Option<std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>>,
+        vault_policy: Option<super::supervisor::VaultPolicy>,
         bindings: std::sync::Arc<std::sync::Mutex<Bindings>>,
         landed: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<u64>>>,
         images: std::sync::Arc<std::sync::Mutex<Vec<super::app_port::AppImage>>>,
