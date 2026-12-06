@@ -17,12 +17,15 @@
 //!    `confirmAutonomous == true` before minting `mcp:full` grants.
 
 use std::fs;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
+use goat2_host_kit::auth::remote_mcp::{
+    REMOTE_MCP_GATEWAY_URL_ENV, validate_trusted_remote_mcp_gateway_url,
+};
 use goat2_host_kit::auth::{
     DEFAULT_REMOTE_MCP_AUTH_URL, DEFAULT_REMOTE_MCP_GATEWAY_URL, REMOTE_MCP_CONFIG_FILE,
     REMOTE_MCP_ENCRYPTION_NOTICE, RemoteMcpScope, redact_remote_mcp_tokens,
@@ -38,7 +41,7 @@ use url::Url;
 use crate::api::{McpHost, RemoteMcpHttpError};
 
 #[path = "remote_mcp_ws_loop.rs"]
-mod ws_loop;
+pub(super) mod ws_loop;
 
 /// Maximum concurrent in-flight Remote MCP requests per host (`#363`).
 pub const REMOTE_MCP_MAX_IN_FLIGHT: usize = 4;
@@ -46,6 +49,9 @@ pub(super) const REMOTE_MCP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const AUTH_PROXY_TIMEOUT: Duration = Duration::from_secs(15);
 const PEN_STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 const PEN_ANSWER_CAP: u64 = 64 * 1024;
+const MAX_CONFIG_FILE_BYTES: usize = 16 * 1024;
+const MAX_ENTITLEMENT_TOKEN_BYTES: usize = 16 * 1024;
+const MAX_AUTH_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_LABEL_CHARS: usize = 64;
 const ALLOWED_TTL_DAYS: &[u64] = &[7, 30, 90];
 
@@ -101,6 +107,12 @@ pub struct RemoteMcpTestOverrides {
     pub auth_url: Option<String>,
     pub node_id: Option<String>,
     pub entitlement_token: Option<String>,
+    pub configured_gateway_url: Option<String>,
+    pub connect_timeout: Option<Duration>,
+    pub ping_interval: Option<Duration>,
+    pub pong_timeout: Option<Duration>,
+    #[cfg(test)]
+    pub(super) in_flight_hook: Option<Arc<ws_loop::TestInFlightHook>>,
 }
 
 pub(super) struct RuntimeSlot {
@@ -118,6 +130,7 @@ pub struct RemoteMcpController {
     http: reqwest::Client,
     runtime: Arc<Mutex<RuntimeSlot>>,
     overrides: Arc<Mutex<RemoteMcpTestOverrides>>,
+    config_op_mu: tokio::sync::Mutex<()>,
 }
 
 impl RemoteMcpController {
@@ -140,6 +153,7 @@ impl RemoteMcpController {
                 generation: 0,
             })),
             overrides: Arc::new(Mutex::new(RemoteMcpTestOverrides::default())),
+            config_op_mu: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -172,21 +186,43 @@ impl RemoteMcpController {
         }
     }
 
+    fn take_tunnel_handles(
+        &self,
+    ) -> (
+        Option<watch::Sender<bool>>,
+        Option<tokio::task::JoinHandle<()>>,
+    ) {
+        let mut slot = self.runtime.lock().unwrap_or_else(|p| p.into_inner());
+        slot.generation = slot.generation.wrapping_add(1);
+        slot.state = RemoteMcpTunnelState::Off;
+        slot.last_error = None;
+        (slot.shutdown_tx.take(), slot.task.take())
+    }
+
     /// Immediately tear down any active outbound WS tunnel (used on `enabled: false`, `revoke-all`,
-    /// and `Host::shutdown`).
+    /// and `Host::shutdown`), giving the session a brief grace window to flush `Message::Close`
+    /// and abort in-flight tasks before hard-aborting.
     pub fn stop_tunnel(&self) {
-        let (tx, task) = {
-            let mut slot = self.runtime.lock().unwrap_or_else(|p| p.into_inner());
-            slot.generation = slot.generation.wrapping_add(1);
-            slot.state = RemoteMcpTunnelState::Off;
-            slot.last_error = None;
-            (slot.shutdown_tx.take(), slot.task.take())
-        };
+        let (tx, task) = self.take_tunnel_handles();
         if let Some(tx) = tx {
             let _ = tx.send(true);
         }
         if let Some(task) = task {
-            task.abort();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(ws_loop::await_or_abort_tunnel(task));
+            } else {
+                task.abort();
+            }
+        }
+    }
+
+    async fn stop_tunnel_graceful(&self) {
+        let (tx, task) = self.take_tunnel_handles();
+        if let Some(tx) = tx {
+            let _ = tx.send(true);
+        }
+        if let Some(task) = task {
+            ws_loop::await_or_abort_tunnel(task).await;
         }
     }
 
@@ -266,6 +302,19 @@ impl RemoteMcpController {
         Ok(body)
     }
 
+    async fn persist_config_async(
+        &self,
+        next: &RemoteMcpConfig,
+        context: &str,
+    ) -> Result<(), RemoteMcpHttpError> {
+        let (data_dir, to_write) = (self.data_dir.clone(), next.clone());
+        let mk_err = |msg: String| RemoteMcpHttpError::new(500, "config_persist_failed", msg);
+        tokio::task::spawn_blocking(move || write_config_atomic_0600(&data_dir, &to_write))
+            .await
+            .map_err(|err| mk_err(format!("{context}: {err}")))?
+            .map_err(|err| mk_err(format!("{context}: {err}")))
+    }
+
     /// `POST /api/fleet/remote-mcp/settings`
     pub async fn update_settings(
         &self,
@@ -278,51 +327,71 @@ impl RemoteMcpController {
                 "Settings payload must be a JSON object.",
             )
         })?;
-
-        let mut next = self.config();
-        if let Some(enabled_val) = obj.get("enabled") {
-            next.enabled = enabled_val.as_bool().ok_or_else(|| {
-                RemoteMcpHttpError::bad_request("invalid_enabled", "'enabled' must be a boolean.")
-            })?;
-        }
-        if let Some(scope_val) = obj.get("defaultScope") {
-            let scope_str = scope_val.as_str().ok_or_else(|| {
-                RemoteMcpHttpError::bad_request(
-                    "invalid_scope",
-                    "'defaultScope' must be a valid Remote MCP scope string.",
-                )
-            })?;
-            next.default_scope = RemoteMcpScope::parse(scope_str).ok_or_else(|| {
-                RemoteMcpHttpError::bad_request(
-                    "invalid_scope",
-                    "defaultScope must be 'mcp:read', 'mcp:read mcp:act', or 'mcp:full'.",
-                )
-            })?;
-        }
-        if let Some(gw_val) = obj.get("gatewayUrl") {
-            let gw_str = gw_val.as_str().ok_or_else(|| {
-                RemoteMcpHttpError::bad_request(
-                    "invalid_gateway_url",
-                    "'gatewayUrl' must be a string.",
-                )
-            })?;
-            next.gateway_url = validate_remote_mcp_base_url(gw_str)
-                .map_err(|msg| RemoteMcpHttpError::bad_request("invalid_gateway_url", msg))?;
-        }
-
-        write_config_atomic_0600(&self.data_dir, &next).map_err(|err| {
-            RemoteMcpHttpError::new(
-                500,
-                "config_persist_failed",
-                format!("Failed to persist Remote MCP configuration: {err}"),
-            )
-        })?;
+        let enabled_update = obj
+            .get("enabled")
+            .map(|v| {
+                v.as_bool().ok_or_else(|| {
+                    RemoteMcpHttpError::bad_request(
+                        "invalid_enabled",
+                        "'enabled' must be a boolean.",
+                    )
+                })
+            })
+            .transpose()?;
+        let scope_update = obj
+            .get("defaultScope")
+            .map(|v| {
+                let s = v.as_str().ok_or_else(|| {
+                    RemoteMcpHttpError::bad_request(
+                        "invalid_scope",
+                        "'defaultScope' must be a valid Remote MCP scope string.",
+                    )
+                })?;
+                RemoteMcpScope::parse(s).ok_or_else(|| {
+                    RemoteMcpHttpError::bad_request(
+                        "invalid_scope",
+                        "defaultScope must be 'mcp:read', 'mcp:read mcp:act', or 'mcp:full'.",
+                    )
+                })
+            })
+            .transpose()?;
+        let gw_update = obj
+            .get("gatewayUrl")
+            .map(|v| {
+                let gw_str = v.as_str().ok_or_else(|| {
+                    RemoteMcpHttpError::bad_request(
+                        "invalid_gateway_url",
+                        "'gatewayUrl' must be a string.",
+                    )
+                })?;
+                let configured = ws_loop::configured_gateway_url_from(&self.overrides);
+                validate_trusted_remote_mcp_gateway_url(gw_str, configured.as_deref())
+                    .map_err(|msg| RemoteMcpHttpError::bad_request("invalid_gateway_url", msg))
+            })
+            .transpose()?;
 
         {
-            let mut slot = self.runtime.lock().unwrap_or_else(|p| p.into_inner());
-            slot.config = next;
+            let _op_guard = self.config_op_mu.lock().await;
+            let mut next = self.config();
+            if let Some(enabled) = enabled_update {
+                next.enabled = enabled;
+            }
+            if let Some(scope) = scope_update {
+                next.default_scope = scope;
+            }
+            if let Some(gw) = gw_update {
+                next.gateway_url = gw;
+            }
+            self.persist_config_async(&next, "Failed to persist Remote MCP configuration")
+                .await?;
+            self.runtime
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .config = next;
+            self.stop_tunnel_graceful().await;
+            self.reconcile_tunnel(host);
         }
-        self.reconcile_tunnel(host);
+
         self.status().await
     }
 
@@ -497,19 +566,15 @@ impl RemoteMcpController {
     /// Immediately tears down any active outbound WS tunnel AND persists `enabled: false` before
     /// revoking all grants for this node at `auth.trygoat.ai`.
     pub async fn revoke_all(&self) -> Result<Value, RemoteMcpHttpError> {
-        // 1. Immediately disable & tear down the active outbound WS bridge first so no further
-        //    requests can arrive even if the upstream HTTP revoke takes time or fails.
-        self.stop_tunnel();
-        let mut next = self.config();
-        next.enabled = false;
-        write_config_atomic_0600(&self.data_dir, &next).map_err(|err| {
-            RemoteMcpHttpError::new(
-                500,
-                "config_persist_failed",
-                format!("Failed to persist disabled Remote MCP state: {err}"),
-            )
-        })?;
+        // 1. Serialize kill-switch state transition with `update_settings` so concurrent settings
+        //    writes cannot resurrect the tunnel after `revoke_all()`.
         {
+            let _op_guard = self.config_op_mu.lock().await;
+            self.stop_tunnel_graceful().await;
+            let mut next = self.config();
+            next.enabled = false;
+            self.persist_config_async(&next, "Failed to persist disabled Remote MCP state")
+                .await?;
             let mut slot = self.runtime.lock().unwrap_or_else(|p| p.into_inner());
             slot.config = next;
             slot.state = RemoteMcpTunnelState::Off;
@@ -630,12 +695,46 @@ impl RemoteMcpController {
     }
 }
 
+fn read_file_bounded_no_symlink(path: &Path, max_bytes: usize) -> Option<String> {
+    let sym_meta = fs::symlink_metadata(path).ok()?;
+    if !sym_meta.file_type().is_file() {
+        return None;
+    }
+
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+            .ok()?
+    };
+    #[cfg(not(unix))]
+    let file = fs::OpenOptions::new().read(true).open(path).ok()?;
+
+    let meta = file.metadata().ok()?;
+    if !meta.file_type().is_file() || meta.len() > max_bytes as u64 {
+        return None;
+    }
+    let mut buf = Vec::with_capacity((meta.len() as usize).min(max_bytes));
+    file.take((max_bytes + 1) as u64)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() > max_bytes {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
+
 fn load_config_from_disk(data_dir: &Path) -> Option<RemoteMcpConfig> {
     let path = data_dir.join(REMOTE_MCP_CONFIG_FILE);
-    let raw = fs::read_to_string(path).ok()?;
+    let raw = read_file_bounded_no_symlink(&path, MAX_CONFIG_FILE_BYTES)?;
     let mut cfg: RemoteMcpConfig = serde_json::from_str(&raw).ok()?;
-    if validate_remote_mcp_base_url(&cfg.gateway_url).is_err() {
-        cfg.gateway_url = default_gateway_url();
+    let configured = std::env::var(REMOTE_MCP_GATEWAY_URL_ENV).ok();
+    match validate_trusted_remote_mcp_gateway_url(&cfg.gateway_url, configured.as_deref()) {
+        Ok(valid) => cfg.gateway_url = valid,
+        Err(_) => cfg.gateway_url = default_gateway_url(),
     }
     Some(cfg)
 }
@@ -706,10 +805,14 @@ pub(super) fn read_entitlement_token_from(
         let trimmed = tok.trim().to_owned();
         return (!trimmed.is_empty()).then_some(trimmed);
     }
-    let path = data_dir.join("pen").join("entitlement.token");
-    let raw = fs::read_to_string(path).ok()?;
+    let pen_dir = data_dir.join("pen");
+    if fs::symlink_metadata(&pen_dir).is_ok_and(|m| m.file_type().is_symlink()) {
+        return None;
+    }
+    let path = pen_dir.join("entitlement.token");
+    let raw = read_file_bounded_no_symlink(&path, MAX_ENTITLEMENT_TOKEN_BYTES)?;
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 16 * 1024 {
+    if trimmed.is_empty() || trimmed.len() > MAX_ENTITLEMENT_TOKEN_BYTES {
         return None;
     }
     Some(trimmed.to_owned())
@@ -815,12 +918,25 @@ fn strip_sensitive_grant_fields(mut grant: Value) -> Value {
     grant
 }
 
-async fn read_json_bounded(resp: reqwest::Response) -> Option<Value> {
-    let bytes = resp.bytes().await.ok()?;
-    if bytes.len() > 1024 * 1024 {
+async fn read_json_bounded(mut resp: reqwest::Response) -> Option<Value> {
+    if let Some(len) = resp.content_length()
+        && len > MAX_AUTH_RESPONSE_BYTES as u64
+    {
         return None;
     }
-    serde_json::from_slice(&bytes).ok()
+    let initial_cap = resp
+        .content_length()
+        .and_then(|n| usize::try_from(n).ok())
+        .map(|n| n.min(64 * 1024))
+        .unwrap_or(0);
+    let mut buf = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = resp.chunk().await.ok()? {
+        if buf.len().saturating_add(chunk.len()) > MAX_AUTH_RESPONSE_BYTES {
+            return None;
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&buf).ok()
 }
 
 fn map_upstream_error(status: u16, body: Option<&Value>, raw_jwt: &str) -> RemoteMcpHttpError {

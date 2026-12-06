@@ -5,22 +5,99 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
-use goat2_host_kit::auth::{RemoteExternalMcp, RemoteMcpScope, validate_remote_mcp_base_url};
+use goat2_host_kit::auth::remote_mcp::{
+    REMOTE_MCP_GATEWAY_URL_ENV, validate_trusted_remote_mcp_gateway_url,
+};
+use goat2_host_kit::auth::{RemoteExternalMcp, RemoteMcpScope};
 use goat2_host_mcp::{
     REMOTE_MCP_MAX_REQUEST_BYTES, REMOTE_MCP_MAX_RESPONSE_BYTES, RemoteMcpDispatcher,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::{Semaphore, mpsc, watch};
+use tokio::sync::{Semaphore, mpsc, oneshot, watch};
+use tokio::task::JoinSet;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use super::{
     REMOTE_MCP_MAX_IN_FLIGHT, REMOTE_MCP_REQUEST_TIMEOUT, RemoteMcpTestOverrides,
     RemoteMcpTunnelState, RuntimeSlot, read_entitlement_token_from, resolve_node_id_from,
     sanitize_upstream_message,
 };
+
+const TUNNEL_SHUTDOWN_GRACE: Duration = Duration::from_millis(250);
+
+const DEFAULT_WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const DEFAULT_WS_PING_INTERVAL: Duration = Duration::from_secs(25);
+const DEFAULT_WS_PONG_TIMEOUT: Duration = Duration::from_secs(15);
+const WS_MAX_MESSAGE_BYTES: usize = REMOTE_MCP_MAX_REQUEST_BYTES + 16 * 1024;
+const WS_MAX_FRAME_BYTES: usize = REMOTE_MCP_MAX_REQUEST_BYTES + 16 * 1024;
+const OUTBOUND_CONTROL_SEND_TIMEOUT: Duration = Duration::from_millis(200);
+const OUTBOUND_RESPONSE_SEND_TIMEOUT: Duration = Duration::from_secs(5);
+const WRITER_FLUSH_TIMEOUT: Duration = Duration::from_millis(150);
+
+#[derive(Clone, Copy)]
+pub(in crate::core) struct WsTimingConfig {
+    pub(in crate::core) connect_timeout: Duration,
+    pub(in crate::core) ping_interval: Duration,
+    pub(in crate::core) pong_timeout: Duration,
+}
+
+impl WsTimingConfig {
+    fn from_overrides(overrides: &Arc<Mutex<RemoteMcpTestOverrides>>) -> Self {
+        let guard = overrides.lock().unwrap_or_else(|p| p.into_inner());
+        Self {
+            connect_timeout: guard.connect_timeout.unwrap_or(DEFAULT_WS_CONNECT_TIMEOUT),
+            ping_interval: guard.ping_interval.unwrap_or(DEFAULT_WS_PING_INTERVAL),
+            pong_timeout: guard.pong_timeout.unwrap_or(DEFAULT_WS_PONG_TIMEOUT),
+        }
+    }
+}
+
+#[cfg(test)]
+pub(in crate::core) struct TestInFlightHook {
+    pub(in crate::core) started: tokio::sync::Notify,
+    pub(in crate::core) gate: tokio::sync::Notify,
+    pub(in crate::core) dropped: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(test)]
+struct TestInFlightDropGuard(Arc<TestInFlightHook>);
+
+#[cfg(test)]
+impl Drop for TestInFlightDropGuard {
+    fn drop(&mut self) {
+        self.0
+            .dropped
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+pub(super) async fn await_or_abort_tunnel(task: tokio::task::JoinHandle<()>) {
+    let abort_handle = task.abort_handle();
+    if tokio::time::timeout(TUNNEL_SHUTDOWN_GRACE, task)
+        .await
+        .is_err()
+    {
+        abort_handle.abort();
+    }
+}
+
+pub(super) fn configured_gateway_url_from(
+    overrides: &Arc<Mutex<RemoteMcpTestOverrides>>,
+) -> Option<String> {
+    if let Some(url) = overrides
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .configured_gateway_url
+        .clone()
+    {
+        return Some(url);
+    }
+    std::env::var(REMOTE_MCP_GATEWAY_URL_ENV).ok()
+}
 
 pub(super) async fn run_tunnel_loop(
     runtime: Arc<Mutex<RuntimeSlot>>,
@@ -53,7 +130,8 @@ pub(super) async fn run_tunnel_loop(
             continue;
         };
 
-        let ws_url = match gateway_to_ws_connect_url(&gateway_url) {
+        let configured_gw = configured_gateway_url_from(&overrides);
+        let ws_url = match gateway_to_ws_connect_url(&gateway_url, configured_gw.as_deref()) {
             Ok(url) => url,
             Err(err) => {
                 update_state(&runtime, generation, RemoteMcpTunnelState::Error, Some(err));
@@ -94,18 +172,39 @@ pub(super) async fn run_tunnel_loop(
             request.headers_mut().insert("x-goat-node-id", hdr);
         }
 
+        let timing = WsTimingConfig::from_overrides(&overrides);
+        let ws_cfg = WebSocketConfig::default()
+            .max_message_size(Some(WS_MAX_MESSAGE_BYTES))
+            .max_frame_size(Some(WS_MAX_FRAME_BYTES));
+
         let connect_result = tokio::select! {
             biased;
             _ = wait_shutdown(&mut shutdown_rx) => return,
-            res = tokio_tungstenite::connect_async(request) => res,
+            res = tokio::time::timeout(
+                timing.connect_timeout,
+                tokio_tungstenite::connect_async_with_config(request, Some(ws_cfg), false),
+            ) => res,
         };
 
         match connect_result {
-            Ok((ws_stream, _)) => {
+            Ok(Ok((ws_stream, _))) => {
                 backoff = Duration::from_millis(250);
                 update_state(&runtime, generation, RemoteMcpTunnelState::Connected, None);
-                let closed_by_shutdown =
-                    serve_ws_session(ws_stream, dispatcher.clone(), &mut shutdown_rx).await;
+                #[cfg(test)]
+                let in_flight_hook = overrides
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .in_flight_hook
+                    .clone();
+                let closed_by_shutdown = serve_ws_session(
+                    ws_stream,
+                    dispatcher.clone(),
+                    &mut shutdown_rx,
+                    timing,
+                    #[cfg(test)]
+                    in_flight_hook,
+                )
+                .await;
                 if closed_by_shutdown {
                     return;
                 }
@@ -116,7 +215,7 @@ pub(super) async fn run_tunnel_loop(
                     Some("Gateway connection closed; reconnecting.".to_owned()),
                 );
             }
-            Err(err) => {
+            Ok(Err(err)) => {
                 let safe_msg =
                     sanitize_upstream_message(&format!("Gateway connect failed: {err}"), &token);
                 update_state(
@@ -124,6 +223,14 @@ pub(super) async fn run_tunnel_loop(
                     generation,
                     RemoteMcpTunnelState::Error,
                     Some(safe_msg),
+                );
+            }
+            Err(_) => {
+                update_state(
+                    &runtime,
+                    generation,
+                    RemoteMcpTunnelState::Error,
+                    Some("Gateway connect timed out.".to_owned()),
                 );
             }
         }
@@ -135,48 +242,150 @@ pub(super) async fn run_tunnel_loop(
     }
 }
 
-async fn serve_ws_session<S>(
+pub(in crate::core) async fn serve_ws_session<S>(
     ws_stream: tokio_tungstenite::WebSocketStream<S>,
     dispatcher: RemoteMcpDispatcher,
     shutdown_rx: &mut watch::Receiver<bool>,
+    timing: WsTimingConfig,
+    #[cfg(test)] in_flight_hook: Option<Arc<TestInFlightHook>>,
 ) -> bool
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let (mut sink, mut stream) = ws_stream.split();
-    let (out_tx, mut out_rx) = mpsc::channel::<Message>(32);
+    // Separate priority queues so bursts of pre-semaphore error replies (`err_tx`) can never
+    // starve control frames (`Ping`/`Pong`/`Close`) or valid dispatched `mcp_response` frames.
+    let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<Message>(16);
+    let (resp_tx, mut resp_rx) = mpsc::channel::<Message>(32);
+    let (err_tx, mut err_rx) = mpsc::channel::<Message>(16);
+    let (writer_done_tx, mut writer_done_rx) = oneshot::channel::<()>();
     let in_flight = Arc::new(Semaphore::new(REMOTE_MCP_MAX_IN_FLIGHT));
+    let mut in_flight_tasks: JoinSet<()> = JoinSet::new();
 
     let writer = tokio::spawn(async move {
-        while let Some(msg) = out_rx.recv().await {
+        let mut ctrl_closed = false;
+        let mut resp_closed = false;
+        let mut err_closed = false;
+        loop {
+            if ctrl_closed && resp_closed && err_closed {
+                break;
+            }
+            let next_msg = tokio::select! {
+                biased;
+                msg = ctrl_rx.recv(), if !ctrl_closed => match msg {
+                    Some(m) => Some(m),
+                    None => {
+                        ctrl_closed = true;
+                        None
+                    }
+                },
+                msg = resp_rx.recv(), if !resp_closed => match msg {
+                    Some(m) => Some(m),
+                    None => {
+                        resp_closed = true;
+                        None
+                    }
+                },
+                msg = err_rx.recv(), if !err_closed => match msg {
+                    Some(m) => Some(m),
+                    None => {
+                        err_closed = true;
+                        None
+                    }
+                },
+            };
+            let Some(msg) = next_msg else {
+                continue;
+            };
+            let is_close = matches!(msg, Message::Close(_));
             if sink.send(msg).await.is_err() {
+                break;
+            }
+            if is_close {
                 break;
             }
         }
         let _ = sink.close().await;
+        let _ = writer_done_tx.send(());
     });
+
+    let mut ping_timer = tokio::time::interval(timing.ping_interval);
+    ping_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Consume the immediate tick so the first client Ping fires after `ping_interval`.
+    ping_timer.tick().await;
+    let mut awaiting_pong_deadline: Option<tokio::time::Instant> = None;
+
+    let dispatch_ctx = DispatchCtx {
+        dispatcher: &dispatcher,
+        in_flight: &in_flight,
+        resp_tx: &resp_tx,
+        err_tx: &err_tx,
+        #[cfg(test)]
+        in_flight_hook: in_flight_hook.as_ref(),
+    };
 
     let closed_by_shutdown = loop {
         tokio::select! {
             biased;
             _ = wait_shutdown(shutdown_rx) => {
-                let _ = out_tx.try_send(Message::Close(None));
+                in_flight_tasks.abort_all();
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(50),
+                    ctrl_tx.send(Message::Close(None)),
+                )
+                .await;
                 break true;
+            }
+            _ = &mut writer_done_rx => {
+                break false;
+            }
+            _ = async {
+                match awaiting_pong_deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                // Half-open TCP or silent peer missed Pong deadline -> disconnect & reconnect.
+                break false;
+            }
+            Some(_) = in_flight_tasks.join_next(), if !in_flight_tasks.is_empty() => {}
+            _ = ping_timer.tick() => {
+                if awaiting_pong_deadline.is_none() {
+                    let sent = tokio::time::timeout(
+                        OUTBOUND_CONTROL_SEND_TIMEOUT,
+                        ctrl_tx.send(Message::Ping(Vec::new().into())),
+                    )
+                    .await;
+                    if !matches!(sent, Ok(Ok(()))) {
+                        break false;
+                    }
+                    awaiting_pong_deadline =
+                        Some(tokio::time::Instant::now() + timing.pong_timeout);
+                }
             }
             next = stream.next() => {
                 match next {
                     Some(Ok(Message::Text(text))) => {
-                        handle_gateway_envelope(text.as_str(), &dispatcher, &in_flight, &out_tx);
+                        handle_gateway_envelope(text.as_str(), &dispatch_ctx, &mut in_flight_tasks);
                     }
                     Some(Ok(Message::Binary(bytes))) => {
                         if let Ok(text) = std::str::from_utf8(&bytes) {
-                            handle_gateway_envelope(text, &dispatcher, &in_flight, &out_tx);
+                            handle_gateway_envelope(text, &dispatch_ctx, &mut in_flight_tasks);
                         }
                     }
                     Some(Ok(Message::Ping(payload))) => {
-                        let _ = out_tx.try_send(Message::Pong(payload));
+                        let sent = tokio::time::timeout(
+                            OUTBOUND_CONTROL_SEND_TIMEOUT,
+                            ctrl_tx.send(Message::Pong(payload)),
+                        )
+                        .await;
+                        if !matches!(sent, Ok(Ok(()))) {
+                            break false;
+                        }
                     }
-                    Some(Ok(Message::Pong(_))) => {}
+                    Some(Ok(Message::Pong(_))) => {
+                        awaiting_pong_deadline = None;
+                    }
                     Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {
                         break false;
                     }
@@ -186,8 +395,18 @@ where
         }
     };
 
-    drop(out_tx);
-    let _ = tokio::time::timeout(Duration::from_millis(200), writer).await;
+    in_flight_tasks.abort_all();
+    drop(err_tx);
+    drop(resp_tx);
+    drop(ctrl_tx);
+    let writer_abort = writer.abort_handle();
+    if tokio::time::timeout(WRITER_FLUSH_TIMEOUT, writer)
+        .await
+        .is_err()
+    {
+        writer_abort.abort();
+    }
+    while in_flight_tasks.join_next().await.is_some() {}
     closed_by_shutdown
 }
 
@@ -205,12 +424,24 @@ struct GatewayEnvelope {
     body: Value,
 }
 
-fn handle_gateway_envelope(
-    raw: &str,
-    dispatcher: &RemoteMcpDispatcher,
-    in_flight: &Arc<Semaphore>,
-    out_tx: &mpsc::Sender<Message>,
-) {
+struct DispatchCtx<'a> {
+    dispatcher: &'a RemoteMcpDispatcher,
+    in_flight: &'a Arc<Semaphore>,
+    resp_tx: &'a mpsc::Sender<Message>,
+    err_tx: &'a mpsc::Sender<Message>,
+    #[cfg(test)]
+    in_flight_hook: Option<&'a Arc<TestInFlightHook>>,
+}
+
+fn handle_gateway_envelope(raw: &str, ctx: &DispatchCtx<'_>, in_flight_tasks: &mut JoinSet<()>) {
+    let DispatchCtx {
+        dispatcher,
+        in_flight,
+        resp_tx,
+        err_tx,
+        #[cfg(test)]
+        in_flight_hook,
+    } = *ctx;
     // Reject oversized envelopes before JSON parsing to bound memory.
     if raw.len() > REMOTE_MCP_MAX_REQUEST_BYTES + 16 * 1024 {
         return;
@@ -228,8 +459,8 @@ fn handle_gateway_envelope(
     }
 
     let Some(scope) = RemoteMcpScope::parse(&env.scope) else {
-        send_envelope_reply(
-            out_tx,
+        try_send_error_reply(
+            err_tx,
             &env.request_id,
             403,
             json!({
@@ -246,8 +477,8 @@ fn handle_gateway_envelope(
         other => serde_json::to_vec(&other).unwrap_or_default(),
     };
     if body_bytes.len() > REMOTE_MCP_MAX_REQUEST_BYTES {
-        send_envelope_reply(
-            out_tx,
+        try_send_error_reply(
+            err_tx,
             &env.request_id,
             413,
             json!({
@@ -260,8 +491,8 @@ fn handle_gateway_envelope(
     }
 
     let Ok(permit) = in_flight.clone().try_acquire_owned() else {
-        send_envelope_reply(
-            out_tx,
+        try_send_error_reply(
+            err_tx,
             &env.request_id,
             429,
             json!({
@@ -274,7 +505,7 @@ fn handle_gateway_envelope(
     };
 
     let dispatcher = dispatcher.clone();
-    let out_tx = out_tx.clone();
+    let resp_tx = resp_tx.clone();
     let remote = RemoteExternalMcp {
         grant_id: if env.grant_id.trim().is_empty() {
             "unknown".to_owned()
@@ -284,9 +515,21 @@ fn handle_gateway_envelope(
         scope,
     };
     let request_id = env.request_id;
+    #[cfg(test)]
+    let hook = in_flight_hook.cloned();
 
-    tokio::spawn(async move {
+    in_flight_tasks.spawn(async move {
         let _permit = permit;
+        #[cfg(test)]
+        let _drop_guard = hook.as_ref().map(|h| {
+            let guard = TestInFlightDropGuard(Arc::clone(h));
+            h.started.notify_one();
+            guard
+        });
+        #[cfg(test)]
+        if let Some(ref h) = hook {
+            h.gate.notified().await;
+        }
         let (status, body) = match tokio::time::timeout(
             REMOTE_MCP_REQUEST_TIMEOUT,
             dispatcher.dispatch_jsonrpc(remote, &body_bytes),
@@ -303,11 +546,11 @@ fn handle_gateway_envelope(
                 }),
             ),
         };
-        send_envelope_reply(&out_tx, &request_id, status, body);
+        send_envelope_reply_reliable(&resp_tx, &request_id, status, body).await;
     });
 }
 
-fn send_envelope_reply(out_tx: &mpsc::Sender<Message>, request_id: &str, status: u16, body: Value) {
+fn encode_envelope_reply(request_id: &str, status: u16, body: Value) -> Option<Message> {
     let payload = json!({
         "type": "mcp_response",
         "requestId": request_id,
@@ -315,9 +558,7 @@ fn send_envelope_reply(out_tx: &mpsc::Sender<Message>, request_id: &str, status:
         "contentType": "application/json; charset=utf-8",
         "body": body,
     });
-    let Ok(encoded) = serde_json::to_string(&payload) else {
-        return;
-    };
+    let encoded = serde_json::to_string(&payload).ok()?;
     if encoded.len() > REMOTE_MCP_MAX_RESPONSE_BYTES + 1024 {
         let fallback = json!({
             "type": "mcp_response",
@@ -330,12 +571,33 @@ fn send_envelope_reply(out_tx: &mpsc::Sender<Message>, request_id: &str, status:
                 "error": { "code": -32603, "message": "Response exceeded 8 MiB Remote MCP cap." }
             }
         });
-        if let Ok(text) = serde_json::to_string(&fallback) {
-            let _ = out_tx.try_send(Message::Text(text.into()));
-        }
-        return;
+        return serde_json::to_string(&fallback)
+            .ok()
+            .map(|text| Message::Text(text.into()));
     }
-    let _ = out_tx.try_send(Message::Text(encoded.into()));
+    Some(Message::Text(encoded.into()))
+}
+
+fn try_send_error_reply(
+    err_tx: &mpsc::Sender<Message>,
+    request_id: &str,
+    status: u16,
+    body: Value,
+) {
+    if let Some(msg) = encode_envelope_reply(request_id, status, body) {
+        let _ = err_tx.try_send(msg);
+    }
+}
+
+async fn send_envelope_reply_reliable(
+    resp_tx: &mpsc::Sender<Message>,
+    request_id: &str,
+    status: u16,
+    body: Value,
+) {
+    if let Some(msg) = encode_envelope_reply(request_id, status, body) {
+        let _ = tokio::time::timeout(OUTBOUND_RESPONSE_SEND_TIMEOUT, resp_tx.send(msg)).await;
+    }
 }
 
 fn update_state(
@@ -370,8 +632,11 @@ async fn wait_or_shutdown(shutdown_rx: &mut watch::Receiver<bool>, delay: Durati
     }
 }
 
-fn gateway_to_ws_connect_url(gateway_url: &str) -> Result<String, String> {
-    let valid = validate_remote_mcp_base_url(gateway_url)?;
+fn gateway_to_ws_connect_url(
+    gateway_url: &str,
+    configured_gateway_url: Option<&str>,
+) -> Result<String, String> {
+    let valid = validate_trusted_remote_mcp_gateway_url(gateway_url, configured_gateway_url)?;
     let ws_base = if let Some(rest) = valid.strip_prefix("https://") {
         format!("wss://{rest}")
     } else if let Some(rest) = valid.strip_prefix("http://") {
