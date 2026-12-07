@@ -1222,6 +1222,17 @@ mod tests {
             if wire.len() > 7_500 {
                 over_cap.push((path.to_owned(), wire.len()));
             }
+            // R1-L2: the opt-in outputSchema must fit too (project.* was truncated at 8 KiB).
+            let with_output = serde_json::to_string(&describe(
+                &json!({"path": path, "detail": "full", "includeOutputSchema": true}),
+                &caller,
+                true,
+                true,
+            ))
+            .expect("serialize");
+            if with_output.len() > 7_500 {
+                over_cap.push((format!("{path} +outputSchema"), with_output.len()));
+            }
             if path == "screen.run" {
                 assert!(
                     wire.len() <= 5_500,

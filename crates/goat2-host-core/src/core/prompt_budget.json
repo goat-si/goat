@@ -1,0 +1,16 @@
+{
+  "profiles": {
+    "minimal": 1004,
+    "codex": 4845,
+    "claude-code-mode": 5127,
+    "antigravity": 5059,
+    "bot": 4717
+  },
+  "computerUseCoreMax": 818,
+  "tools": {
+    "goat_describe": 928,
+    "goat_call": 676,
+    "goat_screen_run": 2342,
+    "goat_run": 2145
+  }
+}
