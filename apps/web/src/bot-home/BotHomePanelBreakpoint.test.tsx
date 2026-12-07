@@ -7,7 +7,6 @@
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { click, mountBotHome, setUpDom, tearDown, waitFor } from "./botHomeAppHarness.tsx";
-import { NARROW_VIEWPORT_QUERY } from "../ui-state/useNarrowViewport.ts";
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -21,9 +20,10 @@ function resizableWindow() {
     writable: true,
     configurable: true,
     value: vi.fn().mockImplementation((query: string) => ({
-      get matches() { return query === NARROW_VIEWPORT_QUERY && narrow; },
+      // The sidebar's 768px query and the bot panel's own sheet query (botPanelLayout.ts) both answer "narrow".
+      get matches() { return query.startsWith("(max-width:") && narrow; },
       media: query, onchange: null,
-      addEventListener: (_: string, cb: () => void) => { if (query === NARROW_VIEWPORT_QUERY) listeners.add(cb); },
+      addEventListener: (_: string, cb: () => void) => { if (query.startsWith("(max-width:")) listeners.add(cb); },
       removeEventListener: (_: string, cb: () => void) => { listeners.delete(cb); },
       addListener: () => {}, removeListener: () => {}, dispatchEvent: () => true,
     })),

@@ -484,6 +484,12 @@ export declare function connectKeybindingsHost(client: import("../../../host/cli
 /** GOAT 1's i18n provider (v1 I18nProvider + startI18n): the UI language follows Settings > General > Language.
  * Mounted once at the app root; every V1Boundary also carries it. */
 export declare const V1I18n: ComponentType<{ readonly children: ReactNode }>;
+export declare const V1TooltipProvider: ComponentType<{
+  readonly children?: ReactNode;
+  readonly delay?: number;
+  readonly closeDelay?: number;
+  readonly timeout?: number;
+}>;
 
 /** Subset of live client-local settings read/written by Settings > General modular sections. */
 export interface GeneralClientSettings {

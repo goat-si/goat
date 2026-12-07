@@ -22,6 +22,8 @@ struct FakeState {
     streams: Vec<(String, mpsc::UnboundedSender<Vec<u8>>, u32)>,
     /// event subscriptions: (connection writer, channel)
     event_streams: Vec<(mpsc::UnboundedSender<Vec<u8>>, u32)>,
+    /// Version string reported in the `hello` reply (`"fake"` by default).
+    hello_version: Option<String>,
     /// Refuse `terminal.attach` as the real core does while a kept terminal waits for its new shell.
     refuse_attach: bool,
     log: Vec<String>,
@@ -69,12 +71,17 @@ pub fn record(address: &str, labels: Value, state: &str) -> Value {
 
 impl FakeCore {
     pub async fn start(preload: Vec<Value>) -> Self {
+        Self::start_with_version(preload, Some("fake".to_owned())).await
+    }
+
+    pub async fn start_with_version(preload: Vec<Value>, hello_version: Option<String>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("c.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let state = Arc::new(Mutex::new(FakeState {
             next: preload.len() as u32 + 1,
             terminals: preload,
+            hello_version,
             lists: Some(Arc::new(tokio::sync::watch::channel(0).0)),
             ..Default::default()
         }));
@@ -239,8 +246,12 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
         return;
     }
     let hello: Value = serde_json::from_str(&line).unwrap();
-    let reply = json!({"jsonrpc": "2.0", "id": hello["id"], "result": {"framed": true, "generation": 1,
-        "version": "fake", "core": {"id": "x", "name": "fake"}, "methods": [], "features": ["framed"]}});
+    let mut result = json!({"framed": true, "generation": 1,
+        "core": {"id": "x", "name": "fake"}, "methods": [], "features": ["framed"]});
+    if let Some(version) = state.lock().unwrap().hello_version.clone() {
+        result["version"] = json!(version);
+    }
+    let reply = json!({"jsonrpc": "2.0", "id": hello["id"], "result": result});
     write
         .write_all(format!("{reply}\n").as_bytes())
         .await

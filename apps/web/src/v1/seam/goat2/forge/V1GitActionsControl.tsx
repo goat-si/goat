@@ -596,6 +596,7 @@ function LocalGitActionsControl({
           <Popover>
             <PopoverTrigger
               openOnHover
+              delay={100}
               render={
                 <ThreadDetailsControl
                   aria-disabled="true"
@@ -706,6 +707,7 @@ function LocalGitActionsControl({
                       <Popover key={item.id}>
                         <PopoverTrigger
                           openOnHover
+                          delay={100}
                           nativeButton={false}
                           render={<span className="block w-full cursor-not-allowed" />}
                         >

@@ -7,7 +7,7 @@ import { useGT } from "gt-react";
 
 import { useWebLocale, useWebT, type WebTranslationKey, type WebTranslationVars } from "../../../../i18n/index.ts";
 import { ThreadDetailsSection } from "../../../components/chat/ThreadDetailsSection";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../../../components/ui/tooltip";
 import { formatBytes } from "../../../lib/formatBytes";
 import { cn } from "../../../lib/utils";
 import { type LoadTone, kindTone, machineSample, useFleetLoad } from "../../goat2/hostLoad";
@@ -253,6 +253,7 @@ export function QuotaTelemetryCapsule({
   return (
     <Tooltip>
       <TooltipTrigger
+        delay={0}
         render={
           <Link
             to="/usage"
@@ -309,6 +310,7 @@ export function MachineLoadCapsule({
   return (
     <Tooltip>
       <TooltipTrigger
+        delay={0}
         render={
           <button
             type="button"
@@ -376,10 +378,12 @@ export function ThreadDetailsTelemetryStrip({
         : t("thread.machineLoad.title");
   return (
     <ThreadDetailsSection headingId="thread-details-telemetry-heading" title={title} showHeading={false}>
-      <div className="flex min-w-0 items-center justify-between gap-2 px-2.5 py-1 text-xs" data-thread-details-telemetry="">
-        {hasQuota ? <QuotaTelemetryCapsule windows={quotaWindows} {...(now !== undefined ? { now } : {})} /> : <span />}
-        {hasHost ? <MachineLoadCapsule nodeId={machineNodeId} metrics={metrics} /> : null}
-      </div>
+      <TooltipProvider delay={0} closeDelay={0} timeout={300}>
+        <div className="flex min-w-0 items-center justify-between gap-2 px-2.5 py-1 text-xs" data-thread-details-telemetry="">
+          {hasQuota ? <QuotaTelemetryCapsule windows={quotaWindows} {...(now !== undefined ? { now } : {})} /> : <span />}
+          {hasHost ? <MachineLoadCapsule nodeId={machineNodeId} metrics={metrics} /> : null}
+        </div>
+      </TooltipProvider>
     </ThreadDetailsSection>
   );
 }

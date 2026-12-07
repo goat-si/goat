@@ -67,6 +67,7 @@ import {
   initializeAppearance as initializeAppearanceFn,
 } from "../hooks/useAppearancePrefs";
 import { V1I18n as I18n } from "./i18n.tsx";
+import { TooltipProvider as RawTooltipProvider } from "../../components/ui/tooltip.tsx";
 import {
   onOpenCommandPalette as onOpenCommandPaletteBus,
   openCommandPalette as openCommandPaletteBus,
@@ -321,6 +322,7 @@ export const initializeAppearance: typeof Api.initializeAppearance = initializeA
 export const connectAppearanceHost: typeof Api.connectAppearanceHost = connectAppearanceHostFn;
 export const connectKeybindingsHost: typeof Api.connectKeybindingsHost = connectKeybindingsHostFn;
 export const V1I18n: typeof Api.V1I18n = I18n;
+export const V1TooltipProvider: typeof Api.V1TooltipProvider = RawTooltipProvider;
 export const DEFAULT_GENERAL_CLIENT_SETTINGS: typeof Api.DEFAULT_GENERAL_CLIENT_SETTINGS = { ...GENERAL_CLIENT_DEFAULTS, projectsSidebarEnabled: DEFAULT_CLIENT_SETTINGS.projectsSidebarEnabled };
 export const useGeneralClientSettings: typeof Api.useGeneralClientSettings = () => {
   const settings = useGeneralClientSettingsFn();

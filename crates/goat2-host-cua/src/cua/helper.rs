@@ -5663,6 +5663,90 @@ sys.stdout.flush()
         .await;
         assert_eq!(exe, Some(linux_cache.join("cua-driver")));
         assert_eq!(diag, None);
+
+        // 5. Packaged macOS server archive (`runtime-manifest.json` beside `goat2-host`, no
+        //    bundled `cua-driver`) never trusts `driver_env`, reports actionable opt-in install
+        //    when uncached, honors `auto_install=true`, and resolves from the verified cache.
+        let mac_server_dir = dir.path().join("macos-server-archive");
+        std::fs::create_dir_all(&mac_server_dir).unwrap();
+        let mac_host = mac_server_dir.join("goat2-host");
+        std::fs::write(&mac_host, b"host").unwrap();
+        std::fs::write(mac_server_dir.join("runtime-manifest.json"), b"{}").unwrap();
+        let (exe, diag) = resolve_direct_driver_with_ops(
+            &data_dir,
+            &mac_host,
+            Some(OsStr::new("/tmp/untrusted-mac-driver")),
+            Some(TargetPlatform::DarwinUniversal),
+            false,
+            &ops,
+        )
+        .await;
+        assert_eq!(
+            exe, None,
+            "packaged macOS server archive must never trust driver_env"
+        );
+        assert!(
+            diag.as_deref()
+                .unwrap_or("")
+                .contains(super::super::provision::AUTO_INSTALL_ENV),
+            "packaged macOS server archive diagnostic should explain opt-in install: {diag:?}"
+        );
+
+        let (exe, diag) = resolve_direct_driver_with_ops(
+            &data_dir,
+            &mac_host,
+            Some(OsStr::new("/tmp/untrusted-mac-driver")),
+            Some(TargetPlatform::DarwinUniversal),
+            true,
+            &ops,
+        )
+        .await;
+        assert_eq!(exe, None);
+        assert!(
+            diag.as_deref().unwrap_or("").contains("offline test"),
+            "packaged macOS server archive with auto_install=true must reach downloader: {diag:?}"
+        );
+
+        let mac_cache =
+            super::super::provision::cache_dir_for(&data_dir, TargetPlatform::DarwinUniversal);
+        let mut mac_files = std::collections::BTreeMap::new();
+        for rel in TargetPlatform::DarwinUniversal.required_entries() {
+            let path = mac_cache.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let payload = format!("verified-mac-{rel}");
+            std::fs::write(&path, payload.as_bytes()).unwrap();
+            let digest = <sha2::Sha256 as sha2::Digest>::digest(payload.as_bytes());
+            let mut hex = String::with_capacity(64);
+            for b in digest {
+                use std::fmt::Write;
+                let _ = write!(&mut hex, "{b:02x}");
+            }
+            mac_files.insert((*rel).to_owned(), hex);
+        }
+        let mac_archive = TargetPlatform::DarwinUniversal.archive();
+        let mac_manifest = serde_json::json!({
+            "driver_version": pin::DRIVER_VERSION,
+            "platform": TargetPlatform::DarwinUniversal.key(),
+            "archive_name": mac_archive.name,
+            "archive_sha256": mac_archive.sha256,
+            "files": mac_files,
+        });
+        std::fs::write(
+            mac_cache.join(super::super::provision::VERIFIED_MANIFEST_FILE),
+            serde_json::to_string_pretty(&mac_manifest).unwrap(),
+        )
+        .unwrap();
+        let (exe, diag) = resolve_direct_driver_with_ops(
+            &data_dir,
+            &mac_host,
+            Some(OsStr::new("/tmp/untrusted-mac-driver")),
+            Some(TargetPlatform::DarwinUniversal),
+            false,
+            &ops,
+        )
+        .await;
+        assert_eq!(exe, Some(mac_cache.join("cua-driver")));
+        assert_eq!(diag, None);
     }
 
     #[cfg(unix)]

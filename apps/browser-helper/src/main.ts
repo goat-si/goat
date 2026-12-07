@@ -53,6 +53,10 @@ export function createProtocolHandlers(manager: TabManager): ProtocolHandlers {
         );
       }
       const executablePath = optionalString(params["executablePath"], "executablePath");
+      const chromeHeadlessShellDir = optionalString(
+        params["chromeHeadlessShellDir"],
+        "chromeHeadlessShellDir",
+      );
       const maxTabsPerThread = optionalPositiveInt(params["maxTabsPerThread"], "maxTabsPerThread");
       const maxTabsTotal = optionalPositiveInt(params["maxTabsTotal"], "maxTabsTotal");
       const idleTimeoutMs = optionalPositiveInt(params["idleTimeoutMs"], "idleTimeoutMs");
@@ -60,6 +64,7 @@ export function createProtocolHandlers(manager: TabManager): ProtocolHandlers {
 
       manager.configure({
         ...(executablePath !== undefined ? { executablePath } : {}),
+        ...(chromeHeadlessShellDir !== undefined ? { chromeHeadlessShellDir } : {}),
         ...(maxTabsPerThread !== undefined ? { maxTabsPerThread } : {}),
         ...(maxTabsTotal !== undefined ? { maxTabsTotal } : {}),
         ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),

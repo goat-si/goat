@@ -1122,7 +1122,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     // GOAT 2 (owner 2026-12-04): an icon-only status names itself on hover (v1 ThreadStatusLabel tooltip).
                     <RowTooltip popup={<TooltipPopup side="top">{topStatus.label}</TooltipPopup>}>
                     <TooltipTrigger
-                      delay={200}
                       render={
                         <span
                           data-sidebar-row-status={topStatus.icon}
@@ -1369,7 +1368,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       ) : (
                         <RowTooltip popup={<TooltipPopup side="top">{topStatus.label}</TooltipPopup>}>
                         <TooltipTrigger
-                          delay={200}
                           render={
                             <span
                               data-sidebar-row-status={topStatus.icon}
