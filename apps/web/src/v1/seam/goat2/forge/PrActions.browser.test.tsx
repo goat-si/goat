@@ -109,6 +109,39 @@ it("lets an eligible author update maintainer edits", async () => {
   await expect.poll(() => update.mock.calls.length).toBe(1);
   expect(update.mock.calls[0]?.[0]).toMatchObject({ input: { maintainerCanModify: true } });
 });
+it("confirms a base change before updating the pull request", async () => {
+  const caps = { ...permissions, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "approve-workflows"] } };
+  const { update } = show({ caps, detail: { ...PR_DETAIL, baseBranchCandidates: ["main", "release"] } });
+  await page.getByRole("button", { name: "Change base branch" }).click();
+  await page.getByLabelText("Search branches").fill("release");
+  await page.getByRole("button", { name: "release", exact: true }).click();
+  await expect.element(page.getByText(/diff and checks will change/i)).toBeVisible();
+  expect(update).not.toHaveBeenCalled();
+  await page.getByRole("button", { name: "Confirm base change" }).click();
+  await expect.poll(() => update.mock.calls.length).toBe(1);
+  expect(update.mock.calls[0]?.[0]).toMatchObject({ input: { baseRefName: "release" } });
+});
+it("does not offer a base change without writer access", async () => {
+  show({ detail: { ...PR_DETAIL, baseBranchCandidates: ["main", "release"] } });
+  await expect.element(page.getByText(PR_OPEN.title)).toBeVisible();
+  expect(document.body.textContent).not.toContain("Change base branch");
+});
+it("reports unavailable base branches instead of an empty picker", async () => {
+  const caps = { ...permissions, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "approve-workflows"] } };
+  show({ caps });
+  await page.getByRole("button", { name: "Change base branch" }).click();
+  await expect.element(page.getByText(/Could not load branches/)).toBeVisible();
+});
+it("reports an unknown base change without resending", async () => {
+  const caps = { ...permissions, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "approve-workflows"] } };
+  const update = vi.fn(async () => { throw Object.assign(new Error("lost"), { code: "unknown_outcome" }); });
+  show({ update, caps, detail: { ...PR_DETAIL, baseBranchCandidates: ["main", "release"] } });
+  await page.getByRole("button", { name: "Change base branch" }).click();
+  await page.getByRole("button", { name: "release", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm base change" }).click();
+  await expect.element(page.getByText(/may have applied/i).first()).toBeVisible();
+  expect(update).toHaveBeenCalledTimes(1);
+});
 it("hides maintainer edits when the author is ineligible", async () => {
   show({ detail: { ...PR_DETAIL, maintainerCanModify: true, canEditMaintainerEdits: false } });
   await page.getByRole("button", { name: "More pull request actions" }).click();

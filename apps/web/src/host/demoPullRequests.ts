@@ -149,6 +149,7 @@ export function demoForgePullRequests(nowIso: string): DemoForgePullRequestsScen
       summary: pr7712,
       maintainerCanModify: true,
       canEditMaintainerEdits: true,
+      baseBranchCandidates: ["main", "release", "goat2"],
       mergeStateStatus: "BEHIND",
       behindBy: 2,
       closingIssues: { totalCount: 1, issues: [{ number: 7688, title: "Keep provider caches isolated", state: "open", url: "https://github.com/goat-si/goat/issues/7688", repository: "goat-si/goat" }] },

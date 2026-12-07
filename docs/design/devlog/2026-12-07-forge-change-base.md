@@ -1,0 +1,27 @@
+# GitHub pull request base branch
+
+## Goal
+Let a repository writer choose a new base for an open GitHub pull request, with a warning that the diff and checks will change.
+
+## Baseline & audit evidence
+- Stacked on GH-15 at `7aadcb7c36` (integration baseline `999b1986ac63c8ab3b6ae7eeade42b67607bc2db`).
+- GOAT 1 `apps/web/src/components/pullRequest/PullRequestBaseBranch.tsx:85` at `98ff572b9c2c2a4b1d2f8aeb7a7536cae7132c84` displays the base and behind status; it has no base-change control. The picker and confirmation are new.
+- The existing `pr.update` write is credential-bound, single-attempt and invalidates detail after dispatch; the host checks fresh permissions and PR state before the new base write.
+
+## Decisions
+Read at most 100 branch names from the base repository, show an explicit error when unavailable and indicate a possibly incomplete list at 100. Search the bounded list locally. GitHub PATCH uses the admitted credential once; a malformed successful response is an unknown outcome. Restrict updates to open GitHub PRs and repository writers.
+
+## Verification proofs
+- Failing first: fake transport could not PATCH and detail omitted candidates; host input rejected baseRefName; browser had no change-base control.
+- `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated`: 6 passed.
+- `node --import ./test/support/v1Hooks.ts --test test/v1/github.test.ts` from `apps/forge-helper`: 44 passed, including no-retry and malformed-response handling.
+- `pnpm exec vitest run --project browser src/v1/seam/goat2/forge/PrActions.browser.test.tsx` from `apps/web`: 47 passed, including writer gating, confirmation, error and unknown outcome.
+- `pnpm -r typecheck` and `pnpm check:ratchets`: passed.
+- Demo Playwright test opened the confirmation, captured the screenshot, confirmed the write and observed the changed branch. Vite emitted a ResizeObserver loop warning.
+- `RUST_TEST_THREADS=4 cargo test -p goat2-host-forge -p goat2-contracts`: passed; the host-forge suite ran 375 tests.
+- `cargo fmt --check`: passed.
+- `RUST_TEST_THREADS=4 cargo test -p goat2-host --test forge_wiring`: 66 passed.
+- `cargo clippy -p goat2-host-forge -p goat2-contracts -p goat2-host-core -p goat2-host --all-targets -- -D warnings`: passed, including host-core test targets.
+
+## Open gaps
+NOT RUN: none of the requested GH-14 gates. The optional GitHub branch read shares the detail deadline and can add up to five seconds before the existing closing-issues read.

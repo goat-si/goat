@@ -100,6 +100,38 @@ fn cancel_run_requires_provider_and_viewer_permission_and_guarded_input() {
     );
 }
 
+#[test]
+fn change_base_update_is_accepted_and_bounded() {
+    assert!(validate_input("pr.update", &json!({"baseRefName":"release"})).is_ok());
+    assert!(validate_input("pr.update", &json!({"baseRefName":""})).is_err());
+    assert!(validate_input("pr.update", &json!({"baseRefName":"bad\nname"})).is_err());
+    assert!(validate_input("pr.update", &json!({"baseRefName":"x".repeat(256)})).is_err());
+    assert!(validate_input("pr.update", &json!({"baseRefName":"release", "title":"x"})).is_err());
+    let caps = serde_json::from_value(json!({"diff":true,"comment":true,"actions":[],"mergeMethods":[],"search":false,"edit":{"changeRequest":true,"comment":true},"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}})).unwrap();
+    let mut viewer = serde_json::from_value(json!({"actions":[],"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false,"editChangeRequest":true})).unwrap();
+    assert!(
+        authorize(
+            "pr.update",
+            &json!({"baseRefName":"release"}),
+            &caps,
+            &viewer,
+            None
+        )
+        .is_err()
+    );
+    viewer.actions.push("approve-workflows".into());
+    assert!(
+        authorize(
+            "pr.update",
+            &json!({"baseRefName":"release"}),
+            &caps,
+            &viewer,
+            None
+        )
+        .is_ok()
+    );
+}
+
 struct CancelBackend {
     allowed: bool,
     writes: AtomicUsize,
@@ -925,6 +957,9 @@ impl ScopedForgeBackend for HeldMerge {
         Ok(async move {
             Ok(crate::forge::ForgeRead::Detail(
                 crate::forge::protocol::PullRequestDetail {
+                    merge_queue_removal: None,
+                    closing_issues: None,
+                    base_branch_candidates: None,
                     maintainer_can_modify: None,
                     can_edit_maintainer_edits: None,
                     merge_queue_removal: None,
@@ -1041,6 +1076,9 @@ impl ScopedForgeBackend for AllWrites {
         Ok(async move {
             Ok(crate::forge::ForgeRead::Detail(
                 crate::forge::protocol::PullRequestDetail {
+                    merge_queue_removal: None,
+                    closing_issues: None,
+                    base_branch_candidates: None,
                     maintainer_can_modify: None,
                     can_edit_maintainer_edits: None,
                     merge_queue_removal: None,
@@ -1073,7 +1111,7 @@ impl ScopedForgeBackend for AllWrites {
         _: DispatchFence,
     ) -> Result<BoxFuture<'static, Result<Value, ForgeBackendError>>, ForgeBackendError> {
         if method == "pr.capabilities" {
-            return Ok(async { Ok(json!({"capabilities":{"diff":true,"comment":true,"deleteComment":true,"actions":["close","dismiss-review"],"mergeMethods":[],"search":false,"reactions":true,"labels":true,"edit":{"changeRequest":true,"comment":true,"maintainerEdits":true},"review":{"inlineComment":true,"rangeComment":true,"reply":true,"resolve":true,"verdicts":["approve"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close","dismiss-review"],"comment":true,"resolve":true,"verdicts":["approve"],"requestReviewers":true,"labels":true,"editChangeRequest":true,"maintainerEdits":true},"accountId":"42","autoMergeEnabled":false,"autoMergeMethod":"squash","workflowApprovalsRequired":0})) }.boxed());
+            return Ok(async { Ok(json!({"capabilities":{"diff":true,"comment":true,"deleteComment":true,"actions":["close","dismiss-review","approve-workflows"],"mergeMethods":[],"search":false,"reactions":true,"labels":true,"edit":{"changeRequest":true,"comment":true,"maintainerEdits":true},"review":{"inlineComment":true,"rangeComment":true,"reply":true,"resolve":true,"verdicts":["approve"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close","dismiss-review","approve-workflows"],"comment":true,"resolve":true,"verdicts":["approve"],"requestReviewers":true,"labels":true,"editChangeRequest":true,"maintainerEdits":true},"accountId":"42","autoMergeEnabled":false,"autoMergeMethod":"squash","workflowApprovalsRequired":0})) }.boxed());
         }
         if method == "pr.routing_identity" {
             return Ok(async { Ok(json!({"accountId":"42","viewer":"fixture"})) }.boxed());
@@ -1146,6 +1184,16 @@ async fn each_host_write_method_dispatches_the_matching_operation() {
     host.pull_request_update(cwd.clone(), pr.clone(), json!({"title":"title"}))
         .await
         .unwrap();
+    host.pull_request_update(
+        cwd.clone(),
+        pr.clone(),
+        json!({"maintainerCanModify":false}),
+    )
+    .await
+    .unwrap();
+    host.pull_request_update(cwd.clone(), pr.clone(), json!({"baseRefName":"release"}))
+        .await
+        .unwrap();
     host.pull_request_comment(cwd.clone(), pr.clone(), json!({"body":"hello"}))
         .await
         .unwrap();
@@ -1212,6 +1260,8 @@ async fn each_host_write_method_dispatches_the_matching_operation() {
         [
             "pr.run_action",
             "pr.run_action",
+            "pr.update",
+            "pr.update",
             "pr.update",
             "pr.comment",
             "pr.update_comment",

@@ -184,6 +184,41 @@ test("GitHub comment write uses one mutation with the admitted credential", asyn
     assert.deepEqual(h.noReplay, [true]);
   } finally { await h.runtime.dispose(); }
 });
+test("GitHub changes a pull request base once through the admitted credential", async () => {
+  const h = harness((request) => {
+    assert.equal(request.url, "https://api.github.com/repos/acme/web/pulls/7");
+    assert.equal(request.method, "PATCH");
+    assert.deepEqual(request.body, { base: "release" });
+    return { body: { number: 7, base: { ref: "release" } } };
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    await adapter.writePullRequest!("pr.update", key, { baseRefName: "release" }, credential("synthetic-write"), signal());
+    assert.equal(h.requests.length, 1);
+    assert.deepEqual(h.noReplay, [true]);
+  } finally { await h.runtime.dispose(); }
+});
+test("GitHub detail obtains bounded base branch candidates from the target repository", async () => {
+  const h = harness((request) => {
+    if (request.url === "https://api.github.com/repos/acme/web/branches?per_page=100") return { body: [{ name: "main" }, { name: "release" }] };
+    if (request.query.includes("PullRequestClosingIssues")) return { body: { data: { repository: { pullRequest: {} } } } };
+    return response(request, "Pull request 7", { state: "OPEN" });
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const detail = await adapter.getPullRequestDetail(key, credential("synthetic"), signal());
+    assert.deepEqual(detail.baseBranchCandidates, ["main", "release"]);
+  } finally { await h.runtime.dispose(); }
+});
+test("GitHub base change reports unknown outcome for a malformed response without retrying", async () => {
+  const h = harness(() => ({ body: {} }));
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    await assert.rejects(adapter.writePullRequest!("pr.update", key, { baseRefName: "release" }, credential("synthetic-write"), signal()), { code: "result_unknown" });
+    assert.equal(h.requests.length, 1);
+    assert.deepEqual(h.noReplay, [true]);
+  } finally { await h.runtime.dispose(); }
+});
 
 test("GitHub routing identity is read with the admitted credential", async () => {
   const h = harness((request) => {
@@ -199,7 +234,7 @@ test("GitHub routing identity is read with the admitted credential", async () =>
   } finally { await h.runtime.dispose(); }
 });
 
-type Incoming = { url: string; authorization: string | undefined; query: string; method: string; variables?: unknown };
+type Incoming = { url: string; authorization: string | undefined; query: string; method: string; body: unknown; variables?: unknown };
 type Reply = { status?: number; headers?: Record<string, string>; body?: unknown } | "hang";
 function harness(answer: (request: Incoming) => Reply, missingGh = false) {
   const requests: Incoming[] = [];
@@ -210,9 +245,9 @@ function harness(answer: (request: Incoming) => Reply, missingGh = false) {
   const onStart = new Promise<void>((resolve) => { started = resolve; });
   const client = HttpClient.make((request, url) => {
     const body = request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
-    let query = "", variables: unknown;
-    if (body) { const parsed = JSON.parse(body); query = parsed.query ?? ""; variables = parsed.variables; }
-    const incoming = { url: url.href, authorization: request.headers.authorization, query, method: request.method, variables };
+    let query = ""; let payload: unknown = undefined; let variables: unknown;
+    if (body) { const parsed = JSON.parse(body); payload = parsed; query = parsed.query ?? ""; variables = parsed.variables; }
+    const incoming = { url: url.href, authorization: request.headers.authorization, query, method: request.method, body: payload, variables };
     requests.push(incoming);
     const reply = answer(incoming);
     if (reply === "hang") {

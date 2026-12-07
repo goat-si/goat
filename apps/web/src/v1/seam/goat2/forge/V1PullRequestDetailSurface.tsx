@@ -52,7 +52,7 @@ import { useMachinePrWorktree } from "./useMachinePrWorktree.ts";
 import { useViewedFiles } from "./useViewedFiles.ts";
 import type { PrActionMethod } from "./forgePrActionsPort.ts";
 import type { ForgePort } from "./forgePort.ts";
-import { actionPolicy, PrActionMenu, PrApproveWorkflows, PrAutoMergeStatus, PrDeleteConfirmation, PrDescriptionEditor, PrMergeBox, PrRerunFailedChecks } from "./V1PullRequestActions.tsx";
+import { actionPolicy, PrActionMenu, PrApproveWorkflows, PrAutoMergeStatus, PrChangeBase, PrDeleteConfirmation, PrDescriptionEditor, PrMergeBox, PrRerunFailedChecks } from "./V1PullRequestActions.tsx";
 import { V1PullRequestDescriptionReactions } from "./V1PullRequestDescriptionReactions.tsx";
 // Lazy: the Code tab pulls in the diff worker pool (a Vite ?worker import), which must not load with the panel.
 const V1PullRequestCode = lazy(() => import("./V1PullRequestCode.tsx").then((m) => ({ default: m.V1PullRequestCode })));
@@ -399,6 +399,7 @@ export function V1PullRequestDetailSurface({
             </div>
 
             <V1PullRequestDetailMeta summary={summary} />
+            {activeDetail ? <PrChangeBase key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} canWrite={canWriteSource} github={provider === "github"} onRefresh={() => setRefreshTick((value) => value + 1)} /> : null}
 
             {safeSummaryUrl ? (
               <div className="flex flex-wrap items-center gap-1.5 pt-1">

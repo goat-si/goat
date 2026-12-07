@@ -309,6 +309,11 @@ impl ForgeHost {
                 "This host cannot submit a review at the selected revision.".into(),
             ));
         }
+        if input.get("baseRefName").is_some() && snapshot.identity().provider() != "github" {
+            return Err(ForgeHostError::Precondition(
+                "Changing the base is unavailable on this provider.".into(),
+            ));
+        }
         if let Some(expected) = expected_account {
             verify_expected_account(service, &request, &snapshot, &expected).await?;
         }
@@ -322,7 +327,10 @@ impl ForgeHost {
             .await?;
         let permissions: PullRequestPermissionsResult = serde_json::from_value(raw)
             .map_err(|_| ForgeHostError::Failed("Invalid forge capability response.".into()))?;
-        let detail = if method == "pr.run_action" || method == "pr.submit_review" {
+        let detail = if method == "pr.run_action"
+            || method == "pr.submit_review"
+            || input.get("baseRefName").is_some()
+        {
             match service
                 .read_fresh_scoped(
                     request.clone(),
@@ -344,6 +352,15 @@ impl ForgeHost {
         } else {
             None
         };
+        if input.get("baseRefName").is_some()
+            && !detail
+                .as_ref()
+                .is_some_and(|d| d.summary.state == goat2_contracts::PullRequestState::Open)
+        {
+            return Err(ForgeHostError::Precondition(
+                "Pull request is not open.".into(),
+            ));
+        }
         let merge = detail
             .as_ref()
             .and_then(|d| d.merge_capabilities.clone())
@@ -611,7 +628,7 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
             "reviewId",
             "message",
         ],
-        "pr.update" => &["title", "body", "maintainerCanModify"],
+        "pr.update" => &["title", "body", "maintainerCanModify", "baseRefName"],
         "pr.comment" => &["body"],
         "pr.update_comment" => &["commentId", "kind", "body"],
         "pr.submit_review" => &["expectedHeadSha", "verdict", "body", "comments", "revision"],
@@ -671,7 +688,15 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
         }
         "pr.update" => {
             let v = parse!(goat2_contracts::PullRequestUpdateInput);
-            (v.title.is_some() || v.body.is_some() || v.maintainer_can_modify.is_some())
+            (v.title.is_some()
+                || v.body.is_some()
+                || v.maintainer_can_modify.is_some()
+                || v.base_ref_name.is_some())
+                && v.base_ref_name.as_deref().is_none_or(|s| {
+                    nonempty(s) && s.len() <= 255 && !s.chars().any(|c| c.is_control() || c == ' ')
+                })
+                && (v.base_ref_name.is_none()
+                    || (v.title.is_none() && v.body.is_none() && v.maintainer_can_modify.is_none()))
                 && v.title
                     .as_deref()
                     .is_none_or(|s| nonempty(s) && s.encode_utf16().count() <= 1024)
@@ -841,6 +866,8 @@ fn authorize(
         "pr.update" => {
             caps.edit.as_ref().is_some_and(|e| e.change_request)
                 && viewer.edit_change_request == Some(true)
+                && (!input.contains_key("baseRefName")
+                    || includes(&viewer.actions, "approve-workflows"))
                 && (!input.contains_key("maintainerCanModify")
                     || (caps.edit.as_ref().and_then(|e| e.maintainer_edits) == Some(true)
                         && viewer.maintainer_edits == Some(true)))

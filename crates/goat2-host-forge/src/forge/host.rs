@@ -756,6 +756,7 @@ impl PrSurfaceLease {
                 Ok(PullRequestDetail {
                     merge_queue_removal: None,
                     closing_issues: None,
+                    base_branch_candidates: None,
                     maintainer_can_modify: None,
                     can_edit_maintainer_edits: None,
                     summary,

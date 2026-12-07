@@ -15318,6 +15318,12 @@
     },
     "PullRequestDetail": {
       "properties": {
+        "baseBranchCandidates": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "behindBy": {
           "description": "Number of commits the branch is behind its base, when known.",
           "format": "uint32",

@@ -13,6 +13,8 @@ use super::{ForgeError, PullRequestRef, helper::validate_summary};
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PullRequestDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_branch_candidates: Option<Box<Vec<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub maintainer_can_modify: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub can_edit_maintainer_edits: Option<bool>,
@@ -325,6 +327,7 @@ pub(super) fn validate_detail(
         &value,
         &[
             "summary",
+            "baseBranchCandidates",
             "maintainerCanModify",
             "canEditMaintainerEdits",
             "closingIssues",
@@ -364,6 +367,18 @@ pub(super) fn validate_detail(
                                 && issue.get("repository").is_some_and(trimmed)
                         })
                 })
+    }) || !optional(&value, "baseBranchCandidates", |v| {
+        v.as_array().is_some_and(|items| {
+            items.len() <= 100
+                && items.iter().all(|item| {
+                    item.as_str().is_some_and(|s| {
+                        !s.is_empty()
+                            && s.trim() == s
+                            && s.len() <= 255
+                            && !s.chars().any(|c| c.is_control() || c == ' ')
+                    })
+                })
+        })
     }) || !optional(&value, "maintainerCanModify", Value::is_boolean)
         || !optional(&value, "canEditMaintainerEdits", Value::is_boolean)
         || !optional(&value, "body", Value::is_string)
@@ -505,6 +520,7 @@ impl From<PullRequestDetail> for goat2_contracts::PullRequestDetail {
     fn from(value: PullRequestDetail) -> Self {
         Self {
             summary: value.summary,
+            base_branch_candidates: value.base_branch_candidates,
             maintainer_can_modify: value.maintainer_can_modify,
             can_edit_maintainer_edits: value.can_edit_maintainer_edits,
             merge_state_status: value
@@ -601,7 +617,11 @@ mod public_conversion_tests {
         .unwrap();
         detail["maintainerCanModify"] = serde_json::json!(false);
         detail["canEditMaintainerEdits"] = serde_json::json!(true);
+        detail["baseBranchCandidates"] = serde_json::json!(["main", "release"]);
         assert!(validate_detail(detail.clone(), &request).is_ok());
+        let mut too_many = detail.clone();
+        too_many["baseBranchCandidates"] = serde_json::json!(vec!["branch"; 101]);
+        assert!(validate_detail(too_many, &request).is_err());
         detail["canEditMaintainerEdits"] = serde_json::json!(null);
         assert!(validate_detail(detail, &request).is_err());
     }

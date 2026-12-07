@@ -2924,6 +2924,9 @@
     "PullRequestUpdateWireInput": {
       "additionalProperties": false,
       "properties": {
+        "baseRefName": {
+          "type": "string"
+        },
         "body": {
           "type": "string"
         },
