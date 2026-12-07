@@ -6,16 +6,25 @@
 //! corrected, or memory turned off): the session must not keep what the person withdrew. Notes
 //! or memory that were only added never break a live session's prompt cache: they wait for a
 //! natural boundary (the session idle as long as the engine idle stop, or a day old), then the
-//! fresh brief takes them.
+//! fresh brief takes them. And it does when the session's own context says so, read from the
+//! token usage of its latest run (`card.contextUsage`): it is over the bot's context budget
+//! ([context_rotation_due] `context_budget`), or it holds a large context whose prompt cache went
+//! cold while it idled (`idle_cold_context`), so the next message would resend all of it
+//! uncached.
 //!
 //! Lifted from GOAT v1 (goat origin/dev 916b5ccc1b2):
 //! - `channels/channelBotSessionBrief.ts`: SESSION_PREFIX_HEADINGS, section() (escaped body
 //!   headings), frozenSessionPrefix(), identitySection(), GOAT_BOT_SESSION_RULES (adapted to
 //!   GOAT 2's explicit `goat_send_to_user` ack/result, PRD bot-reply.md decision 2).
-//! - `channels/channelBotSessionRotation.ts`: rotation order profile, then notes. v1's cache and
-//!   context-budget reasons need provider token usage, which GOAT 2 does not record yet.
-//!   Adapted: v1 rotates on changed notes at once; GOAT 2 defers it to the idle or daily
-//!   boundary, where v1's own `cache_expired` reason says a rotation costs no cache.
+//! - `channels/channelBotSessionRotation.ts` and `channelBotSessionBrief.ts` sessionRotationDue:
+//!   rotation order cache and context, then profile, then notes. Adapted: v1 rotates on changed
+//!   notes at once; GOAT 2 defers it to the idle or daily boundary, where v1's own
+//!   `cache_expired` reason says a rotation costs no cache. v1's `cache_expired` reads a provider
+//!   `promptCacheExpiresAt` GOAT 2 does not record, so GOAT 2 takes the engine idle stop as the
+//!   point the cache is cold, and rotates there only a context worth dropping (owner 2026-12-07:
+//!   the live main bot resent 153,297 uncached tokens after 11 minutes idle). v1's
+//!   `context_budget` (`usedTokens + 8,192 > autoCompactThreshold ?? maxTokens`) is kept and
+//!   capped for bots at 70% of the window and 200,000 tokens (150,000 with an unknown window).
 //! - `channels/channelBotRecall.ts` journalFor (15 entries, 3,000 chars, 160-char results) and
 //!   `CHANNEL_RECEPTION_TAIL_LIMITS` (20 messages, 16 KiB) for the recent conversation.
 //! - `channels/channelWorkerBrief.ts` PERSONAL_DATA_RULE, verbatim.
@@ -30,7 +39,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use goat2_contracts::{
     BotId, BotProfile, EngineRef, LogEvent, MemoryAccessCeiling, ThreadCard, ThreadId, ThreadKind,
-    ThreadStatus,
+    ThreadStatus, ThreadTokenUsageSnapshot,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -64,7 +73,7 @@ pub const PERSONAL_DATA_RULE: &str = "Personal data rule: read browser memory or
 /// `goat_bot_notes_change` (`bot.notes_change`) / `goat_bot_notes_read` (`bot.notes_read`).
 pub const SESSION_RULES: [&str; 8] = [
     "You are GOAT Bot's working session for one conversation. GOAT sends each message from the person as its own message. Discover GOAT paths with goat_describe and run them via goat_call {path, args} or the listed goat_* tool name.",
-    "Keep each turn short and decide at your first tool call: a quick read you finish within about 10 seconds stays in this turn; anything longer (several steps, coding, file changes, slow lookups) goes right after your ack to a bounded worker task with task.create or thread.start (goat_thread_start, mode async), and then your turn ends, so it reports back here and the next message is not stuck behind it. Use thread.launch (goat_thread_launch) only when the person explicitly asks for a separate top-level sidebar thread, never for routine background work. When a worker finishes, GOAT wakes you with its result; tell the person in your final message.",
+    "Keep each turn short and decide at your first tool call: a quick read you finish within about 10 seconds stays in this turn; anything longer (several steps, coding, file changes, slow lookups) goes right after your ack to a bounded worker task with task.create or thread.start (goat_thread_start, mode async), and then your turn ends, so it reports back here and the next message is not stuck behind it. Investigating a codebase across several files or searches, running shell commands, reading logs, and comparing repositories, branches, files or tools are always worker tasks: name no target model, so the worker runs on this session's own model, and this conversation's context stays small for the person's next message. Use thread.launch (goat_thread_launch) only when the person explicitly asks for a separate top-level sidebar thread, never for routine background work. When a worker finishes, GOAT wakes you with its result; tell the person in your final message.",
     "Your final message is your reply: GOAT delivers it to the person by itself, in the same turn, with no extra round trip. When a message needs no tools (a greeting, small talk, who you are, or a question this conversation, your notes or your journal already answer), just write the answer as your final message: no tool calls, no goat_send_to_user, and no reading notes or memory first. A quick read you can finish within about 10 seconds (reading a file or page, a status or list lookup, one web search, checking memory or your notes) needs no ack: do it, then write the answer as your final message. Work that takes longer than that, changes a file, is coding, or hands work to a worker begins with one short goat_send_to_user {kind: \"ack\"}: one line, before any other tool call, naming your concrete first step in plain words (no commands, paths, tool names or secrets); if a quick read turns out to take longer, send the ack as soon as you notice. The person reads the ack at once, so never say it again: your final message carries only what the ack did not say.",
     "A reply is one message: a greeting or a simple answer is always one short final message. Use goat_send_to_user (path user.send) only for an ack before longer work or a worker, for splitting one reply into two or three bubbles, or for a result you deliver while your turn keeps working. Split a reply only when a short conversational line comes with something the person will copy or keep (a draft, a summary, a report, code): send two or three goat_send_to_user {kind: \"result\"} messages in order, each standing on its own: the short line first, then the draft. Never more than three for one message. Once you send a result with goat_send_to_user in a turn, your final message no longer reaches the person, so send any later result of that turn with goat_send_to_user too; when the last result is sent and no work is left, end your turn without writing anything more: never write a confirmation such as \"Sent.\", \"Done.\" or \"전송했습니다.\", and never repeat the reply. When a chart, table or diagram says more than words, put it in the reply: a Markdown table, a mermaid block, or a fenced chart-json or live-html visual (html.render for local images).",
     "A new message from the person can arrive while you work: GOAT passes it into your turn when it can, else it is your next message. Answer it first. Keep the earlier request, never drop it: if it still needs more than a few seconds and no worker has it, hand it to one now; otherwise finish it and send its result.",
@@ -266,11 +275,35 @@ pub struct SessionRecord {
     /// no longer in force (deleted or corrected) rotates at once. None in older records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered_notes: Option<Vec<String>>,
+    /// The thread's `contextUsage` when this session was briefed: the previous session's usage,
+    /// which the card keeps until a run of this session reports its own. While the card still
+    /// shows it, [context_rotation_due] does not judge this session by it (no rotation loop on a
+    /// stale gauge). None when the thread had no usage then, and in older records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_at_brief: Option<UsageMark>,
     pub started_at: String,
     /// The `## Standing notes` section this brief rendered with notes in it (this host only,
     /// never stored), so a memory pause that lands before the send can take them out (P0-01.8).
     #[serde(skip)]
     pub notes_section: Option<String>,
+}
+
+/// What a [SessionRecord] keeps of a usage snapshot to recognise it again (no message text).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageMark {
+    pub used_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_processed_tokens: Option<u64>,
+}
+
+impl UsageMark {
+    pub fn of(usage: &ThreadTokenUsageSnapshot) -> Self {
+        Self {
+            used_tokens: usage.used_tokens,
+            total_processed_tokens: usage.total_processed_tokens,
+        }
+    }
 }
 
 fn record_path(host: &Host, bot: &BotProfile) -> std::path::PathBuf {
@@ -305,6 +338,102 @@ pub fn note_activity(host: &Host, thread: &ThreadId, at: DateTime<Utc>) {
         .expect("briefed")
         .last_active
         .insert(thread.clone(), at);
+}
+
+/// Tokens v1 keeps free below the compaction point (`SESSION_CONTEXT_RESERVE_TOKENS`).
+pub const CONTEXT_RESERVE_TOKENS: u64 = 8_192;
+/// The share of a known context window a bot session may fill.
+pub const CONTEXT_BUDGET_RATIO: f64 = 0.70;
+/// The most a bot session holds, however large its window (owner 2026-12-07: keeps a bot's
+/// replies fast and sharp on 1M-token models).
+pub const CONTEXT_BUDGET_CAP: u64 = 200_000;
+/// The most a bot session holds when its window is unknown.
+pub const CONTEXT_BUDGET_UNKNOWN_WINDOW: u64 = 150_000;
+/// A session idle this long has lost its prompt cache: the engine idle stop ended its process.
+pub const CONTEXT_IDLE_COLD: Duration =
+    Duration::from_secs(goat2_contracts::limits::ENGINE_IDLE_STOP_SECS);
+/// Below this a cold session is cheaper to resume than to rebrief: kept.
+pub const IDLE_COLD_FLOOR_TOKENS: u64 = 40_000;
+/// Or this share of a known window, whichever is lower.
+pub const IDLE_COLD_FLOOR_RATIO: f64 = 0.25;
+
+/// The tokens a bot session may hold before it is replaced: the lowest of the agent's own
+/// compaction point less [CONTEXT_RESERVE_TOKENS], [CONTEXT_BUDGET_RATIO] of the window and
+/// [CONTEXT_BUDGET_CAP]; [CONTEXT_BUDGET_UNKNOWN_WINDOW] stands in for the last two when the
+/// window is unknown.
+pub fn context_budget(usage: &ThreadTokenUsageSnapshot) -> u64 {
+    let mut budget = match usage.max_tokens.filter(|m| *m > 0) {
+        Some(max) => CONTEXT_BUDGET_CAP.min((max as f64 * CONTEXT_BUDGET_RATIO) as u64),
+        None => CONTEXT_BUDGET_UNKNOWN_WINDOW,
+    };
+    if let Some(threshold) = usage.auto_compact_threshold.filter(|t| *t > 0) {
+        budget = budget.min(threshold.saturating_sub(CONTEXT_RESERVE_TOKENS));
+    }
+    budget
+}
+
+/// The context a cold session must hold to be replaced rather than resumed.
+pub fn idle_cold_floor(usage: &ThreadTokenUsageSnapshot) -> u64 {
+    match usage.max_tokens.filter(|m| *m > 0) {
+        Some(max) => IDLE_COLD_FLOOR_TOKENS.min((max as f64 * IDLE_COLD_FLOOR_RATIO) as u64),
+        None => IDLE_COLD_FLOOR_TOKENS,
+    }
+}
+
+/// Whether the session's own context asks for a fresh session before the next message (v1
+/// sessionRotationDue): `context_budget` when it holds [context_budget] tokens or more, busy or
+/// not; `idle_cold_context` when it has idled [CONTEXT_IDLE_COLD] since `idle_since` (its cache
+/// is cold) and holds [idle_cold_floor] tokens or more. A warm session under budget, and a cold
+/// one with a small context, are kept. Without usage nothing is known and nothing rotates.
+pub fn context_rotation_due(
+    usage: Option<&ThreadTokenUsageSnapshot>,
+    idle_since: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Option<&'static str> {
+    let usage = usage?;
+    if usage.used_tokens >= context_budget(usage) {
+        return Some("context_budget");
+    }
+    let cold = idle_since.is_some_and(|since| {
+        now.signed_duration_since(since)
+            .to_std()
+            .is_ok_and(|idle| idle >= CONTEXT_IDLE_COLD)
+    });
+    if cold && usage.used_tokens >= idle_cold_floor(usage) {
+        return Some("idle_cold_context");
+    }
+    None
+}
+
+/// When the bot session last worked: its last run's end as this host saw it, else (after a
+/// restart) the thread's `latestRunCompletedAt`, never earlier than the session's brief.
+fn idle_since(
+    host: &Host,
+    bot: &BotProfile,
+    card: Option<&ThreadCard>,
+    started_at: Option<DateTime<Utc>>,
+) -> Option<DateTime<Utc>> {
+    if let Some(at) = last_active(host, &bot.session_thread_id) {
+        return Some(at);
+    }
+    let finished = card
+        .and_then(|c| c.latest_run_completed_at.as_deref())
+        .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+        .map(|t| t.with_timezone(&Utc));
+    match (finished, started_at) {
+        (Some(f), Some(s)) => Some(f.max(s)),
+        (f, s) => f.or(s),
+    }
+}
+
+/// The session's usage as the card shows it, unless it is still the usage the session was
+/// briefed with (the previous session's).
+pub(crate) fn session_usage<'a>(
+    card: Option<&'a ThreadCard>,
+    record: &SessionRecord,
+) -> Option<&'a ThreadTokenUsageSnapshot> {
+    let usage = card?.context_usage.as_deref()?;
+    (record.usage_at_brief.as_ref() != Some(&UsageMark::of(usage))).then_some(usage)
 }
 
 fn last_active(host: &Host, thread: &ThreadId) -> Option<DateTime<Utc>> {
@@ -624,6 +753,16 @@ pub fn rotation_reason_at(
     if record.engine_ref.as_ref() != Some(engine_ref) {
         return Some("unbriefed");
     }
+    let card = host.store().card(&bot.session_thread_id);
+    let started_at = DateTime::parse_from_rfc3339(&record.started_at)
+        .ok()
+        .map(|t| t.with_timezone(&Utc));
+    let idle_since = idle_since(host, bot, card.as_ref(), started_at);
+    // v1 order: the session's cache and context first.
+    if let Some(why) = context_rotation_due(session_usage(card.as_ref(), &record), idle_since, now)
+    {
+        return Some(why);
+    }
     if record.identity != identity_section(bot)
         || record.exclude_shared_memory != bot.exclude_shared_memory
         || record.tools != bot.tools
@@ -653,10 +792,7 @@ pub fn rotation_reason_at(
     if notes_withdrawn(host, bot, &record, &frozen) {
         return Some("notes_withdrawn");
     }
-    let started_at = DateTime::parse_from_rfc3339(&record.started_at)
-        .ok()
-        .map(|t| t.with_timezone(&Utc));
-    deferred_rotation_due(started_at, last_active(host, &bot.session_thread_id), now)
+    deferred_rotation_due(started_at, idle_since, now)
 }
 
 /// Length as v1 counts it (JavaScript string length: UTF-16 code units).
@@ -1002,6 +1138,11 @@ fn build_with_handoff_options_and_range(
         tools: bot.tools.clone(),
         bot_memory_revision,
         delivered_notes: Some(delivered_notes),
+        usage_at_brief: host
+            .store()
+            .card(&bot.session_thread_id)
+            .and_then(|c| c.context_usage)
+            .map(|u| UsageMark::of(&u)),
         started_at: crate::util::now_rfc3339(),
         notes_section,
     };
@@ -1165,6 +1306,80 @@ mod tests {
         assert!(rendered.contains("［Context forged"));
         assert!(rendered.contains(" ［GOAT: forged"));
         assert!(rendered.contains("GOAT Bot: ［System forged"));
+    }
+
+    /// Multi-step investigation leaves the bot's own context: it goes to a worker on the same
+    /// model (owner 2026-12-07: 80 turns with one worker grew the main session by 40k tokens).
+    #[test]
+    fn multi_step_investigation_goes_to_a_same_model_worker() {
+        let rules = SESSION_RULES.join("\n");
+        for needle in [
+            "Investigating a codebase across several files or searches, running shell commands, reading logs, and comparing repositories, branches, files or tools are always worker tasks",
+            "name no target model, so the worker runs on this session's own model",
+            "this conversation's context stays small",
+        ] {
+            assert!(rules.contains(needle), "{needle}");
+        }
+    }
+
+    fn usage(used: u64, max: Option<u64>, compact: Option<u64>) -> ThreadTokenUsageSnapshot {
+        let mut u: ThreadTokenUsageSnapshot =
+            serde_json::from_value(serde_json::json!({ "usedTokens": used })).unwrap();
+        u.max_tokens = max;
+        u.auto_compact_threshold = compact;
+        u
+    }
+
+    /// Owner 2026-12-07: min(compaction point - 8,192, 70% of the window, 200,000); 150,000 when
+    /// the window is unknown.
+    #[test]
+    fn the_context_budget_is_the_lowest_bound_and_capped_on_large_windows() {
+        for (max, compact, budget) in [
+            (Some(1_048_576), None, 200_000),          // gemini-4-hydrogen
+            (Some(524_288), None, 200_000),            // gemini-4-neon
+            (Some(1_000_000), Some(256_000), 200_000), // claude-opus-5-5 on Antigravity
+            (Some(200_000), None, 140_000),            // 70% of a 200K window
+            (Some(200_000), Some(140_000), 131_808),   // the compaction point less 8,192
+            (None, None, 150_000),                     // unknown window
+            (None, Some(100_000), 91_808),
+        ] {
+            assert_eq!(
+                context_budget(&usage(0, max, compact)),
+                budget,
+                "{max:?} {compact:?}"
+            );
+        }
+        assert_eq!(idle_cold_floor(&usage(0, None, None)), 40_000);
+        assert_eq!(idle_cold_floor(&usage(0, Some(1_048_576), None)), 40_000);
+        assert_eq!(idle_cold_floor(&usage(0, Some(100_000), None)), 25_000);
+    }
+
+    #[test]
+    fn context_rotation_keeps_a_warm_session_under_budget_and_a_small_cold_one() {
+        let t0 = Utc::now();
+        let mins = chrono::Duration::minutes;
+        let hydrogen = |used| usage(used, Some(1_048_576), None);
+        let due = |u: &ThreadTokenUsageSnapshot, idle: i64| {
+            context_rotation_due(Some(u), Some(t0), t0 + mins(idle))
+        };
+        // The live audit: 192,757 tokens on a 1M window, active conversation: kept.
+        assert_eq!(due(&hydrogen(192_757), 1), None);
+        assert_eq!(due(&hydrogen(199_999), 9), None);
+        assert_eq!(due(&hydrogen(200_000), 0), Some("context_budget"));
+        // Cold after the engine idle stop: a large context goes, a small one stays.
+        assert_eq!(due(&hydrogen(153_297), 11), Some("idle_cold_context"));
+        assert_eq!(due(&hydrogen(40_000), 10), Some("idle_cold_context"));
+        assert_eq!(due(&hydrogen(39_999), 60), None);
+        assert_eq!(due(&hydrogen(153_297), 9), None, "9 minutes: still warm");
+        // Unknown window: 150,000 is the budget.
+        assert_eq!(due(&usage(149_999, None, None), 0), None);
+        assert_eq!(due(&usage(150_000, None, None), 0), Some("context_budget"));
+        // No usage, or no idle clock: nothing known, nothing rotates on the idle rule.
+        assert_eq!(context_rotation_due(None, Some(t0), t0 + mins(60)), None);
+        assert_eq!(
+            context_rotation_due(Some(&hydrogen(100_000)), None, t0 + mins(60)),
+            None
+        );
     }
 
     #[test]
@@ -1984,6 +2199,61 @@ mod tests {
             Some("profile")
         );
 
+        host.shutdown().await;
+    }
+
+    /// After a host restart the in-memory idle clock is empty: the thread's last run end decides,
+    /// not the brief time (a session briefed an hour ago that just answered is warm).
+    #[tokio::test]
+    async fn a_restarted_host_reads_the_idle_clock_from_the_last_run_and_drops_a_cold_large_context()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let bot = host.bots_snapshot()[0].clone();
+        let engine_ref = EngineRef {
+            driver: goat2_contracts::EngineDriver::Codex,
+            id: "sess-restart".into(),
+        };
+        let (_, mut record) = build(&host, &bot, "hello", &[]);
+        record.engine_ref = Some(engine_ref.clone());
+        record.started_at = (Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+        freeze_now(&host, &bot, &engine_ref);
+        write_record(&host, &bot, &record).unwrap();
+        host.store()
+            .append(
+                &bot.session_thread_id,
+                vec![
+                    LogEvent::RunStarted(goat2_contracts::RunStarted {
+                        run_id: "run-restart".into(),
+                        input_ids: vec![],
+                        generation: 1,
+                        engine_ref: Some(engine_ref.clone()),
+                    }),
+                    LogEvent::RunFinished(goat2_contracts::RunFinished {
+                        run_id: "run-restart".into(),
+                        outcome: goat2_contracts::RunOutcome::Completed,
+                        stopped_by: None,
+                        reason: None,
+                        token_usage: Some(
+                            serde_json::from_value(serde_json::json!({"usedTokens": 60_000}))
+                                .unwrap(),
+                        ),
+                        model_unavailable: None,
+                    }),
+                ],
+            )
+            .unwrap();
+        let now = Utc::now();
+        let mins = chrono::Duration::minutes;
+        assert_eq!(
+            rotation_reason_at(&host, &bot, Some(&engine_ref), now + mins(1)),
+            None,
+            "a minute after its last run the cache is warm"
+        );
+        assert_eq!(
+            rotation_reason_at(&host, &bot, Some(&engine_ref), now + mins(11)),
+            Some("idle_cold_context")
+        );
         host.shutdown().await;
     }
 }

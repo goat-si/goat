@@ -359,6 +359,78 @@ async fn thread_start_and_task_create_record_a_bots_kind_and_refuse_a_persons() 
     }
 }
 
+/// Owner 2026-12-07: a bot's workers run on the bot's own model. A bot that names no target in
+/// thread.start or task.create gets a child on its exact selection: instance, model and options
+/// (no second model picker, no silent downgrade).
+#[tokio::test]
+async fn a_bots_workers_inherit_its_exact_model_selection() {
+    let (host, _dir) = make_host().await;
+    let with_effort = ModelSelection {
+        options: Some(vec![goat2_contracts::ProviderOptionSelection {
+            id: "reasoningEffort".into(),
+            value: goat2_contracts::ProviderOptionSelectionValue::Text("xhigh".into()),
+        }]),
+        ..selection()
+    };
+    let reply = host
+        .command(ClientFrame::CreateBot {
+            req_id: "req-same".into(),
+            client_request_id: "cid-same".into(),
+            name: "Bot same".into(),
+            purpose: "Test helper".into(),
+            face: BotFace {
+                shape: "circle".into(),
+                color: "#225588".into(),
+                goat: false,
+            },
+            model_selection: with_effort.clone(),
+            approved_fallbacks: None,
+        })
+        .await
+        .expect("create bot");
+    let bot = host.bot(&reply.bot_id.expect("bot id")).expect("bot");
+    let bot_card = host.inner.store.card(&bot.session_thread_id).unwrap();
+    assert_eq!(bot_card.engine.model_selection, with_effort);
+    let caller = active(&host, &bot.session_thread_id, ThreadKind::Bot);
+
+    let started = host
+        .thread_start(&caller, start("investigate the repo", None))
+        .await;
+    assert_eq!(
+        started_card(&host, &started).engine.model_selection,
+        with_effort,
+        "thread.start without a target runs on the bot's model"
+    );
+    let task = host
+        .task_create(
+            &caller,
+            TaskCreateArgs {
+                task: "compare the two branches".into(),
+                title: None,
+                cwd: None,
+                host: None,
+                model: None,
+                target: None,
+                runtime_mode: None,
+                role: None,
+                continue_from: None,
+                isolation: None,
+                mode: None,
+                timeout_ms: None,
+                client_request_id: None,
+                machine: None,
+                bot_work_kind: None,
+                interaction_mode: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        started_card(&host, &task).engine.model_selection,
+        with_effort,
+        "task.create without a target runs on the bot's model"
+    );
+}
+
 #[tokio::test]
 async fn thread_launch_records_a_bots_kind_and_refuses_a_persons() {
     let (host, dir) = make_host().await;

@@ -1462,6 +1462,98 @@ async fn a_changed_profile_rotates_the_session_with_the_new_identity() {
     assert_eq!(s[1], None);
 }
 
+/// The run reports `used` context tokens (no window: the fake engine names none), then ends.
+async fn finish_with_usage(t: &T, id: &ThreadId, used: Option<u64>, answer: &str) {
+    if let Some(used) = used {
+        t.fake.emit(
+            id,
+            EngineEvent::TokenUsage {
+                turn_id: None,
+                usage: serde_json::from_value(serde_json::json!({ "usedTokens": used })).unwrap(),
+            },
+        );
+    }
+    t.fake.finish_turn(id, answer);
+    settled(t, id).await;
+}
+
+/// Owner 2026-12-07 (live main bot at 192,757 tokens, 0 rotations): a bot session over its
+/// context budget (150,000 tokens with an unknown window) starts fresh, briefed, before the next
+/// message; the card keeps the old session's gauge until the new session reports its own, and
+/// that stale gauge never rotates the new session again.
+#[tokio::test]
+async fn a_bot_session_over_its_context_budget_rotates_once_and_a_stale_gauge_never_loops() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "cb-1", "hi").await;
+    eventually("first turn", || t.fake.turn_texts(&id).len() == 1).await;
+    finish_with_usage(&t, &id, Some(120_000), "Hello.").await;
+    say(&t, &id, "cb-2", "and now?").await;
+    eventually("second turn", || t.fake.turn_texts(&id).len() == 2).await;
+    assert_eq!(
+        starts(&t, &id).len(),
+        1,
+        "under budget: the live session goes on"
+    );
+    finish_with_usage(&t, &id, Some(150_000), "Still here.").await;
+    say(&t, &id, "cb-3", "one more").await;
+    eventually("third turn", || t.fake.turn_texts(&id).len() == 3).await;
+    let s = starts(&t, &id);
+    assert_eq!(s.len(), 2, "{s:?}");
+    assert_eq!(s[1], None, "context_budget starts fresh, without resume");
+    let third = &t.fake.turn_texts(&id)[2];
+    assert!(third.contains("## Recent conversation\n"), "{third}");
+    // The new session's first run reports no usage: the card still shows 150,000.
+    finish_with_usage(&t, &id, None, "Fresh.").await;
+    say(&t, &id, "cb-4", "ok").await;
+    eventually("fourth turn", || t.fake.turn_texts(&id).len() == 4).await;
+    assert_eq!(
+        starts(&t, &id).len(),
+        2,
+        "the old session's gauge never rotates the new one"
+    );
+}
+
+/// A session idle past the engine idle stop has a cold prompt cache: the next message would
+/// resend its whole context uncached (live bot: 153,297 tokens after 11 minutes). A large one
+/// (40,000 tokens or more) starts fresh; a warm one, or a small cold one, is kept.
+#[tokio::test]
+async fn a_cold_bot_session_drops_a_large_context_and_keeps_a_warm_or_small_one() {
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    let cold = || {
+        chrono::Utc::now()
+            - chrono::Duration::from_std(goat2_host::bot::brief::NOTES_IDLE_ABSORB).unwrap()
+            - chrono::Duration::seconds(1)
+    };
+    say(&t, &id, "cc-1", "hi").await;
+    eventually("first turn", || t.fake.turn_texts(&id).len() == 1).await;
+    finish_with_usage(&t, &id, Some(60_000), "Hello.").await;
+    say(&t, &id, "cc-2", "and now?").await;
+    eventually("second turn", || t.fake.turn_texts(&id).len() == 2).await;
+    assert_eq!(
+        starts(&t, &id).len(),
+        1,
+        "a warm cache is never thrown away"
+    );
+    finish_with_usage(&t, &id, Some(60_000), "Here.").await;
+    goat2_host::bot::brief::note_activity(&t.host, &id, cold());
+    say(&t, &id, "cc-3", "back again").await;
+    eventually("third turn", || t.fake.turn_texts(&id).len() == 3).await;
+    let s = starts(&t, &id);
+    assert_eq!(s.len(), 2, "{s:?}");
+    assert_eq!(s[1], None, "idle_cold_context starts fresh, without resume");
+    finish_with_usage(&t, &id, Some(20_000), "Welcome back.").await;
+    goat2_host::bot::brief::note_activity(&t.host, &id, cold());
+    say(&t, &id, "cc-4", "and again").await;
+    eventually("fourth turn", || t.fake.turn_texts(&id).len() == 4).await;
+    assert_eq!(
+        starts(&t, &id).len(),
+        2,
+        "a small cold context is cheaper to resume than to rebrief"
+    );
+}
+
 #[tokio::test]
 async fn a_worker_the_bot_starts_gets_the_v1_worker_brief() {
     let t = setup().await;

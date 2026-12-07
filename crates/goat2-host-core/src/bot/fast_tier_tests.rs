@@ -7,6 +7,7 @@ fn person(text: &str) -> FastTierInput<'_> {
         from_person: true,
         prior_turn_used_tools: false,
         context_usage_ratio: Some(0.2),
+        used_tokens: Some(20_000),
     }
 }
 
@@ -33,13 +34,23 @@ fn greetings_and_quick_questions_in_english_and_korean_are_fast_tier() {
             "{text:?}"
         );
     }
-    // Unknown context usage is no reason to slow down; exactly 60% still is fast.
-    for ratio in [None, Some(MAX_CONTEXT_RATIO)] {
+    // Unknown context usage is no reason to slow down; exactly 60% and exactly the token bound
+    // still are fast.
+    for (ratio, used) in [
+        (None, None),
+        (Some(MAX_CONTEXT_RATIO), None),
+        (None, Some(MAX_CONTEXT_TOKENS)),
+    ] {
         let input = FastTierInput {
             context_usage_ratio: ratio,
+            used_tokens: used,
             ..person("hi")
         };
-        assert_eq!(classify_fast_tier(&input), TurnTier::FastTier, "{ratio:?}");
+        assert_eq!(
+            classify_fast_tier(&input),
+            TurnTier::FastTier,
+            "{ratio:?} {used:?}"
+        );
     }
 }
 
@@ -98,6 +109,43 @@ fn short_korean_greetings_and_jamo_shorthand_are_fast_tier() {
     }
 }
 
+/// Live bot log 2026-12-07: requests to look at, inspect or compare something ran as quick
+/// replies; chat that only shares a syllable with them stays quick.
+#[test]
+fn look_inspect_and_compare_requests_are_standard_and_chat_stays_quick() {
+    for text in [
+        "이거 봐봐",
+        "코드 좀 봐줘",
+        "로그 살펴볼래?",
+        "보고서 만들어",
+        "이 함수 분석",
+        "두 브랜치 비교",
+        "investigate the crash",
+        "inspect the logs",
+        "diff these two",
+        "can you look into the flaky one",
+    ] {
+        assert_eq!(
+            classify_fast_tier(&person(text)),
+            TurnTier::Standard,
+            "{text:?}"
+        );
+    }
+    for text in [
+        "보고 싶어",
+        "잘 봤어 고마워",
+        "봐서 좋네",
+        "looks good",
+        "nice to see you",
+    ] {
+        assert_eq!(
+            classify_fast_tier(&person(text)),
+            TurnTier::FastTier,
+            "{text:?}"
+        );
+    }
+}
+
 #[test]
 fn long_or_many_lines_are_standard() {
     let long = "a".repeat(MAX_CHARS + 1);
@@ -133,6 +181,18 @@ fn attachments_tools_last_turn_full_context_and_other_senders_are_standard() {
         },
         FastTierInput {
             from_person: false,
+            ..person("hi")
+        },
+        // A 1M-token window at 15% still holds more than the bot's fast-tier bound.
+        FastTierInput {
+            context_usage_ratio: Some(0.15),
+            used_tokens: Some(MAX_CONTEXT_TOKENS + 1),
+            ..person("hi")
+        },
+        // An unknown window: the token bound alone decides.
+        FastTierInput {
+            context_usage_ratio: None,
+            used_tokens: Some(MAX_CONTEXT_TOKENS + 1),
             ..person("hi")
         },
     ];

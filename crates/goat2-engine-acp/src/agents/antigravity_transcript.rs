@@ -454,6 +454,7 @@ fn parse_session_turn_with_meta(
     let mut last_output: Option<u64> = None;
     let mut last_reasoning: Option<u64> = None;
     let mut last_used: Option<u64> = None;
+    let mut last_model: Option<String> = None;
 
     let mut saw_new_step = false;
     let mut turn_done = false;
@@ -490,6 +491,9 @@ fn parse_session_turn_with_meta(
             };
 
         if step_type == Some("PLANNER_RESPONSE") {
+            if let Some(model) = step.get("model").and_then(Value::as_str) {
+                last_model = Some(model.to_owned());
+            }
             let input = safe_token_u64(step.get("input_tokens"));
             let cached = safe_token_u64(step.get("cache_read_tokens"));
             let output = safe_token_u64(step.get("output_tokens"));
@@ -551,7 +555,7 @@ fn parse_session_turn_with_meta(
     let used_tokens = last_used
         .filter(|v| *v > 0)
         .or_else(|| (total_processed > 0).then_some(total_processed));
-    let usage = used_tokens.map(|used_tokens| goat2_contracts::ThreadTokenUsageSnapshot {
+    let mut usage = used_tokens.map(|used_tokens| goat2_contracts::ThreadTokenUsageSnapshot {
         used_tokens,
         total_processed_tokens: Some(total_processed),
         max_tokens: None,
@@ -570,6 +574,9 @@ fn parse_session_turn_with_meta(
         compacts_automatically: None,
         cost: None,
     });
+    if let Some(usage) = usage.as_mut() {
+        crate::context_limits::apply(usage, None, last_model.as_deref());
+    }
 
     TranscriptTurnState {
         turn_done: saw_new_step && turn_done,
@@ -948,6 +955,32 @@ mod tests {
         assert!(zero.turn_done);
         assert!(!zero.has_turn_usage);
         assert_eq!(zero.usage, None);
+    }
+
+    /// Live bot audit 2026-12-07: an Antigravity bot at 192,757 tokens reported no context
+    /// window, so neither the fast tier's 60% guard nor the bot's context budget could see it.
+    #[test]
+    fn session_turn_usage_carries_the_models_context_window() {
+        let step = |model: &str| {
+            vec![
+                json!({"step_index":0, "type":"USER_INPUT", "status":"DONE", "content":"go"}),
+                json!({"step_index":1, "type":"PLANNER_RESPONSE", "status":"DONE", "model": model,
+                    "input_tokens":192_000, "cache_read_tokens":0, "output_tokens":757,
+                    "content":"ok", "tool_calls":[]}),
+            ]
+        };
+        for (model, max, compact) in [
+            ("gemini-4-hydrogen", Some(1_048_576), None),
+            ("gemini-4-neon-high", Some(524_288), None),
+            ("claude-opus-5-5", Some(1_000_000), Some(256_000)),
+            ("some-future-model", None, None),
+        ] {
+            let state = parse_session_turn(&lines(&step(model)), TranscriptBaseline::default());
+            let usage = state.usage.expect("usage snapshot");
+            assert_eq!(usage.used_tokens, 192_757, "{model}");
+            assert_eq!(usage.max_tokens, max, "{model}");
+            assert_eq!(usage.auto_compact_threshold, compact, "{model}");
+        }
     }
 
     #[cfg(unix)]
