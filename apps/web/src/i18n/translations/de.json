@@ -813,6 +813,7 @@
   "settings.machines.lan.failed": "Verbindungen in diesem Netzwerk konnten nicht geöffnet werden: {message}",
   "settings.machines.lan.saveFailed": "Diese Einstellung konnte nicht geändert werden: {message}",
   "settings.machines.letConnectLine": "Erlaube Smartphones und Computern in deinem Netzwerk oder privaten Mesh, sich mit dieser Maschine zu koppeln.",
+  "settings.machines.notAvailableYet": "Noch nicht verfügbar",
   "settings.machines.reachableFrom": "Erreichbar über",
   "settings.machines.sameNetwork": "Gleiches Netzwerk",
   "settings.machines.yourTailnet": "Privates Mesh",

@@ -813,6 +813,7 @@
   "settings.machines.lan.failed": "このネットワークでの接続を開けませんでした: {message}",
   "settings.machines.lan.saveFailed": "この設定を変更できませんでした: {message}",
   "settings.machines.letConnectLine": "ネットワーク内またはプライベートメッシュ上のスマートフォンやコンピューターが、このマシンとペアリングできるようにします。",
+  "settings.machines.notAvailableYet": "まだ利用できません",
   "settings.machines.reachableFrom": "接続元",
   "settings.machines.sameNetwork": "同じネットワーク",
   "settings.machines.yourTailnet": "プライベートメッシュ",

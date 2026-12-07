@@ -813,6 +813,7 @@
   "settings.machines.lan.failed": "No se pudieron abrir las conexiones en esta red: {message}",
   "settings.machines.lan.saveFailed": "No se pudo cambiar este ajuste: {message}",
   "settings.machines.letConnectLine": "Permite que teléfonos y ordenadores de tu red o malla privada se emparejen con este equipo.",
+  "settings.machines.notAvailableYet": "Aún no disponible",
   "settings.machines.reachableFrom": "Accesible desde",
   "settings.machines.sameNetwork": "La misma red",
   "settings.machines.yourTailnet": "Malla privada",

@@ -813,6 +813,7 @@
   "settings.machines.lan.failed": "Не удалось открыть подключения в этой сети: {message}",
   "settings.machines.lan.saveFailed": "Не удалось изменить настройку: {message}",
   "settings.machines.letConnectLine": "Разрешите телефонам и компьютерам в вашей сети или частной mesh-сети выполнять сопряжение с этой машиной.",
+  "settings.machines.notAvailableYet": "Пока недоступно",
   "settings.machines.reachableFrom": "Доступна из",
   "settings.machines.sameNetwork": "Той же сети",
   "settings.machines.yourTailnet": "Частная сеть (mesh)",
