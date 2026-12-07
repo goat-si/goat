@@ -162,3 +162,23 @@ Proof (Mac mini, kache, base `b8d59b7c54`):
   `vitest --project browser` worktreeCleanup + WorktreeSettingsSection 11 passed; `tsc -p apps/web` clean;
   `pnpm check:ratchets` pass; `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
 - NOT RUN (S1): loaded 50-run proof (S3, A6), Windows (S3, A7), Playwright e2e.
+
+### S1 code review R1 (terra, BLOCK) and fixes
+
+- P1 lost run end: the host's run feed (`storage.rs` `RunFeed`) keeps the latest state and the last 8 ended runs with
+  publish sequence numbers; the ws feed sends every state after the last one it sent (subscribe replays the kept ends),
+  so a run's end is never coalesced away by the next run; the client keeps ended runs by id (last 32).
+- P1 waiter on refusal/close before the first report: the waiter judges the state after it registered and settles
+  `unknown_outcome` when the feed is not ready with no subscription (refused or closed). RED on the S1 client
+  (`settles when the connection drops before the cleanup feed's first report` timed out at 5 s), GREEN now.
+- P1 abort before first poll: the run's guard is built before the task is spawned and moved into it, so dropping
+  the unpolled task ends the run, frees the slot and drops `done`. RED with the guard armed only on first poll
+  (`a_run_aborted_before_it_ran_still_ends_and_frees_the_slot`: slot stayed held), GREEN now.
+- P2 report before end: the ws feed re-checks the report before sending any ended run
+  (`storage_cleanup_feed_tests::a_run_end_is_sent_before_the_next_run_and_after_its_report`: late subscriber and
+  coalesced updates both give report, run a finished, run b running). A joined run that already ended answers with
+  that end (error included) on the client and is looked up in the ended runs on the host.
+- UX light check (lane UX, APPROVE at `ae86d73430`): ru progress string without the plural noun (P3 1). P3 2 (toast
+  title for a run that failed mid-way) and 3 (`aria-describedby`) fix forward.
+- Unrelated flake seen once under parallel load: `carried_checkout_retries_failed_setup_without_reusing_consumed_ref`
+  ("Git exited while something it started still held its output open" in snapshot capture); 5/5 alone.
