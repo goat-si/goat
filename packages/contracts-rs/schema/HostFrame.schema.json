@@ -15058,6 +15058,9 @@
         "mergeCapabilities": {
           "$ref": "#/$defs/MergeCapabilities"
         },
+        "mergeQueueRemoval": {
+          "$ref": "#/$defs/PullRequestMergeQueueRemoval"
+        },
         "reviewers": {
           "items": {
             "$ref": "#/$defs/PullRequestActor"
@@ -15351,6 +15354,28 @@
         "fast-forward"
       ],
       "type": "string"
+    },
+    "PullRequestMergeQueueRemoval": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "removedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "removedAt"
+      ],
+      "type": "object"
     },
     "PullRequestMergeability": {
       "anyOf": [

@@ -677,6 +677,7 @@ export type * from "./PullRequestListCursor.ts";
 export type * from "./PullRequestListResult.ts";
 export type * from "./PullRequestListState.ts";
 export type * from "./PullRequestMergeMethod.ts";
+export type * from "./PullRequestMergeQueueRemoval.ts";
 export type * from "./PullRequestMergeability.ts";
 export type * from "./PullRequestOmittedFileStat.ts";
 export type * from "./PullRequestOverviewThread.ts";

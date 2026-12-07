@@ -219,8 +219,6 @@ export interface CommandPaletteView {
   readonly addonIcon: ReactNode;
   readonly groups: ReadonlyArray<CommandPaletteGroup>;
   readonly initialQuery?: string;
-  /** GOAT 2 (lane RP): a view that only explains, in place, why its action cannot run (role="alert"). */
-  readonly notice?: string;
 }
 
 // Child search unmounts the palette; retain search data without its view closures.

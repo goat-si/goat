@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 256] = [
+pub const ROOTS: [&str; 257] = [
     "PullRequestPermissionsResult",
     "PullRequestActionInput",
     "PullRequestUpdateInput",
@@ -165,6 +165,7 @@ pub const ROOTS: [&str; 256] = [
     "PullRequestSummary",
     "PullRequestRef",
     "PullRequestDetail",
+    "PullRequestMergeQueueRemoval",
     "PullRequestCheck",
     "PullRequestReactionContent",
     "PullRequestCommentKind",
@@ -473,6 +474,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<PullRequestSummary>(&cfg)?;
         export::<PullRequestRef>(&cfg)?;
         export::<PullRequestDetail>(&cfg)?;
+        export::<PullRequestMergeQueueRemoval>(&cfg)?;
         export::<PullRequestPermissionsResult>(&cfg)?;
         export::<PullRequestActionInput>(&cfg)?;
         export::<PullRequestUpdateInput>(&cfg)?;
@@ -991,6 +993,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<PullRequestSummary>(&mut files, "PullRequestSummary");
     schema_file::<PullRequestRef>(&mut files, "PullRequestRef");
     schema_file::<PullRequestDetail>(&mut files, "PullRequestDetail");
+    schema_file::<PullRequestMergeQueueRemoval>(&mut files, "PullRequestMergeQueueRemoval");
     schema_file::<PullRequestPermissionsResult>(&mut files, "PullRequestPermissionsResult");
     schema_file::<PullRequestActionInput>(&mut files, "PullRequestActionInput");
     schema_file::<PullRequestUpdateInput>(&mut files, "PullRequestUpdateInput");
@@ -1318,6 +1321,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "pull_request_summary",
         "pull_request_ref",
         "pull_request_detail",
+        "pull_request_merge_queue_removal",
         "pull_request_check",
         "pull_request_reaction_content",
         "pull_request_comment_kind",

@@ -1,4 +1,12 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+
+// Fleet moved from the default left rail into Settings › System › Fleet (7febafe9bef).
+async function openFleet(page: Page) {
+  await page.getByRole("button", { name: "Account and settings" }).click();
+  await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+  await page.locator("[data-settings-nav]").getByRole("button", { name: "Fleet", exact: true }).click();
+  await expect(page.locator('[data-settings-page="fleet"]')).toBeVisible();
+}
 
 test("an identity alert blocks the claimant, not the holder's controls", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 900 });
@@ -11,7 +19,7 @@ test("an identity alert blocks the claimant, not the holder's controls", async (
       alerts: [{ kind: "identity", tone: "destructive", key: "claimant:identity", label: "Claimant", detail: "Refused", machine: { nodeId: "claimant", name: "Claimant" }, holder: { nodeId: "holder", name: "Holder" } }],
     });
   });
-  await page.getByRole("button", { name: "Fleet", exact: true }).click();
+  await openFleet(page);
   const holder = page.locator('[data-fleet-machine-row="holder"]');
   const claimant = page.locator('[data-fleet-machine-row="claimant"]');
   await expect(holder.getByRole("switch", { name: "Enable Holder" })).toBeVisible();
@@ -29,7 +37,7 @@ test("virtual Fleet rows stay aligned and last peer controls remain reachable", 
       status: { machine: { nodeId: `peer-${i}`, name: `Peer ${String(i).padStart(2, "0")}` }, state: "offline", enabled: true, link: { phase: "reconnecting", reason: "timeout", retryAt: 1800000000000 } },
     })) });
   });
-  await page.getByRole("button", { name: "Fleet", exact: true }).click();
+  await openFleet(page);
   const table = page.locator('[data-fleet-machines-table]');
   const viewport = table.locator('[data-fleet-virtual-viewport]');
   await viewport.evaluate((el) => { el.scrollTop = el.scrollHeight; });
@@ -72,7 +80,7 @@ test("Fleet and Machines use authoritative remote controls", async ({ page }) =>
       { status: { machine: { nodeId: "remote", name: "Remote" }, state: "offline", enabled: true, link: { phase: "reconnecting", reason: "timeout", retryAt: 1800000000000 } } },
     ] });
   });
-  await page.getByRole("button", { name: "Fleet", exact: true }).click();
+  await openFleet(page);
   const row = page.locator('[data-fleet-machine-row="remote"]');
   await expect(row.getByRole("switch", { name: "Enable Remote" })).toHaveAttribute("aria-checked", "true");
   await row.getByRole("switch", { name: "Enable Remote" }).click();
@@ -101,7 +109,7 @@ test("selecting a disabled remote does not open it", async ({ page }) => {
     { status: { machine: { nodeId: "demo-local", name: "This device" }, state: "online" } },
     { status: { machine: { nodeId: "disabled", name: "Disabled" }, state: "offline", enabled: false, link: { phase: "idle" } } },
   ] }));
-  await page.getByRole("button", { name: "Fleet", exact: true }).click();
+  await openFleet(page);
   const row = page.locator('[data-fleet-machine-row="disabled"]');
   await row.click();
   await row.getByRole("button", { name: "Settings…" }).click();

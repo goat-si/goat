@@ -223,6 +223,7 @@ export interface PullRequestCheck {
 
 export interface PullRequestDetail {
   readonly summary: PullRequestSummary;
+  readonly mergeQueueRemoval?: { readonly id: string; readonly removedAt: string; readonly reason: string | null };
   readonly body?: string;
   readonly headSha?: string;
   readonly reviewers?: ReadonlyArray<PullRequestActor>;
