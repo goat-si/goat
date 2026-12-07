@@ -272,10 +272,11 @@ struct AttachedState {
     size: (u16, u16),
     /// How often `size` changed in this attach ([`GridChange::seq`]).
     size_seq: u64,
-    /// Resize writes still queued (both kinds), and the grid of the last one queued with whether it
-    /// is sure to be written (unguarded): the writer keeps order, so the core ends at that grid.
-    last_queued: Option<((u16, u16), bool)>,
-    pending: usize,
+    /// Resize writes still queued, in the writer's order (registered and enqueued under
+    /// `Attached::resize_order`): id, grid, and whether nothing can drop it unwritten (no guard).
+    /// Each entry leaves when its frame is written or dropped ([`QueuedResize`]).
+    queued: std::collections::VecDeque<(u64, (u16, u16), bool)>,
+    next_queued: u64,
 }
 
 impl AttachedState {
@@ -303,34 +304,79 @@ impl AttachedState {
     }
 
     /// Whether a resize to this grid has nothing to do: nothing is queued and the core has it, or
-    /// the last write queued is this grid and nothing can drop it. A guarded write may be dropped
-    /// without a word, so it never settles a later request.
+    /// the newest write still queued is this grid and nothing can drop it (the writer keeps order,
+    /// so the core ends there). A guarded write may be dropped without a word, so it never settles
+    /// a later request.
     fn settled_at(&self, grid: (u16, u16)) -> bool {
-        if self.pending == 0 {
-            self.size == grid
-        } else {
-            self.last_queued == Some((grid, true))
+        match self.queued.back() {
+            None => self.size == grid,
+            Some(&(_, last, sure)) => sure && last == grid,
         }
     }
 
-    /// Counts a resize write as queued; [`QueuedResize`] releases it.
-    fn queue_resize(&mut self, grid: (u16, u16), sure: bool) {
-        self.pending += 1;
-        self.last_queued = Some((grid, sure));
+    /// Registers a resize write as queued; its [`QueuedResize`] removes it again.
+    fn queue_resize(&mut self, grid: (u16, u16), sure: bool) -> u64 {
+        self.next_queued += 1;
+        self.queued.push_back((self.next_queued, grid, sure));
+        self.next_queued
+    }
+
+    fn unqueue_resize(&mut self, id: u64) {
+        self.queued.retain(|&(queued, ..)| queued != id);
     }
 }
 
+/// Writes a resize to the core unless it has nothing to do ([`AttachedState::settled_at`]). The
+/// grid counts as changed (and every viewer hears of it) once the frame is written. Registration
+/// and enqueue happen under `resize_order`, so the queued list keeps the writer's order; the
+/// entry leaves however the frame ends (written, refused by a guard or deadline, dropped with a
+/// closed connection, or this future cancelled while waiting for room).
+async fn queue_resize_frame(
+    attached: Arc<Attached>,
+    (cols, rows): (u16, u16),
+    allow: Option<super::client::FrameGuard>,
+) -> Result<(), TerminalError> {
+    let _order = attached.resize_order.lock().await;
+    // Inside a gated call the client adds a deadline guard, so even an unguarded write may drop.
+    let sure = allow.is_none() && goat2_engine_api::brain_deadline::call_brain_deadline().is_none();
+    let id = {
+        let mut state = attached.state.lock().expect("terminal state");
+        if state.settled_at((cols, rows)) {
+            return Ok(());
+        }
+        state.queue_resize((cols, rows), sure)
+    };
+    let queued = QueuedResize(attached.clone(), id);
+    let on_sent: super::client::FrameCommit = Box::new(move || {
+        let queued = queued;
+        let mut state = queued.0.state.lock().expect("terminal state");
+        state.applied(&queued.0.events, (cols, rows));
+    });
+    attached
+        .client
+        .send_frame_guarded_with_commit(
+            attached.channel,
+            frame::RESIZE,
+            &frame::resize_payload(cols, rows),
+            allow,
+            Some(on_sent),
+        )
+        .await?;
+    Ok(())
+}
+
 /// One resize write still queued, owned by its commit closure: dropped once the frame is written
-/// (after the commit) or dropped unwritten (guard refused, connection closed).
-struct QueuedResize(Arc<Attached>);
+/// (after the commit) or dropped unwritten (guard refused, connection closed, the caller's future
+/// cancelled while waiting for room in the writer's queue).
+struct QueuedResize(Arc<Attached>, u64);
 
 impl Drop for QueuedResize {
     fn drop(&mut self) {
-        let mut state = self.0.state.lock().expect("terminal state");
-        state.pending = state.pending.saturating_sub(1);
-        if state.pending == 0 {
-            state.last_queued = None;
-        }
+        self.0
+            .state
+            .lock()
+            .expect("terminal state")
+            .unqueue_resize(self.1);
     }
 }
 
@@ -347,6 +393,9 @@ struct Attached {
     restart_seen: AtomicBool,
     state: Mutex<AttachedState>,
     events: broadcast::Sender<TerminalEvent>,
+    /// Held while a resize is registered and enqueued, so `AttachedState::queued` has the
+    /// writer's order whichever connections resize at once.
+    resize_order: tokio::sync::Mutex<()>,
 }
 
 impl Attached {
@@ -1484,33 +1533,7 @@ impl TerminalService {
 
     pub async fn resize(&self, address: &str, cols: u16, rows: u16) -> Result<(), TerminalError> {
         let attached = self.live(address)?;
-        {
-            let mut state = attached.state.lock().expect("terminal state");
-            if state.settled_at((cols, rows)) {
-                return Ok(());
-            }
-            state.queue_resize((cols, rows), true);
-        }
-        // The grid counts as changed (and every viewer hears of it) once the frame is written.
-        // `queued` is released however the frame ends: written, refused by a deadline guard, or
-        // dropped with a closed connection.
-        let queued = QueuedResize(attached.clone());
-        let on_sent: super::client::FrameCommit = Box::new(move || {
-            let queued = queued;
-            let mut state = queued.0.state.lock().expect("terminal state");
-            state.applied(&queued.0.events, (cols, rows));
-        });
-        attached
-            .client
-            .send_frame_guarded_with_commit(
-                attached.channel,
-                frame::RESIZE,
-                &frame::resize_payload(cols, rows),
-                None,
-                Some(on_sent),
-            )
-            .await?;
-        Ok(())
+        queue_resize_frame(attached, (cols, rows), None).await
     }
 
     pub async fn resize_guarded(
@@ -1524,31 +1547,7 @@ impl TerminalService {
             return Ok(());
         }
         let attached = self.live(address)?;
-        {
-            let mut state = attached.state.lock().expect("terminal state");
-            if state.settled_at((cols, rows)) {
-                return Ok(());
-            }
-            // Counted while queued; the guard may still drop it (QueuedResize releases it then).
-            state.queue_resize((cols, rows), false);
-        }
-        let queued = QueuedResize(attached.clone());
-        let on_sent: super::client::FrameCommit = Box::new(move || {
-            let queued = queued;
-            let mut state = queued.0.state.lock().expect("terminal state");
-            state.applied(&queued.0.events, (cols, rows));
-        });
-        attached
-            .client
-            .send_frame_guarded_with_commit(
-                attached.channel,
-                frame::RESIZE,
-                &frame::resize_payload(cols, rows),
-                Some(allow),
-                Some(on_sent),
-            )
-            .await?;
-        Ok(())
+        queue_resize_frame(attached, (cols, rows), Some(allow)).await
     }
 
     /// A person closed a terminal this host owns: ends its program, then removes its record and
@@ -2281,10 +2280,11 @@ async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, TerminalError> {
             exited: None,
             size: (t.cols, t.rows),
             size_seq: 0,
-            last_queued: None,
-            pending: 0,
+            queued: Default::default(),
+            next_queued: 0,
         }),
         events: broadcast::channel(LIVE_EVENTS).0,
+        resize_order: tokio::sync::Mutex::new(()),
     });
     {
         let mut registry = t.registry.lock().expect("registry");
@@ -2784,8 +2784,8 @@ mod resize_bookkeeping_tests {
             exited: None,
             size: (80, 24),
             size_seq: 0,
-            last_queued: None,
-            pending: 0,
+            queued: Default::default(),
+            next_queued: 0,
         }
     }
 
@@ -2813,6 +2813,31 @@ mod resize_bookkeeping_tests {
         assert!(
             !s.settled_at((100, 40)),
             "100x40 is no longer the last write"
+        );
+    }
+
+    /// Terra C review round 3: a write that leaves the queue unwritten (its caller cancelled while
+    /// waiting for room) takes its own entry along, so the newest write still queued decides.
+    #[test]
+    fn a_dropped_write_leaves_the_newest_remaining_write_in_charge() {
+        let mut s = state();
+        let a = s.queue_resize((100, 40), true);
+        let b = s.queue_resize((80, 24), true);
+        assert!(s.settled_at((80, 24)));
+        s.unqueue_resize(b);
+        assert!(
+            !s.settled_at((80, 24)),
+            "100x40 is still queued and would win: 80x24 must be written again"
+        );
+        assert!(s.settled_at((100, 40)));
+        // An older write leaving changes nothing for a newer one.
+        let c = s.queue_resize((120, 40), true);
+        s.unqueue_resize(a);
+        assert!(s.settled_at((120, 40)));
+        s.unqueue_resize(c);
+        assert!(
+            s.settled_at((80, 24)),
+            "nothing queued: the core's grid decides"
         );
     }
 }
