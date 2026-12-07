@@ -15,3 +15,7 @@ The scheduled-event browser regression failed first because cancellation was off
 ## GH-23 fresh hold read
 
 A fake GitHub transport regression first showed the hold read returning clear when a later read contained a full 100-label page. It now refuses an indeterminate hold state; 99 labels still proceed, and 100 refuses without an enqueue mutation.
+
+## GH-05 rerun coverage
+
+The browser omission-note regression and ambiguous-POST helper regression failed first, then passed. The UI counts displayed checks not linked to this repository's GitHub Actions runs and disables re-run when no shown check is eligible; the disabled-control screen test failed first and passed after the fix. The helper now marks an unconfirmed POST unknown and stops rather than issuing later writes. Negative helper cases cover stale head, foreign branch or head repository, in-progress and unsupported-event runs, forbidden reads, and invalid UTF-8 without a POST. The invalid UTF-8 regression failed before the read guard and passed after it.

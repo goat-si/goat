@@ -125,6 +125,7 @@
   "pullRequestPanel.reopenPr": "Открыть запрос на слияние снова",
   "pullRequestPanel.repeatedDiffCursor": "Хост вернул повторяющийся курсор страницы diff. Обновите и попробуйте снова.",
   "pullRequestPanel.rerunAllChecks": "Повторить все проверки",
+  "pullRequestPanel.rerunAllOmitted": "Показано: Не запущенные повторно проверки без запуска Actions в этом репозитории: {count}",
   "pullRequestPanel.rerunFailedChecks": "Перезапустить упавшие проверки",
   "pullRequestPanel.retryAssignees": "Повторить",
   "pullRequestPanel.retryCommits": "Повторить загрузку коммитов",

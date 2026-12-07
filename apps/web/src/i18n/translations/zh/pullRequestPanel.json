@@ -125,6 +125,7 @@
   "pullRequestPanel.reopenPr": "重新打开拉取请求",
   "pullRequestPanel.repeatedDiffCursor": "主机返回了重复的差异分页游标。请刷新后重试。",
   "pullRequestPanel.rerunAllChecks": "重新运行所有检查",
+  "pullRequestPanel.rerunAllOmitted": "已显示：未重新运行、且未关联到此仓库 Actions 运行的检查：{count}",
   "pullRequestPanel.rerunFailedChecks": "重新运行失败的检查",
   "pullRequestPanel.retryAssignees": "重试",
   "pullRequestPanel.retryCommits": "重试加载提交",

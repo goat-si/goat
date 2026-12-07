@@ -125,6 +125,7 @@
   "pullRequestPanel.reopenPr": "プルリクエストを再開",
   "pullRequestPanel.repeatedDiffCursor": "ホストが重複した差分ページカーソルを返しました。更新してやり直してください。",
   "pullRequestPanel.rerunAllChecks": "すべてのチェックを再実行",
+  "pullRequestPanel.rerunAllOmitted": "表示中: 再実行されない、このリポジトリの Actions 実行に関連しないチェック: {count}",
   "pullRequestPanel.rerunFailedChecks": "失敗したチェックを再実行",
   "pullRequestPanel.retryAssignees": "再試行",
   "pullRequestPanel.retryCommits": "コミットを再読み込み",

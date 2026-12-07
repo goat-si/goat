@@ -77,12 +77,23 @@ export function PrRerunFailedChecks({ detail, state, port }: { detail: PullReque
   if (detail.summary.state !== "open" || !failed || !headSha || !actionPolicy(detail, state, port).action("rerun-failed-checks")) return null;
   return <div className="flex items-center justify-end text-xs"><Button size="xs" variant="outline" data-pr-rerun-failed-checks="" disabled={state.pending} onClick={() => { if (!armed) { setArmed(true); return; } setArmed(false); void state.perform("action", { action: "rerun-failed-checks", headSha }); }}>{armed ? t("pullRequestPanel.confirmRerun") : t("pullRequestPanel.rerunFailedChecks")}</Button></div>;
 }
+// Mirrors the helper's repository-bound Actions URL admission for the checks currently shown.
+function isActionsCheck(url: string | null | undefined, host: string, repository: string): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:" || parsed.host.toLowerCase() !== host.toLowerCase() || parsed.username || parsed.password) return false;
+    const match = /^\/([^/]+)\/([^/]+)\/actions\/runs\/([1-9][0-9]{0,15})(?:\/job\/[1-9][0-9]{0,15})?\/?$/u.exec(parsed.pathname);
+    return !!match && `${match[1]}/${match[2]}`.toLowerCase() === repository.toLowerCase() && Number.isSafeInteger(Number(match[3]));
+  } catch { return false; }
+}
 export function PrRerunAllChecks({ detail, state, port }: { detail: PullRequestDetail; state: State; port: ForgePort }) {
   const t = useWebT();
   const [armed, setArmed] = useState(false);
   const headSha = detail.headSha;
   if (detail.summary.state !== "open" || !detail.checks?.length || !headSha || !actionPolicy(detail, state, port).action("rerun-all-checks")) return null;
-  return <div className="flex items-center justify-end text-xs"><Button size="xs" variant="outline" disabled={state.pending} onClick={() => { if (!armed) { setArmed(true); return; } setArmed(false); void state.perform("action", { action: "rerun-all-checks", headSha }); }}>{armed ? t("pullRequestPanel.confirmRerunAll") : t("pullRequestPanel.rerunAllChecks")}</Button></div>;
+  const omitted = detail.checks.filter((check) => !isActionsCheck(check.url, detail.summary.host, detail.summary.repository)).length;
+  return <div className="flex flex-wrap items-center justify-end gap-2 text-xs">{omitted ? <span className="text-muted-foreground">{t("pullRequestPanel.rerunAllOmitted", { count: omitted })}</span> : null}<Button size="xs" variant="outline" disabled={state.pending || omitted === detail.checks.length} onClick={() => { if (!armed) { setArmed(true); return; } setArmed(false); void state.perform("action", { action: "rerun-all-checks", headSha }); }}>{armed ? t("pullRequestPanel.confirmRerunAll") : t("pullRequestPanel.rerunAllChecks")}</Button></div>;
 }
 export function PrMergeQueue({ detail, state, port, onRefresh }: { detail: PullRequestDetail; state: State; port: ForgePort; onRefresh: () => void }) {
   const t = useWebT();

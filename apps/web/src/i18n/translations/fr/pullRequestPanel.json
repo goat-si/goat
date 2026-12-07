@@ -125,6 +125,7 @@
   "pullRequestPanel.reopenPr": "Rouvrir la demande de tirage",
   "pullRequestPanel.repeatedDiffCursor": "L’hôte a renvoyé un curseur de page de diff identique. Actualisez pour réessayer.",
   "pullRequestPanel.rerunAllChecks": "Relancer toutes les vérifications",
+  "pullRequestPanel.rerunAllOmitted": "Affichées : Vérifications non relancées sans exécution Actions dans ce dépôt : {count}",
   "pullRequestPanel.rerunFailedChecks": "Relancer les vérifications en échec",
   "pullRequestPanel.retryAssignees": "Réessayer",
   "pullRequestPanel.retryCommits": "Réessayer les commits",

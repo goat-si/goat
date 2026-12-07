@@ -125,6 +125,7 @@
   "pullRequestPanel.reopenPr": "Reabrir solicitud de cambios",
   "pullRequestPanel.repeatedDiffCursor": "El host devolvió un cursor de página de diff repetido. Actualiza para intentarlo de nuevo.",
   "pullRequestPanel.rerunAllChecks": "Repetir todas las comprobaciones",
+  "pullRequestPanel.rerunAllOmitted": "Mostradas: Comprobaciones no repetidas sin ejecución de Actions en este repositorio: {count}",
   "pullRequestPanel.rerunFailedChecks": "Volver a ejecutar las comprobaciones fallidas",
   "pullRequestPanel.retryAssignees": "Reintentar",
   "pullRequestPanel.retryCommits": "Reintentar commits",

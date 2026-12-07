@@ -125,6 +125,7 @@
   "pullRequestPanel.reopenPr": "Reopen pull request",
   "pullRequestPanel.repeatedDiffCursor": "The host returned a repeated diff page cursor. Refresh to try again.",
   "pullRequestPanel.rerunAllChecks": "Re-run all checks",
+  "pullRequestPanel.rerunAllOmitted": "Shown checks not re-run (not linked to this repository's Actions runs): {count}",
   "pullRequestPanel.rerunFailedChecks": "Re-run failed checks",
   "pullRequestPanel.retryAssignees": "Retry",
   "pullRequestPanel.retryCommits": "Retry commits",
