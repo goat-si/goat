@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use tracing::Instrument;
 
 use super::authenticator::{AuthenticatorSetup, parse_setup_key};
-use super::store::{SecretStore, StoreError, set_mode, write_exclusive};
+use super::store::{SecretStore, StoreError, write_exclusive};
 
 const SECRET_REF_PREFIX: &str = "secret-ref:";
 /// v1 `SECRET_REF_TTL_MS` (:40).
@@ -1459,11 +1459,10 @@ fn answer_type(answer: &SecretRequestAnswer) -> &'static str {
     }
 }
 
-/// v1 :580-593: the files directory 0700, a fresh `.partial` opened exclusively with 0600, then
+/// v1 :580-593: the files directory owner-only (0700; the owner-only DACL on Windows), a fresh `.partial` opened exclusively owner-only, then
 /// renamed into place.
 fn write_value_file(dir: &Path, file: &Path, value: &[u8]) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    set_mode(dir, 0o700)?;
+    goat2_engine_api::private_fs::create_private_dir_all(dir)?;
     let mut partial = file.as_os_str().to_owned();
     partial.push(".partial");
     let partial = PathBuf::from(partial);

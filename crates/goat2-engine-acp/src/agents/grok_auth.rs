@@ -132,8 +132,8 @@ impl GrokAuth {
         self.read_key(instance_id).is_some()
     }
 
-    /// Write `key` atomically to `instance_id`'s credential file with 0600 permissions inside a
-    /// 0700 directory.
+    /// Write `key` atomically to `instance_id`'s credential file, owner-only (0600 inside a 0700
+    /// directory; the owner-only DACL on Windows, [goat2_engine_api::private_fs]).
     pub fn save_key(&self, instance_id: &str, key: &str) -> std::io::Result<()> {
         use std::io::Write;
         let trimmed = key.trim();
@@ -143,26 +143,26 @@ impl GrokAuth {
                 "empty API key",
             ));
         }
-        create_private_dir(&self.credentials_dir)?;
+        goat2_engine_api::private_fs::create_private_dir_all(&self.credentials_dir)?;
         let path = self.credential_path(instance_id);
         let tmp = path.with_extension("key.tmp");
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+        // A temp file a failed save left behind goes first: the new one is created private, never
+        // reused with whatever entries the old one had.
+        match std::fs::remove_file(&tmp) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
         }
-        let mut file = options.open(&tmp)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        let written = goat2_engine_api::private_fs::create_private_file(&tmp).and_then(|mut file| {
+            file.write_all(trimmed.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&tmp, &path)
+        });
+        if let Err(err) = written {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
         }
-        file.write_all(trimmed.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp, &path)?;
         if let Some(parent) = path.parent() {
             let _ = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
         }
@@ -184,23 +184,6 @@ impl GrokAuth {
         let id = instance_id.to_owned();
         Arc::new(move || auth.read_key(&id))
     }
-}
-
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
 }
 
 fn non_blank(value: Option<String>) -> Option<String> {

@@ -1,11 +1,13 @@
-// Instance-scoped Cursor OAuth credential store (0700 dir / 0600 atomic file).
+// Instance-scoped Cursor OAuth credential store (owner-only dir / owner-only atomic file:
+// 0700 / 0600 on POSIX, the owner-only ACL on Windows).
 // Ported from GOAT v1 packages/provider-cursor/src/server/credentialStore.ts:11-113.
 
 import { randomUUID } from "node:crypto";
-import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { SdkCredentialStore, StoredSdkCredentials } from "@cursor/sdk";
 
+import { type OwnerOnlyKind, restrictToOwner } from "../../ownerOnlyAcl.ts";
 import { sameCursorBackend } from "./backend.ts";
 
 export type StoredCursorCredentials = StoredSdkCredentials;
@@ -74,13 +76,20 @@ export class InMemoryCursorCredentialStore implements SdkCredentialStore {
 
 /**
  * Private JSON file store for one provider instance's Cursor OAuth credential.
- * Enforces owner-only permissions (0700 directory, 0600 atomic file write) on POSIX.
+ * Enforces owner-only permissions (0700 directory, 0600 atomic file write) on POSIX and the
+ * owner-only ACL on Windows, where a mode secures nothing (R-FP-5). The empty temp file is made
+ * owner-only before the credential is written into it; a failure there aborts the save.
  */
 export class FileCursorCredentialStore implements SdkCredentialStore {
   readonly path: string;
+  private readonly restrict: (target: string, kind: OwnerOnlyKind) => Promise<void>;
 
-  constructor(filePath: string) {
+  constructor(
+    filePath: string,
+    restrict: (target: string, kind: OwnerOnlyKind) => Promise<void> = restrictToOwner,
+  ) {
     this.path = filePath;
+    this.restrict = restrict;
   }
 
   async load(): Promise<StoredCursorCredentials | undefined> {
@@ -104,11 +113,12 @@ export class FileCursorCredentialStore implements SdkCredentialStore {
     const tmpPath = `${this.path}.tmp-${process.pid}-${randomUUID()}`;
     try {
       await mkdir(dir, { recursive: true, mode: 0o700 });
-      await tightenPermissions(dir, 0o700);
-      await writeFile(tmpPath, encoded, { encoding: "utf8", mode: 0o600 });
-      await tightenPermissions(tmpPath, 0o600);
+      await this.restrict(dir, "dir");
+      await writeFile(tmpPath, "", { encoding: "utf8", mode: 0o600, flag: "wx" });
+      await this.restrict(tmpPath, "file");
+      await writeFile(tmpPath, encoded, { encoding: "utf8", flag: "r+" });
       await rename(tmpPath, this.path);
-      await tightenPermissions(this.path, 0o600);
+      await this.restrict(this.path, "file");
     } catch {
       await unlink(tmpPath).catch(() => {});
       throw new Error("Could not save the Cursor sign-in. Try again.");
@@ -148,13 +158,4 @@ export async function readValidStoredCursorCredentials(
 
 function isNodeError(error: unknown, code: string): boolean {
   return typeof error === "object" && error !== null && Reflect.get(error, "code") === code;
-}
-
-async function tightenPermissions(target: string, mode: number): Promise<void> {
-  if (process.platform === "win32") return;
-  try {
-    await chmod(target, mode);
-  } catch {
-    // Best-effort permission tightening on filesystems that support POSIX modes.
-  }
 }

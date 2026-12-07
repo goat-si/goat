@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use super::requests::Clock;
 use super::store::{
-    FileSecretStore, SecretStore, StoreError, replace_file, set_mode, write_exclusive,
+    FileSecretStore, SecretStore, StoreError, replace_file, write_exclusive,
 };
 
 /// Metadata index filename inside `<data_dir>/secrets`.
@@ -393,7 +393,7 @@ fn map_store_err(err: StoreError) -> VaultError {
 }
 
 fn tighten_if_present(path: &Path) {
-    match set_mode(path, 0o600) {
+    match goat2_engine_api::private_fs::restrict_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
             tracing::warn!("managed secrets metadata index permissions could not be tightened");
         }
@@ -402,8 +402,7 @@ fn tighten_if_present(path: &Path) {
 }
 
 fn write_index_atomic(dir: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
-    set_mode(dir, 0o700)?;
+    goat2_engine_api::private_fs::create_private_dir_all(dir)?;
     let tmp = dir.join(format!("{INDEX_FILENAME}.{}.tmp", uuid::Uuid::new_v4()));
     let write_res = write_exclusive(&tmp, bytes, true).and_then(|()| replace_file(&tmp, path));
     if let Err(err) = write_res {

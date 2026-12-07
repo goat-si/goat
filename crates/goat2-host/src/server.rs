@@ -82,13 +82,16 @@ fn append_owner_generation(data_dir: &Path, entry: &OwnerGeneration) -> std::io:
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        // A leftover temp file keeps its old mode: set it again before writing.
+        // A leftover temp file keeps its old mode (or ACL): make it owner-only again before
+        // writing (0600; the owner-only DACL on Windows, R-FP-5).
         let mut file = options.open(&tmp)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
+        #[cfg(windows)]
+        goat2_engine_api::private_fs::restrict_file(&tmp)?;
         file.write_all(format!("{kept}\n").as_bytes())?;
         file.sync_data()?;
         drop(file);
@@ -102,6 +105,9 @@ fn append_owner_generation(data_dir: &Path, entry: &OwnerGeneration) -> std::io:
         options.mode(0o600);
     }
     let mut file = options.open(&path)?;
+    // Windows has no mode: the owner-only DACL, before this start's line is written (R-FP-5).
+    #[cfg(windows)]
+    goat2_engine_api::private_fs::restrict_file(&path)?;
     file.write_all(format!("{line}\n").as_bytes())?;
     file.sync_data()
 }
@@ -431,6 +437,11 @@ fn kill_leftovers(_previous: &HostJson) -> serde_json::Value {
 /// user loses only its group/other write bits; read bits stay as the person set them. Nothing
 /// is changed on a data dir owned by another account, nor on any folder above the data dir:
 /// the host.json check then refuses as before.
+///
+/// Windows (R-FP-5): a missing data dir is created with the owner-only DACL (owner = this user,
+/// one protected entry for this user, inherited by what is created inside), since a mode secures
+/// nothing there; failing that fails the start. An existing data dir is left as it is: the
+/// secrets, host.json and keys inside it make their own folders and files owner-only.
 fn prepare_data_dir(data_dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -451,7 +462,13 @@ fn prepare_data_dir(data_dir: &Path) -> std::io::Result<()> {
         }
     }
     #[cfg(not(unix))]
-    std::fs::create_dir_all(data_dir)?;
+    match std::fs::symlink_metadata(data_dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            goat2_engine_api::private_fs::create_private_dir_all(data_dir)?;
+        }
+        Err(e) => return Err(e),
+        Ok(_) => std::fs::create_dir_all(data_dir)?,
+    }
     Ok(())
 }
 
