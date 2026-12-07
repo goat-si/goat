@@ -1,0 +1,7 @@
+{
+  "type": "lan_lease",
+  "reqId": "req-lan-lease-1",
+  "clientRequestId": "cli-lan-lease-1",
+  "leaseId": "dialog-3f2a",
+  "release": false
+}

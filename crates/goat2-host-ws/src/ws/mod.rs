@@ -3850,6 +3850,7 @@ async fn host_status(
 ) {
     let mut providers = host.watch_providers();
     let mut settings = host.watch_settings();
+    let mut lan = host.watch_lan_connections();
     let mut providers_open = true;
     let mut last: Option<(
         crate::api::HostStatusValue,
@@ -4008,6 +4009,7 @@ async fn host_status(
             change = rx.changed() => if change.is_err() { return; },
             change = providers.changed(), if providers_open => if change.is_err() { providers_open = false; },
             change = async { match &mut settings { Some(s) => s.changed().await, None => std::future::pending().await } } => if change.is_err() { settings = None; },
+            change = async { match &mut lan { Some(l) => l.changed().await, None => std::future::pending().await } } => if change.is_err() { lan = None; },
         }
     }
 }

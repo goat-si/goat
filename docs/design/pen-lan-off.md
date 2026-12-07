@@ -1,8 +1,8 @@
 # Pen LAN connections off by default (plan)
 
-Status: plan, revised after terra plan reviews r1 and r2 (lane R, branch `goat2_pen_lan_off`, 2026-12-07). Plan review
-r2 still found two P1s in the migration; the review cap is two rounds, so this revision answers them in the text and the
-implementation review (its own two rounds) checks them in code. Follows
+Status: slice 1 landed (#4142), slice 2a landed (#4155), slice 2b (switch live, Pen default off, Settings switch, Add a
+machine lease, code-join discovery) on branch `goat2_pen_lan_s2b`. Plan reviewed by terra (two plan rounds), each slice
+reviewed in code (two rounds each). Follows
 [os-side-effects.md](os-side-effects.md) OS-LISTEN / OS-LOCALNET and the P1 backlog item "Pen direct listener and LAN
 discovery raise firewall prompts".
 
@@ -145,6 +145,25 @@ off), so a Pen started outside the host never changes before the person can turn
   updated, the P1 backlog item removed, backlog entry for relay-based code join (C).
 - Also in slice 2: the research section of `os-side-effects.md` (Aside, 2026-12-07). (The review-r2 ratchet P2 on Go raw
   strings landed with #4134.)
+
+### Slice 2b as built
+
+- Pen: `GOAT2_PEN_DIRECT` unset runs no listener. A Pen started outside GOAT's host (a service unit, a hand-run `up`)
+  starts without it; the host's switch still opens it live with `direct.set`, and `GOAT2_PEN_DIRECT=lan` keeps it for a
+  Pen without a host. Starting an account deletion clears the relay latch under `relaysMu` (slice 2a review r2), and
+  once decided `lanAdvice` follows the node (a relay up now or within the window means `off`), so the reason Settings
+  shows never outlives its cause (slice 2a review r2).
+- Host: `HOST_DRIVES_SWITCH = true`. New UI-only command `lan_lease {leaseId, release}` (refused on Windows and by the
+  phone router) answers `lanConnections`; `host_status.lanConnections` adds `setting` and `leased`, and host_status
+  wakes on every switch change (lease, Pen's report, advice, an expired lease).
+- `tailnet_peers_list` peers carry `os` (`macos` / `linux` / `windows` / `other`, from Tailscale's "OS").
+- Web: Settings › Machines › On this computer › "Connections on this network" (`LanConnectionsRow`): the switch shows the
+  setting and saves it with `update_settings`; notes for the relayless reason, an open Add a machine lease, a failed
+  listener and Windows relay only. The Add a machine dialog takes a lease when it opens, renews it every minute and ends
+  it when it closes. The code-join gate lists answering GOAT machines as before plus macOS/Linux computers under "Not
+  reachable yet" (open Add a machine there, then Scan again) and Windows ones with the sign-in hint; phones and unknown
+  devices never bring it up. Copy in all nine locales.
+
 
 ## Verification
 

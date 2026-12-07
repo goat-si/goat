@@ -211,6 +211,8 @@ type Daemon struct {
 	mdns   *mdnsState
 	// relayReachedUp is set when any relay uplink reaches "up" during this run (lanadvice.go).
 	relayReachedUp atomic.Bool
+	// relayLastUp is when a relay uplink last reached "up" (Unix nanoseconds, 0 for never or since a deletion hold).
+	relayLastUp atomic.Int64
 	// lanAdvice is this run's migration advice ("off" or "lan"; "" while undecided), under mu (lanadvice.go).
 	lanAdvice string
 
@@ -772,6 +774,7 @@ func (d *Daemon) setUplinkState(sl *uplinkSlot, state string) {
 		// A slot no longer configured (a late callback) never counts, nor does an up while a deletion hold is on;
 		// relaysMu orders this with slot changes, holds and the advice.
 		d.relayReachedUp.Store(true)
+		d.relayLastUp.Store(time.Now().UnixNano())
 	}
 	d.publishRelaysLocked()
 }

@@ -6,7 +6,7 @@ import { findThreadCard, threadKey, threadKeyParts } from "./threadIdentity.ts";
 import { effectiveThreadCwd, isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON } from "./threadCwd.ts";
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
 import type { StorageCleanupReport, StorageCleanupSettingsPatch } from "./wire.ts";
-import type { MachineIdentity, ProjectCloneSnapshot, SourceControlCloneProtocol, SshConnectResult, SshForgetResult, SshHostList, TailnetPeerList, CodeJoinStarted, CodeJoinResult, CodeJoinAnswer } from "@goat2/contracts-rs";
+import type { MachineIdentity, ProjectCloneSnapshot, SourceControlCloneProtocol, SshConnectResult, SshForgetResult, SshHostList, TailnetPeerList, CodeJoinStarted, CodeJoinResult, CodeJoinAnswer, LanConnectionsStatus } from "@goat2/contracts-rs";
 import { hostStatusBotModelPolicy, remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import { goat2PerfHook } from "./perfHook.ts";
 import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState, type ThreadView } from "./store.ts";
@@ -3870,6 +3870,12 @@ export class HostClient {
   /** The host's live pressure, disk and run admission (host_status); the latest frame is replayed, null while unknown. */
   watchHostStatus(cb: (status: HostStatus | null) => void): () => void { return this.hostStatusFeed.watch(cb); }
 
+  /** host_status.lanConnections (docs/design/pen-lan-off.md): connections on this network, null on a host without the
+   * switch (an older host, or before host_status arrives). */
+  watchLanConnections(cb: (lan: LanConnectionsStatus | null) => void): () => void {
+    return this.hostStatusFeed.watch((status) => cb((status as { lanConnections?: LanConnectionsStatus } | null)?.lanConnections ?? null));
+  }
+
   /** Paired phones and waiting pairings (phones.ts); the latest feed is replayed to a new watcher. */
   watchPhones(cb: (feed: PhonesFeed) => void): () => void {
     return this.phonesFeed.watch(cb);
@@ -4345,6 +4351,15 @@ export class HostClient {
     const result = await this.command({ type: "tailnet_peers_list" } as CommandBody, newId(), { readOnly: true });
     const value = (result.value as { tailnetPeers?: TailnetPeerList } | undefined)?.tailnetPeers;
     if (!result.ok || value === undefined) return { ok: false, message: result.error?.message ?? "The host did not list tailnet machines." };
+    return { ok: true, value };
+  }
+
+  /** Take or renew (release false) or end (release true) an Add a machine lease (lan_lease, pen-lan-off rule 4 B):
+   * connections on this network stay open while the dialog is open, so a new machine can join it with a code. */
+  async lanLease(leaseId: string, release: boolean): Promise<{ readonly ok: true; readonly value: LanConnectionsStatus } | { readonly ok: false; readonly message: string }> {
+    const result = await this.command({ type: "lan_lease", leaseId, release } as CommandBody, newId());
+    const value = (result.value as { lanConnections?: LanConnectionsStatus } | undefined)?.lanConnections;
+    if (!result.ok || value === undefined) return { ok: false, message: result.error?.message ?? "The host did not answer." };
     return { ok: true, value };
   }
 
