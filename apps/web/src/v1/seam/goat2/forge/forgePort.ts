@@ -144,6 +144,7 @@ export interface ForgePort extends PrActionsPort {
   /** True only when the host has advertised `host_status.forge === true`. */
   isEnabled(): boolean;
   supportsGitPull?(): boolean;
+  supportsPrBaseSelection?(): boolean;
   /** Subscribe to capability changes or cache invalidations (git action / `pull_request_changed`). */
   subscribe(listener: () => void): () => void;
   /** Monotonic version counter bumped on capability changes and PR updates. */
@@ -561,6 +562,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       return gitAction;
     },
     supportsGitPull: () => gitPullSupported,
+    supportsPrBaseSelection: () => prWriteMethods.has("git_create_pr_base"),
     async pullGit(input) {
       if (!enabled || !gitPullSupported) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);

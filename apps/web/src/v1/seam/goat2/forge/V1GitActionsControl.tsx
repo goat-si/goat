@@ -3,6 +3,7 @@ import { useWebT, webT } from "../../../../i18n/index";
 import { runGitPull } from "./runGitPull";
 import { RemoteSurfaceNotice } from "../remote/RemoteSurfaceNotice";
 import { GitCommitTextFields, useGitTextGeneration } from "./GitCommitTextFields";
+import { PrBasePicker } from "./PrBasePicker";
 import { PublishRepositoryDialog } from "../../../components/PublishRepositoryDialog";
 import { useOpenLink } from "../../../browser/useOpenLink";
 // GOAT 2 seam (P3-G / S12): lifted from GOAT 1 `apps/web/src/components/GitActionsControl.tsx`
@@ -128,6 +129,7 @@ interface PendingDefaultBranchAction {
   readonly prDraft?: boolean;
   readonly prTitle?: string;
   readonly prBody?: string;
+  readonly prBaseBranch?: string;
 }
 export function V1GitActionsControl(props: V1GitActionsControlProps) {
   const t = useWebT();
@@ -186,6 +188,7 @@ function LocalGitActionsControl({
   const [commitMessage, setCommitMessage] = useState("");
   const [prTitle, setPrTitle] = useState("");
   const [prBody, setPrBody] = useState("");
+  const [prBaseBranch, setPrBaseBranch] = useState("");
   const [isDraftPr, setIsDraftPr] = useState(false);
   const [excludedFiles, setExcludedFiles] = useState<ReadonlySet<string>>(new Set());
   const [isEditingFiles, setIsEditingFiles] = useState(false);
@@ -215,6 +218,7 @@ function LocalGitActionsControl({
       setCommitMessage("");
       setPrTitle("");
       setPrBody("");
+      setPrBaseBranch("");
       setIsDraftPr(false);
       setExcludedFiles(new Set());
       setIsEditingFiles(false);
@@ -398,6 +402,7 @@ function LocalGitActionsControl({
     setCommitMessage("");
     setPrTitle("");
     setPrBody("");
+    setPrBaseBranch("");
     setIsDraftPr(false);
     setExcludedFiles(new Set());
     setIsEditingFiles(false);
@@ -410,6 +415,7 @@ function LocalGitActionsControl({
     readonly prDraft?: boolean;
     readonly prTitle?: string;
     readonly prBody?: string;
+    readonly prBaseBranch?: string;
     readonly skipDefaultBranchPrompt?: boolean;
   }) {
     if (!gitCwd || actionBusy.current || draftWriteBlocked) return;
@@ -431,6 +437,7 @@ function LocalGitActionsControl({
         ...(input.prDraft !== undefined ? { prDraft: input.prDraft } : {}),
         ...(input.prTitle !== undefined ? { prTitle: input.prTitle } : {}),
         ...(input.prBody !== undefined ? { prBody: input.prBody } : {}),
+        ...(input.prBaseBranch !== undefined ? { prBaseBranch: input.prBaseBranch } : {}),
       });
       return;
     }
@@ -452,6 +459,7 @@ function LocalGitActionsControl({
           ...(input.prDraft ? { prDraft: true } : {}),
           ...(input.prTitle?.trim() ? { prTitle: input.prTitle.trim() } : {}),
           ...(input.prBody?.trim() ? { prBody: input.prBody.trim() } : {}),
+          ...(input.prBaseBranch && !scopeMachine && port.supportsPrBaseSelection?.() ? { prBaseBranch: input.prBaseBranch } : {}),
         },
         {
           onProgress: (event) => {
@@ -495,7 +503,7 @@ function LocalGitActionsControl({
     if (!gitCwd || quickAction.disabled || draftWriteBlocked) return;
     if (quickAction.kind === "run_pull") return handlePull();
     if (quickAction.kind === "run_action" && quickAction.action) {
-      if (!gitTextGeneration && quickAction.action === "create_pr") { setActiveDialog("create_pr"); return; }
+      if (quickAction.action === "create_pr") { setActiveDialog("create_pr"); return; }
       if (!gitTextGeneration && (quickAction.action === "commit" || quickAction.action === "commit_push" || quickAction.action === "commit_push_pr")) {
         setDialogCommitAction(quickAction.action);
         setActiveDialog("commit");
@@ -537,12 +545,14 @@ function LocalGitActionsControl({
       const prDraft = isDraftPr;
       const title = prTitle;
       const body = prBody;
+      const base = prBaseBranch;
       resetDialogState();
       void executeGitAction({
         action: "create_pr",
         ...(prDraft ? { prDraft: true } : {}),
         ...(title.trim() ? { prTitle: title } : {}),
         ...(body.trim() ? { prBody: body } : {}),
+        ...(base ? { prBaseBranch: base } : {}),
       });
     }
   }
@@ -905,6 +915,7 @@ function LocalGitActionsControl({
             ) : null}
             {activeDialog === "create_pr" ? (
               <div className="mt-3 space-y-3">
+                {client && gitCwd && !scopeMachine && port.supportsPrBaseSelection?.() ? <PrBasePicker client={client} cwd={gitCwd} threadId={resolvedThreadId} head={gitStatus?.refName ?? null} value={prBaseBranch} onChange={setPrBaseBranch} /> : null}
                 <div className="space-y-1">
                   <p className="text-sm font-medium">{gitTextGeneration ? t("forge.titleOptional") : t("forge.title")}</p>
                   <Textarea aria-label={t("forge.pullRequestTitle")} value={prTitle} onChange={(event) => setPrTitle(event.target.value)} placeholder={gitTextGeneration ? t("forge.autoFromCommits") : t("forge.describeChanges")} rows={1} size="sm" />

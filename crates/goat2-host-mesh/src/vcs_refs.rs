@@ -437,6 +437,7 @@ struct Snapshot {
     local: Vec<VcsRef>,
     remote: Vec<VcsRef>,
     has_primary_remote: bool,
+    primary_remote: Option<GitRefName>,
 }
 
 fn git_ref(name: &str) -> Option<GitRefName> {
@@ -609,6 +610,11 @@ fn read_snapshot(git_common_dir: &Path) -> Result<Snapshot, ListRefsError> {
         local: local.into_iter().map(|(r, _)| r).collect(),
         remote: remote.into_iter().map(|(r, _)| r).collect(),
         has_primary_remote: !in_git_order.is_empty(),
+        primary_remote: in_git_order
+            .iter()
+            .find(|r| r.as_str() == "origin")
+            .or_else(|| in_git_order.first())
+            .and_then(|r| git_ref(r)),
     })
 }
 
@@ -660,6 +666,7 @@ pub fn list_refs(request: &ListRefsRequest) -> Result<VcsListRefsResult, ListRef
             refs: Vec::new(),
             is_repo: false,
             has_primary_remote: false,
+            primary_remote: None,
             next_cursor: None,
             total_count: 0,
         });
@@ -738,6 +745,7 @@ pub fn list_refs(request: &ListRefsRequest) -> Result<VcsListRefsResult, ListRef
         refs: page,
         is_repo: true,
         has_primary_remote: snapshot.has_primary_remote,
+        primary_remote: snapshot.primary_remote,
         next_cursor: (end < total).then(|| u32::try_from(end).unwrap_or(u32::MAX)),
         total_count: u32::try_from(total).unwrap_or(u32::MAX),
     })

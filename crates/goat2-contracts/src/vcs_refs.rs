@@ -95,6 +95,15 @@ pub struct VcsListRefsResult {
     pub refs: Vec<VcsRef>,
     pub is_repo: bool,
     pub has_primary_remote: bool,
+    /// Name of the remote used by the default PR base resolver, when configured.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "GitRefName")]
+    pub primary_remote: Option<GitRefName>,
     /// The `cursor` of the next page, `null` on the last page.
     #[serde(deserialize_with = "crate::serde_util::required_nullable")]
     #[schemars(with = "crate::serde_util::Nullable<u32>")]

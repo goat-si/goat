@@ -25836,6 +25836,10 @@
             "null"
           ]
         },
+        "primaryRemote": {
+          "$ref": "#/$defs/GitRefName",
+          "description": "Name of the remote used by the default PR base resolver, when configured."
+        },
         "refs": {
           "items": {
             "$ref": "#/$defs/VcsRef"
