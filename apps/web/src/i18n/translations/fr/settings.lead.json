@@ -1,0 +1,18 @@
+{
+  "settings.lead.about": "Version de l'app, mises à jour, notes de version et licences open source.",
+  "settings.lead.appearance": "Thème, contraste, largeur de lecture, typographie et animations sur cet appareil.",
+  "settings.lead.botsChannels": "Gérez les bots et les canaux de messagerie tels que Slack, Telegram et Discord.",
+  "settings.lead.developer": "État de la connexion en direct, métadonnées de build, compteurs du stockage, santé des fournisseurs et instantanés de diagnostic expurgés.",
+  "settings.lead.devices": "Gérez les simulateurs, émulateurs et appareils physiques de cet ordinateur ainsi que l’accès des agents.",
+  "settings.lead.general": "Valeurs par défaut de l’affichage, de la lecture, du diff, de la barre latérale, des liens, de la zone de saisie, du report, des arbres de travail et des confirmations.",
+  "settings.lead.goatBot": "GOAT Bot répond à vos messages et lance le travail pour vous.",
+  "settings.lead.goatBotTitle": "GOAT Bot",
+  "settings.lead.integrations": "Compétences globales, serveurs MCP externes et outils d'agent.",
+  "settings.lead.keybindings": "Raccourcis clavier de cette app.",
+  "settings.lead.memoryStorage": "Fichiers mémoire, espace disque, rétention des worktrees et fils archivés.",
+  "settings.lead.notifications": "Alertes de fils et de bots, sons et préférences de badge.",
+  "settings.lead.projectsGit": "Projets suivis, forges Git et paramètres par défaut des worktrees.",
+  "settings.lead.providers": "Les agents de code que GOAT exécute, avec leurs comptes et leurs modèles.",
+  "settings.lead.securitySystem": "Coffre de secrets, autorisations système, diagnostics et mises à jour.",
+  "settings.lead.storage": "Où se trouvent les arbres de travail, quand ils sont nettoyés, ainsi que les artefacts et les journaux."
+}

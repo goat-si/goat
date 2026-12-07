@@ -217,6 +217,13 @@ export function createV1Driver(settings: V1Settings, overrides?: RegistryOverrid
       if (!adapter.getPullRequestCheckLog) throw new ForgeError("unavailable");
       return adapter.getPullRequestCheckLog(key, credential, signal);
     },
+    async getPullRequestViewedFiles(key, signal, context) {
+      const credential = context.credential;
+      if (!credential) throw new ForgeError("unauthenticated");
+      const adapter = await select(credential.provider, signal);
+      if (!adapter.getPullRequestViewedFiles) throw new ForgeError("unavailable");
+      return adapter.getPullRequestViewedFiles(key, credential, signal);
+    },
     async getPullRequestTimeline(key, signal, context) {
       const credential = context.credential;
       if (!credential) throw new ForgeError("unauthenticated");

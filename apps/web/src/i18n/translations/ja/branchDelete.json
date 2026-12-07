@@ -1,0 +1,23 @@
+{
+  "branchDelete.actionsAria": "{branch} のブランチ操作",
+  "branchDelete.cancel": "キャンセル",
+  "branchDelete.commitShort": "コミット {sha}",
+  "branchDelete.deleteBranch": "ブランチを削除",
+  "branchDelete.deleteBranchEllipsis": "ブランチを削除…",
+  "branchDelete.deleteFailedTitle": "ブランチ {branch} を削除できませんでした",
+  "branchDelete.deletedTitle": "ブランチ {branch} を削除しました",
+  "branchDelete.forceDelete": "強制削除",
+  "branchDelete.forceDeleteBranch": "{branch} を強制削除",
+  "branchDelete.genericError": "エラーが発生しました。",
+  "branchDelete.keepBranch": "ブランチ {branch} を残す",
+  "branchDelete.menuAria": "{branch} の操作",
+  "branchDelete.recreatedAt": "{sha} で再作成しました",
+  "branchDelete.restoreFailedTitle": "ブランチ {branch} を復元できませんでした",
+  "branchDelete.restoredTitle": "ブランチ {branch} を復元しました",
+  "branchDelete.undo": "元に戻す",
+  "branchDelete.unmergedConfirmHeader": "{prompt} · キャンセル / 強制削除",
+  "branchDelete.unmergedOne": "未マージのコミット 1 件",
+  "branchDelete.unmergedOther": "未マージのコミット {count} 件",
+  "branchDelete.unmergedUnknown": "未マージのコミット",
+  "branchDelete.worktreeBadge": "ワークツリー"
+}

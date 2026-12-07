@@ -73,7 +73,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function normalizePullRequestInput(input: unknown): NormalizedPullRequestInput | null {
+export function normalizePullRequestInput(input: unknown): NormalizedPullRequestInput | null {
   if (!isRecord(input)) return null;
   const rawRepository = typeof input.repository === "string" ? input.repository.trim() : "";
   const rawNumber = input.number;

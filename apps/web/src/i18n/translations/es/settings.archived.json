@@ -1,0 +1,22 @@
+{
+  "settings.archived.archivedAt": "Archivado {time}",
+  "settings.archived.cancel": "Cancelar",
+  "settings.archived.cancelDeleteAria": "Cancelar la eliminación de {title}",
+  "settings.archived.confirmDeleteAria": "Confirmar la eliminación de {title}",
+  "settings.archived.delete": "Eliminar",
+  "settings.archived.deleteAria": "Eliminar {title}",
+  "settings.archived.deletePermanently": "Eliminar definitivamente",
+  "settings.archived.deleting": "Eliminando…",
+  "settings.archived.emptyDescription": "Los hilos archivados aparecerán aquí.",
+  "settings.archived.emptyTitle": "No hay hilos archivados",
+  "settings.archived.errorDelete": "No se pudo eliminar el hilo: {reason}",
+  "settings.archived.errorGeneric": "Se produjo un error.",
+  "settings.archived.errorLoadDeleted": "No se pudieron cargar los hilos eliminados recientemente: {reason}",
+  "settings.archived.errorPurgeDeleted": "No se pudo eliminar definitivamente el hilo: {reason}",
+  "settings.archived.errorRestoreDeleted": "No se pudo restaurar el hilo: {reason}",
+  "settings.archived.errorUnarchive": "No se pudo desarchivar el hilo: {reason}",
+  "settings.archived.noProject": "Sin proyecto",
+  "settings.archived.title": "Hilos archivados",
+  "settings.archived.unarchive": "Desarchivar",
+  "settings.archived.unarchiveAria": "Desarchivar {title}"
+}

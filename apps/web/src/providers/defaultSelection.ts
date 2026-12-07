@@ -1,6 +1,6 @@
 // What a new thread or bot runs, and whether it may start (split out of ModelChip.tsx, which renders the picker):
 // the selection type, explicit choice, and the send-time start check.
-import englishCatalog from "../i18n/translations/en.json";
+import englishCatalog from "../i18n/translations/en.ts";
 import { webT } from "../i18n/index.ts";
 import { title } from "./view.ts";
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";

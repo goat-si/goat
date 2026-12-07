@@ -1,0 +1,17 @@
+{
+  "chart.area": "面グラフ",
+  "chart.bar": "棒グラフ",
+  "chart.copiedJson": "グラフ JSON をコピーしました",
+  "chart.copyJson": "グラフ JSON をコピー",
+  "chart.donut": "ドーナツグラフ",
+  "chart.groupedBar": "グループ化棒グラフ",
+  "chart.inspect": "データ点にカーソルを合わせるかクリックして値を確認",
+  "chart.legend": "グラフの凡例",
+  "chart.line": "折れ線グラフ",
+  "chart.pie": "円グラフ",
+  "chart.renderingDefault": "グラフを描画中…",
+  "chart.renderingNamed": "{title} を描画中…",
+  "chart.scatter": "散布図",
+  "chart.stackedBar": "積み上げ棒グラフ",
+  "chart.streaming": "ストリーミング中…"
+}

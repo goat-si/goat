@@ -53,6 +53,7 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "pull_request_workflow_runs",
     "pull_request_check_log",
     "pull_request_timeline",
+    "pull_request_viewed_files",
     "pull_request_diff",
     "pull_request_diff_file_contents",
     "pull_request_linked_threads",
@@ -136,6 +137,7 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::PullRequestCheckLog { thread_id, .. }
         | ClientFrame::PullRequestWorkflowRuns { thread_id, .. }
         | ClientFrame::PullRequestTimeline { thread_id, .. }
+        | ClientFrame::PullRequestViewedFiles { thread_id, .. }
         | ClientFrame::PullRequestDiff { thread_id, .. }
         | ClientFrame::PullRequestDiffFileContents { thread_id, .. }
         | ClientFrame::PullRequestLinkedThreads { thread_id, .. }
@@ -216,6 +218,7 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::PullRequestCheckLog { machine, .. }
         | ClientFrame::PullRequestWorkflowRuns { machine, .. }
         | ClientFrame::PullRequestTimeline { machine, .. }
+        | ClientFrame::PullRequestViewedFiles { machine, .. }
         | ClientFrame::PullRequestDiff { machine, .. }
         | ClientFrame::PullRequestDiffFileContents { machine, .. }
         | ClientFrame::PullRequestLinkedThreads { machine, .. }

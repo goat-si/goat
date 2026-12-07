@@ -26,7 +26,7 @@ it("does not translate an unrelated server timeout that resembles a remote git t
 
 it("translates remote git timeout only for the supplied machine identity", async () => {
   const { loadWebLocale } = await import("./index");
-  const ko = (await import("./translations/ko.json")).default;
+  const ko = (await import("./translations/ko.ts")).default;
   await loadWebLocale("ko");
   const original = "Studio did not answer in 4 s.";
   expect(localizeHostError(original, "ko", { remoteMachineName: "Studio" })).toBe(

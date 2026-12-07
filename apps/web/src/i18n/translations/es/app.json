@@ -1,0 +1,21 @@
+{
+  "app.buildStampTitle": "{branch} · compilado {builtAt}",
+  "app.chunkLoadFailed": "No se pudo cargar esta vista. Recarga para intentarlo de nuevo.",
+  "app.demo": "Demo",
+  "app.demoCommit": "Demo · {commit}",
+  "app.demoTooltip": "No hay ningún host de GOAT conectado: este prototipo ejecuta un host de demostración en la página.",
+  "app.deviceRefused": "GOAT no aceptó este dispositivo.",
+  "app.disconnectedBots": "Sin conexión con el host de GOAT. Los mensajes que envíes esperarán aquí hasta que se conecte.",
+  "app.errorBoundary.copied": "Detalles copiados",
+  "app.errorBoundary.copyDetails": "Copiar detalles del error",
+  "app.errorBoundary.copyFailed": "Portapapeles no disponible",
+  "app.errorBoundary.description": "GOAT encontró un error inesperado al mostrar esta vista. Recarga la app o intenta recuperarla sin perder tu espacio de trabajo guardado.",
+  "app.errorBoundary.detailsSummary": "Detalles del error",
+  "app.errorBoundary.reload": "Recargar app",
+  "app.errorBoundary.title": "Algo salió mal",
+  "app.errorBoundary.tryAgain": "Volver a intentar",
+  "app.hostRefused": "El host no aceptó esto.",
+  "app.loading": "Cargando…",
+  "app.loadingBots": "Cargando bots…",
+  "app.reload": "Recargar"
+}

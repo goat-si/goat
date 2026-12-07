@@ -23,3 +23,6 @@ NOT RUN: final typecheck and ratchets, full touched-crate tests and other seam s
 
 ## Open gaps
 GH-25 cancellation is a separate stacked slice.
+
+## Review follow-up
+Merged `origin/goat2` at `b2456a140dbf795bd76be19c178782620aff1e30`; preserved viewed-files reads and migrated strings to the split locale catalogs. GitHub's `total_count` now drives a truncation flag for the 30-run and 50-job limits, displayed in the panel. `node --test test/github-workflow-runs.test.ts test/pr-reads.test.ts`: 10 passed. The browser disclosure test passed and checks both truncation messages. `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated`: 6 passed; `cargo test -p goat2-host-forge workflow_runs_travel_through_scoped_service`: 1 passed. NOT RUN: full suites on the merged base; final web typecheck and ratchets are running.

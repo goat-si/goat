@@ -422,7 +422,7 @@ export function V1PullRequestDetailSurface({
 
       {/* Tab Body */}
       {effectiveTab === "code" && activeDetail && !error && enabled && visible && cwd && port.supportsPullRequestDiff?.() && port.getPullRequestDiff ? (
-        <PullRequestMarkdownContext value={markdownContext}><Suspense fallback={null}><V1PullRequestCode key={actionScopeKey} initialCommit={selectedCommit} onSelectedCommitChange={setSelectedCommit} revealUrl={revealUrl} onRevealSettled={onRevealSettled} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} /></Suspense></PullRequestMarkdownContext>
+        <PullRequestMarkdownContext value={markdownContext}><Suspense fallback={null}><V1PullRequestCode key={actionScopeKey} initialCommit={selectedCommit} onSelectedCommitChange={setSelectedCommit} revealUrl={revealUrl} onRevealSettled={onRevealSettled} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} viewedEnabled={capabilities?.viewedFiles === "host" && port.supportsPrMethod?.("pull_request_viewed_files") === true} /></Suspense></PullRequestMarkdownContext>
       ) : <ScrollArea className="min-h-0 flex-1">
         <div className="min-w-0 space-y-4 p-3 text-sm">
           {error ? (
@@ -485,6 +485,22 @@ export function V1PullRequestDetailSurface({
 
               <div className="space-y-2 border-t border-border/60 pt-3">
                 {activeDetail.reviewers || (capabilities?.reviewers.request && capabilities.reviewers.listCandidates) ? <V1PullRequestReviewersRow reviewers={activeDetail.reviewers} picker={capabilities?.reviewers.request && capabilities.reviewers.listCandidates ? <PullRequestReviewerPicker /> : undefined} /> : null}
+                {activeDetail.closingIssues && activeDetail.closingIssues.issues.length > 0 && (provider === undefined || provider === "github") ? (
+                  <div data-closing-issues="" className="grid min-w-0 grid-cols-[6rem_minmax(0,1fr)] gap-2 text-xs">
+                    <span className="text-muted-foreground">{webT("pullRequestPanel.closingIssues")}</span>
+                    <div className="min-w-0 space-y-1">
+                      {activeDetail.closingIssues.issues.map((issue) => {
+                        const url = safeHttpUrl(issue.url);
+                        const label = `${issue.repository.toLowerCase() === reference.repository.toLowerCase() ? "" : `${issue.repository} `}#${issue.number} ${issue.title}`;
+                        return <div key={`${issue.repository}#${issue.number}`}>
+                          {url ? <a href={url} target="_blank" rel="noopener noreferrer" className="text-foreground underline">{label}</a> : <span>{label}</span>}
+                          <span className="text-muted-foreground"> {webT(issue.state === "open" ? "pullRequestPanel.issueOpen" : "pullRequestPanel.issueClosed")}</span>
+                        </div>;
+                      })}
+                      {activeDetail.closingIssues.totalCount > 10 ? <span className="text-muted-foreground">{webT("pullRequestPanel.issuesMore", { count: activeDetail.closingIssues.totalCount - activeDetail.closingIssues.issues.length })}</span> : null}
+                    </div>
+                  </div>
+                ) : null}
                 {capabilities?.labels === true ? (
                   <div className="grid min-h-7 min-w-0 grid-cols-[6rem_minmax(0,1fr)] items-center gap-2 text-xs sm:min-h-6">
                     <span className="flex items-center gap-1.5 text-muted-foreground">

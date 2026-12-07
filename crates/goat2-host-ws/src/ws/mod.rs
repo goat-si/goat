@@ -2038,6 +2038,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 | ClientFrame::PullRequestCheckLog { .. }
                                 | ClientFrame::PullRequestWorkflowRuns { .. }
                                 | ClientFrame::PullRequestTimeline { .. }
+                                | ClientFrame::PullRequestViewedFiles { .. }
                                 | ClientFrame::PullRequestDiff { .. }
                                 | ClientFrame::PullRequestDiffFileContents { .. }
                                 | ClientFrame::PullRequestLinkedThreads { .. }
@@ -2064,6 +2065,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     | ClientFrame::PullRequestCheckLog { .. }
                                     | ClientFrame::PullRequestWorkflowRuns { .. }
                                 | ClientFrame::PullRequestTimeline { .. }
+                                | ClientFrame::PullRequestViewedFiles { .. }
                                     | ClientFrame::PullRequestDiff { .. }
                                     | ClientFrame::PullRequestDiffFileContents { .. }
                                     | ClientFrame::PullRequestLinkedThreads { .. }
@@ -4001,6 +4003,7 @@ async fn host_status(
                                 "pull_request_check_log",
                                 "pull_request_workflow_runs",
                                 "pull_request_timeline",
+                                "pull_request_viewed_files",
                                 "pull_request_diff",
                                 "pull_request_diff_file_contents",
                                 "pull_request_linked_threads",

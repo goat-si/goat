@@ -1,0 +1,18 @@
+{
+  "mcpApp.action.reopen": "Reabrir aplicación",
+  "mcpApp.action.retry": "Reintentar",
+  "mcpApp.action.retrying": "Reintentando…",
+  "mcpApp.action.showApp": "Mostrar aplicación",
+  "mcpApp.closed": "Se cerró la aplicación.",
+  "mcpApp.confirmCallTool": "¿Permitir que {server} ejecute {tool}?",
+  "mcpApp.confirmSendMessage": "¿Enviar este mensaje desde {server}?",
+  "mcpApp.defaultTitle": "Aplicación MCP",
+  "mcpApp.enterFullscreen": "Pantalla completa",
+  "mcpApp.error.documentUnavailable": "El documento de la aplicación no está disponible.",
+  "mcpApp.error.invalidUrl": "La URL de la aplicación no es válida o está bloqueada.",
+  "mcpApp.error.unavailable": "La aplicación MCP no está disponible.",
+  "mcpApp.exitFullscreen": "Salir de pantalla completa",
+  "mcpApp.fullscreen": "Pantalla completa",
+  "mcpApp.loadingAria": "Cargando la aplicación MCP",
+  "mcpApp.stoppedNavigated": "Esta aplicación salió de su página y se detuvo."
+}

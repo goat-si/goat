@@ -16,7 +16,7 @@ import * as GitHubQuota from "../../v1/packages/source-control-github/src/server
 import type { GitHubQuotaState } from "../../v1/packages/source-control-github/src/server/GitHubQuota.ts";
 import { PinnedGitHubCredential, gitHubApiUrls } from "../../v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts";
 import { normalizeDestination } from "../host/index.ts";
-import { ForgeError, type CredentialSnapshot, type Pause, type PullRequestActivity, type PullRequestKey } from "../protocol.ts";
+import { ForgeError, type CredentialSnapshot, type Pause, type PullRequestActivity, type PullRequestDetail, type PullRequestKey } from "../protocol.ts";
 import { toDetail, toSummary } from "./mapping.ts";
 import { safeHttpUrl } from "../safeHttpUrl.ts";
 import { excludeSeenAtBoundary, listCursorAt } from "../list-cursor.ts";
@@ -30,6 +30,45 @@ import { failedCheckRunIds, rerunFailedChecks } from "./github-rerun.ts";
 import type { ProviderRuntime } from "./runtime.ts";
 import type { ProviderChangeRequestActivity } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
 import type { PullRequestThreadCommentsResult } from "../../../web/src/v1/packages/contracts/src/pullRequest.ts";
+import { GraphQLClient, GraphQLGroup } from "effect/graphql";
+import * as GitHubGraphQlClient from "../../v1/packages/source-control-github/src/server/gitHubGraphQlClient.ts";
+import { PullRequestFilesViewed } from "../../v1/packages/source-control-github/src/server/pullRequestReads.graphql.ts";
+import { toFileViewedState } from "../../v1/packages/source-control-github/src/server/gitHubFileViewedState.ts";
+import { FILES_VIEWED_MAX_PAGES } from "../../v1/packages/source-control-github/src/server/gitHubPullRequestLimits.ts";
+
+const CLOSING_ISSUES_TIMEOUT_MS = 5_000;
+/** The host gives a detail read 30 s (crates/goat2-host-forge/src/forge/helper.rs); core plus optional reads stay within 20 s. */
+const DETAIL_READ_BUDGET_MS = 20_000;
+
+/** Time left for the optional closing-issues read after the core detail read took elapsedMs; 0 skips it. */
+export function closingIssuesBudgetMs(elapsedMs: number): number {
+  const left = DETAIL_READ_BUDGET_MS - Math.max(0, elapsedMs);
+  return left < 250 ? 0 : Math.min(CLOSING_ISSUES_TIMEOUT_MS, left);
+}
+
+function isIssueUrl(value: string): boolean {
+  try { const url = new URL(value); return (url.protocol === "https:" || url.protocol === "http:") && url.username === "" && url.password === ""; }
+  catch { return false; }
+}
+const MAX_ISSUE_TITLE_CHARS = 256;
+type ClosingIssues = NonNullable<PullRequestDetail["closingIssues"]>;
+
+/** Reject malformed optional data before it reaches the closed detail protocol. */
+export function boundedClosingIssues(value: ClosingIssues | undefined): ClosingIssues | undefined {
+  if (!value || !Number.isInteger(value.totalCount) || value.totalCount < 0 || value.totalCount > 0xffff_ffff ||
+      value.issues.length > 10 || value.totalCount < value.issues.length) return undefined;
+  const issues: ClosingIssues["issues"][number][] = [];
+  for (const issue of value.issues) {
+    const parts = issue.repository.split("/");
+    if (!Number.isInteger(issue.number) || issue.number < 1 || issue.number > 0xffff_ffff ||
+        (issue.state !== "open" && issue.state !== "closed") ||
+        !issue.url || issue.url !== issue.url.trim() || issue.url.length > 4096 || !isIssueUrl(issue.url) ||
+        parts.length !== 2 || parts.some((part) => !part || part.length > 100 || part === "." || part === ".." || !/^[A-Za-z0-9_.-]+$/u.test(part))) return undefined;
+    const title = Array.from(issue.title);
+    issues.push({ ...issue, title: title.length > MAX_ISSUE_TITLE_CHARS ? title.slice(0, MAX_ISSUE_TITLE_CHARS - 1).join("") + "…" : issue.title });
+  }
+  return { totalCount: value.totalCount, issues };
+}
 
 export function parseCheckRunPage(body: string): PullRequestActivity["checkRuns"] {
   let data: unknown;
@@ -145,6 +184,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
     quota: GitHubQuota.GitHubQuota,
     raw: GitHubPullRequestApi.GitHubPullRequestApi,
     rest: GitHubRest.GitHubRest,
+    viewed: GraphQLClient.make(GraphQLGroup.make(PullRequestFilesViewed).middleware(GitHubGraphQlClient.GitHubGraphQlAuth)).pipe(Effect.provide(GitHubGraphQlClient.layer)),
   }), services));
   const pr = instance.pullRequests;
   if (!pr || !pr.getChangeRequestSummary) throw new ForgeError("unavailable");
@@ -258,7 +298,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       if (!detail.headSha || !/^[0-9a-f]{40,64}$/iu.test(detail.headSha)) throw new ForgeError("transport");
       const input = { repository: key.repository, host: key.host, headSha: detail.headSha,
         rest: (path: string) => read(instance.rest.rest({ host: key.host, operation: "readWorkflowRuns", method: "GET", path }), key, credential, signal, fixedFailure, true) };
-      return key.runId === undefined ? { runs: await readWorkflowRuns(input), jobs: [] } : { runs: [], jobs: await readWorkflowJobs({ ...input, runId: key.runId }) };
+      return key.runId === undefined ? { ...await readWorkflowRuns(input), jobs: [] } : { runs: [], ...await readWorkflowJobs({ ...input, runId: key.runId }) };
     },
     async getPullRequestCheckLog(key, credential, signal) {
       if (actionJobId(key.checkUrl, key.host, key.repository) === null) return { log: null, detail: "not a GitHub Actions job" };
@@ -278,6 +318,27 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       });
     },
     kind: "github",
+    async getPullRequestViewedFiles(key, credential, signal) {
+      const [owner, name, ...extra] = key.repository.split("/");
+      if (!owner || !name || extra.length) throw new ForgeError("bad_request");
+      const files: Array<{ path: string; state: "viewed" | "unviewed" | "dismissed" }> = [];
+      const cursors = new Set<string>();
+      let after: string | undefined;
+      for (let page = 0; page < FILES_VIEWED_MAX_PAGES; page++) {
+        const result = await read(instance.viewed.PullRequestFilesViewed({ owner, name, number: key.number, ...(after ? { after } : {}) }).pipe(GitHubGraphQlClient.call({ host: key.host, operation: "getPullRequestFilesViewed" })), key, credential, signal);
+        const connection = result.repository?.pullRequest?.files;
+        if (!connection || !connection.pageInfo || !connection.nodes) throw new ForgeError("transport");
+        for (const node of connection.nodes) {
+          if (!node || !node.path) throw new ForgeError("transport");
+          files.push({ path: node.path, state: toFileViewedState(node.viewerViewedState) });
+        }
+        if (!connection.pageInfo.hasNextPage) return { files, truncated: false };
+        const cursor = connection.pageInfo.endCursor;
+        if (!cursor || !cursor.trim() || cursors.has(cursor)) throw new ForgeError("transport");
+        cursors.add(cursor); after = cursor;
+      }
+      return { files, truncated: true };
+    },
     getCheckoutInfo: reads.checkout,
       getPullRequestTimeline: reads.timeline as NonNullable<ProviderAdapter["getPullRequestTimeline"]>,
     getPullRequestDiff: reads.diff as NonNullable<ProviderAdapter["getPullRequestDiff"]>,
@@ -375,9 +436,21 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
         ...(page.continues && page.truncated && fetched.length ? { nextCursor: listCursorAt(key, fetched, page.cursorAdvance ?? items.length, page.resumeAfter) } : {}) };
     },
     async getPullRequestDetail(key, credential, signal) {
+      const started = Date.now();
       const result = await read(pr.getChangeRequest(key), key, credential, signal);
       verifyUrl(key, result.url);
-      return toDetail(key, result, new Date().toISOString());
+      const detail = toDetail(key, result, new Date().toISOString());
+      // The optional read shares the host's deadline: it starts only with time left and never delays the core detail past it.
+      const budget = closingIssuesBudgetMs(Date.now() - started);
+      if (budget === 0) return detail;
+      try {
+        const optionalSignal = AbortSignal.any([signal, AbortSignal.timeout(budget)]);
+        const closingIssues = boundedClosingIssues(await read(instance.raw.getPullRequestClosingIssues(key), key, credential, optionalSignal, fixedFailure, true));
+        return closingIssues === undefined ? detail : { ...detail, closingIssues };
+      } catch {
+        if (signal.aborted) throw new ForgeError("cancelled");
+        return detail;
+      }
     },
     async getPullRequestActivity(key, credential, signal) {
       const [initialActivity, viewer, detail] = await Promise.all([

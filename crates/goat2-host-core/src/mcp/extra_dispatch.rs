@@ -5733,6 +5733,7 @@ mod tests {
             inner: WatchBackend {
                 detail: Arc::new(Mutex::new(crate::forge::protocol::PullRequestDetail {
                     merge_queue_removal: None,
+                    closing_issues: None,
                     summary: fallback_pr_summary(&parsed),
                     body: None,
                     head_sha: Some("abc".into()),
@@ -6126,6 +6127,7 @@ mod tests {
         let backend = WatchBackend {
             detail: Arc::new(Mutex::new(crate::forge::protocol::PullRequestDetail {
                 merge_queue_removal: None,
+                closing_issues: None,
                 summary: fallback_pr_summary(&parsed),
                 body: None,
                 head_sha: Some("abc".into()),
@@ -6265,6 +6267,7 @@ mod tests {
         let backend = WatchBackend {
             detail: Arc::new(Mutex::new(PullRequestDetail {
                 merge_queue_removal: None,
+                closing_issues: None,
                 summary: fallback_pr_summary(&parsed),
                 body: None,
                 head_sha: Some("abc".into()),

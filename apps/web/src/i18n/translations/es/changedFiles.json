@@ -1,0 +1,15 @@
+{
+  "changedFiles.binary": "Binario",
+  "changedFiles.collapseAllFolders": "Contraer todas las carpetas",
+  "changedFiles.deleted": "Eliminado",
+  "changedFiles.expandAllFolders": "Expandir todas las carpetas",
+  "changedFiles.headerOne": "{count} archivo modificado",
+  "changedFiles.headerOther": "{count} archivos modificados",
+  "changedFiles.moreFilesOne": "{count} archivo más en el diff completo",
+  "changedFiles.moreFilesOther": "{count} archivos más en el diff completo",
+  "changedFiles.openDiff": "Abrir diff",
+  "changedFiles.openFullDiff": "Abrir el diff completo",
+  "changedFiles.renamed": "Renombrado",
+  "changedFiles.reverted": "Revertido",
+  "changedFiles.showAllFiles": "Mostrar los {count} archivos"
+}

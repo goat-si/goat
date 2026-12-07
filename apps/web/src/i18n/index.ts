@@ -4,7 +4,7 @@
 // Stays reactively synchronized with V1I18n (which updates document.documentElement.lang when
 // Settings > General > Language changes) without crossing the @v1/surfaces boundary.
 import { useSyncExternalStore } from "react";
-import en from "./translations/en.json";
+import en from "./translations/en.ts";
 import { machineVars, namesMachine } from "./machine.ts";
 
 export type WebLocale = "en" | "de" | "es" | "fr" | "ja" | "ko" | "pt-BR" | "ru" | "zh";
@@ -19,14 +19,14 @@ type LoadedLocale = Exclude<WebLocale, "en">;
 
 // One static import() per language, so the bundler emits one chunk each.
 const LOADERS: Readonly<Record<LoadedLocale, () => Promise<{ readonly default: unknown }>>> = {
-  de: () => import("./translations/de.json"),
-  es: () => import("./translations/es.json"),
-  fr: () => import("./translations/fr.json"),
-  ja: () => import("./translations/ja.json"),
-  ko: () => import("./translations/ko.json"),
-  "pt-BR": () => import("./translations/pt-BR.json"),
-  ru: () => import("./translations/ru.json"),
-  zh: () => import("./translations/zh.json"),
+  de: () => import("./translations/de.ts"),
+  es: () => import("./translations/es.ts"),
+  fr: () => import("./translations/fr.ts"),
+  ja: () => import("./translations/ja.ts"),
+  ko: () => import("./translations/ko.ts"),
+  "pt-BR": () => import("./translations/pt-BR.ts"),
+  ru: () => import("./translations/ru.ts"),
+  zh: () => import("./translations/zh.ts"),
 };
 
 const loaders: Partial<Record<LoadedLocale, () => Promise<{ readonly default: unknown }>>> = { ...LOADERS };

@@ -1,0 +1,10 @@
+{
+  "newBot.create": "Create bot",
+  "newBot.createFailed": "The host did not create the bot.",
+  "newBot.creating": "Creating…",
+  "newBot.moreOptions": "More options",
+  "newBot.namePlaceholder": "Research, Inbox helper…",
+  "newBot.purpose": "What it does",
+  "newBot.purposePlaceholder": "Optional: one line about its job",
+  "newBot.upload": "Upload"
+}

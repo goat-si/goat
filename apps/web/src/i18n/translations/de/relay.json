@@ -1,0 +1,8 @@
+{
+  "relay.deviceWarning": "Gerätewarnung: {threshold} Relaisverkehr in 24 Stunden. Nichts wird gestoppt.",
+  "relay.fleetWarning": "Flottenwarnung: {threshold} Relaisverkehr in 24 Stunden. Nichts wird gestoppt.",
+  "relay.scope": "An diesen Host gebundene Geräte, über 24 Stunden",
+  "relay.summary": "Relais: {used}",
+  "relay.warningLabel": "Flottenwarnschwelle",
+  "relay.warningShort": "Warnung"
+}

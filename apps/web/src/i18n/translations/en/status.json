@@ -1,0 +1,20 @@
+{
+  "status.action.retry": "Retry",
+  "status.action.switchModel": "Switch model",
+  "status.fenced.detail": "This thread stopped writing. Restart GOAT to continue.",
+  "status.fenced.label": "Thread stopped",
+  "status.hostDisconnected.detail": "Connection to GOAT host was lost. Reconnecting automatically — unsent messages wait safely here.",
+  "status.hostDisconnected.label": "Host disconnected",
+  "status.offline.detail": "Not connected to GOAT host. Messages you send will wait here until it connects.",
+  "status.offline.label": "Offline",
+  "status.pressureHold.label": "Run waiting on {machine}",
+  "status.pressureHold.thisMachine": "this machine",
+  "status.rateLimit.fallbackDetail": "The model provider reported a rate or usage limit.",
+  "status.rateLimit.label": "Rate limit",
+  "status.reconnecting.detail": "Restoring connection to GOAT host…",
+  "status.reconnecting.label": "Reconnecting",
+  "status.usageLimit.defaultProvider": "Provider usage",
+  "status.usageLimit.detail": "{label} is exhausted. Switch models or wait for reset.",
+  "status.usageLimit.detailWithReset": "{label} is exhausted. Resets {resetTime}. Switch models or wait for reset.",
+  "status.usageLimit.label": "Usage limit reached"
+}

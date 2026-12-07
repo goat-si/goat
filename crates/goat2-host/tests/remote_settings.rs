@@ -1350,6 +1350,8 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
     mesh.b
         .host
         .command(ClientFrame::UpdateSettings {
+            github_account_choices: None,
+            github_account_choice_patch: None,
             req_id: "local-b-after-downgrade".into(),
             client_request_id: "local-b-after-downgrade".into(),
             machine: None,

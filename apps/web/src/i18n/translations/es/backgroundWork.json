@@ -1,0 +1,8 @@
+{
+  "backgroundWork.command": "Comando",
+  "backgroundWork.details": "Detalles",
+  "backgroundWork.running": "En ejecución",
+  "backgroundWork.started": "Iniciado {time}",
+  "backgroundWork.title": "Trabajo en segundo plano",
+  "backgroundWork.waiting": "En espera"
+}
