@@ -53,8 +53,8 @@ Each item is one PR; UI slices carry screenshots through the pr-assets branch.
 5. Merge-queue removal wake for pr_watch.
 6. Account choice per host (several gh accounts), then a Settings action to save a token.
 
-Also open: agents cannot change PR state through GOAT 2's MCP (no pull_request.action), so they cannot
-re-run CI themselves yet.
+Agents change PR state through `pull_request.action` (merge at an exact head, reviews, re-run failed checks,
+ready/draft, close/reopen, labels, reviewers), the same checked write as the panel: [forge-pr-action.md](forge-pr-action.md).
 
 Not in this lane (large, need owner direction): GitHub App sign-in, Azure DevOps and Gitea providers,
 cross-repository search, remote PR worktrees, WSL guard.
