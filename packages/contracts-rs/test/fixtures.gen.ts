@@ -2964,6 +2964,15 @@ export const client_frame__subscribe_terminal = {
   "type": "subscribe_terminal"
 } satisfies ClientFrame;
 
+export const client_frame__subscribe_terminal_resize_notifications = {
+  "cols": 80,
+  "resizeNotifications": true,
+  "rows": 24,
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "subscribe_terminal"
+} satisfies ClientFrame;
+
 export const client_frame__subscribe_thread = {
   "after": null,
   "subId": "example",
@@ -7394,6 +7403,14 @@ export const host_frame__terminal_output_reset = {
   "subId": "example",
   "terminalId": "t7",
   "type": "terminal_output"
+} satisfies HostFrame;
+
+export const host_frame__terminal_resized = {
+  "cols": 132,
+  "rows": 50,
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "terminal_resized"
 } satisfies HostFrame;
 
 export const host_frame__text_append = {

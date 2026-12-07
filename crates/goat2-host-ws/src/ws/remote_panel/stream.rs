@@ -381,6 +381,7 @@ pub(in crate::ws) fn handle_ui_frame(
             cols,
             rows,
             thread_id,
+            resize_notifications,
             ..
         } => {
             let Some(thread_id) = thread_id else {
@@ -412,6 +413,7 @@ pub(in crate::ws) fn handle_ui_frame(
                 rows,
                 thread_id: Some(thread_id),
                 machine: None,
+                resize_notifications,
             };
             let cleanup_map = conn.terminal_inputs.clone();
             let cleanup_sub_id = sub_id.clone();
@@ -1532,7 +1534,9 @@ async fn forward_panel_stream(
                     continue;
                 }
                 let allowed = match kind {
-                    StreamKind::Terminal => matches!(frame_type, "terminal_output" | "terminal_exited" | "error"),
+                    StreamKind::Terminal => {
+                        matches!(frame_type, "terminal_output" | "terminal_exited" | "terminal_resized" | "error")
+                    }
                     StreamKind::Workspace => matches!(frame_type, "workspace_watching" | "workspace_changed" | "error"),
                     StreamKind::PullRequest => matches!(frame_type, "pull_request_changed" | "error"),
                     StreamKind::VcsStatus => matches!(frame_type, "vcs_status_changed" | "error"),
@@ -1765,6 +1769,7 @@ mod tests {
                 rows: 24,
                 thread_id: Some(thread_id.clone()),
                 machine: Some(machine.clone()),
+                resize_notifications: None,
             },
             &host,
             &tx,
@@ -1908,6 +1913,7 @@ mod tests {
                 rows: 24,
                 thread_id: Some(thread_id.clone()),
                 machine: Some(machine.clone()),
+                resize_notifications: None,
             },
             &host,
             &tx,

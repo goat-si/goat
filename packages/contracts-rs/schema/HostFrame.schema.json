@@ -28345,6 +28345,41 @@
       "type": "object"
     },
     {
+      "description": "The terminal's grid (only on a `subscribe_terminal` with `resizeNotifications`): sent once\nfor each attach the subscription follows (and again after it fell behind), then whenever\nthe grid changes, whoever changed it, the subscription's own client included. A viewer draws\nat most this grid; it does not send a resize back because of it.",
+      "properties": {
+        "cols": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rows": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "terminal_resized",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "terminalId",
+        "cols",
+        "rows"
+      ],
+      "type": "object"
+    },
+    {
       "description": "`subscribe_workspace`: these folders are now watched (v1 `fileWatchResync` ready signal).\nA folder listed before this frame may have changed in between, so the client reads each\none again. `failed` names folders that could not be watched (gone, or not a folder).",
       "properties": {
         "directories": {
