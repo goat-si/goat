@@ -352,9 +352,28 @@ fn all_memory_and_sync_root_types_roundtrip_and_validate() {
         virtual_merged: false,
         has_conflict: false,
         provenance: None,
+        title: None,
+        subtitle: None,
+        summary: None,
     };
     let entry_json = assert_roundtrip_and_schema(&entry);
     assert!(entry_json.get("provenance").is_none());
+    // Human labels are optional and absent from the wire when unknown (older clients unchanged).
+    assert!(entry_json.get("title").is_none());
+    assert!(entry_json.get("subtitle").is_none());
+    assert!(entry_json.get("summary").is_none());
+    let labeled = MemoryFileEntry {
+        path: "projects/0b6f4c1e-1111-4a2b-9c3d-123456789abc.md".into(),
+        kind: MemoryFileKind::Project,
+        title: Some("GOAT 2 데스크톱".into()),
+        subtitle: Some("Project".into()),
+        summary: Some("배포는 lidge에서 실행한다.".into()),
+        ..entry.clone()
+    };
+    let labeled_json = assert_roundtrip_and_schema(&labeled);
+    assert_eq!(labeled_json["title"], "GOAT 2 데스크톱");
+    assert_eq!(labeled_json["subtitle"], "Project");
+    assert_eq!(labeled_json["summary"], "배포는 lidge에서 실행한다.");
 
     let doc = MemoryFileDocument {
         path: "projects/goat2.md".into(),
@@ -615,6 +634,9 @@ fn memory_client_and_host_frames_roundtrip_and_command_values_validate() {
                     virtual_merged: false,
                     has_conflict: false,
                     provenance: None,
+                    title: None,
+                    subtitle: None,
+                    summary: None,
                 }]),
                 ..Default::default()
             },

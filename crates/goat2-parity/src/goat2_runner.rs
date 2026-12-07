@@ -375,6 +375,7 @@ pub fn terminal_frame(
                 rows: *rows,
                 thread_id: None,
                 machine: None,
+                resize_notifications: None,
             },
             malformed,
         ),

@@ -55,6 +55,34 @@ function buildSnapshot(strained: boolean) {
   } as unknown as FleetSnapshot;
 }
 
+/**
+ * Milliseconds from the trigger's pointerenter to the popover's first appearance: the strip's own open latency.
+ * Base UI's hover delay starts at pointerenter, which happens inside userEvent.hover(); that call's own round trip
+ * to the browser took 400-490 ms on a loaded runner, so a clock started before or after it would either fail on
+ * runner load or hide part of a real delay. The popover itself opens about 8 ms after the pointer enters.
+ */
+async function hoverOpenLatency(trigger: HTMLElement, popoverSelector: string): Promise<number> {
+  let enteredAt: number | null = null;
+  let openedAt: number | null = null;
+  const onEnter = () => {
+    enteredAt ??= performance.now();
+  };
+  trigger.addEventListener("pointerenter", onEnter);
+  const observer = new MutationObserver(() => {
+    if (openedAt === null && document.querySelector(popoverSelector)) openedAt = performance.now();
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  try {
+    await userEvent.hover(trigger);
+    await expect.poll(() => openedAt, { timeout: 2000 }).not.toBeNull();
+  } finally {
+    observer.disconnect();
+    trigger.removeEventListener("pointerenter", onEnter);
+  }
+  if (enteredAt === null || openedAt === null) throw new Error(`no pointerenter or no ${popoverSelector} after hover`);
+  return openedAt - enteredAt;
+}
+
 it("fits 1-line inside real [data-v1] 280px card in both healthy and strained states and fills 256px hover popovers", async () => {
   await page.viewport(640, 480);
   const now = Date.parse("2026-12-06T12:00:00Z");
@@ -89,10 +117,9 @@ it("fits 1-line inside real [data-v1] 280px card in both healthy and strained st
 
   // Hover Quota capsule -> opens immediately (never Base UI's 600ms fallback) and shows localized reset duration.
   const quotaTrigger = card.querySelector<HTMLElement>("[data-telemetry-quota]")!;
-  await userEvent.hover(quotaTrigger);
-  const quotaStart = performance.now();
-  await expect.poll(() => document.querySelector("[data-telemetry-quota-popover]")?.textContent ?? "", { timeout: 400 }).toContain("Gemini Models · Weekly");
-  expect(performance.now() - quotaStart).toBeLessThan(400);
+  const quotaOpenMs = await hoverOpenLatency(quotaTrigger, "[data-telemetry-quota-popover]");
+  await expect.poll(() => document.querySelector("[data-telemetry-quota-popover]")?.textContent ?? "").toContain("Gemini Models · Weekly");
+  expect(quotaOpenMs).toBeLessThan(400);
   const quotaPopover = document.querySelector<HTMLElement>("[data-telemetry-quota-popover]")!;
   expect(quotaPopover.textContent).toContain("43% left");
   expect(quotaPopover.textContent).toContain("2h 18m");
@@ -100,10 +127,9 @@ it("fits 1-line inside real [data-v1] 280px card in both healthy and strained st
 
   // Hover Host 3-ring capsule -> opens immediately (never Base UI's 600ms fallback) and lists CPU, Memory, Disk.
   const hostTrigger = card.querySelector<HTMLElement>("[data-machine-load='local']")!;
-  await userEvent.hover(hostTrigger);
-  const hostStart = performance.now();
-  await expect.poll(() => document.querySelector("[data-machine-load-popover]")?.textContent ?? "", { timeout: 400 }).toContain("13%");
-  expect(performance.now() - hostStart).toBeLessThan(400);
+  const hostOpenMs = await hoverOpenLatency(hostTrigger, "[data-machine-load-popover]");
+  await expect.poll(() => document.querySelector("[data-machine-load-popover]")?.textContent ?? "").toContain("13%");
+  expect(hostOpenMs).toBeLessThan(400);
   const hostPopover = document.querySelector<HTMLElement>("[data-machine-load-popover]")!;
   expect(hostPopover.textContent).toContain("64");
   expect(hostPopover.textContent).toContain("290");

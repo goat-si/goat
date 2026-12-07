@@ -9,3 +9,11 @@ What lives here today (pilot, devlog `docs/design/devlog/2026-12-07-goat2-client
 - `MachineInterestCoordinator` (`src/machineInterest.ts`): per-machine Pen 2 interest holds folded to one
   `set_machine_interest` / `open_machine` stream per connection.
 - `isFailedStartHold` (`src/failedStart.ts`): a card whose engine could not start reads as a failed run.
+
+Slice 2 (devlog `docs/design/devlog/2026-12-07-goat2-client-s2.md`):
+
+- Child subagent helpers (`src/childSubagents.ts`): the child wake header, title, status/outcome mapping, provider slug
+  rule and delegated-task text, used by the web timeline and the phone's thread projection.
+- Queue fold (`src/queueFold.ts`) and id-level queue tracker (`src/queueTracker.ts`): the phone's queue rules, generic
+  over its draft and time type. The web's `deriveThread` keeps its own rules for now (they differ; see the devlog).
+- Stored JSON over `StoragePort` (`src/storage.ts`): the web outbox persists through it.

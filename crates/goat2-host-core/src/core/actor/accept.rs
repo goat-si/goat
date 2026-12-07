@@ -1,0 +1,832 @@
+//! Actor methods: Accepting new input: message policy, durable acceptance and the capability ceiling.
+
+use super::*;
+
+impl Actor {
+    #[inline(never)]
+    pub(super) async fn accept_approved(
+        &mut self,
+        delivery: Box<ApprovedDelivery>,
+    ) -> Result<InputAck, Refusal> {
+        let ApprovedDelivery {
+            input,
+            pending,
+            grant,
+        } = *delivery;
+        if !crate::bot::escalation::consume_grant(&grant, &pending.digest) {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "the approval grant is invalid or already consumed",
+            ));
+        }
+        let prior =
+            self.host.inner.store.read_after(&self.id, 0).map_err(|_| {
+                Refusal::new(Reason::Internal, "cannot verify approved input history")
+            })?;
+        if let Some(ack) = prior.into_iter().find_map(|line| match line.event {
+            LogEvent::InputAccepted(accepted)
+                if accepted.client_request_id == input.client_request_id =>
+            {
+                Some(InputAck {
+                    input_id: accepted.input_id,
+                    run_id: None,
+                })
+            }
+            _ => None,
+        }) {
+            return Ok(ack);
+        }
+        self.check_tui_free().await?;
+        self.accept_with_ceiling(
+            input,
+            Vec::new(),
+            false,
+            Some(pending.recipient_mode()),
+            None,
+            Some(pending.as_ref()),
+        )
+        .await
+    }
+
+    #[inline(never)]
+    pub(super) fn validate_message_policy(
+        &self,
+        input: &NewInput,
+        card: &ThreadCard,
+        sender_id: &ThreadId,
+        approved: Option<&crate::bot::escalation::Pending>,
+    ) -> Result<(), Refusal> {
+        let sender = self
+            .host
+            .inner
+            .store
+            .card(sender_id)
+            .ok_or_else(|| Refusal::new(Reason::NotAllowed, "calling thread not found"))?;
+        let sender_caps =
+            crate::bot::capabilities::effective_thread_capabilities(&self.host, sender_id);
+        let recipient_caps =
+            crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id);
+        let sender_bot = resolve_owning_bot(&self.host, &sender);
+        let recipient_bot = resolve_owning_bot(&self.host, card);
+        let run_id = approved
+            .map(|p| p.run.clone())
+            .or_else(|| {
+                input
+                    .caller_run
+                    .as_ref()
+                    .map(|run| run.run_id.clone())
+                    .or_else(|| self.host.runtime_of(sender_id).and_then(|rt| rt.active_run))
+            })
+            .unwrap_or_else(|| RunId::new("admission"));
+        let verdict = crate::bot::capabilities::evaluate_message_escalation(
+            &sender,
+            card,
+            &run_id,
+            &input.text,
+            sender_caps,
+            recipient_caps,
+            sender_bot.as_ref().and_then(|bot| bot.tools.as_ref()),
+            recipient_bot.as_ref().and_then(|bot| bot.tools.as_ref()),
+            self.host.supplied_card_in_plan_mode(&sender),
+            approved.is_some(),
+        );
+        let runtime_escalated =
+            crate::bot::routing::exceeds(&sender.engine.runtime_mode, &card.engine.runtime_mode);
+        if approved.is_some_and(|pending| {
+            !crate::bot::escalation::approval_matches(
+                &self.host,
+                pending,
+                sender_id,
+                &self.id,
+                &input.text,
+                &verdict,
+            )
+        }) {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "approved message or policy has changed",
+            ));
+        }
+        if runtime_escalated && approved.is_none() {
+            return Err(Refusal::new(
+                Reason::RuntimeModeEscalationDenied,
+                "recipient runtime mode exceeds the sender's current mode",
+            ));
+        }
+        match verdict {
+            crate::bot::capabilities::EscalationVerdict::Allow => {}
+            crate::bot::capabilities::EscalationVerdict::HardBlock { reason, message } => {
+                let code = if reason == "read_only_worker_parent_only" {
+                    Reason::ReadOnlyWorkerParentOnly
+                } else {
+                    Reason::CrossContextCapabilityDenied
+                };
+                return Err(Refusal::new(code, message));
+            }
+            crate::bot::capabilities::EscalationVerdict::NeedsHumanApproval(_)
+                if approved.is_some() => {}
+            crate::bot::capabilities::EscalationVerdict::NeedsHumanApproval(_) => {
+                return Err(Refusal::new(
+                    Reason::CrossContextCapabilityDenied,
+                    "message escalation requires human approval",
+                ));
+            }
+        }
+        let direct_parent = sender.kind == ThreadKind::Worker
+            && sender
+                .parent
+                .as_ref()
+                .is_some_and(|parent| parent.thread_id == card.id);
+        if !sender_caps.chats && !direct_parent {
+            return Err(Refusal::new(
+                Reason::CapabilityDenied,
+                "message capability was denied at admission",
+            ));
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn accept(&mut self, input: NewInput) -> BoxFuture<'_, Result<InputAck, Refusal>> {
+        self.accept_with(input, Vec::new(), false)
+    }
+
+    /// Writes an accepted input in one append on the current card: v1 dispatchMessage's leaving
+    /// Done and (for a non-automatic input) the snooze, decided on the card the batch commits on
+    /// (the auto-settle sweep or a pin may write in between), and with `title_candidate` a person's
+    /// first message's title request, whose job starts once the append is on disk. The title
+    /// running set is held across the write, as a regeneration holds it, so the two never both
+    /// start.
+    pub(super) fn write_accepted(
+        &self,
+        pre: &[LogEvent],
+        accepted: &InputAccepted,
+        automatic: bool,
+        title_candidate: bool,
+        runtime_mode_ceiling: Option<&goat2_contracts::RuntimeMode>,
+        on_refused: OnRefused,
+    ) -> Result<(), Refusal> {
+        // No await while holding this lock. Contention leaves the persisted wake pending for a
+        // later sweep; successful admission and unwatch are serialized around the log append.
+        let _watch_guard = if automatic && accepted.client_request_id.starts_with("pr-watch:") {
+            let guard =
+                self.host.inner.pr_watch_lock.try_lock().map_err(|_| {
+                    Refusal::new(Reason::NotAvailable, "pull request watch is busy")
+                })?;
+            if !crate::core::pr_watch::pending_wake(
+                &self.host,
+                &self.id,
+                &accepted.client_request_id,
+            )
+            .map_err(|_| Refusal::new(Reason::Internal, "could not read pull request watches"))?
+            {
+                return Err(Refusal::new(
+                    Reason::NotAllowed,
+                    "pull request watch has ended",
+                ));
+            }
+            Some(guard)
+        } else {
+            None
+        };
+        let title_request = title_candidate.then(|| {
+            (
+                RequestId::new(format!("title_{}", uuid::Uuid::new_v4().simple())),
+                crate::thread_actions::format_ms(crate::thread_actions::now_ms()),
+            )
+        });
+        let mut title_jobs = title_request
+            .as_ref()
+            .map(|_| self.host.inner.title_running.lock().expect("title jobs"))
+            .filter(|running| !running.contains(&self.id));
+        let title_started: std::cell::RefCell<Option<String>> = Default::default();
+        let refused_watch = std::cell::Cell::new(false);
+        let refused_archived = std::cell::Cell::new(false);
+        let refused_ceiling: std::cell::RefCell<Option<goat2_contracts::RuntimeMode>> =
+            Default::default();
+        let appended = self
+            .write_on_card_with(
+                |card| {
+                    // This check and the input append share the card's write lock. A sweep's earlier
+                    // snapshot cannot protect against an archive, settle, or runtime-mode raise racing
+                    // with this admission.
+                    if let Some(ceiling) = runtime_mode_ceiling
+                        && crate::bot::routing::exceeds(ceiling, &card.engine.runtime_mode)
+                    {
+                        *refused_ceiling.borrow_mut() = Some(card.engine.runtime_mode.clone());
+                        return Vec::new();
+                    }
+                    // An agent's send (every ceiling admission) never reaches an archived thread
+                    // (GOAT 1 ThreadManagementService.ts:1320, docs/lanes/MCP-T3.md section 1).
+                    if runtime_mode_ceiling.is_some() && card.archived_at.is_some() {
+                        refused_archived.set(true);
+                        return Vec::new();
+                    }
+                    if automatic
+                        && accepted.client_request_id.starts_with("pr-watch:")
+                        && !crate::core::pr_watch::eligible(Some(card))
+                    {
+                        refused_watch.set(true);
+                        return Vec::new();
+                    }
+                    let mut events = pre.to_vec();
+                    if let Some(change) = crate::thread_actions::on_input_accepted(
+                        card,
+                        automatic,
+                        crate::thread_actions::now_ms(),
+                    ) {
+                        events.push(LogEvent::ThreadChanged(Box::new(change)));
+                    }
+                    events.push(LogEvent::InputAccepted(accepted.clone()));
+                    *title_started.borrow_mut() = None;
+                    if let (Some(_), Some((request_id, now))) = (&title_jobs, &title_request)
+                        && let Some(change) = crate::thread_actions::title::initial_title_request(
+                            card,
+                            &accepted.text,
+                            request_id,
+                            now,
+                        )
+                    {
+                        *title_started.borrow_mut() = Some(card.title.clone());
+                        events.push(LogEvent::ThreadChanged(Box::new(change)));
+                    }
+                    events
+                },
+                on_refused,
+            )
+            .map_err(|error| {
+                if let Some(actual) = refused_ceiling.into_inner() {
+                    let ceiling_str = runtime_mode_ceiling.map_or("unknown", |c| c.as_str());
+                    Refusal::new(
+                        Reason::RuntimeModeEscalationDenied,
+                        format!(
+                            "Thread {} runs in {} mode, above caller ceiling {}.",
+                            self.id,
+                            actual.as_str(),
+                            ceiling_str
+                        ),
+                    )
+                } else if refused_archived.get() {
+                    Refusal::new(Reason::NotAllowed, "the thread is archived")
+                } else if refused_watch.get() {
+                    Refusal::new(
+                        Reason::NotAllowed,
+                        "pull request watch target is archived or done",
+                    )
+                } else {
+                    error
+                }
+            })?;
+        if let (Some(mut running), Some((request_id, _)), Some(start_title)) =
+            (title_jobs.take(), title_request, title_started.into_inner())
+        {
+            running.insert(self.id.clone());
+            drop(running);
+            let start_seq = appended.lines.last().map_or(0, |l| l.seq);
+            self.host.spawn_initial_title(
+                &self.id,
+                request_id,
+                start_title,
+                accepted.text.clone(),
+                start_seq,
+            );
+        }
+        Ok(())
+    }
+
+    /// Accept an input, writing `pre` in the same append (a child's `child.reported` and its
+    /// wake input land together, so a crash cannot keep one without the other).
+    /// `automatic`: an engine continuation (set by the actor itself, never from a client's
+    /// request id); a child's result is automatic by its source. Automatic inputs keep a snooze.
+    #[inline(never)]
+    pub(super) fn accept_with(
+        &mut self,
+        input: NewInput,
+        pre: Vec<LogEvent>,
+        automatic: bool,
+    ) -> BoxFuture<'_, Result<InputAck, Refusal>> {
+        self.accept_with_ceiling(input, pre, automatic, None, None, None)
+    }
+
+    #[inline(never)]
+    pub(super) fn accept_with_ceiling<'a>(
+        &'a mut self,
+        input: NewInput,
+        pre: Vec<LogEvent>,
+        automatic: bool,
+        runtime_mode_ceiling: Option<goat2_contracts::RuntimeMode>,
+        child_report: Option<(&'a ChildOutcome, &'a str)>,
+        approved: Option<&'a crate::bot::escalation::Pending>,
+    ) -> BoxFuture<'a, Result<InputAck, Refusal>> {
+        Box::pin(self.accept_with_ceiling_inner(
+            input,
+            pre,
+            automatic,
+            runtime_mode_ceiling,
+            child_report,
+            approved,
+        ))
+    }
+
+    pub(super) async fn accept_with_ceiling_inner(
+        &mut self,
+        input: NewInput,
+        pre: Vec<LogEvent>,
+        automatic: bool,
+        runtime_mode_ceiling: Option<goat2_contracts::RuntimeMode>,
+        child_report: Option<(&ChildOutcome, &str)>,
+        approved: Option<&crate::bot::escalation::Pending>,
+    ) -> Result<InputAck, Refusal> {
+        if matches!(input.from, InputSource::System)
+            && let Some(origin) = input
+                .client_request_id
+                .strip_prefix("guard:fake-async-promise:")
+            && crate::bot::guards::nudge_is_stale(&self.host, &self.id, &RunId::new(origin))
+        {
+            return Err(Refusal::passing(
+                Reason::NotAllowed,
+                "promise guard superseded by a human message",
+            ));
+        }
+        // A mode this build does not know never reaches the log, from any sender.
+        if matches!(input.mode, Some(InputMode::Unknown(_))) {
+            return Err(unknown_send_mode());
+        }
+        // A fenced thread would never run it: refused, never accepted silently.
+        if self.is_fenced() {
+            if input
+                .caller_run
+                .as_ref()
+                .is_some_and(|caller| caller.thread_id == self.id)
+            {
+                return Err(Refusal::passing(
+                    Reason::NoActiveRun,
+                    "the calling run is no longer active, so nothing was written",
+                ));
+            }
+            return Err(fenced_refusal());
+        }
+        if matches!(self.phase, Phase::Idle) && self.deferred_bot_switch.is_some() {
+            self.apply_deferred_bot_switch().await;
+        }
+        // Capability and tool profile writes hold this fence exclusively. Keep it through the
+        // admission write so a policy cannot change after the recheck but before the input lands.
+        let capability_fence = if runtime_mode_ceiling.is_some()
+            && matches!(input.created_by, Some(goat2_contracts::Actor::Agent))
+            && input.sender_thread_id.is_some()
+            && matches!(
+                input.creation_source,
+                Some(goat2_contracts::CreationSource::Mcp)
+            ) {
+            Some(self.host.inner.memory.send_fence_read().await)
+        } else {
+            None
+        };
+        let card = self
+            .host
+            .inner
+            .store
+            .card(&self.id)
+            .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
+        if capability_fence.is_some()
+            && let Some(sender_id) = input.sender_thread_id.as_ref()
+        {
+            self.validate_message_policy(&input, &card, sender_id, approved)?;
+        }
+        // After the last wait before the input is written: inside a fenced message, the Pool
+        // brain deadline still holds.
+        if let Some(refused) = brain_refusal() {
+            return Err(refused);
+        }
+        if let Some(ref ceiling) = runtime_mode_ceiling
+            && let Some(above) = [Some(&card.engine.runtime_mode), self.turn_runtime_mode()]
+                .into_iter()
+                .flatten()
+                .find(|mode| crate::bot::routing::exceeds(ceiling, mode))
+        {
+            return Err(Refusal::new(
+                Reason::RuntimeModeEscalationDenied,
+                format!(
+                    "Thread {} runs in {} mode, above caller ceiling {}.",
+                    self.id,
+                    above.as_str(),
+                    ceiling.as_str()
+                ),
+            ));
+        }
+        // A Plan thread hands instructions only to threads in Plan (GOAT 1 resolveInteractionMode on
+        // thread.send, OrchestratorMcpService.ts:3427). Checked under this thread's own admission, so
+        // a sender or target whose mode changed after the router's Plan fence cannot slip through.
+        if matches!(input.created_by, Some(goat2_contracts::Actor::Agent))
+            && let Some(sender) = input.sender_thread_id.as_ref()
+            && sender != &self.id
+            && self.host.is_thread_in_plan_mode(sender)
+            && !self.host.is_thread_in_plan_mode(&self.id)
+            && !self.host.inner.store.card(sender).is_some_and(|card| {
+                card.kind == goat2_contracts::ThreadKind::Worker
+                    && card
+                        .parent
+                        .as_ref()
+                        .is_some_and(|parent| parent.thread_id == self.id)
+            })
+        {
+            return Err(Refusal::new(
+                Reason::InteractionModeEscalationDenied,
+                format!(
+                    "Thread {} is not in Plan mode, so a thread in Plan mode cannot send it instructions.",
+                    self.id
+                ),
+            ));
+        }
+        // Only a parent, launcher or person undoes a person's Stop (GOAT 1
+        // ThreadManagementService.ts:1261, docs/lanes/MCP-T3.md section 1).
+        // The prefix counts only on the host's own agent input (a person's id is taken as sent).
+        let peer_foreign = matches!(input.from, InputSource::System)
+            && input.client_request_id.starts_with(FOREIGN_PEER_SEND);
+        let foreign = peer_foreign
+            || (input.sender_thread_id.as_ref())
+                .is_some_and(|sender| !self.host.is_owned_child_or_launch(sender, &card));
+        if foreign && (self.held || matches!(&self.phase, Phase::Running(run) if run.stopping)) {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "a person stopped this thread",
+            ));
+        }
+        if input.from.is_human()
+            && let Some(reason) = unsupported_plan_reason_now(&self.host, &card)
+        {
+            return Err(Refusal::passing(Reason::NotAllowed, reason));
+        }
+        if !input.context_records.is_empty()
+            && !crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id)
+                .context_awareness
+        {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "This thread cannot receive personal context.",
+            ));
+        }
+        let mut mode = if is_agent_or_mcp_input(&input) {
+            match input.mode {
+                Some(InputMode::Interrupt) => InputMode::Interrupt,
+                _ if self.engine_steers_now(&card) => InputMode::Steer,
+                _ => InputMode::Followup,
+            }
+        } else {
+            crate::bot::input_mode(
+                self.engine_steers_now(&card),
+                &card,
+                &input.from,
+                input.mode,
+            )
+            .unwrap_or_else(|| input_mode_for(card.follow_up_mode.clone()))
+        };
+        // Native Codex compaction runs as its own turn (v1 Orchestrator.ts:4192-4202).
+        // Record the follow-up mode before admission so it survives restarts and queue edits.
+        if mode == InputMode::Steer
+            && matches!(self.phase, Phase::Running(_))
+            && self.is_codex_compact(
+                &input.text,
+                input.attachments.is_empty(),
+                input.context_records.is_empty(),
+            )
+        {
+            mode = InputMode::Followup;
+        }
+        // When a bot provider switch is queued behind an active run, queue new user messages
+        // as follow-ups rather than steering them into the old provider's finishing turn.
+        if self.deferred_bot_switch.is_some()
+            && matches!(input.from, InputSource::User)
+            && mode == InputMode::Steer
+        {
+            mode = InputMode::Followup;
+        }
+        // A one-reply model override starts its own run on that model: never steered into a
+        // running turn, which runs on the thread's model.
+        if input.model_override.is_some() && mode == InputMode::Steer {
+            mode = InputMode::Followup;
+        }
+        // A person's input or a parent's `thread.send` releases a Stop hold (v1: the next send
+        // releases it); child results and answers do not.
+        let releases_hold = !automatic
+            && (input.from.is_human() || matches!(input.from, InputSource::System))
+            && !input.client_request_id.starts_with(CONTINUATION_PREFIX)
+            && input.kind != Some(InputKind::MergeBack);
+        let input_id = InputId::new(new_id("in"));
+        let automatic = automatic || matches!(input.from, InputSource::Child { .. });
+        let person_on_bot = card.kind == ThreadKind::Bot
+            && input.from.is_human()
+            && input.created_by != Some(goat2_contracts::Actor::Agent);
+        let starts_run = self.admits_start(
+            &input.from,
+            &mode,
+            self.held && !releases_hold,
+            person_on_bot,
+        );
+        let accepted = InputAccepted {
+            created_by: input.created_by,
+            sender_thread_id: input.sender_thread_id,
+            creation_source: input.creation_source,
+            input_id: input_id.clone(),
+            from: input.from.clone(),
+            mode: mode.clone(),
+            text: input.text.clone(),
+            attachments: input.attachments.clone(),
+            context_records: input.context_records.clone(),
+            client_request_id: input.client_request_id,
+            kind: input.kind,
+            source: input.source,
+            request_hash: input.request_hash,
+            starts_run,
+            model_override: input.model_override.clone(),
+        };
+        if accepted.kind == Some(InputKind::MergeBack)
+            && (input.target_boundary.is_none()
+                || accepted.from != InputSource::System
+                || accepted.mode != InputMode::Followup
+                || accepted.source.is_none()
+                || accepted.request_hash.is_none()
+                || serde_json::to_value(&accepted)
+                    .and_then(serde_json::from_value::<InputAccepted>)
+                    .is_err())
+        {
+            return Err(Refusal::new(
+                Reason::UnknownOutcome,
+                "invalid checked merge input",
+            ));
+        }
+        // The log takes no line over its limit: refused here, before the child registration below
+        // touches the child's report or the parent's log (the same check as the store's).
+        if serde_json::to_vec(&LogEvent::InputAccepted(accepted.clone())).map_or(true, |line| {
+            line.len() > goat2_contracts::limits::BLOB_THRESHOLD_BYTES
+        }) {
+            return Err(Refusal::passing(
+                Reason::PayloadTooLarge,
+                "the message with its attachments and context is larger than 64 KB",
+            ));
+        }
+        // Set once this admission changed a log before its own line (the child registration
+        // below): a refusal of that line then fences, as any write after an outside effect does.
+        let mut wrote_before = false;
+        // A human can resume a completed child directly from its thread. Register the new
+        // round before admitting the input so restart settlement can find the child.
+        if accepted.from.is_human()
+            && matches!(self.phase, Phase::Idle)
+            && let Some(parent) = &card.parent
+        {
+            let _registration = self
+                .host
+                .inner
+                .child_registrations
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some(parent_fold) = self.host.inner.store.fold(&parent.thread_id)
+                && !parent_fold.running_child_ids.contains(&self.id)
+            {
+                wrote_before = true;
+                let child_fold = self.host.inner.store.fold(&self.id);
+                let accepted_inputs_before = child_fold.as_ref().map(|fold| fold.counters.inputs);
+                if child_fold.is_some_and(|fold| fold.report.is_some()) {
+                    self.write(vec![LogEvent::ThreadChanged(Box::new(
+                        goat2_contracts::ThreadChanged {
+                            report: Some(None),
+                            ..Default::default()
+                        },
+                    ))])?;
+                }
+                self.host
+                    .append(
+                        &parent.thread_id,
+                        vec![
+                            LogEvent::ThreadChanged(Box::new(goat2_contracts::ThreadChanged {
+                                child_registration: Some(goat2_contracts::ChildRegistration {
+                                    child_thread_id: self.id.clone(),
+                                    accepted_inputs_before,
+                                }),
+                                ..Default::default()
+                            })),
+                            LogEvent::ChildStarted(goat2_contracts::ChildStarted {
+                                child_thread_id: self.id.clone(),
+                                task: accepted.text.clone(),
+                                by_item_id: ItemId::new(format!(
+                                    "human:{}:{}",
+                                    self.id, accepted.input_id
+                                )),
+                            }),
+                        ],
+                    )
+                    .map_err(|_| {
+                        Refusal::new(Reason::Internal, "cannot register child follow-up")
+                    })?;
+            }
+        }
+        // v1 dispatchMessage: an accepted message leaves Done, and a non-automatic one its
+        // snooze, decided on the card the batch commits on (the auto-settle sweep or a pin may
+        // write in between).
+        let build = |card: &ThreadCard| {
+            let mut events = pre.clone();
+            if let Some(change) = crate::thread_actions::on_input_accepted(
+                card,
+                automatic,
+                crate::thread_actions::now_ms(),
+            ) {
+                events.push(LogEvent::ThreadChanged(Box::new(change)));
+            }
+            events.push(LogEvent::InputAccepted(accepted.clone()));
+            events
+        };
+        if let Some(boundary) = &input.target_boundary {
+            let order = self.host.publish_order(&self.id);
+            let _ordered = order.lock().expect("publish order");
+            let mut archived = false;
+            let mut caller_ended = false;
+            let appended = self
+                .host
+                .inner
+                .store
+                .append_recovery_decided(&self.id, boundary, &mut |card| {
+                    // Store slot -> runtime mutex; runtime_update closures do not take store locks.
+                    // For another thread its run can end after this snapshot and before the append.
+                    let caller_live = input
+                        .caller_run
+                        .as_ref()
+                        .is_none_or(|caller| self.caller_live(caller));
+                    if !caller_live {
+                        caller_ended = true;
+                        Vec::new()
+                    } else if accepted.kind == Some(InputKind::MergeBack)
+                        && card.archived_at.is_some()
+                    {
+                        archived = true;
+                        Vec::new()
+                    } else {
+                        build(card)
+                    }
+                })
+                .map_err(|err| {
+                    tracing::error!(thread = %self.id, %err, "checked admission failed");
+                    self.trip_fence();
+                    Refusal::new(
+                        Reason::UnknownOutcome,
+                        "checked input admission has an unknown outcome",
+                    )
+                })?
+                .ok_or_else(|| {
+                    if caller_ended {
+                        return Refusal::passing(
+                            Reason::NoActiveRun,
+                            "the calling run is no longer active, so nothing was written",
+                        );
+                    }
+                    if archived {
+                        return Refusal::new(Reason::NotAllowed, "merge target is archived");
+                    }
+                    self.trip_fence();
+                    Refusal::new(
+                        Reason::UnknownOutcome,
+                        "checked input admission returned no events",
+                    )
+                })?;
+            self.host.publish(&self.id, &appended);
+            if appended
+                .lines
+                .iter()
+                .filter(|line| matches!(&line.event, LogEvent::InputAccepted(a) if a == &accepted))
+                .count()
+                != 1
+            {
+                self.trip_fence();
+                return Err(Refusal::new(
+                    Reason::UnknownOutcome,
+                    "checked input admission returned inconsistent metadata",
+                ));
+            }
+        } else {
+            if accepted.kind == Some(InputKind::MergeBack) {
+                return Err(Refusal::new(
+                    Reason::UnknownOutcome,
+                    "merge input requires a checked target boundary",
+                ));
+            }
+            // Only a person's first message triggers an automatic title; merge-back is System.
+            let title_candidate = accepted.from.is_human()
+                && !automatic
+                && !accepted.client_request_id.starts_with(CONTINUATION_PREFIX)
+                && crate::thread_actions::title::never_used(&card);
+            // An agent run's send to its own thread (MCP thread.send_attachments): this actor ends
+            // that run, so checking it here, before the write, is exact.
+            if input
+                .caller_run
+                .as_ref()
+                .is_some_and(|caller| !self.caller_live(caller))
+            {
+                return Err(Refusal::passing(
+                    Reason::NoActiveRun,
+                    "the calling run is no longer active, so nothing was written",
+                ));
+            }
+            // A plain input's line is the command's first effect: a line the store refuses fails
+            // the send and leaves the thread writable. Lines written with it (a child's report, a
+            // request's resolution) or after the child registration above may follow effects
+            // outside this log, so a refusal there still fences.
+            let on_refused = if pre.is_empty() && !wrote_before {
+                OnRefused::Refuse
+            } else {
+                OnRefused::Fence
+            };
+            if matches!(accepted.from, InputSource::System)
+                && accepted.client_request_id.starts_with("bot-wait:")
+                && !crate::bot::waits::wake_fence_valid(&self.host, &self.id)
+            {
+                return Err(Refusal::new(
+                    Reason::NotAvailable,
+                    "wait wake brain fence expired",
+                ));
+            }
+            self.write_accepted(
+                &pre,
+                &accepted,
+                automatic,
+                title_candidate,
+                runtime_mode_ceiling.as_ref(),
+                on_refused,
+            )?;
+            crate::send_trace::mark("write_accepted_done");
+        }
+        // Install before steering: the engine may send a result before steer() answers.
+        if card.kind == ThreadKind::Bot
+            && let Some((outcome, title)) = child_report
+        {
+            crate::bot::guards::watch_child_report(
+                &self.host, &self.id, outcome, title, &input_id, None,
+            );
+        }
+        drop(capability_fence);
+        // A message reached the thread while a run waits on its model (a child's report, a
+        // person's or agent's follow-up): thread activity, as any thread event is in v1's stall
+        // watch (ProviderRetryStallWatch.ts:34-53).
+        self.note_run_activity();
+        if releases_hold {
+            self.set_held(false);
+        }
+        self.starts_admitted |= starts_run;
+        crate::bot::input_accepted(&self.host, &card, &input_id, &input.from, &input.text);
+        if card.kind == ThreadKind::Bot
+            && input.from.is_human()
+            && accepted.created_by != Some(goat2_contracts::Actor::Agent)
+            && matches!(mode, InputMode::Steer | InputMode::Followup)
+            && let Phase::Running(run) = &self.phase
+            && !run.stopping
+        {
+            self.host
+                .promote_inflight_waits(&self.id, &run.run_id, input_id.clone());
+        }
+        self.host.runtime_update(&self.id, |rt| rt.busy = true);
+        let queued = QueuedInput {
+            created_by: accepted.created_by.clone(),
+            sender_thread_id: accepted.sender_thread_id.clone(),
+            creation_source: accepted.creation_source.clone(),
+            input_id: input_id.clone(),
+            text: input.text,
+            mode: mode.clone(),
+            source: input.from.clone(),
+            attachments: input.attachments,
+            context_records: input.context_records,
+            model_override: input.model_override,
+        };
+        let mut run_id = None;
+        match mode {
+            InputMode::Steer => {
+                run_id = self.steer_now(&queued).await?;
+            }
+            InputMode::Interrupt => {
+                if let Phase::Running(run) = &mut self.phase {
+                    run.stopping = true;
+                    let (turn, run_id) = (run.turn_id.clone(), run.run_id.clone());
+                    self.host.runtime_update(&self.id, |rt| rt.stopping = true);
+                    // A person's interrupting message redirects the run; it is not Stop. Waits an
+                    // earlier follow-up promoted to the background become plain background
+                    // children here and keep running (SOTA-1); only Stop or a failed run stops them.
+                    self.host.take_promoted_waits(&run_id);
+                    self.stop_wait_children(&run_id);
+                    if !turn.is_empty() {
+                        self.host.set_run_stop(&self.id, &run_id, false);
+                    }
+                    self.interrupt_or_fence(&turn).await;
+                }
+            }
+            InputMode::Collect => {
+                self.not_before = Some(Instant::now() + self.host.inner.opts.collect_window);
+                self.arm_tick();
+            }
+            InputMode::Followup | InputMode::Unknown(_) => {}
+        }
+        if matches!(input.from, InputSource::Child { .. }) && matches!(self.phase, Phase::Idle) {
+            let until = Instant::now() + self.host.inner.opts.child_coalesce;
+            self.not_before = Some(self.not_before.map_or(until, |t| t.max(until)));
+            self.arm_tick();
+        }
+        self.maybe_start();
+        Ok(InputAck { input_id, run_id })
+    }
+}

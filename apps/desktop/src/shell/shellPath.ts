@@ -83,3 +83,18 @@ export function mergePathValues(
 
   return merged.length > 0 ? merged.join(delimiter) : undefined;
 }
+
+export function readEnvInsensitive(
+  env: NodeJS.ProcessEnv,
+  ...names: readonly string[]
+): string | undefined {
+  for (const name of names) {
+    const direct = env[name];
+    if (direct) return direct;
+  }
+  const upperNames = new Set(names.map((name) => name.toUpperCase()));
+  for (const [key, value] of Object.entries(env)) {
+    if (value && upperNames.has(key.toUpperCase())) return value;
+  }
+  return undefined;
+}

@@ -9,6 +9,7 @@ import {
   formatMemoryBytes,
   groupEpisodicByMonth,
   groupMemoryFiles,
+  memoryFileRowLabel,
   type MemoryOverviewScopeFilter,
 } from "./memoryViewModel.ts";
 import "./memoryStyles.css";
@@ -124,6 +125,7 @@ export function MemoryFileTree({
   const renderFileRow = (file: MemoryFileEntry, prefix: string | null) => {
     const isSelected = selectedPath === file.path;
     const isTaxonomy = file.path === "TAXONOMY.md";
+    const label = memoryFileRowLabel(file, displayFileName(file.path, prefix));
     return (
       <button
         key={file.path}
@@ -131,6 +133,7 @@ export function MemoryFileTree({
         className="memory-tree-btn"
         aria-current={isSelected ? "true" : undefined}
         data-memory-file-item={file.path}
+        title={label.tooltip}
         onClick={() => onSelectFile(file.path)}
         style={{
           all: "unset",
@@ -148,23 +151,35 @@ export function MemoryFileTree({
         <span
           style={{
             display: "inline-flex",
-            alignItems: "center",
-            gap: 6,
+            flexDirection: "column",
+            alignItems: "flex-start",
+            gap: 1,
             minWidth: 0,
             overflow: "hidden",
           }}
         >
           <span
             style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              minWidth: 0,
+              maxWidth: "100%",
+              overflow: "hidden",
+            }}
+          >
+          <span
+            data-memory-file-label={label.titled ? "title" : "path"}
+            style={{
               ...text(12, isSelected ? INK : MUTED, isSelected ? 600 : undefined),
-              fontFamily: "var(--font-mono, ui-monospace, monospace)",
+              ...(label.titled ? {} : { fontFamily: "var(--font-mono, ui-monospace, monospace)" }),
               overflow: "hidden",
               textOverflow: "ellipsis",
               whiteSpace: "nowrap",
               minWidth: 0,
             }}
           >
-            {displayFileName(file.path, prefix)}
+            {label.primary}
           </span>
           {isTaxonomy ? (
             <span
@@ -180,6 +195,22 @@ export function MemoryFileTree({
               }}
             >
               ({webT("settings.memory.tree.filingTag")})
+            </span>
+          ) : null}
+          </span>
+          {label.secondary !== null ? (
+            <span
+              data-memory-file-secondary=""
+              style={{
+                ...text(11, FAINT),
+                fontFamily: "var(--font-mono, ui-monospace, monospace)",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+                maxWidth: "100%",
+              }}
+            >
+              {label.secondary}
             </span>
           ) : null}
         </span>

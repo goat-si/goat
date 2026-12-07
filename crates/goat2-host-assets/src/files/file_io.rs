@@ -516,6 +516,10 @@ fn resolve_read_target(
     allow_missing: bool,
     guard: &InternalGuard,
 ) -> Outcome<(String, Option<PathBuf>)> {
+    // A device name is never a file to read on Windows (CON could wait on console input).
+    if names_dos_device(Path::new(requested), cfg!(windows)) {
+        return Err(FileFailure::PathNotFile);
+    }
     let mut host_path =
         if requested == "~" || requested.starts_with("~/") || requested.starts_with("~\\") {
             paths::expand_home(requested)
@@ -1311,6 +1315,30 @@ thread_local! {
 /// dangling link refused; outside the workspace or inside a Git folder (resolved or as named) is
 /// refused.
 fn resolve_write_target(cwd: &str, requested: &str) -> Outcome<WriteTarget> {
+    resolve_write_target_on(cwd, requested, cfg!(windows))
+}
+
+/// On Windows, whether a segment of `path` is an MS-DOS device name (see
+/// [goat2_thread_store::is_windows_reserved_device_name]): Win32 turns such a path into the device
+/// itself, so it never names a file in the workspace. Elsewhere these are ordinary names.
+fn names_dos_device(path: &Path, windows: bool) -> bool {
+    windows
+        && path.components().any(|c| match c {
+            Component::Normal(name) => {
+                goat2_thread_store::is_windows_reserved_device_name(&name.to_string_lossy())
+            }
+            _ => false,
+        })
+}
+
+/// [resolve_write_target] with the host's platform as a parameter, so tests on any host drive the
+/// Windows rules.
+fn resolve_write_target_on(cwd: &str, requested: &str, windows: bool) -> Outcome<WriteTarget> {
+    // Windows opens a device name (NUL.txt, sub\con) as the device in every folder, so the save
+    // would report success and write nothing (fuck-powershell case reserved-dos-device-names).
+    if names_dos_device(Path::new(requested), windows) {
+        return Err(FileFailure::PathNotFile);
+    }
     let root = paths::normalize_root(cwd).map_err(|_| FileFailure::OperationFailed)?;
     let (absolute, relative) = paths::resolve_within_root(&root, requested)
         .ok_or(FileFailure::WorkspacePathOutsideRoot)?;
@@ -1950,5 +1978,44 @@ pub(crate) mod publish_hook {
         if let Some(step) = step {
             step();
         }
+    }
+}
+
+#[cfg(test)]
+mod device_name_tests {
+    use super::*;
+
+    /// fuck-powershell case reserved-dos-device-names: on Windows a path segment such as NUL.txt
+    /// opens the Null device in every folder, so a save would report success and write nothing.
+    /// The Windows rules refuse it; elsewhere these are ordinary file names.
+    #[test]
+    fn windows_refuses_dos_device_names_in_a_workspace_write() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let cwd = dir.path().to_str().unwrap();
+        for bad in [
+            "NUL.txt",
+            "sub/con",
+            "sub/AUX.tar.gz",
+            "COM1",
+            "lpt9.log",
+            "nul. ",
+            "CON .txt",
+            "com\u{b9}.txt",
+            "sub/NUL/a.txt",
+            "PRN:",
+        ] {
+            assert!(
+                matches!(
+                    resolve_write_target_on(cwd, bad, true),
+                    Err(FileFailure::PathNotFile)
+                ),
+                "{bad}"
+            );
+        }
+        for ok in ["console.txt", "COM10", "CON1.txt", "nulls.md", "sub/lpt0"] {
+            assert!(resolve_write_target_on(cwd, ok, true).is_ok(), "{ok}");
+        }
+        assert!(resolve_write_target_on(cwd, "NUL.txt", false).is_ok());
     }
 }

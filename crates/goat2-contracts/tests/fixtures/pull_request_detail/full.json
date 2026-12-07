@@ -24,6 +24,8 @@
     "mergeability": "unknown",
     "rebaseRequired": false
   },
+  "mergeStateStatus": "BLOCKED",
+  "behindBy": 3,
   "body": "body",
   "headSha": "abc",
   "reviewers": [

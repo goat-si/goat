@@ -388,6 +388,13 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
+    "behindBy": {
+      "description": "Number of commits the branch is behind its base, when known.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
     "body": {
       "type": "string"
     },
@@ -408,6 +415,10 @@
     },
     "mergeQueueRemoval": {
       "$ref": "#/$defs/PullRequestMergeQueueRemoval"
+    },
+    "mergeStateStatus": {
+      "description": "Provider merge state; unknown future values are preserved.",
+      "type": "string"
     },
     "reviewers": {
       "items": {

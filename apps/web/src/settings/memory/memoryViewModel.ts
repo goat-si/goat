@@ -965,3 +965,33 @@ export function estimateForgetPurgeScope(
   const hasGitDir = status ? readMemoryStatusDetail(status).hasGitDir : false;
   return { fileCount, historyVersionCount, syncedDeviceCount, totalDeviceCount, hasGitDir };
 }
+
+/** What a memory tree row shows: a human title when the host knows one, the file name otherwise. */
+export interface MemoryFileRowLabel {
+  /** Main label: the file's title (project name, thread title, bot name, page title) or file name. */
+  readonly primary: string;
+  /** Smaller second line: the file name under a title, plus the host's context (date, bot). */
+  readonly secondary: string | null;
+  /** Hover text: the full logical path, then the first line of the page. */
+  readonly tooltip: string;
+  /** `true` when {@link primary} is a title rather than the file name. */
+  readonly titled: boolean;
+}
+
+export function memoryFileRowLabel(file: MemoryFileEntry, fileName: string): MemoryFileRowLabel {
+  const title = file.title?.trim() ?? "";
+  const subtitle = file.subtitle?.trim() ?? "";
+  const summary = file.summary?.trim() ?? "";
+  const titled = title.length > 0;
+  const secondaryParts: string[] = [];
+  if (titled) secondaryParts.push(fileName);
+  if (subtitle.length > 0 && !fileName.includes(subtitle) && subtitle !== title) {
+    secondaryParts.push(subtitle);
+  }
+  return {
+    primary: titled ? title : fileName,
+    secondary: secondaryParts.length > 0 ? secondaryParts.join(" · ") : null,
+    tooltip: summary.length > 0 ? `${file.path}\n${summary}` : file.path,
+    titled,
+  };
+}

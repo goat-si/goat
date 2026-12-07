@@ -148,7 +148,12 @@ pub const MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE: &str = "remote_dispatch.brain_fe
 /// [crate::rpc::PeerRpcBody::AgentAttachmentPrepare], `AgentAttachmentOffer`, `AgentAttachmentChunk`,
 /// and `grant` + `attachments` on `SendThread` / `LaunchThread`.
 pub const MESH_CAP_REMOTE_ATTACHMENTS: &str = "remote_dispatch.attachments/1";
-pub const MESH_CAPABILITIES: [&str; 48 + cfg!(unix) as usize] = [
+/// The peer takes files with an agent's origin report (lane AT PR 3): `AgentAttachmentPrepare` for
+/// a `Report` operation, and `grant` + `attachments` on `DeliverOriginReport`. Separate from
+/// [MESH_CAP_REMOTE_ATTACHMENTS]: `DeliverOriginReport` is `deny_unknown_fields`, so a peer that
+/// takes files only for sends and launches is never sent the fields.
+pub const MESH_CAP_REMOTE_REPORT_ATTACHMENTS: &str = "remote_dispatch.report_attachments/1";
+pub const MESH_CAPABILITIES: [&str; 49 + cfg!(unix) as usize] = [
     "cards",
     "host_status",
     "usage",
@@ -200,6 +205,7 @@ pub const MESH_CAPABILITIES: [&str; 48 + cfg!(unix) as usize] = [
     MESH_CAP_UI_ATTACHMENTS,
     MESH_CAP_OPENCODEX_CHILD_SYNC,
     MESH_CAP_REMOTE_ATTACHMENTS,
+    MESH_CAP_REMOTE_REPORT_ATTACHMENTS,
 ];
 
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).

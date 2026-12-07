@@ -30,6 +30,7 @@ const fields = {
   "pr.reply_thread": ["threadId", "body"],
   "pr.set_thread_resolution": ["threadId", "resolved"],
   "pr.set_reaction": ["subjectId", "content", "reacted"],
+  "pr.set_file_viewed": ["path", "viewed"],
   "pr.reviewer_candidates": ["query"],
   "pr.request_reviewers": ["reviewers", "requested"],
   "pr.label_candidates": [],
@@ -70,13 +71,13 @@ const bool = (value: unknown) => typeof value === "boolean";
 const strings = (value: unknown) => Array.isArray(value) && value.every((v) => typeof v === "string");
 const nullableString = (value: unknown) => value === null || typeof value === "string";
 function capabilities(v: unknown): boolean {
-  if (!isObject(v) || !hasOnlyKeys(v, ["diff", "comment", "actions", "mergeMethods", "expectedHeadMergeMethods", "deleteBranch", "updateMethods", "search", "reactions", "viewedFiles", "review", "reviewers", "edit", "stacks", "stackActions", "labels", "mentions", "referenceSigils", "checksAlwaysReport", "withheldFileDiff"])) return false;
+  if (!isObject(v) || !hasOnlyKeys(v, ["diff", "comment", "actions", "mergeMethods", "expectedHeadMergeMethods", "deleteBranch", "updateMethods", "search", "reactions", "viewedFiles", "review", "reviewers", "edit", "stacks", "stackActions", "labels", "mentions", "referenceSigils", "checksAlwaysReport", "withheldFileDiff", "workflowRuns"])) return false;
   if (!bool(v.diff) || !bool(v.comment) || !strings(v.actions) || !strings(v.mergeMethods) || !bool(v.search) || !isObject(v.review) || !isObject(v.reviewers)) return false;
   const r = v.review, reviewers = v.reviewers;
   return hasOnlyKeys(r, ["inlineComment", "rangeComment", "reply", "resolve", "verdicts"]) && bool(r.inlineComment) && optional(r, "rangeComment", bool) && bool(r.reply) && bool(r.resolve) && strings(r.verdicts) &&
     hasOnlyKeys(reviewers, ["request", "listCandidates", "searchCandidates"]) && bool(reviewers.request) && bool(reviewers.listCandidates) && optional(reviewers, "searchCandidates", bool) &&
     ["expectedHeadMergeMethods", "updateMethods", "referenceSigils"].every((k) => optional(v, k, strings)) &&
-    ["deleteBranch", "reactions", "stacks", "stackActions", "labels", "mentions", "checksAlwaysReport", "withheldFileDiff"].every((k) => optional(v, k, bool)) &&
+    ["deleteBranch", "reactions", "stacks", "stackActions", "labels", "mentions", "checksAlwaysReport", "withheldFileDiff", "workflowRuns"].every((k) => optional(v, k, bool)) &&
     optional(v, "viewedFiles", (x) => oneOf(x, ["host", "environment"])) && optional(v, "edit", (x) => isObject(x) && hasOnlyKeys(x, ["changeRequest", "comment", "maintainerEdits"]) && bool(x.changeRequest) && bool(x.comment) && optional(x, "maintainerEdits", bool));
 }
 function permissions(v: unknown): boolean {
@@ -126,6 +127,7 @@ export function parseWriteRequest(method: WriteMethod, value: unknown) {
     case "pr.reply_thread": valid = nonempty(input.threadId) && comment(input.body); break;
     case "pr.set_thread_resolution": valid = nonempty(input.threadId) && bool(input.resolved); break;
     case "pr.set_reaction": valid = optional(input, "subjectId", nonempty) && oneOf(input.content, ["thumbs-up", "thumbs-down", "laugh", "hooray", "confused", "heart", "rocket", "eyes"]) && bool(input.reacted); break;
+    case "pr.set_file_viewed": valid = text(input.path, 4096) && input.path.length > 0 && bool(input.viewed); break;
     case "pr.reviewer_candidates": valid = optional(input, "query", (v) => nonempty(v, 100)); break;
     case "pr.request_reviewers": valid = Array.isArray(input.reviewers) && input.reviewers.length >= 1 && input.reviewers.length <= 25 && input.reviewers.every((v) => isObject(v) && hasOnlyKeys(v, ["id", "kind"]) && nonempty(v.id) && oneOf(v.kind, ["user", "team"])) && bool(input.requested); break;
     case "pr.set_labels": valid = Array.isArray(input.labels) && input.labels.length >= 1 && input.labels.length <= 25 && input.labels.every((v) => nonempty(v)) && bool(input.applied); break;

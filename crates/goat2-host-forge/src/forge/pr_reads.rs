@@ -90,6 +90,22 @@ impl ForgeHost {
             )),
         }
     }
+    pub async fn pull_request_workflow_runs(
+        &self,
+        cwd: PathBuf,
+        reference: goat2_contracts::PullRequestRef,
+        run_id: Option<u64>,
+    ) -> Result<goat2_contracts::PullRequestWorkflowRuns, ForgeHostError> {
+        match self
+            .pr_read(cwd, reference, PrReadParams::WorkflowRuns { run_id })
+            .await?
+        {
+            ForgeRead::WorkflowRuns(value) => Ok(value),
+            _ => Err(ForgeHostError::Failed(
+                "unexpected workflow runs response".into(),
+            )),
+        }
+    }
     pub async fn pull_request_check_log(
         &self,
         cwd: PathBuf,
