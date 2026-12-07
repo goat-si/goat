@@ -6493,6 +6493,7 @@
   "pullRequestPanel.commitsError": "Commits konnten nicht geladen werden: {error}",
   "pullRequestPanel.retryCommits": "Commits erneut laden",
   "pullRequestPanel.retryReactions": "Reaktionen erneut laden",
+  "pullRequestPanel.suggestedChange": "Vorgeschlagene Änderung",
   "pullRequestPanel.loadingTimeline": "Verlauf wird geladen…",
   "pullRequestPanel.checkout": "Auschecken",
   "pullRequestPanel.checkoutUnavailable": "Pull Requests können auf diesem Host nicht ausgecheckt werden.",

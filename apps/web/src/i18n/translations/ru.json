@@ -6493,6 +6493,7 @@
   "pullRequestPanel.commitsError": "Не удалось загрузить коммиты: {error}",
   "pullRequestPanel.retryCommits": "Повторить загрузку коммитов",
   "pullRequestPanel.retryReactions": "Повторить загрузку реакций",
+  "pullRequestPanel.suggestedChange": "Предлагаемое изменение",
   "pullRequestPanel.loadingTimeline": "Загрузка ленты…",
   "pullRequestPanel.checkout": "Переключиться",
   "pullRequestPanel.checkoutUnavailable": "Извлечение запроса на слияние недоступно на этом хосте.",

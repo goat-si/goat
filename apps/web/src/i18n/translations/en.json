@@ -6493,6 +6493,7 @@
   "pullRequestPanel.commitsError": "Could not load commits: {error}",
   "pullRequestPanel.retryCommits": "Retry commits",
   "pullRequestPanel.retryReactions": "Retry reactions",
+  "pullRequestPanel.suggestedChange": "Suggested change",
   "pullRequestPanel.loadingTimeline": "Loading timeline…",
   "pullRequestPanel.checkout": "Check out",
   "pullRequestPanel.checkoutUnavailable": "Pull request checkout is unavailable on this host.",

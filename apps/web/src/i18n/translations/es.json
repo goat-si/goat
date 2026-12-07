@@ -6493,6 +6493,7 @@
   "pullRequestPanel.commitsError": "No se pudieron cargar los commits: {error}",
   "pullRequestPanel.retryCommits": "Reintentar commits",
   "pullRequestPanel.retryReactions": "Reintentar reacciones",
+  "pullRequestPanel.suggestedChange": "Cambio sugerido",
   "pullRequestPanel.loadingTimeline": "Cargando cronología…",
   "pullRequestPanel.checkout": "Obtener rama",
   "pullRequestPanel.checkoutUnavailable": "La obtención de la solicitud de cambios no está disponible en este host.",
