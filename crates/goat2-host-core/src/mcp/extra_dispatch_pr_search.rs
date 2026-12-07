@@ -36,7 +36,15 @@ fn state(states: Option<&Vec<String>>) -> Option<goat2_contracts::PullRequestLis
             "all" => Some(S::All),
             _ => None,
         },
-        _ => Some(S::All),
+        // GitHub search takes one state. Every state together is "all"; any other union is refused
+        // rather than widened.
+        many => {
+            let named: std::collections::BTreeSet<String> =
+                many.iter().map(|s| s.trim().to_ascii_lowercase()).collect();
+            let every: std::collections::BTreeSet<String> =
+                ["closed", "merged", "open"].map(String::from).into();
+            (named == every).then_some(S::All)
+        }
     }
 }
 
@@ -45,8 +53,8 @@ fn state(states: Option<&Vec<String>>) -> Option<goat2_contracts::PullRequestLis
 fn frame_for(args: &PullRequestListArgs, cwd: &str) -> Result<Value, String> {
     let relation = relation(args.relation.as_deref())
         .ok_or("relation must be involved, authored, review-requested, assigned or all")?;
-    let state =
-        state(args.states.as_ref()).ok_or("states must name open, closed, merged or all")?;
+    let state = state(args.states.as_ref())
+        .ok_or("search takes one state, or open, closed and merged together for all")?;
     let mut frame = json!({"type":"pull_request_search","reqId":"mcp","clientRequestId":"mcp","cwd":cwd,
         "relation":relation,"state":state,"limit":args.limit.unwrap_or(DEFAULT_LIMIT)});
     if let Some(host) = &args.host {
@@ -228,7 +236,12 @@ mod tests {
             (Some("involved"), Some("open"), Some(20))
         );
         assert_eq!(
-            frame_for(&args(json!({"states":["open","merged"]})), "/w").unwrap()["state"],
+            frame_for(&args(json!({"states":["all"]})), "/w").unwrap()["state"],
+            "all"
+        );
+        assert!(frame_for(&args(json!({"states":["open","merged"]})), "/w").is_err());
+        assert_eq!(
+            frame_for(&args(json!({"states":["merged","open","closed"]})), "/w").unwrap()["state"],
             "all"
         );
     }

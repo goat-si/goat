@@ -35,11 +35,14 @@ function harness(answer: (request: Incoming) => Reply) {
       status: reply.status ?? 200, headers: { "content-type": "application/json", ...reply.headers },
     })));
   });
-  const baseHost = makeHost({ get: () => ({ sourceControlHosts: {} } as any) });
-  const host = SourceControlHost.of({ ...baseHost, process: { run: (input: any) => {
-    if (input.command === "gh" && input.args.join(" ") === "config get http_unix_socket") return Effect.succeed({ stdout: "" } as any);
+  // Settings and process answers are partial fixtures; only the fields the GitHub driver reads are set.
+  const settings = { sourceControlHosts: {} } as unknown as Parameters<typeof makeHost>[0] extends { get(): infer S } ? S : never;
+  const baseHost = makeHost({ get: () => settings });
+  const process = { run: (input: { command: string; args: ReadonlyArray<string> }) => {
+    if (input.command === "gh" && input.args.join(" ") === "config get http_unix_socket") return Effect.succeed({ stdout: "" });
     throw new Error("Unexpected process");
-  } } as any });
+  } } as unknown as typeof baseHost.process;
+  const host = SourceControlHost.of({ ...baseHost, process });
   const layers = Layer.mergeAll(Layer.succeed(SourceControlHost, host), Layer.succeed(HttpClient.HttpClient, client),
     SourceControlRateLimit.layer, NodeFileSystem.layer, NodeCrypto.layerDigest);
   const managed = ManagedRuntime.make(layers);
@@ -135,11 +138,14 @@ test("rate limits keep their retry time and authentication failures stay distinc
   for (const [reply, code] of [[{ status: 429, headers: { "retry-after": "120" }, body: { message: "synthetic-secret" } }, "rate_limited"],
     [{ status: 401, body: { message: "synthetic-secret" } }, "unauthenticated"], [{ status: 403, body: { message: "synthetic-secret" } }, "forbidden"]] as const) {
     const h = harness((request) => request.url.endsWith("/user") ? viewer : reply);
+    // discipline-allow: test-wall-clock compares a provider deadline against the test start, with no child or timer
+    const started = Date.now();
     try {
       const adapter = await makeGitHubAdapter(h.runtime);
       await assert.rejects(adapter.searchPullRequests!(baseKey, credential("synthetic-secret"), signal()), (error: any) => {
         assert.equal(error.code, code);
-        if (code === "rate_limited") assert.ok(typeof error.retryAt === "number" && error.retryAt > Date.now());
+        // retry-after: 120 means a deadline two minutes out; any positive offset from the start proves it was kept.
+        if (code === "rate_limited") assert.ok(typeof error.retryAt === "number" && error.retryAt > started);
         assert.ok(!String(error.message).includes("synthetic-secret"));
         return true;
       });
@@ -186,4 +192,9 @@ test("the coverage cache is bounded and expires", () => {
   assert.equal(cache.has("s", "GitHub.com", "A/R4099"), true);
   now = 60 * 60_000;
   assert.equal(cache.has("s", "github.com", "a/r4099"), false);
+});
+
+test("the scope hash matches the Rust host's (helper_pr_search.rs)", () => {
+  assert.equal(searchScopeHash({ scopeId: "scope-1", relation: "review-requested", state: "open", repositories: ["Acme/Web", "acme/api"],
+    organizations: ["Tools"], query: ' fix "login" ü ' }), "bd5266103b9cc933121202a83c88917acbe4639b3253305a38d1e715e1e02bd0");
 });

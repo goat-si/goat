@@ -77,7 +77,10 @@ export class SearchCoverageCache {
     const key = JSON.stringify([scope, host.toLowerCase(), repository.toLowerCase()]);
     this.#entries.delete(key);
     this.#entries.set(key, this.#now());
-    while (this.#entries.size > SEARCH_COVERAGE_CAPACITY) this.#entries.delete(this.#entries.keys().next().value!);
+    for (const oldest of this.#entries.keys()) {
+      if (this.#entries.size <= SEARCH_COVERAGE_CAPACITY) break;
+      this.#entries.delete(oldest);
+    }
   }
   get size(): number { return this.#entries.size; }
 }
@@ -140,11 +143,9 @@ export const unresolvedRepositories = (client: SearchClient, coverage: SearchCov
 function verifyRowUrl(host: string, repository: string, number: number, url: string): void {
   try {
     const parsed = new URL(url);
-    const parts = parsed.pathname.split("/").filter(Boolean).map(decodeURIComponent);
-    const [owner, name] = repository.split("/");
+    const [owner, name, kind, id, ...rest] = parsed.pathname.split("/").filter(Boolean).map(decodeURIComponent);
     if (parsed.protocol === "https:" && !parsed.username && !parsed.password && parsed.host.toLowerCase() === normalizeDestination(host) &&
-        parts.length === 4 && parts[0]!.toLowerCase() === owner!.toLowerCase() && parts[1]!.toLowerCase() === name!.toLowerCase() &&
-        parts[2] === "pull" && parts[3] === String(number)) return;
+        rest.length === 0 && `${owner}/${name}`.toLowerCase() === repository.toLowerCase() && kind === "pull" && id === String(number)) return;
   } catch { /* fixed error below */ }
   throw new ForgeError("transport");
 }

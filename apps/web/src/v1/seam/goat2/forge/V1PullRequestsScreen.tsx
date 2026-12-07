@@ -1,6 +1,6 @@
 // Full-screen Pull Requests inbox and split detail reader for GOAT 2's `/pull-requests` route (`mode: "pulls"`).
 import { useEffect, useRef, useState, type RefObject } from "react";
-import type { Project, PullRequestCheck, PullRequestDetail, PullRequestDetailTab, PullRequestSearchCursor } from "@goat2/contracts-rs";
+import type { Project, PullRequestCheck, PullRequestDetail, PullRequestDetailTab } from "@goat2/contracts-rs";
 import {
   LayersIcon,
   MaximizeIcon,
@@ -30,15 +30,10 @@ import { cn } from "../../../lib/utils";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useWebT } from "../../../../i18n/index.ts";
 import { summaryToRef, useForgePort } from "./forgePort.ts";
-import type { CommandBody } from "../../../../host/wire.ts";
 import { V1PullRequestDetailSurface } from "./V1PullRequestDetailSurface.tsx";
 import { PullRequestListSkeleton, V1PullRequestsRow } from "./V1PullRequestsRow.tsx";
 import { V1PullRequestsToolbar } from "./V1PullRequestsToolbar.tsx";
-import {
-  parsePullRequestSearchText,
-  searchRelationForInvolvement,
-  type PullRequestListScope,
-} from "./pullRequestSearch.logic.ts";
+import { useGitHubPullRequestSearch } from "./useGitHubPullRequestSearch.ts";
 import {
   buildListedPullRequests,
   classifyListError,
@@ -107,13 +102,6 @@ const INVOLVEMENT_GROUP_LABEL_KEYS = {
 
 type PartitionPage = ProjectPullRequestPageState & { involvement: "authored" | "reviewing" };
 
-/** The open GitHub-wide search (lane L5): where its rows open from and how to continue it. */
-interface SearchPageState {
-  readonly project: { readonly id: string; readonly title: string; readonly workspaceRoot: string };
-  readonly request: Omit<CommandBody<"pull_request_search">, "type" | "cursor">;
-  readonly nextCursor?: PullRequestSearchCursor | undefined;
-  readonly unresolved: ReadonlyArray<string>;
-}
 
 export interface V1PullRequestsScreenProps {
   readonly projects: ReadonlyArray<Pick<Project, "id" | "title" | "workspaceRoot" | "archivedAt" | "deletedAt">>;
@@ -174,8 +162,6 @@ export function V1PullRequestsScreen({
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
-  const [listScope, setListScope] = useState<PullRequestListScope>("workspace");
-  const [searchPage, setSearchPage] = useState<SearchPageState | null>(null);
 
   const [selectedEntry, setSelectedEntry] = useState<ListedPullRequest | null>(null);
   const [detailTab, setDetailTab] = useState<PullRequestDetailTab>("summary");
@@ -186,6 +172,7 @@ export function V1PullRequestsScreen({
   const externalSearchRefHolder = useRef(externalSearchInputRef);
   externalSearchRefHolder.current = externalSearchInputRef;
   const requestSeqRef = useRef(0);
+  const search = useGitHubPullRequestSearch(port, { setEntries, setErrors, setLoading, setLoadingMore, setHasLoadedOnce }, requestSeqRef);
   const userDismissedDetailRef = useRef(false);
   const selectedEntryRef = useRef<ListedPullRequest | null>(null);
   const detailMaximizedRef = useRef(false);
@@ -437,45 +424,9 @@ export function V1PullRequestsScreen({
       return;
     }
 
-    setSearchPage(null);
-    const searchPullRequests = port.searchPullRequests;
-    if (listScope === "github" && searchPullRequests) {
-      // One search across every repository the host's account can see; rows open with this project's cwd.
-      const anchor = targets[0]!;
-      const parsed = parsePullRequestSearchText(submittedQuery);
-      const request: SearchPageState["request"] = {
-        cwd: anchor.workspaceRoot,
-        relation: searchRelationForInvolvement(filters.involvement, parsed.repositories !== undefined || parsed.organizations !== undefined),
-        state: filters.state,
-        limit: PULL_REQUEST_LIST_PAGE_LIMIT,
-        ...(parsed.query ? { query: parsed.query } : {}),
-        ...(parsed.repositories ? { repositories: [...parsed.repositories] } : {}),
-        ...(parsed.organizations ? { organizations: [...parsed.organizations] } : {}),
-      };
-      let searchCancelled = false;
-      setLoading(true);
-      setPages([]);
-      void searchPullRequests(request).then(
-        (result) => {
-          if (searchCancelled || requestSeqRef.current !== seq) return;
-          setEntries(buildListedPullRequests(anchor, result.items));
-          setErrors([]);
-          setSearchPage({ project: anchor, request, nextCursor: result.nextCursor, unresolved: result.unresolved ?? [] });
-        },
-        (error: unknown) => {
-          if (searchCancelled || requestSeqRef.current !== seq) return;
-          setEntries([]);
-          setErrors([{ projectId: anchor.id, projectTitle: webT("pulls.scope.github"), cwd: anchor.workspaceRoot, ...classifyListError(error) }]);
-        },
-      ).finally(() => {
-        if (searchCancelled || requestSeqRef.current !== seq) return;
-        setLoading(false);
-        setHasLoadedOnce(true);
-      });
-      return () => {
-        searchCancelled = true;
-      };
-    }
+    // All of GitHub: one search across every repository the host's account can see (lane L5).
+    const cancelSearch = search.start(seq, targets[0], submittedQuery, filters.involvement, filters.state, PULL_REQUEST_LIST_PAGE_LIMIT);
+    if (cancelSearch) return (setPages([]), cancelSearch);
 
     let cancelled = false;
     setLoading(true);
@@ -614,36 +565,17 @@ export function V1PullRequestsScreen({
     refreshTick,
     version,
     port,
-    listScope,
+    search.active,
   ]);
 
   const continuablePages = [...pages.map((page) => ({ ...page, involvement: filters.involvement, partition: false as const })),
     ...partitionPages.map((page) => ({ ...page, partition: true as const }))]
     .filter((page) => page.continues && page.nextCursor !== undefined);
 
-  const handleSearchMore = async () => {
-    const searchPullRequests = port.searchPullRequests;
-    const page = searchPage;
-    if (!searchPullRequests || !page?.nextCursor || loadingMore) return;
-    setLoadingMore(true);
-    const seq = requestSeqRef.current;
-    try {
-      const result = await searchPullRequests({ ...page.request, cursor: page.nextCursor });
-      if (requestSeqRef.current !== seq) return;
-      setEntries((prev) => mergeListedPullRequests([prev, buildListedPullRequests(page.project, result.items)]));
-      setSearchPage({ ...page, nextCursor: result.nextCursor });
-      setErrors([]);
-    } catch (error) {
-      if (requestSeqRef.current !== seq) return;
-      setErrors([{ projectId: page.project.id, projectTitle: webT("pulls.scope.github"), cwd: page.project.workspaceRoot, ...classifyListError(error) }]);
-    } finally {
-      if (requestSeqRef.current === seq) setLoadingMore(false);
-    }
-  };
-  const canLoadMore = listScope === "github" ? searchPage?.nextCursor !== undefined : continuablePages.length > 0;
+  const canLoadMore = search.active ? search.canLoadMore : continuablePages.length > 0;
 
   const handleLoadMore = async () => {
-    if (listScope === "github") return handleSearchMore();
+    if (search.active) return search.loadMore(loadingMore);
     const listPullRequests = port.listPullRequests;
     if (!listPullRequests || loadingMore || continuablePages.length === 0) return;
     setLoadingMore(true);
@@ -729,8 +661,8 @@ export function V1PullRequestsScreen({
       ...(enrichment.labels && !entry.labels ? { labels: enrichment.labels } : {}),
     };
   });
-  // GitHub already matched the typed text (and its repo:/org: filters) against title and body.
-  const listFilters = listScope === "github" ? { ...scopedFilters, query: "" } : scopedFilters;
+  // GitHub already matched the typed text, and search rows belong to no project.
+  const listFilters = search.active ? { ...scopedFilters, query: "", projectId: "" } : scopedFilters;
   const visibleEntries = sortPullRequests(filterPullRequests(enrichedEntries, listFilters), filters.sort);
   const displayGroups =
     involvementKeys !== null && filters.involvement === "all"
@@ -799,12 +731,12 @@ export function V1PullRequestsScreen({
               onUpdateFilters={updateFilters}
               onSubmitQuery={setSubmittedQuery}
               onRefresh={() => setRefreshTick((tick) => tick + 1)}
-              scope={port.searchPullRequests ? listScope : undefined}
-              onScopeChange={setListScope}
+              scope={search.scope}
+              onScopeChange={search.setScope}
             />
-            {listScope === "github" && searchPage && searchPage.unresolved.length > 0 ? (
+            {search.unresolved.length > 0 ? (
               <p data-pulls-search-unresolved="" className="text-xs text-muted-foreground">
-                {webT("pulls.search.unresolved", { repositories: searchPage.unresolved.join(", ") })}
+                {webT("pulls.search.unresolved", { repositories: search.unresolved.join(", ") })}
               </p>
             ) : null}
 
@@ -983,7 +915,7 @@ export function V1PullRequestsScreen({
                   </Button>
                 )}
               </div>
-            ) : [...pages, ...partitionPages].some((page) => page.truncated) && entries.length > 0 ? (
+            ) : (search.active ? search.truncated : [...pages, ...partitionPages].some((page) => page.truncated)) && entries.length > 0 ? (
               <div
                 data-pulls-truncated-notice=""
                 className="flex justify-center py-2 text-xs text-muted-foreground"

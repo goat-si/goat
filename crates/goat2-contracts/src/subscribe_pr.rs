@@ -353,6 +353,7 @@ pub fn valid_pull_request_search_cursor(cursor: &crate::PullRequestSearchCursor)
             .all(|seen| valid_search_repository(&seen.repository))
 }
 
+// discipline-allow: suppression-reason The closed frame deserializer returns the variant fields as a tuple.
 #[allow(clippy::type_complexity)]
 type PullRequestSearchFields = (
     String,

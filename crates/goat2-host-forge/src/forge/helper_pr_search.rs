@@ -171,3 +171,29 @@ pub(super) fn dispatch(
     }
     .boxed())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The same vector is checked by the helper (`test/v1/github-search.test.ts`): a cursor is only
+    /// accepted on the next page if both sides hash the search identically.
+    #[test]
+    fn scope_hash_matches_the_helper() {
+        let request = PullRequestSearchRef {
+            cwd: "/w".into(),
+            host: "github.com".into(),
+            relation: goat2_contracts::PullRequestSearchRelation::ReviewRequested,
+            state: goat2_contracts::PullRequestListState::Open,
+            repositories: Some(vec!["Acme/Web".into(), "acme/api".into()]),
+            organizations: Some(vec!["Tools".into()]),
+            query: Some(" fix \"login\" ü ".into()),
+            limit: 20,
+            cursor: None,
+        };
+        assert_eq!(
+            search_scope_hash("scope-1", &request).unwrap(),
+            "bd5266103b9cc933121202a83c88917acbe4639b3253305a38d1e715e1e02bd0"
+        );
+    }
+}
