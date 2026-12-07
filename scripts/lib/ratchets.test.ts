@@ -21,6 +21,19 @@ test('Windows scan excludes Unix cfg items, test fixtures and recognizes Go func
   assert.deepEqual(check('apps/desktop/src/test-fixtures/x.js', 'import {spawn} from "node:child_process"; spawn("x");'), []);
 });
 
+test('Windows scan binds hide settings to each child and respects cfg blocks and platform branches', () => {
+  const check = (file: string, source: string) => windowsSpawnFindings(file, source).map(x => x.line);
+  assert.deepEqual(check('crates/a/src/lib.rs', 'fn f() {\nlet mut a = Command::new("a"); a.no_console_window();\nlet b = Command::new("b");\n#[cfg(unix)] { Command::new("unix"); }\n#[cfg(not(windows))] let x = { Command::new("unix"); };\n}'), [3]);
+  assert.deepEqual(check('pen/internal/cli/a.go', 'package p\nfunc f() {\na := exec.Command("a"); hideWindow(a)\nb := exec.Command("b"); _ = b\n}'), [4]);
+  assert.deepEqual(check('apps/a/src/a.js', 'const { spawn: run } = require("node:child_process");\nconst opts = {windowsHide: true};\nrun("good", [], opts);\nrun("bad");\nif (process.platform !== "win32") { run("unix"); }\nprocess.platform === "win32" ? run("win", [], {windowsHide:true}) : run("unix");'), [4]);
+  assert.deepEqual(check('apps/a/src/a.js', 'const cp = require("child_process");\nlet opts = {windowsHide: true};\nopts = {};\ncp.spawn("bad", [], opts);\ncp.spawn("bad", [], {windowsHide: true, ...opts});'), [4, 5]);
+  assert.deepEqual(check('apps/a/src/a.js', 'const cp = require("child_process");\ncp.exec("bad", () => {}, {windowsHide:true});\ncp.spawn("bad", [], () => {}, {windowsHide:true});'), [2, 3]);
+  assert.deepEqual(check('crates/a/src/lib.rs', 'fn f() {\nlet mut c = Command::new("x");\nc.arg("x").creation_flags(CREATE_NO_WINDOW);\nlet mut d = Command::new("y"); d.no_console_window_with(5);\n}'), []);
+  assert.deepEqual(check('crates/a/src/lib.rs', 'fn f() {\nlet mut c = Command::new("x");\nc = Command::new("y");\nc.no_console_window();\n}'), [2]);
+  assert.deepEqual(check('crates/goat2-host-core/src/sandbox.rs', 'fn prepare_sandboxed_std_command() {\nCommand::new(program);\nCommand::new("other");\n}'), [3]);
+  assert.deepEqual(check('pen/internal/cli/up.go', 'package p\nfunc spawnDetached() {\nstartDetachedCmd(func() { exec.Command(exe, "up", "--foreground") });\nexec.Command("other")\n}'), [4]);
+});
+
 test('Rust size boundary and test paths', () => {
   assert.equal(analyzeRustSource('crates/a/src/lib.rs', 'x\n'.repeat(1000)).length, 0);
   assert.equal(analyzeRustSource('crates/a/src/lib.rs', 'x\n'.repeat(1001))[0].line, 1001);
