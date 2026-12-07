@@ -114,8 +114,51 @@ Both have a regression test of that exact sequence (resend and drop outcomes on 
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_r3_l6_queue_unify` | R3-L6 | this slice | base `350c90e2f` (2026-12-07) |
+| `goat2_r3_l6_queue_unify_fold_rs` | R3-L6 | this slice | base `1a31a3aaa` (2026-12-07) |
 
 ## Verification Proofs
 
-VERIFICATION_PLACEHOLDER
+Observed on this branch rebased onto `origin/goat2` `3d7f270a1` (2026-12-07, one Linux lane VM, not the owner's daily
+machine), fold.rs and the log contracts unchanged since `350c90e2f`.
+
+- fold.rs oracle (`packages/goat2-client/oracle/run.sh 5000`, built into the lane `target/`): the regenerated digests
+  equal the committed ones (5,000 seeded traces of 40 steps, queue fields after every line, plus 17 fixed traces);
+  only the recorded contracts commit changed. Scratch run (not committed): 20,000 more traces of 60 steps, 0 mismatches;
+  the base `applyQueueFoldLine` on the committed 5,000: 4,995 mismatched with counters and request times ignored.
+- Cross-client, committed: Web `deriveThread` rows, starts and active run = `queueRows` of the shared fold on 5,000
+  traces; phone projection rows (display filters noted in Decisions) and `deriveGoat2PendingQueueIds` = the same fold on
+  5,000 traces. Scratch (not committed), Web `deriveThread` against the phone tracker directly: 20,000 traces of 50 steps,
+  60,000 checks (queue rows, host pending set, active run), 0 mismatches.
+- Tracker invariant over 5,000 traces: every waiting draft clean, every held draft held, every carried draft on the
+  active run, rows = `queueRows` (`queue.test.ts`).
+- `pnpm -r --workspace-concurrency 2 typecheck`: exit 0. `pnpm check:ratchets`: exit 0.
+  `python3 scripts/check-layers.py --manifests`: ok. `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+  `git diff --check origin/goat2 HEAD`: clean.
+- `pnpm --filter @goat2/client test`: 7 files, 53 tests passed; `tsc -p tsconfig.json` clean.
+- `apps/web` `vitest run --project unit`: 779 files, 5,339 passed, 1 skipped, 1 failed:
+  `src/host/fakeHost.pullRequest.test.ts` "advertises comment deletion alongside viewed-file support in the demo", which
+  fails the same way on the base without this change (expected actions lack the rerun-checks actions; not queue code).
+- `packages/v1/client-runtime` `pnpm test`: 450 files, 5,084 passed.
+- `pnpm --filter @goat/mobile test --maxWorkers=3`: 800 of 801 files passed; the failing
+  `ThreadQueueControl.goat2.test.tsx` pinned two old phone rules and was updated (a run that "completed" without
+  reaching the engine now carries the host's `run.accepted`; an admitted interrupt is drawn as the next start), then
+  passed on its own (5 tests). The full mobile suite was not rerun after that test-only edit.
+
+- Re-run after the final rebase onto `1a31a3aaa` (7 upstream commits, none in fold.rs, the log contracts or the queue
+  files): `pnpm -r typecheck` exit 0, `pnpm check:ratchets` exit 0, discipline 0 findings, `@goat2/client` 53 passed,
+  `packages/v1/client-runtime` `src/goat2` 504 passed, `apps/mobile` react `src/features/threads` 355 passed,
+  `apps/web` `src/host` 487 passed and 1 failed: `fakeHost.pullRequest.test.ts` again, now because upstream #4364 added
+  the merge-queue actions without updating that test (this branch does not touch it).
+
+NOT RUN: full Web, runtime and mobile suites after the final rebase (run in full on `3d7f270a1` above); full mobile
+suite after the last test-only edit; Playwright and browser suites; real phone, simulator or
+live host / Dev app session; Rust suites (no Rust changed; the oracle only links fold.rs); Android/iOS Metro export.
+
+## Open Gaps
+
+1. The admitted-start rule (Decisions) reverses the phone's earlier rule for an interrupt sent during a running turn (it
+   used to stay a queue row until its own run.started, pinned as a review P1 then). The owner may prefer the phone's
+   rule on both clients; it needs history the fold does not hold, so it would be a client-side addition on top of
+   `queueRows`.
+2. Child-completion wakes and inputs with their own `user_message` item stay phone display filters; the Web shows those
+   inputs as queue rows.
