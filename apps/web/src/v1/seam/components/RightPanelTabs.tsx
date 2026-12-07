@@ -641,7 +641,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
         label: t("rightPanel.duplicate"),
         disabled: !props.browserAvailable || !menuPreviewTabId || !props.onDuplicateBrowser,
       });
-      items.push({
+      if (menuOverlay && (menuOverlay.audible || menuOverlay.audioMuted)) items.push({
         id: "toggle-mute",
         ...tabMuteMenuItem({
           overlay: menuOverlay,
@@ -739,6 +739,16 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
     const index = tabs.findIndex((tab) => tab === event.target);
     const surface = props.surfaces[index];
     if (surface === undefined) return;
+    if (event.key.toLowerCase() === "m") {
+      const previewTabId = previewTabIdOf(surface, props.previewSessions);
+      const overlay = previewTabId ? props.desktopByTabId[previewTabId] : null;
+      const runtimeTabId = previewTabId && overlay ? props.previewRuntimeTabId?.(previewTabId) : null;
+      if (runtimeTabId && overlay && (overlay.audible || overlay.audioMuted)) {
+        event.preventDefault();
+        void previewBridge?.setAudioMuted(runtimeTabId, !overlay.audioMuted).catch(() => undefined);
+      }
+      return;
+    }
     const action = panelTabKeyAction(event.key, index, tabs.length);
     if (action === null) return;
     event.preventDefault();

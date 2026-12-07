@@ -5819,6 +5819,8 @@
   "rightPanel.muteTitle": "Silenciar {title}",
   "rightPanel.unmuteTitle": "Ativar som de {title}",
   "rightPanel.closeTitle": "Fechar {title}",
+  "rightPanel.audioPlaying": "Reproduzindo áudio",
+  "rightPanel.audioMuted": "Silenciado",
   "rightPanel.newAnswer": "Nova resposta",
   "rightPanel.deviceHost": "Host do dispositivo",
   "rightPanel.pullRequest": "Pull request",

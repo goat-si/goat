@@ -12,14 +12,20 @@ type Listener = (tabId: string, state: unknown) => void;
 const listeners = new Set<Listener>();
 type AgentTabListener = (request: { action: "open"; threadKey: string; tabId: string; url: string } | { action: "close"; threadKey: string; tabId: string }) => void;
 const agentTabListeners = new Set<AgentTabListener>();
+const menu = { items: [] as Array<{ id: string; label: string }>, action: null as string | null };
+vi.mock("../../localApi", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../localApi")>();
+  return { ...actual, readLocalApi: () => ({ ...actual.readLocalApi(), contextMenu: { show: async (items: typeof menu.items) => { menu.items = items; return menu.action; } } }) };
+});
 const noop = async () => undefined;
+let onMute: (muted: boolean) => void = () => undefined;
 type Forwarded = ReadonlyArray<{ command: string; shortcut: { key: string; modKey: boolean; shiftKey: boolean; altKey: boolean } }>;
 const forwarded = { last: [] as Forwarded };
 const menuListeners = new Set<(action: string) => void>();
 const fakePreview = Object.freeze({
   setForwardedShortcuts: async (shortcuts: Forwarded) => { forwarded.last = shortcuts; }, createTab: noop, closeTab: noop, registerWebview: noop, navigate: noop, goBack: noop, goForward: noop,
   refresh: noop, stopLoading: noop, zoomIn: noop, zoomOut: noop, resetZoom: noop, setZoomFactor: noop, hardReload: noop,
-  setAudioMuted: noop, openDevTools: noop,
+  setAudioMuted: async (_id: string, muted: boolean) => onMute(muted), openDevTools: noop,
   getPreviewConfig: async () => ({ partition: "persist:goat2-browser", webPreferences: "sandbox=yes" }),
   onStateChange: (listener: Listener) => { listeners.add(listener); return () => listeners.delete(listener); },
   onOpenLink: () => () => undefined,
@@ -39,7 +45,7 @@ const { useClosedViewStore } = await import("../../../closedViewStore");
 const { V1Boundary } = await import("../../V1Boundary");
 const { rightPanelThreadRef, V1ThreadRightPanel } = await import("./V1ThreadRightPanel");
 const { Goat2BrowserHost } = await import("../browser/Goat2BrowserHost");
-const { openGoat2BrowserTab } = await import("../../previewStateStore");
+const { openGoat2BrowserTab, applyPreviewDesktopState } = await import("../../previewStateStore");
 const { dispatchDailyShortcut, dispatchForwardedCommand, liveDailyShortcutLookup } = await import("../../../../ui-state/v1ShortcutsDispatch");
 const { startWorkspaceFocus, workspaceAreaProps } = await import("../../../lib/workspaceFocus");
 const { upsertLocalKeybindingRule, __resetKeybindingsForTests } = await import("../keybindingsStore");
@@ -278,4 +284,54 @@ it("forwards the next waiting pane shortcut and the user's Inbox shortcut from t
   ]));
   pressInPage("inbox.open");
   expect(setUi).toHaveBeenCalledWith({ mode: "inbox" });
+});
+
+
+it("a focused playing browser tab can be muted and unmuted with M", async () => {
+  openGoat2BrowserTab(ref, "audio-tab", "https://example.com/");
+  const overlay = {
+    hasWebContents: true, navStatus: { _tag: "Success" as const, url: "https://example.com/", title: "Audio" },
+    canGoBack: false, canGoForward: false, loading: false, zoomFactor: 1, pictureInPicture: false,
+    colorScheme: "system" as const, audioMuted: false, audible: true, controller: "none" as const, favicon: null,
+  };
+  applyPreviewDesktopState(ref, "audio-tab", overlay);
+  onMute = (muted) => applyPreviewDesktopState(ref, "audio-tab", { ...overlay, audioMuted: muted });
+  useRightPanelStore.getState().openBrowser(ref, "audio-tab");
+  await mount(THREAD);
+  await expect.poll(() => tabs().length).toBe(1);
+  const tab = tabs()[0]!;
+  expect(tab.getAttribute("aria-keyshortcuts")).toContain("M");
+  tab.focus();
+  await userEvent.keyboard("m");
+  await expect.poll(() => tab.getAttribute("aria-description")).toContain("Muted");
+  await userEvent.keyboard("m");
+  await expect.poll(() => tab.getAttribute("aria-description")).toContain("Playing audio");
+});
+
+
+it("audio context menu toggles a playing tab and is absent when silent", async () => {
+  openGoat2BrowserTab(ref, "menu-audio", "https://example.com/");
+  const overlay = {
+    hasWebContents: true, navStatus: { _tag: "Success" as const, url: "https://example.com/", title: "Audio" },
+    canGoBack: false, canGoForward: false, loading: false, zoomFactor: 1, pictureInPicture: false,
+    colorScheme: "system" as const, audioMuted: false, audible: false, controller: "none" as const, favicon: null,
+  };
+  applyPreviewDesktopState(ref, "menu-audio", overlay);
+  onMute = (muted) => applyPreviewDesktopState(ref, "menu-audio", { ...overlay, audible: true, audioMuted: muted });
+  useRightPanelStore.getState().openBrowser(ref, "menu-audio");
+  await mount(THREAD);
+  await expect.poll(() => tabs().length).toBe(1);
+  const tab = tabs()[0]!;
+  menu.action = null;
+  await userEvent.click(tab, { button: "right" });
+  expect(menu.items.some((item) => item.id === "toggle-mute")).toBe(false);
+  applyPreviewDesktopState(ref, "menu-audio", { ...overlay, audible: true });
+  await expect.poll(() => tab.getAttribute("aria-description")).toContain("Playing audio");
+  menu.action = "toggle-mute";
+  await userEvent.click(tab, { button: "right" });
+  expect(menu.items.find((item) => item.id === "toggle-mute")?.label).toBe("Mute tab");
+  await expect.poll(() => tab.getAttribute("aria-description")).toContain("Muted");
+  await userEvent.click(tab, { button: "right" });
+  expect(menu.items.find((item) => item.id === "toggle-mute")?.label).toBe("Unmute tab");
+  await expect.poll(() => tab.getAttribute("aria-description")).toContain("Playing audio");
 });

@@ -5819,6 +5819,8 @@
   "rightPanel.muteTitle": "将 {title} 静音",
   "rightPanel.unmuteTitle": "取消 {title} 静音",
   "rightPanel.closeTitle": "关闭 {title}",
+  "rightPanel.audioPlaying": "正在播放音频",
+  "rightPanel.audioMuted": "已静音",
   "rightPanel.newAnswer": "新回复",
   "rightPanel.deviceHost": "设备主机",
   "rightPanel.pullRequest": "拉取请求",
