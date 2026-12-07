@@ -1,5 +1,5 @@
-import { readFileSync, readdirSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { readMemoryStatusDetail } from "../../../host/memory";
 import { memory_status_snapshot__example } from "../../../../../../packages/contracts-rs/test/fixtures.gen";
@@ -8,6 +8,20 @@ import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 
 const root = resolve(import.meta.dirname, "../../../../../..");
 const source = (path: string) => readFileSync(resolve(root, path), "utf8");
+// A Rust module file plus every non-test file of its module directory (`ws/mod.rs` -> `ws/**`, `core/commands.rs` ->
+// `core/commands/**`), so splitting a module into topic files (#4365 for goat2-host-ws) keeps its handlers in view.
+const isRustTest = (name: string) => name === "tests.rs" || name.endsWith("_tests.rs") || name === "tests";
+const rustTree = (dir: string): string[] =>
+  readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => !isRustTest(entry.name))
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .flatMap((entry) => (entry.isDirectory() ? rustTree(join(dir, entry.name)) : entry.name.endsWith(".rs") ? [join(dir, entry.name)] : []));
+const rustModuleSource = (path: string) => {
+  const file = resolve(root, path);
+  const dir = basename(file) === "mod.rs" ? dirname(file) : file.replace(/\.rs$/, "");
+  const files = [file, ...(existsSync(dir) ? rustTree(dir).filter((f) => f !== file) : [])];
+  return files.map((f) => readFileSync(f, "utf8")).join("\n");
+};
 
 describe("cross-language seam contracts", () => {
   it("uses the local environment only as a fallback, without confusing a node id", () => {
@@ -48,11 +62,11 @@ describe("cross-language seam contracts", () => {
       if (state === "false") continue;
       expect(handlers[flag], `missing handler mapping: ${flag}`).toBeDefined();
       const [file, handler] = handlers[flag]!;
-      expect(source(file), flag).toMatch(handler);
+      expect(rustModuleSource(file), flag).toMatch(handler);
     }
     const entities = source("apps/web/src/v1/seam/state/entities.ts");
     expect(entities).toMatch(/capabilities:\s*\{\s*commandOutputStreaming:\s*true\s*\}/);
-    expect(source(handlers.commandOutputStreaming![0])).toMatch(handlers.commandOutputStreaming![1]);
+    expect(rustModuleSource(handlers.commandOutputStreaming![0])).toMatch(handlers.commandOutputStreaming![1]);
     const fallback = source("apps/web/src/v1/seam/components/settings/SettingsScopeContext.tsx");
     expect(fallback).toMatch(/storageUsage:\s*true/);
     expect(fallback).toMatch(/modelCatalogRefresh:\s*true/);
