@@ -7,10 +7,12 @@ import { demoWorld } from "../../../host/demoWorld.ts";
 import { HostProvider } from "../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../host/outbox.ts";
 import { useComposerAttachmentUploads, type ComposerUploads } from "./useComposerAttachmentUploads.ts";
+import { __releaseComposerAttachmentDraftsForTests } from "./composerAttachmentDrafts.ts";
 import { V1ThreadComposer } from "./composer/V1ThreadComposer.tsx";
 
 const cleanup: Array<() => void> = [];
-afterEach(() => { for (const close of cleanup.splice(0)) close(); history.replaceState({}, "", location.pathname); });
+// Staged files outlive their composer (#4259); release them so one test's uploads never reach the next test's host.
+afterEach(() => { for (const close of cleanup.splice(0)) close(); __releaseComposerAttachmentDraftsForTests(); history.replaceState({}, "", location.pathname); });
 function mount(enabled: boolean, threadId: string | null) {
   history.replaceState({}, "", "?fake=composer-attachments");
   const host = new FakeHost(demoWorld(), { now: () => new Date().toISOString() });
@@ -43,14 +45,18 @@ it("uploads image and file, sends them, and resolves the image asset", async () 
   expect(asset.value?.assetUrl?.relativeUrl).toBe("data:image/png;base64,iVBORw==");
 });
 
-it("does not expose the previous thread's uploads after switching threads", async () => {
+it("does not expose the previous thread's uploads after switching threads, and keeps them for its return (#4259)", async () => {
   const { get, render } = mount(true, "t-copy");
   await expect.poll(() => get()?.available).toBe(true);
   get().add([new File(["x"], "a.txt", { type: "text/plain" })]);
   await expect.poll(() => get().attachments.length).toBe(1);
+  const staged = get().attachments;
   render("t-attachments");
   await expect.poll(() => get().items.length).toBe(0);
   expect(get().attachments).toEqual([]);
+  render("t-copy");
+  await expect.poll(() => get().attachments).toEqual(staged);
+  expect(get().items.map((item) => [item.name, item.status])).toEqual([["a.txt", "ready"]]);
 });
 
 it("rejects an oversized file with v1's message", async () => {
