@@ -209,7 +209,6 @@ const reactTests = [
   "src/features/threads/MessageAttachmentImage.handoff.test.tsx",
   "src/features/threads/ThreadMarkdownVideo.handoff.test.tsx",
   "src/features/threads/useSideChatCommand.test.tsx",
-  "src/lib/visible-animations.test.tsx",
 
   "src/components/ui/Dialog.android.test.tsx",
   "src/features/settings/SettingsHubNodesRouteScreen.test.tsx",

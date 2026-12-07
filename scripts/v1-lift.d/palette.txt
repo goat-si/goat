@@ -21,7 +21,6 @@ apps/web/src/components/useCommandPaletteOpenRequests.ts
 apps/web/src/components/useCommandPaletteSettingsItems.ts
 
 # Zero-unmet-dep local helpers used by the CommandPalette cluster.
-apps/web/src/components/AddProjectSourceSetupBadge.tsx
 apps/web/src/components/ThreadCommandSubtitle.tsx
 apps/web/src/components/Sidebar.pointer.ts
 apps/web/src/components/chat/threadContextDrag.ts

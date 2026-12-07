@@ -29,7 +29,6 @@ export const OS_SIDE_EFFECT_ALLOWLIST: Readonly<Record<string, { readonly maxMat
   "apps/web/src/v1/components/DiskPressureNotificationCoordinator.tsx": { maxMatches: 1, rules: "OS-NOTIFY", reason: "disk-pressure banner under the person's notification mode, once per new warning level, silent" },
   "apps/web/src/v1/components/chat/markdownSystemBrowserLink.ts": { maxMatches: 1, rules: "OS-LAUNCH", reason: "the person's click on a chat link" },
   "apps/web/src/v1/components/files/BrowserDocumentFrame.tsx": { maxMatches: 1, rules: "OS-LAUNCH", reason: "the person's Cmd/Ctrl-click on a link in a document frame" },
-  "apps/web/src/v1/components/settings/NotificationSettings.tsx": { maxMatches: 1, rules: "OS-NOTIFY", reason: "the notification permission prompt from the person's Enable notifications button in Settings" },
   "apps/web/src/v1/components/settings/ProviderAuthenticationSection.tsx": { maxMatches: 1, rules: "OS-LAUNCH", reason: "the person's sign-in button opens the provider's login page" },
   "apps/web/src/v1/components/usage/UsageLimitsPooled.tsx": { maxMatches: 1, rules: "OS-LAUNCH", reason: "the person's click on a usage-page link" },
   "apps/web/src/v1/packages/client-runtime/src/connection/environmentLoopbackUrl.ts": { maxMatches: 1, rules: "OS-LISTEN", reason: "URL normalization (0.0.0.0 to loopback), not a bind" },
