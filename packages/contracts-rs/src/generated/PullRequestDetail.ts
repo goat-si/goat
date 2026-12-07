@@ -5,6 +5,7 @@ import type { PullRequestCheck } from "./PullRequestCheck.ts";
 import type { PullRequestClosingIssues } from "./PullRequestClosingIssues.ts";
 import type { PullRequestMergeQueue } from "./PullRequestMergeQueue.ts";
 import type { PullRequestMergeQueueRemoval } from "./PullRequestMergeQueueRemoval.ts";
+import type { PullRequestMilestoneDetail } from "./PullRequestMilestoneDetail.ts";
 import type { PullRequestSummary } from "./PullRequestSummary.ts";
 
 export type PullRequestDetail = { mergeQueue?: PullRequestMergeQueue, maintainerCanModify?: boolean, canEditMaintainerEdits?: boolean, closingIssues?: PullRequestClosingIssues, summary: PullRequestSummary,
@@ -15,4 +16,4 @@ mergeStateStatus?: string,
 /**
  * Number of commits the branch is behind its base, when known.
  */
-behindBy?: number, body?: string, headSha?: string, reviewers?: Array<PullRequestActor>, checks?: Array<PullRequestCheck>, mergeCapabilities?: MergeCapabilities, mergeQueueRemoval?: PullRequestMergeQueueRemoval, assignees?: Array<PullRequestActor>, };
+behindBy?: number, body?: string, headSha?: string, reviewers?: Array<PullRequestActor>, checks?: Array<PullRequestCheck>, mergeCapabilities?: MergeCapabilities, mergeQueueRemoval?: PullRequestMergeQueueRemoval, assignees?: Array<PullRequestActor>, milestone?: PullRequestMilestoneDetail, };

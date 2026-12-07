@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "allowStale": {
+      "type": "boolean"
+    },
+    "expectedAccountId": {
+      "type": "string"
+    },
+    "host": {
+      "type": "string"
+    },
+    "milestone": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "number": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "projectId": {
+      "type": "string"
+    },
+    "repository": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "projectId",
+    "repository",
+    "number",
+    "milestone"
+  ],
+  "title": "PullRequestMilestoneChangeInput",
+  "type": "object"
+}

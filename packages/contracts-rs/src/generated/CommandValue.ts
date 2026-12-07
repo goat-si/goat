@@ -85,6 +85,7 @@ import type { PullRequestDiffResult } from "./PullRequestDiffResult.ts";
 import type { PullRequestLabelCandidateList } from "./PullRequestLabelCandidateList.ts";
 import type { PullRequestLinkedThreads } from "./PullRequestLinkedThreads.ts";
 import type { PullRequestListResult } from "./PullRequestListResult.ts";
+import type { PullRequestMilestoneCandidateList } from "./PullRequestMilestoneCandidateList.ts";
 import type { PullRequestPermissionsResult } from "./PullRequestPermissionsResult.ts";
 import type { PullRequestReviewerCandidateList } from "./PullRequestReviewerCandidateList.ts";
 import type { PullRequestSearchResult } from "./PullRequestSearchResult.ts";
@@ -525,7 +526,7 @@ purgedDeleteReceiptId?: string,
 /**
  * Result of `import_from_dev` (owner sessions: local UI or owner-paired Pen device; refused for MCP agents). Absent-only.
  */
-devImport?: DevImportReport, pullRequestTimeline?: PullRequestActivity, pullRequestViewedFiles?: PullRequestViewedFiles, pullRequestCheckLog?: PullRequestCheckLog, pullRequestWorkflowRuns?: PullRequestWorkflowRuns, pullRequestAction?: PullRequestActionResult, pullRequestCapabilities?: PullRequestPermissionsResult, pullRequestReviewerCandidates?: PullRequestReviewerCandidateList, pullRequestLabelCandidates?: PullRequestLabelCandidateList, pullRequestBaseCandidates?: Array<string>, pullRequestAssigneeCandidates?: PullRequestAssigneeCandidateList, pullRequestDiff?: PullRequestDiffResult, pullRequestDiffFileContents?: PullRequestDiffFileContentsResult, pullRequestLinkedThreads?: PullRequestLinkedThreads,
+devImport?: DevImportReport, pullRequestTimeline?: PullRequestActivity, pullRequestViewedFiles?: PullRequestViewedFiles, pullRequestCheckLog?: PullRequestCheckLog, pullRequestWorkflowRuns?: PullRequestWorkflowRuns, pullRequestAction?: PullRequestActionResult, pullRequestCapabilities?: PullRequestPermissionsResult, pullRequestReviewerCandidates?: PullRequestReviewerCandidateList, pullRequestLabelCandidates?: PullRequestLabelCandidateList, pullRequestBaseCandidates?: Array<string>, pullRequestAssigneeCandidates?: PullRequestAssigneeCandidateList, pullRequestMilestoneCandidates?: PullRequestMilestoneCandidateList, pullRequestDiff?: PullRequestDiffResult, pullRequestDiffFileContents?: PullRequestDiffFileContentsResult, pullRequestLinkedThreads?: PullRequestLinkedThreads,
 /**
  * Result of `live_view_take_control` and `live_view_release_control`.
  */

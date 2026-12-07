@@ -47,6 +47,9 @@
           },
           "type": "array"
         },
+        "milestone": {
+          "type": "boolean"
+        },
         "reactions": {
           "type": "boolean"
         },
@@ -193,6 +196,9 @@
           "type": "boolean"
         },
         "maintainerEdits": {
+          "type": "boolean"
+        },
+        "milestone": {
           "type": "boolean"
         },
         "requestReviewers": {

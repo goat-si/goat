@@ -106,3 +106,33 @@ fn capabilities_preserve_v1_permissions_and_optional_fields() {
     let parsed: PullRequestCapabilities = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(serde_json::to_value(parsed).unwrap(), value);
 }
+
+#[test]
+fn milestone_nullable_fields_are_required_in_schema_and_serde() {
+    let schema = schemars::schema_for!(goat2_contracts::PullRequestMilestoneChangeInput);
+    let validator = jsonschema::validator_for(&serde_json::to_value(schema).unwrap()).unwrap();
+    for (milestone, valid) in [
+        (None, false),
+        (Some(json!(null)), true),
+        (Some(json!(7)), true),
+        (Some(json!(0)), false),
+    ] {
+        let mut value = json!({"projectId":"p","repository":"a/b","number":1});
+        if let Some(milestone) = milestone {
+            value["milestone"] = milestone;
+        }
+        assert_eq!(
+            serde_json::from_value::<goat2_contracts::PullRequestMilestoneChangeInput>(
+                value.clone()
+            )
+            .is_ok(),
+            valid
+        );
+        assert_eq!(validator.is_valid(&value), valid);
+    }
+    let schema = schemars::schema_for!(goat2_contracts::PullRequestMilestoneDetail);
+    let validator = jsonschema::validator_for(&serde_json::to_value(schema).unwrap()).unwrap();
+    assert!(!validator.is_valid(&json!({})));
+    assert!(validator.is_valid(&json!({"current":null})));
+    assert!(!validator.is_valid(&json!({"current":null,"unexpected":true})));
+}

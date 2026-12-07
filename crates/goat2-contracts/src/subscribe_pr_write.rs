@@ -94,6 +94,14 @@ closed_write!(
     closed_pr_label_candidates,
     crate::PullRequestLabelCandidatesWireInput
 );
+closed_write!(
+    closed_pr_milestone_candidates,
+    crate::PullRequestMilestoneCandidatesWireInput
+);
+closed_write!(
+    closed_pr_set_milestone,
+    crate::PullRequestMilestoneChangeWireInput
+);
 #[allow(clippy::type_complexity)]
 pub(super) fn closed_pr_capabilities<'de, D: serde::Deserializer<'de>>(
     d: D,

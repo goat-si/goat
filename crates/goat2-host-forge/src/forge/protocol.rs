@@ -47,6 +47,8 @@ pub struct PullRequestDetailEnvelope {
     pub detail: PullRequestDetail,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assignees: Option<Vec<PullRequestActor>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub milestone: Option<goat2_contracts::PullRequestMilestoneDetail>,
 }
 /// GitHub's mergeStateStatus. One byte, so the cached ForgeRead::Detail stays near the other
 /// variants; a value GitHub adds later reads as Unknown, which the panel never treats as mergeable.
@@ -344,6 +346,7 @@ pub(super) fn validate_detail(
             "headSha",
             "reviewers",
             "assignees",
+            "milestone",
             "checks",
             "mergeCapabilities",
             "mergeStateStatus",
@@ -390,6 +393,9 @@ pub(super) fn validate_detail(
         || !optional(&value, "headSha", trimmed)
         || !optional(&value, "reviewers", |v| array(v, actor))
         || !optional(&value, "assignees", |v| array(v, actor))
+        || !optional(&value, "milestone", |v| {
+            serde_json::from_value::<goat2_contracts::PullRequestMilestoneDetail>(v.clone()).is_ok()
+        })
         || !optional(&value, "checks", |v| array(v, check))
         || !optional(&value, "mergeCapabilities", merge)
         || !optional(&value, "mergeStateStatus", Value::is_string)
@@ -416,8 +422,18 @@ pub(super) fn validate_detail(
         .map(serde_json::from_value)
         .transpose()
         .map_err(|_| ForgeError::Transport)?;
+    let milestone = value
+        .as_object_mut()
+        .and_then(|object| object.remove("milestone"))
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|_| ForgeError::Transport)?;
     let detail = serde_json::from_value(value).map_err(|_| ForgeError::Transport)?;
-    Ok(PullRequestDetailEnvelope { detail, assignees })
+    Ok(PullRequestDetailEnvelope {
+        detail,
+        assignees,
+        milestone,
+    })
 }
 fn account(value: &Value) -> bool {
     object(
@@ -546,6 +562,7 @@ impl From<PullRequestDetail> for goat2_contracts::PullRequestDetail {
             head_sha: value.head_sha,
             reviewers: value.reviewers,
             assignees: None,
+            milestone: None,
             checks: value
                 .checks
                 .map(|items| items.into_iter().map(Into::into).collect()),
@@ -557,6 +574,7 @@ impl From<PullRequestDetailEnvelope> for goat2_contracts::PullRequestDetail {
     fn from(value: PullRequestDetailEnvelope) -> Self {
         let mut detail: Self = value.detail.into();
         detail.assignees = value.assignees;
+        detail.milestone = value.milestone;
         detail
     }
 }
@@ -624,6 +642,39 @@ impl From<PullRequestRef> for goat2_contracts::PullRequestRef {
 #[cfg(test)]
 mod public_conversion_tests {
     use super::*;
+
+    #[test]
+    fn detail_milestone_distinguishes_missing_from_cleared() {
+        let detail: Value = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/pull_request_detail/full.json"
+        ))
+        .unwrap();
+        let request = PullRequestRef {
+            cwd: "/repo".into(),
+            host: "github.com".into(),
+            repository: "goat-si/goat".into(),
+            number: std::num::NonZeroU32::new(7712).unwrap(),
+        };
+        for milestone in [
+            serde_json::json!({"current":null}),
+            serde_json::json!({"current":{"number":1,"title":"v1","description":null,"dueOn":null}}),
+        ] {
+            let mut input = detail.clone();
+            input["milestone"] = milestone;
+            let public: goat2_contracts::PullRequestDetail =
+                validate_detail(input.clone(), &request).unwrap().into();
+            assert_eq!(serde_json::to_value(public).unwrap(), input);
+        }
+        for invalid in [
+            serde_json::json!(null),
+            serde_json::json!({}),
+            serde_json::json!({"current":null,"extra":1}),
+        ] {
+            let mut input = detail.clone();
+            input["milestone"] = invalid;
+            assert!(validate_detail(input, &request).is_err());
+        }
+    }
 
     #[test]
     fn detail_assignees_are_validated_and_preserved_without_changing_legacy_dto() {
@@ -791,7 +842,13 @@ mod public_conversion_tests {
             "../../../goat2-contracts/tests/fixtures/pull_request_detail/full.json"
         ))
         .unwrap();
-        let private: PullRequestDetail = serde_json::from_value(detail.clone()).unwrap();
+        let request = PullRequestRef {
+            cwd: "/repo".into(),
+            host: "github.com".into(),
+            repository: "goat-si/goat".into(),
+            number: std::num::NonZeroU32::new(7712).unwrap(),
+        };
+        let private = validate_detail(detail.clone(), &request).unwrap();
         let public: goat2_contracts::PullRequestDetail = private.into();
         assert_eq!(serde_json::to_value(public).unwrap(), detail);
         let provider: Value = serde_json::from_str(include_str!(

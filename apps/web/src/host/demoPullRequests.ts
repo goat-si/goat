@@ -44,6 +44,7 @@ export interface DemoForgePullRequestsScene {
   readonly baseBranches: Record<number, string[]>;
   readonly labels: Record<number, ReadonlyArray<PullRequestLabelCandidate>>;
   readonly assignees: Record<number, import("@goat2/contracts-rs").PullRequestAssigneeCandidate[]>;
+  readonly milestones: Record<number, import("../v1/seam/goat2/forge/forgePrActionsPort.ts").MilestoneCandidates>;
   readonly timelines: Record<number, PullRequestActivity>;
   readonly viewedFiles: Record<number, import("@goat2/contracts-rs").PullRequestViewedFiles>;
   readonly diffs: Record<number, import("@goat2/contracts-rs").PullRequestDiffResult>;
@@ -347,10 +348,11 @@ export function demoForgePullRequests(nowIso: string): DemoForgePullRequestsScen
     host,
     repository,
     items: [pr7712, pr7709, pr7704, pr7698],
-    details: Object.fromEntries(Object.entries(details).map(([number, detail]) => [number, { ...detail, assignees: number === "7712" ? [AUTHOR_MIRA] : [AUTHOR_JUN] }])),
+    details: Object.fromEntries(Object.entries(details).map(([number, detail]) => [number, { ...detail, assignees: number === "7712" ? [AUTHOR_MIRA] : [AUTHOR_JUN], milestone: { current: number === "7712" ? { number: 1, title: "Winter release", description: "Finish the release", dueOn: null } : null } }])),
     baseBranches: { 7712: ["main", "release", "goat2"] },
     labels,
     assignees: Object.fromEntries([7712, 7709, 7704, 7698].map((number) => [number, [AUTHOR_JUN, AUTHOR_MIRA, AUTHOR_SAM].map((actor, index) => ({ id: actor.login, login: actor.login, name: actor.name ?? null, avatarUrl: null, isAssigned: index === (number === 7712 ? 1 : 0) }))])),
+    milestones: Object.fromEntries([7712, 7709, 7704, 7698].map((number) => [number, { candidates: [{ number: 1, title: "Winter release", description: "Finish the release", dueOn: null, isCurrent: number === 7712 }, { number: 2, title: "Next release", description: null, dueOn: null, isCurrent: false }], truncated: false }])),
     timelines,
     viewedFiles: { 7712: { files: [{ path: "src/review.ts", state: "viewed" }, { path: "src/panel.tsx", state: "dismissed" }], truncated: false } },
     diffs: { 7712: { patch: "diff --git a/src/review.ts b/src/review.ts\n--- a/src/review.ts\n+++ b/src/review.ts\n@@ -1 +1 @@\n-export const ready = false;\n+export const ready = true;\ndiff --git a/src/panel.tsx b/src/panel.tsx\n--- a/src/panel.tsx\n+++ b/src/panel.tsx\n@@ -1 +1 @@\n-return null;\n+return <Panel />;\n", truncated: false, nextCursor: null } },

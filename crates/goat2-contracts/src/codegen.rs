@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 265] = [
+pub const ROOTS: [&str; 268] = [
     "PullRequestPermissionsResult",
     "PullRequestActionInput",
     "PullRequestUpdateInput",
@@ -47,6 +47,9 @@ pub const ROOTS: [&str; 265] = [
     "PullRequestReviewerCandidateList",
     "PullRequestLabelCandidateList",
     "PullRequestAssigneeCandidateList",
+    "PullRequestMilestoneCandidatesInput",
+    "PullRequestMilestoneChangeInput",
+    "PullRequestMilestoneCandidateList",
     "OwnerProfile",
     "AccountState",
     "EntitlementSnapshot",
@@ -506,6 +509,9 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<PullRequestReviewerCandidateList>(&cfg)?;
         export::<PullRequestLabelCandidateList>(&cfg)?;
         export::<PullRequestAssigneeCandidateList>(&cfg)?;
+        export::<PullRequestMilestoneCandidatesInput>(&cfg)?;
+        export::<PullRequestMilestoneChangeInput>(&cfg)?;
+        export::<PullRequestMilestoneCandidateList>(&cfg)?;
         export::<PullRequestCheck>(&cfg)?;
         export::<PullRequestReactionContent>(&cfg)?;
         export::<PullRequestCommentKind>(&cfg)?;
@@ -1039,6 +1045,15 @@ pub fn render_json_schemas() -> Files {
     schema_file::<PullRequestReviewerCandidateList>(&mut files, "PullRequestReviewerCandidateList");
     schema_file::<PullRequestLabelCandidateList>(&mut files, "PullRequestLabelCandidateList");
     schema_file::<PullRequestAssigneeCandidateList>(&mut files, "PullRequestAssigneeCandidateList");
+    schema_file::<PullRequestMilestoneCandidatesInput>(
+        &mut files,
+        "PullRequestMilestoneCandidatesInput",
+    );
+    schema_file::<PullRequestMilestoneChangeInput>(&mut files, "PullRequestMilestoneChangeInput");
+    schema_file::<PullRequestMilestoneCandidateList>(
+        &mut files,
+        "PullRequestMilestoneCandidateList",
+    );
     schema_file::<PullRequestCheck>(&mut files, "PullRequestCheck");
     schema_file::<PullRequestReactionContent>(&mut files, "PullRequestReactionContent");
     schema_file::<PullRequestCommentKind>(&mut files, "PullRequestCommentKind");
@@ -1345,6 +1360,9 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "pull_request_reviewer_candidate_list",
         "pull_request_label_candidate_list",
         "pull_request_assignee_candidate_list",
+        "pull_request_milestone_candidates_input",
+        "pull_request_milestone_change_input",
+        "pull_request_milestone_candidate_list",
         "pull_request_detail_tab",
         "pull_request_list_state",
         "pull_request_involvement",

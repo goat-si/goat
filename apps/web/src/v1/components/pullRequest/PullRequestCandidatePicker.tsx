@@ -84,7 +84,7 @@ export function PullRequestCandidatePicker<T>({
       value={null}
       onValueChange={(key) => {
         const candidate = candidates.find((entry) => candidateKey(entry) === key);
-        if (candidate) onSelect(candidate);
+        if (candidate !== undefined) onSelect(candidate);
       }}
       open={open}
       onOpenChange={(nextOpen, details) => {

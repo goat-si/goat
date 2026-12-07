@@ -101,3 +101,61 @@ fn assignee_frames_reject_null_and_unknown_input_fields() {
         );
     }
 }
+
+#[test]
+fn milestone_frames_and_results_enforce_nullable_contract() {
+    let base = json!({"reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"org/repo","number":1}});
+    for (kind, input) in [
+        ("pull_request_milestone_candidates", json!({})),
+        (
+            "pull_request_milestone_candidates",
+            json!({"query":"later"}),
+        ),
+        ("pull_request_set_milestone", json!({"milestone":null})),
+        ("pull_request_set_milestone", json!({"milestone":7})),
+    ] {
+        let mut frame = base.clone();
+        frame["type"] = json!(kind);
+        frame["input"] = input;
+        let parsed: ClientFrame = serde_json::from_value(frame.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), frame);
+    }
+    for (kind, input) in [
+        ("pull_request_milestone_candidates", json!({"unknown":true})),
+        ("pull_request_milestone_candidates", json!({"query":null})),
+        ("pull_request_set_milestone", json!({})),
+        (
+            "pull_request_set_milestone",
+            json!({"milestone":null,"unknown":true}),
+        ),
+    ] {
+        let mut frame = base.clone();
+        frame["type"] = json!(kind);
+        frame["input"] = input;
+        assert!(serde_json::from_value::<ClientFrame>(frame).is_err());
+    }
+    let result = json!({"pullRequestMilestoneCandidates":{"candidates":[{"number":7,"title":"Release","description":null,"dueOn":null,"isCurrent":true}],"truncated":false}});
+    let parsed: goat2_contracts::CommandValue = serde_json::from_value(result.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), result);
+    for candidate in [
+        json!({"number":7,"title":"Release","dueOn":null,"isCurrent":true}),
+        json!({"number":0,"title":"Release","description":null,"dueOn":null,"isCurrent":true}),
+        json!({"number":7,"title":"Release","description":null,"dueOn":null,"isCurrent":true,"extra":true}),
+    ] {
+        assert!(
+            serde_json::from_value::<goat2_contracts::PullRequestMilestoneCandidateList>(
+                json!({"candidates":[candidate],"truncated":false})
+            )
+            .is_err()
+        );
+    }
+    for value in [json!({}), json!({"current":null,"extra":true})] {
+        assert!(
+            serde_json::from_value::<goat2_contracts::PullRequestMilestoneDetail>(value).is_err()
+        );
+    }
+    let detail = json!({"current":null});
+    let parsed: goat2_contracts::PullRequestMilestoneDetail =
+        serde_json::from_value(detail.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), detail);
+}

@@ -1047,6 +1047,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PullRequestReviewerCandidates { .. }
         | ClientFrame::PullRequestLabelCandidates { .. }
         | ClientFrame::PullRequestBaseCandidates { .. }
+        | ClientFrame::PullRequestMilestoneCandidates { .. }
         | ClientFrame::PullRequestAssigneeCandidates { .. }
         | ClientFrame::PullRequestCheckLog { .. }
         | ClientFrame::PullRequestWorkflowRuns { .. }
@@ -1206,6 +1207,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PullRequestSetReaction { .. }
         | ClientFrame::PullRequestSetFileViewed { .. }
         | ClientFrame::PullRequestRequestReviewers { .. }
+        | ClientFrame::PullRequestSetMilestone { .. }
         | ClientFrame::PullRequestSetAssignees { .. }
         | ClientFrame::PullRequestSetLabels { .. } => PhoneFramePolicy::Scope("source-control:write"),
 
@@ -1776,6 +1778,7 @@ mod tests {
                 "pull_request_set_assignees",
                 json!({"assignees":["alice"],"assigned":true}),
             ),
+            ("pull_request_set_milestone", json!({"milestone":null})),
         ] {
             let frame:ClientFrame=serde_json::from_value(json!({"type":kind,"reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"owner/repo","number":1},"input":input})).unwrap();
             assert!(
@@ -1790,6 +1793,7 @@ mod tests {
         for (kind, input) in [
             ("pull_request_reviewer_candidates", Some(json!({}))),
             ("pull_request_label_candidates", Some(json!({}))),
+            ("pull_request_milestone_candidates", Some(json!({}))),
             (
                 "pull_request_assignee_candidates",
                 Some(json!({"query":"alice"})),

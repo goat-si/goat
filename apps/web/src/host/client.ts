@@ -524,11 +524,13 @@ export class HostClient {
     "pull_request_request_reviewers",
     "pull_request_set_labels",
     "pull_request_set_assignees",
+    "pull_request_set_milestone",
     "pull_request_capabilities",
     "pull_request_reviewer_candidates",
     "pull_request_label_candidates",
     "pull_request_base_candidates",
     "pull_request_assignee_candidates",
+    "pull_request_milestone_candidates",
     "pull_request_check_log",
     "pull_request_workflow_runs",
     "pull_request_timeline",
@@ -4885,6 +4887,16 @@ export class HostClient {
   pullRequestAssigneeCandidates(input: Omit<CommandBody<"pull_request_assignee_candidates">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "pull_request_assignee_candidates", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestMilestoneCandidates(input: import("../v1/seam/goat2/forge/forgePrActionsPort.ts").PrActionScope & { input: { query?: string } }, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_milestone_candidates", ...rest, ...this.panelThreadFields(threadId, machine) } as unknown as CommandBody, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestSetMilestone(input: import("../v1/seam/goat2/forge/forgePrActionsPort.ts").PrActionScope & { input: { milestone: number | null; expectedAccountId?: string } }, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_set_milestone", ...rest, ...this.panelThreadFields(threadId, machine) } as unknown as CommandBody, clientRequestId);
   }
 
   pullRequestCapabilities(input: Omit<CommandBody<"pull_request_capabilities">, "type">, clientRequestId = newId()): Promise<CommandResult> {

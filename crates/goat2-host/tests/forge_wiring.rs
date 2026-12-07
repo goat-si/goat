@@ -3945,6 +3945,8 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
     assert_eq!(off_list["error"]["reason"], "forge_disabled", "{off_list}");
     for (kind, input) in [
         ("pull_request_assignee_candidates", json!({"query":"alice"})),
+        ("pull_request_milestone_candidates", json!({})),
+        ("pull_request_set_milestone", json!({"milestone":null})),
         (
             "pull_request_set_assignees",
             json!({"assignees":["alice"],"assigned":true}),
@@ -4006,6 +4008,8 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
         "pull_request_set_labels",
         "pull_request_assignee_candidates",
         "pull_request_set_assignees",
+        "pull_request_milestone_candidates",
+        "pull_request_set_milestone",
         "pull_request_timeline",
         "pull_request_viewed_files",
         "pull_request_diff",

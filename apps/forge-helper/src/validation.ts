@@ -55,6 +55,11 @@ export function isSummary(value: unknown): value is PullRequestSummary {
         (label.color === null || (typeof label.color === "string" && /^[a-f\d]{6}$/i.test(label.color)))));
 }
 
+export function isMilestone(value: unknown): boolean {
+  return isObject(value) && hasOnlyKeys(value, ["number", "title", "description", "dueOn"]) &&
+    positiveU32(value.number) && string(value.title) &&
+    Object.hasOwn(value, "description") && nullableString(value.description) && Object.hasOwn(value, "dueOn") && nullableString(value.dueOn);
+}
 export function isDetail(value: unknown): value is PullRequestDetail {
   const isCheck = (check: unknown): boolean => isObject(check) &&
     hasOnlyKeys(check, ["name", "status", "description", "url", "required", "placeholder"]) &&
@@ -67,7 +72,7 @@ export function isDetail(value: unknown): value is PullRequestDetail {
     boolean(merge.merge) && boolean(merge.squash) && boolean(merge.rebase) && optional(merge, "fast-forward", boolean);
   const removal = (item: unknown): boolean => isObject(item) && hasOnlyKeys(item, ["id", "removedAt", "reason"]) &&
     trimmed(item.id) && rfc3339(item.removedAt) && nullableString(item.reason);
-  return isObject(value) && hasOnlyKeys(value, ["summary", "body", "headSha", "reviewers", "assignees", "checks", "mergeCapabilities", "mergeQueueRemoval", "mergeQueue", "closingIssues", "maintainerCanModify", "canEditMaintainerEdits", "mergeStateStatus", "behindBy"]) &&
+  return isObject(value) && hasOnlyKeys(value, ["summary", "body", "headSha", "reviewers", "assignees", "milestone", "checks", "mergeCapabilities", "mergeQueueRemoval", "mergeQueue", "closingIssues", "maintainerCanModify", "canEditMaintainerEdits", "mergeStateStatus", "behindBy"]) &&
     optional(value, "mergeQueue", (v) => isObject(v) && hasOnlyKeys(v, ["enabled", "autoMergeAllowed", "entryState"]) && boolean(v.enabled) && boolean(v.autoMergeAllowed) && (v.entryState === null || trimmed(v.entryState))) &&
     optional(value, "maintainerCanModify", boolean) && optional(value, "canEditMaintainerEdits", boolean) &&
     isSummary(value.summary) && optional(value, "closingIssues", (v) => isObject(v) && hasOnlyKeys(v, ["totalCount", "issues"]) && u32(v.totalCount) && Array.isArray(v.issues) && v.issues.length <= 10 && v.totalCount >= v.issues.length && v.issues.every((i) => isObject(i) && hasOnlyKeys(i, ["number", "title", "state", "url", "repository"]) && positiveU32(i.number) && string(i.title) && (i.state === "open" || i.state === "closed") && trimmed(i.url) && trimmed(i.repository))) && optional(value, "body", string) && optional(value, "headSha", trimmed) &&
@@ -75,6 +80,7 @@ export function isDetail(value: unknown): value is PullRequestDetail {
     optional(value, "mergeStateStatus", string) && optional(value, "behindBy", u32) &&
     optional(value, "reviewers", (items) => Array.isArray(items) && items.every(isActor)) &&
     optional(value, "assignees", (items) => Array.isArray(items) && items.every(isActor)) &&
+    optional(value, "milestone", (item) => isObject(item) && hasOnlyKeys(item, ["current"]) && Object.hasOwn(item, "current") && (item.current === null || isMilestone(item.current))) &&
     optional(value, "checks", (items) => Array.isArray(items) && items.every(isCheck)) &&
     optional(value, "mergeCapabilities", isMerge);
 }

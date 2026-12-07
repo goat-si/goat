@@ -39,6 +39,51 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
+fn milestone_candidate_search_validates_query() {
+    assert!(validate_input("pr.milestone_candidates", &json!({"query":"later"})).is_ok());
+    for query in [
+        json!(""),
+        json!(" padded "),
+        json!("x".repeat(101)),
+        json!(null),
+    ] {
+        assert!(validate_input("pr.milestone_candidates", &json!({"query":query})).is_err());
+    }
+}
+
+#[test]
+fn milestone_operations_require_explicit_set_or_clear_and_permission() {
+    assert!(validate_input("pr.milestone_candidates", &json!({})).is_ok());
+    assert!(validate_input("pr.set_milestone", &json!({"milestone":null})).is_ok());
+    assert!(validate_input("pr.set_milestone", &json!({"milestone":12})).is_ok());
+    assert!(validate_input("pr.set_milestone", &json!({})).is_err());
+    assert!(validate_input("pr.set_milestone", &json!({"milestone":0})).is_err());
+    let caps = serde_json::from_value(json!({"diff":true,"comment":true,"actions":[],"mergeMethods":[],"search":false,"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false},"milestone":true})).unwrap();
+    let denied: PullRequestViewerPermissions = serde_json::from_value(json!({"actions":[],"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false,"milestone":false})).unwrap();
+    let allowed: PullRequestViewerPermissions = serde_json::from_value(json!({"actions":[],"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false,"milestone":true})).unwrap();
+    assert!(
+        authorize(
+            "pr.set_milestone",
+            &json!({"milestone":null}),
+            &caps,
+            &denied,
+            None
+        )
+        .is_err()
+    );
+    assert!(
+        authorize(
+            "pr.set_milestone",
+            &json!({"milestone":null}),
+            &caps,
+            &allowed,
+            None
+        )
+        .is_ok()
+    );
+}
+
+#[test]
 fn assignee_operations_require_bounded_inputs_and_triage() {
     assert!(validate_input("pr.assignee_candidates", &json!({"query":"octo"})).is_ok());
     assert!(
@@ -1200,7 +1245,7 @@ impl ScopedForgeBackend for AllWrites {
         _: DispatchFence,
     ) -> Result<BoxFuture<'static, Result<Value, ForgeBackendError>>, ForgeBackendError> {
         if method == "pr.capabilities" {
-            return Ok(async { Ok(json!({"capabilities":{"diff":true,"comment":true,"deleteComment":true,"actions":["close","dismiss-review","approve-workflows"],"mergeMethods":[],"search":false,"reactions":true,"labels":true,"assignees":true,"edit":{"changeRequest":true,"comment":true,"maintainerEdits":true},"review":{"inlineComment":true,"rangeComment":true,"reply":true,"resolve":true,"verdicts":["approve"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close","dismiss-review","approve-workflows"],"comment":true,"resolve":true,"verdicts":["approve"],"requestReviewers":true,"labels":true,"assignees":true,"editChangeRequest":true,"maintainerEdits":true},"accountId":"42","autoMergeEnabled":false,"autoMergeMethod":"squash","workflowApprovalsRequired":0})) }.boxed());
+            return Ok(async { Ok(json!({"capabilities":{"diff":true,"comment":true,"deleteComment":true,"actions":["close","dismiss-review","approve-workflows"],"mergeMethods":[],"search":false,"reactions":true,"labels":true,"assignees":true,"milestone":true,"edit":{"changeRequest":true,"comment":true,"maintainerEdits":true},"review":{"inlineComment":true,"rangeComment":true,"reply":true,"resolve":true,"verdicts":["approve"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close","dismiss-review","approve-workflows"],"comment":true,"resolve":true,"verdicts":["approve"],"requestReviewers":true,"labels":true,"assignees":true,"milestone":true,"editChangeRequest":true,"maintainerEdits":true},"accountId":"42","autoMergeEnabled":false,"autoMergeMethod":"squash","workflowApprovalsRequired":0})) }.boxed());
         }
         if method == "pr.routing_identity" {
             return Ok(async { Ok(json!({"accountId":"42","viewer":"fixture"})) }.boxed());
@@ -1221,7 +1266,10 @@ impl ScopedForgeBackend for AllWrites {
         self.0.lock().unwrap().push(method.to_owned());
         let candidate = matches!(
             method,
-            "pr.reviewer_candidates" | "pr.label_candidates" | "pr.assignee_candidates"
+            "pr.reviewer_candidates"
+                | "pr.label_candidates"
+                | "pr.assignee_candidates"
+                | "pr.milestone_candidates"
         );
         Ok(async move {
             Ok(if candidate {
@@ -1385,7 +1433,17 @@ async fn each_host_write_method_dispatches_the_matching_operation() {
     host.pull_request_assignee_candidates(cwd.clone(), pr.clone(), json!({}))
         .await
         .unwrap();
-    host.pull_request_set_assignees(cwd, pr, json!({"assignees":["a"],"assigned":true}))
+    host.pull_request_set_assignees(
+        cwd.clone(),
+        pr.clone(),
+        json!({"assignees":["a"],"assigned":true}),
+    )
+    .await
+    .unwrap();
+    host.pull_request_milestone_candidates(cwd.clone(), pr.clone(), json!({"query":"later"}))
+        .await
+        .unwrap();
+    host.pull_request_set_milestone(cwd, pr, json!({"milestone":null}))
         .await
         .unwrap();
     assert_eq!(
@@ -1408,7 +1466,9 @@ async fn each_host_write_method_dispatches_the_matching_operation() {
             "pr.label_candidates",
             "pr.set_labels",
             "pr.assignee_candidates",
-            "pr.set_assignees"
+            "pr.set_assignees",
+            "pr.milestone_candidates",
+            "pr.set_milestone"
         ]
     );
 }

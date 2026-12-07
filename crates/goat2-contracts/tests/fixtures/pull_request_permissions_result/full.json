@@ -20,7 +20,8 @@
     "reviewers": {
       "request": true,
       "listCandidates": true
-    }
+    },
+    "milestone": true
   },
   "viewerPermissions": {
     "actions": [
@@ -31,6 +32,7 @@
     "verdicts": [
       "approve"
     ],
-    "requestReviewers": true
+    "requestReviewers": true,
+    "milestone": false
   }
 }

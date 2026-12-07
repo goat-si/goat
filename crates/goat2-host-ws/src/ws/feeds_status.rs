@@ -418,6 +418,8 @@ pub(super) async fn host_status(
                                 "pull_request_reviewer_candidates",
                                 "pull_request_request_reviewers",
                                 "pull_request_assignee_candidates",
+                                "pull_request_milestone_candidates",
+                                "pull_request_set_milestone",
                                 "pull_request_set_assignees",
                                 "pull_request_label_candidates",
                                 "pull_request_base_candidates",

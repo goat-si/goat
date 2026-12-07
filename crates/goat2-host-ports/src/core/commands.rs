@@ -41,10 +41,12 @@ pub fn require_local_thread_for_command(
         | Command::PullRequestSetFileViewed { thread_id, .. }
         | Command::PullRequestRequestReviewers { thread_id, .. }
         | Command::PullRequestSetLabels { thread_id, .. }
+        | Command::PullRequestSetMilestone { thread_id, .. }
         | Command::PullRequestSetAssignees { thread_id, .. }
         | Command::PullRequestReviewerCandidates { thread_id, .. }
         | Command::PullRequestLabelCandidates { thread_id, .. }
         | Command::PullRequestBaseCandidates { thread_id, .. }
+        | Command::PullRequestMilestoneCandidates { thread_id, .. }
         | Command::PullRequestAssigneeCandidates { thread_id, .. }
         | Command::PullRequestCapabilities { thread_id, .. }
         | Command::PullRequestCheckLog { thread_id, .. }

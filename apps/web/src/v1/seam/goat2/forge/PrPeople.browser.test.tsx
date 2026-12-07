@@ -18,6 +18,7 @@ let root: Root | undefined, mount: HTMLDivElement | undefined, client: HostClien
 const scope = rightPanelThreadRef("t-billing");
 afterEach(() => { root?.unmount(); client?.close(); mount?.remove(); root = undefined; client = undefined; mount = undefined; installForgePort(null); useRightPanelStore.getState().close(scope); });
 const permissions = { capabilities: { diff: true, comment: false, actions: [], mergeMethods: [], search: false, labels: true, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: true, listCandidates: true, searchCandidates: true } }, viewerPermissions: { actions: [], comment: false, resolve: false, verdicts: [], requestReviewers: true, labels: true } };
+const milestone = { number: 3, title: "Release 3", description: null, dueOn: null };
 function show(port: ReturnType<typeof createTestForgePort>) {
   installForgePort(port);
   client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: "integration" });
@@ -25,6 +26,104 @@ function show(port: ReturnType<typeof createTestForgePort>) {
   root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: "t-billing" }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>);
   useRightPanelStore.getState().openPullRequest(scope, { projectId: "forge", host: PR_OPEN.host, repository: PR_OPEN.repository, number: PR_OPEN.number, url: PR_OPEN.url });
 }
+it("searches the host for milestones beyond the first page", async () => {
+  const base = createTestForgePort({ enabled: true });
+  const later = { number: 99, title: "Later release", description: null, dueOn: null, isCurrent: false };
+  const candidates = vi.fn(async (request: { input: { query?: string } }) => ({ candidates: request.input.query === "Later" ? [later] : [], truncated: true }));
+  const write = vi.fn(async () => {});
+  show({ ...base, getPullRequest: async () => ({ summary: PR_OPEN, detail: { ...PR_DETAIL, milestone: { current: null } } }), supportsPrMethod: () => true, getPrCapabilities: async () => ({ ...permissions, capabilities: { ...permissions.capabilities, milestone: true }, viewerPermissions: { ...permissions.viewerPermissions, milestone: true } }), getPrMilestoneCandidates: candidates, setPrMilestone: write } as ReturnType<typeof base>);
+  await page.getByLabelText("Change milestone").click();
+  await page.getByLabelText("Search milestones").fill("Later");
+  await expect.element(page.getByText("Later release", { exact: true })).toBeVisible();
+  await page.getByText("Later release", { exact: true }).click();
+  await expect.poll(() => write.mock.calls.length).toBe(1);
+  expect(write.mock.calls[0]?.[0]).toMatchObject({ input: { milestone: 99 } });
+});
+it("shows the current milestone to a read-only viewer without reading candidates", async () => {
+  const base = createTestForgePort({ enabled: true });
+  const candidates = vi.fn(async () => ({ candidates: [], truncated: false }));
+  show({ ...base, getPullRequest: async () => ({ summary: PR_OPEN, detail: { ...PR_DETAIL, milestone: { current: milestone } } }), supportsPrMethod: () => true, getPrCapabilities: async () => ({ ...permissions, capabilities: { ...permissions.capabilities, milestone: true }, viewerPermissions: { ...permissions.viewerPermissions, milestone: false } }), getPrMilestoneCandidates: candidates, setPrMilestone: vi.fn() } as ReturnType<typeof base>);
+  await expect.element(page.getByText("Release 3", { exact: true })).toBeVisible();
+  await expect.element(page.getByLabelText("Change milestone")).toHaveAttribute("aria-disabled", "true");
+  expect(candidates).not.toHaveBeenCalled();
+});
+it("sets and explicitly clears a milestone using the first candidate page", async () => {
+  let current: number | null = null;
+  const base = createTestForgePort({ enabled: true });
+  const candidates = vi.fn(async (_request: { input: Record<string, never> }) => ({ candidates: [{ ...milestone, isCurrent: current === 3 }], truncated: true }));
+  const write = vi.fn(async (request: { input: { milestone: number | null } }) => { current = request.input.milestone; });
+  show({ ...base, getPullRequest: async () => ({ summary: PR_OPEN, detail: { ...PR_DETAIL, milestone: { current: null } } }), supportsPrMethod: () => true, getPrCapabilities: async () => ({ ...permissions, capabilities: { ...permissions.capabilities, milestone: true }, viewerPermissions: { ...permissions.viewerPermissions, milestone: true } }), getPrMilestoneCandidates: candidates, setPrMilestone: write } as ReturnType<typeof base>);
+  await page.getByLabelText("Change milestone").click();
+  await expect.element(page.getByText(/more milestones exist/i)).toBeVisible();
+  await page.getByText("Release 3", { exact: true }).click();
+  await expect.poll(() => write.mock.calls.length).toBe(1);
+  expect(write.mock.calls[0]?.[0]).toMatchObject({ input: { milestone: 3 }, threadId: "t-billing" });
+  await expect.element(page.getByLabelText("Current milestone")).toBeVisible();
+  await page.getByText("Clear milestone", { exact: true }).click();
+  await expect.poll(() => write.mock.calls.length).toBe(2);
+  expect(write.mock.calls[1]?.[0]).toMatchObject({ input: { milestone: null } });
+  expect(candidates.mock.calls.every(([request]) => JSON.stringify(request.input) === "{}")).toBe(true);
+});
+it("does not replay a milestone change with an unknown outcome", async () => {
+  const base = createTestForgePort({ enabled: true });
+  let external: typeof milestone | null = null;
+  const write = vi.fn(async () => { throw Object.assign(new Error("lost"), { code: "unknown_outcome" }); });
+  show({ ...base, getPullRequest: async () => ({ summary: PR_OPEN, detail: { ...PR_DETAIL, milestone: { current: external } } }), supportsPrMethod: () => true, getPrCapabilities: async () => ({ ...permissions, capabilities: { ...permissions.capabilities, milestone: true }, viewerPermissions: { ...permissions.viewerPermissions, milestone: true } }), getPrMilestoneCandidates: async () => ({ candidates: [{ ...milestone, isCurrent: false }], truncated: false }), setPrMilestone: write } as ReturnType<typeof base>);
+  await page.getByLabelText("Change milestone").click();
+  await page.getByText("Release 3", { exact: true }).click();
+  await expect.element(page.getByText(/milestone change may have applied/i)).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  external = milestone;
+  await page.getByLabelText("Refresh pull request").click();
+  await expect.element(page.getByText(/milestone change may have applied/i)).toBeVisible();
+  await page.getByRole("button", { name: "I've checked the PR" }).click();
+  await expect.poll(() => document.body.textContent?.includes("milestone change may have applied") ?? false).toBe(false);
+  expect(write).toHaveBeenCalledTimes(1);
+});
+it("shows refreshed detail after a successful milestone change", async () => {
+  const base = createTestForgePort({ enabled: true });
+  let external: typeof milestone | null = null;
+  let selected = false;
+  show({ ...base, getPullRequest: async () => ({ summary: PR_OPEN, detail: { ...PR_DETAIL, milestone: { current: external } } }), supportsPrMethod: () => true, getPrCapabilities: async () => ({ ...permissions, capabilities: { ...permissions.capabilities, milestone: true }, viewerPermissions: { ...permissions.viewerPermissions, milestone: true } }), getPrMilestoneCandidates: async () => ({ candidates: [{ ...milestone, isCurrent: selected }], truncated: false }), setPrMilestone: async () => { selected = true; } } as ReturnType<typeof base>);
+  await page.getByLabelText("Change milestone").click();
+  await page.getByText("Release 3", { exact: true }).click();
+  await expect.poll(() => document.querySelector('[data-pr-detail-milestone]')?.textContent).toContain("Release 3");
+  await userEvent.keyboard("{Escape}");
+  external = { ...milestone, number: 4, title: "Release 4" };
+  await page.getByLabelText("Refresh pull request").click();
+  await expect.poll(() => document.querySelector('[data-pr-detail-milestone]')?.textContent).toContain("Release 4");
+});
+it("keeps a pending milestone change through a detail refresh", async () => {
+  const base = createTestForgePort({ enabled: true });
+  let external: typeof milestone | null = null, finish: (() => void) | undefined;
+  const other = { ...milestone, number: 4, title: "Release 4" };
+  const candidates = async () => ({ candidates: [{ ...milestone, isCurrent: false }, { ...other, isCurrent: false }], truncated: false });
+  const write = vi.fn().mockResolvedValueOnce(undefined).mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+  show({ ...base, getPullRequest: async () => ({ summary: PR_OPEN, detail: { ...PR_DETAIL, milestone: { current: external } } }), supportsPrMethod: () => true, getPrCapabilities: async () => ({ ...permissions, capabilities: { ...permissions.capabilities, milestone: true }, viewerPermissions: { ...permissions.viewerPermissions, milestone: true } }), getPrMilestoneCandidates: candidates, setPrMilestone: write } as ReturnType<typeof base>);
+  await page.getByLabelText("Change milestone").click();
+  await page.getByText("Release 3", { exact: true }).click();
+  await expect.poll(() => document.querySelector('[data-pr-detail-milestone]')?.textContent).toContain("Release 3");
+  await page.getByText("Release 4", { exact: true }).click();
+  await expect.poll(() => Boolean(finish)).toBe(true);
+  await userEvent.keyboard("{Escape}");
+  external = { ...milestone, number: 5, title: "External release" };
+  await page.getByLabelText("Refresh pull request").click();
+  expect(document.querySelector('[data-pr-detail-milestone]')?.textContent).toContain("Release 3");
+  expect(write).toHaveBeenCalledTimes(2);
+  finish?.();
+  await expect.poll(() => document.querySelector('[data-pr-detail-milestone]')?.textContent).toContain("Release 4");
+});
+it.each([false, true])("clears when detail is stale and the current milestone is %s closed", async (closed) => {
+  const base = createTestForgePort({ enabled: true });
+  const write = vi.fn(async (_input: { input: { milestone: number | null } }) => {});
+  show({ ...base, getPullRequest: async () => ({ summary: PR_OPEN, detail: { ...PR_DETAIL, milestone: { current: null } } }), supportsPrMethod: () => true, getPrCapabilities: async () => ({ ...permissions, capabilities: { ...permissions.capabilities, milestone: true }, viewerPermissions: { ...permissions.viewerPermissions, milestone: true } }), getPrMilestoneCandidates: async () => ({ candidates: [{ ...milestone, isCurrent: !closed }], truncated: false }), setPrMilestone: write } as ReturnType<typeof base>);
+  await page.getByLabelText("Change milestone").click();
+  await expect.element(page.getByText("Clear milestone", { exact: true })).toBeVisible();
+  if (!closed) await expect.poll(() => document.querySelector('[data-pr-detail-milestone]')?.textContent).toContain("Release 3");
+  await page.getByText("Clear milestone", { exact: true }).click();
+  await expect.poll(() => write.mock.calls.length).toBe(1);
+  expect(write.mock.calls[0]?.[0]).toMatchObject({ input: { milestone: null } });
+});
 it("assigns and unassigns a person on the active PR", async () => {
   await page.viewport(1440, 900);
   let assigned = false;
