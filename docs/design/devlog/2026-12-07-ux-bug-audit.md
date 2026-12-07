@@ -48,7 +48,7 @@ Disposition: fixed (PR, squash), open (fix in progress), report (product decisio
 | R9 | S3 | Terminal list with two or more terminals | Per-row close buttons are 16 px in 22 px rows | WCAG 2.5.8 | `ThreadTerminalDrawer.tsx:1247` | report: enlarging changes the row height |
 | R10 | S2 | Settings > Machines at 768 | Settings nav, the 280 px machine list and the detail sit side by side; the detail is about 220 px, so labels break mid-word ("machin e", "device s") and the stat cards stack | Same three-column squeeze as R4, at the DESIGN.md pre-ship width | `settings/MachinesSettingsPage.tsx` (list column), Settings shell | report with R4: layout decision for list/detail Settings pages below ~1000 px (suggest: list above detail or a drill-down when the detail is under ~520 px) |
 | R11 | S4 | Settings > General > Snooze, Korean | Time inputs read "06:00 PM" beside the preview "오후 6:00" | Mixed time formats | native time input in `GeneralSettingsScreen.tsx` | report |
-| R12 | S4 | Thread header at 390, Light and Dark | A stray "/" after the logo | The project and title shrink to zero width but the `shrink-0` separator stays | `seam/goat2/ThreadHeaderBreadcrumb.tsx:19-31` | open #4177 (breadcrumb hides as a whole under 4rem) |
+| R12 | S4 | Thread header at 390, Light and Dark | A stray "/" after the logo | The project and title shrink to zero width but the `shrink-0` separator stays | `seam/goat2/ThreadHeaderBreadcrumb.tsx:19-31` | fixed #4177 `346412ca6d` (under 4rem the breadcrumb turns transparent, keeping its heading for screen readers); review P2: a parent thread button in a header that narrow is focusable but barely usable, fix forward if child threads need it there |
 | R13 | S2 | Bot home at 768 with the sidebar and the right inspector both open | The chat column shrinks to about 350 px: bot names vanish beside "Needs you", the background banner loses its label, "Submit answer" overlaps the composer icons | Three panes inline at the DESIGN.md pre-ship width | bot home layout (`bot-home/`, App shell split) | report: at 768 the inspector should overlay or the sidebar collapse; layout policy decision |
 | R14 | S3 | Right-panel tabs, keyboard and screen reader | Mute / unmute a playing tab has no keyboard or screen-reader path (close has Delete) | WCAG 2.1.1 for that one action; same in GOAT 1 | `seam/components/RightPanelTab.tsx` (audio button) | report: a keyboard shortcut or a menu item for mute |
 | D1 | S2 | Windows (Devin sweep, nightly 20261207.2) | "Run context: This Mac", "Usage (⌘U)", "Toggle main sidebar (⌘B)" | Mac wording on Windows | `seam/goat2/environment.ts:6`, catalogs `nav.usageShortcut`, `sidebar.topBar.toggleMainSidebarTooltip`, `nav.searchCommands` | fixed #4152 `7a7400f1c9` |
@@ -87,7 +87,7 @@ Disposition: fixed (PR, squash), open (fix in progress), report (product decisio
 | goat2_ux_fix_cleanup_run | lane UX | F12 | landed `046485fd11` (#4166, 2026-12-07; Fast Rust waived, run 47774725118) |
 | goat2_ux_fix_storage_run | lane UX | F13 | landed `f7428782b9` (#4171, 2026-12-07) |
 | goat2_ux_fix_i18n_3 | lane UX | R3 dialog | landed `aac9b2e43b` (#4176, 2026-12-07; Fast Rust waived, run 47777414523) |
-| goat2_ux_fix_header_narrow | lane UX | R12 | #4177 at `28987d4f3e` |
+| goat2_ux_fix_header_narrow | lane UX | R12 | landed `346412ca6d` (#4177, 2026-12-07) |
 
 ## Verification Proofs
 Each fix PR carries a regression test that failed before the fix and passes after, on that PR's head:
@@ -109,7 +109,7 @@ loading, offline, permission and error-with-input states in Settings, full keybo
 real Korean IME); mobile (out of scope, Phase 2); full CI.
 
 ## Open Gaps
-1. #4177 (R12): land after its light check and fast CI. R4 and R10 wait on one layout decision.
+1. Every UI-only fix with a clear answer has landed. R4 and R10 wait on one layout decision.
 2. R10, R12: trace and fix if UI-only.
 3. R1, R2, R3 rest, R4-R9, R11, R13, R14, D2, D4, D5: coordinator decisions; D3 is lane MF's; R4 now also fails at 768 px and is the strongest next UI fix once its layout is decided.
 4. Aside research: blocked until the OpenCodex client integration for Aside is enabled on the Home.
