@@ -31,12 +31,12 @@ Screenshots (fake fleet: 3 machines on one OpenCodex account, 1 more OpenCodex a
 
 ## Verification
 
-- `pnpm exec playwright test e2e/usage-fleet.spec.ts` (apps/web): 2 passed (light, dark). With the four product files reset to cb48c6861d it fails both: "Likely the same account" card count 0, expected 1.
-- `pnpm exec vitest run --project unit src/usage/ src/v1/seam/goat2/usage/ src/host/` (apps/web): 86 files, 507 tests passed at c616632adb plus the round-2 fix (18c7f34edf).
-- `pnpm typecheck` (apps/web): passes. `node scripts/check-web-i18n.ts`: 9 languages, 0 missing keys, 0 problems. `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
-- `pnpm check:ratchets`: only `rust-file-lines-over-1000` 251/250 fails, and it fails the same way on base cb48c6861d (no Rust changed here).
+- `pnpm exec playwright test e2e/usage-fleet.spec.ts` (apps/web): 2 passed (light, dark) on dc186d4358. With the four product files reset to cb48c6861d it fails both: "Likely the same account" card count 0, expected 1.
+- `pnpm exec vitest run --project unit src/usage/ src/v1/seam/goat2/usage/ src/host/` (apps/web): 86 files, 508 tests passed on dc186d4358 (rebased onto origin/goat2 531f9a548a).
+- `pnpm typecheck` (apps/web): passes on dc186d4358. `node scripts/check-web-i18n.ts`: 9 languages, 0 missing keys, 0 problems. `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- `pnpm check:ratchets`: only `rust-file-lines-over-1000` 251/250 fails, and it failed the same way on base cb48c6861d; this branch changes no Rust.
 - Design lint (`ui-lint.mjs`, static) on the three changed UI files: no findings.
-- Local review: Codex gpt-6.1-terra xhigh, two rounds. Round 1 FAIL on one P1 (calendar resets taken as evidence), fixed in c616632adb along with its P2/P3s. Round 2 PASS, no P0/P1. Its P2 on id collisions is fixed in 18c7f34edf. Its other P2 (the off-minute rule is a heuristic for every driver) is the documented bound above.
+- Local review: Codex gpt-6.1-terra xhigh, two rounds. Round 1 FAIL on one P1 (calendar resets taken as evidence), fixed in d923c62b2e along with its P2/P3s. Round 2 PASS, no P0/P1. Its P2 on id collisions is fixed in dc186d4358. Its other P2 (the off-minute rule is a heuristic for every driver) is the documented bound above.
 - NOT RUN: `e2e/usage.spec.ts` (it clicks the macOS title "Usage (⌘U)" and fails on Linux both on base and with this change), full CI, `ci:*` slices, a live 22-machine fleet.
 
 ## Checklist
