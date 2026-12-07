@@ -1408,8 +1408,10 @@ impl MemoryStore {
         let mut skipped_tombstoned: u32 = 0;
 
         for file_diff in &target_run.files {
+            // A split moves claims between a page and its part/history pages in one run, so a
+            // filter on any member reverts the whole family together (never half of a move).
             if let Some(ref filter) = normalized_filter
-                && &file_diff.path != filter
+                && !parts::same_page_family(&file_diff.path, filter)
             {
                 continue;
             }

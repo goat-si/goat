@@ -2,7 +2,7 @@
 //! listed, snapshotted for sync, forgotten with their page, never allowed under `threads/`, and
 //! frontmatter names rank a semantic page first in `memory.search`.
 
-use goat2_contracts::{MemoryFileKind, MemoryScope};
+use goat2_contracts::{MemoryFileKind, MemoryHlc, MemoryOpKind, MemoryScope, MemorySyncOp};
 use goat2_memory::episodic::EpisodicRecord;
 use goat2_memory::paths::classify_path;
 use goat2_memory::search::HybridSearchV2Request;
@@ -149,7 +149,32 @@ fn forget_reaches_part_and_history_pages() {
         "{hist}"
     );
 
-    // Forgetting the whole page forgets its members too.
+    // A path-scoped sentence forget also keeps a delayed remote Put of a member (older HLC, sent
+    // before the forget reached this device) from bringing the sentence back.
+    let delayed = MemorySyncOp {
+        op_id: "dev-z:1".to_owned(),
+        origin: "dev-z".to_owned(),
+        seq: 1,
+        hlc: MemoryHlc { ms: 1, c: 0 },
+        path: "concepts/ops/part-2.md".to_owned(),
+        kind: MemoryOpKind::Put,
+        content_sha256: None,
+        body: Some(
+            "## Current\n- The vault key lives in drawer nine.\n- Remote keep.\n".to_owned(),
+        ),
+        forget_target: None,
+        base_hlc: None,
+        base_origin: None,
+    };
+    store.apply_remote_ops(&[delayed], 1).unwrap();
+    let part = store
+        .read_file("concepts/ops/part-2.md", false)
+        .unwrap()
+        .content;
+    assert!(!part.contains("drawer nine"), "{part}");
+
+    // Forgetting the whole main page is exact-path, as for every page: members keep their own
+    // causal history and are forgotten by their own paths.
     store
         .forget(ForgetRequest {
             path: Some("concepts/ops.md".to_owned()),
@@ -157,16 +182,8 @@ fn forget_reaches_part_and_history_pages() {
             ..ForgetRequest::default()
         })
         .unwrap();
-    for p in [
-        "concepts/ops.md",
-        "concepts/ops/part-2.md",
-        "concepts/ops/history.md",
-    ] {
-        assert!(
-            store.read_file(p, false).is_err(),
-            "{p} survived a whole-page forget"
-        );
-    }
+    assert!(store.read_file("concepts/ops.md", false).is_err());
+    assert!(store.read_file("concepts/ops/history.md", false).is_ok());
 }
 
 #[test]

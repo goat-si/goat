@@ -454,3 +454,175 @@ fn an_interrupted_family_commit_heals_without_loss() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn reverting_one_member_of_a_split_reverts_the_whole_family() {
+    let (_dir, svc) = open().await;
+    let original = page_with_claims(40);
+    write(&svc, "projects/goat2.md", &original).await;
+    episodic(
+        &svc,
+        "2026-12-05",
+        &format!(
+            "## 10:00 UTC · project:goat2\n{}",
+            user_entry(
+                "01JE9A0000000000000000000A",
+                "2026-12-05",
+                &relay_claim(40, 9100)
+            )
+        ),
+    );
+    dream(&svc).await;
+    assert!(read(&svc, "projects/goat2/part-2.md").await.is_some());
+    let run = svc
+        .list_history_runs(Some(5), Some(MemoryHistoryRunKind::Dreaming))
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.files.iter().any(|f| f.path == "projects/goat2/part-2.md"))
+        .expect("dream run with the split");
+    // Reverting only the part page must not leave the shrunken main page behind.
+    svc.revert_run(
+        run.run_id.clone(),
+        Some("projects/goat2/part-2.md".to_owned()),
+    )
+    .await
+    .unwrap();
+    let main = read(&svc, "projects/goat2.md").await.unwrap_or_default();
+    let part = read(&svc, "projects/goat2/part-2.md")
+        .await
+        .unwrap_or_default();
+    for i in 0..40 {
+        let claim = relay_claim(i, 9000);
+        assert!(
+            main.contains(&claim) || part.contains(&claim),
+            "claim {i} lost by revert"
+        );
+    }
+    assert!(!main.contains("Continued in:"), "{main}");
+}
+
+#[tokio::test]
+async fn a_family_write_checks_every_member_before_writing_any() {
+    let (_dir, svc) = open().await;
+    write(&svc, "projects/goat2.md", "## Current\n- a\n- b\n").await;
+    let main_base = read(&svc, "projects/goat2.md").await.unwrap();
+    // Someone edits the main page after the plan was made but before the family commits.
+    write(
+        &svc,
+        "projects/goat2.md",
+        "## Current\n- a\n- b\n- edited\n",
+    )
+    .await;
+    let w = |path: &str, base: &str, new: &str| FamilyWrite {
+        req: EditRequest {
+            path: path.to_owned(),
+            content: new.to_owned(),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: true,
+            actor: DREAM_ACTOR.to_owned(),
+            source: None,
+        },
+        base_sha256: sha256_str_hex(base),
+        new_sha256: sha256_str_hex(new),
+    };
+    let res = svc
+        .write_family_v2(
+            vec![
+                w("projects/goat2/part-2.md", "", "## Current\n- b\n"),
+                w("projects/goat2.md", &main_base, "## Current\n- a\n"),
+            ],
+            dream_commit_write_options(),
+        )
+        .await;
+    assert!(matches!(res, Err(MemoryError::Conflict { .. })), "{res:?}");
+    assert!(
+        read(&svc, "projects/goat2/part-2.md").await.is_none(),
+        "receiver written"
+    );
+    assert!(
+        read(&svc, "projects/goat2.md")
+            .await
+            .unwrap()
+            .contains("edited")
+    );
+}
+
+#[tokio::test]
+async fn a_skipped_page_keeps_its_expired_episodic_shard() {
+    let (_dir, svc) = open().await;
+    // A page that cannot take one more claim (64 KiB cap) and whose family is single-page (a
+    // foreign section on its part), so the commit fails and the entry stays unconsumed.
+    let mut big = String::from("---\nkind: project\ntitle: big\n---\n\nNotes.\n");
+    while big.len() < 65_430 {
+        big.push_str("Prose line that keeps the page near its byte cap for this test.\n");
+    }
+    big.push_str("\n## Current\n- seed\n");
+    write(&svc, "projects/big.md", &big).await;
+    write(
+        &svc,
+        "projects/big/part-2.md",
+        "## Current\n- x\n\n## Notes\n- foreign\n",
+    )
+    .await;
+    let bullet = "relayqq port: 4242 is reserved for the big project relay";
+    episodic(
+        &svc,
+        "2026-01-02",
+        &format!(
+            "## 10:00 UTC · project:big\n{}",
+            user_entry("01JE9A0000000000000000000B", "2026-01-02", bullet)
+        ),
+    );
+    let res = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            dry_run: false,
+            force: true,
+            require_l1_approval: false,
+            episodic_retention: MemoryEpisodicRetention::Days30,
+            ..TransactionalDreamOptions::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        res.report
+            .conflicts
+            .iter()
+            .any(|c| c.path == "projects/big.md"),
+        "{:?}",
+        res.report.conflicts
+    );
+    let shard =
+        fs::read_to_string(svc.memory_root().join("episodic/2026-01-02/home-mac.md")).unwrap();
+    assert!(shard.contains(bullet), "unconsumed entry pruned: {shard}");
+}
+
+#[test]
+fn merging_drops_only_exact_crash_copies() {
+    let main = "---\ntitle: p\n---\n\n## Current\n<!-- fact:a observed:2026-01-01 src:user -->\n- Same words.\n";
+    let part = "---\ntitle: p (part 2)\nparent: projects/p.md\n---\n\nContinued from: [p](../p.md)\n\n## Current\n<!-- fact:b observed:2026-02-02 src:assistant -->\n- Same words.\n<!-- fact:a observed:2026-01-01 src:user -->\n- Same words.\n";
+    let fam = PageFamily::from_files(
+        "projects/p.md",
+        vec![
+            file("projects/p.md", None, main),
+            file("projects/p/part-2.md", Some(FamilyMember::Part(2)), part),
+        ],
+    );
+    let merged = fam.merged_base();
+    assert_eq!(
+        merged
+            .matches("fact:b observed:2026-02-02 src:assistant")
+            .count(),
+        1,
+        "{merged}"
+    );
+    assert_eq!(
+        merged
+            .matches("fact:a observed:2026-01-01 src:user")
+            .count(),
+        1,
+        "{merged}"
+    );
+    assert_eq!(merged.matches("- Same words.").count(), 2, "{merged}");
+}

@@ -28,23 +28,29 @@ updating unchanged.
 - **Page families** (`crates/goat2-memory/src/parts.rs`): `<dir>/<stem>/part-<n>.md` (n >= 2) and
   `<dir>/<stem>/history.md` for projects, machines, companies, concepts, agent, people and sites.
   Members inherit their parent's kind and sync flag (`projects/local-*` members stay local), are
-  listed, searched, snapshotted, scrubbed by forget (a page-scoped selector reaches all members; a
-  whole-page forget removes them) and written through the normal store, so history and revert
-  record them. `threads/` never has members: `classify_path` refuses `threads/<id>/...`, and
+  listed, searched, snapshotted, scrubbed by forget (a page-scoped sentence/id/source selector
+  reaches all members, also when a delayed remote Put of a member arrives; a whole-path forget stays
+  exact-path, so each member keeps its own causal HLC check) and written through the normal store,
+  so history and revert record them; reverting any member of a run reverts the whole family.
+  `threads/` never has members: `classify_path` refuses `threads/<id>/...`, and
   `access.rs` already refuses every nested path of another thread.
 - **Consolidation** (`dream/page_family.rs`): the family is merged into one virtual page (part
-  claims into `## Current`, older history first, duplicates dropped), consolidated and gated by the
+  claims into `## Current`, older history first; only exact crash copies, same comment and same
+  bullet, are dropped), consolidated and gated by the
   unchanged claim-level gate as one page, then split: claims stay in the file that held them, new
   claims fill main up to 6,000 chars, then the last part or a new one (a first split fills main in
-  order); main keeps the latest 10 history entries, older ones go to the history page. A self-check
+  order); main keeps the latest 10 history entries, older ones go to the history page (up to 48 KiB
+  of entries; beyond that they stay on main instead of failing writes). A self-check
   refuses any layout that drops a line. A member with a hand-written section (or prose before
   `## Current`) makes the family single-page, as before.
 - **Commit safety**: members commit in an order where every file receiving lines precedes the file
-  losing them (history page, then parts before main on a first split, main before parts otherwise).
-  Stage 3 and stage 4 skip a whole family on any gate, SHA or write failure; the commit and crash
-  recovery stop a family at its first failing member (manifest entries carry `family` and
-  `allowShrink`, `serde(default)` for old manifests). Any prefix leaves duplicates at worst, which
-  the next merge drops; the main path stays skipped so the entries are retried.
+  losing them (history page, then parts before main on a first split, main before parts otherwise),
+  through `MemoryService::write_family_v2`: one store-locked call checks every member's hash before
+  the first write (no sync apply, edit, forget or revert can land between members) and stops at the
+  first write error. Crash recovery rolls a family forward through the same call (manifest entries
+  carry `family` and `allowShrink`, `serde(default)` for old manifests). Any prefix leaves exact
+  duplicates at worst, which the next merge drops; the main path stays skipped so the entries are
+  retried, and episodic retention prunes nothing in a run that left any entry unconsumed.
 - **Search** (`crates/goat2-memory/src/search_meta.rs`): frontmatter `title`, `aliases`/`alias`,
   `tags`/`tag` (scalar, comma, flow or block lists) graded exact name 3.0x, all tokens in one name
   2.0x, tag 1.5x, one name token 1.3x (members half the extra). A metadata lane joins RRF (weight
@@ -59,6 +65,13 @@ updating unchanged.
   `a_hand_edited_part_still_consolidates_and_a_foreign_section_is_left_alone`;
   `tests/page_family_store.rs` (all 4, including `a_page_name_or_alias_ranks_its_semantic_page_first`
   and `members_inherit_kind_and_sync_and_threads_have_none`).
+- Terra round 1 on `89af09172b7`: REVISE, 5 P1 (whole-page forget causality, receiver edited
+  between member writes, member-filtered revert, lossy dedupe before the gate, retention pruning
+  skipped entries) and P2 (64 KiB history page). Fixed as described above; red without the fix and
+  green with it: `reverting_one_member_of_a_split_reverts_the_whole_family`,
+  `a_skipped_page_keeps_its_expired_episodic_shard`; new green:
+  `a_family_write_checks_every_member_before_writing_any`, `merging_drops_only_exact_crash_copies`,
+  the delayed member Put case in `forget_reaches_part_and_history_pages`.
 - New green: `an_interrupted_family_commit_heals_without_loss`,
   `access::tests::nested_thread_paths_never_reach_another_threads_memory`, `parts`, `search_meta`
   and `topic_routing` unit tests. Four Phase 1 demotion tests now expect `concepts/inbox.md`.

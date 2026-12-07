@@ -39,7 +39,7 @@ use uuid::Uuid;
 
 use super::boilerplate::{TurnOriginKind, is_mostly_boilerplate, strip_orchestration_boilerplate};
 use super::extract::{EpisodicProvenance, scan_for_secrets_and_pii};
-use super::service::MemoryService;
+use super::service::{FamilyWrite, FamilyWriteOutcome, MemoryService};
 
 #[cfg(test)]
 mod family_tests;
@@ -4176,61 +4176,49 @@ impl MemoryDreamEngine {
                 StagingState::Committing => {
                     // Enforce dependency order: topic pages first, L1 last.
                     manifest.entries.sort_by_key(|e| e.is_l1);
-                    let mut stopped_families: BTreeSet<String> = BTreeSet::new();
-                    for entry in &manifest.entries {
-                        if entry
-                            .family
-                            .as_ref()
-                            .is_some_and(|f| stopped_families.contains(f))
-                        {
-                            continue;
-                        }
-                        let mut stop_family = || {
-                            if let Some(f) = &entry.family {
-                                stopped_families.insert(f.clone());
+                    // A family rolls forward through one store-locked call: members already at
+                    // their new hash are skipped, any member edited since the crash stops the whole
+                    // family before a write, and a missing staged file ends it at that member.
+                    let mut i = 0;
+                    while i < manifest.entries.len() {
+                        let end = match &manifest.entries[i].family {
+                            Some(root) => {
+                                i + manifest.entries[i..]
+                                    .iter()
+                                    .take_while(|e| e.family.as_ref() == Some(root))
+                                    .count()
                             }
+                            None => i + 1,
                         };
-                        let staged_abs = dir_path.join(&entry.staged_rel);
-                        let Ok(staged_content) = fs::read_to_string(&staged_abs) else {
-                            stop_family();
-                            continue;
-                        };
-                        let current_doc = match service.read_file(entry.path.clone(), false).await {
-                            Ok(d) => Some(d),
-                            Err(MemoryError::NotFound { .. }) => None,
-                            Err(_) => {
-                                stop_family();
-                                continue;
-                            }
-                        };
-                        let current_sha = current_doc
-                            .as_ref()
-                            .map(|d| sha256_str_hex(&d.content))
-                            .unwrap_or_else(|| sha256_str_hex(""));
-                        if current_sha == entry.new_sha256 {
-                            continue; // Already committed before crash.
+                        let group = &manifest.entries[i..end];
+                        i = end;
+                        let mut writes = Vec::with_capacity(group.len());
+                        for entry in group {
+                            let staged_abs = dir_path.join(&entry.staged_rel);
+                            let Ok(staged_content) = fs::read_to_string(&staged_abs) else {
+                                break;
+                            };
+                            writes.push(FamilyWrite {
+                                req: EditRequest {
+                                    path: entry.path.clone(),
+                                    content: staged_content,
+                                    base_revision: None,
+                                    require_base_if_exists: false,
+                                    allow_shrink: entry.allow_shrink,
+                                    actor: DREAM_ACTOR.to_owned(),
+                                    source: Some(format!("dream-recovery:{}", manifest.run_id)),
+                                },
+                                base_sha256: entry.base_sha256.clone(),
+                                new_sha256: entry.new_sha256.clone(),
+                            });
                         }
-                        if current_sha != entry.base_sha256 {
-                            stop_family();
-                            continue; // User edited file since crash; do not overwrite.
-                        }
-                        let req = EditRequest {
-                            path: entry.path.clone(),
-                            content: staged_content,
-                            base_revision: current_doc.map(|d| d.revision),
-                            require_base_if_exists: false,
-                            allow_shrink: entry.allow_shrink,
-                            actor: DREAM_ACTOR.to_owned(),
-                            source: Some(format!("dream-recovery:{}", manifest.run_id)),
-                        };
-                        if service
-                            .write_file_v2(req, dream_commit_write_options())
-                            .await
-                            .is_err()
-                        {
-                            stop_family();
+                        if !writes.is_empty() {
+                            let _ = service
+                                .write_family_v2(writes, dream_commit_write_options())
+                                .await;
                         }
                     }
+
                     let _ = fs::remove_dir_all(&dir_path);
                     summary.rolled_forward_runs.push(manifest.run_id);
                 }
@@ -5109,111 +5097,116 @@ impl MemoryDreamEngine {
 
         let mut file_changes = Vec::new();
         let mut facts_written: u32 = 0;
-        // A family stops at its first member that cannot be written; later members (which only
-        // lose lines to earlier ones) are left alone, so a partial family holds duplicates at
-        // worst and the main path stays skipped for a retry.
-        let mut stopped_families: BTreeSet<String> = BTreeSet::new();
-
-        for plan in &gated_plans {
-            if let Some(root) = &plan.family
-                && stopped_families.contains(root)
-            {
-                skipped_paths.insert(plan.path.clone());
-                continue;
-            }
-            let mut stop_family = |skipped: &mut BTreeSet<String>| {
-                if let Some(root) = &plan.family {
-                    stopped_families.insert(root.clone());
-                    skipped.insert(root.clone());
+        // Each topic page family (a lone topic page is a family of one) commits through one
+        // store-locked call that re-checks every member's hash first, so no sync, edit or forget can
+        // land between members; a family stops at its first failed member, whose later members
+        // only lose lines to earlier ones, and its main path stays skipped for a retry.
+        let mut idx = 0;
+        while idx < gated_plans.len() {
+            let end = match &gated_plans[idx].family {
+                Some(root) => {
+                    idx + gated_plans[idx..]
+                        .iter()
+                        .take_while(|p| p.family.as_ref() == Some(root))
+                        .count()
                 }
+                None => idx + 1,
             };
-            // Re-check SHA-256 right before commit to guard against race with active editor.
-            let live_doc = match service.read_file(plan.path.clone(), false).await {
-                Ok(doc) => Some(doc),
-                Err(MemoryError::NotFound { .. }) => None,
-                Err(e) => return Err(e),
-            };
-            let live_sha = live_doc
-                .as_ref()
-                .map(|d| sha256_str_hex(&d.content))
-                .unwrap_or_else(|| sha256_str_hex(""));
-            if live_sha != plan.base_sha256 {
-                skipped_paths.insert(plan.path.clone());
-                stop_family(&mut skipped_paths);
-                conflicts.push(MemoryDreamConflict {
-                    path: plan.path.clone(),
-                    kind: MemoryDreamConflictKind::Contradiction,
-                    existing_fact: String::new(),
-                    candidate_fact: String::new(),
-                    source_turn_id: None,
-                    resolution: "skipped_concurrent_user_edit".to_owned(),
-                });
-                continue;
-            }
-
-            // One `Dreaming` run for the whole commit is recorded by the service; each file pins
+            let group = &gated_plans[idx..end];
+            idx = end;
+            // One Dreaming run for the whole commit is recorded by the service; each file pins
             // its pre- and after-image so 1-click revert can reverse-merge it later.
-            let edit_res = service
-                .write_file_v2(
-                    EditRequest {
+            let writes: Vec<FamilyWrite> = group
+                .iter()
+                .map(|plan| FamilyWrite {
+                    req: EditRequest {
                         path: plan.path.clone(),
                         content: plan.new_content.clone(),
-                        base_revision: live_doc.map(|d| d.revision),
+                        base_revision: None,
                         require_base_if_exists: false,
                         allow_shrink: plan.allow_shrink,
                         actor: DREAM_ACTOR.to_owned(),
                         source: Some(format!("dream:{run_id}")),
                     },
-                    dream_commit_write_options(),
-                )
+                    base_sha256: plan.base_sha256.clone(),
+                    new_sha256: sha256_str_hex(&plan.new_content),
+                })
+                .collect();
+            let concurrent_edit = |path: &str| MemoryDreamConflict {
+                path: path.to_owned(),
+                kind: MemoryDreamConflictKind::Contradiction,
+                existing_fact: String::new(),
+                candidate_fact: String::new(),
+                source_turn_id: None,
+                resolution: "skipped_concurrent_user_edit".to_owned(),
+            };
+            let results = match service
+                .write_family_v2(writes, dream_commit_write_options())
                 .await
-                .map(|(res, _)| res);
-
-            match edit_res {
-                Ok(res) => {
-                    facts_written = facts_written.saturating_add(plan.facts_added);
-                    file_changes.push(DreamRunFileChange {
-                        path: plan.path.clone(),
-                        before_content: plan.base_content.clone(),
-                        after_content: plan.new_content.clone(),
-                        before_revision: plan.base_revision.clone(),
-                        after_revision: Some(res.revision),
-                        unified_diff: build_simple_unified_diff(
-                            &plan.path,
-                            &plan.base_content,
-                            &plan.new_content,
-                        ),
-                        facts_added: plan.facts_added,
-                        facts_moved_to_history: plan.facts_moved_to_history,
-                        facts_removed: 0,
-                    });
-                }
+            {
+                Ok(results) => results,
                 Err(MemoryError::Conflict { .. }) => {
-                    skipped_paths.insert(plan.path.clone());
-                    stop_family(&mut skipped_paths);
-                    conflicts.push(MemoryDreamConflict {
-                        path: plan.path.clone(),
-                        kind: MemoryDreamConflictKind::Contradiction,
-                        existing_fact: String::new(),
-                        candidate_fact: String::new(),
-                        source_turn_id: None,
-                        resolution: "skipped_concurrent_user_edit".to_owned(),
-                    });
+                    for plan in group {
+                        skipped_paths.insert(plan.path.clone());
+                    }
+                    if let Some(root) = &group[0].family {
+                        skipped_paths.insert(root.clone());
+                    }
+                    conflicts.push(concurrent_edit(&group[0].path));
+                    continue;
                 }
-                Err(err) if is_fatal_store_error(&err) => return Err(err),
-                Err(err) => {
-                    facts_rejected = facts_rejected.saturating_add(1);
-                    skipped_paths.insert(plan.path.clone());
-                    stop_family(&mut skipped_paths);
-                    conflicts.push(MemoryDreamConflict {
-                        path: plan.path.clone(),
-                        kind: MemoryDreamConflictKind::UnverifiedClaim,
-                        existing_fact: String::new(),
-                        candidate_fact: String::new(),
-                        source_turn_id: None,
-                        resolution: format!("skipped_write_error:{err}"),
-                    });
+                Err(e) => return Err(e),
+            };
+            let mut results = results.into_iter();
+            let mut stopped = false;
+            for plan in group {
+                match results.next() {
+                    Some(Ok(FamilyWriteOutcome::Written(res))) => {
+                        facts_written = facts_written.saturating_add(plan.facts_added);
+                        file_changes.push(DreamRunFileChange {
+                            path: plan.path.clone(),
+                            before_content: plan.base_content.clone(),
+                            after_content: plan.new_content.clone(),
+                            before_revision: plan.base_revision.clone(),
+                            after_revision: Some(res.revision),
+                            unified_diff: build_simple_unified_diff(
+                                &plan.path,
+                                &plan.base_content,
+                                &plan.new_content,
+                            ),
+                            facts_added: plan.facts_added,
+                            facts_moved_to_history: plan.facts_moved_to_history,
+                            facts_removed: 0,
+                        });
+                    }
+                    Some(Ok(FamilyWriteOutcome::AlreadyWritten)) => {}
+                    Some(Err(MemoryError::Conflict { .. })) => {
+                        stopped = true;
+                        skipped_paths.insert(plan.path.clone());
+                        conflicts.push(concurrent_edit(&plan.path));
+                    }
+                    Some(Err(err)) if is_fatal_store_error(&err) => return Err(err),
+                    Some(Err(err)) => {
+                        stopped = true;
+                        facts_rejected = facts_rejected.saturating_add(1);
+                        skipped_paths.insert(plan.path.clone());
+                        conflicts.push(MemoryDreamConflict {
+                            path: plan.path.clone(),
+                            kind: MemoryDreamConflictKind::UnverifiedClaim,
+                            existing_fact: String::new(),
+                            candidate_fact: String::new(),
+                            source_turn_id: None,
+                            resolution: format!("skipped_write_error:{err}"),
+                        });
+                    }
+                    None => {
+                        stopped = true;
+                        skipped_paths.insert(plan.path.clone());
+                    }
                 }
+            }
+            if stopped && let Some(root) = &group[0].family {
+                skipped_paths.insert(root.clone());
             }
         }
 
@@ -5290,15 +5283,17 @@ impl MemoryDreamEngine {
         // Apply episodic retention pruning (`Never | 30d | 90d`), preserving provenance stub,
         // emitting deletion tombstones into `forgotten.jsonl` + Pen 2 `sync_db`, and suppressing
         // watcher self-echo on the pruned shards.
-        // Deferred entries remain in their shards until the next run has retried them.
-        let pruned_episodic_shards = if deferred_contradictions == 0 {
-            service
-                .prune_expired_episodic(opts.episodic_retention, now)
-                .await?
-                .pruned_shards
-        } else {
-            0
-        };
+        // Deferred entries, and entries whose target page or family was skipped, remain in their
+        // shards until a later run has consumed them.
+        let pruned_episodic_shards =
+            if deferred_contradictions == 0 && consumed_count == entries.len() {
+                service
+                    .prune_expired_episodic(opts.episodic_retention, now)
+                    .await?
+                    .pruned_shards
+            } else {
+                0
+            };
 
         let report = MemoryDreamReport {
             run_id,

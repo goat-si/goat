@@ -786,11 +786,7 @@ pub fn purge_files_and_history_with_bot_scope(
                 if !is_conflict && preserve_canonical_path == Some(rel_path.as_str()) {
                     continue;
                 }
-                // Forgetting a whole page also forgets its part and history pages.
                 let path_match = rel_path == *tp
-                    || (!is_conflict
-                        && crate::parts::parse_member_path(&rel_path).is_some()
-                        && crate::parts::page_family_root(&rel_path) == *tp)
                     || (is_conflict
                         && conflict_target_slug(&rel_path) == Some(path_to_slug(tp).as_str()));
                 if path_match {
@@ -1234,10 +1230,7 @@ fn normalize_ws(s: &str) -> String {
 pub fn op_matches_tombstone(path: &str, body: Option<&str>, tombstone: &ForgetTombstone) -> bool {
     if tombstone.is_whole_path_tombstone() {
         if let Some(tp) = &tombstone.path {
-            return path == tp
-                || (crate::parts::parse_member_path(path).is_some()
-                    && crate::parts::page_family_root(path) == *tp)
-                || conflict_target_slug(path) == Some(path_to_slug(tp).as_str());
+            return path == tp || conflict_target_slug(path) == Some(path_to_slug(tp).as_str());
         }
         return false;
     }

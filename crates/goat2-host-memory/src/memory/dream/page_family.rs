@@ -21,8 +21,8 @@ use goat2_memory::forget::ForgetTombstone;
 use goat2_memory::parts::{FamilyMember, list_family_members, member_page_path, same_page_family};
 
 use super::{
-    CurrentItem, ParsedTopicSections, is_bullet_line, normalize_for_dedup, parse_topic_sections,
-    render_current_item, render_topic_page, strip_bullet_prefix,
+    CurrentItem, ParsedTopicSections, is_bullet_line, parse_topic_sections, render_current_item,
+    render_topic_page,
 };
 use crate::memory::service::MemoryService;
 
@@ -30,6 +30,9 @@ use crate::memory::service::MemoryService;
 pub(super) const PAGE_CURRENT_BUDGET_CHARS: usize = 6_000;
 /// History entries kept on the main page; older ones live on the history page.
 pub(super) const MAIN_HISTORY_ENTRIES: usize = 10;
+/// Bytes of entries the history page takes (below the 64 KiB page cap). Once full, older entries
+/// stay on the main page instead of failing every later write of the family.
+pub(super) const HISTORY_PAGE_BUDGET_BYTES: usize = 48 * 1024;
 
 const CONTINUED_IN: &str = "Continued in: [part ";
 const CONTINUED_FROM: &str = "Continued from: [";
@@ -164,32 +167,51 @@ fn entry_key(entry: &[String]) -> String {
         .join("\n")
 }
 
-fn claim_norm_of(line: &str) -> Option<String> {
-    is_bullet_line(line)
-        .then(|| normalize_for_dedup(strip_bullet_prefix(line.trim())))
-        .filter(|n| !n.is_empty())
-}
-
-/// Claim norms of a part's `## Current` lines.
-fn claim_norms(lines: &[String]) -> Vec<String> {
-    lines.iter().filter_map(|l| claim_norm_of(l)).collect()
-}
-
-/// Appends `lines` (part `## Current` lines) to `out`, skipping claims already in `seen` with
-/// their attached `<!-- fact -->` comment.
-fn push_dedup_current(lines: &[String], seen: &mut BTreeSet<String>, out: &mut Vec<String>) {
+/// Splits `## Current` lines into blocks; a claim block (an optional `<!-- -->` comment plus its
+/// bullet) carries its exact key (trimmed lines), any other line is a block without a key.
+fn current_blocks(lines: &[String]) -> Vec<(&[String], Option<String>)> {
+    let mut out = Vec::new();
     let mut i = 0;
     while i < lines.len() {
         let t = lines[i].trim();
         let is_comment = t.starts_with("<!--") && t.ends_with("-->");
-        let (block, norm) = if is_comment && lines.get(i + 1).is_some_and(|n| is_bullet_line(n)) {
-            (&lines[i..i + 2], claim_norm_of(&lines[i + 1]))
+        let block = if is_comment && lines.get(i + 1).is_some_and(|n| is_bullet_line(n)) {
+            &lines[i..i + 2]
         } else {
-            (&lines[i..i + 1], claim_norm_of(&lines[i]))
+            &lines[i..i + 1]
         };
         i += block.len();
-        if let Some(n) = norm
-            && !seen.insert(n)
+        let is_claim = block.last().is_some_and(|l| is_bullet_line(l));
+        out.push((block, is_claim.then(|| entry_key(block))));
+    }
+    out
+}
+
+/// Exact key of a parsed `## Current` claim (its comment and bullet lines, trimmed).
+fn item_key(item: &CurrentItem, today: &str) -> String {
+    let mut s = String::new();
+    render_current_item(&mut s, item, today);
+    let lines: Vec<String> = s.lines().map(str::to_owned).collect();
+    entry_key(&lines)
+}
+
+/// Exact keys of a page's `## Current` claims.
+fn page_claim_keys(content: &str) -> BTreeSet<String> {
+    parse_topic_sections(content)
+        .current_items
+        .iter()
+        .filter(|i| matches!(i, CurrentItem::Claim(_)))
+        .map(|i| item_key(i, ""))
+        .collect()
+}
+
+/// Appends `lines` (part `## Current` lines) to `out`, dropping only exact copies of a claim
+/// already seen (same comment and same bullet): the duplicates an interrupted family commit
+/// leaves. Claims that merely read alike keep their own metadata.
+fn push_dedup_current(lines: &[String], seen: &mut BTreeSet<String>, out: &mut Vec<String>) {
+    for (block, key) in current_blocks(lines) {
+        if let Some(k) = key
+            && !seen.insert(k)
         {
             continue;
         }
@@ -308,11 +330,7 @@ impl PageFamily {
         let mut part_current = Vec::new();
         let mut older_history: Vec<String> = Vec::new();
         let mut part_history: Vec<String> = Vec::new();
-        let mut seen: BTreeSet<String> = parse_topic_sections(main)
-            .current_claims
-            .iter()
-            .map(|c| normalize_for_dedup(&c.text))
-            .collect();
+        let mut seen = page_claim_keys(main);
         for file in &self.files[1..] {
             let Some(body) = parse_member_body(&file.content) else {
                 continue;
@@ -410,17 +428,16 @@ impl PageFamily {
             if let (Some(FamilyMember::Part(n)), Some(body)) =
                 (f.member, parse_member_body(&f.content))
             {
-                for norm in claim_norms(&body.current) {
+                for key in current_blocks(&body.current)
+                    .into_iter()
+                    .filter_map(|(_, k)| k)
+                {
                     parts_with_claims = true;
-                    origin.entry(norm).or_insert(n);
+                    origin.entry(key).or_insert(n);
                 }
             }
         }
-        let main_claims: BTreeSet<String> = parse_topic_sections(&main_file.content)
-            .current_claims
-            .iter()
-            .map(|c| normalize_for_dedup(&c.text))
-            .collect();
+        let main_claims = page_claim_keys(&main_file.content);
         let first_split = !parts_with_claims;
 
         let rendered = |item: &CurrentItem| {
@@ -443,12 +460,12 @@ impl PageFamily {
                     assign[i] = Some(0);
                     main_chars += rendered(item);
                 }
-                CurrentItem::Claim(c) if !first_split => {
-                    let norm = normalize_for_dedup(&c.text);
-                    if let Some(&n) = origin.get(&norm) {
+                CurrentItem::Claim(_) if !first_split => {
+                    let key = item_key(item, today);
+                    if let Some(&n) = origin.get(&key) {
                         assign[i] = Some(n);
                         *part_chars.entry(n).or_insert(0) += rendered(item);
-                    } else if main_claims.contains(&norm) {
+                    } else if main_claims.contains(&key) {
                         assign[i] = Some(0);
                         main_chars += rendered(item);
                     }
@@ -492,15 +509,23 @@ impl PageFamily {
             .filter(|e| !page_keys.contains(&entry_key(e)))
             .count();
         let mut to_page = candidates.saturating_sub(MAIN_HISTORY_ENTRIES);
+        let entry_bytes = |e: &Vec<String>| e.iter().map(|l| l.len() + 1).sum::<usize>();
+        let mut page_bytes: usize = entries
+            .iter()
+            .filter(|e| page_keys.contains(&entry_key(e)))
+            .map(entry_bytes)
+            .sum();
         let mut main_history = Vec::new();
         let mut page_history = Vec::new();
         for e in entries {
             if page_keys.contains(&entry_key(&e)) {
                 page_history.push(e);
-            } else if to_page > 0 {
+            } else if to_page > 0 && page_bytes + entry_bytes(&e) <= HISTORY_PAGE_BUDGET_BYTES {
                 to_page -= 1;
+                page_bytes += entry_bytes(&e);
                 page_history.push(e);
             } else {
+                to_page = 0;
                 main_history.push(e);
             }
         }
