@@ -90,6 +90,12 @@ pub(crate) async fn execute_peer_panel_frame(
         client_request_id, ..
     } = &mut *frame
     {
+        if client_request_id.trim().is_empty() {
+            return Err(command_error(
+                Reason::InvalidRequest,
+                "clientRequestId is required",
+            ));
+        }
         *client_request_id = peer_scoped_request_id(peer_node_id, client_request_id);
     }
     let thread_id = panel_thread_id(&frame).cloned().ok_or_else(|| {

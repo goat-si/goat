@@ -130,6 +130,13 @@ Plan: terra (gpt-6.1-terra, xhigh) round 1 PASS WITH FIXES: P1 peer-scoped recei
 must not emit the options flag (design 5, tested); P2 dirty reuse wording (Safety, corrected); P2 disk before fetch
 (design 6); P2 mode-bound retry and loading vs unsupported (design 7, tested).
 
+Implementation: terra round 2 (same reviewer, continued) PASS WITH FIXES, no P0/P1. Fixed now: an empty peer
+`clientRequestId` is refused before hashing; only an explicit `remote_outdated` turns Worktree off (a transient
+`not_available` takes the general path). Fix forward (P2/P3): reserve the `peer-panel-` prefix against local
+clientRequestIds (a local client could only collide with a key it computes from a peer's node id and id); receipt tests
+for a second peer, owner restart and lost reply; a test that an older origin decodes a newer owner's options reply
+(owners never emit the field, by construction); a forced critical-disk case in `checkout_worktree`.
+
 ## Out of scope
 
 - Running the project's setup script in the PR worktree (also not done locally; docs/lanes/pr_host_methods.md:50).

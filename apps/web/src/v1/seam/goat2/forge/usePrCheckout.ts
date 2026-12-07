@@ -27,8 +27,9 @@ export function usePrCheckout(client: HostClient | null, port: ForgePort, key: s
     const unknown = error?.code === "unknown_outcome" || error?.reason === "unknown_outcome";
     if (unknown && phase === "checkout") invalidateWorkspace();
     const unavailable = !!machine && ["remote_outdated", "remote_unsupported", "unsupported", "not_available"].some((value) => error?.reason === value || error?.code === value);
-    // An owner that cannot prepare a worktree (updated or downgraded since the dialog opened) loses only that option.
-    if (unavailable && phase === "checkout" && mode === "worktree") {
+    // Only the host's explicit capability refusal (the owner cannot prepare worktrees) turns the option off; a
+    // transient unavailability takes the general path below.
+    if (!!machine && phase === "checkout" && mode === "worktree" && (error?.reason === "remote_outdated" || error?.code === "remote_outdated")) {
       update((state) => ({ ...state, pending: false, worktreeUnavailable: true, mode: null, message: t("pullRequestPanel.checkoutUnavailableOnMachine", { machine: machine?.name || machine?.nodeId || "" }) }));
       return;
     }
