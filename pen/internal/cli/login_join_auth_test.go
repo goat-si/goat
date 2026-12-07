@@ -38,6 +38,7 @@ func entitlementRelay(t *testing.T, pub ed25519.PublicKey, clientDelay time.Dura
 	rs.Relay.Entitlements = &relayserver.EntitlementVerifier{Keys: map[string]ed25519.PublicKey{"k1": pub}, Issuer: joinAuthIssuer}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if clientDelay > 0 && strings.HasPrefix(r.URL.Path, "/v1/client/") {
+			// discipline-allow: test-fixed-sleep server-side latency injection that orders the relay path race; no result is read after it
 			time.Sleep(clientDelay)
 		}
 		rs.Relay.ServeHTTP(w, r)
