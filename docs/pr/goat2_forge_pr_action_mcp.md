@@ -11,7 +11,9 @@ Every action goes through the same host write path as the PR panel (`ForgeHost::
 - **Contract:** `PullRequestActionMcpInput` / `PullRequestActionMcpResult` in goat2-contracts (codegen blessed). The catalog's `inputSchema` is generated from it, and the agent instructions list the path.
 - **Docs:** design `docs/design/forge-pr-action.md`, plan-reviewed by terra xhigh over two rounds, every P1 fixed or rebutted. Devlog `docs/design/devlog/2026-12-07-forge-pr-action.md`, plus PROVENANCE rows.
 
-Stacked on goat2_forge_rerun_headsha_fix (65e2ca1bff), the standalone fix for #4156's panel re-run, which the host refused before dispatch. It lands first. The contract adapts GOAT 1 `packages/contracts/src/agentSurface/entries/pull_request_writes.ts` @ 916b5ccc1b2. T3 Code and Orca have no agent-facing PR write tool, so no code is copied from them; no T3 or Orca source SHA is pinned.
+The #4156 panel re-run fix this relies on landed separately as #4206. The contract adapts GOAT 1 `packages/contracts/src/agentSurface/entries/pull_request_writes.ts` @ 916b5ccc1b2. T3 Code and Orca have no agent-facing PR write tool, so no code is copied from them; no T3 or Orca source SHA is pinned.
+
+Review: terra xhigh plan review over two rounds, with all P1s fixed or rebutted. The code review passed in round 1 with no P0 or P1. Its two P2s go to fix-forward (devlog): a re-run head moved between the two reads is reported as the wrong precondition, and no router-level keyed-replay test exists yet.
 
 ## Verification
 
@@ -32,6 +34,8 @@ Stacked on goat2_forge_rerun_headsha_fix (65e2ca1bff), the standalone fix for #4
 - `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated` then `--test roundtrip`: 43 passed.
 - `cargo test -p goat2-host-forge --lib`: 306 passed. The re-run fix test fails without the fix.
 - No test writes to a real GitHub, GitLab, Azure or Gitea repository.
+- Pre-existing on origin/goat2, not touched here: `core::instructions::tests::every_section_fits_one_codex_instruction_entry` (Inline Live Visuals 4049 bytes) and `mcp::control_extended::tests::settings_schema_matches_host_settings_and_control_allowlist` (`lanConnections`).
+- NOT RUN: `pnpm -r typecheck` / `pnpm check:ratchets` (no node_modules on this VM; generated TS is codegen output, checked by `goat2-contracts --test generated`), `cargo clippy`, `cargo test --workspace`.
 
 ## Checklist
 

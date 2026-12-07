@@ -1,6 +1,6 @@
 # 2026-12-07 forge L1: `pull_request.action` (agents change pull request state)
 
-Branch goat2_forge_pr_action_mcp, on goat2_forge_rerun_headsha_fix (65e2ca1bff, itself on origin/goat2 961aeda384).
+Branch goat2_forge_pr_action_mcp, on origin/goat2 766c8ed7d4 (the re-run fix landed first as #4206, 51c3b6e107).
 Design: [forge-pr-action.md](../forge-pr-action.md). Benchmark: [forge-benchmark.md](../forge-benchmark.md).
 
 ## Conclusion
@@ -19,7 +19,7 @@ was copied from them; the contract adapts GOAT 1's write tools (`packages/v1/con
 
 A live bug from #4156 was found on the way: host `authorize()` refused `headSha` on `rerun-failed-checks`, which
 the panel and the helper require, so every panel re-run was refused before dispatch. Shipped alone as
-goat2_forge_rerun_headsha_fix (65e2ca1bff) through lane F.
+goat2_forge_rerun_headsha_fix through lane F, landed as #4206 (51c3b6e107).
 
 ## Plan review (terra xhigh, two rounds)
 
@@ -29,6 +29,17 @@ goat2_forge_rerun_headsha_fix (65e2ca1bff) through lane F.
   action (fixed in guide).
 - R2 FAIL: P1 the gate and handler could resolve different PRs through a relinked thread (fixed: merge and close
   must name url or repository+number; the handler re-parses the same arguments and refuses a mismatch).
+
+## Code review (terra xhigh, round 1: PASS, no P0/P1)
+
+Fix forward (P2):
+
+- A re-run whose head moves between the host's fresh read and the helper's own read is refused correctly but
+  reported as "item does not belong to this request" (helper `WritePreconditionError`,
+  `apps/forge-helper/src/drivers/github.ts` rerun path, mapped in `pr_writes.rs`), not `head_changed`. Needs a
+  distinct helper precondition for a moved head (lane F's helper).
+- The handler tests call the gate and handler directly; a router-level test (key store + fake forge) should prove
+  that retrying an `unknown_outcome` key dispatches nothing more and that approval happens before reservation.
 
 ## Evidence
 
@@ -45,6 +56,10 @@ goat2_forge_rerun_headsha_fix (65e2ca1bff) through lane F.
 
 ## Did not improve / open
 
+- Pre-existing failures on origin/goat2 (reproduced with this branch's `instructions.rs` reverted):
+  `core::instructions::tests::every_section_fits_one_codex_instruction_entry` (Inline Live Visuals section is
+  4049 bytes) and `mcp::control_extended::tests::settings_schema_matches_host_settings_and_control_allowlist`
+  (`lanConnections` missing from SETTINGS_SCHEMA). Not caused or fixed here.
 - No UI change: the web tool presentation already names `goat_pull_request_action`.
 - Auto-merge, update-branch, delete-branch, revert, approve-workflows, inline review comments and stacks stay
   panel-only; each is one enum row when wanted.
