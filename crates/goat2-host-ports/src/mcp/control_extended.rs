@@ -371,7 +371,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 36] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 37] = [
     // Agent-writable keys match control/settings.rs.
     SettingSchemaSpec {
         key: "computerUseEnabled",
@@ -564,6 +564,15 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 36] = [
         readable_by_agent: false,
         allowed_values: None,
         reason: Some("Machine sleep policy is person-only via CLI or settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "lanConnections",
+        value_type: "boolean",
+        description: "Whether other machines and phones may connect to this one directly on this network (off on Windows).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("Connections on this network are person-only via CLI or settings UI."),
     },
     SettingSchemaSpec {
         key: "automaticRuntimeUpdates",

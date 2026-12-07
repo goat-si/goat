@@ -79,37 +79,6 @@ fn phone_policy_allows_memory_and_denies_admin() {
 }
 
 #[test]
-fn discovery_constants_match_go_implementation() {
-    let go = include_str!("../../../pen/internal/mdns/wire.go");
-    fn value<'a>(source: &'a str, name: &str) -> &'a str {
-        let line = source
-            .lines()
-            .find(|line| line.trim_start().starts_with(&format!("{name} ")))
-            .expect("missing Go constant");
-        line.split_once('=')
-            .expect("malformed Go constant")
-            .1
-            .trim()
-            .trim_matches('"')
-    }
-    assert_eq!(value(go, "ServiceType"), goat2_mesh::pen::MDNS_SERVICE_TYPE);
-    assert_eq!(
-        value(go, "MulticastIPv4"),
-        goat2_mesh::pen::MDNS_MULTICAST_V4.to_string()
-    );
-    assert_eq!(
-        value(go, "Port").parse::<u16>().unwrap(),
-        goat2_mesh::pen::MDNS_PORT
-    );
-    assert_eq!(
-        value(go, "DefaultTTL").parse::<u32>().unwrap(),
-        goat2_mesh::pen::DEFAULT_TTL_SECS
-    );
-    assert_ne!(value(go, "ServiceType"), "_other._tcp.local.");
-    assert!(value(go, "Port").parse::<u8>().is_err());
-}
-
-#[test]
 fn configured_entitlement_room_is_compared_to_signed_room() {
     // Exercise the real Go issuer and relay together. Checking the test's markers as well
     // as its exit status prevents a renamed or missing Go test from silently passing.

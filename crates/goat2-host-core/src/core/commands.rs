@@ -8274,6 +8274,7 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             sidebar_auto_settle_on_merge,
             sidebar_auto_settle_keep_pull_requests,
             keep_awake_while_agents_work,
+            lan_connections,
             automatic_runtime_updates,
             automatic_server_updates,
             computer_use_enabled,
@@ -8398,6 +8399,10 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     // C5-35: a person's setting; this UI-socket frame is the only way to change it.
                     if let Some(on) = keep_awake_while_agents_work {
                         s.keep_awake_while_agents_work = on;
+                    }
+                    // docs/design/pen-lan-off.md: a person's setting; the Pen service applies it with direct.set.
+                    if let Some(on) = lan_connections {
+                        s.lan_connections = Some(on);
                     }
                     // S2/S3: person's settings; this UI-socket frame (and `goat2 settings`) set them.
                     if let Some(on) = automatic_runtime_updates {
@@ -11486,6 +11491,15 @@ impl WsHost for Host {
 
     fn serves_fleet_usage(&self) -> bool {
         true
+    }
+
+    fn lan_connections_status(&self) -> Option<goat2_contracts::LanConnectionsStatus> {
+        // Shown once the host drives Pen's switch (the split-feature switch, with the web half).
+        if !goat2_host_kit::lan_switch::HOST_DRIVES_SWITCH {
+            return None;
+        }
+        let setting = self.inner.settings.get().lan_connections;
+        Some(self.inner.lan.status(setting, std::time::Instant::now()))
     }
 
     fn current_providers(&self) -> crate::providers::ProviderList {

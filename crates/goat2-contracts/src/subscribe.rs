@@ -1460,6 +1460,16 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         keep_awake_while_agents_work: Option<bool>,
+        /// Sets [crate::HostSettings::lan_connections] (docs/design/pen-lan-off.md). Absent leaves it; null is
+        /// invalid. A person's setting: this frame is the only way to change it.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        lan_connections: Option<bool>,
         /// Sets [crate::HostSettings::automatic_runtime_updates]. Absent leaves it; null is invalid.
         /// A person's setting: this frame is the only way to change it.
         #[serde(
@@ -8873,6 +8883,11 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         keep_awake_while_agents_work: bool,
+        /// Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's
+        /// switch, as a host before this field sends; the UI shows the switch only when present.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        lan_connections: Option<crate::LanConnectionsStatus>,
         /// True when this host runs the real computer-use engine.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]

@@ -231,3 +231,20 @@ Newest at the bottom.
 - **Unified Settings IA (4 groups · 10 pages + `Fleet & Devices ↗`) & strict `720px` single-column layout.** Compresses 7 groups / 24 pages into 4 groups · 10 pages (`App`: `General`, `Appearance`, `Account`; `Agents`: `Providers`, `Bots & Channels`, `Skills & MCP`; `Workspace`: `Projects & Git`, `Memory & Storage`; `System`: `Computer Use`, `Security & System` + `Fleet & Devices ↗` jumping to the unified `Fleet` control center) with zero setting loss and permanent redirects for all legacy routes. Every Settings page renders in a `max-width: 720px` single-column vertical stack inside `<SettingsPageShell>` with `>` inner drill-down sub-settings (no horizontal 2-column splits inside Settings), universal `<- Back to [prev] (Esc)` return to `ui.returnContext`, and `?scopeMachine=` preservation across every cross-link.
 - **Live WYSIWYG Memory canvas.** `Memory & Storage` pairs a left folder-accordion file tree (`episodic / work / entities / playbooks / user / reference / routines` + root `MEMORY.md / USER.md / TAXONOMY.md`) with an open editorial TipTap 3 (`@tiptap/starter-kit`) Live WYSIWYG canvas (`Overview` + single `Edit`/`Done` pill), removing developer `B/I/</>/H2` formatting toolbars and `WYSIWYG | Markdown` mode toggles.
 - **Zero-lag hover, rendering stability & Phase 2 Mobile deferral.** List/rail/toolbar hover is 100% pure CSS `:hover` (`0ms` enter / `90ms` leave; zero `onMouseMove` React state) with unified `55ms` intent-delay resize handles. Live streaming enforces `RENDER-STABILITY-01/02` (stable markdown block keys across stream completion, no `opacity: 0` code-block replay, `min-h-[28px]` Thinking slot, 2-frame pin-to-end + `300ms` load-older guard on bot send). `apps/mobile` is intentionally untouched in Phase 1 and adopts the same tokens/IA in Phase 2 with `GOAT Dev iPhone` before/after simulator captures.
+## 2026-12-07
+
+- **Pen connections on this network are off until the person turns them on** (owner, 2026-12-07, lane R; plan
+  [docs/design/pen-lan-off.md](design/pen-lan-off.md)). (1) Pen's direct LAN listener and LAN discovery stay off until the
+  person turns on "Connections on this network" (Settings › Machines); Pen listens on loopback and reaches peers through
+  its relays. (2) One mDNS implementation: Pen's; the host's own sweep is removed. (3) Windows is relay only: no listener
+  beyond loopback and no mDNS, so Windows Defender Firewall never asks; outbound direct dials to other machines'
+  listeners stay allowed; a relay-less Windows host with a phone paired directly loses that phone until it signs in.
+  (4) Code join: works when the existing machine has the switch on, and the existing machine opens its listener while its
+  person has the Add a machine dialog open (a renewable lease, 10 minutes without renewal); never on Windows, whose
+  screen points to signing in on both machines; relay-based code join is a backlog item. (5) Migration, decided once on
+  the first start after the update from Pen's `lanAdvice`: a machine with a usable relay (an uplink reached up this run,
+  no deletion hold) gets the switch off and keeps working through the relay; a machine without one that something
+  reaches directly (another member, a paired phone, a live invite) keeps it on (macOS/Linux) and Settings says why; a
+  lone machine gets it off. Pen CONTRACT v1.12 (`direct.set`, `direct`, `lanAdvice`). Why: on 2026-12-07 every
+  machine checked listened on `*:47021`, and DESKTOP-7ITA50E held 4 and 5 dismissed-prompt Block rule pairs for
+  `goat2-pen.exe` and `goat2-host.exe`.

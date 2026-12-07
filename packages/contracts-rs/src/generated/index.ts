@@ -338,6 +338,7 @@ export type * from "./KnownCards.ts";
 export type * from "./KnownProjectIcon.ts";
 export type * from "./KnownProjectReceiptError.ts";
 export type * from "./KnownRemote.ts";
+export type * from "./LanConnectionsStatus.ts";
 export type * from "./LastTitleRegeneration.ts";
 export type * from "./LatestRunOutcome.ts";
 export type * from "./LaunchAttachment.ts";

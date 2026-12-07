@@ -157,6 +157,17 @@ impl HealthProbe for ControlSocketProbe {
 }
 
 /// Configuration for a host-managed `goat2-pen` supervisor.
+/// Environment computed again at every spawn (docs/design/pen-lan-off.md: GOAT2_PEN_DIRECT follows the person's
+/// setting and an open Add a machine dialog, so a restarted child never starts with a stale value).
+#[derive(Clone)]
+pub struct SpawnEnv(pub Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>);
+
+impl std::fmt::Debug for SpawnEnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SpawnEnv(..)")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SupervisorConfig {
     /// Path to the `goat2-pen` (or channel-appropriate) executable.
@@ -167,6 +178,10 @@ pub struct SupervisorConfig {
     pub channel: PenChannel,
     /// Additional arguments appended to the spawned command.
     pub extra_args: Vec<String>,
+    /// Environment set on the spawned command (the direct listener's GOAT2_PEN_DIRECT, docs/design/pen-lan-off.md).
+    pub extra_env: Vec<(String, String)>,
+    /// Environment read at each spawn and set after extra_env.
+    pub spawn_env: Option<SpawnEnv>,
     /// Initial restart delay after a crash or spawn failure.
     pub initial_backoff: Duration,
     /// Maximum restart delay after repeated rapid crashes.
@@ -200,6 +215,8 @@ impl SupervisorConfig {
             pen_home,
             channel,
             extra_args: Vec::new(),
+            extra_env: Vec::new(),
+            spawn_env: None,
             initial_backoff: Duration::from_secs(1),
             max_backoff: Duration::from_secs(30),
             stable_run_threshold: Duration::from_secs(60),
@@ -218,6 +235,15 @@ impl SupervisorConfig {
         let channel = crate::pen_service::pen_channel(data_dir);
         let pen_home = data_dir.join("pen");
         Self::new(binary, pen_home, channel)
+    }
+
+    /// This configuration for one spawn: spawn_env read now and appended to extra_env.
+    fn for_spawn(&self) -> Self {
+        let mut config = self.clone();
+        if let Some(env) = &self.spawn_env {
+            config.extra_env.extend((env.0)());
+        }
+        config
     }
 }
 
@@ -366,6 +392,12 @@ impl ProcessSpawner for RealProcessSpawner {
             cmd.args(["up", "--foreground", "--service", "--zero-relay-anonymous"]);
         }
         cmd.args(&config.extra_args)
+            .envs(
+                config
+                    .extra_env
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str())),
+            )
             .env(config.channel.home_env(), &config.pen_home)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -875,7 +907,7 @@ async fn run_supervisor_loop(
             uptime_ms: None,
         });
 
-        let mut child = match spawner.spawn(&config) {
+        let mut child = match spawner.spawn(&config.for_spawn()) {
             Ok(child) => child,
             Err(err) => {
                 consecutive_failures = consecutive_failures.saturating_add(1);
@@ -1266,6 +1298,7 @@ mod tests {
     struct MockSpawner {
         script: Mutex<VecDeque<MockBehavior>>,
         spawns: AtomicUsize,
+        envs: Mutex<Vec<Vec<(String, String)>>>,
     }
 
     impl MockSpawner {
@@ -1273,13 +1306,15 @@ mod tests {
             Self {
                 script: Mutex::new(behaviors.into()),
                 spawns: AtomicUsize::new(0),
+                envs: Mutex::new(Vec::new()),
             }
         }
     }
 
     impl ProcessSpawner for MockSpawner {
-        fn spawn(&self, _config: &SupervisorConfig) -> Result<Box<dyn PenProcess>, String> {
+        fn spawn(&self, config: &SupervisorConfig) -> Result<Box<dyn PenProcess>, String> {
             self.spawns.fetch_add(1, Ordering::SeqCst);
+            self.envs.lock().unwrap().push(config.extra_env.clone());
             let next = self.script.lock().unwrap().pop_front();
             match next {
                 Some(MockBehavior::SpawnError(msg)) => Err(msg),
@@ -1354,6 +1389,63 @@ mod tests {
                 .expect("watch update before deadline")
                 .expect("supervisor watch open");
         }
+    }
+
+    #[tokio::test]
+    async fn every_spawn_reads_the_spawn_environment_again() {
+        let healthy = Arc::new(AtomicBool::new(true));
+        let terminated = Arc::new(AtomicBool::new(false));
+        let spawner = Arc::new(MockSpawner::new(vec![
+            MockBehavior::ExitImmediately(PenExitInfo {
+                code: Some(1),
+                reason: "crash".into(),
+                stderr_tail: None,
+            }),
+            MockBehavior::RunUntilTerminated {
+                pid: 77,
+                healthy: healthy.clone(),
+                terminated: terminated.clone(),
+            },
+        ]));
+        let mut cfg = SupervisorConfig::new(
+            PathBuf::from("/nonexistent/goat2-pen"),
+            PathBuf::from("/tmp/pen-test"),
+            PenChannel::Release,
+        );
+        cfg.initial_backoff = Duration::from_millis(15);
+        cfg.health_probe_interval = Duration::from_millis(15);
+        cfg.extra_env = vec![("FIXED".into(), "1".into())];
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counter = reads.clone();
+        cfg.spawn_env = Some(SpawnEnv(Arc::new(move || {
+            let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+            vec![("GOAT2_PEN_DIRECT".into(), format!("read-{n}"))]
+        })));
+        let sup = PenSupervisor::start_with_spawner(cfg, spawner.clone());
+        let mut rx = sup.subscribe();
+        wait_for_snapshot(&mut rx, Duration::from_secs(5), |s| {
+            s.state == PenHealthState::Healthy && s.pid == Some(77)
+        })
+        .await;
+        let envs = spawner.envs.lock().unwrap().clone();
+        let direct = |env: &Vec<(String, String)>| {
+            env.iter()
+                .filter(|(k, _)| k == "GOAT2_PEN_DIRECT")
+                .map(|(_, v)| v.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(envs.len(), 2);
+        assert_eq!(direct(&envs[0]), vec!["read-1".to_owned()]);
+        assert_eq!(
+            direct(&envs[1]),
+            vec!["read-2".to_owned()],
+            "a restart reads the environment again (slice 2a review r1)"
+        );
+        assert!(
+            envs.iter()
+                .all(|e| e.contains(&("FIXED".into(), "1".into())))
+        );
+        sup.stop().await;
     }
 
     #[tokio::test]
