@@ -7375,6 +7375,7 @@
   "ux.runtime.summary.code-search.other": "コードを{count}回検索",
   "ux.runtime.goat.thread-send": "メッセージを送信：{count}",
   "ux.runtime.goat.thread-create": "スレッドを作成：{count}",
+  "ux.runtime.goat.thread-create-requested": "スレッド作成をリクエスト：{count}",
   "ux.runtime.goat.delegate": "タスクを委任：{count}",
   "ux.runtime.goat.thread-read": "スレッドを読み込み：{count}",
   "ux.runtime.goat.thread-wait": "スレッドを待機：{count}",

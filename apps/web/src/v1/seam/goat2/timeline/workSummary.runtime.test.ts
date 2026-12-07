@@ -41,4 +41,13 @@ describe('localized GOAT tool summaries', () => {
     expect(summarizeToolGroup([{ ...entry, toolLifecycleStatus: 'failed' }], localization).summary).toBe('기기 제어 1회 사용 시도');
   });
 
+
+  it('keeps the builder counts and the requested-only thread creation (review P2s on #4205)', async () => {
+    await loadWebLocale('ko'); setWebLocaleForTest('ko');
+    expect(workSummaryGoatAction('link-pr', 1, 'Linked 5 pull requests')).toBe('풀 리퀘스트 연결: 5');
+    expect(workSummaryGoatAction('attachment-send', 1, 'Sent 3 attachments to 1 thread')).toBe('첨부 파일 전송: 3');
+    expect(workSummaryGoatAction('thread-create', 2, 'Requested thread creation 2 times')).toBe('스레드 생성 요청: 2');
+    expect(workSummaryGoatAction('thread-create', 2, 'Created 2 threads')).toBe('스레드 생성: 2');
+    expect(workSummaryGoatAction('link-pr', 2, 'Linked pull requests')).toBe('풀 리퀘스트 연결: 2');
+  });
 });

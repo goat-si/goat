@@ -150,6 +150,12 @@ const GOAT_ACTIONS = new Set<string>([
 export function workSummaryGoatAction(action: string, count: number, englishLabel: string): string {
   if (!GOAT_ACTIONS.has(action)) return englishLabel;
   const locale = getWebLocale();
-  const label = webT(`ux.runtime.goat.${action}` as WebTranslationKey, { count }, locale);
+  // The English label carries the builder's own count (5 linked pull requests from one batch call, 3 attachments in one
+  // message); the number of calls is the fallback when it names none.
+  const counted = /\b(\d+)\b/.exec(englishLabel);
+  const shown = counted ? Number(counted[1]) : count;
+  // A thread creation whose result is unknown was only requested (GOAT 1: "Requested thread creation …").
+  const key = action === 'thread-create' && englishLabel.startsWith('Requested ') ? 'ux.runtime.goat.thread-create-requested' : `ux.runtime.goat.${action}`;
+  const label = webT(key as WebTranslationKey, { count: shown }, locale);
   return /^(Tried to|Could not) /.test(englishLabel) ? webT('ux.runtime.goat.tried', { label }, locale) : label;
 }

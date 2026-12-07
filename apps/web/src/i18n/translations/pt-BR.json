@@ -7375,6 +7375,7 @@
   "ux.runtime.summary.code-search.other": "Pesquisas no código: {count}",
   "ux.runtime.goat.thread-send": "Mensagens enviadas: {count}",
   "ux.runtime.goat.thread-create": "Conversas criadas: {count}",
+  "ux.runtime.goat.thread-create-requested": "Criações de conversas solicitadas: {count}",
   "ux.runtime.goat.delegate": "Tarefas delegadas: {count}",
   "ux.runtime.goat.thread-read": "Conversas lidas: {count}",
   "ux.runtime.goat.thread-wait": "Esperas por conversas: {count}",

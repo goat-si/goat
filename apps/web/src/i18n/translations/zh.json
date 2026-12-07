@@ -7375,6 +7375,7 @@
   "ux.runtime.summary.code-search.other": "搜索代码 {count} 次",
   "ux.runtime.goat.thread-send": "发送消息：{count}",
   "ux.runtime.goat.thread-create": "创建线程：{count}",
+  "ux.runtime.goat.thread-create-requested": "请求创建线程：{count}",
   "ux.runtime.goat.delegate": "委派任务：{count}",
   "ux.runtime.goat.thread-read": "读取线程：{count}",
   "ux.runtime.goat.thread-wait": "等待线程：{count}",

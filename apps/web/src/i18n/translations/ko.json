@@ -7375,6 +7375,7 @@
   "ux.runtime.summary.code-search.other": "코드 {count}회 검색",
   "ux.runtime.goat.thread-send": "메시지 전송: {count}",
   "ux.runtime.goat.thread-create": "스레드 생성: {count}",
+  "ux.runtime.goat.thread-create-requested": "스레드 생성 요청: {count}",
   "ux.runtime.goat.delegate": "작업 위임: {count}",
   "ux.runtime.goat.thread-read": "스레드 읽기: {count}",
   "ux.runtime.goat.thread-wait": "스레드 대기: {count}",

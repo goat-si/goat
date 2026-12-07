@@ -7375,6 +7375,7 @@
   "ux.runtime.summary.code-search.other": "Поисков по коду: {count}",
   "ux.runtime.goat.thread-send": "Отправлено сообщений: {count}",
   "ux.runtime.goat.thread-create": "Создано чатов: {count}",
+  "ux.runtime.goat.thread-create-requested": "Запрошено создание чатов: {count}",
   "ux.runtime.goat.delegate": "Делегировано задач: {count}",
   "ux.runtime.goat.thread-read": "Прочитано чатов: {count}",
   "ux.runtime.goat.thread-wait": "Ожиданий чатов: {count}",
