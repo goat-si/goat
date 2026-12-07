@@ -52,7 +52,7 @@ export function IssueLinkPreview({ link, originalUrl, target, cwd, threadId }: {
   const detail = open && loaded?.key === key ? loaded.detail : null;
   const author = detail?.author;
   const authorLabel = author?.name && author.name !== author.login ? `${author.name} (@${author.login})` : author?.login;
-  return <PreviewCard open={open} onOpenChange={setOpen}>
+  return <PreviewCard open={open} onOpenChange={(next) => { setOpen(next); if (!next) setLoaded(null); }}>
     <Tooltip open={open && !detail ? undefined : false}><PreviewCardTrigger render={<TooltipTrigger render={link} />} delay={350} closeDelay={120} /><TooltipPopup side="top">{originalUrl}</TooltipPopup></Tooltip>
     {detail ? <PreviewCardPopup align="center" className="w-80 max-w-[calc(100vw-2rem)]"><div className="p-3" data-issue-preview="">
       <div className="flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground"><span className="min-w-0 truncate">{detail.repository}</span><span className="shrink-0">#{detail.number}</span><span aria-hidden>·</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} className="size-3"><circle cx="12" cy="12" r="9" />{detail.state === "open" ? <circle cx="12" cy="12" r="2" /> : <path d="m8 12 3 3 5-6" />}</svg><span>{t(detail.state === "open" ? "pullRequestPanel.issueOpen" : "pullRequestPanel.issueClosed")}</span></div>
