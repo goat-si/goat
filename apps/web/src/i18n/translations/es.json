@@ -2494,7 +2494,7 @@
   "fleetUpdates.auto.appAndServer": "Aplicación y servidor de GOAT 2",
   "fleetUpdates.auto.appAndServerAria": "Actualizar automáticamente esta aplicación de GOAT 2 y su servidor",
   "fleetUpdates.auto.help": "Las actualizaciones solo se ejecutan mientras ningún hilo esté trabajando. OpenCodex Home se actualiza antes que sus nodos hijos, y estos siguen estos interruptores.",
-  "fleetUpdates.auto.followsHome": "Este equipo sigue a {home}, su OpenCodex Home. Cambia estos interruptores allí.",
+  "fleetUpdates.auto.followsHome": "Este equipo sigue a {home}, su OpenCodex Home, en las actualizaciones de runtimes. Cambia ese interruptor allí.",
   "fleetUpdates.auto.off": "Las actualizaciones automáticas están desactivadas",
   "fleetUpdates.auto.upToDate": "Actualizaciones automáticas: todo al día",
   "fleetUpdates.auto.waitingUntil": "{detail} · próxima comprobación {time}",

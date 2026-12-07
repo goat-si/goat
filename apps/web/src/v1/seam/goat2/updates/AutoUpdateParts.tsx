@@ -50,7 +50,8 @@ export function AutoUpdateLine({ state }: { readonly state: FleetAutoUpdateState
   );
 }
 
-/** This machine's switches; a Child that follows its Home shows them read-only. */
+/** This machine's switches; a Child that follows its Home shows the runtime switch read-only. The
+ * server switch is always this machine's own: the host never ties its server to the Home. */
 export function AutoUpdateSwitches({ local }: { readonly local: FleetAutoUpdateState | null }) {
   const t = useWebT();
   const host = useHostGeneralSettings();
@@ -61,7 +62,7 @@ export function AutoUpdateSwitches({ local }: { readonly local: FleetAutoUpdateS
   const desktop = useDesktopUpdates();
   const app = desktop.state !== null && desktop.state.enabled ? desktop.state : null;
   const runtimes = follows ? local?.runtimes ?? true : host.settings.automaticRuntimeUpdates ?? true;
-  const hostServers = follows ? local?.servers ?? true : host.settings.automaticServerUpdates ?? true;
+  const hostServers = host.settings.automaticServerUpdates ?? true;
   const servers = hostServers && (app === null || app.installPolicy !== "paused");
   const setServers = (checked: boolean) => {
     void host.save("automaticServerUpdates", { automaticServerUpdates: checked });
@@ -94,7 +95,7 @@ export function AutoUpdateSwitches({ local }: { readonly local: FleetAutoUpdateS
               data-fleet-auto-servers=""
               aria-label={t(app !== null ? "fleetUpdates.auto.appAndServerAria" : "fleetUpdates.auto.serversAria")}
               checked={servers}
-              disabled={Boolean(follows) || !live || host.saving.automaticServerUpdates}
+              disabled={!live || host.saving.automaticServerUpdates}
               onCheckedChange={(checked) => setServers(Boolean(checked))}
             />
             <span>{t(app !== null ? "fleetUpdates.auto.appAndServer" : "fleetUpdates.auto.servers")}</span>

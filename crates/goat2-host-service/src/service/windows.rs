@@ -366,8 +366,11 @@ fn encode_script(script: &str) -> String {
 
 /// Dispatch a Windows user task request.
 pub fn dispatch(command: ServiceCommand, dir: &Path) -> Result<Value, (i32, String)> {
+    // A new task gets the plain path a person reads in Task Scheduler; ownership checks accept a
+    // task written either way (task::verify_xml_owned).
     let exe = std::env::current_exe()
         .and_then(std::fs::canonicalize)
+        .map(|exe| task::plain_windows_path(&exe))
         .map_err(|e| (1, e.to_string()))?;
     let runner = task::ProcessRunner;
     let (account, sid) = identity(&runner).map_err(|e| (1, e))?;
@@ -410,6 +413,11 @@ fn identity(runner: &dyn Runner) -> Result<(String, String), String> {
     Ok((account, sid))
 }
 
+/// The managed executable `exe` names, canonical and in its plain Win32 form
+/// ([task::plain_windows_path]): `std::fs::canonicalize` answers `\\?\C:\...` while a task's
+/// command (written by this host, the installer or a person) is plain, so callers compare against
+/// the plain form of the path they hold. DESKTOP-7ITA50E refused every update with "installed
+/// executable path is not canonical" because the verbatim answer never equalled the task's command.
 fn managed_exe(prefix: &Path, exe: &Path, version: Option<&str>) -> Result<PathBuf, String> {
     let root = std::fs::canonicalize(prefix).map_err(|e| format!("canonicalize prefix: {e}"))?;
     let path = std::fs::canonicalize(exe).map_err(|e| format!("canonicalize executable: {e}"))?;
@@ -432,7 +440,7 @@ fn managed_exe(prefix: &Path, exe: &Path, version: Option<&str>) -> Result<PathB
     {
         return Err("executable name or version does not match managed installation".into());
     }
-    Ok(path)
+    Ok(task::plain_windows_path(&path))
 }
 
 /// Update an existing service to a staged executable within its managed prefix.
@@ -479,7 +487,7 @@ fn status_for_update_with(
         return Ok(json!({"installed": false, "running": false}));
     };
     let exe = task::task_executable(&xml)?;
-    if managed_exe(prefix, &exe, None)? != exe {
+    if managed_exe(prefix, &exe, None)? != task::plain_windows_path(&exe) {
         return Err("installed executable path is not canonical".into());
     }
     ctx.spec.exe = exe.clone();
@@ -491,7 +499,9 @@ fn status_for_update_with(
             .ok_or("invalid task pid")?;
         let loaded =
             runner.process_executable(pid, ctx.remaining()?.min(Duration::from_secs(10)))?;
-        if managed_exe(prefix, &loaded, None)? != exe || ctx.pid()? != Some(pid) {
+        if managed_exe(prefix, &loaded, None)? != task::plain_windows_path(&exe)
+            || ctx.pid()? != Some(pid)
+        {
             return Err("running task executable or pid does not match registration".into());
         }
     }
@@ -550,7 +560,7 @@ fn update_with(
         .xml()?
         .ok_or("service is not installed; update will not install it")?;
     let old_exe = task::task_executable(&old_xml)?;
-    if managed_exe(prefix, &old_exe, None)? != old_exe {
+    if managed_exe(prefix, &old_exe, None)? != task::plain_windows_path(&old_exe) {
         return Err("installed executable path is not canonical; refusing update".into());
     }
     let old_installed_version = old_exe
@@ -615,7 +625,8 @@ fn update_with(
                                 pid,
                                 ctx.remaining()?.min(Duration::from_secs(10)),
                             )?;
-                            if managed_exe(prefix, &loaded, None)? != old_spec.exe
+                            if managed_exe(prefix, &loaded, None)?
+                                != task::plain_windows_path(&old_spec.exe)
                                 || ctx.pid()? != Some(pid)
                                 || ctx.xml()?.as_deref() != Some(old_xml.as_str())
                             {

@@ -277,14 +277,11 @@ impl AutoUpdateRunner {
         let mut home_label = None;
         let mut children_busy: Option<u32> = Some(0);
         // Probing the whole fleet costs an SSH round trip per machine: a Child does it when an
-        // update that must follow its Home is due (or hourly, to find its Home again); a Home does
-        // it before it restarts OpenCodex, to see that every Child is idle.
+        // OpenCodex update (the only one that follows its Home) is due, or hourly to find its Home
+        // again; a Home does it before it restarts OpenCodex, to see that every Child is idle.
         let local = self.local_candidates(&check);
         if role == Some(Role::Child) {
-            // Both OpenCodex and the GOAT 2 server wait until Home/Hub is already on that version.
-            let gated = local
-                .iter()
-                .any(|c| matches!(c.kind, ItemKind::OpenCodex | ItemKind::Server));
+            let gated = local.iter().any(|c| c.kind == ItemKind::OpenCodex);
             let cached = self
                 .lock()
                 .home
@@ -390,7 +387,9 @@ impl AutoUpdateRunner {
             return self.finish(state(switches, follows_home, outcome, detail, now, next));
         }
         if plan.apply.is_empty() {
-            if let Some(detail) = home_unread {
+            // Say why runtimes wait only when one is actually held back for it.
+            let runtime_held = plan.held.iter().any(|(c, _)| c.kind != ItemKind::Server);
+            if let Some(detail) = home_unread.filter(|_| own.runtimes && runtime_held) {
                 return self.finish(state(
                     switches,
                     None,
@@ -615,7 +614,10 @@ impl AutoUpdateRunner {
 
     /// This machine's rows, fresh (forced past the 60 s probe cache) and complete: a check that is
     /// still running after the 15 s soft budget is joined until [LOCAL_CHECK_PATIENCE]; a check
-    /// that cannot finish, or that failed for this machine, is never read as "up to date".
+    /// that cannot finish, or that read nothing for this machine, is never read as "up to date".
+    /// When only part of it failed (the runtime probe on Windows, or a server probe), the rows it
+    /// did read still update on their own: a missing row is never a candidate, so nothing moves
+    /// on a guess (a missing OpenCodex row leaves the role unknown).
     async fn local_check(&self) -> Result<FleetUpdateCheckResult, String> {
         let hosts = Some(vec!["local".to_owned()]);
         let mut check = self
@@ -633,12 +635,17 @@ impl AutoUpdateRunner {
         if check.checking_more {
             return Err("Could not finish checking this machine; trying again soon".to_owned());
         }
+        let read_local_rows = check.app_and_servers.iter().any(|e| e.host == "local")
+            || check.runtimes.iter().any(|e| e.host == "local");
         if let Some(error) = check
             .errors
             .iter()
-            .find(|e| e.host == "local" || e.host == "fleet")
+            .find(|e| e.host == "fleet" || (e.host == "local" && !read_local_rows))
         {
             return Err(format!("Could not check this machine: {}", error.error));
+        }
+        for error in check.errors.iter().filter(|e| e.host == "local") {
+            tracing::warn!(error = %error.error, "auto-update: part of this machine's check failed");
         }
         Ok(check)
     }
@@ -805,21 +812,11 @@ fn find_home(check: &FleetUpdateCheckResult) -> Option<(String, String, HomeView
         .strip_suffix(&format!(":{}", row.runtime))
         .unwrap_or(&row.id)
         .to_owned();
-    // If Home runs both a HostServer and a DesktopApp, pick the older reported version so a
-    // Child waits whenever either Home surface is still behind.
-    let server_version = check
-        .app_and_servers
-        .iter()
-        .filter(|e| e.host == row.host)
-        .filter_map(|e| e.current_version.as_deref())
-        .min_by(|a, b| policy::compare_versions(a, b).unwrap_or(std::cmp::Ordering::Equal))
-        .map(str::to_owned);
     Some((
         target_id,
         row.machine_label.clone(),
         HomeView {
             opencodex_version: row.current_version.clone(),
-            server_version,
         },
     ))
 }

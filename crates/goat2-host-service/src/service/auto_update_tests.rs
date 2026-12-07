@@ -85,6 +85,8 @@ struct FakeFleet {
     slow_probe: Mutex<Option<Duration>>,
     /// Reads of the GOAT 2 server release feed alone.
     feed_reads: AtomicU64,
+    /// The runtime probe of this machine fails with this error (as it does on Windows).
+    runtime_error: Mutex<Option<String>>,
 }
 
 impl FakeFleet {
@@ -122,6 +124,15 @@ impl FleetBackend for FakeFleet {
         let slow = *self.slow_probe.lock().unwrap();
         if let Some(delay) = slow.filter(|_| target.is_local) {
             tokio::time::sleep(delay).await;
+        }
+        if let Some(error) = self
+            .runtime_error
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|_| target.is_local)
+        {
+            return Err(error);
         }
         Ok(self
             .runtimes
@@ -709,7 +720,7 @@ async fn a_home_restarts_opencodex_only_once_its_children_are_idle() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_child_that_cannot_read_its_home_settings_updates_nothing() {
+async fn a_child_that_cannot_read_its_home_settings_updates_no_runtime() {
     let fleet = Arc::new(FakeFleet {
         targets: vec![target("local", true), target("studio", false)],
         ..FakeFleet::default()
@@ -877,12 +888,13 @@ async fn a_failing_runtime_update_never_holds_back_the_server() {
     assert!(detail.contains("GOAT 2 server 0.4.0 → 0.5.0"), "{detail}");
 }
 
-/// Hub-first invariant: a Child NEVER updates its GOAT 2 server ahead of its Home/Hub; when Home
-/// is unreachable or still on an older version, the Child fails closed (holds in `Waiting`) until
-/// Home reaches the target version.
+/// The server follows only this machine's own switch (GOAT 1 runs the server update per server,
+/// apps/server/src/cloud/autoUpdate.ts:104-150): a Child whose Home cannot be found, read, or is
+/// still behind replaces its server anyway; only OpenCodex waits for the Home. lidge, mac-studio,
+/// macbookair, macbookpro2 and macmini sat on "Waiting to read its OpenCodex Home's automatic-update
+/// settings" with an idle machine and a published server release (2026-12-07).
 #[tokio::test(start_paused = true)]
-async fn a_child_waits_for_home_before_updating_its_server_and_fails_closed_when_home_unreachable()
-{
+async fn a_child_replaces_its_server_without_waiting_for_its_home() {
     let fleet = Arc::new(FakeFleet {
         targets: vec![target("local", true), target("studio", false)],
         ..FakeFleet::default()
@@ -901,21 +913,18 @@ async fn a_child_waits_for_home_before_updating_its_server_and_fails_closed_when
         .lock()
         .unwrap()
         .insert("local".into(), server("0.4.0", "0.5.0"));
-    // 1. No Home among the fleet rows: fail-closed for both server and OpenCodex.
+    // No Home among the fleet rows, and no Home switches to read.
     let host = Arc::new(FakeHost::new(true));
-    let runner = runner(&fleet, &host, None);
-    let state = runner.run_round().await;
-    assert_eq!(state.outcome, FleetAutoUpdateOutcome::Waiting, "{state:?}");
-    assert!(
-        host.replacements.lock().unwrap().is_empty(),
-        "server must NOT update when Home is unreachable"
-    );
+    let state = runner(&fleet, &host, None).run_round().await;
+    assert_eq!(state.outcome, FleetAutoUpdateOutcome::Updating, "{state:?}");
+    assert_eq!(*host.replacements.lock().unwrap(), ["0.5.0"]);
     assert!(
         fleet.applied().is_empty(),
         "OpenCodex never runs ahead of its Home"
     );
 
-    // 2. Home reachable, but still on 0.4.0: Child STILL holds server update.
+    // Home found, its switches read, still on the old OpenCodex and server: the server goes,
+    // OpenCodex waits.
     fleet.set_runtimes(
         "studio",
         vec![runtime(
@@ -930,37 +939,70 @@ async fn a_child_waits_for_home_before_updating_its_server_and_fails_closed_when
         .lock()
         .unwrap()
         .insert("studio".into(), server("0.4.0", "0.5.0"));
+    let host = Arc::new(FakeHost::new(true));
     *host.home.lock().unwrap() = Some(Switches {
         runtimes: true,
         servers: true,
     });
-    next_round(&host).await;
-    let waiting = runner.run_round().await;
-    assert_eq!(
-        waiting.outcome,
-        FleetAutoUpdateOutcome::Waiting,
-        "{waiting:?}"
-    );
-    assert!(
-        host.replacements.lock().unwrap().is_empty(),
-        "server must NOT update while Home is still on 0.4.0"
-    );
+    let state = runner(&fleet, &host, None).run_round().await;
+    assert_eq!(state.outcome, FleetAutoUpdateOutcome::Updating, "{state:?}");
+    assert_eq!(*host.replacements.lock().unwrap(), ["0.5.0"]);
+    assert!(fleet.applied().is_empty());
+}
 
-    // 3. Home updated to 0.5.0: Child now proceeds to update its server.
+/// DESKTOP-7ITA50E (2026-12-07): the runtime probe cannot run on Windows, and that error ended
+/// every round before the server was looked at ("Could not check this machine: GOAT cannot tell
+/// how runtimes are installed on Windows yet ..."). The server row was read, so it updates, and
+/// the replacement it started is still confirmed while the runtime probe keeps failing.
+#[tokio::test(start_paused = true)]
+async fn a_failing_runtime_probe_never_holds_back_the_server() {
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true)],
+        ..FakeFleet::default()
+    });
+    *fleet.runtime_error.lock().unwrap() =
+        Some("GOAT cannot tell how runtimes are installed on Windows yet".to_owned());
     fleet
         .servers
         .lock()
         .unwrap()
-        .insert("studio".into(), server("0.5.0", "0.5.0"));
-    next_round(&host).await;
-    let updating = runner.run_round().await;
-    assert_eq!(
-        updating.outcome,
-        FleetAutoUpdateOutcome::Updating,
-        "{updating:?}"
-    );
+        .insert("local".into(), server("0.4.0", "0.5.0"));
+    let host = Arc::new(FakeHost::new(true));
+    let runner = runner(&fleet, &host, None);
+
+    let state = runner.run_round().await;
+    assert_eq!(state.outcome, FleetAutoUpdateOutcome::Updating, "{state:?}");
     assert_eq!(*host.replacements.lock().unwrap(), ["0.5.0"]);
+
+    end_updater(&host);
+    fleet
+        .servers
+        .lock()
+        .unwrap()
+        .insert("local".into(), server("0.5.0", "0.5.0"));
+    next_round(&host).await;
+    let confirmed = runner.run_round().await;
+    assert_eq!(
+        confirmed.outcome,
+        FleetAutoUpdateOutcome::Updated,
+        "{confirmed:?}"
+    );
+
+    // Nothing at all read for this machine is still never "up to date".
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true)],
+        ..FakeFleet::default()
+    });
+    *fleet.runtime_error.lock().unwrap() = Some("probe failed".to_owned());
+    let host = Arc::new(FakeHost::new(true));
+    let state = runner_for(&fleet, &host).run_round().await;
+    assert_eq!(state.outcome, FleetAutoUpdateOutcome::Waiting, "{state:?}");
+    assert_eq!(
+        state.detail.as_deref(),
+        Some("Could not check this machine: probe failed")
+    );
 }
+
 /// cc-01/04/06/07/10 (2026-12-05): the automatic replacement staged the release and switched the
 /// launcher, then "No service is installed for this data directory": nothing restarted the host.
 #[test]

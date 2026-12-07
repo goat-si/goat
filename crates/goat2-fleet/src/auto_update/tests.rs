@@ -64,7 +64,7 @@ fn a_machine_with_running_work_is_never_updated() {
 }
 
 #[test]
-fn a_child_moves_opencodex_and_server_only_after_home_reaches_target() {
+fn a_child_moves_opencodex_only_after_home_reaches_target_and_its_server_never_waits() {
     let rows = [
         candidate(
             "local:opencodex",
@@ -83,7 +83,6 @@ fn a_child_moves_opencodex_and_server_only_after_home_reaches_target() {
     let memory = Memory::default();
     let home_behind = HomeView {
         opencodex_version: Some("2.100.12".into()),
-        server_version: Some("goat2-v0.1.0-nightly.20261205.3".into()),
     };
     let plan = plan_round(
         ON,
@@ -94,65 +93,45 @@ fn a_child_moves_opencodex_and_server_only_after_home_reaches_target() {
         &memory,
         0,
     );
-    // Child NEVER updates its server ahead of Home/Hub (fail-closed).
-    assert_eq!(ids(&plan), ["local:agy"]);
+    // OpenCodex never runs ahead of its Home; the server and provider CLIs go on.
+    assert_eq!(ids(&plan), ["local:server", "local:agy"]);
     assert_eq!(
         plan.held
             .iter()
             .map(|(c, h)| (c.id.as_str(), h.clone()))
             .collect::<Vec<_>>(),
-        [
-            ("local:opencodex", Held::WaitingForHome),
-            ("local:server", Held::WaitingForHome),
-        ]
+        [("local:opencodex", Held::WaitingForHome)]
     );
 
-    // Unreachable Home: fail-closed for both OpenCodex and server.
+    // Unreachable Home: OpenCodex fails closed, the server still updates (GOAT 1 runs the server
+    // update per server, autoUpdate.ts:104-150).
     let unreadable_home = plan_round(ON, Some(0), Some(Role::Child), None, &rows, &memory, 0);
-    assert_eq!(ids(&unreadable_home), ["local:agy"]);
+    assert_eq!(ids(&unreadable_home), ["local:server", "local:agy"]);
     assert_eq!(
         unreadable_home
             .held
             .iter()
             .map(|(c, h)| (c.id.as_str(), h.clone()))
             .collect::<Vec<_>>(),
-        [
-            ("local:opencodex", Held::WaitingForHome),
-            ("local:server", Held::WaitingForHome),
-        ]
+        [("local:opencodex", Held::WaitingForHome)]
     );
 
-    // Home Desktop App format (no `goat2-v` prefix) at target unlocks child server.
-    let home_done = HomeView {
-        opencodex_version: Some("v2.100.14".into()),
-        server_version: Some("0.1.0-nightly.20261205.6".into()),
-    };
-    let plan = plan_round(
-        ON,
-        Some(0),
-        Some(Role::Child),
-        Some(&home_done),
-        &rows,
-        &memory,
-        0,
-    );
-    assert_eq!(ids(&plan), ["local:opencodex", "local:server", "local:agy"]);
-
-    // Home ahead of target (.7 > .6) also allows child to catch up to .6.
-    let home_ahead = HomeView {
-        opencodex_version: Some("2.100.15".into()),
-        server_version: Some("goat2-v0.1.0-nightly.20261205.7".into()),
-    };
-    let plan = plan_round(
-        ON,
-        Some(0),
-        Some(Role::Child),
-        Some(&home_ahead),
-        &rows,
-        &memory,
-        0,
-    );
-    assert_eq!(ids(&plan), ["local:opencodex", "local:server", "local:agy"]);
+    // Home at (or ahead of) the target unlocks OpenCodex.
+    for version in ["v2.100.14", "2.100.15"] {
+        let home = HomeView {
+            opencodex_version: Some(version.into()),
+        };
+        let plan = plan_round(
+            ON,
+            Some(0),
+            Some(Role::Child),
+            Some(&home),
+            &rows,
+            &memory,
+            0,
+        );
+        assert_eq!(ids(&plan), ["local:opencodex", "local:server", "local:agy"]);
+    }
 
     // A Home (or a machine without OpenCodex) never waits for anyone.
     let home = plan_round(ON, Some(0), Some(Role::Home), None, &rows, &memory, 0);
