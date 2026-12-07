@@ -7153,5 +7153,15 @@
   "ux.background.stopping": "중지 중...",
   "ux.decision.submitting": "제출하는 중...",
   "ux.background.show": "보기",
-  "ux.background.stop": "중지"
+  "ux.background.stop": "중지",
+  "time.yesterday": "어제",
+  "dock.placeholder.sendFeedback": "피드백을 보내 이 요청을 거절하세요",
+  "dock.placeholder.declineRedirect": "메시지를 보내 요청을 거절하고 에이전트에 새 지시를 내리세요",
+  "dock.placeholder.chooseOption": "위에서 선택지를 고르세요",
+  "dock.placeholder.typeAnswer": "답변을 입력하세요",
+  "dock.placeholder.ownAnswer": "직접 답변을 입력하세요. 선택한 옵션을 사용하려면 비워 두세요",
+  "backgroundWork.details": "세부 정보",
+  "backgroundWork.command": "명령",
+  "backgroundWork.waiting": "대기 중",
+  "backgroundWork.running": "실행 중"
 }

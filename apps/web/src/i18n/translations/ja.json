@@ -7153,5 +7153,15 @@
   "ux.background.stopping": "停止中...",
   "ux.decision.submitting": "送信中...",
   "ux.background.show": "表示",
-  "ux.background.stop": "停止"
+  "ux.background.stop": "停止",
+  "time.yesterday": "昨日",
+  "dock.placeholder.sendFeedback": "フィードバックを送信してこのリクエストを拒否",
+  "dock.placeholder.declineRedirect": "メッセージを送信してリクエストを拒否し、エージェントに新しい指示を出す",
+  "dock.placeholder.chooseOption": "上の選択肢から選んでください",
+  "dock.placeholder.typeAnswer": "回答を入力してください",
+  "dock.placeholder.ownAnswer": "自分で回答を入力してください。選択した項目を使う場合は空欄のままにしてください",
+  "backgroundWork.details": "詳細",
+  "backgroundWork.command": "コマンド",
+  "backgroundWork.waiting": "待機中",
+  "backgroundWork.running": "実行中"
 }

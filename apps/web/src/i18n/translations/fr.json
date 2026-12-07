@@ -7153,5 +7153,15 @@
   "ux.background.stopping": "Arrêt en cours...",
   "ux.decision.submitting": "Envoi...",
   "ux.background.show": "Afficher",
-  "ux.background.stop": "Arrêter"
+  "ux.background.stop": "Arrêter",
+  "time.yesterday": "Hier",
+  "dock.placeholder.sendFeedback": "Envoyez un commentaire pour refuser cette demande",
+  "dock.placeholder.declineRedirect": "Envoyez un message pour refuser la demande et donner de nouvelles instructions à l’agent",
+  "dock.placeholder.chooseOption": "Choisissez une option ci-dessus",
+  "dock.placeholder.typeAnswer": "Saisissez votre réponse",
+  "dock.placeholder.ownAnswer": "Saisissez votre réponse ou laissez ce champ vide pour utiliser l’option sélectionnée",
+  "backgroundWork.details": "Détails",
+  "backgroundWork.command": "Commande",
+  "backgroundWork.waiting": "En attente",
+  "backgroundWork.running": "En cours"
 }
