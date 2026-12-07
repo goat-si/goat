@@ -181,6 +181,7 @@ export function createV1Driver(settings: V1Settings, overrides?: RegistryOverrid
     },
     async listPullRequests(key, signal, context) {
       if (!context.credential) throw new ForgeError("unauthenticated");
+      if ((key.involvement === "assigned" || key.involvement === "mentions") && context.credential.provider !== "github") throw new ForgeError("unavailable");
       const adapter = await select(context.credential.provider, signal);
       if (!adapter.listPullRequests) throw new ForgeError("unavailable");
       return adapter.listPullRequests(key, context.credential, signal);

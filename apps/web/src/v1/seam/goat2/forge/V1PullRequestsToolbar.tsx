@@ -70,6 +70,8 @@ const INVOLVEMENT_OPTIONS: ReadonlyArray<{
   { value: "all", labelKey: "pulls.involvement.all", Icon: LayersIcon },
   { value: "reviewing", labelKey: "pulls.involvement.reviewing", Icon: EyeIcon },
   { value: "authored", labelKey: "pulls.involvement.authored", Icon: PenLineIcon },
+  { value: "assigned", labelKey: "pulls.involvement.assigned", Icon: LayersIcon },
+  { value: "mentions", labelKey: "pulls.involvement.mentions", Icon: EyeIcon },
 ];
 
 const SORT_OPTIONS: ReadonlyArray<{
@@ -170,6 +172,7 @@ function ToolbarFilterSelect({
 
 export interface V1PullRequestsToolbarProps {
   readonly filters: PullRequestScreenFilters;
+  readonly supportsListInvolvement?: boolean;
   readonly workspaceProjects: ReadonlyArray<WorkspacePullRequestProject>;
   readonly availableHosts: ReadonlyArray<string>;
   readonly availableAuthors: ReadonlyArray<string>;
@@ -187,6 +190,7 @@ export interface V1PullRequestsToolbarProps {
 
 export function V1PullRequestsToolbar({
   filters,
+  supportsListInvolvement = false,
   workspaceProjects,
   availableHosts,
   availableAuthors,
@@ -523,7 +527,7 @@ export function V1PullRequestsToolbar({
           role="tablist"
           aria-label={webT("pulls.involvementFilterAria")}
         >
-          {INVOLVEMENT_OPTIONS.map((option) => {
+          {INVOLVEMENT_OPTIONS.filter((option) => (option.value !== "assigned" && option.value !== "mentions") || (supportsListInvolvement && scope !== "github")).map((option) => {
             const active = filters.involvement === option.value;
             return (
               <button

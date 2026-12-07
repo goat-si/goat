@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeGitHubAdapter } from "../../src/drivers/github.ts";
+import { matchesUnsortedListing, searchQuery } from "../../v1/packages/source-control-github/src/server/gitHubPullRequestSearch.ts";
 import { credential, harness, key, signal } from "./github-harness.ts";
+
+test("assigned and mentions never widen to cross-repository search", () => {
+  const item = { state: "open", author: { login: "viewer" }, hasTeamReviewRequest: true, reviewRequestLogins: ["viewer"] } as unknown as Parameters<typeof matchesUnsortedListing>[0];
+  for (const involvement of ["assigned", "mentions"] as const) {
+    assert.equal(searchQuery({ repositories: ["acme/web", "acme/api"], state: "all", involvement, viewer: "viewer" }), null);
+    assert.equal(matchesUnsortedListing(item, { state: "all", involvement, viewer: "viewer" }), false);
+  }
+});
 
 test("GitHub list sends review, checks and label search qualifiers", async () => {
   const h = harness((request) => {
@@ -48,5 +57,22 @@ test("GitHub list requires every selected label", async () => {
     const query = String(h.requests.find((r) => r.query.includes("PullRequestSearch"))?.variables?.q);
     assert.match(query, /label:"bug"/);
     assert.match(query, /label:"needs review"/);
+  } finally { await h.runtime.dispose(); }
+});
+
+test("GitHub list scopes assigned and mentions involvement to the repository", async () => {
+  const h = harness((request) => {
+    if (request.url === "https://api.github.com/user") return { body: { id: 123, login: "viewer" } };
+    if (request.query.includes("PullRequestSearch")) return { body: { data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } };
+    throw new Error("unexpected request");
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    for (const involvement of ["assigned", "mentions"] as const) {
+      await adapter.listPullRequests!({ cwd: key.cwd, host: key.host, repository: key.repository, scopeId: "scope", state: "all", involvement, limit: 20 }, credential("synthetic"), signal());
+      const query = String(h.requests.filter((r) => r.query.includes("PullRequestSearch")).at(-1)?.variables?.q);
+      assert.match(query, new RegExp(`${involvement === "assigned" ? "assignee" : "mentions"}:@me`));
+      assert.match(query, /repo:acme\/web/);
+    }
   } finally { await h.runtime.dispose(); }
 });

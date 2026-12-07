@@ -3548,6 +3548,7 @@ async fn p0_3_selective_staging_index_isolation_subdirs_and_literal_pathspecs() 
 
 struct MockScopedBackend {
     calls: AtomicUsize,
+    involvements: Mutex<Vec<goat2_contracts::PullRequestInvolvement>>,
     detail: Mutex<ProtoDetail>,
     expected_token: String,
 }
@@ -3557,6 +3558,7 @@ async fn github_publish_discovery_works_without_a_forge_credential() {
     let data = tempfile::tempdir().unwrap();
     let backend = Arc::new(MockScopedBackend {
         calls: AtomicUsize::new(0),
+        involvements: Mutex::new(Vec::new()),
         detail: Mutex::new(sample_detail(PullRequestChecksState::Passing, "success")),
         expected_token: "unused".into(),
     });
@@ -3613,6 +3615,7 @@ async fn cross_repository_search_is_cached_per_credential_and_refreshable() {
         .unwrap();
     let backend = Arc::new(MockScopedBackend {
         calls: AtomicUsize::new(0),
+        involvements: Mutex::new(Vec::new()),
         detail: Mutex::new(sample_detail(PullRequestChecksState::Passing, "success")),
         expected_token: "scoped-search-token".into(),
     });
@@ -3685,6 +3688,7 @@ async fn repository_list_uses_origin_without_project_identity() {
         .unwrap();
     let backend = Arc::new(MockScopedBackend {
         calls: AtomicUsize::new(0),
+        involvements: Mutex::new(Vec::new()),
         detail: Mutex::new(sample_detail(PullRequestChecksState::Passing, "success")),
         expected_token: "scoped-test-token-value".into(),
     });
@@ -3745,6 +3749,24 @@ async fn repository_list_uses_origin_without_project_identity() {
     send_json(&mut ws, json!({"type":"pull_request_list","reqId":"pending","clientRequestId":"pending","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20,"author":"alice","checks":"pending"})).await;
     let pending = recv_until(&mut ws, |v| v["reqId"] == "pending").await;
     assert_eq!(pending["ok"], true, "{pending}");
+    for involvement in ["assigned", "mentions"] {
+        let before = backend.calls.load(Ordering::SeqCst);
+        let id = if involvement == "assigned" {
+            "involvement-regression"
+        } else {
+            involvement
+        };
+        send_json(&mut ws, json!({"type":"pull_request_list","reqId":id,"clientRequestId":id,"cwd":work.to_string_lossy(),"state":"all","involvement":involvement,"limit":20})).await;
+        let result = recv_until(&mut ws, |v| v["reqId"] == id).await;
+        assert_eq!(result["ok"], true, "{result}");
+        assert_eq!(backend.calls.load(Ordering::SeqCst), before + 1);
+        let expected = if involvement == "assigned" {
+            goat2_contracts::PullRequestInvolvement::Assigned
+        } else {
+            goat2_contracts::PullRequestInvolvement::Mentions
+        };
+        assert_eq!(backend.involvements.lock().unwrap().last(), Some(&expected));
+    }
     host.shutdown().await;
     server.abort();
 }
@@ -3821,6 +3843,7 @@ impl ScopedForgeBackend for MockScopedBackend {
         fence: DispatchFence,
     ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.involvements.lock().unwrap().push(request.involvement);
         if request.author.is_some() {
             assert_eq!(request.author.as_deref(), Some("alice"));
             if request.draft.is_some() {
@@ -3957,6 +3980,7 @@ async fn p1_4_scoped_forge_service_end_to_end_without_panic() {
 
     let scoped_backend = Arc::new(MockScopedBackend {
         calls: AtomicUsize::new(0),
+        involvements: Mutex::new(Vec::new()),
         detail: Mutex::new(sample_detail(PullRequestChecksState::Passing, "success")),
         expected_token: "scoped-test-token-value".into(),
     });
@@ -4165,6 +4189,7 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
         "pull_request_linked_threads",
         "pull_request_list_filters",
         "pull_request_list_advanced_filters_v2",
+        "pull_request_list_involvement",
     ] {
         assert!(
             hs_on["pullRequestMethods"]

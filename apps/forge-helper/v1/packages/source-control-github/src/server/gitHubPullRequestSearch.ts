@@ -73,7 +73,7 @@ export function matchesUnsortedListing(
   item: GitHubPullRequestListItem,
   input: {
     readonly state: PullRequestListState;
-    readonly involvement: PullRequestInvolvement;
+    readonly involvement: PullRequestInvolvement | "assigned" | "mentions";
     readonly viewer: string;
     readonly filters?: PullRequestListFilters | undefined;
   },
@@ -82,10 +82,9 @@ export function matchesUnsortedListing(
   const viewer = input.viewer.toLowerCase();
   const matchesInvolvement =
     input.involvement === "all" ||
-    (input.involvement === "authored"
-      ? item.author?.login.toLowerCase() === viewer
-      : item.hasTeamReviewRequest ||
-        item.reviewRequestLogins.some((login) => login.toLowerCase() === viewer));
+    (input.involvement === "authored" && item.author?.login.toLowerCase() === viewer) ||
+    (input.involvement === "reviewing" && (item.hasTeamReviewRequest ||
+      item.reviewRequestLogins.some((login) => login.toLowerCase() === viewer)));
   return matchesState && matchesInvolvement && matchesFilters(item, input.filters, input.viewer);
 }
 
@@ -95,13 +94,14 @@ const SEARCH_REPOSITORY = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 export function searchQuery(input: {
   readonly repositories: ReadonlyArray<string>;
   readonly state: PullRequestListState;
-  readonly involvement: PullRequestInvolvement;
+  readonly involvement: PullRequestInvolvement | "assigned" | "mentions";
   readonly viewer: string;
   readonly query?: string | undefined;
   readonly cursor?: Pick<ProviderListCursor, "updatedBefore"> | undefined;
   readonly filters?: PullRequestListFilters | undefined;
 }): string | null {
   if (input.repositories.length === 0) return null;
+  if ((input.involvement === "assigned" || input.involvement === "mentions") && input.repositories.length !== 1) return null;
   const repositories = input.repositories.map((repository) => repository.trim());
   if (!repositories.every((repository) => SEARCH_REPOSITORY.test(repository))) return null;
   const query = input.query?.trim() ?? "";
@@ -112,6 +112,8 @@ export function searchQuery(input: {
     ...(input.state === "merged" ? ["is:merged"] : []),
     ...(input.involvement === "authored" ? [`author:${input.viewer}`] : []),
     ...(input.involvement === "reviewing" ? [`review-requested:${input.viewer}`] : []),
+    ...(input.involvement === "assigned" ? ["assignee:@me"] : []),
+    ...(input.involvement === "mentions" ? ["mentions:@me"] : []),
     ...(query.length === 0 ? [] : [searchPhrase(query)]),
     ...(input.cursor === undefined ? [] : [`updated:<=${input.cursor.updatedBefore}`]),
     ...filterQualifiers(input.filters, input.viewer),

@@ -29,7 +29,7 @@ import { PullRequestListSkeleton, V1PullRequestsRow } from "./V1PullRequestsRow.
 import { V1PullRequestsToolbar } from "./V1PullRequestsToolbar.tsx";
 import { useGitHubPullRequestSearch } from "./useGitHubPullRequestSearch.ts";
 import {
-  buildListedPullRequests,
+  availablePullRequestInvolvement, buildListedPullRequests,
   classifyListError,
   dedupeWorkspaceProjects,
   DEFAULT_PULL_REQUEST_FILTERS,
@@ -132,11 +132,8 @@ export function V1PullRequestsScreen({
     setSeenSubmitVersion(externalSubmitVersion);
     setSubmittedQuery(effectiveFilters.query.trim());
   }
-  const persistedExternalVersionRef = useRef(externalFiltersVersion ?? 0);
-  // ratchet-allow react-effect-hooks -- persists externally synced sidebar filter changes to localStorage outside render
+  // ratchet-allow react-effect-hooks -- persists filter changes and capability resets to localStorage outside render
   useEffect(() => {
-    if (seenExternalVersion === persistedExternalVersionRef.current) return;
-    persistedExternalVersionRef.current = seenExternalVersion;
     writePullRequestScreenFilters(filters);
   }, [filters, seenExternalVersion]);
   // A saved project filter whose project was removed or archived scopes to every project instead of
@@ -166,6 +163,8 @@ export function V1PullRequestsScreen({
   externalSearchRefHolder.current = externalSearchInputRef;
   const requestSeqRef = useRef(0);
   const search = useGitHubPullRequestSearch(port, { setEntries, setErrors, setLoading, setLoadingMore, setHasLoadedOnce }, requestSeqRef);
+  const availableInvolvement = availablePullRequestInvolvement(effectiveFilters.involvement, port.supportsPullRequestListInvolvement?.() === true, search.scope === "github");
+  if (availableInvolvement !== effectiveFilters.involvement) setFilters({ ...effectiveFilters, involvement: availableInvolvement });
   const userDismissedDetailRef = useRef(false);
   const selectedEntryRef = useRef<ListedPullRequest | null>(null);
   const detailMaximizedRef = useRef(false);
@@ -720,7 +719,7 @@ export function V1PullRequestsScreen({
         <ScrollArea className="min-h-0 flex-1">
           <WorkspacePageContainer width="expanded" className="min-h-full gap-4 pt-5 pb-10">
             <V1PullRequestsToolbar
-              filters={scopedFilters}
+              filters={scopedFilters} supportsListInvolvement={port.supportsPullRequestListInvolvement?.() === true}
               workspaceProjects={workspaceProjects}
               availableHosts={availableHosts}
               availableAuthors={availableAuthors}
@@ -732,7 +731,7 @@ export function V1PullRequestsScreen({
               onSubmitQuery={setSubmittedQuery}
               onRefresh={() => setRefreshTick((tick) => tick + 1)}
               scope={search.scope}
-              onScopeChange={search.setScope}
+              onScopeChange={(scope) => { if (scope === "github" && (filters.involvement === "assigned" || filters.involvement === "mentions")) updateFilters({ involvement: "all" }); search.setScope(scope); }}
             />
             {labelsUnavailable ? <p data-pulls-label-unavailable="" role="status" className="text-sm text-muted-foreground">{webT("pulls.filter.labelUnavailable")}</p> : null}
             {search.unresolved.length > 0 ? (

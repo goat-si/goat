@@ -220,7 +220,7 @@ export function parsePullRequestListRequest(value: unknown): { key: PullRequestL
       !optional(value, "checks", (v) => ["passing", "failing", "pending"].includes(v as string)) ||
       !optional(value, "labels", (v) => Array.isArray(v) && v.length > 0 && v.length <= 10 && v.every((label) => typeof label === "string" && label.length > 0 && label.length <= 100 && label === label.trim() && !/["\\\x00-\x1f\x7f-\x9f\u2028\u2029]/u.test(label))) ||
       !["all", "open", "closed", "merged"].includes(value.state as string) ||
-      !["all", "reviewing", "authored"].includes(value.involvement as string) ||
+      !["all", "reviewing", "authored", "assigned", "mentions"].includes(value.involvement as string) ||
       !positiveU32(value.limit) || value.limit > 50 || (Object.hasOwn(value, "pauses") && !Object.hasOwn(value, "credential"))) throw new ForgeError("bad_request");
   if (Object.hasOwn(value, "pauses")) parsePauses(value.pauses);
   const { cwd, host, repository, scopeId, query, author, draft, review, checks, labels, state, involvement, limit, cursor } = value;

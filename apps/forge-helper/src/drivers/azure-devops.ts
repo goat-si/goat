@@ -135,6 +135,7 @@ export async function makeAzureDevOpsAdapter(runtime: Parameters<ProviderAdapter
       return toDetail(key, value, new Date().toISOString());
     }),
     listPullRequests: (key, credential, signal) => withProvider(key, credential, signal, async (api) => {
+      if (key.involvement === "assigned" || key.involvement === "mentions") throw new ForgeError("unavailable");
       // Azure has no text search for pull requests (T3 CAPABILITIES.search: false).
       if (key.query !== undefined && key.query.trim() !== "") throw new ForgeError("unavailable");
       const viewer = key.involvement === "all" ? "" : await execute(api.getViewer({ cwd: key.cwd, host: key.host }), key, credential, signal);

@@ -19,6 +19,12 @@ test("cursor scope separates review, checks and label filters", () => {
   assert.notEqual(listScopeHash({ ...scope, labels: ["bug", "needs review"] } as typeof scope), listScopeHash({ ...scope, labels: ["bug", "other"] } as typeof scope));
 });
 
+test("cursor scope separates repository involvement values", () => {
+  const scope = { scopeId: "test", state: "all", involvement: "all" } as const;
+  assert.notEqual(listScopeHash(scope), listScopeHash({ ...scope, involvement: "assigned" }));
+  assert.notEqual(listScopeHash({ ...scope, involvement: "assigned" }), listScopeHash({ ...scope, involvement: "mentions" }));
+});
+
 test("inclusive boundary excludes previously delivered rows and advances over fetched ties", () => {
   const at = "2026-12-01T00:00:00Z";
   const base = { cwd: "/repo", host: "github.com", repository: "a/b", scopeId: "scope", state: "all", involvement: "all", limit: 2 } as const;

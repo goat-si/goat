@@ -3,7 +3,9 @@
   "enum": [
     "all",
     "reviewing",
-    "authored"
+    "authored",
+    "assigned",
+    "mentions"
   ],
   "title": "PullRequestInvolvement",
   "type": "string"

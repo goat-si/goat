@@ -383,7 +383,7 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly repository: string;
       readonly host: string;
       readonly state: PullRequestListState;
-      readonly involvement: PullRequestInvolvement;
+      readonly involvement: PullRequestInvolvement | "assigned" | "mentions";
       readonly viewer: string;
       readonly limit: number;
       readonly query?: string | undefined;
@@ -1578,7 +1578,7 @@ export const make = Effect.gen(function* () {
             });
           }),
         );
-      const listingServes = input.cursor === undefined && (input.query?.trim().length ?? 0) === 0 &&
+      const listingServes = input.involvement !== "assigned" && input.involvement !== "mentions" && input.cursor === undefined && (input.query?.trim().length ?? 0) === 0 &&
         input.filters?.author === undefined && input.filters?.draft === undefined &&
         input.filters?.review === undefined && input.filters?.checks === undefined && input.filters?.labels === undefined;
       return read(true).pipe(

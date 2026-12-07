@@ -27,6 +27,8 @@ pub enum PullRequestInvolvement {
     All,
     Reviewing,
     Authored,
+    Assigned,
+    Mentions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]

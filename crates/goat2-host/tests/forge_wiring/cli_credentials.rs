@@ -71,6 +71,7 @@ async fn settings_choice_reaches_gh_and_unavailable_choice_fails_closed() {
     .unwrap();
     let backend = Arc::new(MockScopedBackend {
         calls: AtomicUsize::new(0),
+        involvements: Mutex::new(Vec::new()),
         detail: Mutex::new(sample_detail(PullRequestChecksState::Passing, "success")),
         expected_token: "tok-bob-cli".into(),
     });
@@ -175,6 +176,7 @@ async fn pull_request_reads_use_the_gh_login_when_no_credential_is_stored() {
     let cli = fake_gh(gh_home.path());
     let backend = Arc::new(MockScopedBackend {
         calls: AtomicUsize::new(0),
+        involvements: Mutex::new(Vec::new()),
         detail: Mutex::new(sample_detail(PullRequestChecksState::Passing, "success")),
         expected_token: "tok-octocat-cli".into(),
     });
@@ -232,6 +234,7 @@ async fn without_the_cli_login_an_empty_store_keeps_the_old_answer() {
     let data = tempfile::tempdir().unwrap();
     let backend = Arc::new(MockScopedBackend {
         calls: AtomicUsize::new(0),
+        involvements: Mutex::new(Vec::new()),
         detail: Mutex::new(sample_detail(PullRequestChecksState::Passing, "success")),
         expected_token: "unused".into(),
     });

@@ -603,7 +603,9 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         error.reason === "forbidden" ? new ForgeError("forbidden") : fixedFailure(error);
       const viewer = await read(pr.getViewer({ cwd: key.cwd, host: key.host }), key, credential, signal, fail);
       const page = await read(pr.listChangeRequests({ cwd: key.cwd, host: key.host, repository: key.repository,
-        state: key.state, involvement: key.involvement, viewer, limit: key.limit,
+        // The vendored provider interface predates these two GitHub-only wire values; its
+        // GitHub implementation accepts them and always uses repository-scoped search.
+        state: key.state, involvement: key.involvement as Parameters<typeof pr.listChangeRequests>[0]["involvement"], viewer, limit: key.limit,
         ...(key.query === undefined ? {} : { query: key.query }),
         ...((key.author === undefined && key.draft === undefined && key.review === undefined && key.checks === undefined && key.labels === undefined) ? {} : { filters: {
           ...(key.author === undefined ? {} : { author: key.author }),
