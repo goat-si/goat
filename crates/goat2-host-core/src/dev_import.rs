@@ -1169,7 +1169,10 @@ mod memory_turn_off_path_tests {
             callers,
             BTreeMap::from([
                 // Settings change (execute_9): revokes under the memory send fence, or refuses.
-                ("goat2-host-core/src/core/commands.rs".to_owned(), 1),
+                (
+                    "goat2-host-core/src/core/commands/execute_8_9_14.rs".to_owned(),
+                    1
+                ),
                 // Host startup: the settings the service was opened with (no turn-off).
                 ("goat2-host-core/src/core/mod.rs".to_owned(), 1),
                 // Dev import: revokes before it writes, or refuses the import.
@@ -1178,7 +1181,7 @@ mod memory_turn_off_path_tests {
             "a production path sets the memory settings: list it, and revoke first if it can turn memory off"
         );
         for path in [
-            "goat2-host-core/src/core/commands.rs",
+            "goat2-host-core/src/core/commands/execute_8_9_14.rs",
             "goat2-host-core/src/dev_import.rs",
         ] {
             assert!(

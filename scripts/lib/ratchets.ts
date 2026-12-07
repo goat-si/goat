@@ -734,7 +734,7 @@ export const ENGINE_CWD_ALLOWLIST: Readonly<
     maxMatches: 6,
     reason: "reads resolved EngineConfig produced by engine_in_workspace(&card), never raw card.engine.cwd",
   },
-  "crates/goat2-host-core/src/core/commands.rs": {
+  "crates/goat2-host-core/src/core/commands/execute_2_3.rs": {
     maxMatches: 1,
     reason: "first-message workspace retry compares against initial_workspace(card.engine.cwd, strategy)",
   },
