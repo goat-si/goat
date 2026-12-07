@@ -12,7 +12,7 @@ pub(crate) mod command_lock;
 pub mod presence;
 pub(crate) use goat2_host_ports::core::command_receipts;
 #[cfg(test)]
-mod bot_work_kind_tests;
+pub(crate) mod bot_work_kind_tests;
 pub mod commands;
 #[cfg(test)]
 mod context_screen_tests;

@@ -2564,6 +2564,7 @@ fn registry_schema_fields_match_structs() {
                 args.insert("continueFrom".into(), json!("thr_prev"));
                 args.insert("isolation".into(), json!("worktree"));
                 args.insert("botWorkKind".into(), json!("coding"));
+                args.insert("attachments".into(), json!(["/work/shot.png"]));
                 args.insert(
                     "capabilities".into(),
                     json!(goat2_contracts::BotSessionCapabilities::PERSONAL_CAPABILITIES),
@@ -2580,6 +2581,7 @@ fn registry_schema_fields_match_structs() {
                 let mut full = e.clone();
                 full["examples"][0]["args"]["interactionMode"] = json!("plan");
                 full["examples"][0]["args"]["botWorkKind"] = json!("coding");
+                full["examples"][0]["args"]["attachments"] = json!(["/work/shot.png"]);
                 full["examples"][0]["args"]["capabilities"] =
                     json!(goat2_contracts::BotSessionCapabilities::PERSONAL_CAPABILITIES);
                 fields::<api::ThreadLaunchArgs>(&full);
@@ -2588,6 +2590,7 @@ fn registry_schema_fields_match_structs() {
                 let mut full = e.clone();
                 full["examples"][0]["args"]["interactionMode"] = json!("plan");
                 full["examples"][0]["args"]["botWorkKind"] = json!("general");
+                full["examples"][0]["args"]["attachments"] = json!(["/work/shot.png"]);
                 full["examples"][0]["args"]["capabilities"] =
                     json!(goat2_contracts::BotSessionCapabilities::PERSONAL_CAPABILITIES);
                 fields::<api::TaskCreateArgs>(&full);
@@ -2602,7 +2605,8 @@ fn registry_schema_fields_match_structs() {
                     "text": "What did the last test run show?",
                     "waitForReply": true,
                     "waitTimeoutMs": 30000,
-                    "replyTo": "ext:tok1:0123456789abcdef"
+                    "replyTo": "ext:tok1:0123456789abcdef",
+                    "attachments": ["/work/shot.png"]
                 }),
             ),
             "worktree.list" => fields::<api::WorktreeListArgs>(e),

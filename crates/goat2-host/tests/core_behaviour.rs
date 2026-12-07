@@ -4,6 +4,8 @@
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
+#[path = "core_behaviour/agent_attachments.rs"]
+mod agent_attachments;
 #[path = "core_behaviour/cross_thread.rs"]
 mod cross_thread;
 #[path = "core_behaviour/cut_stream.rs"]
@@ -2474,6 +2476,7 @@ async fn mcp_keys_survive_a_restart() {
                         wait_for_reply: None,
                         wait_timeout_ms: None,
                         reply_to: None,
+                        attachments: None,
                     },
                 )
                 .await;
@@ -2523,6 +2526,7 @@ async fn mcp_keys_survive_a_restart() {
                 wait_for_reply: None,
                 wait_timeout_ms: None,
                 reply_to: None,
+                attachments: None,
             },
         )
         .await;
@@ -2701,6 +2705,7 @@ async fn keyed_send_is_found_past_the_recent_lines() {
                 wait_for_reply: None,
                 wait_timeout_ms: None,
                 reply_to: None,
+                attachments: None,
             },
         )
         .await;
@@ -2726,6 +2731,7 @@ async fn keyed_send_is_found_past_the_recent_lines() {
                 wait_for_reply: None,
                 wait_timeout_ms: None,
                 reply_to: None,
+                attachments: None,
             },
         )
         .await;
@@ -2931,6 +2937,7 @@ async fn an_unreadable_log_refuses_a_keyed_write() {
                 wait_for_reply: None,
                 wait_timeout_ms: None,
                 reply_to: None,
+                attachments: None,
             },
         )
         .await;
@@ -11857,6 +11864,7 @@ async fn mcp_and_agent_thread_send_always_steers_and_preserves_interrupt_and_hum
                     wait_for_reply: None,
                     wait_timeout_ms: None,
                     reply_to: None,
+                    attachments: None,
                 },
             )
             .await;
@@ -11885,6 +11893,7 @@ async fn mcp_and_agent_thread_send_always_steers_and_preserves_interrupt_and_hum
                     wait_for_reply: None,
                     wait_timeout_ms: None,
                     reply_to: None,
+                    attachments: None,
                 },
             )
             .await;
@@ -11926,6 +11935,7 @@ async fn mcp_and_agent_thread_send_always_steers_and_preserves_interrupt_and_hum
                 wait_for_reply: None,
                 wait_timeout_ms: None,
                 reply_to: None,
+                attachments: None,
             },
         )
         .await;
@@ -11948,6 +11958,7 @@ async fn mcp_and_agent_thread_send_always_steers_and_preserves_interrupt_and_hum
                 wait_for_reply: None,
                 wait_timeout_ms: None,
                 reply_to: None,
+                attachments: None,
             },
         )
         .await;

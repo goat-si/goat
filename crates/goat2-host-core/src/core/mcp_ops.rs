@@ -883,7 +883,7 @@ impl Host {
     }
 
     /// An earlier input to `thread` with this clientRequestId, from its whole log.
-    async fn input_with_key(
+    pub(crate) async fn input_with_key(
         &self,
         thread: &ThreadId,
         key: &str,
@@ -6281,10 +6281,22 @@ impl McpHost for Host {
                     client_request_id: args.client_request_id,
                     machine: args.machine,
                     bot_work_kind: args.bot_work_kind,
+                    attachments: args.attachments,
                 },
             )
             .await;
         }
+        // Every attachment is admitted before anything is made (lane AT).
+        // A refusal waits until a first input must be sent: a replay of a start that already sent
+        // its task answers as before even when a file has moved since.
+        let mut admitted = Some(
+            crate::mcp::agent_attachments::admit_for_caller(
+                self,
+                caller,
+                args.attachments.as_deref(),
+            )
+            .await,
+        );
         // Probe outside the run fence; resolve and validate the selection again inside it.
         if let Some(parent) = self.inner.store.card(&caller.thread_id)
             && let Ok(mode) = crate::core::child_interaction_mode(
@@ -6468,12 +6480,49 @@ impl McpHost for Host {
                 if let Some(lane) = lane.as_mut() {
                     lane.sending();
                 }
-                if let Err(r) = ask(self, &existing.id, |tx| Msg::Input(first, tx)).await {
-                    record_child_not_started(self, &caller.thread_id, &existing, &r.message);
-                    if let Some(lane) = lane {
-                        lane.failed();
+                let files = match admitted.take() {
+                    Some(Ok(files)) => files,
+                    Some(Err(refusal)) => {
+                        if let Some(lane) = lane {
+                            lane.failed();
+                        }
+                        return refusal;
                     }
-                    return internal(r.message);
+                    None => Vec::new(),
+                };
+                let attachments =
+                    match upload_start_attachments(self, caller, &existing.id, files).await {
+                        Ok(attachments) => attachments,
+                        Err(refusal) => {
+                            if let Some(lane) = lane {
+                                lane.failed();
+                            }
+                            return refusal;
+                        }
+                    };
+                match crate::mcp::agent_attachments::deliver(
+                    self,
+                    &existing.id,
+                    first,
+                    attachments,
+                    crate::mcp::agent_attachments::Delivery::Input,
+                )
+                .await
+                {
+                    Ok(_) => {}
+                    Err(crate::mcp::agent_attachments::DeliverError::Surface(refusal)) => {
+                        if let Some(lane) = lane {
+                            lane.failed();
+                        }
+                        return refusal;
+                    }
+                    Err(crate::mcp::agent_attachments::DeliverError::Refused(r)) => {
+                        record_child_not_started(self, &caller.thread_id, &existing, &r.message);
+                        if let Some(lane) = lane {
+                            lane.failed();
+                        }
+                        return internal(r.message);
+                    }
                 }
                 if let Some(lane) = lane {
                     lane.started();
@@ -6520,6 +6569,10 @@ impl McpHost for Host {
             return internal("caller thread missing");
         };
         let parent_is_plan = self.is_thread_in_plan_mode(&parent_card.id);
+        // A new child: an attachment that cannot be sent refuses the start before it is made.
+        if let Some(Err(refusal)) = admitted.take_if(|a| a.is_err()) {
+            return refusal;
+        }
         let child_interaction_mode = match crate::core::child_interaction_mode(
             parent_is_plan,
             args.interaction_mode,
@@ -6733,12 +6786,50 @@ impl McpHost for Host {
         if let Some(lane) = lane.as_mut() {
             lane.sending();
         }
-        if let Err(r) = ask(self, &child.id, |tx| Msg::Input(input, tx)).await {
-            record_child_not_started(self, &caller.thread_id, &child, &r.message);
-            if let Some(lane) = lane {
-                lane.failed();
+        let attachments = match upload_start_attachments(
+            self,
+            caller,
+            &child.id,
+            match admitted.take() {
+                Some(Ok(files)) => files,
+                _ => Vec::new(),
+            },
+        )
+        .await
+        {
+            Ok(attachments) => attachments,
+            Err(refusal) => {
+                // Left unstarted: a retry with the same key replays the start and sends again.
+                if let Some(lane) = lane {
+                    lane.failed();
+                }
+                return refusal;
             }
-            return internal(r.message);
+        };
+        match crate::mcp::agent_attachments::deliver(
+            self,
+            &child.id,
+            input,
+            attachments,
+            crate::mcp::agent_attachments::Delivery::Input,
+        )
+        .await
+        {
+            Ok(_) => {}
+            Err(crate::mcp::agent_attachments::DeliverError::Surface(refusal)) => {
+                // Left unstarted: a retry with the same key replays the start and sends again.
+                if let Some(lane) = lane {
+                    lane.failed();
+                }
+                return refusal;
+            }
+            Err(crate::mcp::agent_attachments::DeliverError::Refused(r)) => {
+                record_child_not_started(self, &caller.thread_id, &child, &r.message);
+                if let Some(lane) = lane {
+                    lane.failed();
+                }
+                return internal(r.message);
+            }
         }
         if let Some(lane) = lane {
             lane.started();
@@ -6795,6 +6886,9 @@ impl McpHost for Host {
                 Err(e) => return e,
             };
         if let Some(peer_host) = remote_host {
+            if args.attachments.as_ref().is_some_and(|a| !a.is_empty()) {
+                return crate::mcp::agent_attachments::remote_refusal(&peer_host);
+            }
             if outside_client_for_caller(caller).is_none() {
                 if self.is_thread_in_plan_mode(&caller.thread_id)
                     && caller.kind == ThreadKind::Worker
@@ -6937,6 +7031,14 @@ impl McpHost for Host {
                     }
                 }
                 crate::bot::capabilities::EscalationVerdict::NeedsHumanApproval(request) => {
+                    // The approval carries the text only: files are never dropped silently.
+                    if args.attachments.as_ref().is_some_and(|a| !a.is_empty()) {
+                        return err(
+                            ErrorCode::PermissionDenied,
+                            "approval_needed",
+                            "This message needs the person's approval, which cannot carry attachments; send it without them",
+                        );
+                    }
                     if !sender_caps.chats {
                         return err(
                             ErrorCode::PermissionDenied,
@@ -7055,6 +7157,27 @@ impl McpHost for Host {
                 "text is larger than 64 KB",
             );
         }
+        // Attachments (lane AT): every path admitted before anything moves; one call per key at a
+        // time, so the keyed lookup below runs under the guard (design "Order and retry contract").
+        // A refusal is answered only after the keyed lookup: a retry whose first call went through
+        // gets that answer even when a file has moved since.
+        let requested = args.attachments.as_ref().is_some_and(|a| !a.is_empty());
+        let admitted = crate::mcp::agent_attachments::admit_for_caller(
+            self,
+            caller,
+            args.attachments.as_deref(),
+        )
+        .await;
+        let _attachment_guard = match (requested, &args.client_request_id) {
+            (true, Some(key)) => match crate::mcp::agent_attachments::guard(
+                self,
+                &format!("send:{}:{key}", caller.thread_id),
+            ) {
+                Ok(guard) => Some(guard),
+                Err(refusal) => return refusal,
+            },
+            _ => None,
+        };
         let _fenced = match self.fence(caller).await {
             Ok(guard) => guard,
             Err(e) => return *e,
@@ -7161,6 +7284,33 @@ impl McpHost for Host {
                 ));
             }
             Some(ceiling)
+        };
+        let attachments = if !requested {
+            Vec::new()
+        } else {
+            let admitted = match admitted {
+                Ok(admitted) => admitted,
+                Err(refusal) => return refusal,
+            };
+            let scope = format!(
+                "agent:{}:send:{}:{}",
+                caller.thread_id,
+                child.id,
+                args.client_request_id
+                    .clone()
+                    .unwrap_or_else(|| new_id("call"))
+            );
+            match crate::mcp::agent_attachments::upload_into(
+                self,
+                Some(&child.id),
+                admitted,
+                &scope,
+            )
+            .await
+            {
+                Ok(attachments) => attachments,
+                Err(refusal) => return refusal,
+            }
         };
         let _reservation = if child_busy || outside_client.is_some() || foreign {
             None
@@ -7306,10 +7456,19 @@ impl McpHost for Host {
             .store
             .card(&child.id)
             .map_or(0, |c| c.applied_seq);
-        let admit = ask(self, &child.id, |tx| {
-            Msg::InputWithCeiling(input, ceiling, tx)
-        })
-        .await;
+        let admit = match crate::mcp::agent_attachments::deliver(
+            self,
+            &child.id,
+            input,
+            attachments,
+            crate::mcp::agent_attachments::Delivery::InputWithCeiling(ceiling),
+        )
+        .await
+        {
+            Ok(ack) => Ok(ack),
+            Err(crate::mcp::agent_attachments::DeliverError::Refused(refusal)) => Err(refusal),
+            Err(crate::mcp::agent_attachments::DeliverError::Surface(refusal)) => return refusal,
+        };
         match admit {
             Ok(InputAck { input_id, run_id }) => {
                 let mut value = json!({
@@ -14454,6 +14613,26 @@ fn record_child_not_started(host: &Host, parent: &ThreadId, child: &ThreadCard, 
 
 /// Prefix the child task prompt with its delegated role, matching GOAT 1
 /// (`apps/server/src/mcp/OrchestratorMcpService.ts:875-879`).
+/// A child's first-input attachments (lane AT) uploaded into it under the start's scope, so a
+/// replay of the same start finds the uploads it made.
+async fn upload_start_attachments(
+    host: &Host,
+    caller: &Caller,
+    child: &ThreadId,
+    admitted: Vec<crate::assets::agent_files::AdmittedFile>,
+) -> Result<Vec<goat2_contracts::ChatAttachment>, SurfaceResult> {
+    if admitted.is_empty() {
+        return Ok(Vec::new());
+    }
+    crate::mcp::agent_attachments::upload_into(
+        host,
+        Some(child),
+        admitted,
+        &format!("agent:{}:start:{child}", caller.thread_id),
+    )
+    .await
+}
+
 pub(crate) fn task_with_role_prefix(
     task: &str,
     role: Option<goat2_contracts::ThreadStartMcpRole>,
@@ -18043,6 +18222,7 @@ mod mcp3b_contract_tests {
                     report_delivery: None,
                     client_request_id: Some("launch-local-1".into()),
                     bot_work_kind: None,
+                    attachments: None,
                 },
             )
             .await;

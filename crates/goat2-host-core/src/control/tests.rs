@@ -2920,6 +2920,7 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 client_request_id: Some("outbound-cordoned-1".into()),
                 generate_title: None,
                 bot_work_kind: None,
+                attachments: None,
             },
         )
         .await;

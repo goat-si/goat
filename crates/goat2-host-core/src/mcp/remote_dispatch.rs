@@ -1322,25 +1322,29 @@ impl RemoteDispatchService {
     }
 
     fn persist_locked(&self, persisted: &PersistedState) {
-        if self.persist_blocked {
-            tracing::warn!("remote dispatch state is unreadable; refusing to overwrite it");
-            return;
-        }
-        let Some(path) = &self.state_path else {
-            return;
-        };
-        let result = (|| -> std::io::Result<()> {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let bytes = serde_json::to_vec_pretty(persisted).map_err(std::io::Error::other)?;
-            let tmp = path.with_extension("json.tmp");
-            std::fs::write(&tmp, bytes)?;
-            std::fs::rename(&tmp, path)
-        })();
-        if let Err(error) = result {
+        if let Err(error) = self.persist_checked(persisted) {
             tracing::warn!(%error, "could not persist remote dispatch state");
         }
+    }
+
+    /// [Self::persist_locked] that tells the caller when the state did not reach the disk (a write
+    /// that must be durable before its effect: a keyed local launch's reservation).
+    fn persist_checked(&self, persisted: &PersistedState) -> std::io::Result<()> {
+        if self.persist_blocked {
+            return Err(std::io::Error::other(
+                "remote dispatch state is unreadable; refusing to overwrite it",
+            ));
+        }
+        let Some(path) = &self.state_path else {
+            return Ok(());
+        };
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let bytes = serde_json::to_vec_pretty(persisted).map_err(std::io::Error::other)?;
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, bytes)?;
+        std::fs::rename(&tmp, path)
     }
 
     fn persist_ui_locked(&self, persisted: &PersistedState) -> std::io::Result<()> {
@@ -2531,6 +2535,17 @@ fn requires_remote_session_capabilities(
 }
 
 pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs) -> SurfaceResult {
+    // A keyed local launch answers its first launch again (catalog: idempotency "key"); the
+    // fingerprint is every argument but the key, attachment paths included.
+    let launch_fingerprint = {
+        let mut unkeyed = args.clone();
+        unkeyed.client_request_id = None;
+        let json = serde_json::to_string(&unkeyed).unwrap_or_default();
+        Sha256::digest(json.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
     if args.interaction_mode == Some(goat2_contracts::LaunchInteractionMode::Plan)
         && !host.inner.opts.plan_mode_enabled
     {
@@ -2671,6 +2686,9 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     };
 
     if let Some(peer_host) = remote_host {
+        if args.attachments.as_ref().is_some_and(|a| !a.is_empty()) {
+            return crate::mcp::agent_attachments::remote_refusal(&peer_host);
+        }
         // A peer cannot be trusted to keep Plan (older peers ignore it), so a Plan caller launches
         // nothing remote; the caller's runtime mode travels as the peer's ceiling.
         if caller_is_plan {
@@ -2721,6 +2739,74 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             crate::core::check_child_plan_support(host, selection, &child_interaction_mode).await;
     }
     let prewarmed = prewarm.is_some();
+
+    // Every attachment is admitted before anything is created (lane AT); a refusal is answered
+    // after the keyed receipt below, so a retry of a launch that went through answers as before.
+    let admitted =
+        crate::mcp::agent_attachments::admit_for_caller(host, caller, args.attachments.as_deref())
+            .await;
+    let launch_key = args
+        .client_request_id
+        .as_deref()
+        .map(|k| format!("local:{}:{k}", caller.thread_id));
+    let _launch_guard = match &launch_key {
+        Some(key) => match crate::mcp::agent_attachments::guard(host, key) {
+            Ok(guard) => Some(guard),
+            Err(refusal) => return refusal,
+        },
+        None => None,
+    };
+    if let Some(key) = &launch_key {
+        let guard = host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(existing) = guard.persisted.launch_receipts.get(key)
+            && existing.fingerprint != launch_fingerprint
+        {
+            return SurfaceResult::err(
+                ErrorCode::Conflict,
+                "idempotency_mismatch",
+                "clientRequestId already used with different launch arguments",
+                false,
+            );
+        }
+        if let Some(existing) = guard
+            .persisted
+            .launch_receipts
+            .get(key)
+            .filter(|r| r.response.get("pending").is_none())
+        {
+            let mut value = existing.response.clone();
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("deduplicated".to_owned(), json!(true));
+            }
+            return SurfaceResult::ok(value);
+        }
+    }
+    let admitted = match admitted {
+        Ok(admitted) => admitted,
+        Err(refusal) => return refusal,
+    };
+    // Uploaded before the thread exists (drafts its first input binds), so a failed upload makes
+    // no thread.
+    let attachments = if admitted.is_empty() {
+        Vec::new()
+    } else {
+        let scope = format!(
+            "agent:{}:launch:{}",
+            caller.thread_id,
+            args.client_request_id
+                .clone()
+                .unwrap_or_else(|| new_id("call"))
+        );
+        match crate::mcp::agent_attachments::upload_into(host, None, admitted, &scope).await {
+            Ok(attachments) => attachments,
+            Err(refusal) => return refusal,
+        }
+    };
 
     // Local thread.launch: hold fence only for local creation/start (never across network I/O).
     let _fenced = match fence_caller(host, caller).await {
@@ -2853,32 +2939,75 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 run_id: ProjectText::parse(caller.run_id.as_str()).ok(),
             })
     });
+    // A keyed launch has a thread id of its key and a reservation on disk before anything is made:
+    // a retry after a crash, a lost answer or a refused first input finds the same thread and
+    // finishes what is missing, never a second thread (PR 1 review r2).
+    let launch_id = launch_key.as_ref().map(|key| {
+        let digest: String = Sha256::digest(format!("local-launch\n{key}").as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        ThreadId::new(format!("thr_{}", &digest[..32]))
+    });
+    if let Some(key) = &launch_key {
+        let mut guard = host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if !guard.persisted.launch_receipts.contains_key(key) {
+            guard.persisted.launch_receipts.insert(
+                key.clone(),
+                LaunchReceipt {
+                    fingerprint: launch_fingerprint.clone(),
+                    response: json!({ "pending": true }),
+                },
+            );
+            if let Err(error) = host.inner.remote_dispatch.persist_checked(&guard.persisted) {
+                guard.persisted.launch_receipts.remove(key);
+                tracing::warn!(%error, "keyed launch not recorded");
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "not_available",
+                    "This machine could not record the launch, so nothing was made; try again.",
+                    true,
+                );
+            }
+        }
+    }
+    let recovered = launch_id.as_ref().and_then(|id| host.inner.store.card(id));
+    let is_recovered = recovered.is_some();
     let workspace_root = std::path::PathBuf::from(&cwd);
     let capability_fence = host.inner.memory.send_fence_read().await;
-    let card = match crate::core::commands::create_thread_with_workspace_and_capabilities(
-        host,
-        None,
-        NewThread {
-            project_id: project_id.clone(),
-            kind: ThreadKind::User,
-            side_chat_of: None,
-            title: title.clone(),
-            bot_id: None,
-            parent: None,
-            launched_by,
-            engine: EngineConfig {
-                interaction_mode: Some(child_interaction_mode),
-                provider_instance_id: selection.instance_id.clone(),
-                model_selection: selection.clone(),
-                runtime_mode,
-                cwd,
+    let created = match recovered {
+        Some(card) => Ok(card),
+        None => crate::core::commands::create_thread_with_workspace_and_capabilities(
+            host,
+            launch_id.clone(),
+            NewThread {
+                project_id: project_id.clone(),
+                kind: ThreadKind::User,
+                side_chat_of: None,
+                title: title.clone(),
+                bot_id: None,
+                parent: None,
+                launched_by,
+                engine: EngineConfig {
+                    interaction_mode: Some(child_interaction_mode),
+                    provider_instance_id: selection.instance_id.clone(),
+                    model_selection: selection.clone(),
+                    runtime_mode,
+                    cwd,
+                },
+                bot_work_kind,
             },
-            bot_work_kind,
-        },
-        args.workspace_strategy
-            .map(|s| (workspace_root.as_path(), s)),
-        args.capabilities,
-    ) {
+            args.workspace_strategy
+                .map(|s| (workspace_root.as_path(), s)),
+            args.capabilities,
+        ),
+    };
+    let card = match created {
         Ok(card) => card,
         Err(e) => {
             return SurfaceResult::err(
@@ -2891,9 +3020,26 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     };
     drop(capability_fence);
 
+    // A recovered launch keeps the binding (and correlation id) its first attempt made.
+    let bound = is_recovered
+        .then(|| {
+            let guard = host
+                .inner
+                .remote_dispatch
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            guard
+                .persisted
+                .local_launches
+                .get(card.id.as_str())
+                .map(|b| b.correlation_id.clone())
+        })
+        .flatten();
+    let correlation_id = bound.clone().unwrap_or(correlation_id);
     // Bind local launcher relationship BEFORE starting the initial message so completion/reports
     // can never race ahead of the binding. Outside clients have no calling thread to notify.
-    if outside_client.is_none() {
+    if outside_client.is_none() && bound.is_none() {
         {
             let mut guard = host
                 .inner
@@ -2949,7 +3095,28 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
 
     let mut run_id: Option<RunId> = None;
     let mut launch_status: Option<&'static str> = None;
-    if let Some(message) = args.message.filter(|m| !m.trim().is_empty()) {
+    // A message or attachments start the first run (GOAT 1 ThreadLaunchMcpService.ts:459).
+    let message = args.message.filter(|m| !m.trim().is_empty());
+    let first_key = args
+        .client_request_id
+        .clone()
+        .map(|k| format!("mcp:{}:launch:{k}", caller.thread_id))
+        .unwrap_or_else(|| format!("mcp:{}:launch", card.id));
+    let first_sent = if is_recovered {
+        match host.input_with_key(&card.id, &first_key).await {
+            Ok(found) => found.is_some(),
+            Err(refusal) => return *refusal,
+        }
+    } else {
+        false
+    };
+    if first_sent {
+        launch_status = Some(match host.inner.store.card(&card.id).map(|c| c.status) {
+            Some(goat2_contracts::ThreadStatus::Running) => "running",
+            _ => "queued",
+        });
+    } else if message.is_some() || !attachments.is_empty() {
+        let message = message.unwrap_or_default();
         let input = NewInput {
             context_records: Vec::new(),
             caller_run: None,
@@ -2968,14 +3135,18 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             text: message,
             attachments: Vec::new(),
             mode: None,
-            client_request_id: args
-                .client_request_id
-                .clone()
-                .map(|k| format!("mcp:{}:launch:{k}", caller.thread_id))
-                .unwrap_or_else(|| format!("mcp:{}:launch", card.id)),
+            client_request_id: first_key.clone(),
             model_override: None,
         };
-        match ask(host, &card.id, |tx| Msg::Input(input, tx)).await {
+        match crate::mcp::agent_attachments::deliver(
+            host,
+            &card.id,
+            input,
+            attachments,
+            crate::mcp::agent_attachments::Delivery::Input,
+        )
+        .await
+        {
             Ok(InputAck { run_id: rid, .. }) => {
                 run_id = rid;
                 launch_status = Some(if run_id.is_some() {
@@ -2984,13 +3155,14 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                     "queued"
                 });
             }
-            Err(r) => {
+            Err(crate::mcp::agent_attachments::DeliverError::Surface(refusal)) => return refusal,
+            Err(crate::mcp::agent_attachments::DeliverError::Refused(r)) => {
                 return SurfaceResult::err(ErrorCode::Internal, "internal", r.message, false);
             }
         }
     }
 
-    if outside_client.is_none() {
+    if outside_client.is_none() && !is_recovered {
         emit_thread_created_item(
             host,
             caller,
@@ -3019,6 +3191,22 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         out["projectId"] = json!(pid);
     }
     launch_cwds(host, &card, &mut out).await;
+    if let Some(key) = launch_key {
+        let mut guard = host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        guard.persisted.launch_receipts.insert(
+            key,
+            LaunchReceipt {
+                fingerprint: launch_fingerprint,
+                response: out.clone(),
+            },
+        );
+        host.inner.remote_dispatch.persist_locked(&guard.persisted);
+    }
     SurfaceResult::ok(out)
 }
 
@@ -3052,6 +3240,9 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
     };
 
     if let Some(peer_host) = remote_host {
+        if args.attachments.as_ref().is_some_and(|a| !a.is_empty()) {
+            return crate::mcp::agent_attachments::remote_refusal(&peer_host);
+        }
         if args.continue_from.is_some() {
             return SurfaceResult::err(
                 ErrorCode::InvalidRequest,
@@ -3292,6 +3483,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
         client_request_id: args.client_request_id,
         machine: args.machine,
         bot_work_kind: args.bot_work_kind,
+        attachments: args.attachments,
     };
     let result = crate::api::McpHost::thread_start(host, caller, input).await;
     let mut result = local_task_result(result, role);
@@ -11766,6 +11958,9 @@ mod unit_tests {
 #[cfg(test)]
 #[path = "remote_dispatch_brain_tests.rs"]
 mod brain_tests;
+#[cfg(test)]
+#[path = "remote_dispatch_launch_recovery_tests.rs"]
+mod launch_recovery_tests;
 
 #[cfg(test)]
 #[path = "remote_dispatch_security_tests.rs"]

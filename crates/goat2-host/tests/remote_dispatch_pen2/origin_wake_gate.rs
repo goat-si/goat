@@ -53,6 +53,7 @@ fn launch_args(host: Option<&str>, key: &str) -> ThreadLaunchArgs {
         report_delivery: None,
         client_request_id: Some(key.into()),
         bot_work_kind: None,
+        attachments: None,
     }
 }
 
@@ -200,6 +201,7 @@ async fn report_case(remote: bool) {
                     wait_for_reply: None,
                     wait_timeout_ms: None,
                     reply_to: None,
+                    attachments: None,
                 },
             )
             .await,

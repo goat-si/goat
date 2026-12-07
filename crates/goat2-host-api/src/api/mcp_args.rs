@@ -94,6 +94,7 @@ pub fn thread_start_input(task: impl Into<String>) -> ThreadStartMcpInput {
         client_request_id: None,
         machine: None,
         bot_work_kind: None,
+        attachments: None,
     }
 }
 
@@ -132,6 +133,10 @@ pub struct ThreadSendArgs {
     /// `mailbox.register` so the target GOAT thread can reply back asynchronously.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
+    /// Absolute paths of files on the caller's machine to attach (images or any file), at most 8
+    /// (lane AT, docs/design/agent-attachments.md). Absent or empty attaches nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<String>>,
 }
 
 /// `thread.send` `mode`: one of the known [goat2_contracts::InputMode] values. The error names no
@@ -246,6 +251,10 @@ pub struct ThreadLaunchArgs {
         deserialize_with = "goat2_contracts::serde_util::present_nonnull"
     )]
     pub bot_work_kind: Option<goat2_contracts::BotWorkKindKnown>,
+    /// Absolute paths of files on the caller's machine to attach (images or any file), at most 8
+    /// (lane AT, docs/design/agent-attachments.md). Absent or empty attaches nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<String>>,
 }
 
 /// `task.create`: delegate a bounded task locally (via `thread.start`) or to a remote Pen 2 host.
@@ -296,6 +305,10 @@ pub struct TaskCreateArgs {
         deserialize_with = "goat2_contracts::serde_util::present_nonnull"
     )]
     pub bot_work_kind: Option<goat2_contracts::BotWorkKindKnown>,
+    /// Absolute paths of files on the caller's machine to attach (images or any file), at most 8
+    /// (lane AT, docs/design/agent-attachments.md). Absent or empty attaches nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<String>>,
 }
 
 /// Status kind for `origin.report` (v1 `RemoteReportKind`).
