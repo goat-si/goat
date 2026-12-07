@@ -1,0 +1,5 @@
+{
+  "prLink.linkFailedTitle": "Não foi possível vincular o pull request",
+  "prLink.notConnected": "Não conectado ao host GOAT.",
+  "prLink.unlinkFailedTitle": "Não foi possível desvincular o pull request"
+}

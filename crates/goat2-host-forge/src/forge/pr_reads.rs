@@ -44,7 +44,9 @@ impl ForgeHost {
         };
         let operation = params.operation();
         let result = if service.is_scoped() {
-            let (source, _) = self.resolve_credential_source(Some(&request.host)).await?;
+            let (source, _) = self
+                .resolve_credential_source(Some(&request.host), Some(request.repository.as_str()))
+                .await?;
             service
                 .read_pr_scoped(
                     request,
@@ -159,7 +161,7 @@ impl ForgeHost {
     pub async fn pull_request_list_refresh(
         &self,
         input: PullRequestListInput,
-    ) -> Result<goat2_contracts::PullRequestListResult, ForgeError> {
+    ) -> Result<goat2_contracts::PullRequestListResult, PullRequestListError> {
         self.pull_request_list(input).await
     }
 }

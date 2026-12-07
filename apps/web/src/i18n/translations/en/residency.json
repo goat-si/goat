@@ -1,0 +1,11 @@
+{
+  "residency.firstCloseDismiss": "Dismiss",
+  "residency.firstCloseNotice": "GOAT is still running in the menu bar · Change in Settings",
+  "residency.firstCloseSettingsAction": "Settings",
+  "residency.quitBody": "Keep GOAT running in the background to let active runs finish, or quit now.",
+  "residency.quitConfirm": "Quit",
+  "residency.quitKeepBackground": "Keep running in background",
+  "residency.quitTitleMany": "{count} runs will stop",
+  "residency.quitTitleOne": "1 run will stop",
+  "residency.quitTitleUnknown": "Active runs may stop"
+}

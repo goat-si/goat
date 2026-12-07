@@ -242,6 +242,7 @@ export function defaultFakeHostSettings(overrides?: Partial<HostSettings>): Host
     newWorktreesStartFromOrigin: true,
     textGenerationModelSelection: { instanceId: "codex", model: "gpt-6-luna", options: [{ id: "reasoningEffort", value: "low" }] },
     sourceControlWritingStyle: "repo_conventions",
+    githubAccountChoices: {},
     sourceControlCustomInstructions: "",
     followChangeRequestTemplates: true,
     threadTitleInstructions: "",
@@ -2132,6 +2133,14 @@ export class FakeHost implements Transport {
         if (!this.world.forgePullRequests?.viewedFiles?.[frame.pullRequest.number]) return this.fail("not_available", "Capabilities are unavailable in this demo.");
         return this.ok({ pullRequestCapabilities: { capabilities: { diff: true, comment: false, actions: [], mergeMethods: [], search: false, viewedFiles: "host", review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: [], comment: false, resolve: false, verdicts: [], requestReviewers: false } } });
       }
+      case "forge_github_app":
+        return this.ok({
+          forgeGithubApp: {
+            configured: false,
+            unavailableReason: "GitHub App sign-in is not available in this demo.",
+            hosts: [],
+          },
+        });
       case "forge_providers":
         if (this.world.forgePullRequests?.viewedFiles) return this.ok({ forgeProviders: [] });
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");
@@ -2919,6 +2928,14 @@ export class FakeHost implements Transport {
         if (frame.newWorktreesStartFromOrigin !== undefined) this.settings = { ...this.settings, newWorktreesStartFromOrigin: frame.newWorktreesStartFromOrigin };
         if (frame.textGenerationModelSelection !== undefined) this.settings = { ...this.settings, textGenerationModelSelection: frame.textGenerationModelSelection };
         if (frame.sourceControlWritingStyle !== undefined) this.settings = { ...this.settings, sourceControlWritingStyle: frame.sourceControlWritingStyle };
+        if (frame.githubAccountChoices !== undefined) this.settings = { ...this.settings, githubAccountChoices: frame.githubAccountChoices };
+        if (frame.githubAccountChoicePatch !== undefined) {
+          const choices = { ...this.settings.githubAccountChoices };
+          for (const [host, login] of Object.entries(frame.githubAccountChoicePatch)) {
+            if (login === null) delete choices[host]; else choices[host] = login;
+          }
+          this.settings = { ...this.settings, githubAccountChoices: choices };
+        }
         if (frame.sourceControlCustomInstructions !== undefined) this.settings = { ...this.settings, sourceControlCustomInstructions: frame.sourceControlCustomInstructions.trim() };
         if (frame.followChangeRequestTemplates !== undefined) this.settings = { ...this.settings, followChangeRequestTemplates: frame.followChangeRequestTemplates };
         if (frame.lanConnections !== undefined) {

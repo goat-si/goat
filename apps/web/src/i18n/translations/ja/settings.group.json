@@ -1,0 +1,12 @@
+{
+  "settings.group.advanced": "詳細設定",
+  "settings.group.agents": "エージェント",
+  "settings.group.app": "アプリ",
+  "settings.group.automation": "オートメーション",
+  "settings.group.data": "データ",
+  "settings.group.general": "一般",
+  "settings.group.machines": "マシン",
+  "settings.group.securityAccess": "セキュリティとアクセス",
+  "settings.group.system": "システム",
+  "settings.group.workspace": "ワークスペース"
+}

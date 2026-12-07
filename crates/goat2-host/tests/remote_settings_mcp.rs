@@ -489,6 +489,8 @@ async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate
     mesh.b
         .host
         .command(ClientFrame::UpdateSettings {
+            github_account_choices: None,
+            github_account_choice_patch: None,
             req_id: "seed-b".into(),
             client_request_id: "seed-b".into(),
             machine: None,
@@ -1228,6 +1230,8 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
     mesh.b
         .host
         .command(ClientFrame::UpdateSettings {
+            github_account_choices: None,
+            github_account_choice_patch: None,
             req_id: "set-title-b".into(),
             client_request_id: "set-title-b".into(),
             machine: None,

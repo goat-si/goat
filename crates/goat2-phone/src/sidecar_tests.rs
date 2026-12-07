@@ -551,3 +551,367 @@ async fn uds_sidecar_end_to_end_drives_devices_observe_act_control_estop_and_fai
 
     server_task.abort();
 }
+
+/// What the fake daemon's `observe` receipt reports. `None` flags are omitted from the detail.
+#[derive(Clone, Copy)]
+struct FakeObserve {
+    locked: Option<bool>,
+    secure: Option<bool>,
+    curtain: Option<bool>,
+    /// List a secure password field carrying a typed value.
+    secure_field: bool,
+    /// Replace the element list with a malformed shape.
+    malformed_elements: Option<MalformedElements>,
+    verdict: CommandVerdict,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum MalformedElements {
+    /// `elements` is a single secure element object instead of an array.
+    SecureObject,
+    /// `elements` is null.
+    Null,
+    /// `elements` is an array holding an entry that is not a valid element.
+    BadEntry,
+}
+
+const CLEAN_OBSERVE: FakeObserve = FakeObserve {
+    locked: Some(false),
+    secure: Some(false),
+    curtain: Some(false),
+    secure_field: false,
+    malformed_elements: None,
+    verdict: CommandVerdict::Confirmed,
+};
+
+/// Fake daemon `observe`: honours `includeImage` like agent-iphone's uds.rs (it attaches the
+/// PNG regardless of the flags, so the client-side rules are what is tested).
+#[cfg(unix)]
+async fn spawn_fake_observe_daemon(
+    sock_path: &Path,
+    fake: FakeObserve,
+) -> tokio::task::JoinHandle<()> {
+    use base64::Engine as _;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let listener = UnixListener::bind(sock_path).unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                continue;
+            }
+            let req: Value = serde_json::from_str(&line).unwrap();
+            let include_image = req["params"]["includeImage"].as_bool().unwrap_or(false);
+            let mut elements = Vec::new();
+            if fake.secure_field {
+                elements.push(json!({
+                    "elementRef": { "snapshotId": "snap_obs_0001", "refId": "@e1" },
+                    "role": "secure_text_field",
+                    "label": "Password",
+                    "value": "hunter2-typed-secret",
+                    "bounds": { "x": 10.0, "y": 10.0, "width": 100.0, "height": 40.0 },
+                    "enabled": true,
+                    "isSecure": true
+                }));
+            }
+            elements.push(json!({
+                "elementRef": { "snapshotId": "snap_obs_0001", "refId": "@e2" },
+                "role": "text_field",
+                "label": "User",
+                "value": "alice",
+                "bounds": { "x": 10.0, "y": 60.0, "width": 100.0, "height": 40.0 },
+                "enabled": true,
+                "isSecure": false
+            }));
+            let elements = match fake.malformed_elements {
+                None => Value::Array(elements),
+                Some(MalformedElements::SecureObject) => json!({
+                    "role": "secure_text_field",
+                    "label": "Password",
+                    "value": "hunter2-typed-secret",
+                    "isSecure": true
+                }),
+                Some(MalformedElements::Null) => Value::Null,
+                Some(MalformedElements::BadEntry) => {
+                    let mut items = elements;
+                    items.push(json!({ "isSecure": "yes", "label": "Password" }));
+                    Value::Array(items)
+                }
+            };
+            let mut detail = json!({
+                "method": "phone.observe",
+                "deviceId": "ios-obs-01",
+                "snapshotId": "snap_obs_0001",
+                "platform": "physical_ios",
+                "orientation": "portrait",
+                "foregroundBundle": "com.example.bank",
+                "elements": elements,
+            });
+            for (key, flag) in [
+                ("locked", fake.locked),
+                ("secureScreenDetected", fake.secure),
+                ("privacyCurtainActive", fake.curtain),
+            ] {
+                if let Some(flag) = flag {
+                    detail[key] = Value::Bool(flag);
+                }
+            }
+            if include_image {
+                detail["screenshotBase64"] =
+                    Value::String(base64::engine::general_purpose::STANDARD.encode(FAKE_PNG));
+            }
+            let receipt = CommandReceipt {
+                verdict: fake.verdict,
+                effect: ActionEffect::Done,
+                snapshot_id: Some(SnapshotId::new("snap_obs_0001").unwrap()),
+                error_code: None,
+                nothing_sent: false,
+                detail,
+            };
+            let resp = json!({ "id": req["id"].clone(), "ok": true, "result": receipt });
+            let mut out = resp.to_string();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    })
+}
+
+const FAKE_PNG: &[u8] = b"\x89PNG\r\n\x1a\nfake-png-body";
+
+#[cfg(unix)]
+async fn capture_with(
+    fake: FakeObserve,
+    include: bool,
+) -> Result<crate::ObserveCapture, PhoneError> {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("obs.sock");
+    let server = spawn_fake_observe_daemon(&sock, fake).await;
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock);
+    let cap = adapter
+        .physical_ios_driver()
+        .observe_capture("ios-obs-01", include)
+        .await;
+    server.abort();
+    cap
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn observe_capture_requests_include_image_and_decodes_screenshot_when_clear() {
+    let cap = capture_with(CLEAN_OBSERVE, true).await.unwrap();
+    assert_eq!(cap.screenshot_png.as_deref(), Some(FAKE_PNG));
+    assert_eq!(cap.lock_state, crate::LockStateReport::Unlocked);
+
+    // Without include_screenshot no image is requested or returned.
+    let no_img = capture_with(CLEAN_OBSERVE, false).await.unwrap();
+    assert_eq!(no_img.screenshot_png, None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn observe_capture_withholds_screenshot_unless_every_flag_is_explicitly_clear() {
+    let cases = [
+        (
+            "locked",
+            FakeObserve {
+                locked: Some(true),
+                ..CLEAN_OBSERVE
+            },
+        ),
+        (
+            "unknown lock",
+            FakeObserve {
+                locked: None,
+                ..CLEAN_OBSERVE
+            },
+        ),
+        (
+            "secure screen",
+            FakeObserve {
+                secure: Some(true),
+                ..CLEAN_OBSERVE
+            },
+        ),
+        (
+            "secure flag missing",
+            FakeObserve {
+                secure: None,
+                ..CLEAN_OBSERVE
+            },
+        ),
+        (
+            "privacy curtain",
+            FakeObserve {
+                curtain: Some(true),
+                ..CLEAN_OBSERVE
+            },
+        ),
+        (
+            "curtain flag missing",
+            FakeObserve {
+                curtain: None,
+                ..CLEAN_OBSERVE
+            },
+        ),
+        // Contradictory receipt: flags say clear, but a secure field is on screen.
+        (
+            "secure field visible",
+            FakeObserve {
+                secure_field: true,
+                ..CLEAN_OBSERVE
+            },
+        ),
+    ];
+    for (label, fake) in cases {
+        let cap = capture_with(fake, true).await.unwrap();
+        assert_eq!(
+            cap.screenshot_png, None,
+            "{label}: screenshot must be withheld"
+        );
+    }
+
+    // Malformed element lists with otherwise clear flags: never read as "no secure field".
+    for malformed in [
+        MalformedElements::SecureObject,
+        MalformedElements::Null,
+        MalformedElements::BadEntry,
+    ] {
+        let fake = FakeObserve {
+            malformed_elements: Some(malformed),
+            ..CLEAN_OBSERVE
+        };
+        if let Ok(cap) = capture_with(fake, true).await {
+            assert_eq!(
+                cap.screenshot_png, None,
+                "{malformed:?}: screenshot must be withheld"
+            );
+        }
+    }
+
+    let refused = capture_with(
+        FakeObserve {
+            verdict: CommandVerdict::Refused,
+            ..CLEAN_OBSERVE
+        },
+        true,
+    )
+    .await;
+    assert!(
+        refused.is_err(),
+        "a refused observe receipt is not a capture"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn observe_capture_and_adapter_observe_redact_secure_element_values() {
+    let fake = FakeObserve {
+        secure_field: true,
+        ..CLEAN_OBSERVE
+    };
+    let cap = capture_with(fake, true).await.unwrap();
+    let secure = cap
+        .observation
+        .elements
+        .iter()
+        .find(|e| e.is_secure)
+        .unwrap();
+    assert_eq!(secure.value, None, "secure field value must be redacted");
+    let plain = cap
+        .observation
+        .elements
+        .iter()
+        .find(|e| !e.is_secure)
+        .unwrap();
+    assert_eq!(plain.value.as_deref(), Some("alice"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("obs.sock");
+    let server = spawn_fake_observe_daemon(&sock, fake).await;
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock);
+    let receipt = adapter.observe(CommandTarget::new("ios-obs-01")).await;
+    assert_eq!(receipt.verdict, CommandVerdict::Confirmed);
+    let elements = receipt.detail["elements"].as_array().unwrap();
+    assert_eq!(
+        elements[0]["value"],
+        Value::Null,
+        "secure value must be cleared"
+    );
+    assert_eq!(elements[1]["value"], json!("alice"));
+    assert!(
+        !receipt.detail.to_string().contains("hunter2-typed-secret"),
+        "typed secret must not survive anywhere in the receipt"
+    );
+    server.abort();
+}
+
+/// `act(Observe)` and `act_batch` return observation receipts too; they must be redacted the
+/// same way as `observe`.
+#[tokio::test]
+async fn act_observe_and_batch_receipts_redact_secure_element_values() {
+    use crate::{BoundingBox, ElementRef, MockPhoneDriver, ObservedElement};
+    const SECRET: &str = "batch-typed-secret-9876";
+    let driver = std::sync::Arc::new(MockPhoneDriver::new("mock-redact-1"));
+    let snap = SnapshotId::new("snap_mock_redact").unwrap();
+    driver.set_custom_elements(Some(vec![ObservedElement {
+        element_ref: ElementRef::new(snap, "@e1").unwrap(),
+        role: "secure_text_field".to_owned(),
+        label: "Password".to_owned(),
+        value: Some(SECRET.to_owned()),
+        bounds: BoundingBox {
+            x: 10.0,
+            y: 10.0,
+            width: 100.0,
+            height: 40.0,
+        },
+        enabled: true,
+        is_secure: true,
+    }]));
+    let adapter = Goat2PhoneAdapter::with_mock(driver);
+
+    let single = adapter
+        .act(CommandTarget::new("mock-redact-1"), PhoneCommand::Observe)
+        .await;
+    assert_eq!(single.verdict, CommandVerdict::Confirmed);
+    assert!(
+        !single.detail.to_string().contains(SECRET),
+        "act(Observe) leaked"
+    );
+
+    let batch = adapter
+        .act_batch(
+            CommandTarget::new("mock-redact-1"),
+            BatchActionRequest::new(vec![PhoneCommand::Observe, PhoneCommand::Observe]),
+        )
+        .await;
+    assert_eq!(batch.receipts.len(), 2);
+    for receipt in &batch.receipts {
+        assert_eq!(receipt.verdict, CommandVerdict::Confirmed);
+        assert!(!receipt.detail.to_string().contains(SECRET), "batch leaked");
+    }
+}
+
+#[test]
+fn redact_secure_element_values_clears_only_secure_values_and_drops_malformed_elements() {
+    let mut detail = json!({
+        "elements": [
+            { "isSecure": true, "value": "pin-1234" },
+            { "is_secure": true, "value": "pin-5678" },
+            { "isSecure": false, "value": "visible" },
+            { "value": "no-flag" }
+        ]
+    });
+    crate::redact_secure_element_values(&mut detail);
+    assert_eq!(detail["elements"][0]["value"], Value::Null);
+    assert_eq!(detail["elements"][1]["value"], Value::Null);
+    assert_eq!(detail["elements"][2]["value"], json!("visible"));
+    assert_eq!(detail["elements"][3]["value"], json!("no-flag"));
+
+    let mut malformed = json!({ "elements": { "isSecure": true, "value": "leak" } });
+    crate::redact_secure_element_values(&mut malformed);
+    assert_eq!(malformed["elements"], json!([]));
+}

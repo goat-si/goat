@@ -23,7 +23,7 @@ import {
 import { SETTINGS_GROUPS, SettingsNav, searchSettingsNav, settingsSection } from "./SettingsNav.tsx";
 import { ChannelsSettingsMain } from "./ChannelsSettingsPage.tsx";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
-import koCatalog from "../i18n/translations/ko.json";
+import koCatalog from "../i18n/translations/ko.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

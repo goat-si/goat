@@ -1,0 +1,14 @@
+{
+  "split.back": "Back",
+  "split.close": "Close split thread",
+  "split.default": "Default",
+  "split.empty": "No matching threads",
+  "split.full": "Open full thread",
+  "split.narrow": "Narrow",
+  "split.open": "Split thread",
+  "split.paneWidth": "Pane width",
+  "split.resize": "Resize thread pane",
+  "split.search": "Search threads",
+  "split.unavailable": "This thread is unavailable.",
+  "split.wide": "Wide"
+}

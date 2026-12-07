@@ -16,11 +16,15 @@ layer = 2
 same_layer_deps = ["goat2-phone"]
 
 [features]
+# The pure-Rust physical iOS driver is compiled in by default; it is still selected at runtime
+# only with GOAT2_NATIVE_RUST_IOS=1 (see physical_ios::native_rust_ios_enabled).
+default = ["native-rust-ios"]
 # In-process fake device hub, fake agent-device daemon and FakeDeviceHost (src/device/test_support.rs) for
 # goat2-host tests.
 test-support = []
-# Opt-in pure-Rust physical iOS driver backed by goat2-phone (standalone agent-iphone sidecar).
-# Runtime activation also requires GOAT2_NATIVE_RUST_IOS=1 so default behavior stays unchanged.
+# Pure-Rust physical iOS driver backed by goat2-phone (standalone agent-iphone sidecar).
+# Runtime activation requires GOAT2_NATIVE_RUST_IOS=1: the pinned agent-iphone v0.1.0-alpha.1 cannot
+# start iOS live video, so the Python sidecar stays the runtime default until a release that can.
 native-rust-ios = ["dep:goat2-phone"]
 
 [dependencies]

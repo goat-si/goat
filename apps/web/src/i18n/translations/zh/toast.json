@@ -1,0 +1,20 @@
+{
+  "toast.checkpointCancelled": "检查点请求已取消",
+  "toast.checkpointConnectionUnavailable": "检查点连接不可用",
+  "toast.checkpointHistoryFailed": "无法加载检查点历史记录。",
+  "toast.checkpointSafetyUnavailable": "检查点安全信息不可用",
+  "toast.copiedThreadId": "复制的线程 ID",
+  "toast.copyThreadId": "复制线程 ID",
+  "toast.copyThreadIdFailed": "无法复制线程 ID",
+  "toast.openFileFailed": "无法打开文件",
+  "toast.openInFailed": "无法在 {editor} 中打开",
+  "toast.revealFileFailed": "无法显示文件",
+  "toast.rollbackFailed": "无法回滚检查点。",
+  "toast.rollbackInProgress": "正在执行回滚。",
+  "toast.rollbackTurnUnknown": "无法确定此检查点的目标轮次。",
+  "toast.saveFailed": "保存失败。",
+  "toast.settingDeviceFailed": "无法保存此设备上的设置。再试一次。",
+  "toast.settingMacFailed": "无法在此{machineMid}上保存：{error}",
+  "toast.themeAppearanceHint": "在“设置”>“外观”中在“系统”、“浅色”和“深色”之间切换。",
+  "toast.themeUnavailable": "主题编辑器尚不可用"
+}

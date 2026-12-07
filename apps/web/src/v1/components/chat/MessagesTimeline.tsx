@@ -267,6 +267,8 @@ interface MessagesTimelineProps {
   onViewportAttach?: (viewport: TimelineViewport) => () => void;
   findOpen?: boolean;
   hideEmptyPlaceholder?: boolean;
+  /** GOAT 2 Bot chat: a short conversation starts from the bottom, right above the composer (LegendList alignItemsAtEnd). */
+  alignItemsAtEnd?: boolean;
   /** Composer space to center the empty state against; held steady through collapse. */
   emptyPlaceholderInset: number;
   topFadeEnabled?: boolean;
@@ -365,6 +367,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   onToolOutputCollapsedAtEnd,
   onViewportAttach,
   hideEmptyPlaceholder = false,
+  alignItemsAtEnd = false,
   emptyPlaceholderInset,
   topFadeEnabled = false,
   historyControls,
@@ -1427,6 +1430,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               getItemType={getItemType}
               renderItem={renderItem}
               estimatedItemSize={90}
+              alignItemsAtEnd={alignItemsAtEnd}
               initialScrollAtEnd={
                 liveFollowEnabled &&
                 !findActive &&

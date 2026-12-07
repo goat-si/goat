@@ -1,0 +1,11 @@
+{
+  "residency.firstCloseDismiss": "Dispensar",
+  "residency.firstCloseNotice": "O GOAT continua em execução na barra de menus · Altere em Configurações",
+  "residency.firstCloseSettingsAction": "Configurações",
+  "residency.quitBody": "Mantenha o GOAT em segundo plano para que as execuções ativas terminem, ou saia agora.",
+  "residency.quitConfirm": "Sair",
+  "residency.quitKeepBackground": "Manter em segundo plano",
+  "residency.quitTitleMany": "{count} execuções serão interrompidas",
+  "residency.quitTitleOne": "1 execução será interrompida",
+  "residency.quitTitleUnknown": "Execuções ativas podem ser interrompidas"
+}

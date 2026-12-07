@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadWebLocale, setWebLocaleForTest, type WebLocale } from "../../../../i18n/index";
-import koJson from "../../../../i18n/translations/ko.json";
+import koJson from "../../../../i18n/translations/ko.ts";
 import { ProjectFilePicker } from "../../components/files/ProjectFilePicker";
 import { ProjectContentSearchDialog } from "../../components/search/ProjectContentSearchDialog";
 import { ChangesFilterToolbar } from "../changes/V1ChangesSurface";

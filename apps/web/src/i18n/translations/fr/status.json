@@ -1,0 +1,20 @@
+{
+  "status.action.retry": "Réessayer",
+  "status.action.switchModel": "Changer de modèle",
+  "status.fenced.detail": "Ce fil a cessé d’écrire. Redémarrez GOAT pour continuer.",
+  "status.fenced.label": "Fil arrêté",
+  "status.hostDisconnected.detail": "La connexion à l’hôte GOAT a été perdue. Reconnexion automatique : les messages non envoyés attendent ici en toute sécurité.",
+  "status.hostDisconnected.label": "Hôte déconnecté",
+  "status.offline.detail": "Non connecté à l’hôte GOAT. Les messages que vous envoyez attendront ici jusqu’à la connexion.",
+  "status.offline.label": "Hors ligne",
+  "status.pressureHold.label": "Exécution en attente sur {machine}",
+  "status.pressureHold.thisMachine": "cet appareil",
+  "status.rateLimit.fallbackDetail": "Le fournisseur du modèle a signalé une limite de débit ou d’utilisation.",
+  "status.rateLimit.label": "Limite de débit",
+  "status.reconnecting.detail": "Rétablissement de la connexion à l’hôte GOAT…",
+  "status.reconnecting.label": "Reconnexion",
+  "status.usageLimit.defaultProvider": "Utilisation du fournisseur",
+  "status.usageLimit.detail": "{label} est épuisé. Changez de modèle ou attendez la réinitialisation.",
+  "status.usageLimit.detailWithReset": "{label} est épuisé. Réinitialisation {resetTime}. Changez de modèle ou attendez la réinitialisation.",
+  "status.usageLimit.label": "Limite d’utilisation atteinte"
+}

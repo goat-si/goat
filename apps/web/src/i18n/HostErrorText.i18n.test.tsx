@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
 import { loadWebLocale, setWebLocaleForTest } from "./index";
-import ko from "./translations/ko.json";
+import ko from "./translations/ko.ts";
 import { HostErrorText } from "./HostErrorText";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;

@@ -98,14 +98,14 @@ jobs:
             echo TMPDIR=/tmp/t
           } >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
       # Matches rust-toolchain.toml (channel = "1.95", components = ["rustfmt", "clippy"]).
       # Native deps (rusqlite bundled, zstd-sys, rquickjs-sys, ring) compile via system cc;
       # reqwest uses rustls-tls (no OpenSSL system headers required on ubuntu-latest).
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
         with:
           toolchain: "1.95"
           components: rustfmt, clippy
@@ -117,7 +117,7 @@ jobs:
         run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
 
       # Preserve external dependency cache when a lint fails (cache-workspace-crates stays false).
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ runner.environment == 'self-hosted' && 'lidge' || '' }}
           save-if: ${{ !startsWith(github.ref, 'refs/heads/ci/full-') }}
@@ -163,11 +163,11 @@ jobs:
             echo TMPDIR=/tmp/t
           } >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
         with:
           toolchain: "1.95"
       # rust-cache hashes every installed toolchain into its key; the runner image's own stable (1.100.0 on one image
@@ -178,7 +178,7 @@ jobs:
         run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
 
       # One dependency cache per shard: each shard builds a different set of test targets.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.shard }}${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
           save-if: ${{ !startsWith(github.ref, 'refs/heads/ci/full-') }}
@@ -190,7 +190,7 @@ jobs:
         run: cargo clean -p ort-sys
 
       # seam_contracts (host-it-*) runs the real Go issuer and relay (pen/); hosted images ship a Go, a lidge slot does not.
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         if: ${{ startsWith(matrix.shard, 'host-it-') }}
         with:
           go-version-file: pen/go.mod
@@ -198,10 +198,10 @@ jobs:
 
       # Host integration tests (tests/forge_helper.rs) and host-crates (slack_helper.rs) run TypeScript helpers with node;
       # core and host-lib are pure Rust and skip pnpm/node install and screen-cell compilation.
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         if: ${{ matrix.shard == 'host-crates' || startsWith(matrix.shard, 'host-it-') }}
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         if: ${{ matrix.shard == 'host-crates' || startsWith(matrix.shard, 'host-it-') }}
         with:
           node-version: "26.12.1"
@@ -264,12 +264,12 @@ jobs:
             echo TMPDIR=/tmp/t
           } >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
       # Matches go 1.26.0 in pen/go.mod.
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: pen/go.mod
           cache: ${{ runner.environment == 'github-hosted' && !startsWith(github.ref, 'refs/heads/ci/full-') }}
@@ -314,15 +314,15 @@ jobs:
             echo TMPDIR=/tmp/t
           } >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
       # Reads packageManager ("pnpm@12.14.0") from root package.json.
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
       # Matches engines.node ("26.12.1") in root package.json.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "26.12.1"
           cache: ${{ runner.environment == 'github-hosted' && !startsWith(github.ref, 'refs/heads/ci/full-') && 'pnpm' || '' }}
@@ -400,15 +400,15 @@ jobs:
             echo TMPDIR=/tmp/t
           } >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
       # Reads packageManager ("pnpm@12.14.0") from root package.json.
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
       # Matches engines.node ("26.12.1") in root package.json.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "26.12.1"
           cache: ${{ runner.environment == 'github-hosted' && !startsWith(github.ref, 'refs/heads/ci/full-') && 'pnpm' || '' }}
@@ -487,15 +487,15 @@ jobs:
             echo TMPDIR=/tmp/t
           } >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
       # Reads packageManager ("pnpm@12.14.0") from root package.json.
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
       # Matches engines.node ("26.12.1"), enforced by scripts/lib/node-runtime.ts in mobile vitest globalSetup.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "26.12.1"
           cache: ${{ runner.environment == 'github-hosted' && !startsWith(github.ref, 'refs/heads/ci/full-') && 'pnpm' || '' }}
@@ -517,12 +517,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           fetch-depth: 2
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "26.12.1"
 
@@ -551,6 +551,13 @@ jobs:
         run: |
           node --test scripts/check-testkit-links.test.mjs
           node scripts/check-testkit-links.mjs
+
+      # P5-16: the MCP catalog JSON is the one source of the Antigravity, Claude and Pi allowlists (generated regions) and must
+      # match catalog.rs SOURCES and instructions.rs MCP_CATALOG_GROUPS. Node only, so it runs on every PR, drafts included.
+      - name: MCP catalog drift (scripts/mcp-catalog-codegen.ts --check)
+        run: |
+          node --test scripts/lib/mcp-catalog-codegen.test.ts
+          node scripts/mcp-catalog-codegen.ts --check
 
       - name: Reject *.dSYM bundles
         shell: bash
@@ -658,7 +665,7 @@ jobs:
       windows_changed: ${{ steps.detect.outputs.windows_changed }}
       pr_windows: ${{ steps.detect.outputs.pr_windows }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           fetch-depth: 2
@@ -838,15 +845,15 @@ jobs:
             echo TMPDIR=/tmp/t
           } >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
       # Reads packageManager ("pnpm@12.14.0") from root package.json.
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
       # Matches engines.node ("26.12.1") in root package.json.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "26.12.1"
           cache: ${{ runner.environment == 'github-hosted' && !startsWith(github.ref, 'refs/heads/ci/full-') && 'pnpm' || '' }}
@@ -889,13 +896,13 @@ jobs:
             echo TMPDIR=/tmp/t
           } >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           fetch-depth: 2
 
       # Matches rust-toolchain.toml (channel = "1.95", components = ["rustfmt", "clippy"]).
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
         with:
           toolchain: "1.95"
           components: rustfmt
@@ -906,7 +913,7 @@ jobs:
 
       # shared-key shares the hosted dependency cache with warm-hosted-rust-cache and PR opt-in slices;
       # save-if restricts writes to refs/heads/goat2 so PR runs never evict the 10 GB repo cache LRU.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: fast-check${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
           save-if: ${{ github.ref == 'refs/heads/goat2' }}
@@ -971,11 +978,11 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
         with:
           toolchain: "1.95"
           components: rustfmt
@@ -983,7 +990,7 @@ jobs:
       - name: Remove toolchains other than the pinned 1.95
         run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: fast-check
           save-if: ${{ !startsWith(github.ref, 'refs/heads/ci/full-') }}
@@ -1020,12 +1027,12 @@ jobs:
             echo TMPDIR=/tmp/t
           } >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           fetch-depth: 2
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
         with:
           toolchain: "1.95"
 
@@ -1033,7 +1040,7 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' }}
         run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: fast-check${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
           save-if: false
@@ -1100,11 +1107,11 @@ jobs:
             echo TMPDIR=/tmp/t
           } >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
         with:
           toolchain: "1.95"
           components: rustfmt, clippy
@@ -1113,7 +1120,7 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' }}
         run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: fast-check${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
           save-if: false
@@ -1145,11 +1152,11 @@ jobs:
             echo TMPDIR=/tmp/t
           } >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "26.12.1"
           cache: ${{ runner.environment == 'github-hosted' && !startsWith(github.ref, 'refs/heads/ci/full-') && 'pnpm' || '' }}
@@ -1201,11 +1208,11 @@ jobs:
             echo TMPDIR=/tmp/t
           } >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "26.12.1"
           cache: ${{ runner.environment == 'github-hosted' && !startsWith(github.ref, 'refs/heads/ci/full-') && 'pnpm' || '' }}
@@ -1229,10 +1236,10 @@ jobs:
       run:
         working-directory: pen
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: pen/go.mod
           cache: ${{ !startsWith(github.ref, 'refs/heads/ci/full-') }}
@@ -1276,13 +1283,13 @@ jobs:
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           mkdir -p /tmp/t
           { echo CARGO_BUILD_JOBS=8; echo RUST_TEST_THREADS=8; echo VITEST_MAX_WORKERS=6; echo TMPDIR=/tmp/t; } >> "$GITHUB_ENV"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
         with:
           toolchain: "1.95"
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ runner.environment == 'self-hosted' && 'login-lidge' || 'login' }}
           save-if: ${{ !startsWith(github.ref, 'refs/heads/ci/full-') }}
@@ -1294,9 +1301,9 @@ jobs:
           else
             cargo test --locked -p goat2-host-ws account_
           fi
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         if: ${{ env.FULL_LOGIN == 'true' || env.WEB_AUTH_CHANGED == 'true' }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         if: ${{ env.FULL_LOGIN == 'true' || env.WEB_AUTH_CHANGED == 'true' }}
         with:
           node-version: "26.12.1"
@@ -1327,13 +1334,13 @@ jobs:
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           mkdir -p /tmp/t
           { echo CARGO_BUILD_JOBS=8; echo RUST_TEST_THREADS=8; echo TMPDIR=/tmp/t; } >> "$GITHUB_ENV"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
         with:
           toolchain: "1.95"
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ runner.environment == 'self-hosted' && 'mesh-lidge' || 'mesh' }}
           save-if: ${{ !startsWith(github.ref, 'refs/heads/ci/full-') }}
@@ -1367,11 +1374,11 @@ jobs:
             echo TMPDIR=/tmp/t
           } >> "$GITHUB_ENV"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
         with:
           toolchain: "1.95"
           components: rustfmt
@@ -1380,7 +1387,7 @@ jobs:
         if: ${{ runner.environment == 'github-hosted' }}
         run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: fast-check${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
           save-if: false
@@ -1451,11 +1458,11 @@ jobs:
           find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           mkdir -p /tmp/t
           echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           fetch-depth: 2
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
         with:
           toolchain: '1.95'
           targets: x86_64-pc-windows-msvc
@@ -1468,10 +1475,21 @@ jobs:
           echo "$llvm_bin" >> "$GITHUB_PATH"
       - name: Install pinned cargo-xwin
         run: |
-          cargo install --locked --version 0.24.2 --root "$RUNNER_TEMP/tools" cargo-xwin
+          set -euo pipefail
+          # Same release asset and SHA-256 as goat2-release.yml (GitHub release digest for v0.24.2).
+          rm -rf "$RUNNER_TEMP/tools"
+          mkdir -p "$RUNNER_TEMP/tools/bin"
+          archive="$RUNNER_TEMP/tools/cargo-xwin.tar.gz"
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 2 \
+            https://github.com/rust-cross/cargo-xwin/releases/download/v0.24.2/cargo-xwin-v0.24.2.x86_64-unknown-linux-musl.tar.gz \
+            -o "$archive"
+          echo "b17075336a26dbbb11e6ad02c91b198da175f2fab7e252ca60cce532ab61337d  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP/tools/bin" cargo-xwin
+          chmod 0755 "$RUNNER_TEMP/tools/bin/cargo-xwin"
+          "$RUNNER_TEMP/tools/bin/cargo-xwin" --version
           echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
           echo "XWIN_CACHE_DIR=$RUNNER_TEMP/xwin-cache" >> "$GITHUB_ENV"
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: windows-check-lidge
           save-if: ${{ !startsWith(github.ref, 'refs/heads/ci/full-') }}
@@ -1511,7 +1529,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Verify PR checks

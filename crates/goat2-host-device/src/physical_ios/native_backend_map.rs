@@ -187,6 +187,17 @@ pub(crate) fn orientation_from_detail(detail: &Value) -> Orientation {
         .unwrap_or(Orientation::Portrait)
 }
 
+/// `true` only when the observation explicitly reports `locked: false` and carries no
+/// `device_locked` banner. Pixels (observe images, screenshots) are released only then, so an
+/// unknown lock state fails closed.
+pub(crate) fn lock_known_unlocked(detail: &Value) -> bool {
+    let locked_banner = detail
+        .get("banners")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| arr.iter().any(|b| b.as_str() == Some("device_locked")));
+    detail.get("locked").and_then(Value::as_bool) == Some(false) && !locked_banner
+}
+
 pub(crate) fn elements_from_detail(
     detail: &Value,
     point_w: f64,
@@ -207,7 +218,8 @@ pub(crate) fn elements_from_detail(
             ObservedElement {
                 ref_id: el.element_ref.ref_id,
                 label: el.label,
-                text: el.value,
+                // A secure field's value never leaves the backend, even if a driver sent one.
+                text: if el.is_secure { None } else { el.value },
                 role: Some(el.role),
                 bbox: NormalizedBox {
                     x,
