@@ -142,6 +142,21 @@ async fn a_50_mb_artifact_is_pulled_resumed_and_pushed_between_machines() {
             .await,
     );
     assert_eq!(whole["sha256"], json!(digest));
+    // A pull resumed from a part that is already whole still ends its session on the other machine
+    // (PR 4 review r2): five in a row never meet its limit of four.
+    for n in 0..5 {
+        std::fs::write(&part, &bytes).unwrap();
+        let resumed = unwrap_ok(
+            peer_a
+                .host
+                .artifact_pull(
+                    &caller,
+                    pull("peer-b", &worker, &remote, &format!("whole-{n}")),
+                )
+                .await,
+        );
+        assert_eq!(resumed["path"], pulled["path"]);
+    }
 
     // The serving machine keeps to the thread's boundary.
     // A pull that failed after its key was reserved keeps the key's arguments (PR 4 review r1).

@@ -211,6 +211,25 @@ pub fn link_at(dir: &OwnedFd, from: &OsStr, to: &OsStr) -> io::Result<()> {
     })
 }
 
+/// A name `to` inside `dir` for the very file `file` holds (Linux: through `/proc/self/fd`, no
+/// path of the file is involved); `AlreadyExists` when `to` is taken.
+#[cfg(target_os = "linux")]
+pub fn link_fd_at(file: &File, dir: &OwnedFd, to: &OsStr) -> io::Result<()> {
+    let to = name(to)?;
+    let proc = CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: valid descriptors and NUL-terminated names.
+    check(unsafe {
+        libc::linkat(
+            libc::AT_FDCWD,
+            proc.as_ptr(),
+            dir.as_raw_fd(),
+            to.as_ptr(),
+            libc::AT_SYMLINK_FOLLOW,
+        )
+    })
+}
+
 /// `rename` of `from` over `to`, both inside `dir`.
 pub fn rename_at(dir: &OwnedFd, from: &OsStr, to: &OsStr) -> io::Result<()> {
     let (from, to) = (name(from)?, name(to)?);

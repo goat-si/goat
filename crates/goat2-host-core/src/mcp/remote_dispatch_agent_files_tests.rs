@@ -1077,3 +1077,68 @@ async fn a_keyed_report_is_reserved_before_delivery_and_recovers_after_a_lost_an
         SurfaceResult::Error { .. }
     ));
 }
+
+/// Lane AT PR 4 review r2: the owner keeps the file each push key published; a retry of the key
+/// (its first answer lost) answers that file, never a new copy found by scanning names.
+#[tokio::test]
+async fn a_push_key_answers_the_file_it_published_even_when_names_changed() {
+    let (host, dir) = make_host().await;
+    host.set_peer_dialer(Arc::new(BoundPeer));
+    let launched = rpc(
+        &host,
+        "l",
+        launch(
+            dir.path(),
+            "thr_origin",
+            "corr-art",
+            "k-art",
+            AgentFiles::default(),
+        ),
+    )
+    .await;
+    assert!(launched.ok, "{launched:?}");
+    let thread = ThreadId::new(launched.value.unwrap()["threadId"].as_str().unwrap());
+    let artifacts = dir
+        .path()
+        .join("threads")
+        .join(thread.as_str())
+        .join("artifacts");
+    std::fs::create_dir_all(&artifacts).unwrap();
+    std::fs::write(artifacts.join("out.log"), b"other bytes").unwrap();
+    let begin = |sha: String| PeerRpcBody::ArtifactPutBegin {
+        caller_thread_id: ThreadId::new("thr_origin"),
+        caller_runtime_mode: RuntimeMode::FullAccess,
+        thread_id: thread.clone(),
+        name: "out.log".into(),
+        size_bytes: BYTES.len() as u64,
+        sha256: sha,
+        key: "push-1".into(),
+    };
+    let started = rpc(&host, "b1", begin(sha(BYTES))).await;
+    let session = started.value.unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let done = rpc(
+        &host,
+        "c1",
+        PeerRpcBody::ArtifactPutChunk {
+            session,
+            offset: 0,
+            data: base64::engine::general_purpose::STANDARD.encode(BYTES),
+            last: true,
+        },
+    )
+    .await;
+    let path = done.value.unwrap()["path"].as_str().unwrap().to_owned();
+    assert!(path.ends_with("out-2.log"), "{path}");
+    // The answer was lost and out.log went away: the retry answers out-2.log, sends nothing.
+    std::fs::remove_file(artifacts.join("out.log")).unwrap();
+    let again = rpc(&host, "b2", begin(sha(BYTES))).await.value.unwrap();
+    assert_eq!(again["path"], json!(path));
+    assert!(again.get("session").is_none(), "nothing to send");
+    assert!(!artifacts.join("out.log").exists(), "no second copy");
+    // Other bytes under the key are refused.
+    let other = rpc(&host, "b3", begin(sha(b"changed"))).await;
+    assert_eq!(other.error.unwrap().reason, "idempotency_conflict");
+}

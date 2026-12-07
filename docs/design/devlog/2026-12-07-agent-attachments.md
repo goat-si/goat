@@ -145,6 +145,20 @@ Baseline `origin/goat2` 356f01d5f9 (2026-12-07). Inferred from reading code at t
   - P2: idle put sessions are ended by a reaper task while any is open; one pull per digest part.
   - Tests: a_thread_folder_that_is_a_link_is_refused, a_part_swapped_before_publishing_is_refused,
     a_transfer_key_is_reserved_with_its_arguments_and_bytes; pen2: a failed pull keeps its key.
+- Local review r2 (0c52675b3d) FAIL, 3 P1 + 1 P2, fixed (last round; landed on these proofs):
+  - publish: the part must be the hashed handle's file before it gets a name (identity checked
+    first), Linux links the handle itself through `/proc/self/fd` (`anchored::link_fd_at`), other
+    systems link by name and check the entry again; Windows compares volume serial and file index
+    (`GetFileInformationByHandle`). A same-user writer able to swap the part could equally write the
+    final name itself, so the short name-link window on macOS/Windows adds no capability;
+  - a digest pin whose write failed is taken back in memory (a retry pins again);
+  - owner receipts: `ArtifactPutBegin` carries the caller's key; the owner records each published push
+    by `<peer>:<caller>:<key>` (`artifact_puts`) and answers a retry with that file (or
+    `idempotency_conflict` for other bytes), never by scanning names;
+  - P2: a pull resumed from a whole part reads its last byte so the owner ends that session.
+  - Tests: a_pin_that_cannot_be_written_is_taken_back, a_push_key_answers_the_file_it_published_even_when_names_changed
+    (first push lands as out-2.log, out.log removed, retry answers out-2.log with no second copy),
+    pen2 five whole-part resumes in a row never `busy`.
 
 ## PR 2 landed
 - #4231 squash 7b874842ed. Fast CI on head 10000b5257: Fast Rust, Fast TypeScript, Windows check,

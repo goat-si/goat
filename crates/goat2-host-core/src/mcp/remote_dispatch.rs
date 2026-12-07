@@ -573,18 +573,23 @@ impl SentLaunch {
             )),
             None => {
                 receipt.attachments = Some(digest.to_owned());
-                host.inner
-                    .remote_dispatch
-                    .persist_checked(&state.persisted)
-                    .map_err(|error| {
+                // Only a pin on disk counts: one that could not be written is taken back, so a
+                // retry pins again (PR 4 review r2).
+                match host.inner.remote_dispatch.persist_checked(&state.persisted) {
+                    Ok(()) => Ok(()),
+                    Err(error) => {
+                        if let Some(receipt) = state.persisted.launch_receipts.get_mut(&self.key) {
+                            receipt.attachments = None;
+                        }
                         tracing::warn!(%error, "keyed transfer not recorded");
-                        SurfaceResult::err(
+                        Err(SurfaceResult::err(
                             ErrorCode::Unavailable,
                             "not_available",
                             "This machine could not record the transfer, so nothing was moved; try again.",
                             true,
-                        )
-                    })
+                        ))
+                    }
+                }
             }
         }
     }
@@ -661,6 +666,10 @@ struct PersistedState {
     /// Correlation id -> the thread that waits on that launch's or dispatch's result.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     awaited_results: HashMap<String, AwaitedResult>,
+    /// Artifact pushes this host published, by `<peer>:<caller thread>:<clientRequestId>` (lane AT
+    /// PR 4 review r2): a retry of the key answers the file it published.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    artifact_puts: HashMap<String, artifact_transfer::PutReceipt>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -7757,6 +7766,7 @@ async fn handle_peer_rpc_body(
             name,
             size_bytes,
             sha256,
+            key,
         } => {
             artifact_transfer::owner_put_begin(
                 host,
@@ -7767,6 +7777,7 @@ async fn handle_peer_rpc_body(
                 name,
                 size_bytes,
                 sha256,
+                key,
                 access.map(Arc::as_ref),
             )
             .await

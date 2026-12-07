@@ -333,14 +333,20 @@ impl Folder {
         name: &str,
         sha256: &str,
     ) -> io::Result<String> {
+        // The part must still be this handle's file before it gets a public name (PR 4 review r2).
+        if !self.holds(handle, part)? {
+            self.remove(part);
+            return Err(io::Error::other("the part was replaced"));
+        }
         for n in 1..=100 {
             let candidate = if n == 1 {
                 name.to_owned()
             } else {
                 numbered(name, n)
             };
-            match self.link(part, &candidate) {
+            match self.link_handle(handle, part, &candidate) {
                 Ok(()) => {
+                    // Linked by the part's name (not Linux): the entry must be the handle's file.
                     if !self.holds(handle, &candidate)? {
                         self.remove(&candidate);
                         self.remove(part);
@@ -361,6 +367,20 @@ impl Folder {
         Err(io::Error::other("too many files with this name"))
     }
 
+    /// A name `to` for the file `handle` holds: on Linux through the descriptor itself (no path
+    /// of the part is involved), elsewhere (or without `/proc`) by the part's name.
+    fn link_handle(&self, handle: &std::fs::File, part: &str, to: &str) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        match crate::files::anchored::link_fd_at(handle, &self.fd, OsStr::new(to)) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
+            Err(_) => {}
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = handle;
+        self.link(part, to)
+    }
+
     /// Whether `name` here is the regular file `handle` holds (same device and inode; not a link).
     fn holds(&self, handle: &std::fs::File, name: &str) -> io::Result<bool> {
         #[cfg(unix)]
@@ -371,13 +391,74 @@ impl Folder {
                 crate::files::anchored::identity_at(&self.fd, OsStr::new(name))?;
             Ok(regular && dev == meta.dev() && ino == meta.ino())
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
-            // Windows: the checked-then-named residual; the entry must at least be a plain file.
-            let _ = handle;
-            Ok(self.plain_file(name).is_ok())
+            // Windows: the entry, opened without following a reparse point, is the handle's file
+            // (same volume and file index).
+            use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            let opened = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+                .open(self.path.join(name))?;
+            let meta = opened.metadata()?;
+            if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !meta.is_file() {
+                return Ok(false);
+            }
+            Ok(windows_file_id(&opened)? == windows_file_id(handle)?)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (handle, name);
+            Ok(false)
         }
     }
+}
+
+/// Volume serial number and file index of an open file (`GetFileInformationByHandle`).
+#[cfg(windows)]
+fn windows_file_id(file: &std::fs::File) -> io::Result<(u32, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    #[allow(dead_code)] // reason: the documented BY_HANDLE_FILE_INFORMATION layout; two fields are read
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[allow(dead_code)] // reason: the documented BY_HANDLE_FILE_INFORMATION layout; two fields are read
+    #[repr(C)]
+    struct ByHandleFileInformation {
+        file_attributes: u32,
+        creation_time: FileTime,
+        last_access_time: FileTime,
+        last_write_time: FileTime,
+        volume_serial_number: u32,
+        file_size_high: u32,
+        file_size_low: u32,
+        number_of_links: u32,
+        file_index_high: u32,
+        file_index_low: u32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandle(
+            handle: *mut std::ffi::c_void,
+            info: *mut ByHandleFileInformation,
+        ) -> i32;
+    }
+    let mut info = std::mem::MaybeUninit::<ByHandleFileInformation>::zeroed();
+    // SAFETY: a valid open handle and a writable out-structure of the documented layout.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded and filled the structure.
+    let info = unsafe { info.assume_init() };
+    Ok((
+        info.volume_serial_number,
+        (u64::from(info.file_index_high) << 32) | u64::from(info.file_index_low),
+    ))
 }
 
 /// SHA-256 of the first `size` bytes read through `handle` (never by name); `None` when it holds
@@ -450,6 +531,8 @@ struct PutSession {
     sha256: String,
     received: u64,
     published: bool,
+    /// Where the published file is recorded for its key (`artifact_puts`).
+    receipt_key: String,
 }
 
 impl Drop for PutSession {
@@ -718,6 +801,7 @@ pub(super) async fn owner_put_begin(
     name: String,
     size_bytes: u64,
     sha256: String,
+    key: String,
     access: Option<&PeerAccess>,
 ) -> SurfaceResult {
     if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
@@ -734,11 +818,11 @@ pub(super) async fn owner_put_begin(
         Ok(target) => target,
         Err(e) => return *e,
     };
-    if !valid_artifact_name(&name) || !valid_sha(&sha256) {
+    if !valid_artifact_name(&name) || !valid_sha(&sha256) || !valid_id_token(&key) {
         return err(
             ErrorCode::InvalidRequest,
             "invalid_params",
-            "invalid artifact name or digest",
+            "invalid artifact name, digest or key",
             false,
         );
     }
@@ -749,6 +833,33 @@ pub(super) async fn owner_put_begin(
             "an artifact holds 1 byte to 1 GiB",
             false,
         );
+    }
+    // A key that already published here answers that file again; other bytes under it are refused
+    // (PR 4 review r2: the owner's own record, never a guess from the names in the folder).
+    let receipt_key = format!("{}:{}:{key}", peer.node_id, caller_thread_id);
+    let published = host
+        .inner
+        .remote_dispatch
+        .state
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .persisted
+        .artifact_puts
+        .get(&receipt_key)
+        .cloned();
+    if let Some(receipt) = published {
+        if receipt.sha256 != sha256 {
+            return err(
+                ErrorCode::Conflict,
+                "idempotency_conflict",
+                "this clientRequestId already pushed other bytes here; use a new clientRequestId",
+                false,
+            );
+        }
+        return ok(ArtifactPutStarted {
+            session: None,
+            path: Some(receipt.path),
+        });
     }
     let data_dir = host.inner.opts.data_dir.clone();
     let thread = card.id.clone();
@@ -778,6 +889,7 @@ pub(super) async fn owner_put_begin(
         sha256,
         received: 0,
         published: false,
+        receipt_key,
     };
     match host
         .inner
@@ -787,9 +899,41 @@ pub(super) async fn owner_put_begin(
     {
         Some(session) => {
             ensure_put_reaper(host);
-            ok(ArtifactPutStarted { session })
+            ok(ArtifactPutStarted {
+                session: Some(session),
+                path: None,
+            })
         }
         None => busy(),
+    }
+}
+
+/// What a published push left on the owner, kept for its key.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PutReceipt {
+    pub sha256: String,
+    pub path: String,
+}
+
+/// Records a published push for its key (a write failure is logged: the file is published, and a
+/// retry without the record finds the same bytes under the name).
+fn record_put(host: &Host, key: &str, sha256: &str, path: &str) {
+    let mut state = host
+        .inner
+        .remote_dispatch
+        .state
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    state.persisted.artifact_puts.insert(
+        key.to_owned(),
+        PutReceipt {
+            sha256: sha256.to_owned(),
+            path: path.to_owned(),
+        },
+    );
+    if let Err(error) = host.inner.remote_dispatch.persist_checked(&state.persisted) {
+        tracing::warn!(%error, "artifact push receipt not recorded");
     }
 }
 
@@ -902,9 +1046,11 @@ pub(super) async fn owner_put_chunk(
     match published {
         Ok(Some(name)) => {
             s.published = true;
+            let path = s.folder.display(&name);
+            record_put(host, &s.receipt_key, &s.sha256, &path);
             let answer = ArtifactPutProgress {
                 received: s.received,
-                path: Some(s.folder.display(&name)),
+                path: Some(path),
                 sha256: Some(s.sha256.clone()),
             };
             drop(s);
@@ -1131,6 +1277,22 @@ async fn pull_inner(
         Ok(Err(e)) => return storage(e),
         Err(e) => return storage(e),
     };
+    // A part already whole reads its last byte, so the owner ends the session it opened for this
+    // pull (PR 4 review r2); the digest check below decides.
+    if offset == size
+        && let Err(e) = call(
+            host,
+            &mut client,
+            PeerRpcBody::ArtifactRead {
+                session: opened.session.clone(),
+                offset: size - 1,
+                len: 1,
+            },
+        )
+        .await
+    {
+        return e;
+    }
     while offset < size {
         let len = u64::from(ARTIFACT_CHUNK_BYTES).min(size - offset) as u32;
         let bytes: ArtifactBytes = match call(
@@ -1292,6 +1454,7 @@ async fn push_inner(
             name: admitted.name.clone(),
             size_bytes: admitted.size_bytes,
             sha256: admitted.sha256.clone(),
+            key: args.client_request_id.clone().unwrap_or_default(),
         },
     )
     .await
@@ -1301,6 +1464,23 @@ async fn push_inner(
         Err(e) => return e,
     };
     let size = admitted.size_bytes;
+    let session = match (started.session, started.path) {
+        // The owner published these bytes for this key already (a retry after a lost answer).
+        (_, Some(path)) => {
+            let _ =
+                tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+            return pushed(args, &admitted.name, &admitted.sha256, size, path);
+        }
+        (Some(session), None) => session,
+        (None, None) => {
+            return err(
+                ErrorCode::Internal,
+                "internal",
+                "the other machine answered something else",
+                false,
+            );
+        }
+    };
     let file = Arc::new(admitted.file);
     let mut offset = 0u64;
     let mut done: Option<ArtifactPutProgress> = None;
@@ -1324,7 +1504,7 @@ async fn push_inner(
             host,
             &mut client,
             PeerRpcBody::ArtifactPutChunk {
-                session: started.session.clone(),
+                session: session.clone(),
                 offset,
                 data: base64::engine::general_purpose::STANDARD.encode(&bytes),
                 last,
@@ -1353,16 +1533,27 @@ async fn push_inner(
             true,
         );
     };
+    pushed(args, &admitted.name, &admitted.sha256, size, path)
+}
+
+/// The answer of a push whose file is at `path` on the other machine.
+fn pushed(
+    args: &ArtifactPushArgs,
+    local_name: &str,
+    sha256: &str,
+    size: u64,
+    path: String,
+) -> SurfaceResult {
     let name = path
         .rsplit(['/', '\\'])
         .next()
-        .unwrap_or(&admitted.name)
+        .unwrap_or(local_name)
         .to_owned();
     SurfaceResult::ok(json!({
         "path": path,
         "name": name,
         "sizeBytes": size,
-        "sha256": admitted.sha256,
+        "sha256": sha256,
         "host": args.host,
         "threadId": args.thread_id,
     }))
@@ -1596,6 +1787,7 @@ mod tests {
                     sha256: "0".repeat(64),
                     received: 0,
                     published: false,
+                    receipt_key: format!("peer-a:thr_put:k{n}"),
                 },
             )
         };
@@ -1615,5 +1807,42 @@ mod tests {
         assert!(open(4).is_some(), "an idle session made room");
         assert_eq!(sessions.puts(), 1);
         assert_eq!(parts(), 1, "the idle session's part is removed");
+    }
+
+    /// PR 4 review r2: a digest pin that could not be written is taken back, so a retry pins again
+    /// (never a pin only in memory that a restart would lose).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_pin_that_cannot_be_written_is_taken_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let (host, dir) = crate::core::bot_work_kind_tests::make_host().await;
+        let caller = Caller {
+            thread_id: ThreadId::new("thr_pin"),
+            run_id: RunId::new("run-pin"),
+            process_generation: 1,
+            kind: ThreadKind::User,
+        };
+        let sent = SentLaunch::check_in(&host, "pull", &caller, Some("k"), "args".into())
+            .unwrap()
+            .unwrap();
+        sent.reserve(&host).unwrap();
+        let state_dir = dir.path().join("remote-dispatch");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let refused = sent.pin_digest(&host, &"a".repeat(64));
+        std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(refused.is_err(), "the pin was not written");
+        let pinned = host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap()
+            .persisted
+            .launch_receipts
+            .get("pull:thr_pin:k")
+            .and_then(|r| r.attachments.clone());
+        assert_eq!(pinned, None, "nothing pinned in memory either");
+        sent.pin_digest(&host, &"b".repeat(64)).unwrap();
     }
 }

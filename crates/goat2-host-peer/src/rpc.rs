@@ -219,6 +219,9 @@ pub enum PeerRpcBody {
         size_bytes: u64,
         /// SHA-256 of the bytes, lower-case hex.
         sha256: String,
+        /// The caller's clientRequestId: the owner answers a retry of it with the file it
+        /// published for it.
+        key: String,
     },
     /// The next bytes of a put session, at `offset` = the bytes received so far. Answer:
     /// [ArtifactPutProgress].
@@ -765,11 +768,15 @@ pub struct ArtifactBytes {
     pub data: String,
 }
 
-/// The answer to [PeerRpcBody::ArtifactPutBegin].
+/// The answer to [PeerRpcBody::ArtifactPutBegin]: a session for the bytes, or the path of the file
+/// the owner already published for this key (nothing to send).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ArtifactPutStarted {
-    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 /// The answer to [PeerRpcBody::ArtifactPutChunk]: bytes received so far and, after the last chunk,
