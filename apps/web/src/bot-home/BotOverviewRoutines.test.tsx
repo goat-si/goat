@@ -165,18 +165,25 @@ describe("BotOverviewRoutines", () => {
     expect(host.querySelector("[data-routines-empty]")).toBeNull();
   });
 
-  it("explains an empty list and New routine opens Routines", async () => {
+  it("renders a single compact empty row with + New and an icon-only header + button", async () => {
     setWebLocaleForTest("en");
     const onOpenRoutines = vi.fn();
     const store = fakeStore(() => Promise.resolve({ ok: true, routines: [] }));
     const { host } = render({ store, botThreadId: BOT, connection: "open", now: NOW, onOpenRoutines });
     await flush();
     expect(host.querySelector("[data-routines-empty]")?.textContent).toBe("No routines yet.");
-    expect(host.querySelector("[data-routines-empty-hint]")?.textContent).toBe("Create one to run a prompt in this chat on a schedule.");
-    const create = host.querySelector<HTMLButtonElement>("button[data-routines-new]");
-    expect(create?.getAttribute("aria-label")).toBe("New routine, opens Routines");
-    act(() => create?.click());
+    expect(host.querySelector("[data-routines-empty-hint]")).toBeNull();
+    const inlineNew = host.querySelector<HTMLButtonElement>("button[data-routines-empty-new]");
+    expect(inlineNew?.textContent).toBe("New");
+    act(() => inlineNew?.click());
     expect(onOpenRoutines).toHaveBeenCalledTimes(1);
+
+    const create = host.querySelector<HTMLButtonElement>("button[data-routines-new]");
+    expect(create?.textContent).toBe("");
+    expect(create?.getAttribute("aria-label")).toBe("New routine, opens Routines");
+    expect(create?.getAttribute("title")).toBe("New routine");
+    act(() => create?.click());
+    expect(onOpenRoutines).toHaveBeenCalledTimes(2);
   });
 
   it("shows an alert with Retry on a load error, and Retry loads again", async () => {

@@ -21,16 +21,6 @@ const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
 const GREY_DOT = "var(--goat2-disabled-icon, #BDBDBD)";
 
-const noteStyle = { color: MUTED, fontFamily: FONT, fontSize: 12, lineHeight: "16px", padding: "6px 8px" } as const;
-const cardStyle = {
-  border: "1px solid var(--goat2-border, #ECECEC)",
-  borderRadius: 10,
-  boxSizing: "border-box",
-  display: "flex",
-  flexDirection: "column",
-  overflow: "hidden",
-} as const;
-
 type StateKind = "online" | "offline" | "goat_off" | "update_needed" | "blocked";
 
 function stateKind(machine: FleetMachine): StateKind {
@@ -101,9 +91,9 @@ function orderedRows(snapshot: FleetSnapshot): ComputerRow[] {
 
 function ComputersSkeleton({ label }: { readonly label: string }) {
   return (
-    <div data-computers-loading="" role="status" aria-label={label} aria-busy="true" style={cardStyle}>
+    <div className="bh-group-card" data-computers-loading="" role="status" aria-label={label} aria-busy="true">
       {[0, 1].map((i) => (
-        <div key={i} aria-hidden="true" style={{ alignItems: "center", borderTop: i === 0 ? "none" : "1px solid var(--goat2-line, #F0F0F0)", display: "flex", gap: 10, height: 40, padding: "0 12px" }}>
+        <div key={i} aria-hidden="true" className="bh-group-row" data-divider={i > 0 ? "true" : undefined} style={{ minHeight: 40 }}>
           <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 999, height: 8, width: 8 }} />
           <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 4, height: 12, width: i === 0 ? "46%" : "38%" }} />
         </div>
@@ -142,42 +132,39 @@ export function BotOverviewComputers({ snapshot, unavailable, connection, onMana
     // Nothing to list: say why before calling the fleet empty (a cached empty snapshot proves nothing while out of reach).
     body =
       unavailable !== null ? (
-        <div data-computers-unavailable="" role="status" style={noteStyle}>{fillCopy(copy.computersUnavailable, { reason: unavailable })}</div>
+        <div className="bh-group-card">
+          <div data-computers-unavailable="" role="status" className="bh-group-empty">{fillCopy(copy.computersUnavailable, { reason: unavailable })}</div>
+        </div>
       ) : connection === "offline" ? (
-        <div data-computers-offline="" role="status" style={noteStyle}>{copy.computersOffline}</div>
+        <div className="bh-group-card">
+          <div data-computers-offline="" role="status" className="bh-group-empty">{copy.computersOffline}</div>
+        </div>
       ) : snapshot === null ? (
         <ComputersSkeleton label={copy.computersLoading} />
       ) : (
-        <div style={{ display: "flex", flexDirection: "column" }}>
-          <div data-computers-empty="" style={{ ...noteStyle, color: INK, paddingBottom: 2 }}>{copy.computersEmpty}</div>
-          <div style={{ ...noteStyle, paddingTop: 0 }}>{copy.computersEmptyHint}</div>
+        <div className="bh-group-card">
+          <div data-computers-empty="" className="bh-group-empty">{copy.computersEmpty}</div>
         </div>
       );
   } else {
     body = (
-      <>
-        {connection === "offline" ? <div data-computers-offline="" role="status" style={noteStyle}>{copy.computersOfflineSaved}</div> : null}
+      <div className="bh-group-card">
+        {connection === "offline" ? <div data-computers-offline="" role="status" className="bh-group-status-bar">{copy.computersOfflineSaved}</div> : null}
         {unavailable !== null ? (
-          <div data-computers-unavailable="" role="status" style={noteStyle}>{fillCopy(copy.computersUnavailable, { reason: unavailable })}</div>
+          <div data-computers-unavailable="" role="status" className="bh-group-status-bar">{fillCopy(copy.computersUnavailable, { reason: unavailable })}</div>
         ) : null}
-        <ul data-computers-list="" style={{ ...cardStyle, listStyle: "none", margin: 0, padding: 0 }}>
+        <ul data-computers-list="" className="bh-group-list">
           {visible.map((row, index) => {
             const ref = row.machine.status.machine;
             const status = stateText(row.kind, live, copy);
             return (
               <li
                 key={ref.nodeId}
+                className="bh-group-row"
+                data-divider={index > 0 ? "true" : undefined}
                 data-computer-row={ref.nodeId}
                 data-computer-state={row.kind}
-                style={{
-                  alignItems: "center",
-                  borderTop: index === 0 ? "none" : "1px solid var(--goat2-line, #F0F0F0)",
-                  boxSizing: "border-box",
-                  display: "flex",
-                  gap: 8,
-                  minHeight: 40,
-                  padding: "6px 12px",
-                }}
+                style={{ gap: 8, minHeight: 40, padding: "7px 12px" }}
               >
                 <span
                   data-computer-dot=""
@@ -204,41 +191,47 @@ export function BotOverviewComputers({ snapshot, unavailable, connection, onMana
             );
           })}
         </ul>
-      </>
+        {hidden > 0 ? (
+          <button
+            type="button"
+            className="bh-group-footer"
+            data-computers-more=""
+            onClick={onManageMachines}
+          >
+            {fillCopy(copy.computersMore, { count: hidden })}
+          </button>
+        ) : null}
+      </div>
     );
   }
 
   return (
-    <section aria-labelledby={titleId} data-bot-computers="" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-      <div style={{ alignItems: "center", display: "flex", height: 24, justifyContent: "space-between" }}>
-        <h3 id={titleId} className="bh-section-title">
-          {copy.computersTitle}
-        </h3>
-        {live && rows.length > 0 ? (
-          <span className="bh-chip" data-tone="compact" data-chrome-chip="count" data-computers-count="">
-            {fillCopy(copy.computersOnlineCount, { online, total: rows.length })}
-          </span>
-        ) : (
-          <span data-computers-count="" style={{ color: MUTED, fontFamily: FONT, fontSize: 12, lineHeight: "16px" }} />
-        )}
-      </div>
-      {body}
-      <div style={{ alignItems: "center", display: "flex", gap: 8, justifyContent: "space-between" }}>
-        <span data-computers-more="" style={{ color: MUTED, fontFamily: FONT, fontSize: 12, lineHeight: "16px", paddingLeft: 8 }}>
-          {hidden > 0 ? fillCopy(copy.computersMore, { count: hidden }) : ""}
+    <section aria-labelledby={titleId} data-bot-computers="" className="bh-inspector-section">
+      <div className="bh-section-header">
+        <span className="bh-section-head-left">
+          <h3 id={titleId} className="bh-section-label">
+            {copy.computersTitle}
+          </h3>
+          {live && rows.length > 0 ? (
+            <span className="bh-chip" data-tone="compact" data-chrome-chip="count" data-computers-count="">
+              {fillCopy(copy.computersOnlineCount, { online, total: rows.length })}
+            </span>
+          ) : (
+            <span data-computers-count="" className="bh-section-count" />
+          )}
         </span>
         <button
           type="button"
-          className="bh-button"
-          data-variant="quiet"
+          className="bh-section-action"
           data-computers-manage=""
+          aria-label={copy.computersManage}
           onClick={onManageMachines}
-          style={{ color: INK, padding: "4px 8px" }}
         >
-          {copy.computersManage}
+          {copy.computersManageShort}
           <ChevronRightIcon size={12} />
         </button>
       </div>
+      {body}
     </section>
   );
 }

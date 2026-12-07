@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-// W5 S5a bot inspector (PRD v3 A1, A2, A4, D6): a 64 px face with name, role and Edit, real Home | Library tabs, a Home
-// scroll with at most two hideable Suggested steps, Tasks with an in-panel peek and Open in Threads, Routines, Computers
-// kept apart from the bot's own work and Customize; Library is computed only once its tab opens; every link out keeps
-// the chat as the way back.
+// Bot inspector redesign: centered 54px hero face + name (no subtitle or top-right Edit button), centered 3-way
+// segmented pill ([ Activity | Library | ⚙ ]) with roving-tabindex arrow/Home/End navigation, grouped rounded cards in
+// Activity with zero footnote prose underneath Computers and a quiet bottom collapsible Suggested section (collapsed by
+// default), lazy Library tab (D6), and inline Settings tab (Identity + Configuration cards).
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "../host/client.ts";
@@ -22,44 +22,74 @@ afterEach(tearDown);
 
 const q = (root: ParentNode, sel: string) => root.querySelector<HTMLElement>(sel);
 const qa = (root: ParentNode, sel: string) => [...root.querySelectorAll<HTMLElement>(sel)];
-const inspector = (container: HTMLElement) => q(container, '[data-bot-inspector="reviewer"]')!;
 
-describe("inspector header and tabs", () => {
-  it("shows the bot's face, name and role, and Edit opens Settings > Bots for this bot with a way back", async () => {
-    const { container, store } = await mountBotHome();
+describe("inspector hero header and 3-way segmented tabs", () => {
+  it("renders a centered hero with 54px face and name, omitting the role subtitle and top-right Edit button", async () => {
+    const { container } = await mountBotHome();
     const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
-    expect(q(panel, "h2")?.textContent).toBe("Reviewer");
-    expect(q(panel, "[data-inspector-role]")?.textContent).toBe("Reviews PRs when they open");
-    const edit = q(panel, "[data-inspector-edit]")!;
-    expect(edit.getAttribute("aria-label")).toBe("Edit Reviewer in Settings");
-    await click(edit, "Edit");
-    expect(store.get()).toMatchObject({ mode: "settings", settingsPath: "/settings/goat-bot", settingsSearch: { botId: "reviewer" }, returnTo: { botId: "reviewer" } });
-    const banner = await waitFor(() => q(document.body, '[data-return-banner="reviewer"]'), "the return banner");
-    await click(q(banner, "[data-return-banner-back]"), "Back");
-    expect(store.get()).toMatchObject({ mode: "bots", botId: "reviewer", returnTo: null });
+    const hero = q(panel, "[data-inspector-hero]")!;
+    expect(hero).not.toBeNull();
+    expect(q(hero, "h2")?.textContent).toBe("Reviewer");
+    expect(q(hero, "[data-inspector-role]")).toBeNull();
+    expect(q(hero, "[data-inspector-edit]")).toBeNull();
   });
 
-  it("has real Home | Library tabs: Home first, Library in the panel, arrow keys move between them", async () => {
+  it("renders centered [ Activity | Library | ⚙ ] tabs with full Arrow/Home/End roving-tabindex navigation", async () => {
     const { container } = await mountBotHome();
     const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
     const tablist = q(panel, "[role=tablist]")!;
     const tabs = qa(tablist, "[role=tab]");
-    expect(tabs.map((t) => t.textContent)).toEqual(["Home", "Library"]);
-    expect(tabs.map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false"]);
-    expect(tabs.map((t) => t.tabIndex)).toEqual([0, -1]);
+    expect(tabs.map((t) => t.dataset.inspectorTab)).toEqual(["activity", "library", "settings"]);
+    expect(tabs[0]!.textContent).toBe("Activity");
+    expect(tabs[1]!.textContent).toBe("Library");
+    // Settings tab is icon-only (no text) with accessible aria-label + title.
+    expect(tabs[2]!.textContent).toBe("");
+    expect(tabs[2]!.getAttribute("aria-label")).toBe("Settings");
+    expect(tabs[2]!.getAttribute("title")).toBe("Settings");
+    expect(tabs[2]!.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+
+    expect(tabs.map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false", "false"]);
+    expect(tabs.map((t) => t.tabIndex)).toEqual([0, -1, -1]);
     expect(q(panel, "[role=tabpanel]")!.getAttribute("aria-labelledby")).toBe(tabs[0]!.id);
 
+    // Click Library
     await click(tabs[1]!, "Library");
     expect(q(panel, '[data-inspector-panel="library"]')).not.toBeNull();
-    expect(q(panel, '[data-inspector-panel="home"]')).toBeNull();
+    expect(q(panel, '[data-inspector-panel="activity"]')).toBeNull();
     expect(q(panel, "[data-bot-library]")).not.toBeNull();
-    // Library stays in the panel: no jump to Settings > Memory.
     expect(q(panel, '[data-inspector-tab="library"]')!.getAttribute("aria-selected")).toBe("true");
 
-    await act(async () => { q(panel, '[data-inspector-tab="library"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })); });
-    expect(q(panel, '[data-inspector-tab="home"]')!.getAttribute("aria-selected")).toBe("true");
-    expect(document.activeElement).toBe(q(panel, '[data-inspector-tab="home"]'));
+    // ArrowRight -> Settings
+    await act(async () => {
+      q(panel, '[data-inspector-tab="library"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(q(panel, '[data-inspector-tab="settings"]')!.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(q(panel, '[data-inspector-tab="settings"]'));
+    expect(q(panel, '[data-inspector-panel="settings"]')).not.toBeNull();
     expect(q(panel, "[data-bot-library]")).toBeNull();
+
+    // ArrowRight wraps -> Activity
+    await act(async () => {
+      q(panel, '[data-inspector-tab="settings"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(q(panel, '[data-inspector-tab="activity"]')!.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(q(panel, '[data-inspector-tab="activity"]'));
+
+    // ArrowLeft wraps -> Settings
+    await act(async () => {
+      q(panel, '[data-inspector-tab="activity"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    });
+    expect(q(panel, '[data-inspector-tab="settings"]')!.getAttribute("aria-selected")).toBe("true");
+
+    // Home -> Activity, End -> Settings
+    await act(async () => {
+      q(panel, '[data-inspector-tab="settings"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+    });
+    expect(q(panel, '[data-inspector-tab="activity"]')!.getAttribute("aria-selected")).toBe("true");
+    await act(async () => {
+      q(panel, '[data-inspector-tab="activity"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    });
+    expect(q(panel, '[data-inspector-tab="settings"]')!.getAttribute("aria-selected")).toBe("true");
   });
 });
 
@@ -67,17 +97,63 @@ describe("Library is lazy (D6)", () => {
   it("projects the chat's files only after the Library tab opens", async () => {
     const { container } = await mountBotHome();
     const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
-    await waitFor(() => q(panel, "[data-bot-tasks], [data-task]") ?? q(panel, '[data-inspector-panel="home"]'), "the Home tab");
+    await waitFor(() => q(panel, "[data-bot-tasks-list], [data-task]") ?? q(panel, '[data-inspector-panel="activity"]'), "the Activity tab");
+    expect(vi.mocked(libraryItems)).not.toHaveBeenCalled();
+    await click(q(panel, '[data-inspector-tab="settings"]'), "Settings");
     expect(vi.mocked(libraryItems)).not.toHaveBeenCalled();
     await click(q(panel, '[data-inspector-tab="library"]'), "Library");
     await waitFor(() => vi.mocked(libraryItems).mock.calls.length > 0, "the Library projection");
-    // A separate Memory entry, never mixed with files; it opens Settings > Memory with a way back.
     const memory = q(panel, "[data-library-memory] [data-library-open-memory]")!;
     expect(memory.textContent).toBe("Open Memory");
   });
 });
 
-describe("Home: Suggested, Tasks, Computers, Customize", () => {
+describe("Settings tab (⚙): Identity & Configuration cards", () => {
+  it("shows Identity and Configuration cards and wires every action back to the chat", async () => {
+    const { container, store } = await mountBotHome();
+    const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
+    await click(q(panel, '[data-inspector-tab="settings"]'), "Settings tab");
+
+    const identity = q(panel, '[data-inspector-section="identity"]')!;
+    expect(q(identity, "[data-inspector-role]")?.textContent).toBe("Reviews PRs when they open");
+    const edit = q(identity, "[data-inspector-edit]")!;
+    expect(edit.getAttribute("aria-label")).toBe("Edit Reviewer in Settings");
+    expect(edit.textContent).toContain("Edit bot profile & appearance");
+    await click(edit, "Edit profile");
+    expect(store.get()).toMatchObject({ mode: "settings", settingsPath: "/settings/goat-bot", settingsSearch: { botId: "reviewer" }, returnTo: { botId: "reviewer" } });
+    const banner = await waitFor(() => q(document.body, '[data-return-banner="reviewer"]'), "the return banner");
+    await click(q(banner, "[data-return-banner-back]"), "Back");
+    expect(store.get()).toMatchObject({ mode: "bots", botId: "reviewer", returnTo: null });
+
+    // Reopen Settings tab and verify Configuration rows
+    await click(await waitFor(() => q(container, '[data-bot-inspector="reviewer"] [data-inspector-tab="settings"]'), "Settings tab"), "Settings tab");
+    const config = q(container, '[data-inspector-section="configuration"]')!;
+    expect(q(config, '[data-settings-row="memory"]')?.textContent).toContain("Instructions & Memory");
+    expect(q(config, '[data-settings-row="routines"]')?.textContent).toContain("Routines");
+    expect(q(config, '[data-settings-row="machines"]')?.textContent).toContain("Computers & Machines");
+    expect(q(config, '[data-settings-row="channels"]')?.textContent).toContain("Channels");
+
+    await click(q(config, '[data-settings-row="memory"]'), "Instructions & Memory");
+    expect(store.get()).toMatchObject({ mode: "settings", settingsPath: "/settings/memory", returnTo: { botId: "reviewer" } });
+    await click(await waitFor(() => q(document.body, "[data-return-banner-back]"), "Back"), "Back");
+
+    await click(await waitFor(() => q(container, '[data-inspector-tab="settings"]'), "Settings tab"), "Settings tab");
+    await click(q(container, '[data-settings-row="machines"]'), "Computers & Machines");
+    expect(store.get()).toMatchObject({ mode: "fleet", returnTo: { botId: "reviewer" } });
+    await click(await waitFor(() => q(document.body, "[data-return-banner-back]"), "Back"), "Back");
+
+    await click(await waitFor(() => q(container, '[data-inspector-tab="settings"]'), "Settings tab"), "Settings tab");
+    await click(q(container, '[data-settings-row="channels"]'), "Channels");
+    expect(store.get()).toMatchObject({ mode: "settings", settingsPath: "/settings/channels", returnTo: { botId: "reviewer" } });
+    await click(await waitFor(() => q(document.body, "[data-return-banner-back]"), "Back"), "Back");
+
+    await click(await waitFor(() => q(container, '[data-inspector-tab="settings"]'), "Settings tab"), "Settings tab");
+    await click(q(container, '[data-settings-row="routines"]'), "Routines");
+    expect(store.get()).toMatchObject({ mode: "routines", returnTo: { botId: "reviewer" } });
+  });
+});
+
+describe("Activity: Tasks, Routines, Computers, quiet bottom collapsible Suggested", () => {
   it("suggests nothing it cannot back: the demo host has no Slack and no routines service", async () => {
     const { container } = await mountBotHome();
     await waitFor(() => q(container, '[data-bot-inspector="reviewer"] [data-bot-routines]')?.textContent?.includes("doesn't support routines"), "routines to settle");
@@ -86,11 +162,29 @@ describe("Home: Suggested, Tasks, Computers, Customize", () => {
     expect(q(container, '[data-inspector-section="suggested"]')).toBeNull();
   });
 
-  it("suggests Connect Slack and Create a routine when the host says they are missing; Hide removes one for good", async () => {
+  it("places Suggested at the very bottom, collapsed by default; Show expands and Hide removes one for good", async () => {
     const { container, store } = await mountBotHome({}, withSlackNotSetUpAndNoRoutines);
     const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
-    await waitFor(() => qa(panel, "[data-suggestion]").length === 2, "two suggestions");
+    const suggestedSection = await waitFor(() => q(panel, '[data-inspector-section="suggested"]'), "Suggested footer");
+
+    // Suggested sits at the very bottom (last child of BotOverviewBody, after Computers)
+    const body = q(panel, "[data-bot-overview-body]")!;
+    expect(body.lastElementChild).toBe(suggestedSection);
+
+    // Collapsed by default
+    const toggle = q(suggestedSection, "[data-suggestions-toggle]")!;
+    const list = q(suggestedSection, "[data-suggestions-list]")!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.textContent).toBe("Show");
+    expect(list.hidden).toBe(true);
+
+    // Clicking Show expands the grouped suggestion rows
+    await click(toggle, "Show suggestions");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.textContent).toBe("Hide");
+    expect(list.hidden).toBe(false);
     expect(qa(panel, "[data-suggestion]").map((c) => c.dataset.suggestion)).toEqual(["connect-slack", "create-routine"]);
+
     const hide = q(panel, '[data-suggestion-hide="connect-slack"]')!;
     expect(hide.getAttribute("aria-label")).toBe("Hide suggestion: Connect Slack");
     await click(hide, "Hide");
@@ -100,11 +194,15 @@ describe("Home: Suggested, Tasks, Computers, Customize", () => {
 
   it("a suggestion's action opens its real flow and keeps the chat as the way back", async () => {
     const { container, store } = await mountBotHome({}, withSlackNotSetUpAndNoRoutines);
+    const toggle = await waitFor(() => q(container, "[data-suggestions-toggle]"), "the Suggested Show button");
+    await click(toggle, "Show suggestions");
     const slack = await waitFor(() => q(container, '[data-suggestion-action="connect-slack"]'), "the Connect Slack action");
     expect(slack.textContent).toBe("Set up Slack");
     await click(slack, "Set up Slack");
     expect(store.get()).toMatchObject({ mode: "settings", settingsPath: "/settings/channels", settingsSearch: { channel: "slack" }, returnTo: { botId: "reviewer" } });
     await click(await waitFor(() => q(document.body, "[data-return-banner-back]"), "the return banner"), "Back");
+    const toggleAgain = await waitFor(() => q(container, "[data-suggestions-toggle]"), "Suggested Show button after return");
+    await click(toggleAgain, "Show suggestions");
     const routine = await waitFor(() => q(container, '[data-suggestion-action="create-routine"]'), "the Create a routine action");
     await click(routine, "Open Routines");
     expect(store.get()).toMatchObject({ mode: "routines", returnTo: { botId: "reviewer" } });
@@ -122,28 +220,24 @@ describe("Home: Suggested, Tasks, Computers, Customize", () => {
     expect(store.get()).toMatchObject({ mode: "threads", threadId: "t-review-7712" });
   });
 
-  it("keeps connected computers apart from the bot's own running work, omits the duplicate Customize card, and Edit opens bot settings", async () => {
-    const { container, store } = await mountBotHome();
+  it("omits both the verbose Computers scope footnote and the old bottom Customize card from Activity", async () => {
+    const { container } = await mountBotHome();
     const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
-    const scope = await waitFor(() => q(panel, "[data-computers-scope]"), "the Computers note");
-    expect(scope.textContent).toBe("Computers connected to GOAT. Reviewer is running 1 task, listed under Tasks.");
     expect(q(panel, "[data-bot-routines]")).not.toBeNull();
     expect(q(panel, "[data-bot-computers]")).not.toBeNull();
+    expect(q(panel, "[data-computers-scope]")).toBeNull();
     expect(q(panel, "[data-inspector-customize]")).toBeNull();
-    await click(q(panel, "[data-inspector-edit]"), "Edit bot settings");
-    expect(store.get()).toMatchObject({ mode: "settings", settingsPath: "/settings/goat-bot", settingsSearch: { botId: "reviewer" }, returnTo: { botId: "reviewer" } });
   });
 });
 
-describe("Home: Routines belong to this bot", () => {
-  // The bug report: every bot's Home listed the host's coordinator and coding-thread crons as its own routines.
+describe("Activity: Routines belong to this bot", () => {
   const codingCrons = [
     taskView("inbox", "레인 받은편지함", "t-coordinator"),
     taskView("nightly", "mac-studio: Nightly update", null),
     taskView("sweep", "GOAT2 unblock sweep", "t-coding-thread"),
   ];
 
-  it("lists none of the host's other routines and suggests Create a routine for this bot", async () => {
+  it("lists none of the host's other routines and offers Create a routine in the bottom Suggested section", async () => {
     const { container } = await mountBotHome({}, (client) => withRoutines(client, codingCrons));
     const panel = await waitFor(() => q(container, '[data-bot-inspector="reviewer"]'), "the inspector");
     await waitFor(() => q(panel, "[data-routines-empty]"), "the empty Routines card");
@@ -183,7 +277,6 @@ describe("Home: Routines belong to this bot", () => {
       prompt: "Summarize open reviews",
       boundThreadId: "t-reviewer",
     });
-    // The draft is used once: the form does not reopen on the next visit to Routines.
     await waitFor(() => store.get().routineDraftBotId == null, "the draft to clear");
   });
 });

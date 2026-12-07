@@ -1,16 +1,23 @@
-// The bot inspector, the right panel of a bot chat (PRD v3 A1, A2, A4): the bot's face, name and role with Edit (Settings
-// > Bots for this bot), and two real in-panel tabs. Home is one scroll: Suggested (at most two genuinely wired next
-// connection steps, each hideable), Tasks (opening one peeks it here, with Open in Threads), Routines, Computers (the
-// machines connected to GOAT, kept apart from this bot's own work) and Customize. Library lists the chat's files and
-// is mounted only while its tab is open (D6). Every link out keeps this chat as the return target (the caller's job).
-import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+// The bot inspector, the right panel of a bot chat: centered hero face + name, a centered 3-way segmented pill
+// ([ Activity | Library | ⚙ ]), and clean grouped rounded cards. Activity stacks Tasks, Routines, Computers, and a
+// quiet bottom collapsible Suggested section (collapsed by default). Library lists the chat's files and mounts only
+// while its tab is open (D6). Settings renders inline Identity and Configuration cards wired to each bot flow.
+import { useId, useRef, useState, type KeyboardEvent } from "react";
 import { useClient, useHostContext, useHostSelector, useThread } from "../host/HostProvider.tsx";
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import { cardsSettled, workerThreads, type BotRowData } from "../host/store.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { duration } from "../lib/format.ts";
 import * as P from "../paper/parts.tsx";
-import { EditChromeIcon, HomeTabIcon, LibraryTabIcon, RoutineSparkIcon, SlackBadgeIcon } from "./BotChromeChips.tsx";
+import {
+  ChannelChromeIcon,
+  ChevronRightIcon,
+  ComputerChromeIcon,
+  EditChromeIcon,
+  MemoryBookIcon,
+  RoutineSparkIcon,
+  SlackBadgeIcon,
+} from "./BotChromeChips.tsx";
 import { BotLibrary } from "./BotLibrary.tsx";
 import { BotOverviewBody } from "./BotOverviewBody.tsx";
 import { HostBotOverviewComputers } from "./BotOverviewComputers.tsx";
@@ -24,10 +31,9 @@ import { useBotSidebarCopy, type BotSidebarCopy } from "./sidebarCopy.ts";
 import { taskListState } from "./taskListState.ts";
 import "./botHome.css";
 
-const INK = "var(--goat2-ink, #0D0D0D)";
-const MUTED = "var(--goat2-muted, #5D5D5D)";
+export type InspectorTab = "activity" | "library" | "settings";
 
-export type InspectorTab = "home" | "library";
+const TAB_ORDER: readonly InspectorTab[] = ["activity", "library", "settings"];
 
 export interface BotInspectorProps {
   readonly bot: BotRowData;
@@ -44,12 +50,53 @@ export interface BotInspectorProps {
   readonly focusWorkNonce?: number | undefined;
 }
 
-function suggestionCopy(id: SuggestionId, copy: BotSidebarCopy): { readonly title: string; readonly body: string; readonly action: string } {
+function SettingsGearIcon({ size = 14 }: { readonly size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+      style={{ display: "block", flexShrink: 0 }}
+    >
+      <circle cx="12" cy="12" r="3.2" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+    </svg>
+  );
+}
+
+function DismissCrossIcon({ size = 12 }: { readonly size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+      style={{ display: "block", flexShrink: 0 }}
+    >
+      <path d="M18 6 6 18M6 6l12 12" />
+    </svg>
+  );
+}
+
+function suggestionCopy(id: SuggestionId, copy: BotSidebarCopy): { readonly title: string; readonly action: string } {
   switch (id) {
     case "connect-slack":
-      return { title: copy.suggestSlackTitle, body: copy.suggestSlackBody, action: copy.suggestSlackAction };
+      return { title: copy.suggestSlackTitle, action: copy.suggestSlackAction };
     case "create-routine":
-      return { title: copy.suggestRoutineTitle, body: copy.suggestRoutineBody, action: copy.suggestRoutineAction };
+      return { title: copy.suggestRoutineTitle, action: copy.suggestRoutineAction };
   }
 }
 
@@ -61,26 +108,33 @@ function SuggestionIcon({ id }: { readonly id: SuggestionId }) {
   );
 }
 
-function Section({ title, children, data }: { readonly title: string; readonly children: ReactNode; readonly data: string }) {
-  const titleId = useId();
-  return (
-    <section aria-labelledby={titleId} data-inspector-section={data} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-      <h3 id={titleId} className="bh-section-title" style={{ alignItems: "center", display: "flex", height: 24 }}>{title}</h3>
-      {children}
-    </section>
-  );
-}
-
-export function BotInspector({ bot, scene, hiddenSuggestions, onHideSuggestion, onOpenTask, onEdit, onOpenMemory, onOpenMachines, onOpenRoutines, onOpenChannels, focusWorkNonce = 0 }: BotInspectorProps) {
+export function BotInspector({
+  bot,
+  scene,
+  hiddenSuggestions,
+  onHideSuggestion,
+  onOpenTask,
+  onEdit,
+  onOpenMemory,
+  onOpenMachines,
+  onOpenRoutines,
+  onOpenChannels,
+  focusWorkNonce = 0,
+}: BotInspectorProps) {
   const copy = useBotSidebarCopy();
   const ids = useId();
-  const [tab, setTab] = useState<InspectorTab>("home");
+  const [tab, setTab] = useState<InspectorTab>("activity");
+  const [suggestedOpen, setSuggestedOpen] = useState(false);
   const [lastFocusWorkNonce, setLastFocusWorkNonce] = useState(focusWorkNonce);
   if (focusWorkNonce !== lastFocusWorkNonce) {
     setLastFocusWorkNonce(focusWorkNonce);
-    if (tab !== "home") setTab("home");
+    if (tab !== "activity") setTab("activity");
   }
-  const tabRefs = useRef<Record<InspectorTab, HTMLButtonElement | null>>({ home: null, library: null });
+  const tabRefs = useRef<Record<InspectorTab, HTMLButtonElement | null>>({
+    activity: null,
+    library: null,
+    settings: null,
+  });
   const hostState = useHostSelector((s) => s.state, (a, b) => a.cards === b.cards);
   const listState = useHostSelector(
     (s) => taskListState({ connection: s.connection, everConnected: s.everConnected === true, fromCache: s.fromCache, settled: cardsSettled(s.state) }),
@@ -99,13 +153,13 @@ export function BotInspector({ bot, scene, hiddenSuggestions, onHideSuggestion, 
   if (countedBot !== bot.threadId) {
     setCountedBot(bot.threadId);
     setRoutineCount(null);
+    setSuggestedOpen(false);
   }
   const workers = bot.card
     ? workerThreads(hostState, threadKey(bot.card.id, bot.card.machine))
     : bot.threadId
       ? workerThreads(hostState, bot.threadId)
       : [];
-  const running = workers.filter((w) => w.status === "running").length;
   const childTimes = new Map<string, string>();
   for (const e of parent.entries) if (e.kind === "child" && e.reported) childTimes.set(e.childThreadId, duration(e.at, e.reported.at));
   const suggested = suggestions({ slack, routineCount, hidden: hiddenSuggestions });
@@ -114,55 +168,83 @@ export function BotInspector({ bot, scene, hiddenSuggestions, onHideSuggestion, 
     "create-routine": onOpenRoutines,
   };
   const role = bot.purpose.trim() || (bot.role === "main" ? copy.roleMain : copy.roleMember);
-  const tabs: ReadonlyArray<{ readonly id: InspectorTab; readonly label: string }> = [
-    { id: "home", label: copy.tabHome },
-    { id: "library", label: copy.tabLibrary },
-  ];
+
   const onTabKey = (e: KeyboardEvent<HTMLButtonElement>) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight" && e.key !== "Home" && e.key !== "End") return;
     e.preventDefault();
-    const next: InspectorTab = e.key === "Home" ? "home" : e.key === "End" ? "library" : tab === "home" ? "library" : "home";
+    const index = TAB_ORDER.indexOf(tab);
+    const next: InspectorTab =
+      e.key === "Home"
+        ? "activity"
+        : e.key === "End"
+          ? "settings"
+          : e.key === "ArrowRight"
+            ? (TAB_ORDER[(index + 1) % TAB_ORDER.length] ?? "activity")
+            : (TAB_ORDER[(index - 1 + TAB_ORDER.length) % TAB_ORDER.length] ?? "activity");
     setTab(next);
     tabRefs.current[next]?.focus();
   };
-  const computersNote = running === 0
-    ? fillCopy(copy.computersNoteIdle, { name: bot.name })
-    : fillCopy(running === 1 ? copy.computersNoteBusyOne : copy.computersNoteBusyMany, { name: bot.name, count: running });
 
   return (
     <P.Panel>
       <div data-bot-inspector={bot.botId} className="bh-font" style={{ display: "contents" }}>
-        <header style={{ alignItems: "center", display: "flex", gap: 12 }}>
-          <span style={{ flexShrink: 0, height: 64, width: 64 }}><Face bot={bot} size={64} live /></span>
-          <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
-            <h2 style={{ color: INK, fontSize: 16, fontWeight: 600, lineHeight: "20px", margin: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{bot.name}</h2>
-            <span data-inspector-role="" style={{ color: MUTED, fontSize: 12, lineHeight: "16px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{role}</span>
+        <header className="bh-inspector-hero" data-inspector-hero="">
+          <span className="bh-inspector-hero-face">
+            <Face bot={bot} size={54} live />
           </span>
-          <button type="button" className="bh-button" data-variant="outline" data-inspector-edit="" aria-label={fillCopy(copy.editLabel, { name: bot.name })} onClick={onEdit}>
-            <EditChromeIcon size={13} />
-            {copy.edit}
-          </button>
+          <h2 className="bh-inspector-hero-name">{bot.name}</h2>
         </header>
-        <div role="tablist" aria-label={fillCopy(copy.tabsLabel, { name: bot.name })} className="bh-tabs">
-          {tabs.map((t) => (
+        <div className="bh-tabs-wrap">
+          <div role="tablist" aria-label={fillCopy(copy.tabsLabel, { name: bot.name })} className="bh-tabs">
             <button
-              key={t.id}
-              ref={(el) => { tabRefs.current[t.id] = el; }}
+              ref={(el) => { tabRefs.current.activity = el; }}
               type="button"
               role="tab"
-              id={ids + "tab-" + t.id}
+              id={ids + "tab-activity"}
               className="bh-tab"
-              aria-selected={tab === t.id}
-              aria-controls={ids + "panel-" + t.id}
-              tabIndex={tab === t.id ? 0 : -1}
-              data-inspector-tab={t.id}
-              onClick={() => setTab(t.id)}
+              aria-selected={tab === "activity"}
+              aria-controls={ids + "panel-activity"}
+              tabIndex={tab === "activity" ? 0 : -1}
+              data-inspector-tab="activity"
+              onClick={() => setTab("activity")}
               onKeyDown={onTabKey}
             >
-              {t.id === "home" ? <HomeTabIcon size={14} /> : <LibraryTabIcon size={14} />}
-              {t.label}
+              {copy.tabActivity}
             </button>
-          ))}
+            <button
+              ref={(el) => { tabRefs.current.library = el; }}
+              type="button"
+              role="tab"
+              id={ids + "tab-library"}
+              className="bh-tab"
+              aria-selected={tab === "library"}
+              aria-controls={ids + "panel-library"}
+              tabIndex={tab === "library" ? 0 : -1}
+              data-inspector-tab="library"
+              onClick={() => setTab("library")}
+              onKeyDown={onTabKey}
+            >
+              {copy.tabLibrary}
+            </button>
+            <button
+              ref={(el) => { tabRefs.current.settings = el; }}
+              type="button"
+              role="tab"
+              id={ids + "tab-settings"}
+              className="bh-tab"
+              data-icon-only="true"
+              aria-label={copy.tabSettings}
+              title={copy.tabSettings}
+              aria-selected={tab === "settings"}
+              aria-controls={ids + "panel-settings"}
+              tabIndex={tab === "settings" ? 0 : -1}
+              data-inspector-tab="settings"
+              onClick={() => setTab("settings")}
+              onKeyDown={onTabKey}
+            >
+              <SettingsGearIcon size={14} />
+            </button>
+          </div>
         </div>
         {scene === "U8-1" && (
           <P.AsleepCard
@@ -170,44 +252,129 @@ export function BotInspector({ bot, scene, hiddenSuggestions, onHideSuggestion, 
             other={{ role: "button", tabIndex: 0, onClick: onOpenMachines }}
           />
         )}
-        {tab === "home" ? (
-          <div role="tabpanel" id={ids + "panel-home"} aria-labelledby={ids + "tab-home"} data-inspector-panel="home" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0 }}>
+        {tab === "activity" ? (
+          <div role="tabpanel" id={ids + "panel-activity"} aria-labelledby={ids + "tab-activity"} data-inspector-panel="activity" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0 }}>
             <BotOverviewBody>
-              {suggested.length > 0 ? (
-                <Section title={copy.suggestedTitle} data="suggested">
-                  {suggested.map((id) => {
-                    const text = suggestionCopy(id, copy);
-                    return (
-                      <div key={id} className="bh-card" data-suggestion={id} style={{ display: "flex", flexDirection: "column", gap: 10, padding: "11px 12px" }}>
-                        <div style={{ alignItems: "flex-start", display: "flex", gap: 10 }}>
-                          <SuggestionIcon id={id} />
-                          <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
-                            <span style={{ color: INK, fontSize: 13, fontWeight: 600, lineHeight: "17px" }}>{text.title}</span>
-                            <span className="bh-note">{text.body}</span>
-                          </span>
-                        </div>
-                        <span style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
-                          <button type="button" className="bh-button" data-variant="quiet" data-suggestion-hide={id} aria-label={fillCopy(copy.hideLabel, { title: text.title })} onClick={() => onHideSuggestion(id)}>{copy.hide}</button>
-                          <button type="button" className="bh-button" data-variant="outline" data-suggestion-action={id} onClick={runSuggestion[id]}>{text.action}</button>
-                        </span>
-                      </div>
-                    );
-                  })}
-                </Section>
-              ) : null}
               <div data-inspector-section="tasks" style={{ display: "flex", flexDirection: "column" }}>
                 <BotOverviewTasks key={bot.botId} tasks={workers} work={ledgerOn ? work : undefined} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} />
               </div>
               <HostBotOverviewRoutines botThreadId={bot.threadId} onOpenRoutines={onOpenRoutines} onRoutineCount={setRoutineCount} />
-              <div data-inspector-section="computers" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+              <div data-inspector-section="computers" style={{ display: "flex", flexDirection: "column" }}>
                 <HostBotOverviewComputers onManageMachines={onOpenMachines} />
-                <p data-computers-scope="" className="bh-note" style={{ margin: 0, paddingInline: 8 }}>{computersNote}</p>
               </div>
+              {suggested.length > 0 ? (
+                <section aria-labelledby={ids + "suggested-title"} data-inspector-section="suggested" className="bh-inspector-section">
+                  <div className="bh-section-header">
+                    <h3 id={ids + "suggested-title"} className="bh-section-label">{copy.suggestedTitle}</h3>
+                    <button
+                      type="button"
+                      className="bh-section-action"
+                      data-suggestions-toggle=""
+                      aria-expanded={suggestedOpen}
+                      aria-controls={ids + "suggested-list"}
+                      onClick={() => setSuggestedOpen((open) => !open)}
+                    >
+                      {suggestedOpen ? copy.hide : copy.suggestedShow}
+                    </button>
+                  </div>
+                  <div
+                    id={ids + "suggested-list"}
+                    className="bh-group-card"
+                    data-suggestions-list=""
+                    hidden={!suggestedOpen}
+                  >
+                    {suggested.map((id) => {
+                      const text = suggestionCopy(id, copy);
+                      return (
+                        <div key={id} className="bh-suggestion-row" data-suggestion={id}>
+                          <SuggestionIcon id={id} />
+                          <span className="bh-suggestion-text">{text.title}</span>
+                          <span className="bh-suggestion-actions">
+                            <button
+                              type="button"
+                              className="bh-button"
+                              data-variant="outline"
+                              data-suggestion-action={id}
+                              onClick={runSuggestion[id]}
+                            >
+                              {text.action}
+                            </button>
+                            <button
+                              type="button"
+                              className="bh-icon-dismiss"
+                              data-suggestion-hide={id}
+                              aria-label={fillCopy(copy.hideLabel, { title: text.title })}
+                              onClick={() => onHideSuggestion(id)}
+                            >
+                              <DismissCrossIcon size={12} />
+                            </button>
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              ) : null}
             </BotOverviewBody>
           </div>
-        ) : (
+        ) : tab === "library" ? (
           <div role="tabpanel" id={ids + "panel-library"} aria-labelledby={ids + "tab-library"} data-inspector-panel="library" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0 }}>
             <BotLibrary threadId={bot.threadId} botName={bot.name} onOpenMemory={onOpenMemory} />
+          </div>
+        ) : (
+          <div role="tabpanel" id={ids + "panel-settings"} aria-labelledby={ids + "tab-settings"} data-inspector-panel="settings" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0 }}>
+            <BotOverviewBody>
+              <section aria-labelledby={ids + "settings-identity"} data-inspector-section="identity" className="bh-inspector-section">
+                <div className="bh-section-header">
+                  <h3 id={ids + "settings-identity"} className="bh-section-label">{copy.settingsIdentityTitle}</h3>
+                </div>
+                <div className="bh-group-card">
+                  <div className="bh-settings-identity" data-inspector-identity="">
+                    <span className="bh-settings-name">{bot.name}</span>
+                    <span className="bh-settings-role" data-inspector-role="">{role}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="bh-group-row"
+                    data-divider="true"
+                    data-inspector-edit=""
+                    aria-label={fillCopy(copy.editLabel, { name: bot.name })}
+                    onClick={onEdit}
+                  >
+                    <span className="bh-settings-icon"><EditChromeIcon size={14} /></span>
+                    <span className="bh-settings-row-label">{copy.settingsEditProfile}</span>
+                    <span className="bh-row-chevron" aria-hidden="true"><ChevronRightIcon size={13} /></span>
+                  </button>
+                </div>
+              </section>
+              <section aria-labelledby={ids + "settings-config"} data-inspector-section="configuration" className="bh-inspector-section">
+                <div className="bh-section-header">
+                  <h3 id={ids + "settings-config"} className="bh-section-label">{copy.settingsConfigTitle}</h3>
+                </div>
+                <div className="bh-group-card">
+                  <button type="button" className="bh-group-row" data-settings-row="memory" onClick={onOpenMemory}>
+                    <span className="bh-settings-icon"><MemoryBookIcon size={14} /></span>
+                    <span className="bh-settings-row-label">{copy.settingsMemory}</span>
+                    <span className="bh-row-chevron" aria-hidden="true"><ChevronRightIcon size={13} /></span>
+                  </button>
+                  <button type="button" className="bh-group-row" data-settings-row="routines" onClick={onOpenRoutines}>
+                    <span className="bh-settings-icon"><RoutineSparkIcon size={14} /></span>
+                    <span className="bh-settings-row-label">{copy.settingsRoutines}</span>
+                    <span className="bh-row-chevron" aria-hidden="true"><ChevronRightIcon size={13} /></span>
+                  </button>
+                  <button type="button" className="bh-group-row" data-settings-row="machines" onClick={onOpenMachines}>
+                    <span className="bh-settings-icon"><ComputerChromeIcon size={14} /></span>
+                    <span className="bh-settings-row-label">{copy.settingsMachines}</span>
+                    <span className="bh-row-chevron" aria-hidden="true"><ChevronRightIcon size={13} /></span>
+                  </button>
+                  <button type="button" className="bh-group-row" data-settings-row="channels" onClick={onOpenChannels}>
+                    <span className="bh-settings-icon"><ChannelChromeIcon size={14} /></span>
+                    <span className="bh-settings-row-label">{copy.settingsChannels}</span>
+                    <span className="bh-row-chevron" aria-hidden="true"><ChevronRightIcon size={13} /></span>
+                  </button>
+                </div>
+              </section>
+            </BotOverviewBody>
           </div>
         )}
       </div>

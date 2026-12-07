@@ -25,22 +25,6 @@ const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
 const DANGER = "var(--goat2-danger, #D83A3A)";
 
-const noteStyle = { color: MUTED, fontFamily: FONT, fontSize: 12, lineHeight: "16px", padding: "6px 8px" } as const;
-const quietButton = {
-  appearance: "none",
-  background: "transparent",
-  border: "none",
-  borderRadius: 6,
-  color: INK,
-  cursor: "pointer",
-  fontFamily: FONT,
-  fontSize: 12,
-  fontWeight: 500,
-  lineHeight: "16px",
-  minHeight: 28,
-  padding: "4px 8px",
-} as const;
-
 type LoadState =
   | { readonly kind: "loading" }
   | { readonly kind: "ready"; readonly routines: readonly RoutineEntry[] }
@@ -49,15 +33,15 @@ type LoadState =
 
 function RoutinesSkeleton({ label }: { readonly label: string }) {
   return (
-    <div data-routines-loading="" role="status" aria-label={label} aria-busy="true" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+    <div className="bh-group-card" data-routines-loading="" role="status" aria-label={label} aria-busy="true">
       {[0, 1].map((i) => (
-        <div key={i} aria-hidden="true" style={{ alignItems: "center", display: "flex", gap: 10, minHeight: 44, padding: "4px 8px" }}>
+        <div key={i} aria-hidden="true" className="bh-group-row" data-divider={i > 0 ? "true" : undefined}>
           <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 999, flexShrink: 0, height: 14, width: 14 }} />
           <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4 }}>
             <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 4, display: "block", height: 12, width: i === 0 ? "64%" : "52%" }} />
             <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 4, display: "block", height: 10, width: "34%" }} />
           </span>
-          <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 99, flexShrink: 0, height: 18, width: 30 }} />
+          <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 99, flexShrink: 0, height: 18, width: 32 }} />
         </div>
       ))}
     </div>
@@ -115,7 +99,7 @@ function runText(routine: RoutineEntry, now: Date, copy: BotHomeCopy): string {
   }
 }
 
-/** A 30x18 track inside a 24px-tall hit area (WCAG 2.2 target size); ink when on, the neutral off track when off. */
+/** A 32x18 pill toggle inside a 24px-tall hit area (WCAG 2.2 target size); accent blue when on, neutral track when off. */
 function ScheduleSwitch({ on, busy, disabled, label, onToggle }: { readonly on: boolean; readonly busy: boolean; readonly disabled: boolean; readonly label: string; readonly onToggle: () => void }) {
   const inactive = disabled || busy;
   return (
@@ -134,7 +118,7 @@ function ScheduleSwitch({ on, busy, disabled, label, onToggle }: { readonly on: 
         aria-hidden="true"
         style={{
           alignItems: "center",
-          backgroundColor: on ? INK : "var(--goat2-toggle-off, #D9D9D9)",
+          backgroundColor: on ? "var(--goat2-accent-blue, #0169CC)" : "var(--goat2-toggle-off, #D4D6DC)",
           borderRadius: 99,
           boxSizing: "border-box",
           display: "flex",
@@ -142,10 +126,11 @@ function ScheduleSwitch({ on, busy, disabled, label, onToggle }: { readonly on: 
           justifyContent: on ? "flex-end" : "flex-start",
           opacity: inactive ? 0.5 : 1,
           padding: 2,
-          width: 30,
+          transition: "background-color 120ms ease",
+          width: 32,
         }}
       >
-        <span style={{ backgroundColor: "var(--goat2-primary-ink, #FFFFFF)", borderRadius: 99, height: 14, width: 14 }} />
+        <span style={{ backgroundColor: "var(--goat2-primary-ink, #FFFFFF)", borderRadius: 99, boxShadow: "var(--goat2-shadow-switch-thumb, 0 1px 2px rgb(0 0 0 / 12%))", height: 14, width: 14 }} />
       </span>
     </button>
   );
@@ -281,22 +266,27 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
   if (load.kind === "ready" && (open || routines.length > 0)) {
     body =
       routines.length === 0 ? (
-        <div style={{ display: "flex", flexDirection: "column" }}>
-          <div data-routines-empty="" style={{ ...noteStyle, color: INK, paddingBottom: 2 }}>{copy.routinesEmpty}</div>
-          <div data-routines-empty-hint="" style={{ ...noteStyle, paddingTop: 0 }}>{copy.routinesEmptyHint}</div>
+        <div className="bh-group-card">
+          <div className="bh-group-empty">
+            <span data-routines-empty="">{copy.routinesEmpty}</span>
+            <button type="button" className="bh-inline-link" data-routines-empty-new="" onClick={onOpenRoutines}>
+              <PlusChromeIcon size={12} />
+              {copy.routinesNewShort}
+            </button>
+          </div>
         </div>
       ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-          {!open ? <div data-routines-offline="" role="status" style={noteStyle}>{copy.routinesOfflineSaved}</div> : null}
-          <ul data-routines-list="" style={{ display: "flex", flexDirection: "column", gap: 2, listStyle: "none", margin: 0, padding: 0 }}>
+        <div className="bh-group-card">
+          {!open ? <div data-routines-offline="" role="status" className="bh-group-status-bar">{copy.routinesOfflineSaved}</div> : null}
+          <ul data-routines-list="" className="bh-group-list">
             {visible.map((routine) => {
               const error = toggleErrors.get(routine.id) ?? null;
               // Run result first, then the schedule cadence chip so both stay scannable in the 320 px panel.
               const runLine = [routine.enabled ? null : copy.routinePaused, runText(routine, nowDate, copy)].filter((part): part is string => Boolean(part)).join(" · ");
               const cadence = formatRoutineSchedule(routine.schedule, locale);
               return (
-                <li key={routine.id} data-routine-row={routine.id} style={{ display: "flex", flexDirection: "column", padding: "5px 8px" }}>
-                  <div style={{ alignItems: "flex-start", display: "flex", gap: 10, minHeight: 38 }}>
+                <li key={routine.id} data-routine-row={routine.id} className="bh-group-item">
+                  <div style={{ alignItems: "flex-start", display: "flex", gap: 10, minHeight: 36 }}>
                     <span style={{ paddingTop: 2 }}><RunGlyph status={routine.lastRunStatus} /></span>
                     <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4, minWidth: 0 }}>
                       <span
@@ -353,26 +343,36 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
             })}
           </ul>
           {hiddenCount > 0 ? (
-            <button type="button" data-routines-more="" aria-expanded={showAll} onClick={() => setShowAll((v) => !v)} style={{ ...quietButton, color: MUTED, textAlign: "left" }}>
+            <button type="button" className="bh-group-footer" data-routines-more="" aria-expanded={showAll} onClick={() => setShowAll((v) => !v)}>
               {showAll ? copy.routinesShowLess : fillCopy(copy.routinesShowMore, { count: hiddenCount })}
             </button>
           ) : null}
         </div>
       );
   } else if (!open && connection === "offline") {
-    body = <div data-routines-offline="" role="status" style={noteStyle}>{copy.routinesOffline}</div>;
+    body = (
+      <div className="bh-group-card">
+        <div data-routines-offline="" role="status" className="bh-group-empty">{copy.routinesOffline}</div>
+      </div>
+    );
   } else if (load.kind === "unavailable") {
-    body = <div data-routines-unavailable="" role="status" style={noteStyle}>{copy.routinesUnavailable}</div>;
+    body = (
+      <div className="bh-group-card">
+        <div data-routines-unavailable="" role="status" className="bh-group-empty">{copy.routinesUnavailable}</div>
+      </div>
+    );
   } else if (load.kind === "error") {
     body = (
-      <div data-routines-error="" role="alert" style={{ ...noteStyle, alignItems: "center", display: "flex", gap: 8, justifyContent: "space-between" }}>
-        <span style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
-          <span style={{ color: INK }}>{copy.routinesError}</span>
-          {load.message ? <span data-routines-error-reason="" style={{ overflowWrap: "anywhere" }}>{load.message}</span> : null}
-        </span>
-        <button type="button" data-routines-retry="" onClick={() => setReloadNonce((n) => n + 1)} style={{ ...quietButton, border: "1px solid var(--goat2-border-strong, #DFDFDF)", flexShrink: 0 }}>
-          {copy.routinesRetry}
-        </button>
+      <div className="bh-group-card">
+        <div data-routines-error="" role="alert" className="bh-group-empty">
+          <span style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+            <span style={{ color: INK }}>{copy.routinesError}</span>
+            {load.message ? <span data-routines-error-reason="" style={{ overflowWrap: "anywhere" }}>{load.message}</span> : null}
+          </span>
+          <button type="button" className="bh-button" data-variant="outline" data-routines-retry="" onClick={() => setReloadNonce((n) => n + 1)}>
+            {copy.routinesRetry}
+          </button>
+        </div>
       </div>
     );
   } else {
@@ -380,21 +380,27 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
   }
 
   return (
-    <section aria-labelledby={titleId} data-bot-routines="" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-      <div style={{ alignItems: "center", display: "flex", gap: 8, height: 28, justifyContent: "space-between" }}>
-        <span style={{ alignItems: "center", display: "flex", gap: 6 }}>
-          <h3 id={titleId} className="bh-section-title">{copy.routinesTitle}</h3>
+    <section aria-labelledby={titleId} data-bot-routines="" className="bh-inspector-section">
+      <div className="bh-section-header">
+        <span className="bh-section-head-left">
+          <h3 id={titleId} className="bh-section-label">{copy.routinesTitle}</h3>
           {load.kind === "ready" && routines.length > 0 ? (
             <span className="bh-chip" data-tone="compact" data-chrome-chip="count" data-routines-count="">
               {routines.length}
             </span>
           ) : (
-            <span data-routines-count="" style={{ color: MUTED, fontFamily: FONT, fontSize: 12, lineHeight: "16px" }} />
+            <span data-routines-count="" className="bh-section-count" />
           )}
         </span>
-        <button type="button" className="bh-button" data-variant="quiet" data-routines-new="" aria-label={copy.routinesNewLabel} onClick={onOpenRoutines} style={{ color: INK, padding: "4px 8px" }}>
-          <PlusChromeIcon size={12} />
-          {copy.routinesNew}
+        <button
+          type="button"
+          className="bh-section-icon-btn"
+          data-routines-new=""
+          aria-label={copy.routinesNewLabel}
+          title={copy.routinesNew}
+          onClick={onOpenRoutines}
+        >
+          <PlusChromeIcon size={13} />
         </button>
       </div>
       {body}

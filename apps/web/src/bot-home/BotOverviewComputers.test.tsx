@@ -105,34 +105,39 @@ describe("BotOverviewComputers", () => {
     expect(host.querySelector("[data-computers-loading]")).toBeNull();
   });
 
-  it("explains an empty fleet and keeps Manage machines as the next action", () => {
+  it("renders a single compact empty row and keeps Manage in the header as the next action", () => {
     setWebLocaleForTest("en");
     const onManageMachines = vi.fn();
     const host = render({ snapshot: { machines: [] }, unavailable: null, connection: "open", onManageMachines });
     expect(host.querySelector("[data-computers-empty]")?.textContent).toBe("No computers connected yet.");
     const manage = host.querySelector<HTMLButtonElement>("button[data-computers-manage]");
-    expect(manage?.textContent).toBe("Manage machines");
+    expect(manage?.textContent).toBe("Manage");
+    expect(manage?.getAttribute("aria-label")).toBe("Manage machines");
     act(() => manage?.click());
     expect(onManageMachines).toHaveBeenCalledTimes(1);
   });
 
-  it("Manage machines opens Settings > Machines and folds rows past five into a count", () => {
+  it("Manage opens Settings > Machines and folds rows past five into a clickable footer inside the card", () => {
     setWebLocaleForTest("en");
     expect(BOT_HOME_MACHINES_SETTINGS_PATH).toBe("/settings/machines");
     const onManageMachines = vi.fn();
     const peers = Array.from({ length: 6 }, (_, i) => machine(`peer-${i}`, `Peer ${i}`, "online", { path: "relay" }));
     const host = render({ snapshot: { machines: [local, ...peers] }, unavailable: null, connection: "open", onManageMachines });
     expect(host.querySelectorAll("[data-computer-row]")).toHaveLength(5);
-    expect(host.querySelector("[data-computers-more]")?.textContent).toBe("2 more");
+    const more = host.querySelector<HTMLButtonElement>("button[data-computers-more]");
+    expect(more?.textContent).toBe("2 more");
+    act(() => more?.click());
     act(() => host.querySelector<HTMLButtonElement>("button[data-computers-manage]")?.click());
-    expect(onManageMachines).toHaveBeenCalledTimes(1);
+    expect(onManageMachines).toHaveBeenCalledTimes(2);
   });
 
   it("localizes states in Korean", () => {
     setWebLocaleForTest("ko");
     const host = render({ snapshot: { machines: [local, peerOffline] }, unavailable: null, connection: "open", onManageMachines: vi.fn() });
     expect([...host.querySelectorAll("[data-computer-status]")].map((el) => el.textContent)).toEqual(["온라인", "오프라인"]);
-    expect(host.querySelector("button[data-computers-manage]")?.textContent).toBe("머신 관리");
+    const manage = host.querySelector("button[data-computers-manage]");
+    expect(manage?.textContent).toBe("관리");
+    expect(manage?.getAttribute("aria-label")).toBe("머신 관리");
   });
 });
 
