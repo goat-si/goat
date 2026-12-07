@@ -946,6 +946,7 @@ export function toPullRequestWatchFingerprint(
 }
 
 export interface GitHubPullRequestCore extends GitHubPullRequestDetail {
+  readonly labelsComplete: boolean;
   readonly mergeStateStatus: string;
   readonly mergeQueueRemoval?: PullRequestMergeQueueRemoval;
   readonly maintainerCanModify: boolean;
@@ -1006,6 +1007,9 @@ export function toPullRequestCore(result: PullRequestCore.Result): GitHubPullReq
       labels: nodesOf(pr.labels),
       statusCheckRollup: toCheckContexts(nodesOf(contexts)),
     }),
+    labelsComplete: pr.labels !== null && pr.labels.nodes !== null && !pr.labels.pageInfo.hasNextPage &&
+      pr.labels.nodes.length <= 100 && pr.labels.totalCount === pr.labels.nodes.length &&
+      pr.labels.nodes.every((label) => label !== null && label.name.trim().length > 0 && !/\p{Cc}/u.test(label.name) && /^[0-9a-f]{6}$/iu.test(label.color)),
     headRepositoryNameWithOwner: trimmed(pr.headRepository?.nameWithOwner),
     mergeStateStatus: pr.mergeStateStatus,
     maintainerCanModify: pr.maintainerCanModify,

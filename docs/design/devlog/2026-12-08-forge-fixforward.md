@@ -29,3 +29,9 @@ The helper regression first accepted HTTP and foreign-origin URLs. Closing-issue
 Observed on the rebased branch: helper suite 164 + 196 tests passed; focused browser suites passed 103 tests; fake-host unit gate passed all 29 tests; `pnpm -r typecheck`, `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check`, and `node scripts/check-web-i18n.ts` passed. The first ratchet run caught non-canonical translation ordering; the keys were sorted before the passing run. One earlier helper run hit an unrelated Git fixture timeout; that test passed alone and the full helper suite passed on rerun. A Playwright demo captured `gh-fixforward-controls.png` and the disabled state was visually inspected.
 
 NOT RUN: contract bless and Rust checks (no host or contract changes); live GitHub mutations; independent review of the write and validation paths (no subagents were authorized).
+
+## GH-23 review follow-up
+
+The P1 fake-transport cases failed first for a null node in a full page, `hasNextPage`, and `totalCount` exceeding nodes. The helper now selects raw label-page metadata, requires a complete structurally valid page for both enqueue capability and the fresh hold read, and permits an exactly 100-label page only when completeness is proved. Focused tests also cover null connections, null node arrays, malformed names/colors, and structural corruption. The helper suite passed 164 + 205 tests. `check:v1` still reports the pre-existing GitHubPullRequestApi hash and tsconfig path drift; the changed lift hashes are updated.
+
+NOT RUN: combined final checks for the partial rerun-count follow-up; live GitHub writes; independent review.

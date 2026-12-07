@@ -498,9 +498,9 @@
       "path": "packages/source-control-core/src/server/PullRequestProvider.ts",
       "upstream": "packages/source-control-core/src/server/PullRequestProvider.ts",
       "upstreamSha256": "6d06cd1bed9cacbd8ea0274adf228eea82b14c3579a317b27e4508c845852ed9",
-      "sha256": "dea134d4700cd68992ed017a4f69942917b8cb9dca82b2e166a8b2fedcda27d2",
+      "sha256": "75f6153731852e0a3cc611f5d5e118747955e332fe65066588fa5835eeddef51",
       "kind": "adapted",
-      "adaptation": "Expose GitHub merge state on provider detail."
+      "adaptation": "Expose GitHub merge state on provider detail. Preserve raw label-page completeness for fail-closed merge holds."
     },
     {
       "path": "packages/source-control-core/src/server/SourceControlHost.ts",
@@ -1527,9 +1527,9 @@
       "path": "packages/source-control-github/src/server/gitHubPullRequestJson.ts",
       "upstream": "packages/source-control-github/src/server/gitHubPullRequestJson.ts",
       "upstreamSha256": "b8be28ff0dda57aea21f8b765d3b24d4ab5b8a93bc016d54091f01a2f306f7e5",
-      "sha256": "66c4fd3b37d5abd84a54ba151292ea54af43b3ed72274c4ca8fdc802c9ef3b93",
+      "sha256": "8fdb24a6a74bd6df4f74149912c3a3b1db2ebd620f20f13761b7edd57e7ea706",
       "kind": "adapted",
-      "adaptation": "Preserve the GraphQL merge state in GitHub detail. Preserve review-comment diff hunks and original line ranges. Bound optional hunk bytes."
+      "adaptation": "Preserve the GraphQL merge state in GitHub detail. Preserve review-comment diff hunks and original line ranges. Bound optional hunk bytes. Preserve raw label-page completeness for fail-closed merge holds."
     },
     {
       "path": "packages/source-control-github/src/server/gitHubPullRequestJsonTestFixtures.ts",
@@ -1607,8 +1607,9 @@
       "path": "packages/source-control-github/src/server/gitHubPullRequestTestFixtures.ts",
       "upstream": "packages/source-control-github/src/server/gitHubPullRequestTestFixtures.ts",
       "upstreamSha256": "32c38c70bc8cbd7e2709f7bac4ad9f98a7478e1447af612b983399f58a68b698",
-      "sha256": "32c38c70bc8cbd7e2709f7bac4ad9f98a7478e1447af612b983399f58a68b698",
-      "kind": "verbatim"
+      "sha256": "cd4f3f6b9dcb31347648318e68def184e9819d781137cf9c27d0047e09a7e4d7",
+      "kind": "adapted",
+      "adaptation": "Preserve raw label-page completeness for fail-closed merge holds."
     },
     {
       "path": "packages/source-control-github/src/server/gitHubPullRequests.test.ts",
@@ -1781,17 +1782,17 @@
       "path": "packages/source-control-github/src/server/pullRequestReads.graphql",
       "upstream": "packages/source-control-github/src/server/pullRequestReads.graphql",
       "upstreamSha256": "478b601d44d3d0cd8dabb64859bf14075aab7bb0856c9a79bc8d55c0bd229700",
-      "sha256": "c6ca1688eb7cc61f98cc926e84aed52923bf75999830cacb559bf67c286977aa",
+      "sha256": "ae47d6473319535e47f2a3946851833193d0a80b96d1118fb9d1e994bc6c8ce7",
       "kind": "adapted",
-      "adaptation": "Adds a separate bounded closing-issues read so unsupported Enterprise schemas leave core details available."
+      "adaptation": "Adds a separate bounded closing-issues read so unsupported Enterprise schemas leave core details available. Preserve raw label-page completeness for fail-closed merge holds."
     },
     {
       "path": "packages/source-control-github/src/server/pullRequestReads.graphql.ts",
       "upstream": "packages/source-control-github/src/server/pullRequestReads.graphql.ts",
       "upstreamSha256": "0f0990b2cae320defedbb0a8d529a0ea8acdb91b24900708f16898f8f5e9ccf0",
-      "sha256": "daf1efc6cf2305a158422b0019dff53a632d3061757f877a124022e88141d1e3",
+      "sha256": "abacd510517ab067a502e61ca0a37e9f2ae6249373138ec16cfed40d847dd962",
       "kind": "adapted",
-      "adaptation": "Adds a separate bounded closing-issues read so unsupported Enterprise schemas leave core details available."
+      "adaptation": "Adds a separate bounded closing-issues read so unsupported Enterprise schemas leave core details available. Preserve raw label-page completeness for fail-closed merge holds."
     },
     {
       "path": "packages/source-control-github/src/server/pullRequestReviews.graphql",

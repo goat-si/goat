@@ -1,4 +1,8 @@
-export const coreResponse = (pullRequest: Readonly<Record<string, unknown>> = {}) => ({
+export const coreResponse = (pullRequest: Readonly<Record<string, unknown>> = {}) => {
+  const supplied = pullRequest.labels;
+  const labelRecord = supplied && typeof supplied === "object" ? supplied as Record<string, unknown> : {};
+  const nodes = Array.isArray(labelRecord.nodes) ? labelRecord.nodes : [];
+  return ({
   data: {
     repository: {
       mergeCommitAllowed: true,
@@ -38,13 +42,14 @@ export const coreResponse = (pullRequest: Readonly<Record<string, unknown>> = {}
         viewerCanUpdateBranch: true,
         baseRef: { compare: { behindBy: 2 } },
         reviewRequests: { nodes: [] },
-        labels: { nodes: [] },
         commits: { nodes: [] },
         ...pullRequest,
+        labels: supplied === null ? null : { nodes, totalCount: nodes.length, pageInfo: { hasNextPage: false }, ...labelRecord },
       },
     },
   },
 });
+};
 
 export const rowDefaults = {
   author: null,

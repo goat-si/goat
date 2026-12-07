@@ -4724,3 +4724,7 @@ T3 Code and Orca have no agent-facing pull request write tool (Orca's bot guide 
 |---|---|---|
 | apps/web/src/v1/components/pullRequest/PullRequestCodeTab.tsx; apps/web/src/v1/seam/goat2/forge/localViewedFiles.ts | goat-si/goat @ 98ff572b9c2c2a4b1d2f8aeb7a7536cae7132c84: apps/web/src/components/pullRequest/PullRequestCodeTab.tsx:606-625; apps/web/src/components/pullRequest/pullRequestDiff.logic.ts | Adapt the viewed range and fold behavior to bounded device-local persistence for providers without a viewed API. |
 | apps/web/src/v1/components/pullRequest/PullRequestMarkdown.tsx; PullRequestReviewAnnotation.tsx; PullRequestTimelineTab.tsx | goat-si/goat @ 916b5ccc1b2: apps/web/src/components/pullRequest/PullRequestMarkdown.tsx; PullRequestReviewAnnotation.tsx; PullRequestTimelineTab.tsx | Extend the lifted review comment surfaces with suggestion before/after rendering; hunk parsing and GitHub field transport are new GOAT 2 code. |
+
+| GOAT 2 path | Source | Adaptation |
+|---|---|---|
+| apps/forge-helper/v1/packages/source-control-github/src/server/pullRequestReads.graphql; gitHubPullRequestJson.ts; apps/forge-helper/v1/packages/source-control-core/src/server/PullRequestProvider.ts | goat-si/goat @ 25cd07b7ba54d311791dc9ecbb012c6f181357a0: packages/source-control-github/src/server/pullRequestReads.graphql; gitHubPullRequestJson.ts; packages/source-control-core/src/server/PullRequestProvider.ts | Adapt the lifted GitHub read to retain raw label-page completeness through the private provider boundary for fail-closed merge holds. |

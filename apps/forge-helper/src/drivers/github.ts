@@ -289,7 +289,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         const actions = viewerPermissions.actions.includes("approve-workflows")
           ? [...viewerPermissions.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const, "enqueue-merge-queue" as const, "dequeue-merge-queue" as const] : viewerPermissions.actions;
         // The provider reads at most 100 labels; refuse enqueue if more labels may be hidden.
-        const allowedActions = detail.labels.length < 100 && await pullRequestHoldReason(detail) === null ? actions : actions.filter((action) => action !== "enqueue-merge-queue");
+        const allowedActions = detail.labelsComplete === true && await pullRequestHoldReason(detail) === null ? actions : actions.filter((action) => action !== "enqueue-merge-queue");
         return { capabilities: { ...pr.capabilities, assignees: true, deleteComment: true, workflowRuns: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const, "enqueue-merge-queue" as const, "dequeue-merge-queue" as const] },
           viewerPermissions: { ...failClosedPermissions({ ...viewerPermissions,
           editChangeRequest: viewerPermissions.actions.includes("ready"),
@@ -303,7 +303,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         const detail = await read(pr.getChangeRequest(key), key, credential, signal);
         verifyUrl(key, detail.url);
         // A full first page can hide a hold label on the next page; fail closed.
-        if (detail.labels.length >= 100) throw new ForgeError("unavailable");
+        if (detail.labelsComplete !== true) throw new ForgeError("unavailable");
         return { reason: await pullRequestHoldReason(detail) };
       }
       const invoke = <A>(effect: Effect.Effect<A, unknown>) => read(effect, key, credential, signal, fixedFailure, true);
