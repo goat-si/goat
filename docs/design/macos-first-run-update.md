@@ -22,20 +22,21 @@ updated itself to .2 and then .3. This document checks each finding against the 
 ### S1: no Input Monitoring prompt from the human-input watcher (finding 6)
 
 `InputActivity.start()` makes the event tap only when `CGPreflightListenEventAccess()` is true. Without the grant it
-polls both kinds (pointer and keyboard), which the helper already does when a tap cannot be made, so a person's input
-still pauses the agent; only the Esc emergency stop, which already needs the grant, stays off. The choice moves into a
+polls both kinds (pointer and keyboard), which the helper already does when a tap cannot be made, so the helper still
+reports a person's input; only the Esc emergency stop, which already needs the grant, stays off. The choice moves into a
 pure `InputListening.plan(listenAccess:)` tested in `tests/HumanInputTests.swift` (red first against today's rule,
 which plans a tap without the grant). The class comment and the OS-TCC row of os-side-effects.md say the tap needs
 Input Monitoring.
 
-Why polling is enough without the grant (review round 1 asked): polling cannot read the driver's event tag, so it
-reports the agent's own posted input as well as the person's. GOAT already handles that on this path. The keyboard is
-polled today, and the host's own fallback monitor (`crates/goat2-host-cua/src/cua/human_input.rs`, a port of GOAT 1's
-polling path, used when the helper does not own the overlay) polls both pointer and keyboard. The driver's background
-input does not pass through the HID system state, and anything else it posts is told apart from a person's input by the
-agents' call spans (`cua::leases::ScreenPause`, v1 `agentInputLog.ts`). Polling keeps only each kind's newest event per
-25 ms, so a person's move and an agent's move inside one poll show as the later one; the person's next move, one poll
-later, is reported. The Esc emergency stop already needs the grant and a working tap, so it is unchanged.
+What polling gives up (review rounds 1 and 2): polling cannot read the driver's event tag, and it keeps only each
+kind's newest event per 25 ms. The host already lives with both on this path: the keyboard is polled today, the host's
+own fallback monitor (`crates/goat2-host-cua/src/cua/human_input.rs`, a port of GOAT 1's polling path) polls both
+kinds, and `cua::leases::ScreenPause` counts any input of the same kind inside an agent's call span as the agent's. So a
+person's click that lands inside an agent's pointer call, or shares a poll with an agent's move, is not reported, where
+the tap would have reported it. That is a precedent, not proof of equal sensitivity. Its weight today is small: the
+engine pauses an agent for a person's input only while a desktop live-view takeover lease is held
+(`engine.rs` `ORDINARY_INPUT_PAUSES = false`), and with Input Monitoring granted the tap and Esc work as before. Not
+measured: physical and synthetic input interleaved on a signed helper without the grant.
 
 The bundled cua-driver links `CGEventTapCreateForPid` and may ask during a session's own actions; that is inside an
 agent tool call the person allowed (owner exception 2) and is not changed here.
@@ -50,7 +51,9 @@ agent tool call the person allowed (owner exception 2) and is not changed here.
   `performInstall` starts and again in the backend right before the swap helper is handed the job: after the adapter's
   verification and the bundle's staging, the last point before anything irreversible (the helper spawn, then quit).
   The backend checks before staging in `installUpdate` and after staging through a `beforeHandoff` callback in
-  `applyVerifiedUpdateInPlace`, which removes its staging folder when refused.
+  `applyVerifiedUpdateInPlace`, which removes its staging folder when refused. On Windows the callback runs again after
+  the helper reported ready (up to 30 s later) and ends that helper on a refusal: it was only waiting for the app to
+  exit. The handoff check also requires the restart-when-idle policy and no running work (review round 2).
 - A refusal is not an error. The updater port's `quitAndInstall({ automatic })` resolves `"deferred"`. `DesktopUpdates`
   then removes the install record, the backend clears its "quitting for update" flag, and the install re-arms through
   `scheduleRestartWhenIdle`: the policy origin is kept, running work defers as today, and otherwise the existing idle
@@ -68,14 +71,15 @@ agent tool call the person allowed (owner exception 2) and is not changed here.
   `beforeHandoff` that spawns nothing and removes staging; a backend test that a person returning during staging gets
   no helper and no quit; a unit test of the one-shot flag.
 
-Windows and Linux relaunch paths are not changed (Windows' helper is `windowsUpdateInstaller.ts`); the presence checks
-apply on every platform.
+Windows and Linux relaunch as before, in the foreground (Windows' helper is `windowsUpdateInstaller.ts`); the presence
+checks apply on every platform, so there too an automatic restart only happens while the person is away.
 
 ### S3: the permissions page never claims a notification state it cannot read (finding 5)
 
-On the macOS desktop app the Notifications row shows "Set in macOS settings" with its Open button instead of the
-renderer's `Notification.permission`. Windows, Linux and the browser keep today's label. New key
-`settings.permissions.notification.macos` in all nine catalogs. Backlog P2: read UNUserNotificationCenter's
+The permissions page runs only in the desktop app (`permissionsAvailable` needs `goat2Desktop`), and on every OS there
+the renderer's `Notification.permission` comes from Electron's session, not the OS. So on macOS, Windows and Linux the
+Notifications row says "Set in your computer's notification settings" next to its Open button. New key
+`settings.permissions.notification.system` in all nine catalogs; the four old status keys go. Backlog P2: read UNUserNotificationCenter's
 `authorizationStatus` from a process with the app's bundle identity (a native module or a helper in
 `Contents/MacOS`), expose it over IPC, then show granted, denied, not determined and provisional (the UX lane offered the
 copy).
@@ -85,7 +89,10 @@ copy).
 Terra (gpt-6.1-terra, xhigh) plan review round 1: CHANGES with three P1s. Moving the away check to just before the
 helper handoff and relaunching every automatic install in the background are taken into S2. The third P1 (polling
 cannot read the driver tag) is answered in S1 with the host's existing polling path. The P2s qualified verdicts 1 and 4
-and tightened the re-arm rules; S3's label was accepted.
+and tightened the re-arm rules; S3's label was accepted. Code review round 2: #4154 and #4160 APPROVE, #4157 CHANGES
+with one P1 (Windows: the check ran before the helper's ready wait), fixed with the re-check after readiness; the P2s
+(policy and work at the handoff, a Dock click cancels the background show, the polling limits above, S3 on every OS)
+were taken.
 
 ## Order and PRs
 
