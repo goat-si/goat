@@ -8,10 +8,14 @@ use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use goat2_contracts::{PullRequestListResult, PullRequestState, PullRequestSummary};
 
+use super::super::super::cli_credentials::CliCredentialConfig;
 use super::super::super::credentials::{
     CredentialError, CredentialIdentity, CredentialMetadata, CredentialSnapshot, CredentialSource,
 };
 use super::super::super::git_actions::{CreatePrInput, ForgePrDriver, GitActionError};
+use super::super::super::gitea_credentials::{
+    GiteaAccountReader, GiteaCredentialConfig, GiteaCredentials,
+};
 use super::super::super::{
     DispatchFence, ExecutionContext, ForgeBackendError, ForgeRead, ForgeService,
     PullRequestListRef, ScopedForgeBackend,
@@ -43,6 +47,7 @@ fn gitea_remote_keeps_http_ports_and_refuses_subpaths() {
 struct FakeList {
     page: Mutex<Option<PullRequestListResult>>,
     asked: Mutex<Vec<PullRequestListRef>>,
+    identities: Mutex<Vec<CredentialIdentity>>,
 }
 
 impl ScopedForgeBackend for FakeList {
@@ -60,11 +65,12 @@ impl ScopedForgeBackend for FakeList {
         &self,
         request: &PullRequestListRef,
         _context: &ExecutionContext,
-        _identity: &CredentialIdentity,
+        identity: &CredentialIdentity,
         _value: Option<&SecretValue>,
         _fence: DispatchFence,
     ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
         self.asked.lock().unwrap().push(request.clone());
+        self.identities.lock().unwrap().push(identity.clone());
         let mut page = self.page.lock().unwrap().clone().expect("one page");
         page.scope_id = String::new();
         Ok(async move { Ok(ForgeRead::List(page)) }.boxed())
@@ -172,6 +178,7 @@ fn host(data: &Path, page: PullRequestListResult) -> (Arc<ForgeHost>, Arc<FakeLi
     let backend = Arc::new(FakeList {
         page: Mutex::new(Some(page)),
         asked: Mutex::default(),
+        identities: Mutex::default(),
     });
     let gh = Arc::new(NoGh(Mutex::new(0)));
     let forge = ForgeHost::open(
@@ -260,4 +267,149 @@ async fn a_github_upstream_keeps_the_gh_driver() {
     assert!(found.is_empty());
     assert!(backend.asked.lock().unwrap().is_empty());
     assert_eq!(*gh.0.lock().unwrap(), 1);
+}
+
+/// Answers the Gitea viewer read from a fixed table; no helper, no network.
+struct FakeAccounts(Vec<(&'static str, &'static str, &'static str)>);
+#[async_trait]
+impl GiteaAccountReader for FakeAccounts {
+    async fn account(&self, origin: &str, token: &SecretValue) -> Result<String, CredentialError> {
+        self.0
+            .iter()
+            .find(|(o, t, _)| *o == origin && *t == token.expose())
+            .map(|(_, _, account)| (*account).to_owned())
+            .ok_or(CredentialError::Unavailable)
+    }
+}
+
+/// No gh or glab anywhere (as host.rs isolated_cli), plus a Gitea login read only from \`gitea_env\`.
+fn isolated(gitea_env: &[(&str, &str)]) -> ForgeHostConfig {
+    let env = |pairs: &[(&str, &str)]| {
+        Some(
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), std::ffi::OsString::from(*v)))
+                .collect(),
+        )
+    };
+    ForgeHostConfig {
+        cli_credentials: Some(CliCredentialConfig {
+            gh_program: None,
+            env: env(&[("PATH", "/nonexistent-goat-test-path")]),
+            search_dirs: Some(Vec::new()),
+            timeout: None,
+        }),
+        gitea_credentials: Some(GiteaCredentials::new(
+            GiteaCredentialConfig {
+                env: env(gitea_env),
+                tea_config: Some("/nonexistent-goat-test-path/tea/config.yml".into()),
+            },
+            Arc::new(FakeAccounts(vec![(
+                "http://git.corp.test:3000",
+                "CANARY-gitea-env",
+                "alice",
+            )])),
+        )),
+        ..Default::default()
+    }
+}
+
+async fn credential_error(host: &ForgeHost, name: &str) -> String {
+    match host.resolve_credential_source(Some(name)).await {
+        Ok(_) => panic!("expected no credential for {name}"),
+        Err(error) => error.to_string(),
+    }
+}
+
+#[tokio::test]
+async fn a_gitea_host_resolves_through_its_login_and_other_hosts_keep_their_hints() {
+    let data = tempfile::tempdir().unwrap();
+    let forge = ForgeHost::open(
+        data.path().to_path_buf(),
+        Some(isolated(&[
+            ("GITEA_TOKEN", "CANARY-gitea-env"),
+            ("GITEA_SERVER_URL", "http://git.corp.test:3000"),
+        ])),
+        None,
+    );
+    let (source, host) = forge
+        .resolve_credential_source(Some("git.corp.test:3000"))
+        .await
+        .unwrap();
+    assert_eq!(host.as_deref(), Some("git.corp.test:3000"));
+    let snapshot = source.snapshot().await.unwrap();
+    assert_eq!(snapshot.identity().provider(), "forgejo");
+    assert_eq!(snapshot.identity().origin(), "http://git.corp.test:3000");
+    assert_eq!(snapshot.identity().account(), Some("alice"));
+    // Hosts the Gitea login does not name keep their own sign-in hints.
+    let error = credential_error(&forge, "github.com").await;
+    assert!(error.contains("GitHub CLI (gh) was not found"), "{error}");
+    assert!(!error.contains("Gitea"), "{error}");
+    let error = credential_error(&forge, "gitlab.com").await;
+    assert!(
+        error.contains("glab auth login --hostname gitlab.com"),
+        "{error}"
+    );
+    assert!(!error.contains("Gitea"), "{error}");
+}
+
+#[tokio::test]
+async fn a_gitea_login_that_cannot_be_verified_gets_a_gitea_hint() {
+    let data = tempfile::tempdir().unwrap();
+    let forge = ForgeHost::open(
+        data.path().to_path_buf(),
+        Some(isolated(&[
+            ("GITEA_TOKEN", "CANARY-not-in-table"),
+            ("GITEA_CLI_HOST", "https://bad.corp.test"),
+        ])),
+        None,
+    );
+    let error = credential_error(&forge, "bad.corp.test").await;
+    assert!(error.contains("Gitea login for bad.corp.test"), "{error}");
+    assert!(
+        !error.contains("gh auth") && !error.contains("glab"),
+        "{error}"
+    );
+    assert!(!error.contains("CANARY"), "{error}");
+}
+
+#[tokio::test]
+async fn a_self_hosted_gitea_named_by_the_environment_is_discovered_through_the_resolver() {
+    let data = tempfile::tempdir().unwrap();
+    let checkout = repo("http://git.corp.test:3000/me/web.git");
+    let backend = Arc::new(FakeList {
+        page: Mutex::new(Some(PullRequestListResult {
+            host: "git.corp.test:3000".into(),
+            ..page(
+                vec![summary(7, "feature/login", PullRequestState::Open)],
+                false,
+            )
+        })),
+        asked: Mutex::default(),
+        identities: Mutex::default(),
+    });
+    let gh = Arc::new(NoGh(Mutex::new(0)));
+    let forge = ForgeHost::open(
+        data.path().to_path_buf(),
+        Some(ForgeHostConfig {
+            service: Some(ForgeService::with_credentials(backend.clone())),
+            pr_driver: Some(gh.clone()),
+            ..isolated(&[
+                ("GITEA_TOKEN", "CANARY-gitea-env"),
+                ("GITEA_SERVER_URL", "http://git.corp.test:3000"),
+            ])
+        }),
+        None,
+    );
+    let found = forge
+        .discover_open_prs_cached(checkout.path(), "feature/login")
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(backend.asked.lock().unwrap()[0].host, "git.corp.test:3000");
+    let identity = backend.identities.lock().unwrap()[0].clone();
+    assert_eq!(identity.provider(), "forgejo");
+    assert_eq!(identity.origin(), "http://git.corp.test:3000");
+    assert_eq!(identity.account(), Some("alice"));
+    assert_eq!(*gh.0.lock().unwrap(), 0);
 }

@@ -38,11 +38,17 @@ snapshot without a verified account. Design: [forge-gitea.md](../forge-gitea.md)
   the unwired ambient source (fixed: `AMBIENT_GITEA_HOSTS` switch off until lane F wires the resolver).
 - After the R2 fixes: `cargo test -p goat2-host-forge` 319 passed; `cargo clippy -p goat2-host-forge --all-targets
   --locked -- -D warnings` exit 0.
+- Resolver wiring (lane F's request, separate commit, lane F reviews it with the PR): Gitea step in
+  `resolve_credential_source_typed` plus ForgeHost-level tests (tea/env Gitea host resolves through the source,
+  github.com and gitlab.com keep their hints, unverifiable Gitea login gets a Gitea hint, self-hosted
+  environment-named Gitea discovered through the real resolver). `cargo test -p goat2-host-forge` 322 passed;
+  clippy `-D warnings` exit 0; `cargo check -p goat2-host-core -p goat2-host --all-targets --locked` exit 0 (four
+  exhaustive `ForgeHostConfig` test initializers gained `gitea_credentials: None`).
 - NOT RUN: a live Gitea or Forgejo server (rule: fake transports only); macOS and Windows runs of the new tests.
 
 ## Open Gaps
-1. Lane F wires `GiteaCredentials::source_for` into `resolve_credential_source_typed` and turns on
-   `AMBIENT_GITEA_HOSTS`; until then Gitea reads use a stored credential only.
-2. Stored credentials are looked up as `https://<host>`; `http://` servers need the scheme in lane F's resolver.
+1. L3 (Azure) adds its resolver step in the same place; whichever lands second keeps both (no host overlap).
+2. Stored (Settings) credentials are looked up as `https://<host>`; an `http://` server works through tea or the
+   environment, not yet through a Settings token.
 3. Fork-to-upstream discovery, subpath installs, SSH remotes with a non-default web port.
 4. `pr.activity` check runs for pr_watch on Gitea.

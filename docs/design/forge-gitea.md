@@ -63,11 +63,14 @@ one P1 and three P2 folded in below). Owner request: forge large item L4, the "G
   does not store, so a capped scan is never cached as "no PR" (review P2).
 - `host.rs`: the `#[path]` module line and one `match` before `self.pr_driver.find_open_prs` in
   `discover_open_prs_cached`; caching, single-flight and epochs are unchanged.
-- Switch `AMBIENT_GITEA_HOSTS` (`gitea.rs`, off): a host known as Gitea only from tea or the environment is routed
-  to Gitea discovery once lane F wires `GiteaCredentials` into `resolve_credential_source_typed` and turns it on
-  (AGENTS.md: features split across lanes ship behind a switch). Until then such a host keeps the gh path it had
-  before, and recognized names (`codeberg.org`, `gitea`/`forgejo` labels) use the stored credential (review R2 P1).
-- `src/forge/gitea_credentials.rs` (new; lane F wires it into the order, per their contract):
+- Resolver step (lane F asked L4 to add it, 2026-12-07; their review): in `resolve_credential_source_typed`, after
+  the stored credential and before the GitLab check, `GiteaCredentials::source_for(host)`; `Some` only for a host
+  the tea login or Gitea environment names, so no other host's outcome changes. A `Some` whose snapshot fails
+  returns a Gitea message (which server, which variables or tea login to check), never a gh or glab hint.
+  `ForgeHost::open` builds the source on the forge helper (production) or takes `ForgeHostConfig::gitea_credentials`
+  (tests). Discovery routes a self-hosted name when that same source configures it (the earlier
+  `AMBIENT_GITEA_HOSTS` switch is gone with the wiring).
+- `src/forge/gitea_credentials.rs` (new; wired by the resolver step above):
   `GiteaCredentials::source_for(host) -> Option<Arc<dyn CredentialSource>>`, `Some` only for a host configured as
   Gitea.
   - Environment, each token bound to exactly one server URL, chosen without looking at the host asked for:

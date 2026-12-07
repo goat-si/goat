@@ -1,7 +1,7 @@
 //! Gitea / Forgejo login of the user: a host-bound environment token or tea's saved login.
 //!
-//! Lane F wires [`GiteaCredentials::source_for`] into the credential order after the stored
-//! credential (Settings token). It answers only for a host that the environment or tea's config
+//! `resolve_credential_source_typed` (host.rs) consults [`GiteaCredentials::source_for`] after the
+//! stored credential (Settings token). It answers only for a host that the environment or tea's config
 //! names as a Gitea server, so a repository remote naming another host never receives a token.
 //!
 //! Sources, freshly read for every snapshot (CredentialSource contract, credentials.rs):

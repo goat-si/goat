@@ -39,6 +39,7 @@ use super::git_actions::{
     checkout_branch, create_branch, delete_branch, ensure_repo_root, init_repository,
     read_git_status, resolve_common_dir, run_stacked_action_with_text_options,
 };
+use super::gitea_credentials::{GiteaCredentialConfig, GiteaCredentials};
 use super::helper::{GitLabCliCredentialSource, HelperBackend, HelperConfig};
 use super::vcs_broadcaster::{
     VcsBranchSubscription, VcsStatusBroadcaster, VcsStatusSubscription, VcsWatcherEventCounts,
@@ -404,6 +405,9 @@ pub struct ForgeHostConfig {
     /// The user's GitHub CLI / GH_TOKEN login, used when the store has no credential for a host.
     /// Production (`ForgeHost::open` without a config) always reads it; test configs opt in here.
     pub cli_credentials: Option<CliCredentialConfig>,
+    /// The user's tea / Gitea environment login for hosts it names (gitea_credentials.rs). Production
+    /// builds it on the forge helper; test configs inject one here.
+    pub gitea_credentials: Option<Arc<GiteaCredentials>>,
 }
 
 impl std::fmt::Debug for ForgeHostConfig {
@@ -416,6 +420,7 @@ impl std::fmt::Debug for ForgeHostConfig {
             .field("text_generator", &self.text_generator.is_some())
             .field("poll", &self.poll)
             .field("cli_credentials", &self.cli_credentials.is_some())
+            .field("gitea_credentials", &self.gitea_credentials.is_some())
             .finish()
     }
 }
@@ -663,6 +668,7 @@ pub struct ForgeHost {
     credentials: Option<Arc<CredentialStore>>,
     credential_source: Option<Arc<dyn CredentialSource>>,
     cli_credentials: Option<Arc<CliCredentials>>,
+    gitea_credentials: Option<Arc<GiteaCredentials>>,
     secret_reader: Option<Arc<dyn ReferenceReader>>,
     pr_driver: Arc<dyn ForgePrDriver>,
     has_explicit_pr_driver: bool,
@@ -729,6 +735,16 @@ impl ForgeHost {
             (None, None) => (None, None),
         };
         let has_explicit_pr_driver = cfg.pr_driver.is_some();
+        // The tea / Gitea environment login verifies its account through the helper, so it exists
+        // only beside one (production) or when a test injects it.
+        let gitea_credentials = cfg.gitea_credentials.clone().or_else(|| {
+            allow_env_helper
+                .then_some(helper.as_ref())
+                .flatten()
+                .map(|helper| {
+                    GiteaCredentials::new(GiteaCredentialConfig::default(), helper.clone())
+                })
+        });
         let pr_driver = cfg
             .pr_driver
             .unwrap_or_else(|| Arc::new(GhCliPrDriver::default()));
@@ -750,6 +766,7 @@ impl ForgeHost {
             credentials,
             credential_source: cfg.credential_source,
             cli_credentials,
+            gitea_credentials,
             secret_reader,
             pr_driver,
             has_explicit_pr_driver,
@@ -1059,6 +1076,19 @@ impl ForgeHost {
                         Some(host.to_owned()),
                     ));
                 }
+            }
+            // A host the user's tea login or Gitea environment names (gitea_credentials.rs). Other
+            // hosts get None here and keep every step below unchanged.
+            if let Some(gitea) = &self.gitea_credentials
+                && let Some(source) = gitea.source_for(&normalized).await
+            {
+                return match source.snapshot().await {
+                    Ok(_) => Ok((source, Some(normalized))),
+                    Err(_) => Err(ForgeHostError::Unavailable(format!(
+                        "The Gitea login for {normalized} could not be verified. Check the token for this server (GITEA_SERVER_TOKEN with GITEA_SERVER_URL, GITEA_TOKEN with GITEA_CLI_HOST, or the tea login for {normalized} in `tea login list`), then retry."
+                    ))
+                    .into()),
+                };
             }
             // GitLab hosts are gitlab.com and the host GITLAB_HOST names (never a GitHub host); everything
             // else goes to the GitHub login, whose typed problem is returned as is.
