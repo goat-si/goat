@@ -269,6 +269,10 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       });
     },
     kind: "github",
+    async getPullRequestViewedFiles(key, credential, signal) {
+      if (!pr.getFilesViewed) throw new ForgeError("unavailable");
+      return read(pr.getFilesViewed(key), key, credential, signal);
+    },
     getCheckoutInfo: reads.checkout,
       getPullRequestTimeline: reads.timeline as NonNullable<ProviderAdapter["getPullRequestTimeline"]>,
     getPullRequestDiff: reads.diff as NonNullable<ProviderAdapter["getPullRequestDiff"]>,

@@ -31,6 +31,25 @@ function mount(port: ReturnType<typeof createTestForgePort>) {
   root.render(<V1Boundary><V1PullRequestDetailSurface threadId="t1" cwd="/repo" reference={{ host: "github.com", repository: "goat-si/goat", number: 7712 }} detailTab="code" visible onChangeDetailTab={() => {}} onBackToList={() => {}} /></V1Boundary>);
   cleanup = () => { root.unmount(); el.remove(); };
 }
+it("shows viewed and changed-since-viewed files with their count", async () => {
+  const permissions = { capabilities: { diff: true, comment: false, actions: [], mergeMethods: [], search: false, viewedFiles: "host" as const, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: [], comment: false, resolve: false, verdicts: [], requestReviewers: false } };
+  const getPullRequestViewedFiles = vi.fn(async () => ({ files: [{ path: "src/a.ts", state: "viewed" as const }, { path: "src/b.ts", state: "dismissed" as const }], truncated: false }));
+  mount({ ...createTestForgePort({ enabled: true }), supportsPrMethod: () => true, getPrCapabilities: async () => permissions, supportsPullRequestDiff: () => true, getPullRequestDiff: async () => ({ patch: patch("src/a.ts", "first") + patch("src/b.ts", "second"), truncated: false, nextCursor: null, revision }), getPullRequestViewedFiles } as ReturnType<typeof createTestForgePort>);
+  await expect.element(page.getByText(/1 \/ 2 viewed/)).toBeVisible();
+  await expect.element(page.getByText("Changed since viewed")).toBeVisible();
+  await expect.element(page.getByRole("checkbox", { name: "Viewed src/a.ts" })).toBeChecked();
+  await expect.element(page.getByRole("checkbox", { name: "Viewed src/b.ts" })).not.toBeChecked();
+  await expect.element(page.getByText("second")).toBeVisible();
+  const shown = [...document.querySelectorAll("diffs-container")].map((node) => node.shadowRoot?.textContent ?? "").join(" ");
+  expect(shown).not.toContain("first");
+  expect(getPullRequestViewedFiles).toHaveBeenCalled();
+});
+it("does not read viewed files when the provider does not offer host state", async () => {
+  const getPullRequestViewedFiles = vi.fn();
+  mount({ ...createTestForgePort({ enabled: true }), supportsPullRequestDiff: () => true, getPullRequestDiff: async () => ({ patch: patch("src/a.ts", "first"), truncated: false, nextCursor: null, revision }), getPullRequestViewedFiles } as ReturnType<typeof createTestForgePort>);
+  await expect.element(page.getByText("first")).toBeVisible();
+  expect(getPullRequestViewedFiles).not.toHaveBeenCalled();
+});
 it("renders paged PR diffs and switches to a commit", async () => {
   const getPullRequestTimeline = vi.fn(async () => ({ comments: [], commentCount: 0, commentsTruncated: false, reviewThreads: [], commits: [{ oid: "abc12345", messageHeadline: "One commit", committedDate: "2026-01-01T00:00:00Z" }] }));
   const getPullRequestDiff = vi.fn(async (input: { cursor?: string; commit?: string }) => input.commit ? { patch: patch("src/commit.ts", "commit change"), truncated: false, nextCursor: null, revision } : input.cursor ? { patch: patch("src/b.ts", "second change"), truncated: false, nextCursor: null, revision } : { patch: patch("src/a.ts", "first change"), truncated: false, nextCursor: "page2", revision });

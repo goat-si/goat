@@ -525,6 +525,7 @@ export class HostClient {
     "pull_request_label_candidates",
     "pull_request_check_log",
     "pull_request_timeline",
+    "pull_request_viewed_files",
     "pull_request_diff",
     "pull_request_diff_file_contents",
     "pull_request_linked_threads",
@@ -4754,6 +4755,10 @@ export class HostClient {
     return this.command({ type: "pull_request_check_log", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
   }
 
+  pullRequestViewedFiles(input: Omit<CommandBody<"pull_request_viewed_files">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_viewed_files", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
   pullRequestTimeline(input: Omit<CommandBody<"pull_request_timeline">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "pull_request_timeline", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });

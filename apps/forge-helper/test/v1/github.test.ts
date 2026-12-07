@@ -98,6 +98,23 @@ test("activity tails preserve truncation and reject repeated or incomplete pages
   assert.equal(await completeReviewThreadTails(truncated, async () => { throw Error("must not read"); }), truncated);
 });
 const credential = (value: string, account = "account"): CredentialSnapshot => ({ provider: "github", origin: "https://github.com", account, sourceFingerprint: "stable-fingerprint", value });
+test("GitHub viewed read pages with the admitted credential and reports the bounded tail", async () => {
+  let page = 0;
+  const h = harness((request) => {
+    assert.match(request.query, /PullRequestFilesViewed/);
+    page++;
+    return { body: { data: { repository: { pullRequest: { files: { pageInfo: { hasNextPage: true, endCursor: `cursor-${page}` }, nodes: [{ path: `src/${page}.ts`, viewerViewedState: page === 1 ? "DISMISSED" : "VIEWED" }] } } } } } };
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const result = await adapter.getPullRequestViewedFiles!(key, credential("fixture-token"), signal());
+    assert.equal(h.requests.length, 5);
+    assert.ok(h.requests.every((request) => request.authorization === "Bearer fixture-token"));
+    assert.equal(result.truncated, true);
+    assert.equal(result.files[0]?.state, "dismissed");
+    assert.equal(result.files[4]?.state, "viewed");
+  } finally { await h.runtime.dispose(); }
+});
 const node = (title = "Pull request 7") => ({
   number: 7, title, url: "https://github.com/acme/web/pull/7", state: "OPEN", isDraft: false,
   mergeable: "MERGEABLE", reviewDecision: null, additions: 12, deletions: 3, changedFiles: 2,

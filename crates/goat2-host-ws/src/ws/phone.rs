@@ -1047,6 +1047,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PullRequestLabelCandidates { .. }
         | ClientFrame::PullRequestCheckLog { .. }
         | ClientFrame::PullRequestTimeline { .. }
+        | ClientFrame::PullRequestViewedFiles { .. }
         | ClientFrame::PullRequestDiff { .. }
         | ClientFrame::PullRequestDiffFileContents { .. }
         | ClientFrame::PullRequestLinkedThreads { .. }
@@ -1646,6 +1647,7 @@ mod tests {
         for kind in [
             "pull_request_check_log",
             "pull_request_timeline",
+            "pull_request_viewed_files",
             "pull_request_diff",
             "pull_request_diff_file_contents",
             "pull_request_linked_threads",

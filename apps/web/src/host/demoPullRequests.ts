@@ -43,6 +43,8 @@ export interface DemoForgePullRequestsScene {
   readonly details: Record<number, PullRequestDetail>;
   readonly labels: Record<number, ReadonlyArray<PullRequestLabelCandidate>>;
   readonly timelines: Record<number, PullRequestActivity>;
+  readonly viewedFiles: Record<number, import("@goat2/contracts-rs").PullRequestViewedFiles>;
+  readonly diffs: Record<number, import("@goat2/contracts-rs").PullRequestDiffResult>;
   readonly authoredNumbers: ReadonlyArray<number>;
   readonly reviewingNumbers: ReadonlyArray<number>;
 }
@@ -334,6 +336,8 @@ export function demoForgePullRequests(nowIso: string): DemoForgePullRequestsScen
     details,
     labels,
     timelines,
+    viewedFiles: { 7712: { files: [{ path: "src/review.ts", state: "viewed" }, { path: "src/panel.tsx", state: "dismissed" }], truncated: false } },
+    diffs: { 7712: { patch: "diff --git a/src/review.ts b/src/review.ts\n--- a/src/review.ts\n+++ b/src/review.ts\n@@ -1 +1 @@\n-export const ready = false;\n+export const ready = true;\ndiff --git a/src/panel.tsx b/src/panel.tsx\n--- a/src/panel.tsx\n+++ b/src/panel.tsx\n@@ -1 +1 @@\n-return null;\n+return <Panel />;\n", truncated: false, nextCursor: null } },
     authoredNumbers: [7712],
     reviewingNumbers: [7709, 7704],
   };

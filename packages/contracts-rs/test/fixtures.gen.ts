@@ -2216,6 +2216,18 @@ export const client_frame__pull_request_update_comment = {
   "type": "pull_request_update_comment"
 } satisfies ClientFrame;
 
+export const client_frame__pull_request_viewed_files = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "type": "pull_request_viewed_files"
+} satisfies ClientFrame;
+
 export const client_frame__purge_delete_receipt = {
   "clientRequestId": "example",
   "receiptId": "example",

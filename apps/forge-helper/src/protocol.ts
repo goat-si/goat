@@ -267,6 +267,7 @@ export interface Pause { readonly mechanism: PauseMechanism; readonly until: num
 export const MAX_PAUSES = 64;
 
 export interface ForgeDriver {
+  getPullRequestViewedFiles?(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<import("./pr-reads.ts").ViewedFiles>;
   getCheckoutInfo?(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<import("./checkout-info.ts").CheckoutInfo>;
   writePullRequest?(method: import("./pr-writes.ts").WriteMethod, key: PullRequestKey, input: Record<string, unknown>, signal: AbortSignal, context: ForgeRequestContext): Promise<unknown>;
   getPullRequestCheckLog?(key: CheckLogKey, signal: AbortSignal, context: ForgeRequestContext): Promise<{ log: string | null; detail: string | null }>;
