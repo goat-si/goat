@@ -529,7 +529,7 @@ impl Goat2PhoneAdapter {
         let is_observe = matches!(command, PhoneCommand::Observe);
         let is_mutating = command.is_mutating();
         let method = command.method_name();
-        let receipt = if self.use_sidecar_for(&device_id).await {
+        let mut receipt = if self.use_sidecar_for(&device_id).await {
             if is_mutating && self.privacy_curtain.is_active(&device_id) {
                 return CommandReceipt {
                     verdict: CommandVerdict::Refused,
@@ -552,6 +552,7 @@ impl Goat2PhoneAdapter {
         } else {
             self.engine.execute_one(target, command).await
         };
+        crate::protocol::redact_secure_element_values(&mut receipt.detail);
         if is_observe && receipt.verdict == CommandVerdict::Confirmed {
             let guard = parse_cached_observation(&receipt);
             self.last_observed
@@ -590,7 +591,7 @@ impl Goat2PhoneAdapter {
             };
         }
         if self.use_sidecar_for(&target.device_id).await {
-            return match self.sidecar.batch(&target, &request).await {
+            let mut batch = match self.sidecar.batch(&target, &request).await {
                 Ok(r) => r,
                 Err(err) => {
                     if has_mutating && matches!(err, PhoneError::Transport(_)) {
@@ -607,8 +608,12 @@ impl Goat2PhoneAdapter {
                     }
                 }
             };
+            redact_batch_receipts(&mut batch);
+            return batch;
         }
-        self.engine.execute_batch(target, request).await
+        let mut batch = self.engine.execute_batch(target, request).await;
+        redact_batch_receipts(&mut batch);
+        batch
     }
 
     /// Executes a swipe with explicit 60Hz `sleep_until` kinematics (`SwipeMotion::Flick`
@@ -973,5 +978,12 @@ fn sidecar_error_receipt(method: &str, err: &PhoneError, is_mutating: bool) -> C
             "method": method,
             "reason": err.to_string(),
         }),
+    }
+}
+
+/// Clears secure element values in every receipt of a batch (each step may be an observe).
+fn redact_batch_receipts(batch: &mut BatchActionReceipt) {
+    for receipt in &mut batch.receipts {
+        crate::protocol::redact_secure_element_values(&mut receipt.detail);
     }
 }

@@ -840,3 +840,66 @@ async fn native_backend_stream_endpoint_is_an_honest_unavailable_error() {
         assert_eq!(err.code(), "sidecar_unavailable", "{format}");
     }
 }
+
+/// A curtain that moves while a capture is in flight (raised, or raised and cleared again)
+/// must keep the captured pixels out of the observe response.
+#[tokio::test]
+async fn native_backend_observe_drops_png_when_curtain_moves_during_capture() {
+    let driver = ContractPhoneDriver::new(NATIVE_UDID);
+    let backend = Arc::new(
+        NativeRustIosBackend::with_driver(driver.descriptor.clone(), driver.clone()).await,
+    );
+    let gate = backend.adapter().privacy_curtain();
+    let mode = Arc::new(AtomicUsize::new(0));
+    {
+        let gate = gate.clone();
+        let mode = mode.clone();
+        backend.set_test_observe_capture(Some(Arc::new(move |dev_id| {
+            match mode.load(Ordering::SeqCst) {
+                1 => gate.set_global_curtain(true),
+                2 => drop(gate.acquire_device_hold(dev_id)),
+                _ => {}
+            }
+            native_backend::TestObserveCapture {
+                secure_screen_detected: false,
+                lock_state: LockStateReport::Unlocked,
+                screenshot_png: Some(vec![0x89, b'P', b'N', b'G']),
+            }
+        })));
+    }
+    let opts = ObserveOptions {
+        include_image: true,
+        ..Default::default()
+    };
+
+    assert!(
+        backend
+            .observe(NATIVE_UDID, opts.clone())
+            .await
+            .unwrap()
+            .image_png_base64
+            .is_some()
+    );
+
+    mode.store(1, Ordering::SeqCst);
+    let raised = backend.observe(NATIVE_UDID, opts.clone()).await.unwrap();
+    assert_eq!(raised.image_png_base64, None, "curtain raised mid-capture");
+    gate.set_global_curtain(false);
+
+    mode.store(2, Ordering::SeqCst);
+    let aba = backend.observe(NATIVE_UDID, opts.clone()).await.unwrap();
+    assert_eq!(
+        aba.image_png_base64, None,
+        "curtain raised and cleared mid-capture"
+    );
+
+    mode.store(0, Ordering::SeqCst);
+    assert!(
+        backend
+            .observe(NATIVE_UDID, opts)
+            .await
+            .unwrap()
+            .image_png_base64
+            .is_some()
+    );
+}

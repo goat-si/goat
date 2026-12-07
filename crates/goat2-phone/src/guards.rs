@@ -507,6 +507,10 @@ pub struct PrivacyCurtainGate {
     global: AtomicBool,
     observation_devices: Mutex<BTreeSet<String>>,
     manual_holds: Mutex<BTreeMap<String, usize>>,
+    /// Bumped on every curtain transition (global, observation or hold, raise or clear), so a
+    /// caller that read it before an await can tell that the curtain moved meanwhile, even if a
+    /// raise was cleared again (ABA).
+    security_epoch: AtomicU64,
 }
 
 /// Ref-counted RAII hold keeping a device's privacy curtain active until dropped.
@@ -530,6 +534,7 @@ impl Drop for PrivacyCurtainHold {
                 *count -= 1;
             }
         }
+        self.gate.security_epoch.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -540,6 +545,12 @@ impl PrivacyCurtainGate {
 
     pub fn set_global_curtain(&self, active: bool) {
         self.global.store(active, Ordering::SeqCst);
+        self.security_epoch.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Monotonic counter of curtain transitions; see the field docs.
+    pub fn security_epoch(&self) -> u64 {
+        self.security_epoch.load(Ordering::SeqCst)
     }
 
     pub fn is_global_curtain(&self) -> bool {
@@ -556,6 +567,7 @@ impl PrivacyCurtainGate {
         } else {
             devices.remove(device_id);
         }
+        self.security_epoch.fetch_add(1, Ordering::SeqCst);
     }
 
     pub fn set_device_curtain(&self, device_id: &str, active: bool) {
@@ -566,6 +578,7 @@ impl PrivacyCurtainGate {
         let mut holds = self.manual_holds.lock().unwrap_or_else(|e| e.into_inner());
         let count = holds.entry(device_id.to_owned()).or_insert(0);
         *count = count.saturating_add(1);
+        self.security_epoch.fetch_add(1, Ordering::SeqCst);
         PrivacyCurtainHold {
             gate: Arc::clone(self),
             device_id: device_id.to_owned(),

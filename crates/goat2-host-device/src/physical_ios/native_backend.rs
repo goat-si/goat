@@ -215,7 +215,30 @@ impl NativeRustIosBackend {
         Ok((dev_id, lease.control_epoch))
     }
 
+    /// Curtain epoch to compare after a capture, or `None` when pixels must not be taken now
+    /// (curtain active or shutting down).
+    fn pixel_epoch(&self, dev_id: &str) -> Option<u64> {
+        let curtain = self.adapter.privacy_curtain();
+        let epoch = curtain.security_epoch();
+        (!self.shutting_down.load(Ordering::Acquire) && !curtain.is_active(dev_id)).then_some(epoch)
+    }
+
+    /// `true` when no curtain transition (raise, clear, or both) and no shutdown happened since
+    /// [`Self::pixel_epoch`] returned `epoch`, so pixels captured meanwhile may be released.
+    fn pixels_still_allowed(&self, dev_id: &str, epoch: u64) -> bool {
+        let curtain = self.adapter.privacy_curtain();
+        !self.shutting_down.load(Ordering::Acquire)
+            && !curtain.is_active(dev_id)
+            && curtain.security_epoch() == epoch
+    }
+
     async fn capture_observe_png(&self, dev_id: &str) -> Option<Vec<u8>> {
+        let epoch = self.pixel_epoch(dev_id)?;
+        let png = self.capture_observe_png_raw(dev_id).await?;
+        self.pixels_still_allowed(dev_id, epoch).then_some(png)
+    }
+
+    async fn capture_observe_png_raw(&self, dev_id: &str) -> Option<Vec<u8>> {
         #[cfg(test)]
         if let Some(hook) = self.lock_state().test_observe_capture.clone() {
             return Some(hook(dev_id))
@@ -301,9 +324,9 @@ impl PhysicalIosBackend for NativeRustIosBackend {
     async fn screenshot_png(&self, udid: &str) -> Result<Vec<u8>, PhysicalIosError> {
         self.ensure_not_shutting_down()?;
         let dev_id = self.resolve_device_id(udid).await;
-        if self.adapter.privacy_curtain().is_active(&dev_id) {
+        let Some(epoch) = self.pixel_epoch(&dev_id) else {
             return Err(PhysicalIosError::ControlDisabled);
-        }
+        };
         if self.direct_ios_driver {
             let cap = self
                 .adapter
@@ -319,9 +342,14 @@ impl PhysicalIosBackend for NativeRustIosBackend {
                     "lock state unknown; screenshot withheld".into(),
                 ));
             }
-            return cap
+            let png = cap
                 .screenshot_png
-                .ok_or_else(|| PhysicalIosError::UpstreamError("screenshot unavailable".into()));
+                .ok_or_else(|| PhysicalIosError::UpstreamError("screenshot unavailable".into()))?;
+            // The curtain may have moved while the capture was in flight: never release it then.
+            if !self.pixels_still_allowed(&dev_id, epoch) {
+                return Err(PhysicalIosError::ControlDisabled);
+            }
+            return Ok(png);
         }
         if self.foreground_state(udid).await?.locked {
             return Err(PhysicalIosError::DeviceLocked);
