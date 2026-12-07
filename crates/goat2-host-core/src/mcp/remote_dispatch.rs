@@ -12477,7 +12477,10 @@ fn spawn_local_completion_watcher(
                     // itself, once per attempt, as it wakes a remote origin.
                     LogEvent::ItemCompleted(completed) => match &completed.item.body {
                         TurnItemBody::WorkspacePreparation {
-                            error, can_retry, ..
+                            error,
+                            can_retry,
+                            reason,
+                            ..
                         } => {
                             deliver_local_wake(
                                 &watched_host,
@@ -12485,7 +12488,7 @@ fn spawn_local_completion_watcher(
                                 &launcher_thread_id,
                                 &correlation_id,
                                 OriginReportStatus::Failed,
-                                &preparation_failure_summary(error, *can_retry),
+                                &preparation_failure_summary(error, *can_retry, reason.as_ref()),
                                 format!("local-preparation:{correlation_id}:{}", completed.run_id),
                             )
                             .await
