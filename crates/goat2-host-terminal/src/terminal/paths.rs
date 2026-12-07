@@ -134,6 +134,139 @@ fn hc_program_for(env: &dyn Env, exe: Option<&Path>, windows: bool) -> Option<Pa
     None
 }
 
+/// The folder in a host's data dir that holds the `hc` the host runs (see [stable_hc]).
+pub const STABLE_HC_DIR: &str = "bin";
+
+/// Whether `program` is the bundled `hc` [hc_program] picks beside `exe` (never `GOAT2_HC_BIN` or
+/// one found on PATH, which the host runs as they are).
+pub fn is_bundled_hc(env: &dyn Env, exe: Option<&Path>, program: &Path) -> bool {
+    env.var("GOAT2_HC_BIN").filter(|v| !v.is_empty()).is_none()
+        && hc_program_for(&NoPath(env), exe, cfg!(windows)).as_deref() == Some(program)
+}
+
+/// `env` without PATH: [hc_program_for] then answers only the bundled candidates.
+struct NoPath<'a>(&'a dyn Env);
+
+impl Env for NoPath<'_> {
+    fn var(&self, name: &str) -> Option<OsString> {
+        (name != "PATH").then(|| self.0.var(name)).flatten()
+    }
+}
+
+/// `<data_dir>/bin/hc`, the `hc` a macOS host runs, made from the bundled `hc`.
+///
+/// macOS TCC keys a command-line program's privacy grants (Removable Volumes, Full Disk Access) by its
+/// path plus its code signature's designated requirement, and judges a running program by the path
+/// its executable has now: a program whose folder is renamed is judged at the new path, one whose file
+/// is deleted is refused, one whose file is replaced in place keeps its path
+/// (docs/design/macos-tcc-external-volumes.md R1-R4). herdr-core's core and holder outlive the host
+/// that started them and own every terminal shell, so they must run from a path no update renames
+/// or deletes: not the host's version folder or its stable copy, which updates swap. The copy here
+/// is replaced only when the bundled `hc` differs, by one rename over the old file, so a running
+/// core keeps its path and its grant.
+///
+/// Refused (the caller keeps the bundled `hc`) when the data dir is on an external volume: a
+/// program there that is its own responsible process waits in dyld on that volume's privacy check.
+#[cfg(unix)]
+pub fn stable_hc(bundled: &Path, data_dir: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let data = std::fs::canonicalize(data_dir)
+        .map_err(|e| format!("data dir {}: {e}", data_dir.display()))?;
+    #[cfg(target_os = "macos")]
+    if !on_boot_volume(&data) {
+        return Err(format!(
+            "data dir {} is not on this Mac's startup disk",
+            data.display()
+        ));
+    }
+    let dir = data.join(STABLE_HC_DIR);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let target = dir.join("hc");
+    if same_content(bundled, &target).map_err(|e| format!("compare {}: {e}", bundled.display()))? {
+        return Ok(target);
+    }
+    // Copies a crashed earlier run left: only names this function makes (`.hc.` and a simple
+    // uuid), in the folder only this data dir's host writes.
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            if is_staged_hc(&entry.file_name().to_string_lossy()) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    let staged = dir.join(format!(".hc.{}", uuid::Uuid::new_v4().simple()));
+    let result = (|| {
+        std::fs::copy(bundled, &staged)?;
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))?;
+        if !same_content(bundled, &staged)? {
+            return Err(std::io::Error::other(
+                "the copy differs from the bundled hc",
+            ));
+        }
+        std::fs::rename(&staged, &target)
+    })();
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&staged);
+        return Err(format!(
+            "copy {} to {}: {e}",
+            bundled.display(),
+            target.display()
+        ));
+    }
+    Ok(target)
+}
+
+/// Whether `path` is on the startup disk's data volume (the same device), whatever symlinks or
+/// mount points led there: an external disk, a disk image or a network share is not.
+#[cfg(target_os = "macos")]
+fn on_boot_volume(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let boot = std::fs::metadata("/System/Volumes/Data").or_else(|_| std::fs::metadata("/"));
+    matches!((std::fs::metadata(path), boot), (Ok(a), Ok(b)) if a.dev() == b.dev())
+}
+
+/// `.hc.<32 lowercase hex>`: a copy [stable_hc] staged and did not move into place.
+#[cfg(unix)]
+fn is_staged_hc(name: &str) -> bool {
+    name.strip_prefix(".hc.").is_some_and(|id| {
+        id.len() == 32
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+/// Whether `program` is the stable copy [stable_hc] makes for `data_dir`.
+#[cfg(unix)]
+pub fn is_stable_hc(program: &Path, data_dir: &Path) -> bool {
+    std::fs::canonicalize(data_dir).is_ok_and(|data| program == data.join(STABLE_HC_DIR).join("hc"))
+}
+
+/// Whether `b` exists as a regular file with exactly `a`'s bytes.
+#[cfg(unix)]
+fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let b_meta = match std::fs::symlink_metadata(b) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        other => other?,
+    };
+    if !b_meta.is_file() || std::fs::metadata(a)?.len() != b_meta.len() {
+        return Ok(false);
+    }
+    let (mut a, mut b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+    let (mut x, mut y) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
+    loop {
+        let n = a.read(&mut x)?;
+        if n == 0 {
+            return Ok(b.read(&mut y[..1])? == 0);
+        }
+        b.read_exact(&mut y[..n])?;
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,6 +333,74 @@ mod tests {
             Some("C:\\x\\y".into())
         );
         assert_eq!(config_socket("socket = \"/a\" # note\nshell = ["), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stable_hc_copies_the_bundled_hc_and_replaces_it_only_by_rename_when_it_differs() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let bundled = dir.path().join("hc");
+        std::fs::write(&bundled, b"hc build one").unwrap();
+
+        let stable = stable_hc(&bundled, &data).unwrap();
+        let canonical = std::fs::canonicalize(&data).unwrap();
+        assert_eq!(stable, canonical.join("bin").join("hc"));
+        assert_eq!(std::fs::read(&stable).unwrap(), b"hc build one");
+        assert_eq!(std::fs::metadata(&stable).unwrap().mode() & 0o777, 0o755);
+        assert!(is_stable_hc(&stable, &data));
+        assert!(!is_stable_hc(&bundled, &data));
+
+        // Same bytes: the file a running core was started from stays the same file.
+        let inode = std::fs::metadata(&stable).unwrap().ino();
+        assert_eq!(stable_hc(&bundled, &data).unwrap(), stable);
+        assert_eq!(std::fs::metadata(&stable).unwrap().ino(), inode);
+
+        // New bytes: moved over the old path in one rename; nothing staged is left behind.
+        std::fs::write(&bundled, b"hc build two").unwrap();
+        std::fs::write(
+            canonical
+                .join("bin")
+                .join(".hc.0123456789abcdef0123456789abcdef"),
+            b"x",
+        )
+        .unwrap();
+        std::fs::write(canonical.join("bin").join(".hc.notes"), b"kept").unwrap();
+        assert_eq!(stable_hc(&bundled, &data).unwrap(), stable);
+        assert_eq!(std::fs::read(&stable).unwrap(), b"hc build two");
+        assert_ne!(std::fs::metadata(&stable).unwrap().ino(), inode);
+        let mut names: Vec<_> = std::fs::read_dir(canonical.join("bin"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, [".hc.notes", "hc"]);
+
+        // A data dir that cannot be read keeps the bundled hc (the caller falls back).
+        assert!(stable_hc(&bundled, &dir.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn only_the_bundled_hc_counts_as_bundled() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("goat2-host");
+        let bundled = dir.path().join("hc");
+        std::fs::write(&bundled, b"").unwrap();
+        let path_dir = dir.path().join("path-bin");
+        std::fs::create_dir(&path_dir).unwrap();
+        let path_hc = path_dir.join("hc");
+        std::fs::write(&path_hc, b"").unwrap();
+        let env = |pairs: &[(&'static str, String)]| {
+            MapEnv(pairs.iter().map(|(k, v)| (*k, v.clone())).collect())
+        };
+        let path_env = env(&[("PATH", path_dir.to_string_lossy().into_owned())]);
+        assert!(is_bundled_hc(&path_env, Some(&exe), &bundled));
+        assert!(!is_bundled_hc(&path_env, Some(&exe), &path_hc));
+        assert!(!is_bundled_hc(&path_env, None, &path_hc));
+        let custom = env(&[("GOAT2_HC_BIN", bundled.to_string_lossy().into_owned())]);
+        assert!(!is_bundled_hc(&custom, Some(&exe), &bundled));
     }
 
     #[test]
