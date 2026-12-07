@@ -109,3 +109,7 @@ passed. The focused host-ports peer-frame guard test and a repeated exact host `
 remain queued while the one-minute load is above 16.
 The peer-frame guard test passed, as did `cargo check -p goat2-host-core -p goat2-host --tests`
 on the rebased code. Full host-core and host-mesh suites remain NOT RUN for the reasons above.
+
+Rebased onto integration `183d04a2d7`; the upstream involvement capability and template
+capability were both preserved. The combined generated contract was regenerated and its six-test
+gate passed. The complete checks recorded above were on `ac7deec638`; post-rebase checks are queued.
