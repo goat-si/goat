@@ -1,16 +1,20 @@
 {
   "profiles": {
     "minimal": 1004,
-    "codex": 4845,
-    "claude-code-mode": 5127,
-    "antigravity": 5059,
-    "bot": 4717
+    "codex": 4819,
+    "claude-code-mode": 5101,
+    "antigravity": 5033,
+    "bot": 4691
   },
-  "computerUseCoreMax": 818,
+  "computerUseCoreMax": 768,
   "tools": {
     "goat_describe": 928,
     "goat_call": 676,
-    "goat_screen_run": 2342,
-    "goat_run": 2145
+    "goat_screen_run": 1733,
+    "goat_run": 1694
+  },
+  "listedContractSchemaSha256": {
+    "goat_screen_run": "c872926ae77f5cc0fb990489d11ffb24fb04bc300f9e13d2ba76ba66f9870747",
+    "goat_run": "4c5a93277628722d3bdac7f719d6c2b1e160ac23e01a2a18513b21d2396f7653"
   }
 }

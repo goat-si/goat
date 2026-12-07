@@ -289,7 +289,8 @@ pub struct ScreenRunLimitsInput {
     pub active_children: Option<u32>,
 }
 
-/// MCP request. The invocation token is deliberately redacted from Debug output.
+// MCP request. The invocation token is deliberately redacted from Debug output. A plain comment so
+// the listed tool schema carries no Rust-only root description.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScreenRunRequest {
@@ -297,7 +298,11 @@ pub struct ScreenRunRequest {
     /// counts Unicode characters and may accept a multibyte source that serde refuses.
     #[serde(with = "source")]
     #[ts(as = "String")]
-    #[schemars(with = "String", length(min = 1, max = 65536))]
+    #[schemars(
+        with = "String",
+        length(min = 1, max = 65536),
+        description = "JavaScript source, at most 65536 UTF-8 bytes."
+    )]
     pub code: String,
     #[serde(
         default,
@@ -411,8 +416,9 @@ pub struct CodeRunLimitsInput {
     pub pending_calls: Option<u32>,
 }
 
-/// MCP request for Universal Code Mode (`goat_run` / `code.run`).
-/// Raw source code and title are redacted from Debug output.
+// MCP request for Universal Code Mode (`goat_run` / `code.run`). Raw source code and title are
+// redacted from Debug output. A plain comment so the listed tool schema carries no Rust-only root
+// description.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CodeRunRequest {

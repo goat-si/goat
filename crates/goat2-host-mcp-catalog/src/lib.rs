@@ -276,8 +276,9 @@ pub fn registry() -> &'static Vec<Value> {
             .find(|e| e["path"] == "screen.run")
             .expect("registry has screen.run");
         // The contracts generator is the single owner of the public request schema.
-        screen["inputSchema"] =
-            goat2_contracts::codegen::schema_value::<goat2_contracts::ScreenRunRequest>();
+        screen["inputSchema"] = listed_contract_schema(goat2_contracts::codegen::schema_value::<
+            goat2_contracts::ScreenRunRequest,
+        >());
         let base_guide = screen["guide"].as_str().unwrap_or("");
         screen["guide"] = if base_guide.is_empty() {
             json!(SCREEN_TARGET_API_CORE)
@@ -288,8 +289,9 @@ pub fn registry() -> &'static Vec<Value> {
             .iter_mut()
             .find(|e| e["path"] == "code.run")
             .expect("registry has code.run");
-        code["inputSchema"] =
-            goat2_contracts::codegen::schema_value::<goat2_contracts::CodeRunRequest>();
+        code["inputSchema"] = listed_contract_schema(goat2_contracts::codegen::schema_value::<
+            goat2_contracts::CodeRunRequest,
+        >());
         let action = entries
             .iter_mut()
             .find(|e| e["path"] == "pull_request.action")
@@ -307,6 +309,34 @@ pub fn registry() -> &'static Vec<Value> {
         }
         entries
     })
+}
+/// The listed (tools/list and goat_describe) form of a generated request schema: `$defs` inlined,
+/// `$schema`, the root `title` and every `format` annotation dropped. Types, bounds, lengths,
+/// patterns, `required` and `additionalProperties` stay, so it accepts exactly what the full
+/// schema accepts (`format` is an annotation in draft 2020-12 and every integer keeps its explicit
+/// `minimum`/`maximum`). The full schema stays in `packages/contracts-rs/schema`; the
+/// prompt-budget ratchet (`scripts/lib/ratchets-prompt-budget.ts` `listedContractSchema`) applies the
+/// same steps to those files.
+pub fn listed_contract_schema(schema: Value) -> Value {
+    fn drop_format(value: &mut Value) {
+        match value {
+            Value::Object(object) => {
+                // The keyword is a string; a property named `format` (an object) is kept.
+                if object.get("format").is_some_and(Value::is_string) {
+                    object.remove("format");
+                }
+                object.values_mut().for_each(drop_format);
+            }
+            Value::Array(items) => items.iter_mut().for_each(drop_format),
+            _ => {}
+        }
+    }
+    let mut schema = inline_schema_defs(schema);
+    if let Some(object) = schema.as_object_mut() {
+        object.remove("title");
+    }
+    drop_format(&mut schema);
+    schema
 }
 /// A generated root schema with its `$defs` copied into each `$ref` (non-recursive types only)
 /// and `$schema` dropped, so the top-level properties carry their own shapes.
@@ -666,5 +696,69 @@ mod tests {
                 "{name} should note that tabs refuse waitFor({{ download }})"
             );
         }
+    }
+}
+
+/// `listed_contract_schema` is exact only for schemas whose `$ref`s carry no sibling assertion and
+/// whose `format`s sit on integers with explicit bounds. A future contract change outside that
+/// shape (e.g. a sibling `maximum` beside a `$ref`, which draft 2020-12 applies together with the
+/// definition's) must change the compaction first; this test stops it.
+#[cfg(test)]
+mod listed_contract_schema_shape_tests {
+    use super::*;
+
+    fn check(value: &Value, path: &str, problems: &mut Vec<String>) {
+        match value {
+            Value::Object(object) => {
+                if object.contains_key("$ref") {
+                    for key in object.keys() {
+                        if key != "$ref" && key != "description" {
+                            problems.push(format!("{path}: `{key}` beside $ref"));
+                        }
+                    }
+                }
+                if object.get("format").is_some_and(Value::is_string)
+                    && !(object.get("type") == Some(&json!("integer"))
+                        && object.contains_key("minimum")
+                        && object.contains_key("maximum"))
+                {
+                    problems.push(format!("{path}: format without an integer type and bounds"));
+                }
+                for (key, item) in object {
+                    check(item, &format!("{path}/{key}"), problems);
+                }
+            }
+            Value::Array(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    check(item, &format!("{path}/{i}"), problems);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn generated_request_schemas_fit_the_shape_listed_contract_schema_keeps_exact() {
+        for (name, schema) in [
+            (
+                "ScreenRunRequest",
+                goat2_contracts::codegen::schema_value::<goat2_contracts::ScreenRunRequest>(),
+            ),
+            (
+                "CodeRunRequest",
+                goat2_contracts::codegen::schema_value::<goat2_contracts::CodeRunRequest>(),
+            ),
+        ] {
+            let mut problems = Vec::new();
+            check(&schema, name, &mut problems);
+            assert!(problems.is_empty(), "{problems:#?}");
+        }
+        let mut problems = Vec::new();
+        check(
+            &json!({"properties": {"a": {"$ref": "#/$defs/A", "maximum": 10}, "n": {"type": "integer", "format": "uint32"}}}),
+            "probe",
+            &mut problems,
+        );
+        assert_eq!(problems.len(), 2, "{problems:#?}");
     }
 }

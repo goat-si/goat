@@ -4,8 +4,10 @@
 //     (the composed GOAT rules: discipline, orchestration, pull requests, runtime info),
 //   - the resident skill cores from crates/goat2-host-skills/src/skills/builtin.rs (PROMPT_SKILL_ITEMS),
 //   - the MCP tools GOAT lists to every engine (registry.json entries with a listing): name, description and
-//     input schema; goat_screen_run / goat_run take theirs from goat2-contracts at load time, measured here from
-//     the checked-in packages/contracts-rs/schema files (instructions_budget_tests.rs asserts they are equal), and
+//     input schema; goat_screen_run / goat_run take theirs from goat2-contracts at load time in a compact listed
+//     form (goat2-host-mcp-catalog listed_contract_schema), measured here from the checked-in
+//     packages/contracts-rs/schema files through listedContractSchema (instructions_budget_tests.rs asserts the
+//     Rust side equals the catalog, ratchets.test.ts asserts this side hashes to prompt_budget.json), and
 //   - the CORE_SIGNATURE_PATHS list that builds goat_call's "Common paths" (crates/goat2-host-mcp/src/mcp/mod.rs;
 //     the rendered text is capped there at 1,500 UTF-16 units before it falls back to compact signatures).
 // The Rust test crates/goat2-host-core/src/core/instructions_budget_tests.rs also pins the exact composed prompt
@@ -40,6 +42,53 @@ export function productionPart(text: string): string {
   const match = /^#\[cfg\(test\)\]/mu.exec(text);
   const production = match === null ? text : text.slice(0, match.index);
   return production.replace(/^const MCP_CATALOG_GROUPS\b[\s\S]*?^\];\n/mu, "");
+}
+
+/**
+ * The listed form of a generated contract schema, as goat2-host-mcp-catalog's
+ * `listed_contract_schema`: `$defs` inlined into each `$ref` (definition keys never override the
+ * referencing object's), `$schema` and the root `title` dropped, every string `format` keyword dropped.
+ */
+export function listedContractSchema(schema: unknown): unknown {
+  const copy = JSON.parse(JSON.stringify(schema)) as unknown;
+  if (copy === null || typeof copy !== "object" || Array.isArray(copy)) return copy;
+  const root = copy as Record<string, unknown>;
+  const defs = (root.$defs ?? {}) as Record<string, Record<string, unknown>>;
+  delete root.$defs;
+  delete root.$schema;
+  const walk = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      value.forEach(walk);
+      return;
+    }
+    if (value === null || typeof value !== "object") return;
+    const object = value as Record<string, unknown>;
+    const ref = object.$ref;
+    if (typeof ref === "string" && ref.startsWith("#/$defs/")) {
+      delete object.$ref;
+      const def = defs[ref.slice("#/$defs/".length)];
+      if (def !== undefined) {
+        for (const [key, item] of Object.entries(def)) {
+          if (!(key in object)) object[key] = JSON.parse(JSON.stringify(item)) as unknown;
+        }
+      }
+    }
+    if (typeof object.format === "string") delete object.format;
+    Object.values(object).forEach(walk);
+  };
+  walk(root);
+  delete root.title;
+  return root;
+}
+
+/** JSON with object keys sorted at every level and no whitespace (serde_json's BTreeMap order). */
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
 }
 
 /** One top-level `(pub )?const NAME` (to its closing `";` or `];`) or `pub fn NAME` (to its closing `}` line). */
@@ -164,7 +213,7 @@ export function promptBudgetFindings(sources: PromptBudgetSources): RatchetFindi
     if (schemaFile !== undefined) {
       const text = sources.contractSchemas[schemaFile];
       if (text === undefined) throw new Error(`prompt-budget: missing ${schemaFile}`);
-      inputSchema = JSON.parse(text) as unknown;
+      inputSchema = listedContractSchema(JSON.parse(text) as unknown);
     } else if (inputSchema === undefined) {
       throw new Error(`prompt-budget: listed tool ${String(entry.path)} has no input schema; add its source to PROMPT_CONTRACT_SCHEMAS`);
     }

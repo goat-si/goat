@@ -2552,7 +2552,7 @@
         "args": {"code":"return 1"}
       }
     ],
-    "guide": "Use only the runtime-supplied invocationToken (never invent/reuse). After an unknown outcome, observe first; never auto-replay.",
+    "guide": "Use only the runtime-supplied invocationToken (never invent/reuse). After an unknown outcome, observe first; never auto-replay. code is checked at 65536 UTF-8 bytes; the schema maxLength counts characters, so a multibyte source within it can still be refused.",
     "idempotencyReason": "May send input; observe after unknown outcomes and never auto-replay.",
     "annotations": {"idempotentHint": false, "openWorldHint": true}
   },
