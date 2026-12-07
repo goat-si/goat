@@ -303,7 +303,7 @@ Memory runs inside the unified `Memory & Storage` Settings surface (avoiding dup
 | `40px` Topbar Breadcrumb | `13px` | `18px` | `400` / `500` | Project muted `400`, title ink `500`, tracks sidebar edge |
 | Pinned Launch Fold Header (`N threads · M running`) | **`12px` (pinned)** | `16px` | `500` | Strict 1-line `min-w-0 truncate`, `shrink-0` dots |
 | Sidebar Thread Row (Title / Meta) | `13px` / `12px` | `18px` / `16px` | `500` (`600` active/unread) / `400` | Strict 2-line truncation (`ROW-TRUNCATE-01`) |
-| Chat Prose (Agent & User) | `13.5–14px` | `1.6` | `400` | `max-width: 65ch`, `text-wrap: pretty` |
+| Chat Prose (Agent & User) | `13.5–14px` | `1.6` | `400` | `--chat-content-max-width`: `52rem` (`832px`) default (`wide: 72rem`, `full: 100%`), `text-wrap: pretty` |
 | Inline Code (`:not(pre) > code`) | `12.5px` | `1.45` | `400` | `--surface-code-well` + `1px` inset border, `6px` radius |
 | Work Logs & Tool Call Rows | `12px` | `1.55` | `400` (tool `500`) | Open flat canvas, `tabular-nums` |
 | Code Blocks & Diff Views (`DEFAULT_CODE_FONT_SIZE`) | `13px` | `1.55` | `400` | `font-mono`, `tabular-nums` |
@@ -336,6 +336,10 @@ Full motion choreography lives in [docs/MOTION.md](docs/MOTION.md). Binding rule
 ## 9. Content Rendering (Markdown, Code/Diff, Inline Visualize)
 
 - **Global `[data-v1]` Token Bridge:** `[data-v1]` scopes inherit global `--surface-*`, `--fg-*`, and `--border-*` variables directly so Light/Dark palette updates propagate uniformly to markdown, code blocks, and diffs.
+- **Reading Width & Responsive Rich-Block Breakout (`v1-entry.css`, `botChatPolish.css`):**
+  - Default (`comfortable`) reading column (`--chat-content-max-width`) is **`52rem` (`832px`)** across thread timelines, bot calm timelines, and the unified composer (`wide`: `72rem` / `1152px`; `full`: `100%`), keeping ordinary prose (`p`, `ul`, `ol`, `blockquote`, `h1`–`h6`), code blocks, and work logs comfortable to scan.
+  - Tabular and visual blocks — Markdown tables (`.chat-markdown-table-container` / `.goat-table-card`), `live-html` visuals (`[data-live-visual]`), `chart-json` charts (`[data-chart-json]` / `[data-goat-viz]`), `html-render` frames, and Mermaid diagrams — automatically expand symmetrically up to **`--chat-rich-max-width`** (`min(calc(100cqi - 64px), 78rem)` comfortable; `min(calc(100cqi - 64px), 92rem)` wide; `100%` full) whenever `[data-goat2-timeline-root]` (`container: goat2-markdown-pane / inline-size`) has room, clamped cleanly inside scroll padding and `ChatCanvas` inline-details insets so horizontal page overflow stays `0`.
+  - Narrow panes (`<= 56rem`) and docked/sheet right panels (`[data-right-panel-surface-content]`) collapse rich blocks back to `max-width: 100%` with zero clipping. Implemented purely with CSS `cqi` math (zero `:has()`, zero `box-shadow`, zero `backdrop-filter`).
 - **Markdown Prose:**
   - Headings: `h1 18px`, `h2 16px`, `h3 14.5px`, `h4–h6 13.5px` (`600`, `text-wrap: balance`).
   - Assistant prose preserves single line breaks and keeps single tildes literal (`singleTilde: false`; `~~double~~` still strikes).
