@@ -52,3 +52,7 @@ ratchets, formatting, v1-lift, the combined fake-host and forge-port unit suite 
 nine picker browser tests passed. The on-demand helper test was rerun after its self-parent
 fix, and the fixture screenshot remains available for review. All-target clippy and the exact
 host-core/host test-target check are being repeated after the rebase.
+All-target clippy for contracts, host-forge, host-peer, host-ports, host-ws, host-core and host,
+and `cargo check -p goat2-host-core -p goat2-host --tests`, passed on the rebased code.
+NOT RUN: the complete host-core, host-peer, host-ports and host-ws test suites on this slice;
+the focused peer handshake, WebSocket handler and helper transport tests passed as described.
