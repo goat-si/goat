@@ -144,6 +144,20 @@ impl FakeCore {
         }
     }
 
+    /// Another client of the core (a second host, `hc attach`) resized the terminal: the core tells
+    /// every attach that asked for resize notifications.
+    pub fn resized_elsewhere(&self, address: &str, cols: u16, rows: u16) {
+        for (a, out, channel) in &self.state.lock().unwrap().streams {
+            if a == address {
+                let _ = out.send(frame::encode(
+                    *channel,
+                    frame::RESIZE,
+                    &frame::resize_payload(cols, rows),
+                ));
+            }
+        }
+    }
+
     /// Someone (a person with `hc label`) changes a terminal's labels: the core tells subscribers.
     pub fn relabel(&self, address: &str, labels: Value) {
         let mut st = self.state.lock().unwrap();

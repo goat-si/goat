@@ -47,40 +47,29 @@ fn model() -> ModelSelection {
 
 fn spec(thread: &str) -> SessionSpec {
     SessionSpec {
-        thread_id: ThreadId::from(thread),
-        engine: EngineConfig {
-            interaction_mode: None,
-            provider_instance_id: ProviderInstanceId::from("opencode"),
-            model_selection: model(),
-            runtime_mode: RuntimeMode::FullAccess,
-            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
-        },
-        resume: None,
-        mcp: McpEndpoint {
-            url: "http://127.0.0.1:9/mcp".into(),
-            bearer_token: "test-token".into(),
-        },
-        host_generation: 1,
-        process_generation: 1,
         instructions: Some(Instructions {
             append_system_prompt: Some(format!("GOAT instructions\n{MEMORY}")),
             first_message_preamble: None,
         }),
-        instance: None,
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
-        provider_catalog_epoch: 0,
+        ..SessionSpec::new(
+            ThreadId::from(thread),
+            EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: ProviderInstanceId::from("opencode"),
+                model_selection: model(),
+                runtime_mode: RuntimeMode::FullAccess,
+                cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            },
+            McpEndpoint {
+                url: "http://127.0.0.1:9/mcp".into(),
+                bearer_token: "test-token".into(),
+            },
+        )
     }
 }
 
 fn settings() -> TurnSettings {
-    TurnSettings {
-        interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-        run_id: None,
-        model_selection: model(),
-        runtime_mode: RuntimeMode::FullAccess,
-    }
+    TurnSettings::new(model(), RuntimeMode::FullAccess)
 }
 
 fn input(text: &str) -> Vec<EngineInput> {

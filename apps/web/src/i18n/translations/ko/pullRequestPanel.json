@@ -122,5 +122,16 @@
   "pullRequestPanel.viewedTruncated": "일부 확인 상태만 표시됩니다.",
   "pullRequestPanel.workflowOne": "승인 대기 중인 워크플로 {count}개",
   "pullRequestPanel.workflowOther": "승인 대기 중인 워크플로 {count}개",
+  "pullRequestPanel.workflowRunsAttempt": "시도",
+  "pullRequestPanel.workflowRunsEmpty": "워크플로 실행이 없습니다.",
+  "pullRequestPanel.workflowRunsEmptyJobs": "작업이 없습니다.",
+  "pullRequestPanel.workflowRunsError": "실행을 불러오지 못했습니다. 닫았다가 다시 열어 재시도하세요.",
+  "pullRequestPanel.workflowRunsLoading": "불러오는 중…",
+  "pullRequestPanel.workflowRunsMoreJobs": "처음 50개 작업 표시 중",
+  "pullRequestPanel.workflowRunsMoreRuns": "최근 실행 30개 표시 중",
+  "pullRequestPanel.workflowRunsOpen": "실행 열기",
+  "pullRequestPanel.workflowRunsStarted": "시작",
+  "pullRequestPanel.workflowRunsTitle": "워크플로 실행",
+  "pullRequestPanel.workflowRunsUpdated": "업데이트",
   "pullRequestPanel.working": "처리 중..."
 }

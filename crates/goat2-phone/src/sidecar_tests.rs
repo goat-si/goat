@@ -915,3 +915,70 @@ fn redact_secure_element_values_clears_only_secure_values_and_drops_malformed_el
     crate::redact_secure_element_values(&mut malformed);
     assert_eq!(malformed["elements"], json!([]));
 }
+
+#[cfg(unix)]
+#[test]
+fn sidecar_socket_dir_fits_unix_sun_path_limit_and_binds_real_listener() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = crate::sidecar::make_uid_scoped_socket_dir().expect("create socket dir");
+    let sock = dir.join("daemon.sock");
+    let len = sock.as_os_str().as_encoded_bytes().len();
+    let mode = std::fs::symlink_metadata(&dir)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    let bind_res = std::os::unix::net::UnixListener::bind(&sock);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        len < 104,
+        "sidecar socket path ({len} bytes) exceeds macOS 104-byte sun_path limit: {}",
+        sock.display()
+    );
+    assert_eq!(mode, 0o700, "socket dir must be owner-only 0700");
+    assert!(
+        bind_res.is_ok(),
+        "real UnixListener::bind failed on {}: {:?}",
+        sock.display(),
+        bind_res.err()
+    );
+
+    // When TMPDIR itself is too long to fit sun_path, fall back to /tmp/g2p-<hex>.
+    let deep = std::path::PathBuf::from(format!("/tmp/{}", "a".repeat(80)));
+    let fallback_dir =
+        crate::sidecar::make_uid_scoped_socket_dir_in(&deep, "daemon.sock").expect("fallback dir");
+    let fallback_sock = fallback_dir.join("daemon.sock");
+    let fallback_len = fallback_sock.as_os_str().as_encoded_bytes().len();
+    let fallback_mode = std::fs::symlink_metadata(&fallback_dir)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    let fallback_bind = std::os::unix::net::UnixListener::bind(&fallback_sock);
+    let _ = std::fs::remove_dir_all(&fallback_dir);
+    assert_eq!(
+        fallback_dir.parent(),
+        Some(std::path::Path::new("/tmp")),
+        "expected /tmp fallback, got {}",
+        fallback_dir.display()
+    );
+    assert!(
+        fallback_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("g2p-")),
+        "expected g2p-* dir name, got {}",
+        fallback_dir.display()
+    );
+    assert!(
+        fallback_len < 104,
+        "fallback socket path too long: {fallback_len}"
+    );
+    assert_eq!(fallback_mode, 0o700);
+    assert!(
+        fallback_bind.is_ok(),
+        "fallback bind failed: {:?}",
+        fallback_bind.err()
+    );
+}

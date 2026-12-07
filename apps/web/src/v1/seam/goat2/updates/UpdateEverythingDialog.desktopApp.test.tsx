@@ -160,6 +160,29 @@ function expectCalmRow(el: HTMLElement) {
 }
 
 describe("the GOAT desktop app row", () => {
+  it("#4262: after an update the Windows installer refused, names the installer's reason and the folder", async () => {
+    const folder = "C:\\Users\\Jane Doe\\AppData\\Local\\Programs\\GOAT 2 (Nightly).update-old";
+    installBridge(desktopState({
+      status: "downloaded", availableVersion: NEXT, downloadedVersion: NEXT, downloadPercent: 100, notAppliedVersion: NEXT,
+      lastInstallFailure: { version: NEXT, installerExitCode: 6, folder },
+    }));
+    await openWith(fleet(MAC));
+    const alert = row("local:desktop").querySelector<HTMLElement>("[data-desktop-app-failure]");
+    expect(alert?.getAttribute("role")).toBe("alert");
+    expect(alert?.textContent).toBe(
+      "Update v" + NEXT + " did not install because a folder from an earlier update is in the way: " + folder +
+        ". Move it somewhere else, then install the update again.",
+    );
+  });
+
+  it("#4262: names the custom folder when the installer refused it (exit 8)", async () => {
+    installBridge(desktopState({ lastInstallFailure: { version: NEXT, installerExitCode: 8, folder: "D:\\Tools\\GOAT" } }));
+    await openWith(fleet(MAC));
+    expect(row("local:desktop").querySelector("[data-desktop-app-failure]")?.textContent).toBe(
+      "Update v" + NEXT + " did not install because GOAT is in a custom folder that an update cannot replace: D:\\Tools\\GOAT. Uninstall GOAT, then run the new installer.",
+    );
+  });
+
   it("in a browser, says the app updates itself on this machine, muted, with no checkbox", async () => {
     await openWith(fleet(MAC));
     const app = row("local:desktop");

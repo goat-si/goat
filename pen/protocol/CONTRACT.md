@@ -345,7 +345,7 @@ Anything else is refused. After the key confirmation, a `tcp`, `mesh` or member 
 | 4400 | cryptographic or framing failure: bad handshake message, bad record, bad stream record, bad mesh line, an empty message on a direct socket | node, initiator |
 | 4401 | not admitted: refused at admission, no longer a member, invite unknown or used, a refused join or account request, a list or registration change ending a client | node |
 | 4402 | relay protocol error: bad frame, bad acknowledgement, bad challenge | relay, node |
-| 4403 | uplink authentication failed or timed out | relay |
+| 4403 | uplink authentication failed or timed out; a client or tunnel socket's entitlement refused (see below) | relay |
 | 4404 | offline: no uplink for that node, the uplink went away, a session failure without a code, no program for a service, a local connection that cannot be made | relay, node |
 | 4408 | timeout or overflow: pending, idle, handshake, window, receive queue, memory budget, a wait for an account joiner | relay, node |
 | 4409 | uplink replaced by a newer one for the same node; a listed client's session replaced by its newer session on another path (section "Phone slots") | relay, node |
@@ -356,6 +356,8 @@ Anything else is refused. After the key confirmation, a `tcp`, `mesh` or member 
 | 4509 | a mesh sync between a shared-epoch mesh and a peer that does not announce it | node |
 
 Close codes travel outside Noise. A code seen on a direct-listener socket is never taken as the node's own answer (section "Direct listener").
+
+**A relay's own refusal is not the node's.** A relay forwards a node's close with the code alone. When it refuses a client or tunnel socket itself at the upgrade (an entitlement that is missing where one is required, invalid, or turns relaying off, or an entitlement it has no verifier for), it closes with a code and a reason text. Relays send that refusal as 4401; a client reads a 4401 that carries a reason as 4403, so a race goes on to its other relays and no caller takes it for the node's "not admitted" (issue #4252: an approved joiner whose entitlement one of its relays refused read that as "not approved yet" forever).
 
 ## Mesh
 
@@ -605,7 +607,7 @@ An account join is a kind `0x04` session with `{"v":1,"stream":"account","name":
 4. The member syncs with the other reachable members (bounded by 5 s), then decides on the fresh view: the assertion checks again, the key is not revoked and not already a member.
 5. If the mesh is locked (now, or by the time it signs), it queues the request and answers `{"t":"queued","id":<request id>,"member":<its own name>}`, then closes with 1000. Otherwise it signs the Google admit, pushes it to the other members, and sends its record set and `{"t":"done","mesh":<meshId>}` as in an invite join.
 
-Any refusal is a `refused` line and 4401. A queued joiner later fetches the set with a plain kind `0x01` mesh sync once a member approved it; a 4401 means "not approved yet".
+Any refusal is a `refused` line and 4401. A queued joiner later fetches the set with a plain kind `0x01` mesh sync once a member approved it; a 4401 means "not approved yet". A joiner that a member refuses as `already a member` (a member approved it and an earlier sign-in ended before it fetched the set) is done joining: it fetches the set the same way, from that member first and then from every other listed machine, every 5 s for up to 30 minutes, and finishes as after a join (issue #4252).
 
 **Check.** A joiner that a listed machine refuses (4401) during its first syncs may ask that machine to check the records it holds: kind `0x04`, then `{"t":"check","assertion":<assertion>}`, then a mesh sync as initiator. The member checks the assertion as above (but serves even when it is not a member itself), sends its hello with `have` and the same `pen` announcement as a sync (`"2.0"` in a shared-epoch mesh, else `"1.1"`), merges the joiner's records into a scratch copy of its own set, and on the joiner's `done` answers with its records and `done` only if the scratch view makes the joiner a member through admitters that its own view does not revoke (walking from the joiner toward the founder, it accepts at the first key its own view counts as a member and refuses at the first key its own view revoked); otherwise it refuses (4401). It stores nothing the joiner sent.
 
@@ -640,7 +642,7 @@ The **token** answer is `{"assertion":<assertion>,"account":{"sub","email"},"log
 
 A **member's check** against its binding: `kid` is the binding key's and the signature verifies under it; `iss` equals the binding's `loginUrl`; `sub` equals the binding's `sub`; and `iat - 60 s ≤ now < exp + 60 s`. `login.json` has proofs, an assertion and check cases at the edges of the skew.
 
-**Sign-in.** `goat2-pen login` starts the device flow, prints the user code and polls. With no mesh registered for the account it binds this node's mesh (founding a shared-epoch mesh if it has none) and registers. With a mesh registered it joins it (above) unless this node is already a member, in which case it offers to bind the mesh again and registers.
+**Sign-in.** `goat2-pen login` starts the device flow, prints the user code and polls. With no mesh registered for the account it binds this node's mesh (founding a shared-epoch mesh if it has none) and registers. With a mesh registered it joins it (above) unless this node is already a member, in which case it offers to bind the mesh again and registers. Its relay sockets carry the sign-in's entitlement, else the stored one, but never one whose claims say `relayAllowed: false` (the sign-in's entitlement before registration is such a one): a relay that checks entitlements refuses a socket carrying it, while one that lets sockets without an entitlement in carries the join.
 
 ## Bound invites
 
@@ -666,7 +668,7 @@ A node may use several relays at once. Its list lives in `config.json` (`relays`
 
 **Uplinks.** The node keeps one uplink per listed relay, each with its own reconnect loop, and answers sessions from all of them alike. Each uplink's state is `connecting`, `up` or `replaced`; the node's overall state is `up` when any uplink is up (`stopped` or `left` once it halted).
 
-**Racing a session (kind `0x01` and service pairing).** The initiator opens a client socket on every relay at once and runs message 1 and 2 on each. The first path whose message 2 verifies wins: only that one sends the key confirmation; every other path is closed with 1000 unconfirmed (one still connecting finishes its WebSocket handshake first, so the node does not see an aborted upgrade). A 4401 or 4400 close before message 2 on a relay path is the node's own answer and ends the race with that error. An explained refusal (v1.8) ends the race on any path, direct ones included, since its message 2 verified. A message 2 that fails to verify on one path may be a relay's forgery, so the race goes on. When every path fails, the race reports the first handshake error, else 4404, else the last error. The race is bounded by 15 s.
+**Racing a session (kind `0x01` and service pairing).** The initiator opens a client socket on every relay at once and runs message 1 and 2 on each. The first path whose message 2 verifies wins: only that one sends the key confirmation; every other path is closed with 1000 unconfirmed (one still connecting finishes its WebSocket handshake first, so the node does not see an aborted upgrade). A 4401 or 4400 close before message 2 on a relay path is the node's own answer and ends the race with that error (a relay's own refusal of the socket reads as 4403, section "Close codes", and is that path's failure only). An explained refusal (v1.8) ends the race on any path, direct ones included, since its message 2 verified. A message 2 that fails to verify on one path may be a relay's forgery, so the race goes on. When every path fails, the race reports the first handshake error, else 4404, else the last error. The race is bounded by 15 s.
 
 **A phone's fallback relays.** A phone keeps the relays of its pairing QR, and a node may later move to other relays. When at least one relay the phone saved for a node is on its build's relay allowlist, the phone's race also holds the allowlist's other relays as fallbacks: they join the race as soon as every saved relay has failed without the node's own answer (a 4404 from a relay the node left, say), without waiting for direct candidates still pending, and race like any relay. A machine paired without a relay, or on relays the build does not list, gets no fallback.
 

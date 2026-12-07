@@ -10,6 +10,13 @@ import { captureFavicon, safeHttpOrigin, selectFaviconCandidates } from "./Favic
 import { watchFirstPaint } from "./FirstPaintWatch.ts";
 import type { GuestInput } from "./Input.ts";
 import { loadUrlAllowingRedirects, stopLoad } from "./loadUrlAllowingRedirects.ts";
+import {
+  adoptManagedPopupTab,
+  composePopupAttachCleanup,
+  isManagedPopupTabId,
+  navigateManagedPopup,
+  resolveLiveTabOrPopupWebContents,
+} from "./TabLifePopupHelpers.ts";
 import { attempt, attemptPromise, PreviewOperationError, PreviewTabNotFoundError, PreviewWebContentsNotFoundError, PreviewWebviewNotInitializedError } from "./ManagerErrors.ts";
 import { createManagedPopupRegistry, createPreviewPopupLifecycle, isBlankPopupUrl, previewWindowOpenAction, type ManagedPopupHost, type ManagedPopupRegistry, type ManagedPopupWindowOptions, type PreviewPopupLifecycleOptions } from "./PopupLifecycle.ts";
 import type { DesktopPreviewColorScheme, DesktopPreviewNavStatus, DesktopPreviewOpenLinkEvent, DesktopPreviewTabDefaults, DesktopPreviewTabState, PreviewAutomationLoadError } from "./previewContracts.ts";
@@ -236,7 +243,11 @@ export const createTabLife = (deps: {
   };
   const requireWebContents = (tabId: string): Electron.WebContents => {
     const tab = store.get().get(tabId);
-    if (!tab) throw new PreviewTabNotFoundError({ tabId });
+    if (!tab) {
+      const popupWc = resolveLiveTabOrPopupWebContents(tabId, undefined, port.fromId, popupRegistry.getPopup);
+      if (popupWc) return popupWc;
+      throw new PreviewTabNotFoundError({ tabId });
+    }
     if (tab.webContentsId == null) throw new PreviewWebviewNotInitializedError({ tabId });
     const wc = port.fromId(tab.webContentsId);
     if (!wc) throw new PreviewWebContentsNotFoundError({ tabId, webContentsId: tab.webContentsId });
@@ -454,7 +465,7 @@ export const createTabLife = (deps: {
         if (!egressRegistry.has(wc.id)) egressRegistry.install(wc as never);
         const isAgentOrBackground = (): boolean => isAgentOrBackgroundFor(tabId, wc);
         const popupLifecycle = createPreviewPopupLifecycle(wc, input.syncMenuShortcuts, {
-          openerTabId: tabId, isAgentOrBackground, isAgent: () => isAgentOwnedTab(tabId), getAllowedLoopbackOrigin: () => allowedLoopbackOriginFor(tabId, wc), ...(deps.egress ? { egress: deps.egress } : {}), onEgressBlocked: (_u, reason) => port.log(`Blocked agent popup egress. openerTabId=${tabId} reason=${reason}`), registry: popupRegistry, ...(createManagedHost ? { createManagedHost } : {}), onAttachWebContents: (popupWc, meta) => jsDialogs.install(popupWc, { tabId: meta.tabId, isAgentOrBackground, ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}) }),
+          openerTabId: tabId, isAgentOrBackground, isAgent: () => isAgentOwnedTab(tabId), getAllowedLoopbackOrigin: () => allowedLoopbackOriginFor(tabId, wc), ...(deps.egress ? { egress: deps.egress } : {}), onEgressBlocked: (_u, reason) => port.log(`Blocked agent popup egress. openerTabId=${tabId} reason=${reason}`), registry: popupRegistry, ...(createManagedHost ? { createManagedHost } : {}), onAttachWebContents: (popupWc, meta) => composePopupAttachCleanup(jsDialogs.install(popupWc, { tabId: meta.tabId, isAgentOrBackground, ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}) }), control, popupWc.id),
         });
         popups = popupLifecycle;
         popupLifecycles.set(tabId, popupLifecycle);
@@ -840,6 +851,13 @@ export const createTabLife = (deps: {
     const url = attempt({ operation: "navigate.normalizeUrl", tabId }, () => normalizePreviewUrl(rawUrl));
     if (expired(deadlineAt)) throw new DispatchExpiredError();
     const current = store.get().get(tabId);
+    if (!current) {
+      const popup = popupRegistry.getPopup(tabId);
+      if (popup || isManagedPopupTabId(tabId)) {
+        await navigateManagedPopup({ tabId, url, popup, control, deadlineAt, expired });
+        return;
+      }
+    }
     const pending: PreviewTabState = {
       tabId,
       webContentsId: current?.webContentsId ?? null,
@@ -946,22 +964,10 @@ export const createTabLife = (deps: {
   };
   const dialogWcId = (tabId: string): number | null => { const id = store.get().get(tabId)?.webContentsId; if (id != null) return id; const p = popupRegistry.getPopup(tabId)?.webContents; return p && !p.isDestroyed() ? p.id : null; };
   return {
-    createTab,
-    closeTab,
-    disposeReservations: () => {
-      disposing = true;
-      for (const tabId of [...idleReservations.keys()]) clearReservation(tabId);
-      for (const id of [...paintWatches.keys()]) disposePaintWatch(id);
-    },
-    reserveIdleTabClose,
-    beginIdleTabCleanup,
-    requestIdleTabCloseCancel,
-    finishIdleTabClose,
-    cancelIdleTabClose,
-    registerWebview,
-    prepareWebview,
-    navigate,
-    requireWebContents,
+    createTab, closeTab,
+    disposeReservations: () => { disposing = true; for (const tabId of [...idleReservations.keys()]) clearReservation(tabId); for (const id of [...paintWatches.keys()]) disposePaintWatch(id); },
+    reserveIdleTabClose, beginIdleTabCleanup, requestIdleTabCloseCancel, finishIdleTabClose, cancelIdleTabClose,
+    registerWebview, prepareWebview, navigate, requireWebContents,
     isClosing: (tabId: string): boolean => closingTabIds.has(tabId),
     goBack: (tabId: string, deadlineAt?: number) => withWebContents("goBack", tabId, (wc) => { if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack(); }, deadlineAt),
     goForward: (tabId: string, deadlineAt?: number) => withWebContents("goForward", tabId, (wc) => { if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward(); }, deadlineAt),
@@ -972,28 +978,18 @@ export const createTabLife = (deps: {
     zoomOut: (tabId: string) => applyZoom(tabId, (current) => nextZoomLevel(current, "out")),
     resetZoom: (tabId: string) => applyZoom(tabId, () => DEFAULT_ZOOM_FACTOR),
     setZoomFactor: (tabId: string, zoomFactor: number) => applyZoom(tabId, () => normalizeZoomFactor(zoomFactor)),
-    setAudioMuted,
-    setColorScheme,
+    setAudioMuted, setColorScheme,
     answerJavaScriptDialog: (tabId: string, answer: JavaScriptDialogAnswer): boolean => { const id = dialogWcId(tabId); return id != null ? jsDialogs.answer(id, answer) : false; },
     hasOpenDialog: (tabId: string): boolean => { const id = dialogWcId(tabId); return id != null ? jsDialogs.hasOpen(id) : false; },
     waitForDialogOpen: (tabId: string) => { const id = dialogWcId(tabId); return id != null ? jsDialogs.waitForOpen(id) : { promise: new Promise<never>(() => undefined), cancel: () => undefined }; },
     observedDialog: (tabId: string) => { const id = dialogWcId(tabId); return id != null ? jsDialogs.observedDialog(id) : null; }, dialogState: (tabId: string) => { const id = dialogWcId(tabId); return id != null ? jsDialogs.getState(id) : null; },
-    openDevTools: async (tabId: string): Promise<void> => {
-      const wc = requireWebContents(tabId);
-      await control.resumeIfFrozen(wc);
-      await control.openDevTools(tabId, wc);
-    },
+    openDevTools: async (tabId: string): Promise<void> => { const wc = requireWebContents(tabId); await control.resumeIfFrozen(wc); await control.openDevTools(tabId, wc); },
     subscribeOpenLinks: (listener: OpenLinkListener): (() => void) => { openLinkListeners.add(listener); return () => { openLinkListeners.delete(listener); }; },
     clearOpenLinkListeners: () => openLinkListeners.clear(),
     popupRegistry,
     listPopups: (openerTabId?: string) => popupRegistry.listPopups(openerTabId),
     getPopup: (popupTabId: string) => popupRegistry.getPopup(popupTabId),
-    adoptPopup: (popupTabId: string): boolean => {
-      const popup = popupRegistry.getPopup(popupTabId);
-      if (!popup) return false;
-      const lifecycle = popup.openerTabId ? popupLifecycles.get(popup.openerTabId) : undefined;
-      return lifecycle ? lifecycle.adoptPopup(popupTabId) : (popupRegistry.updatePopup?.(popupTabId, { adopted: true }), true);
-    },
+    adoptPopup: (popupTabId: string): boolean => adoptManagedPopupTab(popupTabId, popupRegistry, popupLifecycles),
     /** v1 withTabLifecycleLock, for Recording.ts (start and stop run under the tab's lock). */
     withTabLifecycleLock,
   };

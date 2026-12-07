@@ -146,6 +146,8 @@ export function demoForgePullRequests(nowIso: string): DemoForgePullRequestsScen
   const details: Record<number, PullRequestDetail> = {
     7712: {
       summary: pr7712,
+      mergeStateStatus: "BEHIND",
+      behindBy: 2,
       closingIssues: { totalCount: 1, issues: [{ number: 7688, title: "Keep provider caches isolated", state: "open", url: "https://github.com/goat-si/goat/issues/7688", repository: "goat-si/goat" }] },
       headSha: "c9f84b2a19d4e7a203b8c1f40f91a82a10d3e4f2",
       body: [
@@ -201,7 +203,7 @@ export function demoForgePullRequests(nowIso: string): DemoForgePullRequestsScen
       ].join("\n"),
       reviewers: [AUTHOR_JUN, AUTHOR_MIRA],
       checks: [
-        { name: "web / unit tests", status: "failure", description: "1 test failed in PullsScreen", url: "https://github.com/goat-si/goat/actions/runs/91021", required: true },
+        { name: "web / unit tests", status: "failure", description: "1 test failed in PullsScreen", url: "https://github.com/goat-si/goat/actions/runs/91021/job/42", required: true },
         { name: "web / typecheck", status: "success", description: "TypeScript passed", url: "https://github.com/goat-si/goat/actions/runs/91022", required: true },
         { name: "ratchets & i18n", status: "success", description: "All 9 locales synced", url: "https://github.com/goat-si/goat/actions/runs/91023", required: true },
       ],

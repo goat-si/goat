@@ -469,4 +469,83 @@ describe("externalLauncher discovery & launch", () => {
       /unsafe characters/,
     );
   });
+
+  it("normalizes forward slashes to backslashes for Windows explorer.exe (explorer-forward-slash-switch)", async () => {
+    const spawned: SpawnDetachedRequest[] = [];
+    const fs = makeFakeFs({
+      files: ["C:/repo/src/index.ts"],
+      dirs: ["C:/repo"],
+    });
+    const launcher = createExternalLauncher({
+      platform: "win32",
+      getEnv: () => ({
+        PATH: "C:\\Windows\\System32",
+        SystemRoot: "D:\\Windows",
+      }),
+      homeDirectory: "C:\\Users\\jun",
+      fs,
+      spawnDetached: async (req) => {
+        spawned.push(req);
+      },
+    });
+
+    await launcher.revealInFinder("C:/repo/src/index.ts");
+    await launcher.openInEditor({ path: "C:/repo", editor: "file-manager" });
+
+    assert.equal(spawned.length, 2);
+    assert.equal(spawned[0]!.command, "explorer.exe");
+    assert.deepEqual(spawned[0]!.args, ["/select,C:\\repo\\src\\index.ts"]);
+    assert.equal(spawned[1]!.command, "explorer.exe");
+    assert.deepEqual(spawned[1]!.args, ["C:\\repo"]);
+
+    const revealed: string[] = [];
+    const opened: string[] = [];
+    const electronLauncher = createExternalLauncher({
+      platform: "win32",
+      getEnv: () => ({ PATH: "C:\\Windows\\System32" }),
+      homeDirectory: "C:\\Users\\jun",
+      fs,
+      showItemInFolder: async (p) => {
+        revealed.push(p);
+      },
+      openPath: async (p) => {
+        opened.push(p);
+        return "";
+      },
+      spawnDetached: async () => {
+        throw new Error("should not spawn when Electron shell callbacks are injected");
+      },
+    });
+    await electronLauncher.revealInFinder("C:/repo/src/index.ts");
+    await electronLauncher.openInEditor({ path: "C:/repo", editor: "file-manager" });
+    assert.deepEqual(revealed, ["C:\\repo\\src\\index.ts"]);
+    assert.deepEqual(opened, ["C:\\repo"]);
+  });
+
+  it("reads Windows SystemRoot and ComSpec case-insensitively on plain-object env copies", async () => {
+    const spawned: SpawnDetachedRequest[] = [];
+    const fs = makeFakeFs({
+      files: [
+        "C:\\Tools\\code.cmd",
+        "C:\\repo\\index.ts",
+      ],
+    });
+    const launcher = createExternalLauncher({
+      platform: "win32",
+      getEnv: () => ({
+        Path: "C:\\Tools",
+        PATHEXT: ".CMD;.EXE",
+        SystemRoot: "D:\\WinCustom",
+      }),
+      homeDirectory: "C:\\Users\\jun",
+      fs,
+      spawnDetached: async (req) => {
+        spawned.push(req);
+      },
+    });
+
+    await launcher.openInEditor({ path: "C:\\repo\\index.ts", editor: "vscode" });
+    assert.equal(spawned.length, 1);
+    assert.equal(spawned[0]!.command, "D:\\WinCustom\\System32\\cmd.exe");
+  });
 });

@@ -1,12 +1,16 @@
 //! Checks a worktree launch before it is accepted.
 //!
 //! Ported from v1 `orchestration-v2/WorktreePreflight.ts:86-212` (`checkWorktreeBase`) with v1's
-//! error wording (`:14-84`). Two deliberate differences, recorded in `docs/PROVENANCE.md`:
+//! error wording (`:14-84`). Deliberate differences, recorded in `docs/PROVENANCE.md`:
 //!
 //! - v1 fetches the base from origin here, before the send is accepted, and fetches it again
 //!   during preparation. That puts a network round trip (minutes on a slow remote) in front of
 //!   acceptance. GOAT 2 accepts first (PRD part5/worktree §3) and only checks here that the base has
 //!   a remote to fetch from; the one fetch happens in preparation, where a failure gets Retry.
+//! - v1 calls any failed `rev-parse --show-toplevel` "not a Git repository". GOAT 2 reads the
+//!   folder first (bounded, [`super::folder_access`]) and reads git's error, so a missing or
+//!   unmounted volume, a permission (macOS privacy) refusal, an I/O error or a stalled volume is
+//!   named as such and can be retried (#4106: an external SSD's `Interrupted system call`).
 //!
 //! A branch an earlier attempt left is accepted when reusing it loses nothing, as v1
 //! (`WorktreePreflight.ts:157-186`); preparation then continues it with `reuse_existing_branch`.
@@ -15,6 +19,9 @@ use std::path::Path;
 
 use super::create::{
     inspect_existing_branch, resolve_worktree_base_remote, unique_commits_problem,
+};
+use super::folder_access::{
+    FolderAccessError, classify_git_failure, git_system_error, probe_folder,
 };
 use super::git::Git;
 
@@ -25,6 +32,14 @@ pub enum PreflightError {
         project_title: String,
         workspace_root: String,
         check_failed: Option<String>,
+    },
+    /// The project folder cannot be read (missing or unmounted, refused, failing or stalled):
+    /// nothing says it is not a repository, and a retry can succeed once it is back (#4106).
+    #[error("{}", problem.describe(&format!("Project \"{project_title}\" ({workspace_root})")))]
+    FolderUnavailable {
+        project_title: String,
+        workspace_root: String,
+        problem: FolderAccessError,
     },
     #[error(
         "Branch \"{branch}\" cannot be created in project \"{project_title}\": branch \"{conflicting_branch}\" exists."
@@ -128,6 +143,16 @@ pub async fn check_worktree_base(
     let cwd = launch.workspace_root;
     let root_str = cwd.to_string_lossy().into_owned();
     let title = launch.project_title.to_string();
+    let unavailable = |problem| PreflightError::FolderUnavailable {
+        project_title: title.clone(),
+        workspace_root: root_str.clone(),
+        problem,
+    };
+    // A folder GOAT cannot read is never called "not a Git repository" (#4106): read it first,
+    // bounded, so a missing, refused, failing or stalled volume is named as such.
+    if let Err(problem) = probe_folder(cwd).await {
+        return Err(unavailable(problem));
+    }
     match git
         .run(
             "worktree.preflight",
@@ -135,6 +160,8 @@ pub async fn check_worktree_base(
             &["rev-parse", "--show-toplevel"],
             super::git::GitOptions {
                 allow_non_zero_exit: true,
+                // git's and the system's messages in English, for classify_git_failure.
+                env: vec![("LC_ALL".to_owned(), "C".to_owned())],
                 ..Default::default()
             },
         )
@@ -144,14 +171,31 @@ pub async fn check_worktree_base(
             if out.success()
                 && super::git::complete("worktree.preflight", cwd, &out).is_ok()
                 && !out.stdout.trim().is_empty() => {}
-        Ok(_) => {
+        Ok(out) => {
+            // git could not read the folder (`Unable to read current working directory:
+            // Interrupted system call` on a stalling external SSD).
+            if !out.success()
+                && let Some(problem) = classify_git_failure(&out.stderr)
+            {
+                return Err(unavailable(problem));
+            }
             return Err(PreflightError::NotRepository {
                 project_title: title,
                 workspace_root: root_str,
-                check_failed: None,
+                // A system error about another file (git's config) means git could not check.
+                check_failed: if out.success() {
+                    None
+                } else {
+                    git_system_error(&out.stderr)
+                },
             });
         }
         Err(e) => {
+            // Git did not start, stalled or timed out: blame the folder only when a second read
+            // of it fails too (it may have gone between the first read and git).
+            if let Err(problem) = probe_folder(cwd).await {
+                return Err(unavailable(problem));
+            }
             return Err(PreflightError::NotRepository {
                 project_title: title,
                 workspace_root: root_str,

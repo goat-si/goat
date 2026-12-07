@@ -12,7 +12,8 @@ use ts_rs::TS;
 use crate::ids::ThreadId;
 
 /// Schema marker of the artifact store (`artifacts.sqlite` `user_version`). Forward-only.
-pub const ARTIFACT_SCHEMA_VERSION: u32 = 1;
+/// 1: P1-A tables; 2: `artifacts.origin` (P1-B).
+pub const ARTIFACT_SCHEMA_VERSION: u32 = 2;
 
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * KIB;
@@ -122,6 +123,19 @@ crate::open_enum! {
 }
 
 crate::open_enum! {
+    /// Where an artifact's text came from (P1-B provenance): written here (`local`), made from
+    /// another artifact (`remixed`, later phases) or copied in from a file (`imported`,
+    /// `artifact.promote`). `artifact.read` names it in its untrusted-content framing.
+    #[derive(Default)]
+    pub enum ArtifactOrigin => ArtifactOriginKnown {
+        #[default]
+        Local => "local",
+        Remixed => "remixed",
+        Imported => "imported",
+    }
+}
+
+crate::open_enum! {
     /// Stable error codes of the artifact store (and later of the `artifact.*` tools).
     pub enum ArtifactErrorCode => ArtifactErrorCodeKnown {
         InvalidRequest => "invalid_request",
@@ -180,6 +194,9 @@ pub struct ArtifactRecord {
     pub latest_version_id: ArtifactVersionId,
     #[serde(default)]
     pub capabilities: ArtifactCapabilities,
+    /// Where its text came from; `local` for records written before P1-B.
+    #[serde(default)]
+    pub origin: ArtifactOrigin,
     #[ts(type = "number")]
     pub created_at_ms: u64,
     #[ts(type = "number")]
@@ -243,17 +260,28 @@ mod tests {
             latest_version: 2,
             latest_version_id: ArtifactVersionId::new(format!("artv_{}", "2".repeat(32))),
             capabilities: ArtifactCapabilities::default(),
+            origin: ArtifactOrigin::Imported,
             created_at_ms: 1,
             updated_at_ms: 2,
         };
         let json = serde_json::to_value(&record).unwrap();
         assert_eq!(json["kind"], "chart_json");
+        assert_eq!(json["origin"], "imported");
         assert_eq!(json["threadId"], "thr_1");
         assert!(json.get("projectId").is_none());
         assert_eq!(json["capabilities"]["offlineSnapshot"], false);
         assert_eq!(
-            serde_json::from_value::<ArtifactRecord>(json).unwrap(),
+            serde_json::from_value::<ArtifactRecord>(json.clone()).unwrap(),
             record
+        );
+        // A record written before P1-B (no origin) reads as local.
+        let mut older = json;
+        older.as_object_mut().unwrap().remove("origin");
+        assert_eq!(
+            serde_json::from_value::<ArtifactRecord>(older)
+                .unwrap()
+                .origin,
+            ArtifactOrigin::Local
         );
 
         let kind: ArtifactKind = serde_json::from_str("\"react\"").unwrap();

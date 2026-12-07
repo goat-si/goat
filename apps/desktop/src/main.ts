@@ -96,7 +96,7 @@ import {
   resolveDesktopHostPort,
 } from "./app/desktopChannel.ts";
 import * as DesktopAppSettings from "./settings/DesktopAppSettings.ts";
-import { DesktopShellEnvironment } from "./shell/DesktopShellEnvironment.ts";
+import { DesktopShellEnvironment, dropSshSessionEnvironment } from "./shell/DesktopShellEnvironment.ts";
 import {
   createExternalLauncher,
   expandHomePath,
@@ -173,6 +173,10 @@ import { MacPasskeyExecutor } from "./passkeys/MacPasskeyExecutor.ts";
 import { PasskeyBridgeServer } from "./passkeys/PasskeyBridgeServer.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+// An app opened over SSH on macOS (`open -a` from an SSH login) still runs in the local GUI session:
+// drop the SSH session variables before anything copies process.env (host env, login-shell probe,
+// helpers), so no child takes this app for an SSH session (goat-si/goat#3710). Logged below.
+const droppedSshSessionNames = dropSshSessionEnvironment(process.env, process.platform);
 const REPO_ROOT = resolve(HERE, "../../..");
 // The build channel is stamped into build-info.json when the app is packaged (scripts/build-dev-app.sh
 // --channel); unpackaged runs and bundles without a stamp are Dev (apps/desktop/src/app/desktopChannel.ts).
@@ -279,6 +283,9 @@ mkdirSync(logsDir, { recursive: true });
 const desktopLog = new RotatingLogFile(join(logsDir, "desktop.log"), { maxFiles: 1 });
 const hostLog = new RotatingLogFile(join(logsDir, "host.log"), { maxFiles: 4 });
 const log = (line: string) => desktopLog.write(`${new Date().toISOString()} ${line}\n`);
+if (droppedSshSessionNames.length > 0) {
+  log(`opened from an SSH session: removed ${droppedSshSessionNames.join(", ")} from this app's environment`);
+}
 
 // No inspector from other processes (owner 2026-11-30): see inspectorGuard.ts.
 {

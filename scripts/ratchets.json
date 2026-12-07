@@ -2,8 +2,12 @@
   "baselineCommit": "8a536f23a4a",
   "ratchets": {
     "rust-file-lines-over-1000": {
-      "max": 300,
+      "max": 250,
       "description": "Production Rust files exceeding 1000 lines"
+    },
+    "rust-file-lines-over-5000": {
+      "max": 21,
+      "description": "Production Rust files exceeding 5000 lines: giant files only get split (PART_HOT W3)"
     },
     "rust-unimplemented-macros": {
       "max": 0,

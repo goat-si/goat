@@ -17,11 +17,29 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import {
+  childSubagentTitle,
+  delegatedTaskSummary,
+  firstLine,
+  mapChildNotificationOutcome,
+  mapChildSubagentStatus,
+  parseChildCompletionWakeHeader,
+  validProviderSlug,
+  type ChildNotificationOutcome,
+  type ParsedChildWakeHeader,
+} from "@goat2/client";
 import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 
+export {
+  firstLine,
+  mapChildNotificationOutcome,
+  mapChildSubagentStatus,
+  parseChildCompletionWakeHeader,
+  type ChildNotificationOutcome,
+  type ParsedChildWakeHeader,
+};
+
 const FALLBACK_EPOCH = DateTime.makeUnsafe("1970-01-01T00:00:00.000Z");
-const SLUG_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
-const CHILD_WAKE_HEADER_RE = /^\[child thread ([^\s\]]+) "(.*)" finished: ([^\]]+)\](?:\r?\n|$)/;
 const MCP_BY_ITEM_RUN_RE = /^mcp:([^:]+):/;
 
 const decodeModel = Schema.decodeUnknownOption(ModelSelection);
@@ -29,7 +47,6 @@ const decodeTurnItem = Schema.decodeUnknownOption(OrchestrationV2TurnItem);
 const decodeSubagent = Schema.decodeUnknownOption(OrchestrationV2Subagent);
 
 export type SubagentStatus = OrchestrationV2Subagent["status"];
-export type ChildNotificationOutcome = "completed" | "failed" | "cancelled";
 
 export interface ChildSubagentDraft {
   readonly seq: number;
@@ -45,12 +62,6 @@ export interface ChildSubagentDraft {
   updatedAt: DateTime.Utc;
 }
 
-export interface ParsedChildWakeHeader {
-  readonly childThreadId: string;
-  readonly title: string;
-  readonly status: string;
-}
-
 const optStr = (v: string | null | undefined): string | undefined => {
   const s = typeof v === "string" ? v.trim() : "";
   return s.length > 0 ? s : undefined;
@@ -58,12 +69,7 @@ const optStr = (v: string | null | undefined): string | undefined => {
 
 const nonBlank = (v: string | null | undefined, fb: string): string => optStr(v) ?? fb;
 
-const slug = (v: string | null | undefined, fb = "unknown"): string => {
-  const s = optStr(v) ?? "";
-  if (s.length > 0 && s.length <= 64 && SLUG_RE.test(s)) return s;
-  const f = optStr(fb) ?? "";
-  return f.length > 0 && f.length <= 64 && SLUG_RE.test(f) ? f : "unknown";
-};
+const slug = (v: string | null | undefined, fb = "unknown"): string => validProviderSlug(v, fb);
 
 const parseDate = (v: string | null | undefined): DateTime.Utc | null => {
   if (v == null) return null;
@@ -82,49 +88,11 @@ export function engineDriverToString(driver: EngineDriver | string | null | unde
   return "unknown";
 }
 
-export function firstLine(text: string, maxLen = 80): string {
-  if (maxLen <= 0) return "";
-  for (const rawLine of text.split(/\r?\n/)) {
-    const normalized = rawLine.trim().replace(/\s+/g, " ");
-    if (normalized.length === 0) continue;
-    if (normalized.length <= maxLen) return normalized;
-    if (maxLen === 1) return "…";
-    return `${normalized.slice(0, maxLen - 1).trimEnd()}…`;
-  }
-  return "";
-}
-
 export function parseRunIdFromByItemId(byItemId: string | null | undefined): string | null {
   if (!byItemId) return null;
   const match = MCP_BY_ITEM_RUN_RE.exec(byItemId);
   const runId = match?.[1]?.trim();
   return runId && runId.length > 0 ? runId : null;
-}
-
-export function parseChildCompletionWakeHeader(
-  text: string,
-  expectedChildThreadId?: string,
-): ParsedChildWakeHeader | null {
-  const match = CHILD_WAKE_HEADER_RE.exec(text);
-  if (!match) return null;
-  const childThreadId = match[1]?.trim() ?? "";
-  const title = match[2]?.trim() ?? "";
-  const status = match[3]?.trim() ?? "";
-  if (!childThreadId || !status) return null;
-  if (expectedChildThreadId && expectedChildThreadId !== childThreadId) return null;
-  return { childThreadId, title, status };
-}
-
-export function mapChildSubagentStatus(status: string): "completed" | "failed" | "interrupted" {
-  if (status === "completed") return "completed";
-  if (status === "failed") return "failed";
-  return "interrupted";
-}
-
-export function mapChildNotificationOutcome(status: string | undefined): ChildNotificationOutcome {
-  if (status === undefined || status === "completed") return "completed";
-  if (status === "failed") return "failed";
-  return "cancelled";
 }
 
 function mapTurnItemStatusToSubagentStatus(status: string): SubagentStatus {
@@ -216,10 +184,7 @@ function resolveChildProvider(
 }
 
 function resolveChildTitle(card: ThreadCard | undefined, task: string): string {
-  const cardTitle = card?.title.trim();
-  if (cardTitle) return cardTitle;
-  const line = firstLine(task, 80);
-  return line || "Subagent";
+  return childSubagentTitle(card?.title, task);
 }
 
 function effectiveChildTimingAndStatus(
@@ -345,12 +310,7 @@ export function buildChildWakeNotificationItem(input: {
     optStr(input.titleFallback) ??
     scopedChildId ??
     "subagent";
-  const summary =
-    outcome === "failed"
-      ? `Delegated task "${title}" failed`
-      : outcome === "cancelled"
-        ? `Delegated task "${title}" stopped`
-        : `Delegated task "${title}" finished`;
+  const summary = delegatedTaskSummary(title, outcome);
   const source =
     scopedChildId !== undefined
       ? { kind: "delegated_task", taskIds: [scopedChildId], childThreadId: scopedChildId }

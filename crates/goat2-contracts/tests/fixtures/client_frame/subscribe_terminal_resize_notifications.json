@@ -1,0 +1,8 @@
+{
+  "cols": 80,
+  "resizeNotifications": true,
+  "rows": 24,
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "subscribe_terminal"
+}
