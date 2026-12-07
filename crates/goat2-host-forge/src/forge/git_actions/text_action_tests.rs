@@ -445,6 +445,40 @@ async fn pr_context_uses_non_origin_remote_base() {
         .unwrap();
     assert!(commits.contains("local-only commit"));
 }
+
+#[tokio::test]
+async fn pr_context_uses_selected_base_remote_not_fork_upstream() {
+    let (dir, cwd) = repo();
+    git(dir.path(), &["init", "--bare", "fork.git"]);
+    git(&cwd, &["remote", "add", "fork", "../fork.git"]);
+    git(&cwd, &["push", "fork", "main:main"]);
+    std::fs::write(cwd.join("base-only"), "base\n").unwrap();
+    git(&cwd, &["add", "base-only"]);
+    git(&cwd, &["commit", "-m", "base-only sentinel"]);
+    git(&cwd, &["push", "origin", "main"]);
+    git(&cwd, &["checkout", "-b", "feature"]);
+    std::fs::write(cwd.join("feature-only"), "feature\n").unwrap();
+    git(&cwd, &["add", "feature-only"]);
+    git(&cwd, &["commit", "-m", "feature-only sentinel"]);
+    git(&cwd, &["push", "-u", "fork", "feature"]);
+    let text = FakeText::new(vec![Ok(json!({"title":"Title","body":"Body"}))]);
+    let mut action = input(cwd);
+    action.action = GitStackedAction::CreatePr;
+    action.pr_base_branch = Some("main".into());
+    run_stacked_action_with_text(&Git::default(), &FakePr::default(), Some(&text), action)
+        .await
+        .unwrap();
+    let prompts = text.prompts.lock().unwrap();
+    let commits = prompts[0]
+        .split("Commits:\n")
+        .nth(1)
+        .unwrap()
+        .split("\n\nDiff stat:")
+        .next()
+        .unwrap();
+    assert!(commits.contains("feature-only sentinel"));
+    assert!(!commits.contains("base-only sentinel"));
+}
 #[tokio::test]
 async fn generation_failure_and_bad_schema_are_pre_mutation_errors() {
     for answer in [

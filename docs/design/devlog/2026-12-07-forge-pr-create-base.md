@@ -30,6 +30,18 @@ but its declared length is 53 (`E0308`). After a temporary count fix in `59a6151
 command passed all 15 selected tests, and `cargo check -p goat2-host --tests` passed. The temporary
 fix was dropped on rebase because the newer integration base already has the corrected count.
 
+Review follow-up: the primary base remote now selects the explicit `gh pr create --repo` target
+and bounds the existing-PR lookup to that repository. Generated context uses the same base remote.
+The picker searches substrings without prefixing the remote, while keeping reads bounded to five
+pages and filtering results to the primary remote.
+
+Before the follow-up, `cargo test -p goat2-host --test forge_wiring
+gh_create_uses_primary_base_repository_in_fork_layout` failed because the fake `gh` rejected a
+missing `--repo`; after the change it passed. `cargo test -p goat2-host-forge
+pr_context_uses_selected_base_remote_not_fork_upstream` failed before the change because the
+prompt included the fork-only base commit, and passed afterward. The nested-branch browser test
+failed before the substring fix and the complete picker browser file passed four tests afterward.
+
 The temporary Playwright spec passed and captured `gh16-base-picker.png` using the Vite demo
 host. Its create dialog was mounted with an in-memory forge fixture after opening a demo PR;
 it is a UI rendering proof, not a live Git integration test.

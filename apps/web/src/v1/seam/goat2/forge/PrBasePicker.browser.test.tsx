@@ -14,13 +14,14 @@ let cleanup = () => {};
 afterEach(() => { cleanup(); installForgePort(null); });
 
 it("lists only base remote branches, excludes the head, and searches", async () => {
-  const listRefs = vi.fn(async (input: { query?: string }) => ({ ok: true, value: {
+  const listRefs = vi.fn(async (input: { query?: string; limit?: number }) => ({ ok: true, value: {
     isRepo: true, hasPrimaryRemote: true, primaryRemote: "upstream", nextCursor: null, totalCount: 3,
-    refs: input.query ? [
+    refs: input.limit !== 1 ? [
       { name: "upstream/main", remoteName: "upstream" },
+      { name: "upstream/team/release", remoteName: "upstream" },
       { name: "upstream/topic", remoteName: "upstream" },
       { name: "origin/wrong", remoteName: "origin" },
-    ].filter((ref) => ref.name.includes(input.query!)) : [],
+    ].filter((ref) => ref.name.includes(input.query ?? "")) : [],
   } }));
   const client = { listRefs } as unknown as HostClient;
   function Example() {
@@ -35,8 +36,25 @@ it("lists only base remote branches, excludes the head, and searches", async () 
   expect(document.querySelector('option[value="wrong"]')).toBeNull();
   await page.getByRole("combobox", { name: "Base branch" }).selectOptions("main");
   expect((document.querySelector("select") as HTMLSelectElement).value).toBe("main");
-  await page.getByPlaceholder("Search base branches").fill("main");
-  await expect.poll(() => listRefs.mock.calls.some(([input]) => input.query === "upstream/main")).toBe(true);
+  await page.getByPlaceholder("Search base branches").fill("release");
+  await expect.element(page.getByRole("option", { name: "team/release" })).toBeInTheDocument();
+  await expect.poll(() => listRefs.mock.calls.some(([input]) => input.query === "release")).toBe(true);
+});
+
+it("searches later bounded pages when another remote appears first", async () => {
+  const listRefs = vi.fn(async (input: { limit?: number; cursor?: number }) => ({ ok: true, value: {
+    isRepo: true, hasPrimaryRemote: true, primaryRemote: "upstream", totalCount: 201,
+    nextCursor: input.limit === 1 || input.cursor === 200 ? null : 200,
+    refs: input.limit === 1 ? [] : input.cursor === 200
+      ? [{ name: "upstream/team/release", remoteName: "upstream" }]
+      : [{ name: "other/release", remoteName: "other" }],
+  } }));
+  const client = { listRefs } as unknown as HostClient;
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+  cleanup = () => { root.unmount(); el.remove(); };
+  root.render(<V1Boundary><PrBasePicker client={client} cwd="/repo" threadId="t1" head="topic" value="" onChange={() => {}} /></V1Boundary>);
+  await expect.element(page.getByRole("option", { name: "team/release" })).toBeInTheDocument();
+  expect(listRefs.mock.calls.some(([input]) => input.cursor === 200)).toBe(true);
 });
 
 it.each([true, false])("sends a base only when the host supports it (%s)", async (supported) => {

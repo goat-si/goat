@@ -3466,6 +3466,14 @@ impl GhCliPrDriver {
                         GitActionError::Unavailable("Could not determine the GitHub host.".into())
                     })?
                     .to_string()
+            } else if let Some(pos) = args.iter().position(|arg| *arg == "--repo") {
+                args.get(pos + 1)
+                    .and_then(|repo| repo.split('/').next())
+                    .filter(|host| !host.is_empty())
+                    .ok_or_else(|| {
+                        GitActionError::Unavailable("Could not determine the GitHub host.".into())
+                    })?
+                    .to_owned()
             } else {
                 let remote = Git::default().stdout("forge.action_origin", cwd, &["config", "--local", "--get", "remote.origin.url"]).await.map_err(|_| GitActionError::Unavailable("Could not determine the GitHub host for the selected account. Check the repository origin.".into()))?;
                 parse_origin(&remote).map(|(host, _)| host).ok_or_else(|| GitActionError::Unavailable("Could not determine the GitHub host for the selected account. Check the repository origin.".into()))?
@@ -3591,35 +3599,54 @@ impl GhCliPrDriver {
             stderr: err_bytes,
         })
     }
+    async fn github_repository_for_remote(
+        &self,
+        cwd: &Path,
+        remote: &str,
+    ) -> Result<String, GitActionError> {
+        let key = format!("remote.{remote}.url");
+        let url = Git::default()
+            .stdout("forge.base_remote_url", cwd, &["config", "--get", &key])
+            .await
+            .map_err(|_| {
+                GitActionError::Precondition("Could not resolve the PR base remote.".into())
+            })?;
+        let (host, repository) = parse_origin(&url).ok_or_else(|| {
+            GitActionError::Precondition(
+                "The PR base remote is not a supported GitHub repository URL.".into(),
+            )
+        })?;
+        Ok(format!("{host}/{repository}"))
+    }
+
     async fn list_open_prs(
         &self,
         cwd: &Path,
         head_branch: &str,
         limit: &str,
+        repository: Option<&str>,
     ) -> Result<Vec<PullRequestSummary>, GitActionError> {
         if head_branch.is_empty() || head_branch.starts_with('-') {
             return Err(GitActionError::InvalidRequest(
                 "Invalid head branch name.".to_owned(),
             ));
         }
-        let stdout = self
-            .run_gh(
-                cwd,
-                &[
-                    "pr",
-                    "list",
-                    "--head",
-                    head_branch,
-                    "--state",
-                    "open",
-                    "--limit",
-                    limit,
-                    "--json",
-                    "number,title,url,state,isDraft,headRefName,baseRefName,updatedAt,mergedAt,closedAt",
-                ],
-                None,
-            )
-            .await?;
+        let mut args = vec![
+            "pr",
+            "list",
+            "--head",
+            head_branch,
+            "--state",
+            "open",
+            "--limit",
+            limit,
+            "--json",
+            "number,title,url,state,isDraft,headRefName,baseRefName,updatedAt,mergedAt,closedAt",
+        ];
+        if let Some(repository) = repository {
+            args.extend(["--repo", repository]);
+        }
+        let stdout = self.run_gh(cwd, &args, None).await?;
         let list: Vec<GhPrJson> = serde_json::from_str(&stdout).map_err(|_| {
             GitActionError::ForgeFailed("Failed to parse forge pull request response.".to_owned())
         })?;
@@ -3806,7 +3833,21 @@ impl ForgePrDriver for GhCliPrDriver {
         head_branch: &str,
     ) -> Result<Option<PullRequestSummary>, GitActionError> {
         Ok(self
-            .list_open_prs(cwd, head_branch, "1")
+            .list_open_prs(cwd, head_branch, "1", None)
+            .await?
+            .into_iter()
+            .next())
+    }
+
+    async fn find_open_pr_for_base(
+        &self,
+        cwd: &Path,
+        head_branch: &str,
+        base_remote: &str,
+    ) -> Result<Option<PullRequestSummary>, GitActionError> {
+        let repository = self.github_repository_for_remote(cwd, base_remote).await?;
+        Ok(self
+            .list_open_prs(cwd, head_branch, "1", Some(&repository))
             .await?
             .into_iter()
             .next())
@@ -3817,7 +3858,7 @@ impl ForgePrDriver for GhCliPrDriver {
         cwd: &Path,
         head_branch: &str,
     ) -> Result<Vec<PullRequestSummary>, GitActionError> {
-        self.list_open_prs(cwd, head_branch, GH_DISCOVER_OPEN_PRS_LIMIT)
+        self.list_open_prs(cwd, head_branch, GH_DISCOVER_OPEN_PRS_LIMIT, None)
             .await
     }
 
@@ -3826,9 +3867,14 @@ impl ForgePrDriver for GhCliPrDriver {
         cwd: &Path,
         input: CreatePrInput,
     ) -> Result<PullRequestSummary, GitActionError> {
+        let repository = self
+            .github_repository_for_remote(cwd, &input.base_remote)
+            .await?;
         let mut args = vec![
             "pr",
             "create",
+            "--repo",
+            repository.as_str(),
             "--base",
             input.base_branch.as_str(),
             "--head",
@@ -3842,7 +3888,10 @@ impl ForgePrDriver for GhCliPrDriver {
             args.push("--draft");
         }
         let stdout = self.run_gh(cwd, &args, Some(input.body.as_str())).await?;
-        if let Ok(Some(found)) = self.find_open_pr(cwd, &input.head_branch).await {
+        if let Ok(Some(found)) = self
+            .find_open_pr_for_base(cwd, &input.head_branch, &input.base_remote)
+            .await
+        {
             return Ok(found);
         }
         let url_line = stdout

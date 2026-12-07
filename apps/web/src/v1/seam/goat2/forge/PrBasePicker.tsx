@@ -20,11 +20,18 @@ export function PrBasePicker({ client, cwd, threadId, head, value, onChange }: {
       const initial = await client.listRefs({ ...scope, refKind: "remote", limit: 1, includeMatchingRemoteRefs: true });
       if (!initial.ok || !initial.value.primaryRemote) throw new Error("Remote unavailable");
       const remote = initial.value.primaryRemote;
-      const result = await client.listRefs({ ...scope, refKind: "remote", limit: 200, includeMatchingRemoteRefs: true, query: `${remote}/${query.trim()}` });
-      if (!result.ok) throw new Error("Branches unavailable");
       const prefix = `${remote}/`;
-      const names = result.value.refs.filter((ref) => ref.remoteName === remote && ref.name.startsWith(prefix))
-        .map((ref) => ref.name.slice(prefix.length)).filter((name) => name !== head);
+      const names: string[] = [];
+      let cursor: number | undefined;
+      for (let page = 0; page < 5; page++) {
+        const term = query.trim();
+        const result = await client.listRefs({ ...scope, refKind: "remote", limit: 200, includeMatchingRemoteRefs: true, ...(term ? { query: term } : {}), ...(cursor !== undefined ? { cursor } : {}) });
+        if (!result.ok) throw new Error("Branches unavailable");
+        names.push(...result.value.refs.filter((ref) => ref.remoteName === remote && ref.name.startsWith(prefix))
+          .map((ref) => ref.name.slice(prefix.length)).filter((name) => name !== head));
+        if (result.value.nextCursor === null) break;
+        cursor = result.value.nextCursor;
+      }
       if (!cancelled) { setBranches(names); setError(false); }
     })().catch(() => { if (!cancelled) { setBranches([]); setError(true); } });
     return () => { cancelled = true; };

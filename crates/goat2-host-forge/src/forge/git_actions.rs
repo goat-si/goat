@@ -70,6 +70,8 @@ const PUSH_TIMEOUT: Duration = Duration::from_secs(180);
 pub struct CreatePrInput {
     pub head_branch: String,
     pub base_branch: String,
+    /// The remote whose tracking ref was used to validate the base.
+    pub base_remote: String,
     pub title: String,
     pub body: String,
     pub draft: bool,
@@ -130,6 +132,16 @@ pub trait ForgePrDriver: Send + Sync + 'static {
         cwd: &Path,
         head_branch: &str,
     ) -> Result<Option<PullRequestSummary>, GitActionError>;
+
+    /// Find an existing PR in the repository designated by the base remote.
+    async fn find_open_pr_for_base(
+        &self,
+        cwd: &Path,
+        head_branch: &str,
+        _base_remote: &str,
+    ) -> Result<Option<PullRequestSummary>, GitActionError> {
+        self.find_open_pr(cwd, head_branch).await
+    }
 
     /// Discover all open pull requests whose head branch matches `head_branch` (for example,
     /// stacked PRs targeting different bases or multiple open PRs on the same branch).
@@ -1042,15 +1054,15 @@ pub async fn run_stacked_action_with_text_options(
                     .to_owned(),
             )));
         }
+        let remote = resolve_primary_remote(git, &repo_root)
+            .await
+            .map_err(GitActionFailure::pre_mutation)?
+            .ok_or_else(|| {
+                GitActionFailure::pre_mutation(GitActionError::Precondition(
+                    "Cannot create a pull request without a git remote.".to_owned(),
+                ))
+            })?;
         if input.pr_base_branch.is_some() {
-            let remote = resolve_primary_remote(git, &repo_root)
-                .await
-                .map_err(GitActionFailure::pre_mutation)?
-                .ok_or_else(|| {
-                    GitActionFailure::pre_mutation(GitActionError::Precondition(
-                        "Cannot verify the base branch without a git remote.".to_owned(),
-                    ))
-                })?;
             let remote_ref = format!("refs/remotes/{remote}/{base_branch}");
             let result = git
                 .run(
@@ -1077,7 +1089,7 @@ pub async fn run_stacked_action_with_text_options(
             .check_ready(&repo_root)
             .await
             .map_err(GitActionFailure::pre_mutation)?;
-        Some(base_branch)
+        Some((base_branch, remote))
     } else {
         None
     };
@@ -1582,7 +1594,12 @@ pub async fn run_stacked_action_with_text_options(
             ));
         }
 
-        let existing = match pr_driver.find_open_pr(&repo_root, &branch).await {
+        let (base_branch, base_remote) =
+            resolved_pr_base.expect("PR base resolved before mutation");
+        let existing = match pr_driver
+            .find_open_pr_for_base(&repo_root, &branch, &base_remote)
+            .await
+        {
             Ok(v) => v,
             Err(err) => {
                 pr_step.status = GitPrStepStatus::Unknown("failed".to_owned());
@@ -1607,7 +1624,6 @@ pub async fn run_stacked_action_with_text_options(
                 summary: Some(existing),
             };
         } else {
-            let base_branch = resolved_pr_base.unwrap_or_else(|| "main".to_owned());
             // v1 GitManager.ts:2022-2048 @ 064e2b2814d: use range and template
             // context when writing a new change request; generation errors propagate.
             let generated_pr = if let Some(generator) =
@@ -1617,32 +1633,9 @@ pub async fn run_stacked_action_with_text_options(
                     phase: GitActionProgressPhase::Pr,
                     label: "Generating PR content...".to_owned(),
                 });
-                // v1 GitManager.ts:1758-1769 @ 064e2b2814d: use the remote-tracking
-                // base for the branch's remote, falling back to the primary remote.
-                let branch_remote =
-                    read_config_value(git, &repo_root, &format!("branch.{branch}.remote"))
-                        .await
-                        .filter(|remote| remote != ".");
-                let remote = match branch_remote {
-                    Some(remote) => Some(remote),
-                    None => match resolve_primary_remote(git, &repo_root).await {
-                        Ok(remote) => remote,
-                        Err(err) => {
-                            pr_step.status = GitPrStepStatus::Unknown("failed".to_owned());
-                            return Err(fail(
-                                err,
-                                mutated,
-                                &branch_step,
-                                &commit_step,
-                                &push_step,
-                                &pr_step,
-                            ));
-                        }
-                    },
-                };
-                let remote_base =
-                    remote.map(|remote| format!("refs/remotes/{remote}/{base_branch}"));
-                let candidate = remote_base.as_deref().unwrap_or(&base_branch);
+                // Use the same remote for validation, generated context, and the forge target.
+                let remote_base = format!("refs/remotes/{base_remote}/{base_branch}");
+                let candidate = remote_base.as_str();
                 let exists = git
                     .run(
                         "git_actions.pr_base_ref",
@@ -1777,6 +1770,7 @@ pub async fn run_stacked_action_with_text_options(
                     CreatePrInput {
                         head_branch: branch.clone(),
                         base_branch: base_branch.clone(),
+                        base_remote: base_remote.clone(),
                         title: title.clone(),
                         body,
                         draft: input.pr_draft,
