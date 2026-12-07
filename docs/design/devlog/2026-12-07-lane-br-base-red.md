@@ -28,6 +28,7 @@ loosened to hide a product regression, and a thread that loads older pages as it
 - Telemetry: measure `pointerenter` -> popover with the 400 ms budget unchanged (coordinator: keep only the delta).
 - Timeline: until LegendList reports `onLoad`, the lifted MessagesTimeline holds back older entries prepended before
   the one it opened with; after load, `maintainVisibleContentPosition` keeps position (it already did for later pages).
+  A LegendList that unmounts (empty state) resets the hold, so a list that mounts again holds again (light check P2).
   Patching the library's initial-scroll session was rejected: the race is inside its watchdog retry, and the public
   state does not expose the session.
 - People hit this when the requests dock (`useDock` missing items) or the Inbox decision detail reads older pages as a

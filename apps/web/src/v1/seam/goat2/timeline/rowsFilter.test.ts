@@ -194,6 +194,7 @@ function withoutAdaptation(source: string): string {
   );
 `, "");
   s = cut(s, "  const handleListLoad = () => {\n", "  const [findListReady, setFindListReady] = useState(false);\n  const handleListLoad = () => {\n");
+  s = cut(s, "      // A list that mounts again opens again: hold older entries until it loads (openingFirstEntryId).\n      setFindListReady(false);\n      setOpeningFirstEntryId(null);\n", "");
   return s;
 }
 

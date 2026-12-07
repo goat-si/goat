@@ -1292,6 +1292,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
       viewport?.dispose();
       if (viewportRef.current === viewport) viewportRef.current = null;
       setTimelineViewport((current) => (current === viewport ? null : current));
+      // A list that mounts again opens again: hold older entries until it loads (openingFirstEntryId).
+      setFindListReady(false);
+      setOpeningFirstEntryId(null);
       // Refresh frames only read the list; disclosure frames still run so the
       // settle flag clears.
       cancelContentOverflowFrame();
