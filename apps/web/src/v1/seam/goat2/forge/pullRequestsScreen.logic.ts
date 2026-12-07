@@ -227,7 +227,7 @@ export function readSummaryOptionalFields(summary: PullRequestSummary): PullRequ
         parsed.push({ name: item.name.trim(), color });
       }
     }
-    if (parsed.length > 0) labels = parsed;
+    labels = parsed;
   }
   return {
     ...(bodyExcerpt ? { bodyExcerpt } : {}),

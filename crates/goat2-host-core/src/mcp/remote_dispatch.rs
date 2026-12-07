@@ -1630,6 +1630,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_remote_settings: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_ADD_PROJECT] (lane RP).
     supports_ui_remote_add_project: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_SETUP].
+    supports_ui_remote_provider_setup: bool,
     supports_ui_mark_read: bool,
     supports_ui_attachments: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_THREAD_COMMANDS].
@@ -1655,6 +1657,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_merge_receipts: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_SYNC].
     supports_opencodex_child_sync: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_REPORT].
+    supports_fleet_update_report: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_WAIT_REPLY].
     supports_wait_reply: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_ATTACHMENTS].
@@ -1953,6 +1957,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_SYNC),
+        supports_fleet_update_report: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_REPORT),
         supports_ui_new_thread_options,
         supports_ui_list_refs,
         supports_ui_thread_control,
@@ -1968,6 +1977,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_ADD_PROJECT),
+        supports_ui_remote_provider_setup: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_SETUP),
         supports_ui_mark_read,
         supports_ui_attachments,
         supports_ui_thread_commands,
@@ -7485,6 +7499,28 @@ async fn handle_peer_rpc_body(
                 }
             }
         }
+        PeerRpcBody::FleetUpdateReport { include_runtimes } => {
+            // Another machine's Update dialog reads this machine's updates (#4264): full peers only (checked again
+            // here for callers without the stream gate).
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteUpdate)) {
+                return PeerRpcResponse::from_surface(
+                    req_id,
+                    SurfaceResult::err(
+                        ErrorCode::PermissionDenied,
+                        "not_allowed",
+                        "Only a full peer may read this machine's updates",
+                        false,
+                    ),
+                );
+            }
+            let report = host.fleet_updater().member_report(include_runtimes).await;
+            match serde_json::to_value(&report) {
+                Ok(value) => SurfaceResult::ok(value),
+                Err(err) => {
+                    SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false)
+                }
+            }
+        }
         PeerRpcBody::UiAttachmentOffer {
             thread_id,
             source_id,
@@ -8448,6 +8484,64 @@ pub(crate) async fn opencodex_child_sync_rpc(
     }
 }
 
+/// Asks one Pen member (by its device id) for its own update report (#4264), within `wait` from dial to answer.
+pub(crate) async fn fleet_update_report_rpc(
+    host: &Host,
+    device_id: &str,
+    include_runtimes: bool,
+    wait: Duration,
+    relayed: bool,
+) -> goat2_host_service::service::fleet_member::MemberReport {
+    use goat2_host_service::service::fleet_member::MemberReport;
+    let one_line = goat2_host_service::service::opencodex_child_sync::one_line;
+    let ask = async {
+        let mut client =
+            match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, device_id).await {
+                Ok(client) => client,
+                Err(SurfaceResult::Error { error }) => {
+                    return MemberReport::Unreachable(one_line(&error.message));
+                }
+                Err(_) => {
+                    return MemberReport::Unreachable("no answer to the handshake".to_owned());
+                }
+            };
+        if client.peer_device_id != device_id {
+            return MemberReport::Unreachable("the machine's identity changed".to_owned());
+        }
+        if !client.supports_fleet_update_report {
+            return MemberReport::TooOld;
+        }
+        client.deadline = client.deadline.max(tokio::time::Instant::now() + wait);
+        match send_peer_rpc(client, PeerRpcBody::FleetUpdateReport { include_runtimes }).await {
+            Ok((response, _, _)) if response.ok => match response
+                .value
+                .map(serde_json::from_value::<goat2_contracts::FleetUpdateCheckResult>)
+            {
+                Some(Ok(report)) => MemberReport::Answered(report),
+                _ => MemberReport::Unreachable(
+                    "it answered something this machine cannot read".to_owned(),
+                ),
+            },
+            Ok((response, _, _)) => MemberReport::Unreachable(one_line(&format!(
+                "it refused: {}",
+                response
+                    .error
+                    .map_or_else(|| "no reason".to_owned(), |e| e.message)
+            ))),
+            Err(SurfaceResult::Error { error }) if error.code == ErrorCode::Timeout => {
+                MemberReport::NoAnswer { relayed }
+            }
+            Err(SurfaceResult::Error { error }) => {
+                MemberReport::Unreachable(one_line(&error.message))
+            }
+            Err(_) => MemberReport::Unreachable("the answer was lost".to_owned()),
+        }
+    };
+    tokio::time::timeout(wait, ask)
+        .await
+        .unwrap_or(MemberReport::NoAnswer { relayed })
+}
+
 /// GOAT 1 #3148 (P1-03.4): a phone's command is checked when its frame arrives, but a write to another machine leaves
 /// only after the peer dial (and an upload) that take time. Read the caller's authority again right before the request
 /// goes out; a phone removed (or whose Pen session ended) meanwhile sends nothing. Outside a phone's command it always
@@ -9362,6 +9456,7 @@ pub(crate) async fn ui_remote_settings(
     mut frame: goat2_contracts::ClientFrame,
 ) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
     let mutating = crate::ws::remote_settings::is_mutating_settings_frame(&frame);
+    let provider_setup = goat2_host_peer::remote_settings::is_provider_setup_frame(&frame);
     if !crate::ws::remote_settings::clear_settings_machine(&mut frame) {
         return Err(crate::api::command_error(
             crate::api::Reason::InvalidRequest,
@@ -9375,6 +9470,7 @@ pub(crate) async fn ui_remote_settings(
             frame: Box::new(frame),
         },
         mutating,
+        provider_setup,
     )
     .await
 }
@@ -9522,6 +9618,7 @@ pub(crate) async fn ui_remote_patch_provider_instance(
             code_mode,
         },
         true,
+        false,
     )
     .await
 }
@@ -9531,6 +9628,7 @@ async fn ui_remote_settings_rpc(
     machine: &MachineRef,
     body: PeerRpcBody,
     mutating: bool,
+    provider_setup: bool,
 ) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
     let label = if machine.name.trim().is_empty() {
         machine.node_id.as_str()
@@ -9571,7 +9669,9 @@ async fn ui_remote_settings_rpc(
             "The remote machine identity changed",
         ));
     }
-    if !client.supports_ui_remote_settings {
+    if !client.supports_ui_remote_settings
+        || (provider_setup && !client.supports_ui_remote_provider_setup)
+    {
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
         return Err(goat2_contracts::CommandError {
             code: ErrorCode::FailedPrecondition,

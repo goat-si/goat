@@ -875,6 +875,8 @@ async fn checkout_worktree(
                 home: crate::worktree::home_path::host_home(),
                 submodules: None,
                 skip_setup_hook: true,
+                gate_post_checkout_hook:
+                    crate::worktree::setup_script::worktree_hook_digest_enforcement_env_opted_in(),
                 reuse_existing_branch: false,
                 adopt_existing_checkout: false,
                 carry_snapshot: None,

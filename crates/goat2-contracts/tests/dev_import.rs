@@ -92,6 +92,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         remote_merge_and_receipts: false,
         soft_delete_receipts: None,
         remote_settings: false,
+        remote_provider_setup: false,
         keybindings: false,
         storage_measure: false,
         keep_awake_while_agents_work: false,

@@ -134,6 +134,14 @@ pub enum PeerRpcBody {
     OpencodexChildSync {
         link_id: String,
     },
+    /// Another machine's Update dialog asks this machine for its own update check
+    /// ([crate::peer::MESH_CAP_FLEET_UPDATE_REPORT], #4264). Read-only; needs
+    /// [crate::peer::PeerCapability::RemoteUpdate] (full peers only). The answer is a
+    /// [goat2_contracts::FleetUpdateCheckResult] of this machine (rows keyed `local`), `checkingMore` while its
+    /// runtime probe still runs.
+    FleetUpdateReport {
+        include_runtimes: bool,
+    },
     /// A person's attachment for one of the receiving host's threads ([crate::peer::MESH_CAP_UI_ATTACHMENTS]):
     /// the receiver makes (or finds) its own upload for these bytes and answers
     /// [UiAttachmentOffered]. Needs the same peer capability as [PeerRpcBody::UiThreadControl].
@@ -441,6 +449,7 @@ impl PeerRpcBody {
             | Self::UiProjects { .. }
             | Self::UiPatchProviderInstance { .. }
             | Self::OpencodexChildSync { .. }
+            | Self::FleetUpdateReport { .. }
             | Self::UiAttachmentOffer { .. }
             | Self::UiAttachmentChunk { .. }
             | Self::UiAssetOpen { .. }
@@ -1058,6 +1067,7 @@ mod tests {
             json!({"op":"wait_thread", "callerThreadId":"a", "args": {"threadId":"b", "returnReply": true}}),
             json!({"op":"ui_new_thread_options"}),
             json!({"op":"opencodex_child_sync", "linkId":"l"}),
+            json!({"op":"fleet_update_report", "includeRuntimes": true}),
         ] {
             assert!(!body(read.clone()).is_agent_write(), "{read}");
         }

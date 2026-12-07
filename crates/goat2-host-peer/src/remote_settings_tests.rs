@@ -47,6 +47,15 @@ fn deserialize_ui_settings_accepts_allowlisted_frames() {
             "instanceId": "codex",
             "refreshModels": true
         }),
+        json!({ "type": "provider_install_start", "reqId": "r5", "clientRequestId": "c5", "instanceId": "codex" }),
+        json!({
+            "type": "provider_install_cancel",
+            "reqId": "r6",
+            "clientRequestId": "c6",
+            "instanceId": "codex",
+            "operationId": "op-1"
+        }),
+        json!({ "type": "provider_auth_logout", "reqId": "r7", "clientRequestId": "c7", "instanceId": "codex" }),
     ];
     for raw in valid_frames {
         let parsed: SettingsEnvelope = serde_json::from_value(json!({ "frame": raw }))
@@ -62,7 +71,17 @@ fn deserialize_ui_settings_rejects_disallowed_frames() {
         json!({ "type": "send_input", "reqId": "r", "clientRequestId": "c", "threadId": "t1", "text": "hi" }),
         json!({ "type": "delete_thread", "reqId": "r", "clientRequestId": "c", "threadId": "t1" }),
         json!({ "type": "provider_auth_start", "reqId": "r", "clientRequestId": "c", "instanceId": "codex" }),
-        json!({ "type": "provider_install_start", "reqId": "r", "clientRequestId": "c", "instanceId": "codex" }),
+        // Sign-in answers can carry an API key: they never cross Pen 2.
+        json!({
+            "type": "provider_auth_respond",
+            "reqId": "r",
+            "clientRequestId": "c",
+            "instanceId": "codex",
+            "flowId": "f",
+            "interactionId": "i",
+            "response": { "type": "credentials", "values": { "apiKey": "sk-x" } }
+        }),
+        json!({ "type": "search_acp_registry", "reqId": "r", "clientRequestId": "c", "query": "ki" }),
         json!({ "type": "create_secret", "reqId": "r", "clientRequestId": "c", "name": "k", "value": "v" }),
         json!({ "type": "workspace_read_file", "reqId": "r", "clientRequestId": "c", "cwd": "/repo", "relativePath": "a", "threadId": "t1" }),
         json!("not-an-object"),
@@ -132,6 +151,32 @@ fn mutating_classification_and_clear_machine_work() {
     }))
     .unwrap();
     assert!(!is_mutating_settings_frame(&sub));
+}
+
+#[test]
+fn provider_setup_frames_target_a_machine_mutate_and_need_their_capability() {
+    for raw in [
+        json!({ "type": "provider_install_start", "reqId": "r", "clientRequestId": "c", "instanceId": "codex" }),
+        json!({ "type": "provider_install_cancel", "reqId": "r", "clientRequestId": "c", "instanceId": "codex", "operationId": "op-1" }),
+        json!({ "type": "provider_auth_logout", "reqId": "r", "clientRequestId": "c", "instanceId": "codex" }),
+    ] {
+        let mut with_machine = raw.clone();
+        with_machine["machine"] = json!({ "nodeId": "dev-b", "name": "Mac Studio" });
+        let mut frame: ClientFrame = serde_json::from_value(with_machine).unwrap();
+        assert!(is_provider_setup_frame(&frame), "{raw}");
+        assert!(is_mutating_settings_frame(&frame), "{raw}");
+        assert_eq!(settings_machine(&frame).unwrap().node_id, "dev-b");
+        assert!(clear_settings_machine(&mut frame));
+        assert!(settings_machine(&frame).is_none());
+    }
+    let update: ClientFrame = serde_json::from_value(json!({
+        "type": "update_settings", "reqId": "r", "clientRequestId": "c", "computerUseEnabled": true
+    }))
+    .unwrap();
+    assert!(!is_provider_setup_frame(&update));
+    assert!(
+        crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_UI_REMOTE_PROVIDER_SETUP)
+    );
 }
 
 #[test]

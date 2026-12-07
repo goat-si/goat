@@ -64,7 +64,7 @@ Baseline: origin/goat2 `102a48ff14` (2026-12-07).
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
 | `goat2_p0_remote_add_project` | lane RP | slice 1 | landed #4208 `2fa25e783e`, fix-forward #4211 `766c8ed7d4` (2026-12-07) |
-| `goat2_p0_remote_add_project_s2` | lane RP | slice 2: host peer path + web routing | PR #4228, READY for lane F's train (owner stop on merging, 2026-12-07); terra xhigh r1 REQUEST_CHANGES (P1 fixed red-first), r2 APPROVE @ `e0adc8d037`, r2 P2s fixed |
+| `goat2_p0_remote_add_project_s2` | lane RP | slice 2: host peer path + web routing | landed #4228 `5b45bd1fd1` (2026-12-07); terra xhigh r1 REQUEST_CHANGES (P1 fixed red-first), r2 APPROVE @ `e0adc8d037`, r2 P2s fixed |
 
 ## Verification Proofs
 
@@ -94,7 +94,17 @@ the earlier head); P2 an add with an unknown outcome keeps and replays its reque
 contracts / host-peer / host-core / host-ws phone / `remote_ui_thread_start` tests, typecheck, ratchets, v1-lift, e2e and
 screen tests green.
 
-NOT RUN: `cargo test --workspace`; the post-merge Linux run on lidge (after landing); a real two-machine desktop run.
+Landing (2026-12-07): goat2 merged into the branch once, no rebase. A later merge push mangled the generated
+`MachineNewThreadOptions.ts` and `HostFrame.schema.json`; `8698d21f7f` regenerated them. Fast CI on `8698d21f7f`: green except
+the ratchet `rust-file-lines-over-1000` 251/250, which goat2 itself was red on at `30c5532dcf` (this change adds no Rust file over
+1000 lines). Squash `5b45bd1fd1`.
+
+Post-merge Linux run (lidge, `5b45bd1fd1`, observed by the lidge worker): `cargo build -p goat2-screen-cell` pass;
+`cargo test -p 'goat2-host*' --no-fail-fast` 7034 passed, 1 failed, 22 ignored. The one failure is
+`goat2-host-mcp` `mcp::tests::registry_schema_fields_match_structs` (`origin.report` attachments, deterministic 3/3), a goat2 base
+red this change does not touch, fixed by `9aa117b9755` (#4328). `cargo test -p goat2-contracts -p goat2-host-peer`: 699 passed.
+
+NOT RUN: `cargo test --workspace`; a real two-machine desktop run.
 
 ## Open Gaps
 

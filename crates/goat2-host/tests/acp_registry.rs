@@ -1057,6 +1057,7 @@ fn logout(instance: &str) -> ClientFrame {
         req_id: "r".into(),
         client_request_id: key(),
         instance_id: instance.into(),
+        machine: None,
     }
 }
 

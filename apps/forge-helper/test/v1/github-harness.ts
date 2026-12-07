@@ -18,7 +18,7 @@ export const key = { cwd: "/synthetic", host: "github.com", repository: "acme/we
 export const signal = () => new AbortController().signal;
 export const credential = (value: string, account = "account"): CredentialSnapshot => ({ provider: "github", origin: "https://github.com", account, sourceFingerprint: "stable-fingerprint", value });
 
-const node = (title = "Pull request 7") => ({
+export const node = (title = "Pull request 7") => ({
   number: 7, title, url: "https://github.com/acme/web/pull/7", state: "OPEN", isDraft: false,
   mergeable: "MERGEABLE", reviewDecision: null, additions: 12, deletions: 3, changedFiles: 2,
   updatedAt: "2026-07-02T00:00:00Z", mergedAt: null, closedAt: null,

@@ -16,6 +16,23 @@ fn detail_assignees_are_additive_and_round_trip() {
 }
 
 #[test]
+fn summary_label_requires_nullable_valid_color() {
+    use goat2_contracts::PullRequestSummaryLabel;
+    let schema = goat2_contracts::codegen::schema_value::<PullRequestSummaryLabel>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    for value in [
+        json!({"name":"release", "color":null}),
+        json!({"name":"bug", "color":"aabbcc"}),
+    ] {
+        assert!(validator.is_valid(&value), "{value}");
+        assert!(serde_json::from_value::<PullRequestSummaryLabel>(value).is_ok());
+    }
+    assert!(!validator.is_valid(&json!({"name":"release"})));
+    assert!(!validator.is_valid(&json!({"name":"bug", "color":"bad"})));
+    assert!(serde_json::from_value::<PullRequestSummaryLabel>(json!({"name":"release"})).is_err());
+}
+
+#[test]
 fn merge_queue_removal_roundtrip() {
     let value = json!({"summary":{"host":"github.com","repository":"a/b","number":1,"url":"https://github.com/a/b/pull/1","state":"open","title":"x","headBranch":"x","baseBranch":"main","isDraft":false,"updatedAt":null,"syncedAt":"now"},"mergeQueueRemoval":{"id":"event-1","removedAt":"2026-01-01T00:00:00Z","reason":"failed"}});
     let detail: goat2_contracts::PullRequestDetail = serde_json::from_value(value.clone()).unwrap();

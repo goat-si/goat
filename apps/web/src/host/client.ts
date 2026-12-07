@@ -544,11 +544,19 @@ export class HostClient {
     "set_provider_instance",
     "delete_provider_instance",
   ]);
+  /** Provider setup for another machine: sent only when the host says it forwards these (host_status
+   * remoteProviderSetup). An older host drops the unknown machine and would install or sign out on itself. */
+  private static readonly REMOTE_PROVIDER_SETUP_COMMAND_TYPES = new Set<string>([
+    "provider_install_start",
+    "provider_install_cancel",
+    "provider_auth_logout",
+  ]);
   private remotePanels = false;
   private remotePanelsSupported: boolean | null = null;
   private vcsLiveStatusSupported: boolean | null = null;
   private remoteSettings = false;
   private remoteSettingsSupported: boolean | null = null;
+  private remoteProviderSetup = false;
   private remoteThreadContextSupported: boolean | null = null;
   /** S5c-C1b host_status.botModelPolicy: one-reply overrides, approved fallbacks, actualExecution; null before a status. */
   private botModelPolicySupported: boolean | null = null;
@@ -745,6 +753,7 @@ export class HostClient {
             ? false
             : null;
       this.remoteSettings = this.remoteSettingsSupported === true;
+      this.remoteProviderSetup = event === "status" && typed?.remoteProviderSetup === true;
       if (this.remoteSettingsSupported !== prevRemoteSettingsSupported && this.snapshot.connection === "open") {
         this.remoteSettingsFeeds.onCapabilityChanged();
       }
@@ -2110,6 +2119,10 @@ export class HostClient {
   }
 
   private remoteSettingsCapabilityBlock(body: CommandBody): CommandError | null {
+    if (HostClient.REMOTE_PROVIDER_SETUP_COMMAND_TYPES.has(body.type)) {
+      const target = (body as { machine?: MachineRef }).machine;
+      return target && !this.remoteProviderSetup ? remoteSettingsOutdatedError(target) : null;
+    }
     if (this.remoteSettings) return null;
     const machine = (body as { machine?: MachineRef }).machine;
     if (!machine) return null;

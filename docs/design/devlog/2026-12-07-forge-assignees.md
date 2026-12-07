@@ -64,3 +64,5 @@ Observed after merging `9dcf43445848201ef7d66aaeab68b451f123865a`: `cargo check 
 ## Dismiss-review integration
 
 Merged upstream `80fddd10c978145a4c195483fa505d32c2a922fd` into the open PR branch, retaining assignees alongside review dismissal. Verification follows the subsequent upstream integration.
+
+Merged the subsequent summary-label tip `10ac3e1364c8f23533e8456080c2f8681c98bd1a`. Corrected the combined mesh capability array count and exposed the shared test fixture used by the incoming label test. Observed: focused helper tests (66 and 21), browser tests (16), `pnpm -r --workspace-concurrency=1 typecheck`, `pnpm check:ratchets`, `cargo fmt --check`, `python3 scripts/v1-lift.py --check`, `cargo check -p goat2-host --tests`, two-crate Clippy with warnings denied, and contract PR/round-trip tests (9 and 43) passed on the resolved tree.

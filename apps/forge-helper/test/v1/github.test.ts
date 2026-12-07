@@ -8,7 +8,7 @@ import { toPullRequestActivityPage, toPullRequestCore } from "../../v1/packages/
 import { completeReviewThreadTails, makeGitHubAdapter, parseCheckRunPage } from "../../src/drivers/github.ts";
 import { createServer } from "../../src/server.ts";
 import { isDetail } from "../../src/validation.ts";
-import { credential, harness, key, response, signal } from "./github-harness.ts";
+import { credential, harness, key, node, response, signal } from "./github-harness.ts";
 
 test("GitHub activity payload preserves a Bot author without a bot suffix", () => {
   // GitHub's active activity endpoint is GraphQL: __typename carries the same actor type
@@ -298,6 +298,24 @@ test("GitHub list uses the admitted credential and retains the scope on an empty
     assert.equal(page.scopeId, "scope");
     assert.deepEqual(page.items, []);
     assert.ok(h.requests.every((request) => request.authorization === "Bearer synthetic-list"));
+  } finally { await h.runtime.dispose(); }
+});
+
+test("GitHub list carries labels from its GraphQL rows", async () => {
+  const row = { ...node(), __typename: "PullRequest", createdAt: "2026-07-01T00:00:00Z",
+    repository: { nameWithOwner: "acme/web" }, reviewRequests: { nodes: [] },
+    labels: { nodes: [{ name: "bug", color: "ff0000", description: null }] } };
+  const h = harness((request) => {
+    if (request.url === "https://api.github.com/user") return { body: { id: 123, login: "fixture-viewer" } };
+    if (request.query.includes("PullRequestSearch")) return { body: { data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [row] } } } };
+    if (request.query.includes("PullRequestList")) return { body: { data: { repository: { pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [row] } } } } };
+    if (request.query.includes("PullRequestStackMembership")) return { body: { data: { repository: { pullRequest: null } } } };
+    throw new Error("unexpected list request");
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const result = await adapter.listPullRequests!({ cwd: key.cwd, host: key.host, repository: key.repository, scopeId: "scope", state: "all", involvement: "all", limit: 20 }, credential("synthetic"), signal());
+    assert.deepEqual(result.items[0]?.labels, [{ name: "bug", color: "ff0000" }]);
   } finally { await h.runtime.dispose(); }
 });
 

@@ -58,6 +58,7 @@ fn input(cwd: &Path, data: &Path, branch: &str) -> CreateWorktreeInput {
         home: None,
         submodules: None,
         skip_setup_hook: false,
+        gate_post_checkout_hook: false,
         reuse_existing_branch: false,
         adopt_existing_checkout: true,
         carry_snapshot: None,
@@ -3891,13 +3892,18 @@ mod worktree_safety_tests {
             planned_branch: None,
         };
 
-        // The default permits an unapproved script before an approval store exists.
+        // R1-L1b: the default refuses an unapproved script even before an approval store exists
+        // (the card offers Approve & Run); `GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST=0` opts out.
         assert!(!data_dir.join(APPROVED_SETUP_SCRIPTS_FILE).exists());
-        prepare(&Git::default(), &mk_req("gate-default-missing"))
+        let default_refusal = prepare(&Git::default(), &mk_req("gate-default-missing"))
             .await
-            .unwrap();
-        assert!(sentinel.exists());
-        std::fs::remove_file(&sentinel).unwrap();
+            .unwrap_err();
+        assert_eq!(
+            default_refusal.reason,
+            goat2_contracts::PreparationFailureReason::SetupScript
+        );
+        assert!(default_refusal.setup_script_approval.is_some());
+        assert!(!sentinel.exists());
         // Strict mode (B1 card) still refuses an unapproved script with redacted details.
         let default_err = strict_prepare(&Git::default(), &mk_req("gate-default-strict"))
             .await
@@ -3982,15 +3988,15 @@ mod worktree_safety_tests {
         assert!(explicit_err.can_retry);
         assert!(!sentinel.exists());
 
-        // An initialized store does not enable the default gate either.
+        // R1-L1b: with an initialized store the default gate refuses too (it is on by default).
         ApprovedScriptDigests::new()
             .save_to_data_dir(&data_dir)
             .unwrap();
-        prepare(&Git::default(), &mk_req("gate-initialized"))
+        let initialized_default = prepare(&Git::default(), &mk_req("gate-initialized"))
             .await
-            .unwrap();
-        assert!(sentinel.exists());
-        std::fs::remove_file(&sentinel).unwrap();
+            .unwrap_err();
+        assert!(initialized_default.setup_script_approval.is_some());
+        assert!(!sentinel.exists());
         // Strict mode (B1 card) still refuses an unapproved script with redacted details.
         let init_err = strict_prepare(&Git::default(), &mk_req("gate-initialized-strict"))
             .await

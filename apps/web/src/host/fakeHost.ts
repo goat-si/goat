@@ -3295,6 +3295,7 @@ export class FakeHost implements Transport {
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
       }
       case "retry_thread":
+      case "approve_worktree_script":
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
       case "change_thread_workspace": {
         if (frame.machine) return this.unavailable("remote_unsupported", "unavailable", "Changing a remote thread's workspace is not available.");

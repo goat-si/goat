@@ -1,0 +1,62 @@
+// A provider port bound to another machine (Settings > Providers with a remote machine chosen): install, reinstall,
+// cancel and sign-out run on that machine over Pen 2; interactive sign-in and registry flows still refuse.
+import { describe, expect, it } from "vitest";
+import type { MachineRef } from "@goat2/contracts-rs";
+import type { HostClient, ProviderFeedState } from "../host/client.ts";
+import type { CommandResult } from "../host/wire.ts";
+import { hostProviderPort } from "./hostProviderPort.ts";
+
+const MACHINE: MachineRef = { nodeId: "dev-b", name: "Studio" };
+
+type Sent = { body: Record<string, unknown>; clientRequestId: string };
+
+function remoteClient(answers: CommandResult[]) {
+  const sent: Sent[] = [];
+  const client = {
+    watchMachineProviders: (_m: MachineRef, _cb: unknown) => () => {},
+    onMachineProvidersRefused: (_m: MachineRef, _cb: unknown) => () => {},
+    watchMachineProviderState: (_m: MachineRef, _cb: (s: ProviderFeedState) => void) => () => {},
+    providerCommand: (body: Record<string, unknown>, clientRequestId: string) => {
+      sent.push({ body, clientRequestId });
+      return Promise.resolve(answers.shift() ?? { ok: true, value: {} });
+    },
+  } as unknown as HostClient;
+  return { port: hostProviderPort(client, MACHINE), sent };
+}
+
+const installing = { driver: "codex", operationId: "op-1", phase: "downloading", downloadedBytes: 0, totalBytes: null, version: null, installedVersion: null, canRemove: false, message: null };
+
+describe("hostProviderPort on another machine", () => {
+  it("install, cancel and sign-out go to that machine and resolve with its states", async () => {
+    const { port, sent } = remoteClient([
+      { ok: true, value: { installState: installing } } as CommandResult,
+      { ok: true, value: { installState: { ...installing, phase: "idle", operationId: null } } } as CommandResult,
+      { ok: true, value: { authState: { instanceId: "codex", phase: "idle", flowId: null, authorizationUrl: null, expiresAt: null, message: null } } } as CommandResult,
+    ]);
+    await expect(port.call("providerInstall.start", { instanceId: "codex" })).resolves.toMatchObject({ phase: "downloading", operationId: "op-1" });
+    await expect(port.call("providerInstall.cancel", { instanceId: "codex", operationId: "op-1" })).resolves.toMatchObject({ phase: "idle" });
+    await expect(port.call("providerAuth.logout", { instanceId: "codex" })).resolves.toMatchObject({ phase: "idle" });
+    expect(sent.map((s) => s.body)).toEqual([
+      { type: "provider_install_start", instanceId: "codex", machine: MACHINE },
+      { type: "provider_install_cancel", instanceId: "codex", operationId: "op-1", machine: MACHINE },
+      { type: "provider_auth_logout", instanceId: "codex", machine: MACHINE },
+    ]);
+  });
+
+  it("a dropped link after the install left asks once more with the same key, never a new install", async () => {
+    const { port, sent } = remoteClient([
+      { ok: false, error: { code: "unknown_outcome", reason: "unknown_outcome", message: "may have applied", retryable: true } } as CommandResult,
+      { ok: true, value: { installState: installing } } as CommandResult,
+    ]);
+    await expect(port.call("providerInstall.start", { instanceId: "codex" })).resolves.toMatchObject({ operationId: "op-1" });
+    expect(sent).toHaveLength(2);
+    expect(sent[1]!.clientRequestId).toBe(sent[0]!.clientRequestId);
+  });
+
+  it("interactive sign-in and registry flows still refuse and send nothing", async () => {
+    const { port, sent } = remoteClient([]);
+    await expect(port.call("providerAuth.start", { instanceId: "codex" })).rejects.toThrow(/Studio/);
+    await expect(port.call("server.searchAcpRegistry", { query: "ki" })).rejects.toThrow(/Studio/);
+    expect(sent).toHaveLength(0);
+  });
+});

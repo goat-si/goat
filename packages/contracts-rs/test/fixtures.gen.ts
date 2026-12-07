@@ -716,6 +716,15 @@ export const client_frame__answer_secret_request = {
   "type": "answer_secret_request"
 } satisfies ClientFrame;
 
+export const client_frame__approve_worktree_script = {
+  "clientRequestId": "c",
+  "expectedDigest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "expectedRunId": "prep-1",
+  "reqId": "r",
+  "threadId": "t",
+  "type": "approve_worktree_script"
+} satisfies ClientFrame;
+
 export const client_frame__archive_bot = {
   "botId": "bot-example",
   "clientRequestId": "example",
