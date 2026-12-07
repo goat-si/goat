@@ -2115,20 +2115,6 @@ export const client_frame__pull_request_run_action = {
   "type": "pull_request_run_action"
 } satisfies ClientFrame;
 
-export const client_frame__pull_request_set_file_viewed = {
-  "clientRequestId": "c",
-  "cwd": "/work/repo",
-  "input": {
-    "path": "src/a.ts",
-    "viewed": true
-  },
-  "pullRequest": {
-    "host": "github.com",
-    "number": 42,
-    "repository": "owner/repo"
-  },
-  "reqId": "r",
-  "type": "pull_request_set_file_viewed"
 export const client_frame__pull_request_search = {
   "clientRequestId": "c",
   "cursor": {
@@ -2154,6 +2140,22 @@ export const client_frame__pull_request_search = {
   "reqId": "r",
   "state": "open",
   "type": "pull_request_search"
+} satisfies ClientFrame;
+
+export const client_frame__pull_request_set_file_viewed = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "input": {
+    "path": "src/a.ts",
+    "viewed": true
+  },
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "type": "pull_request_set_file_viewed"
 } satisfies ClientFrame;
 
 export const client_frame__pull_request_set_labels = {
