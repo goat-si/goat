@@ -83,7 +83,9 @@ pub(super) async fn poll_flow(
                 );
                 return;
             };
-            inner.commit(&host, flow_id, &expected, &client_id, login, grant);
+            inner.commit(
+                &host, flow_id, &expected, &client_id, deadline, login, grant,
+            );
             return;
         }
         match response.error.as_deref() {

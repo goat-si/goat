@@ -34,8 +34,8 @@ use tokio::sync::Notify;
 
 use super::cli_credentials::normalize_host;
 use super::credentials::{
-    AppExpect, AppRecordView, AppSession, CredentialError, CredentialId, CredentialMetadata,
-    CredentialSnapshot, CredentialSource, CredentialStore, SealedValue,
+    AppExpect, AppGate, AppRecordView, AppSession, CredentialError, CredentialId,
+    CredentialMetadata, CredentialSnapshot, CredentialSource, CredentialStore, SealedValue,
 };
 use crate::secrets::{FileSecretStore, SecretStore, SecretValue};
 
@@ -96,6 +96,8 @@ struct Inner {
     wake: Arc<Notify>,
     next_flow: AtomicU64,
     refresher_started: AtomicBool,
+    /// Itself, so the store's admission check can start the refresher.
+    me: OnceLock<Weak<Inner>>,
 }
 
 #[derive(Default)]
@@ -106,7 +108,8 @@ struct HostFlows {
 
 struct Flow {
     id: u64,
-    prompt: ForgeGithubAppPrompt,
+    /// None until GitHub answered the device-code request.
+    prompt: Option<ForgeGithubAppPrompt>,
     abort: AbortHandle,
 }
 
@@ -161,9 +164,13 @@ impl GithubAppCredentials {
                 wake: Arc::new(Notify::new()),
                 next_flow: AtomicU64::new(1),
                 refresher_started: AtomicBool::new(false),
+                me: OnceLock::new(),
             }),
         };
-        this.ensure_refresher();
+        let _ = this.inner.me.set(Arc::downgrade(&this.inner));
+        let gate: Arc<dyn AppGate> = this.inner.clone();
+        this.inner.store.set_app_gate(Arc::downgrade(&gate));
+        this.inner.ensure_refresher();
         this
     }
 
@@ -173,7 +180,7 @@ impl GithubAppCredentials {
         action: ForgeGithubAppAction,
         host: Option<&str>,
     ) -> Result<ForgeGithubAppStatus, GithubAppError> {
-        self.ensure_refresher();
+        self.inner.ensure_refresher();
         match action {
             ForgeGithubAppAction::Status => {}
             ForgeGithubAppAction::Start => {
@@ -257,21 +264,6 @@ impl GithubAppCredentials {
         }
     }
 
-    fn ensure_refresher(&self) {
-        if !self.inner.options.refresher {
-            return;
-        }
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        if self.inner.refresher_started.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let weak = Arc::downgrade(&self.inner);
-        let wake = self.inner.wake.clone();
-        handle.spawn(refresher_loop(weak, wake));
-    }
-
     async fn start(&self, host: &str) -> Result<(), GithubAppError> {
         let inner = &self.inner;
         let ConfigState::On(config) = inner.config() else {
@@ -280,31 +272,17 @@ impl GithubAppCredentials {
         let endpoints = inner.endpoints(host).ok_or_else(|| {
             GithubAppError::InvalidRequest("GOAT cannot sign in to this host.".to_owned())
         })?;
-        let expected = inner.expectation(host)?;
         let url = endpoints
             .web
             .join("login/device/code")
             .map_err(|_| GithubAppError::Unavailable("GOAT cannot sign in to this host.".into()))?;
-        let unreachable = || {
-            GithubAppError::Unavailable(format!(
-                "GOAT could not reach {host} to start the sign-in. Check the connection and try again."
-            ))
-        };
-        let code: DeviceCodeResponse = inner
-            .post_form(url, &[("client_id", config.client_id.as_str())])
-            .await
-            .map_err(|_| unreachable())?;
-        let now = inner.now();
-        let Some((device_code, prompt, interval)) = validate_device_code(code, &endpoints, now)
-        else {
-            return Err(GithubAppError::Unavailable(format!(
-                "{host} would not start the sign-in. Check that the GitHub App allows device sign-in."
-            )));
-        };
+        // Reserve the flow before any network call (review r2 P1): a cancel, sign-out or newer start
+        // during the device-code request ends this flow, and it then never shows a code or stores.
         let flow_id = inner.next_flow.fetch_add(1, Ordering::SeqCst);
         let (abort, registration) = AbortHandle::new_pair();
-        {
+        let expected = {
             let mut flows = inner.flows.lock().unwrap_or_else(|e| e.into_inner());
+            let expected = inner.expectation(host)?;
             let entry = flows.entry(host.to_owned()).or_default();
             if let Some(old) = entry.current.take() {
                 old.abort.abort();
@@ -312,9 +290,53 @@ impl GithubAppCredentials {
             entry.last = None;
             entry.current = Some(Flow {
                 id: flow_id,
-                prompt: prompt.clone(),
+                prompt: None,
                 abort,
             });
+            expected
+        };
+        let ended =
+            || GithubAppError::InvalidRequest("This sign-in was cancelled or replaced.".to_owned());
+        let code: DeviceCodeResponse = match inner
+            .post_form(url, &[("client_id", config.client_id.as_str())])
+            .await
+        {
+            Ok(code) => code,
+            Err(_) => {
+                inner.finish(
+                    host,
+                    flow_id,
+                    ForgeGithubAppOutcome::Failed,
+                    &format!("GOAT could not reach {host} to start the sign-in."),
+                );
+                return Err(GithubAppError::Unavailable(format!(
+                    "GOAT could not reach {host} to start the sign-in. Check the connection and try again."
+                )));
+            }
+        };
+        let now = inner.now();
+        let Some((device_code, prompt, interval)) = validate_device_code(code, &endpoints, now)
+        else {
+            inner.finish(
+                host,
+                flow_id,
+                ForgeGithubAppOutcome::Failed,
+                &format!("{host} would not start the sign-in."),
+            );
+            return Err(GithubAppError::Unavailable(format!(
+                "{host} would not start the sign-in. Check that the GitHub App allows device sign-in."
+            )));
+        };
+        {
+            let mut flows = inner.flows.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(flow) = flows
+                .get_mut(host)
+                .and_then(|e| e.current.as_mut())
+                .filter(|f| f.id == flow_id)
+            else {
+                return Err(ended());
+            };
+            flow.prompt = Some(prompt.clone());
         }
         let task = poll_flow(
             Arc::downgrade(inner),
@@ -380,7 +402,47 @@ fn storage_error() -> GithubAppError {
     GithubAppError::Unavailable("GOAT could not read or write its saved sign-ins.".to_owned())
 }
 
+impl AppGate for Inner {
+    /// Serve an App record only while this configuration covers it and its token is valid (review
+    /// r2 P1). A token close to expiry wakes the refresher.
+    fn admit(&self, app: &AppSession) -> bool {
+        let ConfigState::On(config) = self.config() else {
+            return false;
+        };
+        if config.client_id != app.client_id || !config.allows(&app.host) {
+            return false;
+        }
+        match app.access_expires_at {
+            None => app.refresh.is_none(),
+            Some(expires_at) => {
+                let now = self.now();
+                if now >= expires_at - REFRESH_MARGIN_MS {
+                    self.ensure_refresher();
+                    self.wake.notify_one();
+                }
+                now < expires_at
+            }
+        }
+    }
+}
+
 impl Inner {
+    fn ensure_refresher(&self) {
+        if !self.options.refresher {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let Some(me) = self.me.get().cloned() else {
+            return;
+        };
+        if self.refresher_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        handle.spawn(refresher_loop(me, self.wake.clone()));
+    }
+
     fn now(&self) -> i64 {
         match &self.options.clock {
             Some(clock) => clock(),
@@ -593,21 +655,25 @@ impl Inner {
             return RefreshOutcome::NotApp;
         };
         let now = self.now();
-        let covered = match self.config() {
-            ConfigState::On(config) => {
-                config.client_id == app.client_id
+        // One configuration snapshot for the whole refresh (review r2 P2): the client id sent with the
+        // refresh token is the one the session was issued to.
+        let config = match self.config() {
+            ConfigState::On(config)
+                if config.client_id == app.client_id
                     && config.allows(&app.host)
-                    && record.origin == origin_of(&app.host)
+                    && record.origin == origin_of(&app.host) =>
+            {
+                Some(config)
             }
-            ConfigState::Off(_) => false,
+            _ => None,
         };
-        if !covered {
+        let Some(config) = config else {
             return self.end(
                 &record,
                 &app.host,
                 "The GitHub App sign-in is no longer set up for this host.",
             );
-        }
+        };
         let Some(access_expires_at) = app.access_expires_at else {
             return RefreshOutcome::Fresh;
         };
@@ -627,9 +693,6 @@ impl Inner {
                     "The GitHub sign-in expired. Sign in again.",
                 );
             }
-            return RefreshOutcome::Kept;
-        };
-        let ConfigState::On(config) = self.config() else {
             return RefreshOutcome::Kept;
         };
         let Some(endpoints) = self.endpoints(&app.host) else {
@@ -751,11 +814,11 @@ impl Inner {
                             .is_some_and(|a| a.client_id == config.client_id)
                 });
                 let entry = flows.get(host);
-                let prompt = entry
+                let flow = entry
                     .and_then(|e| e.current.as_ref())
-                    .map(|f| f.prompt.clone())
-                    .filter(|p| p.expires_at > now);
-                let state = if prompt.is_some() {
+                    .filter(|f| f.prompt.as_ref().is_none_or(|p| p.expires_at > now));
+                let prompt = flow.and_then(|f| f.prompt.clone());
+                let state = if flow.is_some() {
                     ForgeGithubAppState::Pending
                 } else if signed_in.is_some() {
                     ForgeGithubAppState::SignedIn
@@ -801,12 +864,15 @@ impl Inner {
 
     /// Store a verified sign-in only while this flow is still current and the store still holds
     /// what it held when the flow started (review r1 P1).
+    // discipline-allow: suppression-reason One flow's commit names its host, id, expectation, client, deadline and grant.
+    #[allow(clippy::too_many_arguments)]
     fn commit(
         &self,
         host: &str,
         flow_id: u64,
         expected: &AppExpect,
         client_id: &str,
+        deadline: i64,
         login: String,
         grant: Grant,
     ) -> bool {
@@ -818,6 +884,25 @@ impl Inner {
             return false;
         }
         entry.current = None;
+        // A late answer or a setup changed meanwhile never stores (review r2 P2).
+        if self.now() >= deadline {
+            entry.last = Some(result(
+                ForgeGithubAppOutcome::Expired,
+                "The sign-in code expired. Start again.",
+            ));
+            return false;
+        }
+        let still_set_up = matches!(
+            self.config(),
+            ConfigState::On(config) if config.client_id == client_id && config.allows(host)
+        );
+        if !still_set_up {
+            entry.last = Some(result(
+                ForgeGithubAppOutcome::Failed,
+                "The GitHub App setup changed while GOAT waited for GitHub. Start again.",
+            ));
+            return false;
+        }
         let stored = self.store.store_app_session(
             expected,
             CredentialMetadata {

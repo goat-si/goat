@@ -365,6 +365,14 @@ pub(super) enum AppExpect {
     Record(CredentialId, u64),
 }
 
+/// Admission of App records by every source that reads the store, the plain configured source
+/// included (review r2 P1): forge/github_app.rs registers one per store folder and refuses expired
+/// tokens and sessions its configuration no longer covers. With none registered, App records are
+/// never served.
+pub(super) trait AppGate: Send + Sync {
+    fn admit(&self, app: &AppSession) -> bool;
+}
+
 /// A signed-out App record keeps its marker (client id, host) and drops everything else.
 fn clear_app_session(record: &mut Record) {
     if let Some(app) = record.app.as_mut() {
@@ -377,6 +385,7 @@ fn clear_app_session(record: &mut Record) {
 #[derive(Default)]
 struct Coordinator {
     subscribers: Mutex<Vec<Weak<Mutex<State>>>>,
+    app_gate: Mutex<Option<Weak<dyn AppGate>>>,
 }
 fn coordinator(path: PathBuf) -> Arc<Coordinator> {
     static COORDINATORS: OnceLock<Mutex<HashMap<PathBuf, Weak<Coordinator>>>> = OnceLock::new();
@@ -420,6 +429,23 @@ impl CredentialStore {
         if !subscribers.iter().any(|s| s.ptr_eq(&Arc::downgrade(state))) {
             subscribers.push(Arc::downgrade(state));
         }
+    }
+    pub(super) fn set_app_gate(&self, gate: Weak<dyn AppGate>) {
+        *self
+            .coordinator
+            .app_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(gate);
+    }
+    fn app_admitted(&self, origin: &str, app: &AppSession) -> bool {
+        let gate = self
+            .coordinator
+            .app_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(Weak::upgrade);
+        origin == format!("https://{}", app.host) && gate.is_some_and(|gate| gate.admit(app))
     }
     fn invalidate(&self, id: &CredentialId) {
         let mut subscribers = self
@@ -765,6 +791,11 @@ impl CredentialSource for ConfiguredCredentialSource {
                 .load(&self.id)?
                 .ok_or(CredentialError::Unavailable)?
         };
+        if let Some(app) = &record.app
+            && !self.store.app_admitted(&record.origin, app)
+        {
+            return Err(CredentialError::Unavailable);
+        }
         let material = record.material.ok_or(CredentialError::Unavailable)?;
         let value = match material {
             StoredMaterial::Value(value) => SecretValue::new(value),

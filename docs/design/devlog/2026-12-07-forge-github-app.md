@@ -25,6 +25,11 @@ rows in docs/PROVENANCE.md).
 - Sign-out is local: GitHub cannot revoke an App user token without the client secret; the card links to
   https://<host>/settings/apps/authorizations (as T3).
 
+## Code review r2 (terra xhigh)
+
+FAIL with two P1s (device-code request race; plain stored source not fail-closed for App records) and three
+P2s; all fixed with tests, see docs/design/forge-github-app.md "Review round 2". Max two rounds: no third round.
+
 ## Verification (this VM, Linux)
 
 - `cargo test -p goat2-host-forge`: 322 passed (20 new in forge::github_app, loopback fake GitHub).

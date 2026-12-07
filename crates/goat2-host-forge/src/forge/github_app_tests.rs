@@ -27,6 +27,8 @@ struct FakeState {
     seen: Vec<(String, String)>,
     /// Port the verification_uri names; 0 = the fake's own.
     verification_port: u16,
+    /// When set, a device-code request signals the first Notify and waits for the second.
+    device_hold: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }
 
 struct FakeGithub {
@@ -89,6 +91,13 @@ impl FakeGithub {
                         k.eq_ignore_ascii_case("authorization")
                             .then(|| v.trim().strip_prefix("Bearer ").map(str::to_owned))?
                     });
+                    let hold = (path == "/login/device/code")
+                        .then(|| state.lock().unwrap().device_hold.clone())
+                        .flatten();
+                    if let Some((seen, release)) = hold {
+                        seen.notify_one();
+                        release.notified().await;
+                    }
                     let (status, reply) = {
                         let mut s = state.lock().unwrap();
                         s.seen.push((path.clone(), body));
@@ -538,6 +547,17 @@ async fn unverified_account_or_malformed_grant_stores_nothing() {
         h.settled().await.last_result.unwrap().outcome,
         ForgeGithubAppOutcome::Failed
     );
+    // An expiring token without a refresh token is not either (review r2 P2).
+    h.fake
+        .token(json!({"access_token": ACCESS_1, "expires_in": 28800}));
+    h.app
+        .handle(ForgeGithubAppAction::Start, Some(HOST))
+        .await
+        .unwrap();
+    assert_eq!(
+        h.settled().await.last_result.unwrap().outcome,
+        ForgeGithubAppOutcome::Failed
+    );
     // An access expiry out of range is not either.
     h.fake
         .token(json!({"access_token": ACCESS_1, "expires_in": 0}));
@@ -676,11 +696,11 @@ async fn a_stale_flow_never_overwrites_a_newer_session() {
         .unwrap()
         .current = Some(Flow {
         id: flow_1,
-        prompt: ForgeGithubAppPrompt {
+        prompt: Some(ForgeGithubAppPrompt {
             user_code: "ABCD-1234".into(),
             verification_uri: "https://github.com/login/device".into(),
             expires_at: T0 + 1000,
-        },
+        }),
         abort,
     });
     let stale = validate_grant(
@@ -693,6 +713,7 @@ async fn a_stale_flow_never_overwrites_a_newer_session() {
         flow_1,
         &AppExpect::Absent,
         CLIENT,
+        T0 + 1000,
         "octocat".into(),
         stale
     ));
@@ -922,4 +943,132 @@ async fn no_token_reaches_debug_or_errors() {
     for secret in [ACCESS_1, REFRESH_1, DEVICE] {
         assert!(!debug.contains(secret), "{secret} in {debug}");
     }
+}
+
+/// Review r2 P1: a sign-out while the device-code request is in flight ends the flow; the late answer
+/// never shows a code, starts a poll or stores anything.
+#[tokio::test]
+async fn sign_out_during_the_device_code_request_wins() {
+    let h = harness().await;
+    let seen = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    h.fake.state.lock().unwrap().device_hold = Some((seen.clone(), release.clone()));
+    h.fake.user(ACCESS_1, "octocat");
+    h.fake.token(grant(ACCESS_1, REFRESH_1));
+    let app = h.app.clone();
+    let start =
+        tokio::spawn(async move { app.handle(ForgeGithubAppAction::Start, Some(HOST)).await });
+    tokio::time::timeout(Duration::from_secs(10), seen.notified())
+        .await
+        .expect("the device-code request reached the fake");
+    // Reserved before the request: the status already says a sign-in is starting.
+    assert_eq!(h.host_status().state, ForgeGithubAppState::Pending);
+    h.app
+        .handle(ForgeGithubAppAction::SignOut, Some(HOST))
+        .await
+        .unwrap();
+    release.notify_one();
+    let refused = start.await.unwrap().unwrap_err();
+    assert!(
+        matches!(refused, GithubAppError::InvalidRequest(_)),
+        "{refused:?}"
+    );
+    let status = h.host_status();
+    assert_eq!(status.state, ForgeGithubAppState::SignedOut);
+    assert!(status.prompt.is_none());
+    assert!(h.store.app_records().unwrap().is_empty());
+    let polls = h
+        .fake
+        .state
+        .lock()
+        .unwrap()
+        .seen
+        .iter()
+        .filter(|(p, _)| p == "/login/oauth/access_token")
+        .count();
+    assert_eq!(polls, 0);
+}
+
+/// Review r2 P1: the plain stored source (lane F's step 1) never serves an expired App token, nor one
+/// the current configuration no longer covers, nor any App record once no sign-in service runs.
+#[tokio::test]
+async fn the_plain_stored_source_fails_closed_for_app_records() {
+    let h = harness().await;
+    h.sign_in(ACCESS_1, REFRESH_1, "octocat").await;
+    assert_eq!(h.stored_token().await.unwrap(), ACCESS_1);
+    // Expired, with the refresh not yet done (an outage): refused.
+    h.clock.store(T0 + 28_800_000, Ordering::SeqCst);
+    assert_eq!(
+        h.stored_token().await.unwrap_err(),
+        CredentialError::Unavailable
+    );
+    h.clock.store(T0, Ordering::SeqCst);
+    assert_eq!(h.stored_token().await.unwrap(), ACCESS_1);
+    // Another client id configured: refused at once, before any sweep.
+    let other = GithubAppConfig::new("Iv23liOther", None, None, None).unwrap();
+    let other_app = GithubAppCredentials::new(
+        h.data.clone(),
+        h.store.clone(),
+        options(&h.fake, &h.clock, Some(other)),
+    );
+    assert_eq!(
+        h.stored_token().await.unwrap_err(),
+        CredentialError::Unavailable
+    );
+    drop(other_app);
+    // No sign-in service registered any more: refused.
+    assert_eq!(
+        h.stored_token().await.unwrap_err(),
+        CredentialError::Unavailable
+    );
+    assert!(h.record().active);
+}
+
+/// Review r2 P2: a token that arrives after the code's deadline, or after the app setup changed, is
+/// never stored.
+#[tokio::test]
+async fn a_late_or_reconfigured_commit_stores_nothing() {
+    let h = harness().await;
+    let commit = |deadline: i64, client: &str| {
+        let (abort, _reg) = AbortHandle::new_pair();
+        h.app
+            .inner
+            .flows
+            .lock()
+            .unwrap()
+            .entry(HOST.to_owned())
+            .or_default()
+            .current = Some(Flow {
+            id: 99,
+            prompt: None,
+            abort,
+        });
+        let grant = validate_grant(
+            serde_json::from_value(grant(ACCESS_1, REFRESH_1)).unwrap(),
+            T0,
+        )
+        .unwrap();
+        h.app.inner.commit(
+            HOST,
+            99,
+            &AppExpect::Absent,
+            client,
+            deadline,
+            "octocat".into(),
+            grant,
+        )
+    };
+    assert!(!commit(T0, CLIENT));
+    assert_eq!(
+        h.host_status().last_result.unwrap().outcome,
+        ForgeGithubAppOutcome::Expired
+    );
+    assert!(!commit(T0 + 60_000, "Iv23liOther"));
+    assert_eq!(
+        h.host_status().last_result.unwrap().outcome,
+        ForgeGithubAppOutcome::Failed
+    );
+    assert!(h.store.app_records().unwrap().is_empty());
+    assert!(commit(T0 + 60_000, CLIENT));
+    assert_eq!(h.stored_token().await.unwrap(), ACCESS_1);
 }

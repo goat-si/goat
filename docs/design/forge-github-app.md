@@ -193,3 +193,21 @@ log, error or Debug.
 App installation coverage per repository (T3 GitHubAppAccess.ts) and the refused-token invalidate path;
 several accounts per host (lane F).
 
+
+## Review round 2 (code, terra xhigh): FAIL, fixed in this branch
+
+- P1 sign-in race: start awaited the device-code request before registering the flow, so a cancel or sign-out
+  during that request was missed. Now the flow id is reserved under the flow lock before any network call
+  (status shows Pending without a code); the answer is published only if the same flow is still current;
+  cancel/sign-out end even a pre-code flow. Test: sign_out_during_the_device_code_request_wins (fake GitHub
+  holds the device-code answer until the sign-out returned).
+- P1 fail-closed for the plain stored source: lane F's step 1 hands out ConfiguredCredentialSource, which
+  could serve an expired App token during an outage or a session the configuration no longer covers until
+  the sweep ran. Now credentials.rs has an AppGate registered per store folder by the App sign-in; the
+  configured source refuses an App record unless the gate admits it (current client id, allowlisted host,
+  origin matches, access token not expired; a token within 5 min of expiry wakes the refresher). No gate
+  registered -> App records are never served. Test: the_plain_stored_source_fails_closed_for_app_records.
+- P2s: one configuration snapshot per refresh (the refresh token is only sent with the client id it was
+  issued to); commit rechecks the code deadline and the configuration (a_late_or_reconfigured_commit_stores_nothing);
+  an expiring grant without a refresh token is refused.
+- Per the review rules (at most two rounds) these fixes were verified by tests here, not by a third round.

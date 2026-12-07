@@ -305,9 +305,9 @@ pub(super) fn valid_login(login: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-/// Accept only grants whose lifetimes make sense (review r1 P2): an expiring access token comes
-/// with a bounded expiry; a refresh token always comes with its own bounded expiry and implies an
-/// expiring access token. A grant with neither expiry nor refresh token is a non-expiring token.
+/// Accept only grants whose lifetimes make sense (review r1/r2 P2): an expiring access token comes
+/// with a bounded expiry and a refresh token with its own bounded expiry. A grant with neither expiry
+/// nor refresh token is a non-expiring token (the app has token expiry off).
 pub(super) fn validate_grant(response: TokenResponse, now: i64) -> Option<Grant> {
     let access = response.access_token.filter(|t| valid_token(t))?;
     let access_expires_at = match response.expires_in {
@@ -316,6 +316,9 @@ pub(super) fn validate_grant(response: TokenResponse, now: i64) -> Option<Grant>
         Some(_) => return None,
     };
     let refresh = match response.refresh_token {
+        // An expiring token must come with a way to renew it (review r2 P2); only an app with token
+        // expiry off hands out a token with neither.
+        None if access_expires_at.is_some() => return None,
         None => None,
         Some(token) => {
             if !valid_token(&token) || access_expires_at.is_none() {
