@@ -399,19 +399,39 @@ test("readRegularImageFile refuses symlinks even when O_NOFOLLOW is unavailable 
 
 test("sameFileIdentity handles Windows NTFS lstat dev=0n vs fstat volume serial and rejects mismatches", () => {
   // Real Windows NTFS observed on DESKTOP-7ITA50E: lstat() yields dev=0n while fstat() yields
-  // the NTFS volume serial number, with identical 64-bit FileId ino.
+  // the NTFS volume serial number, with identical 64-bit FileId ino and birthtimeNs.
   assert.equal(
     sameFileIdentity(
-      { dev: 0n, ino: 5629499537766426n },
-      { dev: 4030177466n, ino: 5629499537766426n },
+      { dev: 0n, ino: 5629499537766426n, birthtimeNs: 1796654800886690500n },
+      { dev: 4030177466n, ino: 5629499537766426n, birthtimeNs: 1796654800886690500n },
+      { allowZeroDev: true },
     ),
     true,
   );
-  // Different non-zero devices with colliding inode MUST fail closed.
+  // Strict mode (POSIX and handle-to-handle comparison) MUST reject dev=0n vs non-zero dev.
   assert.equal(
     sameFileIdentity(
-      { dev: 100n, ino: 5629499537766426n },
-      { dev: 200n, ino: 5629499537766426n },
+      { dev: 0n, ino: 5629499537766426n, birthtimeNs: 1796654800886690500n },
+      { dev: 4030177466n, ino: 5629499537766426n, birthtimeNs: 1796654800886690500n },
+      { allowZeroDev: false },
+    ),
+    false,
+  );
+  // Different non-zero devices with colliding inode MUST fail closed even with allowZeroDev.
+  assert.equal(
+    sameFileIdentity(
+      { dev: 100n, ino: 5629499537766426n, birthtimeNs: 1796654800886690500n },
+      { dev: 200n, ino: 5629499537766426n, birthtimeNs: 1796654800886690500n },
+      { allowZeroDev: true },
+    ),
+    false,
+  );
+  // Different birthtimeNs with colliding inode MUST fail closed even when dev=0n.
+  assert.equal(
+    sameFileIdentity(
+      { dev: 0n, ino: 5629499537766426n, birthtimeNs: 1796654800886690500n },
+      { dev: 4030177466n, ino: 5629499537766426n, birthtimeNs: 1796654800886690999n },
+      { allowZeroDev: true },
     ),
     false,
   );
@@ -420,9 +440,13 @@ test("sameFileIdentity handles Windows NTFS lstat dev=0n vs fstat volume serial 
     sameFileIdentity(
       { dev: 0n, ino: 5629499537766426n },
       { dev: 4030177466n, ino: 5629499537766427n },
+      { allowZeroDev: true },
     ),
     false,
   );
   // Missing/zero inode MUST fail closed.
-  assert.equal(sameFileIdentity({ dev: 4030177466n, ino: 0n }, { dev: 4030177466n, ino: 0n }), false);
+  assert.equal(
+    sameFileIdentity({ dev: 4030177466n, ino: 0n }, { dev: 4030177466n, ino: 0n }, { allowZeroDev: true }),
+    false,
+  );
 });
