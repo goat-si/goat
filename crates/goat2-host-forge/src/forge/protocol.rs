@@ -12,6 +12,8 @@ use super::{ForgeError, PullRequestRef, helper::validate_summary};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PullRequestDetail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closing_issues: Option<Box<goat2_contracts::PullRequestClosingIssues>>,
     pub summary: PullRequestSummary,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub merge_queue_removal: Option<goat2_contracts::PullRequestMergeQueueRemoval>,
@@ -261,6 +263,7 @@ pub(super) fn validate_detail(
         &value,
         &[
             "summary",
+            "closingIssues",
             "body",
             "headSha",
             "reviewers",
@@ -268,7 +271,34 @@ pub(super) fn validate_detail(
             "mergeCapabilities",
             "mergeQueueRemoval",
         ],
-    ) || !optional(&value, "body", Value::is_string)
+    ) || !optional(&value, "closingIssues", |v| {
+        object(v, &["totalCount", "issues"])
+            && v.get("totalCount")
+                .and_then(Value::as_u64)
+                .is_some_and(|n| u32::try_from(n).is_ok())
+            && v.get("issues")
+                .and_then(Value::as_array)
+                .is_some_and(|issues| {
+                    issues.len() <= 10
+                        && v.get("totalCount")
+                            .and_then(Value::as_u64)
+                            .is_some_and(|n| n >= issues.len() as u64)
+                        && issues.iter().all(|issue| {
+                            object(issue, &["number", "title", "state", "url", "repository"])
+                                && issue
+                                    .get("number")
+                                    .and_then(Value::as_u64)
+                                    .is_some_and(|n| n > 0 && u32::try_from(n).is_ok())
+                                && issue.get("title").is_some_and(Value::is_string)
+                                && issue
+                                    .get("state")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|state| ["open", "closed"].contains(&state))
+                                && issue.get("url").is_some_and(trimmed)
+                                && issue.get("repository").is_some_and(trimmed)
+                        })
+                })
+    }) || !optional(&value, "body", Value::is_string)
         || !optional(&value, "headSha", trimmed)
         || !optional(&value, "reviewers", |v| array(v, actor))
         || !optional(&value, "checks", |v| array(v, check))
@@ -404,6 +434,7 @@ impl From<PullRequestDetail> for goat2_contracts::PullRequestDetail {
         Self {
             summary: value.summary,
             merge_queue_removal: value.merge_queue_removal,
+            closing_issues: value.closing_issues,
             body: value.body,
             head_sha: value.head_sha,
             reviewers: value.reviewers,
@@ -478,6 +509,48 @@ impl From<PullRequestRef> for goat2_contracts::PullRequestRef {
 #[cfg(test)]
 mod public_conversion_tests {
     use super::*;
+    #[test]
+    fn closing_issue_storage_is_one_pointer() {
+        assert_eq!(
+            std::mem::size_of::<Option<Box<goat2_contracts::PullRequestClosingIssues>>>(),
+            std::mem::size_of::<usize>()
+        );
+        println!(
+            "detail={} ForgeRead={} closingIssues={}",
+            std::mem::size_of::<PullRequestDetail>(),
+            std::mem::size_of::<super::super::ForgeRead>(),
+            std::mem::size_of::<Option<Box<goat2_contracts::PullRequestClosingIssues>>>()
+        );
+    }
+    #[test]
+    fn closing_issues_are_bounded_and_validate_their_fields() {
+        let request = PullRequestRef {
+            cwd: "/repo".into(),
+            host: "github.com".into(),
+            repository: "goat-si/goat".into(),
+            number: 7712.try_into().unwrap(),
+        };
+        let mut detail: Value = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/pull_request_detail/full.json"
+        ))
+        .unwrap();
+        assert!(validate_detail(detail.clone(), &request).is_ok());
+        detail["closingIssues"] = serde_json::json!({"totalCount": 12, "issues": [{"number": 5, "title": "Fix", "state": "closed", "url": "https://github.com/other/repo/issues/5", "repository": "other/repo"}]});
+        let result = validate_detail(detail.clone(), &request).unwrap();
+        assert_eq!(
+            result.closing_issues.unwrap().issues[0].repository,
+            "other/repo"
+        );
+        for bad in [
+            serde_json::json!(null),
+            serde_json::json!({"totalCount": 0, "issues": [{"number": 0}]}),
+            serde_json::json!({"totalCount": 1, "issues": [{"number": 1, "title":"x", "state":"unknown", "url":"x", "repository":"a/b"}]}),
+            serde_json::json!({"totalCount": 0, "issues": [], "extra":true}),
+        ] {
+            detail["closingIssues"] = bad;
+            assert!(validate_detail(detail.clone(), &request).is_err());
+        }
+    }
     #[test]
     fn activity_author_bot_type_survives_wire_validation() {
         let activity = validate_activity(serde_json::json!({

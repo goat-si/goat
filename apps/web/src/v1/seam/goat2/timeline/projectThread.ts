@@ -15,6 +15,7 @@
 // unknown has no v1 rendering.
 import type { ChatAttachment } from "@goat2/contracts-rs";
 import { ItemIdOwners } from "./itemKeys.ts";
+import type { FirstSeen } from "../../../../host/firstSeen.ts";
 import { ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import { isKnownTurnItem, type TurnItemKnown } from "@goat2/contracts-rs";
 import { webT } from "../../../../i18n/index.ts";
@@ -58,6 +59,8 @@ export interface Goat2ThreadInput {
   readonly isBotThread?: boolean | undefined;
   /** Bot threads: what the lines dropped by a thread_reset showed about delivered results (host/botNotifyDedup.ts). */
   readonly botResultSeed?: BotResultWatermarkSeed | undefined;
+  /** When live rows and this client's steers first showed (host/firstSeen.ts): where each steer sits (steerOrder.ts). */
+  readonly firstSeen?: FirstSeen | undefined;
 }
 
 export interface Goat2RunSummary {

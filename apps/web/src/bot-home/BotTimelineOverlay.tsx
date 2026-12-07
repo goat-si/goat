@@ -258,16 +258,29 @@ function placeSlots(
       attribution !== "automation" &&
       attribution !== "agent" &&
       userRow.dataset.messageId === latestReadId;
+    // v1's meta line under the bubble (time, then revert / copy buttons, shown on hover) and its time.
+    const meta = userRow.querySelector<HTMLElement>("[data-user-message-meta]");
+    const time = meta?.querySelector<HTMLElement>("[data-user-message-time]") ?? null;
     if (isLatestRead && body) {
       const slot = existing ?? makeSlot("read-receipt");
-      // Right under the bubble, above v1's hover row (time, copy, revert) that keeps its height while invisible.
-      const bubble = userBubble(body);
-      if (bubble) {
-        if (bubble.nextElementSibling !== slot) bubble.after(slot);
-      } else if (body.lastElementChild !== slot) body.append(slot);
+      if (meta && time) {
+        // The receipt and the send time are the same moment: "Read · 8:52 PM" takes the time's place on v1's meta
+        // line, beside the copy button, so the bubble shows one meta line (as the mobile Bot chat's one caption).
+        if (slot.nextElementSibling !== time) time.before(slot);
+        meta.setAttribute("data-bot-read-meta", "");
+        time.setAttribute("data-bot-read-time", "");
+      } else {
+        // No v1 meta line (a folded message): right under the bubble.
+        const bubble = userBubble(body);
+        if (bubble) {
+          if (bubble.nextElementSibling !== slot) bubble.after(slot);
+        } else if (body.lastElementChild !== slot) body.append(slot);
+      }
       push("read-receipt", slot, null);
     } else {
       existing?.remove();
+      meta?.removeAttribute("data-bot-read-meta");
+      time?.removeAttribute("data-bot-read-time");
     }
   }
   return out;
@@ -390,6 +403,8 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
         folded.removeAttribute("data-bot-folded");
       }
       for (const visual of root.querySelectorAll("[data-bot-visual]")) visual.removeAttribute("data-bot-visual");
+      for (const meta of root.querySelectorAll("[data-bot-read-meta]")) meta.removeAttribute("data-bot-read-meta");
+      for (const time of root.querySelectorAll("[data-bot-read-time]")) time.removeAttribute("data-bot-read-time");
     };
   }, [root]);
 

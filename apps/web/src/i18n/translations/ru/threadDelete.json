@@ -1,0 +1,7 @@
+{
+  "threadDelete.toast.deletedDescription": "Можно восстановить в течение 7 дней в разделе «Настройки › Архивные треды».",
+  "threadDelete.toast.deletedTitle": "Удалено: {title}",
+  "threadDelete.toast.restoreFailedGeneric": "Не удалось восстановить тред.",
+  "threadDelete.toast.restoreFailedTitle": "Не удалось отменить удаление",
+  "threadDelete.toast.undo": "Отменить"
+}

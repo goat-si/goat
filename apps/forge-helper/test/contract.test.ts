@@ -12,7 +12,7 @@ import { FakeForgeDriver } from "../src/fake.ts";
 import { createFramer } from "../src/framer.ts";
 import { MAX_FRAME_LENGTH, MAX_PENDING, MAX_WRITER_FRAMES, type ForgeDriver } from "../src/protocol.ts";
 import { createServer, type ServerOptions } from "../src/server.ts";
-import { isSummary, parseFakeOptions, parsePullRequestKey } from "../src/validation.ts";
+import { isDetail, isSummary, parseFakeOptions, parsePullRequestKey } from "../src/validation.ts";
 
 const key = { cwd: "/repo", host: "example.test", repository: "org/repo", number: 7 };
 const summary: PullRequestSummary = {
@@ -530,4 +530,13 @@ test("a late completion after cancel is suppressed and its ID stays reserved unt
   assert.equal(target.some((r) => r.result !== undefined), false);
   assert.deepEqual(h.responses.filter((r) => r.id === 3), [{ id: 3, result: {} }]);
   await h.server.close();
+});
+
+
+test("detail closing issues accept bounded known fields and reject malformed values", () => {
+  const issue = { number: 7, title: "Issue", state: "open", url: "https://github.com/other/repo/issues/7", repository: "other/repo" };
+  const detail = { summary, closingIssues: { totalCount: 11, issues: [issue] } };
+  assert.equal(isDetail(detail), true);
+  assert.equal(isDetail({ summary }), true);
+  for (const invalid of [null, { totalCount: 0, issues: [issue] }, { totalCount: 1, issues: [{ ...issue, state: "unknown" }] }, { totalCount: 1, issues: [{ ...issue, number: 0 }] }, { totalCount: 1, issues: [{ ...issue, extra: true }] }, { totalCount: 11, issues: Array(11).fill(issue) }]) assert.equal(isDetail({ summary, closingIssues: invalid }), false);
 });

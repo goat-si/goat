@@ -1,0 +1,18 @@
+{
+  "settings.lead.about": "App version, updates, release notes, and open source licenses.",
+  "settings.lead.appearance": "Theme, contrast, reading width, typography, and motion for this device.",
+  "settings.lead.botsChannels": "Manage bots and messaging channels such as Slack, Telegram, and Discord.",
+  "settings.lead.developer": "Live connection state, build metadata, store counts, provider health, and redacted diagnostic snapshots.",
+  "settings.lead.devices": "Simulators, emulators and physical devices on this machine, and whether agents may control them.",
+  "settings.lead.general": "Display, reading, diff, sidebar, links, composer, snooze, worktree, and confirmation defaults.",
+  "settings.lead.goatBot": "GOAT Bot answers your messages and starts work for you.",
+  "settings.lead.goatBotTitle": "GOAT Bot",
+  "settings.lead.integrations": "Global skills, external MCP servers, and agent tools.",
+  "settings.lead.keybindings": "Keyboard shortcuts for this app.",
+  "settings.lead.memoryStorage": "Memory files, disk usage, worktree retention, and archived threads.",
+  "settings.lead.notifications": "Thread and bot alerts, sounds, and badge preferences.",
+  "settings.lead.projectsGit": "Tracked projects, git forges, and worktree defaults.",
+  "settings.lead.providers": "The coding agents GOAT runs, with their accounts and models.",
+  "settings.lead.securitySystem": "Secrets vault, OS permissions, developer diagnostics, and app updates.",
+  "settings.lead.storage": "Where worktrees live, when they are cleaned up, and artifacts and logs."
+}

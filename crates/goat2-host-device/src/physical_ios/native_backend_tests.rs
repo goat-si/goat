@@ -28,6 +28,8 @@ const NATIVE_AGENT_TOKEN: &str = "native-agent-bearer-token-dist00";
 struct ContractPhoneDriver {
     descriptor: DeviceDescriptor,
     locked: AtomicBool,
+    lock_unknown: AtomicBool,
+    secure_field_value: StdMutex<Option<String>>,
     secure_screen_detected: AtomicBool,
     foreground_bundle: StdMutex<String>,
     observe_count: AtomicUsize,
@@ -53,6 +55,8 @@ impl ContractPhoneDriver {
                 scale_factor: 3.0,
             },
             locked: AtomicBool::new(false),
+            lock_unknown: AtomicBool::new(false),
+            secure_field_value: StdMutex::new(None),
             secure_screen_detected: AtomicBool::new(false),
             foreground_bundle: StdMutex::new("com.apple.mobilesafari".to_owned()),
             observe_count: AtomicUsize::new(0),
@@ -90,6 +94,16 @@ impl ContractPhoneDriver {
 
     fn set_locked(&self, locked: bool) {
         self.locked.store(locked, Ordering::SeqCst);
+    }
+
+    /// Observations report `locked: None` (the driver cannot tell).
+    fn set_lock_unknown(&self, unknown: bool) {
+        self.lock_unknown.store(unknown, Ordering::SeqCst);
+    }
+
+    /// Adds a secure password field carrying `value` to every observation.
+    fn set_secure_field_value(&self, value: Option<&str>) {
+        *self.secure_field_value.lock().unwrap() = value.map(str::to_owned);
     }
 
     fn set_secure_screen_detected(&self, secure: bool) {
@@ -143,16 +157,18 @@ impl PhoneDriver for ContractPhoneDriver {
         let snapshot_id = SnapshotId::new(format!("snap_contract_{seq}")).unwrap();
         let locked = self.locked.load(Ordering::SeqCst);
         let fg = self.foreground_bundle.lock().unwrap().clone();
-        Ok(Observation {
+        let lock_unknown = self.lock_unknown.load(Ordering::SeqCst);
+        let secure_value = self.secure_field_value.lock().unwrap().clone();
+        let mut obs = Observation {
             device_id: device_id.to_owned(),
             snapshot_id: snapshot_id.clone(),
             platform: Platform::PhysicalIos,
             orientation: PhoneOrientation::Portrait,
             foreground_bundle: Some(fg),
-            locked: Some(locked),
+            locked: (!lock_unknown).then_some(locked),
             secure_screen_detected: self.secure_screen_detected.load(Ordering::SeqCst),
             elements: vec![ObservedElement {
-                element_ref: ElementRef::new(snapshot_id, "@e1").unwrap(),
+                element_ref: ElementRef::new(snapshot_id.clone(), "@e1").unwrap(),
                 role: "button".to_owned(),
                 label: "Continue".to_owned(),
                 value: None,
@@ -165,7 +181,24 @@ impl PhoneDriver for ContractPhoneDriver {
                 enabled: true,
                 is_secure: false,
             }],
-        })
+        };
+        if let Some(value) = secure_value {
+            obs.elements.push(ObservedElement {
+                element_ref: ElementRef::new(snapshot_id, "@e2").unwrap(),
+                role: "secure_text_field".to_owned(),
+                label: "Password".to_owned(),
+                value: Some(value),
+                bounds: BoundingBox {
+                    x: 40.0,
+                    y: 500.0,
+                    width: 200.0,
+                    height: 48.0,
+                },
+                enabled: true,
+                is_secure: true,
+            });
+        }
+        Ok(obs)
     }
 
     async fn send_command(
@@ -671,5 +704,202 @@ async fn native_backend_observe_suppresses_png_on_privacy_curtain_and_secure_scr
     assert_eq!(
         cap_locked.image_png_base64, None,
         "capture-level LockStateReport::Locked must drop screenshot_png"
+    );
+}
+
+/// An observation that cannot tell whether the phone is locked must not release pixels:
+/// unknown lock state fails closed for observe images (capture is not even attempted), and a
+/// capture that reports an unknown lock state is dropped as well.
+#[tokio::test]
+async fn native_backend_observe_withholds_png_when_lock_state_is_unknown() {
+    let driver = ContractPhoneDriver::new(NATIVE_UDID);
+    let backend = Arc::new(
+        NativeRustIosBackend::with_driver(driver.descriptor.clone(), driver.clone()).await,
+    );
+    let capture_calls = Arc::new(AtomicUsize::new(0));
+    let capture_unknown = Arc::new(AtomicBool::new(false));
+    {
+        let calls = capture_calls.clone();
+        let unknown = capture_unknown.clone();
+        backend.set_test_observe_capture(Some(Arc::new(move |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            native_backend::TestObserveCapture {
+                secure_screen_detected: false,
+                lock_state: if unknown.load(Ordering::SeqCst) {
+                    LockStateReport::Unknown
+                } else {
+                    LockStateReport::Unlocked
+                },
+                screenshot_png: Some(vec![0x89, b'P', b'N', b'G']),
+            }
+        })));
+    }
+    let opts = ObserveOptions {
+        include_image: true,
+        ..Default::default()
+    };
+
+    driver.set_lock_unknown(true);
+    let unknown_obs = backend.observe(NATIVE_UDID, opts.clone()).await.unwrap();
+    assert_eq!(
+        unknown_obs.image_png_base64, None,
+        "observation with unknown lock state must not include a PNG"
+    );
+    assert_eq!(
+        capture_calls.load(Ordering::SeqCst),
+        0,
+        "unknown lock state must not even invoke screenshot capture"
+    );
+
+    driver.set_lock_unknown(false);
+    capture_unknown.store(true, Ordering::SeqCst);
+    let cap_unknown = backend.observe(NATIVE_UDID, opts.clone()).await.unwrap();
+    assert_eq!(
+        cap_unknown.image_png_base64, None,
+        "capture-level LockStateReport::Unknown must drop screenshot_png"
+    );
+
+    capture_unknown.store(false, Ordering::SeqCst);
+    let clean = backend.observe(NATIVE_UDID, opts).await.unwrap();
+    assert!(clean.image_png_base64.is_some());
+}
+
+/// A typed password in a secure field never leaves the native backend: neither through
+/// observe elements nor through the raw ax_elements tree.
+#[tokio::test]
+async fn native_backend_redacts_secure_field_values_in_observe_and_ax_elements() {
+    const SECRET: &str = "hunter2-native-typed-secret";
+    let driver = ContractPhoneDriver::new(NATIVE_UDID);
+    driver.set_secure_field_value(Some(SECRET));
+    let backend = Arc::new(
+        NativeRustIosBackend::with_driver(driver.descriptor.clone(), driver.clone()).await,
+    );
+
+    let obs = backend
+        .observe(NATIVE_UDID, ObserveOptions::default())
+        .await
+        .unwrap();
+    let password = obs
+        .elements
+        .iter()
+        .find(|e| e.label == "Password")
+        .expect("secure field is still listed so the agent can target it");
+    assert_eq!(password.text, None, "secure field value must be redacted");
+    assert!(!serde_json::to_string(&obs).unwrap().contains(SECRET));
+
+    let ax = backend.ax_elements(NATIVE_UDID).await.unwrap();
+    assert!(
+        !ax.to_string().contains(SECRET),
+        "raw ax_elements must not carry the secure value"
+    );
+}
+
+#[test]
+fn elements_from_detail_drops_secure_values_even_if_the_driver_sent_one() {
+    let detail = json!({
+        "elements": [
+            {
+                "elementRef": { "snapshotId": "snap_map_1", "refId": "@e1" },
+                "role": "secure_text_field",
+                "label": "Passcode",
+                "value": "123456",
+                "bounds": { "x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0 },
+                "enabled": true,
+                "isSecure": true
+            },
+            {
+                "elementRef": { "snapshotId": "snap_map_1", "refId": "@e2" },
+                "role": "text_field",
+                "label": "Name",
+                "value": "Alice",
+                "bounds": { "x": 0.0, "y": 20.0, "width": 10.0, "height": 10.0 },
+                "enabled": true,
+                "isSecure": false
+            }
+        ]
+    });
+    let elements = super::native_backend_map::elements_from_detail(&detail, 100.0, 100.0);
+    assert_eq!(elements.len(), 2);
+    assert_eq!(elements[0].text, None);
+    assert_eq!(elements[1].text.as_deref(), Some("Alice"));
+}
+
+/// The pinned agent-iphone cannot start iOS live video, so the native backend refuses to hand
+/// out a stream endpoint instead of returning one that would stay black.
+#[tokio::test]
+async fn native_backend_stream_endpoint_is_an_honest_unavailable_error() {
+    let driver = ContractPhoneDriver::new(NATIVE_UDID);
+    let backend =
+        NativeRustIosBackend::with_driver(driver.descriptor.clone(), driver.clone()).await;
+    for format in ["hvcc", "annexb"] {
+        let err = backend
+            .stream_ws_endpoint_for_format(NATIVE_UDID, format)
+            .await
+            .err()
+            .expect("native stream endpoint must be refused");
+        assert_eq!(err.code(), "sidecar_unavailable", "{format}");
+    }
+}
+
+/// A curtain that moves while a capture is in flight (raised, or raised and cleared again)
+/// must keep the captured pixels out of the observe response.
+#[tokio::test]
+async fn native_backend_observe_drops_png_when_curtain_moves_during_capture() {
+    let driver = ContractPhoneDriver::new(NATIVE_UDID);
+    let backend = Arc::new(
+        NativeRustIosBackend::with_driver(driver.descriptor.clone(), driver.clone()).await,
+    );
+    let gate = backend.adapter().privacy_curtain();
+    let mode = Arc::new(AtomicUsize::new(0));
+    {
+        let gate = gate.clone();
+        let mode = mode.clone();
+        backend.set_test_observe_capture(Some(Arc::new(move |dev_id| {
+            match mode.load(Ordering::SeqCst) {
+                1 => gate.set_global_curtain(true),
+                2 => drop(gate.acquire_device_hold(dev_id)),
+                _ => {}
+            }
+            native_backend::TestObserveCapture {
+                secure_screen_detected: false,
+                lock_state: LockStateReport::Unlocked,
+                screenshot_png: Some(vec![0x89, b'P', b'N', b'G']),
+            }
+        })));
+    }
+    let opts = ObserveOptions {
+        include_image: true,
+        ..Default::default()
+    };
+
+    assert!(
+        backend
+            .observe(NATIVE_UDID, opts.clone())
+            .await
+            .unwrap()
+            .image_png_base64
+            .is_some()
+    );
+
+    mode.store(1, Ordering::SeqCst);
+    let raised = backend.observe(NATIVE_UDID, opts.clone()).await.unwrap();
+    assert_eq!(raised.image_png_base64, None, "curtain raised mid-capture");
+    gate.set_global_curtain(false);
+
+    mode.store(2, Ordering::SeqCst);
+    let aba = backend.observe(NATIVE_UDID, opts.clone()).await.unwrap();
+    assert_eq!(
+        aba.image_png_base64, None,
+        "curtain raised and cleared mid-capture"
+    );
+
+    mode.store(0, Ordering::SeqCst);
+    assert!(
+        backend
+            .observe(NATIVE_UDID, opts)
+            .await
+            .unwrap()
+            .image_png_base64
+            .is_some()
     );
 }

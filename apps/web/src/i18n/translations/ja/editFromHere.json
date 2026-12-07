@@ -1,0 +1,8 @@
+{
+  "editFromHere.forkAndEdit": "ここからフォークして編集",
+  "editFromHere.forkUnavailableFirstMessage": "最初のメッセージでは利用できません",
+  "editFromHere.forking": "フォーク中…",
+  "editFromHere.menuLabel": "ここから編集",
+  "editFromHere.restoreFiles": "このスレッドのファイルを復元",
+  "editFromHere.restoreFilesSubtitle": "ファイルのみ書き戻し、スレッドの履歴は保持します"
+}

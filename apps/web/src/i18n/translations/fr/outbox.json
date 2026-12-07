@@ -1,0 +1,9 @@
+{
+  "outbox.copyToComposer": "Copier dans la zone de saisie",
+  "outbox.delete": "Supprimer",
+  "outbox.failedPrefix": "Non envoyé",
+  "outbox.retry": "Réessayer",
+  "outbox.sending": "Envoi",
+  "outbox.unconfirmed": "Non confirmé",
+  "outbox.waitingForHost": "En attente de l’hôte"
+}

@@ -25,6 +25,7 @@ export const DEFAULT_HOST_SETTINGS: HostSettings = {
   newWorktreesStartFromOrigin: true,
   textGenerationModelSelection: DEFAULT_TEXT_GENERATION_MODEL_SELECTION,
   sourceControlWritingStyle: "repo_conventions",
+  githubAccountChoices: {},
   sourceControlCustomInstructions: "",
   followChangeRequestTemplates: true,
   threadTitleInstructions: "",

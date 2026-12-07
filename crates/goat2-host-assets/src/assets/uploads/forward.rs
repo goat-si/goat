@@ -22,6 +22,8 @@ pub struct KeyedUploads {
     pub open_key: Option<String>,
     /// Keys under the prefix so far (the next free number when keys are numbered from 0).
     pub taken: usize,
+    /// A finished upload under the prefix holds other bytes than the asked digest.
+    pub stored_other: bool,
 }
 
 /// One draft upload's bytes as a send to another machine reads them.
@@ -125,6 +127,8 @@ impl AttachmentUploads {
                 && let Some(attachment) = upload.attachment(id)
             {
                 out.stored.get_or_insert((id.clone(), attachment));
+            } else if upload.sha256.is_some() && upload.discarded_at.is_none() {
+                out.stored_other = true;
             } else if upload.blob.is_none()
                 && upload.swept_at.is_none()
                 && upload.discarded_at.is_none()
@@ -134,6 +138,19 @@ impl AttachmentUploads {
             }
         }
         out
+    }
+
+    /// The key (clientRequestId) the upload `attachment_id` of `thread_id` was made under (the
+    /// draft area's id for a draft): the receiver of an agent's files checks a granted upload by it.
+    pub fn upload_key(&self, thread_id: &ThreadId, attachment_id: &str) -> Option<String> {
+        let lock = self.thread_lock(thread_id);
+        let _guard = lock.lock().expect("upload record");
+        let dir = self.thread_dir(thread_id)?;
+        let record = Self::read_record(&dir).ok()?;
+        record
+            .uploads
+            .get(attachment_id)
+            .map(|u| u.client_request_id.clone())
     }
 
     /// Now on this service's clock, in Unix milliseconds (upload URLs expire on it).

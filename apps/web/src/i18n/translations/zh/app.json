@@ -1,0 +1,21 @@
+{
+  "app.buildStampTitle": "{branch} · 构建于 {builtAt}",
+  "app.chunkLoadFailed": "无法加载此视图。请重新加载后再试。",
+  "app.demo": "演示",
+  "app.demoCommit": "演示 · {commit}",
+  "app.demoTooltip": "未连接任何 GOAT 主机：此原型在页面内运行一个演示主机。",
+  "app.deviceRefused": "GOAT 未接受此设备。",
+  "app.disconnectedBots": "未连接到 GOAT 主机。你发送的消息会在此等待，连接后发出。",
+  "app.errorBoundary.copied": "已复制详情",
+  "app.errorBoundary.copyDetails": "复制错误详情",
+  "app.errorBoundary.copyFailed": "剪贴板不可用",
+  "app.errorBoundary.description": "GOAT 在渲染此视图时遇到意外错误。你可以重新加载应用，或尝试恢复，已保存的工作区不会丢失。",
+  "app.errorBoundary.detailsSummary": "错误详情",
+  "app.errorBoundary.reload": "重新加载应用",
+  "app.errorBoundary.title": "出了点问题",
+  "app.errorBoundary.tryAgain": "重试",
+  "app.hostRefused": "主机未接受此请求。",
+  "app.loading": "正在加载…",
+  "app.loadingBots": "正在加载机器人…",
+  "app.reload": "重新加载"
+}

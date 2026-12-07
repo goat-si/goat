@@ -1,0 +1,8 @@
+{
+  "relay.deviceWarning": "Device relay warning at {threshold} in 24 hours. Nothing is stopped.",
+  "relay.fleetWarning": "Fleet relay warning at {threshold} in 24 hours. Nothing is stopped.",
+  "relay.scope": "This host’s bound peers, over 24 hours",
+  "relay.summary": "Relay: {used}",
+  "relay.warningLabel": "Fleet warning threshold",
+  "relay.warningShort": "Warning"
+}

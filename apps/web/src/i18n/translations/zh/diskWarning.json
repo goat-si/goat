@@ -1,0 +1,6 @@
+{
+  "diskWarning.body": "{total} 中还剩 {free}。在设置 > 存储中可以查看 GOAT 能清理的内容。",
+  "diskWarning.criticalTitle": "{name} 的磁盘空间即将用尽",
+  "diskWarning.freeUpSpace": "释放空间",
+  "diskWarning.lowTitle": "{name} 的磁盘空间不足"
+}

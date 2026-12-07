@@ -1,0 +1,16 @@
+{
+  "codeCell.approvalDetails": "代码模式审批详情",
+  "codeCell.approvalScope": "批准仅适用于本次呼叫。",
+  "codeCell.completedOne": "{count} 先前步骤已完成",
+  "codeCell.completedOther": "{count} 先前步骤已完成",
+  "codeCell.effectiveArguments": "有效论据",
+  "codeCell.fullScript": "完整代码模式脚本",
+  "codeCell.hideScript": "隐藏完整脚本",
+  "codeCell.line": "{number}线",
+  "codeCell.loadError": "无法加载脚本预览 (HTTP {status})。",
+  "codeCell.loadingScript": "正在加载脚本预览...",
+  "codeCell.scriptUnavailable": "脚本预览不再可用（已清除）。",
+  "codeCell.showScript": "显示完整脚本",
+  "codeCell.step": "步骤#{number}",
+  "codeCell.truncated": "截断的"
+}

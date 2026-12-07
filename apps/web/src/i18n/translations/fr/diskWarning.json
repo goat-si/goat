@@ -1,0 +1,6 @@
+{
+  "diskWarning.body": "{free} libres sur {total}. Paramètres > Stockage indique ce que GOAT peut nettoyer.",
+  "diskWarning.criticalTitle": "{name} n’a presque plus d’espace disque",
+  "diskWarning.freeUpSpace": "Libérer de l’espace",
+  "diskWarning.lowTitle": "{name} manque d’espace disque"
+}

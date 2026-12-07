@@ -4,15 +4,26 @@ use super::*;
 
 const FAKE_GH: &str = r#"#!/bin/sh
 # The fake finds its own tools; the PATH it was given may hold none (and never a real gh).
-PATH=/usr/bin:/bin:$PATH; export PATH
+PATH=$PATH:/usr/bin:/bin; export PATH
 dir="$(dirname "$0")"
 echo "$*" >> "$dir/calls.log"
 case "$1 $2" in
   "auth token")
     if [ -f "$dir/hang" ]; then echo $$ > "$dir/hang.pid"; exec sleep 600; fi
     if [ -n "$GH_TOKEN$GITHUB_TOKEN$GH_ENTERPRISE_TOKEN$GITHUB_ENTERPRISE_TOKEN" ]; then echo "LEAK" >> "$dir/calls.log"; fi
+    if [ "$5" = "--user" ]; then
+      if [ -f "$dir/token-$4-$6" ]; then cat "$dir/token-$4-$6"; exit 0; fi
+      exit 1
+    fi
     if [ -f "$dir/token-$4" ]; then cat "$dir/token-$4"; exit 0; fi
     echo "no oauth token found for $4" >&2; exit 1;;
+  "auth status")
+    if [ "$5" = "--json" ]; then
+      if [ -f "$dir/no-json" ]; then exit 1; fi
+      echo '{"hosts":{"github.com":[{"host":"github.com","login":"alice","active":true,"state":"success"},{"host":"github.com","login":"bob","active":false,"state":"success"}]}}'
+    else
+      printf '%s\n' 'github.com' '  ✓ Logged in to github.com account alice' '  - Active account: true' '  ✓ Logged in to github.com account bob' '  - Active account: false' >&2
+    fi;;
   "api --hostname")
     case "$3" in
       github.com|*.ghe.com) tok="$GH_TOKEN";;
@@ -61,7 +72,7 @@ impl Fake {
     }
     fn env(&self, extra: &[(&str, &str)]) -> HashMap<String, OsString> {
         let mut env = HashMap::from([
-            ("PATH".to_owned(), OsString::from("/usr/bin:/bin")),
+            ("PATH".to_owned(), self.bin().into_os_string()),
             ("HOME".to_owned(), self.dir.path().as_os_str().to_owned()),
         ]);
         for (key, value) in extra {
@@ -84,6 +95,39 @@ fn account(snapshot: &CredentialSnapshot) -> &str {
     snapshot.identity().account().unwrap()
 }
 
+#[test]
+fn ghe_token_rule_ignores_port() {
+    assert!(uses_gh_token("tenant.ghe.com:8443"));
+    assert!(!uses_gh_token("enterprise.example:8443"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn option_like_login_never_reaches_gh() {
+    let fake = Fake::new();
+    let result = fake
+        .credentials(&[])
+        .resolve_for_choice("github.com", Some("-malicious"))
+        .await;
+    assert!(result.is_err());
+    assert!(!fake.calls().contains("auth token"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mixed_case_setting_key_matches_normalized_host() {
+    let fake = Fake::new();
+    fake.login("github.com-bob", "tok-bob-1");
+    let credentials = fake.credentials(&[]);
+    credentials.set_choices_getter(Arc::new(|| {
+        HashMap::from([("GitHub.com".into(), "bob".into())])
+    }));
+    assert_eq!(
+        account(&credentials.resolve("github.com").await.unwrap()),
+        "bob"
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn gh_login_gives_a_github_snapshot_with_the_verified_account() {
@@ -103,6 +147,70 @@ async fn gh_login_gives_a_github_snapshot_with_the_verified_account() {
     assert!(
         !calls.contains("LEAK"),
         "gh auth token saw a token variable"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn chosen_account_is_verified_and_never_falls_back() {
+    let fake = Fake::new();
+    fake.login("github.com", "tok-alice-1");
+    fake.login("github.com-bob", "tok-alice-1");
+    let credentials = fake.credentials(&[]);
+    let error = credentials
+        .resolve_for_choice("github.com", Some("bob"))
+        .await
+        .unwrap_err();
+    assert!(error.message().contains("bob"));
+    assert!(error.message().contains("github.com"));
+    assert!(
+        fake.calls()
+            .contains("auth token --hostname github.com --user bob")
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn selected_login_and_discovery_follow_live_choices() {
+    let fake = Fake::new();
+    fake.login("github.com", "tok-alice-1");
+    fake.login("github.com-bob", "tok-bob-1");
+    let credentials = fake.credentials(&[]);
+    let choices = Arc::new(Mutex::new(HashMap::from([(
+        "github.com".to_owned(),
+        "bob".to_owned(),
+    )])));
+    let shared = choices.clone();
+    credentials.set_choices_getter(Arc::new(move || shared.lock().unwrap().clone()));
+    assert_eq!(
+        account(&credentials.resolve("github.com").await.unwrap()),
+        "bob"
+    );
+    let accounts = credentials.list_accounts("github.com").await.unwrap();
+    assert_eq!(accounts.len(), 2);
+    assert_eq!(accounts[0].account, "alice");
+    assert!(accounts[0].active);
+    assert_eq!(accounts[1].account, "bob");
+    assert!(!accounts[1].active);
+    std::fs::write(fake.bin().join("no-json"), "").unwrap();
+    let text_accounts = credentials.list_accounts("github.com").await.unwrap();
+    assert_eq!(text_accounts, accounts);
+    choices
+        .lock()
+        .unwrap()
+        .insert("github.com".into(), "missing".into());
+    assert!(
+        credentials
+            .resolve("github.com")
+            .await
+            .unwrap_err()
+            .message()
+            .contains("missing")
+    );
+    choices.lock().unwrap().clear();
+    assert_eq!(
+        account(&credentials.resolve("github.com").await.unwrap()),
+        "alice"
     );
 }
 

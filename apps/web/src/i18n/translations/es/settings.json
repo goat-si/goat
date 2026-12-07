@@ -1,0 +1,19 @@
+{
+  "settings.fleet.backToFleet": "Volver a Flota",
+  "settings.fleet.machineDetailsTitle": "Detalles de la máquina y plano de control",
+  "settings.listDetail.backTo": "Volver a {list}",
+  "settings.nav.ariaLabel": "Ajustes",
+  "settings.nav.backDefault": "Volver",
+  "settings.nav.backTo": "Volver a {target}",
+  "settings.nav.backToAria": "Volver a {target} (Esc)",
+  "settings.nav.clearSearchAria": "Borrar búsqueda de ajustes",
+  "settings.nav.escKey": "Esc",
+  "settings.nav.noMatches": "Ningún ajuste coincide.",
+  "settings.nav.resultsAria": "Resultados de búsqueda de ajustes",
+  "settings.nav.searchPlaceholder": "Buscar ajustes",
+  "settings.planned.description": "Esta parte de los ajustes llegará en una versión posterior de GOAT 2.",
+  "settings.securitySystem.osPermissionsTitle": "Permisos del sistema",
+  "settings.securitySystem.osPermissionsUnavailable": "Las comprobaciones de permisos del sistema están disponibles en la app de escritorio.",
+  "settings.subpage.backTo": "Volver a {page}",
+  "settings.topbar.breadcrumb": "Ajustes › {section}"
+}

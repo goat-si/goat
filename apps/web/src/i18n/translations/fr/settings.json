@@ -1,0 +1,19 @@
+{
+  "settings.fleet.backToFleet": "Retour à la flotte",
+  "settings.fleet.machineDetailsTitle": "Détails de la machine et plan de contrôle",
+  "settings.listDetail.backTo": "Retour à {list}",
+  "settings.nav.ariaLabel": "Paramètres",
+  "settings.nav.backDefault": "Retour",
+  "settings.nav.backTo": "Retour à {target}",
+  "settings.nav.backToAria": "Retour à {target} (Esc)",
+  "settings.nav.clearSearchAria": "Effacer la recherche dans les paramètres",
+  "settings.nav.escKey": "Esc",
+  "settings.nav.noMatches": "Aucun paramètre ne correspond.",
+  "settings.nav.resultsAria": "Résultats de la recherche dans les paramètres",
+  "settings.nav.searchPlaceholder": "Rechercher dans les paramètres",
+  "settings.planned.description": "Cette partie des paramètres arrivera dans une prochaine version de GOAT 2.",
+  "settings.securitySystem.osPermissionsTitle": "Autorisations système",
+  "settings.securitySystem.osPermissionsUnavailable": "La vérification des autorisations système est disponible dans l'application de bureau.",
+  "settings.subpage.backTo": "Retour à {page}",
+  "settings.topbar.breadcrumb": "Paramètres › {section}"
+}

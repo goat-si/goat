@@ -1,0 +1,16 @@
+{
+  "routines.sidebar.allRoutines": "すべてのルーティン",
+  "routines.sidebar.aria": "ルーティンナビゲーション",
+  "routines.sidebar.clearSearch": "検索をクリア",
+  "routines.sidebar.emptyTitle": "ルーティンはまだありません",
+  "routines.sidebar.filteredEmptyTitle": "一致するルーティンがありません",
+  "routines.sidebar.listAria": "ルーティン一覧",
+  "routines.sidebar.listHeading": "ルーティン",
+  "routines.sidebar.loadingLabel": "ルーティンを読み込み中…",
+  "routines.sidebar.newRoutineAria": "新しいルーティン",
+  "routines.sidebar.searchAria": "ルーティンを検索",
+  "routines.sidebar.searchPlaceholder": "検索",
+  "routines.sidebar.stateOff": "OFF",
+  "routines.sidebar.stateOn": "ON",
+  "routines.sidebar.statusHeading": "ステータス"
+}

@@ -1,0 +1,22 @@
+{
+  "settings.archived.archivedAt": "Archived {time}",
+  "settings.archived.cancel": "Cancel",
+  "settings.archived.cancelDeleteAria": "Cancel delete {title}",
+  "settings.archived.confirmDeleteAria": "Confirm delete {title}",
+  "settings.archived.delete": "Delete",
+  "settings.archived.deleteAria": "Delete {title}",
+  "settings.archived.deletePermanently": "Delete permanently",
+  "settings.archived.deleting": "Deleting…",
+  "settings.archived.emptyDescription": "Archived threads will appear here.",
+  "settings.archived.emptyTitle": "No archived threads",
+  "settings.archived.errorDelete": "Failed to delete thread: {reason}",
+  "settings.archived.errorGeneric": "An error occurred.",
+  "settings.archived.errorLoadDeleted": "Failed to load recently deleted threads: {reason}",
+  "settings.archived.errorPurgeDeleted": "Failed to permanently delete thread: {reason}",
+  "settings.archived.errorRestoreDeleted": "Failed to restore thread: {reason}",
+  "settings.archived.errorUnarchive": "Failed to unarchive thread: {reason}",
+  "settings.archived.noProject": "No project",
+  "settings.archived.title": "Archived threads",
+  "settings.archived.unarchive": "Unarchive",
+  "settings.archived.unarchiveAria": "Unarchive {title}"
+}

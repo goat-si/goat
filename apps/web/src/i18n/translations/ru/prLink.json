@@ -1,0 +1,5 @@
+{
+  "prLink.linkFailedTitle": "Не удалось связать пул-реквест",
+  "prLink.notConnected": "Нет подключения к хосту GOAT.",
+  "prLink.unlinkFailedTitle": "Не удалось отвязать пул-реквест"
+}

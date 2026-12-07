@@ -13,7 +13,7 @@ GOAT 1's row, `v1/seam/goat2/GeneralSettingsScreen.tsx` `LanguageRow`, v1 `Setti
 | Catalog | Files | Used by | Languages before | After |
 |---|---|---|---|---|
 | GOAT 1 (lifted, gt-react) | `apps/web/src/v1/i18n/translations/*.json` (hash keys) | lifted v1 components and seam code calling `gt()` / `<T>` | 9 | 9 (unchanged, byte-identical) |
-| GOAT 2 web | `apps/web/src/i18n/translations/*.json` (dotted keys), runtime `apps/web/src/i18n/index.ts` | GOAT 2 code and `v1/seam/goat2` code calling `webT` / `useWebT` | en, ko | 9 |
+| GOAT 2 web | `apps/web/src/i18n/translations/<locale>/<domain>.json` (dotted keys, one file per domain, merged by the generated `<locale>.ts`; split 2026-12-07), runtime `apps/web/src/i18n/index.ts` | GOAT 2 code and `v1/seam/goat2` code calling `webT` / `useWebT` | en, ko | 9 |
 
 How a switch flows: the picker writes the client setting; GOAT 1's runtime (`v1/i18n/runtime.ts`) loads its catalog
 and sets `document.documentElement.lang`; GOAT 2's runtime observes `lang`, loads its own catalog for that language
@@ -50,9 +50,13 @@ Per surface (GOAT 2 keys in brackets):
 
 ### Adding a GOAT 2 string from now on
 
-Add the key to `en.json` and to the 8 other catalogs in `apps/web/src/i18n/translations/` (Korean in the owner's
-register; for the others reuse GOAT 1's term from `apps/web/src/v1/i18n/translations/<locale>.json`), then run
-`pnpm check:i18n`. A key missing from any language fails `pnpm check:ratchets`.
+Add the key to its domain file in all 9 language folders of `apps/web/src/i18n/translations/`: the file named after
+the key's longest dotted prefix (`settings.memory.title` goes to `<locale>/settings.memory.json`, `settings.lead.x` to
+`<locale>/settings.json`, `nav.inbox` to `<locale>/nav.json`), keys sorted (Korean in the owner's register; for the
+others reuse GOAT 1's term from `apps/web/src/v1/i18n/translations/<locale>.json`). Then run `pnpm check:i18n`;
+`node scripts/check-web-i18n.ts --fix-layout` sorts the files, moves a misplaced key and creates the file for a new
+domain (with its `<locale>.ts` import) without changing any text. A key missing from any language fails
+`pnpm check:ratchets`.
 
 ## Cycle 1 landed
 
