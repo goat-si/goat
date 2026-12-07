@@ -165,24 +165,40 @@ struct State {
     rearm: Option<std::sync::mpsc::Sender<PathBuf>>,
 }
 
+/// Directory identity on Unix: `(dev, ino)` plus creation timestamp (`st_birthtime` / `statx`
+/// `stx_btime`) when the filesystem reports one. Birthtime is immutable across child mutations
+/// inside the directory, yet changes if the directory is unlinked and recreated with an immediately
+/// reused inode (`ext4-inode-reuse`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DirIdentity {
+    pub(crate) dev: u64,
+    pub(crate) ino: u64,
+    pub(crate) birth: Option<std::time::SystemTime>,
+}
+
 struct Backend {
     factory: BackendFactory,
     live: Option<Box<dyn WatchBackend>>,
     /// Folders the OS is watching now.
     actual: HashSet<PathBuf>,
-    /// Their identity (device, inode) when registered, on Unix. An inotify watch follows the folder
-    /// itself, so a watched folder moved by a rename of an unwatched folder above it keeps reporting
-    /// from its new place; [WatchHub::moved] compares this identity with what the path holds now.
-    ids: HashMap<PathBuf, (u64, u64)>,
+    /// Their identity (device, inode, birthtime) when registered, on Unix. An inotify watch follows
+    /// the folder itself, so a watched folder moved by a rename of an unwatched folder above it
+    /// keeps reporting from its new place; [WatchHub::moved] compares this identity with what the
+    /// path holds now.
+    ids: HashMap<PathBuf, DirIdentity>,
 }
 
 #[cfg(unix)]
-fn identity(path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn identity(path: &Path) -> Option<DirIdentity> {
     use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    std::fs::metadata(path).ok().map(|m| DirIdentity {
+        dev: m.dev(),
+        ino: m.ino(),
+        birth: m.created().ok(),
+    })
 }
 #[cfg(not(unix))]
-fn identity(_path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn identity(_path: &Path) -> Option<DirIdentity> {
     None
 }
 

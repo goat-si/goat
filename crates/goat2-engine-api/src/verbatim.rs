@@ -78,9 +78,10 @@ fn valid_component(part: &str) -> bool {
 }
 
 /// `CON`, `PRN`, `AUX`, `NUL`, `COM0-9`, `LPT0-9` (and the superscript-digit forms), `CONIN$` and
-/// `CONOUT$`, with any extension and trailing spaces before it, in any case.
-fn is_reserved_device_name(part: &str) -> bool {
-    let stem = part.split('.').next().unwrap_or(part).trim_end_matches(' ');
+/// `CONOUT$`, with any extension, trailing spaces, or NTFS `:stream` suffix, in any case.
+pub fn is_reserved_device_name(part: &str) -> bool {
+    let base = part.split(':').next().unwrap_or(part);
+    let stem = base.split('.').next().unwrap_or(base).trim_end_matches(' ');
     let upper = stem.to_ascii_uppercase();
     if matches!(
         upper.as_str(),
@@ -175,5 +176,40 @@ mod tests {
         assert_eq!(plain_path(verbatim), expected);
         let unix_like = Path::new("/home/me/repo");
         assert_eq!(plain_path(unix_like), unix_like);
+    }
+
+    #[test]
+    fn reserved_device_names_cover_extensions_spaces_superscripts_and_streams() {
+        for reserved in [
+            "CON",
+            "nul",
+            "NUL.txt",
+            "PRN .md",
+            "AUX",
+            "COM0",
+            "COM1.log",
+            "COM¹",
+            "LPT²",
+            "LPT9.bin",
+            "CONIN$",
+            "conout$.txt",
+            "NUL:stream",
+            "COM1 :$DATA",
+        ] {
+            assert!(
+                is_reserved_device_name(reserved),
+                "expected reserved: {reserved}"
+            );
+        }
+        for safe in [
+            "null.txt",
+            "console.rs",
+            "COM10",
+            "LPT",
+            "aux-file.txt",
+            ".git",
+        ] {
+            assert!(!is_reserved_device_name(safe), "expected safe: {safe}");
+        }
     }
 }

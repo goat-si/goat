@@ -542,11 +542,13 @@ fn resolve_read_target(
         if guard.hits_candidate(&host_path, allowed_network_root.as_deref()) {
             return Err(FileFailure::WorkspacePathOutsideRoot);
         }
+        reject_reserved_windows_device(&host_path, cfg!(windows))?;
         return match fs::canonicalize(&host_path) {
             Ok(real) => {
                 if guard.is_blocked_resolved(&real) {
                     return Err(FileFailure::WorkspacePathOutsideRoot);
                 }
+                reject_reserved_windows_device(&real, cfg!(windows))?;
                 if is_network_path(&real) {
                     let allowed = allowed_network_root
                         .as_deref()
@@ -581,6 +583,7 @@ fn resolve_read_target(
                     let relative = paths::resolve_within_root(&root, requested)
                         .ok_or(FileFailure::WorkspacePathOutsideRoot)?
                         .1;
+                    reject_reserved_windows_device(Path::new(&relative), cfg!(windows))?;
                     Ok((relative, None))
                 }
                 _ => Err(FileFailure::OperationFailed),
@@ -590,6 +593,7 @@ fn resolve_read_target(
     };
     let (absolute, relative) = paths::resolve_within_root(&root, requested)
         .ok_or(FileFailure::WorkspacePathOutsideRoot)?;
+    reject_reserved_windows_device(&absolute, cfg!(windows))?;
     let allowed_network_root = is_network_path(&root).then_some(root.as_path());
     if guard.hits_candidate(&root, allowed_network_root)
         || guard.hits_candidate(&absolute, allowed_network_root)
@@ -637,6 +641,7 @@ fn resolve_read_target(
     if guard.is_blocked_resolved(&real_target) {
         return Err(FileFailure::WorkspacePathOutsideRoot);
     }
+    reject_reserved_windows_device(&real_target, cfg!(windows))?;
     Ok((relative, exists.then_some(real_target)))
 }
 
@@ -1307,6 +1312,24 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Refuses Windows reserved DOS device names (`CON`, `PRN`, `AUX`, `NUL`, `COM0-9`/`¹²³`,
+/// `LPT0-9`/`¹²³`, `CONIN$`, `CONOUT$`, with any extension, trailing spaces, or NTFS `:stream`)
+/// in any normal path component on Windows (`reserved-dos-device-names`).
+pub(crate) fn reject_reserved_windows_device(path: &Path, is_windows: bool) -> Outcome<()> {
+    if is_windows
+        && path.components().any(|c| {
+            matches!(
+                c,
+                Component::Normal(name)
+                    if goat2_engine_api::verbatim::is_reserved_device_name(&name.to_string_lossy())
+            )
+        })
+    {
+        return Err(FileFailure::PathNotFile);
+    }
+    Ok(())
+}
+
 /// v1 `resolveWriteTarget` (:571-650): workspace-relative only; existing ancestors resolved, a
 /// dangling link refused; outside the workspace or inside a Git folder (resolved or as named) is
 /// refused.
@@ -1314,6 +1337,7 @@ fn resolve_write_target(cwd: &str, requested: &str) -> Outcome<WriteTarget> {
     let root = paths::normalize_root(cwd).map_err(|_| FileFailure::OperationFailed)?;
     let (absolute, relative) = paths::resolve_within_root(&root, requested)
         .ok_or(FileFailure::WorkspacePathOutsideRoot)?;
+    reject_reserved_windows_device(&absolute, cfg!(windows))?;
     let real_root = fs::canonicalize(&root).or_else(failed)?;
     let segments: Vec<std::ffi::OsString> = absolute
         .strip_prefix(&root)
@@ -1370,6 +1394,7 @@ fn resolve_write_target(cwd: &str, requested: &str) -> Outcome<WriteTarget> {
     {
         return Err(FileFailure::ResolvedPathOutsideRoot);
     }
+    reject_reserved_windows_device(&real_target, cfg!(windows))?;
     Ok(WriteTarget {
         relative,
         real_root,

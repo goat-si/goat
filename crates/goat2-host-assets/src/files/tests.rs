@@ -3246,4 +3246,61 @@ mod s4b_host_cross_platform_tests {
         assert_eq!(wt_listed.entries.len(), 1);
         assert!(wt_listed.entries[0].path.ends_with("ok.txt"));
     }
+
+    #[test]
+    fn rejects_reserved_windows_device_components_portably() {
+        use std::path::Path;
+        for bad in [
+            "NUL",
+            "nul.txt",
+            "sub/COM1",
+            "sub/COM¹",
+            "PRN .md",
+            "CONIN$",
+            "NUL:stream",
+            "LPT2.log/nested.txt",
+        ] {
+            assert_eq!(
+                super::file_io::reject_reserved_windows_device(Path::new(bad), true),
+                Err(super::file_io::FileFailure::PathNotFile),
+                "expected refusal on Windows for {bad}"
+            );
+            assert!(
+                super::file_io::reject_reserved_windows_device(Path::new(bad), false).is_ok(),
+                "POSIX must allow {bad}"
+            );
+        }
+        for good in ["src/null.txt", "console.rs", "COM10.md", "aux-helper.ts"] {
+            assert!(
+                super::file_io::reject_reserved_windows_device(Path::new(good), true).is_ok(),
+                "expected safe on Windows for {good}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn watch_dir_identity_stays_stable_across_child_writes_and_distinguishes_birth() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = super::watch::identity(dir.path()).expect("dir identity");
+        std::fs::write(dir.path().join("child.txt"), "hello").unwrap();
+        std::fs::remove_file(dir.path().join("child.txt")).unwrap();
+        let after = super::watch::identity(dir.path()).expect("dir identity after child churn");
+        assert_eq!(
+            before, after,
+            "child create/delete must not invalidate DirIdentity"
+        );
+
+        let reused = super::watch::DirIdentity {
+            dev: before.dev,
+            ino: before.ino,
+            birth: Some(std::time::UNIX_EPOCH),
+        };
+        if before.birth.is_some() && before.birth != Some(std::time::UNIX_EPOCH) {
+            assert_ne!(
+                before, reused,
+                "same (dev, ino) with different birthtime must differ"
+            );
+        }
+    }
 }

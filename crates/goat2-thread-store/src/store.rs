@@ -651,8 +651,14 @@ static NEXT_LOG_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FileId {
-    /// Unix: device and inode, from fstat of the open handle.
-    Unix { dev: u64, ino: u64 },
+    /// Unix: device, inode, and creation timestamp (`st_birthtime` / `statx` `stx_btime`) from
+    /// fstat of the open handle. Birthtime stays constant across appends and catches ext4 immediate
+    /// inode reuse (`ext4-inode-reuse`).
+    Unix {
+        dev: u64,
+        ino: u64,
+        birth: Option<std::time::SystemTime>,
+    },
     /// Windows `FileIdInfo`: 64-bit volume serial number and 128-bit file id (unique on NTFS
     /// and ReFS).
     WinIdInfo { serial: u64, id: u128 },
@@ -685,6 +691,7 @@ fn file_id(file: &File, meta: &std::fs::Metadata, path: &Path) -> Option<FileId>
         Some(FileId::Unix {
             dev: meta.dev(),
             ino: meta.ino(),
+            birth: meta.created().ok(),
         })
     }
     #[cfg(windows)]
@@ -6381,5 +6388,41 @@ mod tests {
                 .join("payload.bin")
                 .is_file()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_file_id_is_stable_across_appends_and_distinguishes_reused_inode_birthtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        fs::write(&path, b"{\"line\":1}\n").unwrap();
+        let f1 = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let m1 = f1.metadata().unwrap();
+        let id1 = file_id(&f1, &m1, &path).expect("initial unix file_id");
+
+        // Appending mutates mtime/ctime but must keep FileId identical across writer eviction/reopen.
+        std::io::Write::write_all(&mut &f1, b"{\"line\":2}\n").unwrap();
+        drop(f1);
+        let f2 = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let m2 = f2.metadata().unwrap();
+        let id2 = file_id(&f2, &m2, &path).expect("post-append unix file_id");
+        assert_eq!(id1, id2, "appending must not change Unix FileId");
+
+        // Simulated ext4 inode reuse: identical (dev, ino) but a different birthtime must not match.
+        if let FileId::Unix { dev, ino, birth } = id1 {
+            let synthetic = FileId::Unix {
+                dev,
+                ino,
+                birth: Some(std::time::UNIX_EPOCH),
+            };
+            if birth.is_some() && birth != Some(std::time::UNIX_EPOCH) {
+                assert_ne!(
+                    id1, synthetic,
+                    "reused inode with different birthtime must not match"
+                );
+            }
+        } else {
+            panic!("expected FileId::Unix");
+        }
     }
 }
