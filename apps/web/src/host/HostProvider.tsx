@@ -15,7 +15,7 @@ import { isHostedBrowserOrigin } from "../hosted/hostedRuntime.ts";
 import { FakeHost } from "./fakeHost.ts";
 import { keyMachine } from "./threadIdentity.ts";
 import { FakeProviders, demoProviderEntries, firstRunProviderEntries, newMachineProviderEntries } from "./fakeProviders.ts";
-import { demoFleetSnapshot, demoLocalProjects, demoMachineOptions } from "./demoFleetMachines.ts";
+import { demoFleetSnapshot, demoLocalProjects, demoMachineBrowse, demoMachineOptions } from "./demoFleetMachines.ts";
 import { demoForgePullRequests } from "./demoPullRequests.ts";
 import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withWorktreeCleanup, withWorktreeRestore } from "./demoWorld.ts";
 import { deriveThread, stoppedThread, streamingEntries, type DerivedThread, type ThreadView } from "./store.ts";
@@ -93,6 +93,7 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
     // A fleet of several machines for the new thread's Run on picker (dev web build screenshots, e2e).
     fake.showFleetSnapshot(demoFleetSnapshot());
     world.machineOptions = demoMachineOptions(demoProviderEntries(nowIso()).filter((entry) => entry.enabled));
+    world.machineBrowse = demoMachineBrowse();
     world.projects = demoLocalProjects();
   }
   if (frozen && typeof window !== "undefined") (window as unknown as { __goat2Fake?: FakeHost }).__goat2Fake = fake; // tests count frames

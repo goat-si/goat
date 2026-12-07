@@ -23,8 +23,9 @@ export function V1CommandPalette(props: V1CommandPaletteProps) {
   const nextSnapshot: PaletteHostPort = {
     ...(props.cloneProject ? { cloneProject: (input) => latestRef.current.cloneProject!(input) } : {}),
     ...(props.cancelProjectClone ? { cancelProjectClone: (id) => latestRef.current.cancelProjectClone!(id) } : {}),
-    browse: (partialPath, cwd) => latestRef.current.browse(partialPath, cwd),
-    openProjectFolder: (workspaceRoot, options) => latestRef.current.openProjectFolder(workspaceRoot, options),
+    // Forward exactly the arguments given (a call for this machine has no machine).
+    browse: (...args) => latestRef.current.browse(...args),
+    openProjectFolder: (...args) => latestRef.current.openProjectFolder(...args),
     cards: () => latestRef.current.cards(),
     openThread: (threadId) => latestRef.current.openThread(threadId),
     openNewThread: () => latestRef.current.openNewThread(),

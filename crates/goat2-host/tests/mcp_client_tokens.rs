@@ -205,6 +205,7 @@ async fn create_project(
             create_workspace_root_if_missing: Some(false),
             default_model_selection: None,
             scripts: None,
+            machine: None,
         })
         .await
         .expect("CreateProject succeeded");

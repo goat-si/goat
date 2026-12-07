@@ -144,6 +144,15 @@ async fn host_with(
     let store = open_store(root).await;
     let opts = HostOptions {
         collect_window: Duration::from_secs(3600),
+        // Set before open: Host::open_with_factories hands out Weak<Inner> (memory labels), so
+        // Arc::get_mut on host.inner fails afterwards.
+        terminal_config: Some(TerminalConfig {
+            data_dir: terminal_dir.to_owned(),
+            socket: socket.to_owned(),
+            hc_program: None,
+            history_lines: 5_000,
+            history_bytes: 1 << 20,
+        }),
         ..HostOptions::new(
             root.to_owned(),
             generation,
@@ -151,21 +160,13 @@ async fn host_with(
             root.display().to_string(),
         )
     };
-    let mut host = Host::open_with_factories(
+    let host = Host::open_with_factories(
         opts,
         Arc::new(store),
         [(driver.driver_kind().to_owned(), factory)].into(),
         StallRecorder::open(root).unwrap(),
     )
     .unwrap();
-    Arc::get_mut(&mut host.inner).unwrap().terminals =
-        Arc::new(TerminalService::new(TerminalConfig {
-            data_dir: terminal_dir.to_owned(),
-            socket: socket.to_owned(),
-            hc_program: None,
-            history_lines: 5_000,
-            history_bytes: 1 << 20,
-        }));
     host.start(&[]).await.unwrap();
     (host, fake)
 }

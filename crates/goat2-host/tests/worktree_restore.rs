@@ -120,6 +120,7 @@ async fn register_project(host: &Host, repo: &Path) -> goat2_contracts::ProjectI
             create_workspace_root_if_missing: None,
             default_model_selection: None,
             scripts: None,
+            machine: None,
         })
         .await
         .unwrap();

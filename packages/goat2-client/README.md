@@ -17,3 +17,12 @@ Slice 2 (devlog `docs/design/devlog/2026-12-07-goat2-client-s2.md`):
 - Queue fold (`src/queueFold.ts`) and id-level queue tracker (`src/queueTracker.ts`): the phone's queue rules, generic
   over its draft and time type. The web's `deriveThread` keeps its own rules for now (they differ; see the devlog).
 - Stored JSON over `StoragePort` (`src/storage.ts`): the web outbox persists through it.
+
+Slice 3 (devlog `docs/design/devlog/2026-12-07-goat2-client-s3.md`):
+
+- `utf8ByteLength` (`src/utf8.ts`): UTF-8 length without TextEncoder, with an early stop for frame caps; the phone
+  wire, the phone's hot shell store and the web Memory settings use it.
+- `PLAN_MODE_ENABLED` (`src/planMode.ts`): the one Plan mode switch the web and the phone both read.
+- Host capability stores (`src/capability.ts`): `createOwnedFlags`, a per-environment value owned by the connection
+  that set it (the phone's git pull, git text generation and remote panel flags), and `createClientWatch`, one shared
+  upstream watch per client and key (the web's host_status capability hooks).

@@ -5655,6 +5655,10 @@
           ],
           "description": "Absent or null: no default model."
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Another machine of this fleet does the add (lane RP, mesh capability\n`ui_remote_panels.add_project/1`); absent or this machine: this host. Phones never send it."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5829,6 +5833,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Another machine of this fleet does the add (lane RP, mesh capability\n`ui_remote_panels.add_project/1`); absent or this machine: this host. Phones never send it."
         },
         "reqId": {
           "maxLength": 256,
@@ -9457,6 +9465,10 @@
           "minLength": 1,
           "pattern": "\\S",
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Another machine of this fleet does the add (lane RP, mesh capability\n`ui_remote_panels.add_project/1`); absent or this machine: this host. Phones never send it."
         },
         "partialPath": {
           "maxLength": 512,

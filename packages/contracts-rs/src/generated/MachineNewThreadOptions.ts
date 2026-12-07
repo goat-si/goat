@@ -12,6 +12,12 @@ export type MachineNewThreadOptions = { projects: Array<Project>, providers: Arr
  */
 worktreeProjectIds: Array<ProjectId>,
 /**
+ * The machine takes a person's Add project (browse, open or create a folder) from another
+ * machine (lane RP). Set by the host that asked, from the machine's own
+ * `ui_remote_panels.add_project/1` in its hello; omitted when false.
+ */
+addProject?: boolean,
+/**
  * The machine prepares a pull request checkout in a new worktree of its own for a person on
  * another machine. Set by the host that asked, from the machine's own capability; omitted when false.
  */
