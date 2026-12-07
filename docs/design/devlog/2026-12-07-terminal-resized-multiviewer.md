@@ -46,6 +46,13 @@ Baseline `goat2` at `4351cfd5463` (2026-12-07). Observed by reading code at that
 - Clients map the frame to the v1 `activity` event with `cols`/`rows` (web seam and
   client-runtime). The view does not send a resize back because of it.
 - Sizing policy stays last-writer-wins, the GOAT 2 behaviour before this change. v1 used the smallest
+- Terra C review round 3 (P1, superseding the queued-write rule below): `AttachedState.queued`
+  holds one entry per queued resize write, in the writer's order (registration and enqueue
+  happen under a per-attach async lock). Each entry leaves when its frame is written or dropped,
+  including a caller cancelled while waiting for room. A repeat is skipped only when nothing is
+  queued and the core has the grid, or the newest remaining write is this grid and cannot be
+  dropped (no guard, not inside a brain-deadline call).
+- Terra C review round 4: APPROVE, no P0/P1.
 - Terra C review round 2 (P1, superseding the round 1 items above where they differ): `Cleared`
   carries the new epoch's cursor, and the stream sends only the reset for it, so a clear, a resize
   and new output queued behind a slow client arrive in that order. A bounded read that lands in an
@@ -70,6 +77,13 @@ Baseline `goat2` at `4351cfd5463` (2026-12-07). Observed by reading code at that
   the bounded drain. `cargo test -p goat2-host-terminal -p goat2-host-ports` -> 57 + 98 passed.
   The service test now also covers another core client changing the grid and the earlier grid
   being written again.
+- Round 3 fixes: unit test `a_dropped_write_leaves_the_newest_remaining_write_in_charge`.
+  `cargo test -p goat2-host-terminal -p goat2-host-ports` -> 59 (+1 ignored) + 99 passed on
+  `1cfe3f154b9`; `cargo check --tests` for goat2-host-core, goat2-host-ws, goat2-host and
+  goat2-parity clean.
+- NOT RUN: an integration test that stalls the hc writer and cancels a resize mid-send (the fake
+  core has no hook for it); full `goat2-host-ws` / `goat2-host` suites (compiled only); a manual
+  two-window check in the packaged app.
 - `cargo test -p goat2-contracts --test roundtrip` fails `canonical_and_derived_round_trip_and_validate`
 - Round 2 fixes: `a_clear_then_a_resize_keep_their_order_for_a_slow_viewer` failed with the old
   unbounded drain on `Cleared` (order `reset, AFTER`) and passes now; the service unit test
@@ -86,3 +100,6 @@ Baseline `goat2` at `4351cfd5463` (2026-12-07). Observed by reading code at that
 - P2: sizing policy. v1 sized the PTY to the smallest viewer per axis and recomputed when a viewer
   left; GOAT 2 keeps last-writer-wins. Next step: track each subscription's requested grid in the
   terminal service and resize to the per-axis minimum, with a test for a viewer leaving.
+- P2 (Terra round 4): after a broadcast lag the stream sends the buffered output, then the latest
+  grid, so resize boundaries lost in the lag are not replayed and wrapping can briefly differ.
+  Next step: on lag, send a reset/resync (replay from the buffer under the current grid).
