@@ -33,9 +33,10 @@ export interface RerunOutcome {
 }
 
 function repositoryParts(repository: string): [string, string] | null {
-  const parts = repository.split("/");
-  if (parts.length !== 2 || parts.some((part) => !/^[A-Za-z0-9_.-]+$/u.test(part) || part === "." || part === "..")) return null;
-  return [parts[0]!, parts[1]!];
+  const [owner, name, ...rest] = repository.split("/");
+  if (owner === undefined || name === undefined || rest.length > 0) return null;
+  const safe = (part: string) => /^[A-Za-z0-9_.-]+$/u.test(part) && part !== "." && part !== "..";
+  return safe(owner) && safe(name) ? [owner, name] : null;
 }
 
 /** Workflow run ids behind the pull request's failed checks: Actions URLs of this host and repository only. */
@@ -49,9 +50,9 @@ export function failedCheckRunIds(checks: ReadonlyArray<{ readonly status: strin
     let url: URL;
     try { url = new URL(check.url); } catch { continue; }
     if (url.protocol !== "https:" || url.host.toLowerCase() !== host.toLowerCase() || url.username || url.password) continue;
-    const match = /^\/([^/]+)\/([^/]+)\/actions\/runs\/([1-9][0-9]{0,15})(?:\/job\/[1-9][0-9]{0,15})?\/?$/u.exec(url.pathname);
-    if (!match || match[1]!.toLowerCase() !== repo[0].toLowerCase() || match[2]!.toLowerCase() !== repo[1].toLowerCase()) continue;
-    const id = Number(match[3]);
+    const [, owner, name, run] = /^\/([^/]+)\/([^/]+)\/actions\/runs\/([1-9][0-9]{0,15})(?:\/job\/[1-9][0-9]{0,15})?\/?$/u.exec(url.pathname) ?? [];
+    if (owner?.toLowerCase() !== repo[0].toLowerCase() || name?.toLowerCase() !== repo[1].toLowerCase() || run === undefined) continue;
+    const id = Number(run);
     if (Number.isSafeInteger(id)) ids.add(id);
   }
   const all = [...ids];
