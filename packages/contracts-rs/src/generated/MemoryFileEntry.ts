@@ -4,4 +4,19 @@ import type { MemoryFileKind } from "./MemoryFileKind.ts";
 /**
  * Summary row for a file in the memory store.
  */
-export type MemoryFileEntry = { path: string, kind: MemoryFileKind, bytes: number, revision: string, updatedAt: string, synced: boolean, virtualMerged: boolean, hasConflict: boolean, provenance?: string, };
+export type MemoryFileEntry = { path: string, kind: MemoryFileKind, bytes: number, revision: string, updatedAt: string, synced: boolean, virtualMerged: boolean, hasConflict: boolean, provenance?: string,
+/**
+ * Human label for the file (frontmatter `title:`/`name:`, the first `# ` heading, or the
+ * host's project name / thread title / bot name for `projects/<key>.md`, `threads/<id>.md`
+ * and `bots/<id>/...`). Absent when nothing better than the path is known; the path stays
+ * the file's identity.
+ */
+title?: string,
+/**
+ * Short context under the title (e.g. `Routine · Ops bot`, the episodic date).
+ */
+subtitle?: string,
+/**
+ * First fact or line of the page body, clipped, for previews.
+ */
+summary?: string, };

@@ -33,10 +33,13 @@ pub enum ChunkSectionKind {
 
 impl ChunkSectionKind {
     /// Section relevance multiplier applied during hybrid RRF scoring.
+    ///
+    /// Consolidated knowledge (`Current`, L1, bot notes) outranks the raw episodic log it was
+    /// distilled from, which outranks superseded `History`.
     pub fn weight(self) -> f32 {
         match self {
             Self::Current | Self::L1 | Self::Bot => 1.0,
-            Self::Episodic => 0.85,
+            Self::Episodic => 0.70,
             Self::History => 0.50,
         }
     }
@@ -720,7 +723,7 @@ updated: 2026-12-02T00:00:00Z
         );
         assert_eq!(ep_chunks.len(), 1);
         assert_eq!(ep_chunks[0].section_kind, ChunkSectionKind::Episodic);
-        assert!((ep_chunks[0].section_kind.weight() - 0.85).abs() < f32::EPSILON);
+        assert!((ep_chunks[0].section_kind.weight() - 0.70).abs() < f32::EPSILON);
         assert_eq!(ep_chunks[0].observed_at.as_deref(), Some("2026-12-02"));
     }
 

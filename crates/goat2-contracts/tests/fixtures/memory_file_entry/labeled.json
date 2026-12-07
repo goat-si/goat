@@ -1,0 +1,13 @@
+{
+  "path": "threads/thr_0123456789abcdef.md",
+  "kind": "thread",
+  "bytes": 512,
+  "revision": "sha256:abc",
+  "updatedAt": "2026-12-07T09:00:00Z",
+  "synced": false,
+  "virtualMerged": false,
+  "hasConflict": false,
+  "title": "메모리 v2.5 이름 정리",
+  "subtitle": "Thread",
+  "summary": "Korean fact keys keep their letters."
+}

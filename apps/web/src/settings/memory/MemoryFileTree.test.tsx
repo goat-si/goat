@@ -1,0 +1,105 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it } from "vitest";
+import type { MemoryFileEntry } from "../../host/memory.ts";
+import { MemoryFileTree } from "./MemoryFileTree.tsx";
+import { memoryFileRowLabel } from "./memoryViewModel.ts";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+  document.body.innerHTML = "";
+});
+
+const entry = (path: string, extra: Partial<MemoryFileEntry> = {}): MemoryFileEntry => ({
+  path,
+  kind: "project",
+  bytes: 140,
+  revision: "rev-1",
+  updatedAt: "2026-12-02T04:00:00Z",
+  synced: true,
+  virtualMerged: false,
+  hasConflict: false,
+  ...extra,
+});
+
+describe("memoryFileRowLabel", () => {
+  it("leads with the human title and keeps the file name as the second line", () => {
+    const label = memoryFileRowLabel(
+      entry("projects/0b6f4c1e-1111.md", {
+        title: "GOAT 2 데스크톱",
+        summary: "배포는 lidge에서 실행한다.",
+      }),
+      "0b6f4c1e-1111.md",
+    );
+    expect(label).toEqual({
+      primary: "GOAT 2 데스크톱",
+      secondary: "0b6f4c1e-1111.md",
+      tooltip: "projects/0b6f4c1e-1111.md\n배포는 lidge에서 실행한다.",
+      titled: true,
+    });
+  });
+
+  it("falls back to the file name and drops a subtitle the file name already shows", () => {
+    expect(
+      memoryFileRowLabel(entry("episodic/2026-12-06.md", { subtitle: "2026-12-06" }), "2026-12-06.md"),
+    ).toEqual({
+      primary: "2026-12-06.md",
+      secondary: null,
+      tooltip: "episodic/2026-12-06.md",
+      titled: false,
+    });
+    expect(
+      memoryFileRowLabel(
+        entry("bots/bot_ops/routines/nightly.md", { title: "Nightly", subtitle: "Ops bot" }),
+        "bot_ops/routines/nightly.md",
+      ).secondary,
+    ).toBe("bot_ops/routines/nightly.md · Ops bot");
+    expect(memoryFileRowLabel(entry("concepts/a.md", { title: "  " }), "a.md").titled).toBe(false);
+  });
+});
+
+describe("MemoryFileTree labels", () => {
+  it("shows titles first and the raw path as tooltip and second line", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const files = [
+      entry("projects/0b6f4c1e-1111.md", { title: "GOAT 2 데스크톱", summary: "배포 메모" }),
+      entry("projects/plain.md"),
+    ];
+    act(() => {
+      root.render(
+        <MemoryFileTree
+          files={files}
+          selectedPath={null}
+          loading={false}
+          expandedFolders={new Set(["projects"])}
+          onToggleFolder={() => undefined}
+          onSelectFile={() => undefined}
+        />,
+      );
+    });
+    cleanups.push(() => {
+      act(() => root.unmount());
+      container.remove();
+    });
+    const titled = container.querySelector<HTMLButtonElement>(
+      '[data-memory-file-item="projects/0b6f4c1e-1111.md"]',
+    );
+    expect(titled).not.toBeNull();
+    expect(titled?.querySelector('[data-memory-file-label="title"]')?.textContent).toBe(
+      "GOAT 2 데스크톱",
+    );
+    expect(titled?.querySelector("[data-memory-file-secondary]")?.textContent).toBe(
+      "0b6f4c1e-1111.md",
+    );
+    expect(titled?.getAttribute("title")).toBe("projects/0b6f4c1e-1111.md\n배포 메모");
+    const plain = container.querySelector('[data-memory-file-item="projects/plain.md"]');
+    expect(plain?.querySelector('[data-memory-file-label="path"]')?.textContent).toBe("plain.md");
+    expect(plain?.querySelector("[data-memory-file-secondary]")).toBeNull();
+  });
+});
