@@ -144,7 +144,7 @@ impl ForgeHost {
     pub async fn pull_request_list_refresh(
         &self,
         input: PullRequestListInput,
-    ) -> Result<goat2_contracts::PullRequestListResult, ForgeError> {
+    ) -> Result<goat2_contracts::PullRequestListResult, PullRequestListError> {
         self.pull_request_list(input).await
     }
 }

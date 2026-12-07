@@ -104,6 +104,14 @@ async fn settings_choice_reaches_gh_and_unavailable_choice_fails_closed() {
             .unwrap()
             .contains("missing")
     );
+    send_json(&mut ws, json!({"type":"pull_request_list","reqId":"list-missing","clientRequestId":"list-missing","cwd":cwd,"state":"all","involvement":"all","limit":20})).await;
+    let list = recv_until(&mut ws, |v| v["reqId"] == "list-missing").await;
+    assert!(
+        list["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("missing")
+    );
     assert_eq!(backend.calls.load(Ordering::SeqCst), calls);
     host.shutdown().await;
     server.abort();

@@ -72,6 +72,14 @@ const INVALIDATE_CHANNEL_CAP: usize = 64;
 const THREAD_PRS_FILE: &str = "thread-prs.json";
 const LOCAL_EXECUTION_CONTEXT: &str = "local";
 
+#[derive(Debug, thiserror::Error)]
+pub enum PullRequestListError {
+    #[error(transparent)]
+    Forge(#[from] ForgeError),
+    #[error("{0}")]
+    ChosenAccount(String),
+}
+
 pub struct PullRequestListInput {
     pub cwd: PathBuf,
     pub host: Option<String>,
@@ -2565,7 +2573,7 @@ impl ForgeHost {
     pub async fn pull_request_list(
         &self,
         input: PullRequestListInput,
-    ) -> Result<goat2_contracts::PullRequestListResult, ForgeError> {
+    ) -> Result<goat2_contracts::PullRequestListResult, PullRequestListError> {
         let PullRequestListInput {
             cwd,
             host,
@@ -2596,31 +2604,38 @@ impl ForgeHost {
                     })?;
                 parse_origin(&remote).ok_or(ForgeError::NoRepository)?
             }
-            _ => return Err(ForgeError::BadRequest),
+            _ => return Err(ForgeError::BadRequest.into()),
         };
         let service = self.service.as_ref().ok_or(ForgeError::Unavailable)?;
         let (source, _) = self
             .resolve_credential_source_typed(Some(&host))
             .await
-            .map_err(|error| match error {
-                SourceFailure::Host(ForgeHostError::Unavailable(message))
-                    if message == "forge credential unavailable"
-                        || message == "forge credential store is unavailable" =>
-                {
-                    ForgeError::Unavailable
+            .map_err(|error| {
+                match error {
+                    SourceFailure::Cli(
+                        problem @ CliCredentialProblem::ChosenAccountUnavailable { .. },
+                    ) => return PullRequestListError::ChosenAccount(problem.message()),
+                    SourceFailure::Host(ForgeHostError::Unavailable(message))
+                        if message == "forge credential unavailable"
+                            || message == "forge credential store is unavailable" =>
+                    {
+                        ForgeError::Unavailable
+                    }
+                    SourceFailure::Host(_) => ForgeError::Unauthenticated,
+                    SourceFailure::Cli(CliCredentialProblem::InvalidHost) => ForgeError::BadRequest,
+                    SourceFailure::Cli(
+                        CliCredentialProblem::GhMissing { .. }
+                        | CliCredentialProblem::NotSignedIn { .. }
+                        | CliCredentialProblem::Rejected { .. },
+                    ) => ForgeError::Unauthenticated,
+                    SourceFailure::Cli(CliCredentialProblem::Unreachable { .. }) => {
+                        ForgeError::Transport
+                    }
+                    SourceFailure::Cli(CliCredentialProblem::Failed { .. }) => {
+                        ForgeError::Unavailable
+                    }
                 }
-                SourceFailure::Host(_) => ForgeError::Unauthenticated,
-                SourceFailure::Cli(CliCredentialProblem::InvalidHost) => ForgeError::BadRequest,
-                SourceFailure::Cli(
-                    CliCredentialProblem::GhMissing { .. }
-                    | CliCredentialProblem::NotSignedIn { .. }
-                    | CliCredentialProblem::ChosenAccountUnavailable { .. }
-                    | CliCredentialProblem::Rejected { .. },
-                ) => ForgeError::Unauthenticated,
-                SourceFailure::Cli(CliCredentialProblem::Unreachable { .. }) => {
-                    ForgeError::Transport
-                }
-                SourceFailure::Cli(CliCredentialProblem::Failed { .. }) => ForgeError::Unavailable,
+                .into()
             })?;
         let request = PullRequestListRef {
             cwd,
@@ -2644,7 +2659,7 @@ impl ForgeHost {
             .await?
         {
             ForgeRead::List(page) => Ok(page),
-            _ => Err(ForgeError::Transport),
+            _ => Err(ForgeError::Transport.into()),
         }
     }
 
