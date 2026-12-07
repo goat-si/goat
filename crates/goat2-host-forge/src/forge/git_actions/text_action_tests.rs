@@ -148,6 +148,75 @@ impl GitTextGenerator for FakeText {
 struct FakePr {
     created: Mutex<Vec<CreatePrInput>>,
 }
+
+#[tokio::test]
+async fn create_pr_rejects_missing_remote_base_before_mutation() {
+    let (_dir, cwd) = repo();
+    git(&cwd, &["checkout", "-b", "feature"]);
+    git(&cwd, &["push", "-u", "origin", "feature"]);
+    let driver = FakePr::default();
+    let mut action = input(cwd);
+    action.action = GitStackedAction::CreatePr;
+    action.pr_base_branch = Some("missing".to_owned());
+    action.pr_title = Some("Title".to_owned());
+    let result = run_stacked_action_with_text_options(
+        &Git::default(),
+        &driver,
+        None,
+        action,
+        &GitTextOptions::default(),
+    )
+    .await;
+    assert!(result.is_err());
+    assert!(driver.created.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn create_pr_accepts_existing_remote_base() {
+    let (_dir, cwd) = repo();
+    git(&cwd, &["checkout", "-b", "feature"]);
+    git(&cwd, &["push", "-u", "origin", "feature"]);
+    let driver = FakePr::default();
+    let mut action = input(cwd);
+    action.action = GitStackedAction::CreatePr;
+    action.pr_base_branch = Some("main".to_owned());
+    action.pr_title = Some("Title".to_owned());
+    run_stacked_action_with_text_options(
+        &Git::default(),
+        &driver,
+        None,
+        action,
+        &GitTextOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(driver.created.lock().unwrap()[0].base_branch, "main");
+}
+
+#[tokio::test]
+async fn create_pr_validates_against_primary_remote_not_branch_upstream() {
+    let (dir, cwd) = repo();
+    git(&cwd, &["checkout", "-b", "feature"]);
+    git(&cwd, &["push", "-u", "origin", "feature"]);
+    git(dir.path(), &["init", "--bare", "other.git"]);
+    git(&cwd, &["remote", "add", "other", "../other.git"]);
+    git(&cwd, &["push", "-u", "other", "feature"]);
+    let driver = FakePr::default();
+    let mut action = input(cwd);
+    action.action = GitStackedAction::CreatePr;
+    action.pr_base_branch = Some("main".to_owned());
+    action.pr_title = Some("Title".to_owned());
+    run_stacked_action_with_text_options(
+        &Git::default(),
+        &driver,
+        None,
+        action,
+        &GitTextOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(driver.created.lock().unwrap()[0].base_branch, "main");
+}
 #[async_trait]
 impl ForgePrDriver for FakePr {
     async fn check_ready(&self, _: &Path) -> Result<(), GitActionError> {
@@ -375,6 +444,43 @@ async fn pr_context_uses_non_origin_remote_base() {
         .next()
         .unwrap();
     assert!(commits.contains("local-only commit"));
+}
+
+#[tokio::test]
+async fn pr_context_uses_selected_base_remote_not_fork_upstream() {
+    let (dir, cwd) = repo();
+    git(dir.path(), &["init", "--bare", "fork.git"]);
+    git(&cwd, &["remote", "add", "fork", "../fork.git"]);
+    git(&cwd, &["push", "fork", "main:main"]);
+    std::fs::write(cwd.join("base-only"), "base\n").unwrap();
+    git(&cwd, &["add", "base-only"]);
+    git(&cwd, &["commit", "-m", "base-only sentinel"]);
+    git(&cwd, &["push", "origin", "main"]);
+    git(&cwd, &["checkout", "-b", "feature"]);
+    std::fs::write(cwd.join("feature-only"), "feature\n").unwrap();
+    git(&cwd, &["add", "feature-only"]);
+    git(&cwd, &["commit", "-m", "feature-only sentinel"]);
+    git(&cwd, &["push", "-u", "fork", "feature"]);
+    let text = FakeText::new(vec![Ok(json!({"title":"Title","body":"Body"}))]);
+    let mut action = input(cwd);
+    action.action = GitStackedAction::CreatePr;
+    action.pr_base_branch = Some("main".into());
+    let driver = FakePr::default();
+    run_stacked_action_with_text(&Git::default(), &driver, Some(&text), action)
+        .await
+        .unwrap();
+    assert_eq!(driver.created.lock().unwrap()[0].head_remote, "fork");
+    assert_eq!(driver.created.lock().unwrap()[0].base_remote, "origin");
+    let prompts = text.prompts.lock().unwrap();
+    let commits = prompts[0]
+        .split("Commits:\n")
+        .nth(1)
+        .unwrap()
+        .split("\n\nDiff stat:")
+        .next()
+        .unwrap();
+    assert!(commits.contains("feature-only sentinel"));
+    assert!(!commits.contains("base-only sentinel"));
 }
 #[tokio::test]
 async fn generation_failure_and_bad_schema_are_pre_mutation_errors() {

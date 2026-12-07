@@ -118,6 +118,10 @@ fn lists_local_and_remote_refs_with_current_default_and_upstream() {
     let result = list(&f.clone, |_| {});
     assert!(result.is_repo);
     assert!(result.has_primary_remote);
+    assert_eq!(
+        result.primary_remote.as_ref().map(GitRefName::as_str),
+        Some("origin")
+    );
     assert_eq!(result.is_at_repository_root, Some(true));
     // Current first, then the default (origin/main hides behind local main), then by recency.
     assert_eq!(
@@ -289,6 +293,7 @@ fn repository_without_remote_has_no_default_or_primary_remote() {
     sh(dir.path(), &["branch", "side"]);
     let result = list(dir.path(), |_| {});
     assert!(result.is_repo && !result.has_primary_remote);
+    assert_eq!(result.primary_remote, None);
     assert_eq!(names(&result), ["main", "side"]);
     assert!(result.refs.iter().all(|r| !r.is_default));
     assert!(find(&result, "main").current);
@@ -300,6 +305,10 @@ fn first_remote_supplies_the_default_without_origin() {
     sh(&f.clone, &["remote", "rename", "origin", "upstream"]);
     let result = list(&f.clone, |r| r.include_matching_remote_refs = true);
     assert!(result.has_primary_remote);
+    assert_eq!(
+        result.primary_remote.as_ref().map(GitRefName::as_str),
+        Some("upstream")
+    );
     let main = find(&result, "upstream/main");
     assert!(main.is_default);
     assert_eq!(
@@ -338,6 +347,7 @@ fn folders_outside_a_repository_answer_is_repo_false() {
                 refs: Vec::new(),
                 is_repo: false,
                 has_primary_remote: false,
+                primary_remote: None,
                 next_cursor: None,
                 total_count: 0,
             },

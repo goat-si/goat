@@ -387,7 +387,7 @@ pub(super) async fn execute(
     cwd: &Path,
     branch: &str,
     details: &GitStatusResult,
-) -> Result<GitPushStep, GitActionError> {
+) -> Result<(GitPushStep, String, String), GitActionError> {
     let dest = destination(git, cwd, branch, details.has_upstream).await;
     let Some(d) = dest else {
         return Err(GitActionError::Precondition(
@@ -396,6 +396,8 @@ pub(super) async fn execute(
     };
     validate_ref_name(&d.remote, "remote")?;
     validate_ref_name(&d.branch, "branch")?;
+    let head_remote = d.remote.clone();
+    let head_branch = d.branch.clone();
     let no_delta = details.ahead_count == 0 && details.behind_count == 0;
     if no_delta && only_fetch_url(git, cwd, &d.remote).await {
         // v1 GitVcsDriverCore.ts:2207-2217 @ 064e2b2814d skips a publish when
@@ -426,16 +428,20 @@ pub(super) async fn execute(
                 .is_some()
         };
         if comparable && upstream_fresh && destination_fresh && contains_head(git, cwd, &d).await {
-            return Ok(GitPushStep {
-                status: GitPushStepStatus::SkippedUpToDate,
-                branch: Some(branch.to_owned()),
-                upstream_branch: if d.push_remote.is_some() {
-                    Some(format!("{}/{}", d.remote, d.branch))
-                } else {
-                    details.upstream_ref.clone()
+            return Ok((
+                GitPushStep {
+                    status: GitPushStepStatus::SkippedUpToDate,
+                    branch: Some(branch.to_owned()),
+                    upstream_branch: if d.push_remote.is_some() {
+                        Some(format!("{}/{}", d.remote, d.branch))
+                    } else {
+                        details.upstream_ref.clone()
+                    },
+                    set_upstream: None,
                 },
-                set_upstream: None,
-            });
+                head_remote,
+                head_branch,
+            ));
         }
     }
     if d.publishes
@@ -455,10 +461,14 @@ pub(super) async fn execute(
     } else {
         d.upstream.map(|u| u.reference)
     };
-    Ok(GitPushStep {
-        status: GitPushStepStatus::Pushed,
-        branch: Some(branch.to_owned()),
-        upstream_branch: upstream,
-        set_upstream: Some(set_upstream),
-    })
+    Ok((
+        GitPushStep {
+            status: GitPushStepStatus::Pushed,
+            branch: Some(branch.to_owned()),
+            upstream_branch: upstream,
+            set_upstream: Some(set_upstream),
+        },
+        head_remote,
+        head_branch,
+    ))
 }

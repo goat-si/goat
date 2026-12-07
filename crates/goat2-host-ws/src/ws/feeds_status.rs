@@ -434,6 +434,7 @@ pub(super) async fn host_status(
                                 "pull_request_linked_threads",
                                 "git_prepare_pull_request_thread",
                                 "pull_request_list_filters",
+                                "git_create_pr_base",
                                 "pull_request_list_advanced_filters_v2",
                             ]
                             .into_iter()

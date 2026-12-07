@@ -666,6 +666,125 @@ fn init_repo_with_origin() -> (TempDir, PathBuf, PathBuf) {
     (root, bare, work)
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn gh_create_uses_primary_base_repository_in_fork_layout() {
+    let (_repo, _bare, work) = init_repo_with_origin();
+    run_git(
+        &work,
+        &["remote", "set-url", "origin", "gh:base-owner/project.git"],
+    );
+    run_git(
+        &work,
+        &["config", "url.https://github.com/.insteadOf", "gh:"],
+    );
+    run_git(
+        &work,
+        &[
+            "remote",
+            "add",
+            "fork",
+            "https://github.com/base-owner/project.git",
+        ],
+    );
+    run_git(
+        &work,
+        &[
+            "remote",
+            "set-url",
+            "--push",
+            "fork",
+            "https://github.com/contributor/project.git",
+        ],
+    );
+    run_git(&work, &["config", "branch.main.remote", "fork"]);
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("gh");
+    write_test_script(
+        &script,
+        r#"#!/bin/sh
+HOME="$(dirname "$0")"; export HOME
+case "$1 $2" in
+  "pr create")
+    found=no
+    head=no
+    while [ "$#" -gt 0 ]; do
+      if [ "$1" = "--repo" ] && [ "${2:-}" = "github.com/base-owner/project" ]; then found=yes; fi
+      if [ "$1" = "--head" ] && [ "${2:-}" = "contributor:topic" ]; then head=yes; fi
+      shift
+    done
+    [ "$found" = yes ] || { echo 'missing base repository' >&2; exit 1; }
+    [ "$head" = yes ] || { echo 'missing fork head' >&2; exit 1; }
+    echo 'https://github.com/base-owner/project/pull/77';;
+  "pr list")
+    found=no
+    while [ "$#" -gt 0 ]; do
+      if [ "$1" = "--repo" ] && [ "${2:-}" = "github.com/base-owner/project" ]; then found=yes; fi
+      shift
+    done
+    [ "$found" = yes ] || { echo 'missing base repository' >&2; exit 1; }
+    echo '[{"number":1,"title":"Wrong fork","url":"https://github.com/base-owner/project/pull/1","state":"OPEN","isDraft":false,"headRefName":"topic","baseRefName":"main","headRepositoryOwner":{"login":"other"},"headRepository":{"name":"project"}},{"number":77,"title":"Correct fork","url":"https://github.com/base-owner/project/pull/77","state":"OPEN","isDraft":false,"headRefName":"topic","baseRefName":"main","headRepositoryOwner":{"login":"contributor"},"headRepository":{"name":"project"}}]';;
+  *) exit 1;;
+esac
+"#,
+    );
+    let driver = GhCliPrDriver::new(&script);
+    let found = driver
+        .find_open_pr_for_base(&work, "topic", "origin", "fork")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.number.get(), 77);
+    let result = driver
+        .create_pr(
+            &work,
+            CreatePrInput {
+                head_branch: "topic".into(),
+                head_remote: "fork".into(),
+                base_branch: "main".into(),
+                base_remote: "origin".into(),
+                title: "Title".into(),
+                body: "Body".into(),
+                draft: false,
+            },
+        )
+        .await;
+    assert!(result.is_ok(), "{result:?}");
+    run_git(
+        &work,
+        &[
+            "remote",
+            "set-url",
+            "--push",
+            "fork",
+            "https://github.com/contributor/other.git",
+        ],
+    );
+    assert!(
+        driver
+            .find_open_pr_for_base(&work, "topic", "origin", "fork")
+            .await
+            .is_err()
+    );
+    run_git(
+        &work,
+        &[
+            "remote",
+            "set-url",
+            "--add",
+            "--push",
+            "fork",
+            "https://github.com/contributor/project.git",
+        ],
+    );
+    assert!(
+        driver
+            .find_open_pr_for_base(&work, "topic", "origin", "fork")
+            .await
+            .is_err()
+    );
+}
+
 #[tokio::test]
 async fn git_pull_over_ws_moves_head_to_upstream() {
     let (root, bare, work) = init_repo_with_origin();
