@@ -44,7 +44,8 @@ import {
 import { removeAgentCredits } from "@goat/source-control-core/server/mergeMessage";
 import { KnownWorkflowRuns, makeChecksRevalidator } from "./gitHubConditionalChecks.ts";
 import { runGitHubStackAction, type GitHubStackActionError } from "./githubStackActions.ts";
-import * as Cache from "effect/Cache";
+import { ConditionalRestCache } from "../../../../../src/drivers/github-conditional-cache.ts";
+import { HostRequestContext } from "../../../../../src/host/settings.ts";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -356,6 +357,7 @@ export interface GitHubPullRequestFileStats {
 export class GitHubPullRequestApi extends Context.Service<
   GitHubPullRequestApi,
   {
+    readonly invalidateRestReads: (input: { readonly host: string; readonly repository: string; readonly number: number }) => void;
     readonly withVerifiedCredential: <A, E, R>(
       input: { readonly cwd: string; readonly host: string },
       use: (identity: {
@@ -460,6 +462,7 @@ export class GitHubPullRequestApi extends Context.Service<
 
     /** The head's workflow runs that have not finished, the latest 100. */
     readonly listUnfinishedWorkflowRuns: (input: {
+      readonly number?: number;
       readonly cwd: string;
       readonly repository: string;
       readonly host: string;
@@ -970,49 +973,30 @@ export const make = Effect.gen(function* () {
         ),
       );
 
-  // The last ETag and body of each polled REST read, so an unchanged answer comes back as a
-  // 304, which GitHub does not charge. Keyed by the credential the request is pinned to, so a
-  // validator never revalidates another account's body. A 304 writes the entry back, so one
-  // that is still polled outlives its time to live.
-  const validators = yield* Cache.make({
-    capacity: 512,
-    timeToLive: "1 hour",
-    lookup: (_key: string) =>
-      Effect.succeed(Option.none<{ readonly etag: string; readonly body: string }>()),
-  });
+  // Per-PR bounded validators; the helper invalidates them around every write.
+  const validators = new ConditionalRestCache();
   const revalidatedRestRead = Effect.fn("GitHubPullRequestApi.revalidatedRestRead")(function* <A>(
-    input: RestReadInput<A>,
+    input: RestReadInput<A> & { readonly repository: string; readonly number: number },
   ) {
     const host = GitHubRequestPolicy.normalizeHost(input.host);
     const { token, fingerprint } = yield* api.credential(host);
-    const key = `${fingerprint}\0${host}\0${input.path}`;
-    const previous = yield* Cache.get(validators, key);
-    const response = yield* api
-      .rest({
-        host,
-        operation: input.operation,
-        path: input.path,
-        ...(Option.isSome(previous) ? { ifNoneMatch: previous.value.etag } : {}),
-      })
-      .pipe(
-        Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
-          host,
-          token,
-          credentialFingerprint: fingerprint,
-        }),
-      );
-    if (response.status === 304 && Option.isSome(previous)) {
-      yield* Cache.set(validators, key, previous);
-      return yield* decodeWith(input.cwd, input.operation, input.decode, previous.value.body);
-    }
-    const decoded = yield* decodeWith(input.cwd, input.operation, input.decode, response.body);
-    const etag = response.headers["etag"]?.trim();
-    if (etag) {
-      yield* Cache.set(validators, key, Option.some({ etag, body: response.body }));
-    } else {
-      yield* Cache.invalidate(validators, key);
-    }
-    return decoded;
+    // The helper's credential fingerprint includes the admitted account and secret.
+    const request = validators.begin({ host, repository: input.repository, number: input.number,
+      fingerprint, account: fingerprint, path: input.path });
+    const context = yield* Effect.serviceOption(HostRequestContext);
+    const response = yield* api.rest({ host, operation: input.operation, path: input.path,
+      ...(request.etag === undefined ? {} : { ifNoneMatch: request.etag }),
+    }).pipe(
+      Effect.tapError(() => Effect.sync(() => validators.fail(request))),
+      Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, { host, token, credentialFingerprint: fingerprint }),
+      Effect.provideService(HostRequestContext, { ...Option.getOrElse(context, () => ({})), noWriteReplay: true }),
+    );
+    const result = yield* Effect.try({
+      try: () => validators.finish(request, response),
+      catch: (cause) => new GitHubRequestPolicy.GitHubApiRequestError({ host, operation: input.operation, cause }),
+    });
+    if (result.truncated || result.invalidUtf8) return yield* new GitHubRequestPolicy.GitHubApiRequestError({ host, operation: input.operation, cause: "Incomplete response" });
+    return yield* decodeWith(input.cwd, input.operation, input.decode, result.body);
   });
 
   const getPullRequestDiffFileContents: GitHubPullRequestApi["Service"]["getPullRequestDiffFileContents"] =
@@ -1497,6 +1481,7 @@ export const make = Effect.gen(function* () {
   }).pipe(RequestResolver.batchN(limits.FILES_VIEWED_PER_REQUEST));
 
   return GitHubPullRequestApi.of({
+    invalidateRestReads: (input) => validators.invalidate(input),
     withVerifiedCredential,
     revalidateChecks,
     getRoutingIdentity,
@@ -1764,7 +1749,8 @@ export const make = Effect.gen(function* () {
       function (input) {
         const { owner, name } = parseRepositorySelector(input.repository);
         // Read with every pull request detail, so revalidate it.
-        return revalidatedRestRead({
+        return (input.number === undefined ? restRead : revalidatedRestRead)({
+          repository: input.repository, number: input.number ?? 0,
           cwd: input.cwd,
           host: input.host,
           operation: "listUnfinishedWorkflowRuns",
@@ -1778,6 +1764,7 @@ export const make = Effect.gen(function* () {
       const { owner, name } = parseRepositorySelector(input.repository);
       // Polled by the pull request sync for every linked pull request, so revalidate it.
       return revalidatedRestRead({
+        repository: input.repository, number: input.number,
         cwd: input.cwd,
         host: input.host,
         operation: "getPullRequestStack",
