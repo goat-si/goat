@@ -8,4 +8,6 @@ Each adapter's direct REST cache and lifted API cache have separate limits of 12
 
 The fake transport detail-read invalidation regression failed against the existing cache and passed after routing it through the bounded cache. Tests cover 304 reuse, separate credentials and accounts, successful write invalidation, stale in-flight 304, entry and byte eviction, 404/500/302, and watch and panel request counts.
 
-NOT RUN: final helper suite, workspace typecheck, ratchets, v1-lift; live GitHub requests; Rust gates (no Rust changes).
+On code head `f0eb0e5717ff718a0ae7496e03b76c144e0f2ec6`, helper typecheck, `pnpm -r typecheck`, `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check`, and the full helper suite (174 + 232 tests) passed. The first full helper run had one GitLab simultaneous-account fixture return unavailable while running alongside other gates; the complete suite passed on a subsequent run without concurrent gates. `check:v1` reports pre-existing drift in `gitHubPullRequestSearch.ts` and `tsconfig.v1.json` paths; the changed lift's manifest hash is updated.
+
+NOT RUN: live GitHub requests; Rust gates (no Rust changes).
