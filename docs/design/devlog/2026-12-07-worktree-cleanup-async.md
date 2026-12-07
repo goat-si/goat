@@ -283,7 +283,7 @@ before/after count; stop and report if it saves under 30 % of the core.
 | A4 | progress while running, then a finished state with the report's counts, report before the run's end | same test; `storage_cleanup_feed_tests`; `inbox_frames` |
 | A5 | snapshot before move; kept without snapshots; a thread that turns live mid-run keeps its worktree; unreadable status keeps; restore works | `storage_cleanup_previews_first_then_removes_after_confirm`, `scheduled_storage_cleanup_respects_preview_and_keeps_dirty_without_snapshot` (worktree_threads), `a_thread_that_turns_live_mid_run_keeps_its_worktree` (new), `unknown_keep_when_policy_fails_closed_as_any_local_files`, `cleanup_then_status_and_restore_from_snapshot` (worktree_restore) |
 | A6 | 50/50 under a busy loop on every core, `RUST_TEST_THREADS=4`, twice (S1 head, S2 head) | load script under `~/.cache/goat2/scratch/wc/` |
-| A7 | Windows PC1 (desktop-7ita50e) at `319fc028e1`: storage 4/4, removal 1/1, `worktree::cleanup_run` 6/6 (incl. the repository-facts, still_listed, fail-closed, trash and folder-age tests), `storage_cleanup_feed` 1/1, contracts 659/659, `inbox_frames` 7/7; no visible console window in any step (window-show hook). `worktree_threads` 13/19 fails identically at the pre-lane base `815bd9294f` (Unix `find`, setup scripts, managed identity: pre-existing Windows gaps). `worktree_restore` 4/9 vs 6/7 at base: two extra failures are OS error 32 (file in use) on the test's own `remove_dir_all`, a kind the base also shows once; a 5x rerun per commit decides flake vs regression (below) | delegated task `thr_c2e0666f8a134772ad690fb0f92aad6f` |
+| A7 | Windows PC1 (desktop-7ita50e) at `319fc028e1`: storage 4/4, removal 1/1, `worktree::cleanup_run` 6/6 (incl. the repository-facts, still_listed, fail-closed, trash and folder-age tests), `storage_cleanup_feed` 1/1, contracts 659/659, `inbox_frames` 7/7; no visible console window in any step (window-show hook). `worktree_threads` 13/19 fails identically at the pre-lane base `815bd9294f` (Unix `find`, setup scripts, managed identity: pre-existing Windows gaps). `worktree_restore` 4/9 vs 6/7 at base: two extra failures are OS error 32 (file in use) on the test's own `remove_dir_all`, a kind the base also shows once. Rerun 5x each, serially: base `815bd9294f` 3/5 and 1/5 passes, `319fc028e1` 4/5 and 0/5 (4/10 both), all failures the same OS error 32: a Windows flake that predates the lane | delegated task `thr_c2e0666f8a134772ad690fb0f92aad6f` |
 | A8 | cargo test of touched crates, `pnpm -r typecheck`, `pnpm check:ratchets`, web/desktop panel tests | S1 and S2 sections; fast CI green on both PRs |
 
 GOAT 1 (origin/dev `98ff572b9c2`, `storageCleanupWorker.ts:14-59`, `storageCleanup.ts:1078-1095`): a capacity-1 worker; a
@@ -297,3 +297,18 @@ What did not improve (LOOP-PESSIMIST): the confirmed run over 150 worktrees stil
 processes per removal; the answer and the UI no longer wait for it, but the machine still pays it. The hypothesis that
 per-worktree reads dominated died for the removal path (they dominated only planning). Evidence that would refute the
 direction: a removal-core trim (b') that cannot keep snapshots byte-identical.
+
+## b' (dedupe read-only git inside one removal): stopped under the 30 % bar
+
+Trace of one cleanup removal of a dirty worktree (by-hand `cleanup_trace_one_removal`, full git argument lines, not
+landed): 63 git calls in the removal core (plus 6 for planning and 9 from the host's own background probes). The core
+runs the snapshot capture sequence (about 16 calls: `--absolute-git-dir`, `for-each-ref refs/worktree refs/bisect`,
+`ls-files -u`, `ls-files -s -v`, `ls-files --debug`, `diff --name-only HEAD`, `ls-files --others`,
+`rev-parse HEAD^{commit}`, `write-tree`, `commit-tree`, `--git-path index`, `config core.sparseCheckout`, `add -A`,
+`ls-files -s`, `write-tree`, `commit-tree`) three times: the capture, the snapshot store's check after writing the ref,
+and the removal's verify right before the move. The repeated reads of the index, diff, untracked files and HEAD are what
+the two verifications are made of (they prove nothing changed since the snapshot), so they cannot be computed once without
+changing the verify step. Only invariant reads can: `--absolute-git-dir`, `--git-path index`, `core.sparseCheckout` and
+the `refs/worktree refs/bisect` listing, 3 runs each, at most 8 calls saved of 63 (12.7 %). That is under the
+coordinator's 30 % bar, so b' is not built; reported instead. A larger cut would need dropping one of the two back-to-back
+verifications, which the decision keeps as they are.
