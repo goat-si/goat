@@ -457,12 +457,17 @@ async fn run_official_grok_login_with_timeout(
     flow: &crate::sign_in::FlowHandle,
     timeout: Duration,
 ) -> Result<(), String> {
-    let resolved =
-        crate::process::resolve_program(program, env.get("PATH").map(std::ffi::OsStr::new), None)
-            .map_err(|_| "Grok CLI (`grok`) was not found on PATH.".to_owned())?;
+    let (resolved, lead_args) = crate::process::resolve_launch(
+        program,
+        crate::probe::support::env_get(env, "PATH").map(std::ffi::OsStr::new),
+        crate::probe::support::env_get(env, "PATHEXT").map(std::ffi::OsStr::new),
+        None,
+    )
+    .map_err(|_| "Grok CLI (`grok`) was not found on PATH.".to_owned())?;
     let mut cmd = tokio::process::Command::new(resolved);
     goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut cmd);
-    cmd.arg("login")
+    cmd.args(lead_args)
+        .arg("login")
         .env_clear()
         .envs(env)
         .stdin(std::process::Stdio::null())
@@ -471,6 +476,9 @@ async fn run_official_grok_login_with_timeout(
         .kill_on_drop(true);
     #[cfg(unix)]
     cmd.process_group(0);
+    // No Node inspector in the child: a followed npm shim starts node.exe itself
+    // (goat2_engine_api::node_inspector; Terra r1 of R-FP-6).
+    goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), false);
     let mut child = crate::process::spawn_retrying_text_busy(&mut cmd)
         .map_err(|_| "Could not start `grok login`.".to_owned())?;
     let mut group = crate::probe::support::GroupGuard::new(child.id());
