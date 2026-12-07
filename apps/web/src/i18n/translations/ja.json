@@ -166,6 +166,7 @@
   "settings.section.channels": "チャンネル",
   "settings.section.secrets": "シークレット",
   "settings.section.machines": "マシン",
+  "settings.listDetail.backTo": "{list}に戻る",
   "settings.section.projects": "プロジェクト",
   "settings.section.sourceControl": "ソース管理",
   "settings.section.storage": "ストレージ",

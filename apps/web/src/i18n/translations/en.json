@@ -166,6 +166,7 @@
   "settings.section.channels": "Channels",
   "settings.section.secrets": "Secrets",
   "settings.section.machines": "Machines",
+  "settings.listDetail.backTo": "Back to {list}",
   "settings.section.projects": "Projects",
   "settings.section.sourceControl": "Source Control",
   "settings.section.storage": "Storage",

@@ -166,6 +166,7 @@
   "settings.section.channels": "Каналы",
   "settings.section.secrets": "Секреты",
   "settings.section.machines": "Компьютеры",
+  "settings.listDetail.backTo": "Назад: {list}",
   "settings.section.projects": "Проекты",
   "settings.section.sourceControl": "Система контроля версий",
   "settings.section.storage": "Хранение",

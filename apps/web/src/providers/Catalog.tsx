@@ -64,7 +64,7 @@ export function Catalog({
   };
 
   return (
-    <div data-provider-catalog="" style={{ display: "flex", flexDirection: "column", maxWidth: 760, paddingBlock: 28, paddingInline: 32, width: "100%", boxSizing: "border-box" }}>
+    <div data-provider-catalog="" data-settings-ld-pad="" style={{ display: "flex", flexDirection: "column", maxWidth: 760, paddingBlock: 28, paddingInline: 32, width: "100%", boxSizing: "border-box" }}>
       <h1 style={{ margin: 0, ...text(20, INK, 600) }}>{tr("providers.addProvider")}</h1>
       <div style={{ ...text(13, MUTED), marginTop: 4 }}>{tr("providers.catalog.subtitle")}</div>
       <label style={{ alignItems: "center", backgroundColor: "var(--goat2-input-bg, #F3F3F3)", borderRadius: 10, display: "flex", flexShrink: 0, gap: 8, height: 36, marginTop: 16, paddingInline: 12 }}>
