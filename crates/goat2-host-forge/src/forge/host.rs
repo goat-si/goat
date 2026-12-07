@@ -1093,7 +1093,9 @@ impl ForgeHost {
                 }
                 return Ok((Arc::new(cli.gitlab_source(&normalized)), Some(normalized)));
             }
-            if let Some(helper) = &self.helper {
+            // glab (and its redirect probe) only for GitLab hosts: gitlab.com or GITLAB_HOST, never a host a
+            // repository remote merely names.
+            if known_gitlab && let Some(helper) = &self.helper {
                 let source = Arc::new(GitLabCliCredentialSource::new(
                     helper.clone(),
                     self.data_dir.clone(),
