@@ -257,7 +257,8 @@ describe("Connect Hub and the way back (A1, A4)", () => {
     await click(q(container, '[data-connect-hub-line="computers"]'), "Computers");
     const banner = await waitFor(() => q(document.body, "[data-return-banner]"), "the return banner");
     await click(q(banner, "[data-return-banner-dismiss]"), "Dismiss");
-    expect(store.get().mode).toBe("fleet");
+    expect(store.get().mode).toBe("settings");
+    expect(store.get().settingsPath).toBe("/settings/machines");
     expect(store.get().returnTo).toBeNull();
     expect(q(document.body, "[data-return-banner]")).toBeNull();
   });

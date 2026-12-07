@@ -139,7 +139,7 @@ describe("Settings tab (⚙): Identity & Configuration cards", () => {
 
     await click(await waitFor(() => q(container, '[data-inspector-tab="settings"]'), "Settings tab"), "Settings tab");
     await click(q(container, '[data-settings-row="machines"]'), "Computers & Machines");
-    expect(store.get()).toMatchObject({ mode: "fleet", returnTo: { botId: "reviewer" } });
+    expect(store.get()).toMatchObject({ mode: "settings", settingsPath: "/settings/machines", returnTo: { botId: "reviewer" } });
     await click(await waitFor(() => q(document.body, "[data-return-banner-back]"), "Back"), "Back");
 
     await click(await waitFor(() => q(container, '[data-inspector-tab="settings"]'), "Settings tab"), "Settings tab");
