@@ -187,6 +187,19 @@ function mountProvidersMode(options?: {
 }
 
 describe("ProvidersMode language", () => {
+  it("updates the mounted provider header immediately on language change", async () => {
+    await loadWebLocale("ko");
+    try {
+      act(() => setWebLocaleForTest("en"));
+      const { container } = mountProvidersMode();
+      const header = () => container.querySelector("[data-provider-state]")?.textContent ?? "";
+      expect(header()).toContain("checked");
+      act(() => setWebLocaleForTest("ko"));
+      expect(header()).toContain("확인함");
+    } finally {
+      act(() => setWebLocaleForTest(null));
+    }
+  });
   it("renders the sidebar, states and detail from the catalog in Korean and back in English", async () => {
     await loadWebLocale("ko");
     try {

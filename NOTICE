@@ -10,6 +10,12 @@ T3 Code — https://github.com/pingdotgg/t3code
   MIT License, Copyright (c) 2026 T3 Tools Inc.
   Full license text: LICENSES/T3-Code-MIT.txt, apps/web/src/v1/LICENSE, packages/v1/LICENSE.
 
+Orca — https://github.com/stablyai/orca
+  Forge, source-control and pull request modules tracked in docs/PROVENANCE.md include MIT-licensed
+  code derived from Orca (pinned at 1ff2ea4ccf43f98b46b00b5da7a50f66c0c9da1e).
+  MIT License, Copyright (c) 2026 Lovecast Inc.
+  Full license text: LICENSES/Orca-MIT.txt.
+
 Pen (packages/v1/pen-protocol, pen/) contains material derived from the projects below.
 
 Ovis — https://github.com/devswha/ovis

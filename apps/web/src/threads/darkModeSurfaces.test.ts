@@ -96,14 +96,18 @@ describe("dark mode surface tokens", () => {
   it("wires semantic theme classes/vars on ThreadFrame, V1ThreadComposer, ComposerPromptEditor, and ModelChip", () => {
     const threadFrame = readSrc("threads/ThreadFrame.tsx");
     expect(threadFrame).toContain("var(--surface-shell)");
+    expect(threadFrame).toContain("var(--surface-sidebar)");
     expect(threadFrame).toContain("var(--surface-well)");
+    expect(threadFrame).toContain("var(--shell-rim)");
     expect(threadFrame).toContain("var(--well-rim)");
-    expect(threadFrame).not.toContain("data-workspace-bg");
+    expect(threadFrame).toContain("data-workspace-bg");
     expect(threadFrame).not.toContain("data-bottom-merge-fade");
 
     const parts = readSrc("paper/parts.tsx");
     expect(parts).toContain("var(--surface-shell)");
+    expect(parts).toContain("var(--surface-sidebar)");
     expect(parts).toContain("var(--surface-well)");
+    expect(parts).toContain("var(--shell-rim)");
     expect(parts).toContain("var(--well-rim)");
     expect(parts).not.toContain("data-bottom-merge-fade");
     expect(parts).toContain("var(--goat2-composer, #FFFFFF)");

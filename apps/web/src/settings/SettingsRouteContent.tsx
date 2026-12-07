@@ -359,6 +359,10 @@ export function SettingsRouteContent({
             }));
           }}
           onOpenFleetControlCenter={() => navigateSettings(SETTINGS_FLEET_PATH)}
+          onShowList={() => {
+            setSettingsHash("");
+            setUi((s) => ({ settingsSearch: withPreservedScope(s.settingsSearch, {}) }));
+          }}
         />
       );
       break;

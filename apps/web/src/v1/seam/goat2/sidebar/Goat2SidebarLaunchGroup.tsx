@@ -163,7 +163,7 @@ function Goat2SidebarLaunchGroupImpl<T extends LaunchFoldThread>(
         {/* The dots say what they mean on hover (owner 2026-12-04); the button's label says it to screen readers. */}
         <Tooltip>
           <TooltipTrigger
-            delay={200}
+            delay={80}
             render={
               <span
                 aria-hidden

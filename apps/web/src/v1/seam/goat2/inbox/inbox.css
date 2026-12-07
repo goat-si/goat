@@ -20,7 +20,7 @@
   height: 100%;
   width: 100%;
   overflow: hidden;
-  background-color: var(--surface-shell, #F5F5F5);
+  background-color: var(--surface-sidebar, #F8F8F9);
 }
 
 .goat2-inbox-split-sidebar {
@@ -31,7 +31,7 @@
   min-width: 0;
   min-height: 0;
   border-right: 1px solid var(--border-subtle, rgb(0 0 0 / 6.8%));
-  background-color: var(--surface-shell, #F5F5F5);
+  background-color: var(--surface-sidebar, #F8F8F9);
   padding: 6px 8px 8px;
 }
 

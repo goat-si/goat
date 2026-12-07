@@ -47,6 +47,7 @@ import { InThreadSidebar } from "./inThreadSidebar.ts";
 import { showContextMenuFallback } from "../../../contextMenuFallback.ts";
 import { toastManager } from "../../../components/ui/toast.tsx";
 import { CustomSnoozeDialogHost } from "../../../components/CustomSnoozeDialog.tsx";
+import { TooltipProvider } from "../../../components/ui/tooltip.tsx";
 import { useClientSettings } from "../../hooks/useSettings.ts";
 import { useNavigate } from "../../npm/tanstack-react-router";
 import { delegatedChildMenuItems, openSidebarThreadMenu, pinnedReorderAllowed, stopDelegatedChildThread } from "./threadMenu.ts";
@@ -952,6 +953,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       </SortableContext>
       );
   return (
+    <TooltipProvider delay={100} closeDelay={0} timeout={400}>
     <InThreadSidebar value={true}>
     <DndContext
       sensors={dndSensors}
@@ -978,5 +980,6 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     {/* v1's Custom snooze dialog, mounted once for every sidebar row's context menu. */}
     <CustomSnoozeDialogHost />
     </InThreadSidebar>
+    </TooltipProvider>
   );
 });

@@ -30,12 +30,16 @@ fn partial_checkout_exposes_nonretryable_recovery_steps() {
 #[test]
 fn pr_read_frames_are_taken_for_dispatch() {
     for kind in [
+        "pull_request_check_log",
         "pull_request_timeline",
         "pull_request_diff",
         "pull_request_linked_threads",
         "pull_request_diff_file_contents",
     ] {
         let mut value = serde_json::json!({"type": kind, "reqId":"r", "clientRequestId":"c", "cwd":"/repo", "pullRequest":{"host":"github.com","repository":"owner/repo","number":1}});
+        if kind == "pull_request_check_log" {
+            value["checkUrl"] = "https://github.com/owner/repo/actions/runs/1/job/2".into();
+        }
         if kind == "pull_request_diff_file_contents" {
             value["changeType"] = "change".into();
             value["oldPath"] = "a".into();

@@ -14,7 +14,7 @@ import * as GitHubRest from "../../v1/packages/source-control-github/src/server/
 import { noReplayGitHubHttpLayer } from "./github-http.ts";
 import * as GitHubQuota from "../../v1/packages/source-control-github/src/server/GitHubQuota.ts";
 import type { GitHubQuotaState } from "../../v1/packages/source-control-github/src/server/GitHubQuota.ts";
-import { PinnedGitHubCredential } from "../../v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts";
+import { PinnedGitHubCredential, gitHubApiUrls } from "../../v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts";
 import { normalizeDestination } from "../host/index.ts";
 import { ForgeError, type CredentialSnapshot, type Pause, type PullRequestActivity, type PullRequestKey } from "../protocol.ts";
 import { toDetail, toSummary } from "./mapping.ts";
@@ -24,6 +24,7 @@ import { requestCredential } from "./runtime.ts";
 import { failClosedPermissions, pullRequestHoldReason, WritePreconditionError } from "../pr-writes.ts";
 import type { ProviderAdapter } from "./types.ts";
 import { prReaders } from "./pr-reads.ts";
+import { actionJobId, fetchLogLocation, readCheckLog } from "./github-check-log.ts";
 import { failedCheckRunIds, rerunFailedChecks } from "./github-rerun.ts";
 import type { ProviderRuntime } from "./runtime.ts";
 import type { ProviderChangeRequestActivity } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
@@ -249,6 +250,23 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
         case "pr.set_labels": if (!pr.setLabels) throw new ForgeError("unavailable"); await invoke(pr.setLabels(args as Parameters<NonNullable<typeof pr.setLabels>>[0])); break;
       }
       return {};
+    },
+    async getPullRequestCheckLog(key, credential, signal) {
+      if (actionJobId(key.checkUrl, key.host, key.repository) === null) return { log: null, detail: "not a GitHub Actions job" };
+      const detail = await read(pr.getChangeRequest(key), key, credential, signal);
+      verifyUrl(key, detail.url);
+      if (!detail.headSha) throw new ForgeError("transport");
+      return readCheckLog({ host: key.host, repository: key.repository, checkUrl: key.checkUrl, headSha: detail.headSha, signal,
+        rest: (path) => read(instance.rest.rest({ host: key.host, operation: "readCheckJob", method: "GET", path }), key, credential, signal),
+        location: async (path) => {
+          const pinned = await read(instance.rest.credential(key.host), key, credential, signal);
+          const response = await fetchLogLocation(gitHubApiUrls(key.host).rest, path, Redacted.value(pinned.token), signal);
+          if (response.status === 401) throw new ForgeError("unauthenticated");
+          if (response.status === 403) throw new ForgeError("forbidden");
+          return response;
+        },
+        storage: (url, init) => fetch(url, init),
+      });
     },
     kind: "github",
     getCheckoutInfo: reads.checkout,

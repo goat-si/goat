@@ -1,6 +1,6 @@
 # Screen errors and receipts
 
-For each error follow its `nextStep`. Delivery below concerns the failing call; an earlier call in the same cell may have landed even when this call sent nothing. Check `effectStarted`, `nothingSent`, `safety`, and every receipt before deciding. Never replay input that may have landed; observe in a new cell. Reads (`observe`, `waitFor`, `read`, `fetch`, `status`, `logs`, `list*`, `discover`) change nothing: a cut or failed read keeps `effectStarted: false` and `possibleCommit: false`, and may simply be read again. `tab.evaluate()` is the exception: GOAT counts it as an input, so an expression that fails after it started running in the page reports `unknown_outcome` (see that code below); a refusal before it runs (`params_not_allowed`, `redaction_refused`) sent nothing.
+For each error follow its `nextStep`. Delivery below concerns the failing call; an earlier call in the same cell may have landed even when this call sent nothing. Check `effectStarted`, `nothingSent`, `safety`, and every receipt before deciding. Never replay input that may have landed; observe in a new cell. Reads (`observe`, `waitFor`, `read`, `fetch`, `status`, `logs`, `list*`, `discover`) change nothing: a cut or failed read keeps `effectStarted: false` and `possibleCommit: false`, and may simply be read again. `tab.evaluate()` returns `evaluation_failed` when a JS exception is thrown inside the page; a refusal before it runs (`params_not_allowed`, or `redaction_refused` on `document.cookie` / `cookieStore` access) sent nothing (`nothingSent: true`).
 
 ## 2-Tier Refusal Policy (`RefusedResult` vs `ScreenError`)
 
@@ -8,8 +8,8 @@ For each error follow its `nextStep`. Delivery below concerns the failing call; 
   - OS permissions & prompts: `accessibility_denied`, `screen_recording_denied`, `automation_denied`, `permission_denied`, Windows UAC/UIPI/Session 0 secure desktop, Linux Wayland desktop portal consent.
   - Human control & safety surfaces: `user_in_control`, `user_intervened`, `stopped`, `stopped_by_person` (`Esc`), `screen_locked`, `app_excluded`, `private` (passwords, OTP, payment, passkey), or explicit confirmation / plan-mode guards.
 - **Tier 2 Operational & unknown/unmapped driver refusals (DO NOT STOP; pass-through `RefusedResult`)**:
-  - Codes such as `driver_refused`, `not_editable`, `window_not_key`, `input_busy`, `control_unsupported`, `background_unavailable`, `stale_basis`, or **any unfamiliar/unmapped driver refusal code** return `{ ok: false, verdict: "refused", code, refused?, detail?, nothingSent, nextStep? }` non-throwing by default (pass `{ throwOnRefusal: true }` to opt in to throwing `ScreenError`).
-  - Do NOT stop or escalate to the human: inspect the result, re-observe, and adapt with fallback strategies (click-then-type, `setValue`, `app.menu(...)` / shortcut, or foreground delivery if warranted).
+  - Codes such as `driver_refused`, `not_editable`, `window_not_key`, `input_busy`, `control_unsupported`, `background_unavailable`, `stale_basis`, or **any unfamiliar/unmapped driver refusal code** return `{ ok: false, verdict: "refused", recoverable: true, effectStarted, nothingSent, code, refusalCode, recoveryAction, reason, nextStep, nextCall?, playbook?, retryAfterMs?, warnings?, result? }` non-throwing by default (pass `{ throwOnRefusal: true }` to opt in to throwing `ScreenError`).
+  - Do NOT stop or escalate to the human: inspect `res.nextStep`, `res.nextCall`, and `references/playbooks/<res.playbook>.md` (when `res.playbook` is set), re-observe, and adapt with fallback strategies (click-then-type, `setValue`, `app.menu(...)` / shortcut, `app.press(..., { delivery_mode: "foreground" })` for keys only, or `await app.bringToFront()` -> act -> `await app.endForeground()` — never `click(t, { foreground: true })`).
 
 ## Error codes (`ScreenRunErrorCode`)
 
@@ -22,7 +22,7 @@ For each error follow its `nextStep`. Delivery below concerns the failing call; 
 - `blocked_url`: the person blocked this browser host for agents; a tab opened before a redirect reached the blocked host carries `effectStarted: true`; do not try another route to it, tell the person.
 - `browser_surface_required`: `screen.app()` input aimed at a browser's web page or address bar, or at an element GOAT could not place (`detail` is `web_content`, `address_bar`, or `unverified_target`); nothing sent; use `screen.tab()` or `screen.openTab({ url })` for web pages; for a browser's own native dialog or sheet, observe it again and act on its current rows.
 - `permission_denied`: authority or OS desktop permission refused (the desktop engine may also surface `computer_use_permission_declined` when the person declined computer use for the run); a refusal before dispatch sent nothing, while one seen after input went out keeps `effectStarted: true`; read the receipt, observe, and ask the person to grant the required permission.
-- `user_interacting`: the person is using the target; a refusal before dispatch sent nothing, while one seen after input went out keeps `effectStarted: true`; wait for the indicated delay, observe again, and never resend input that may have landed.
+- `user_interacting`: the person is using the target; a refusal before dispatch sent nothing, while one seen after input went out keeps `effectStarted: true`; yield cooperatively (`await sleep(3000)` or wait for `retryAfterMs`), re-observe, preserve any edits the person made, and never resend input that may have landed.
 - `screen_locked`: screen is locked; check `effectStarted` and the receipt, wait for the person to unlock it, then observe.
 - `user_intervened`: explicit takeover interrupted control; check `effectStarted` and the receipt; wait for the person, then observe again.
 - `stopped`: the person stopped computer use; check `effectStarted` and the receipt; stop computer use for this turn.
@@ -31,7 +31,7 @@ For each error follow its `nextStep`. Delivery below concerns the failing call; 
 - `resource_exhausted`: a runtime resource was exhausted; check `effectStarted` and the receipt; observe again before running a smaller cell.
 - `runtime_unavailable`: the screen runtime could not start or is unavailable; check `effectStarted` and the receipt; stop and report the runtime problem.
 - `downstream_failure`: the target or its host failed; check `effectStarted` and the receipt; observe again before deciding what remains.
-- `unknown_outcome`: a dispatched operation's result is unknown (including when a follow-up step fails after an earlier dispatched call); for an input it may have landed, so observe again before sending anything again; for a read (`possibleCommit: false`) nothing changed and it may be read again. `tab.evaluate()` reports this code with `possibleCommit: true` when the expression throws inside the page; for a read-only expression that you wrote, nothing on the page changed, so fix the expression (or wrap it in `try`/`catch` and return the error text) and evaluate again. Treat it as possibly landed only when the expression could have changed the page.
+- `unknown_outcome`: a dispatched operation's result is unknown (including when a follow-up step fails after an earlier dispatched call); for an input it may have landed, so observe again before sending anything again (on `screen.phone()`, this triggers `taint_abort` until a fresh `phone.observe()` clears it); for a read (`possibleCommit: false`) nothing changed and it may be read again. (JS exceptions inside `tab.evaluate()` return `evaluation_failed`, not `unknown_outcome`.)
 - `source_limit`: cell source exceeds its byte limit; nothing sent by that rejected cell; shorten the cell and observe again if needed.
 - `wall_limit`: cell wall-time limit reached; check `effectStarted` and the receipt; observe again before continuing.
 - `call_limit`: cell call budget exhausted; check `effectStarted` and the receipt; observe again in a shorter new cell.
@@ -56,11 +56,30 @@ A cell error may say `First failure: call N ... (nothing sent)` or `(may have la
 GOAT's browser can refuse a tab request with its own reason; the error's `code` is that reason and the call sent nothing (`effectStarted: false`). These codes are outside the `ScreenRunErrorCode` list above.
 
 - `stale_generation`: the page your element numbers came from was replaced (navigation, reload, or a redaction reset). Rebinding with `screen.tab(...)` alone does not clear it: call `await tab.observe()` and act on the new numbers.
-- `redaction_refused`: sensitive page content or a filled secret blocked this observation or evaluation. Do not repeat the same read; check `await tab.status()`, observe a narrower non-sensitive `scope`, or ask the person to handle the page.
+- `evaluation_failed`: a JavaScript exception was thrown inside `tab.evaluate(expression)` (NOT `unknown_outcome`). For a read-only expression nothing changed on the page; fix the expression (or wrap it in `try` / `catch`) and evaluate again.
+- `redaction_refused`: sensitive page content, a filled secret, or a blocked `tab.evaluate()` expression accessing `document.cookie` or `cookieStore` was refused pre-execution (`nothingSent: true`, `effectStarted: false`). Do not repeat the same read or evaluation; check `await tab.status()`, observe a narrower non-sensitive `scope`, or ask the person to handle the page.
 - `field_mismatch`: the target no longer resolves to a usable element (a selector or `role=` selector matched nothing, the observed element is gone, `tab.select` aimed at something that is not a select control, or a secret fill found no matching field). Observe again and use a current number or a narrower selector.
-- `params_not_allowed`: the browser rejected the call's arguments, for example a wrong argument shape or order, text over the size limit, or a `tab.select` value or label that matches no option. Check the method signature (`tab.type(text, target)`, `tab.select(target, { value } | { label })`; a values-only multi-select is refused here), observe the control's options, and send corrected arguments.
+- `params_not_allowed`: the browser rejected the call's arguments, for example a wrong argument shape or order, text over the size limit, or a `tab.select` value or label that matches no option. Check the method signature (`tab.type(text, target)`, `tab.select(target, value | string[] | { value?, label?, values? })`), observe the control's options, and send corrected arguments.
 
 If an element-resolution failure happens after the input already started, the browser reports `unknown_outcome` instead; observe before sending again.
+
+## Phone refusal codes & uncatchable `taint_abort` (`screen.phone()`)
+
+- **Uncatchable `taint_abort`**: when a `screen.phone()` mutation returns `Unverifiable` or `Effect::Unknown` (`unknown_outcome`), the host immediately aborts the cell with `abortReason: "taint_abort"` (`poisoned: true`), piercing guest `try / catch`. Subsequent mutations fail with `tainted_session` until a fresh `await phone.observe()` clears taint.
+- **Engine refusal codes (`nothingSent: true`)**:
+  - `privacy_curtain_active`: privacy curtain is active; wait for it to clear.
+  - `stale_control_epoch`: control lease epoch expired or was preempted; re-claim via `await phone.claimControl()` (0 args).
+  - `control_locked` (also `missing_control_epoch`): phone is read-only; call `await phone.claimControl()` (0 args) before mutating.
+  - `control_paused` (also `device_paused`): paused after human takeover or emergency stop; wait for resume and re-claim control.
+  - `emergency_stopped`: emergency stop active; wait for resume and re-claim control.
+  - `tainted_session`: session tainted by an earlier unverifiable action; call `await phone.observe()` to clear taint before acting.
+  - `stale_reference` (`stale_snapshot`, `no_active_snapshot`, `element_not_found`): call `await phone.observe()` for fresh `@eN` refs.
+  - `wait_auth_pending`: human authentication handoff is pending (Face ID / Touch ID / passcode); wait for the human to finish.
+  - `incoming_call_active`: incoming call overlay detected; wait until the call ends.
+  - `no_secure_target_detected`: no secure field or keypad detected for `phone.fillSecret(...)`; observe a secure target first.
+  - `device_not_found`: device disconnected or missing; check `device.list` and rebind `screen.phone()`.
+  - `invalid_argument`: malformed phone argument or arg-order error (remember `phone.type(target, text)` is target-first!).
+  - `policy_denied` (fallback `phone_refused`): denied by device policy guard (plus host-policy `computer_use_emergency_stopped`, `device_support_disabled`, `device_agent_access_disabled`, `device_control_unapproved`, `control_disabled`, `phone_access_policy_unconfigured`).
 
 ## Receipt categories
 

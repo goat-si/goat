@@ -260,7 +260,9 @@ export function backgroundWorkBannerItem(input: {
         aria-hidden="true"
       />
     ),
-    title: presentation.title,
+    title: presentation.title.startsWith("Waiting · ")
+      ? webT("ux.runtime.waitingTitle", { title: presentation.title.slice("Waiting · ".length) })
+      : presentation.title,
     description:
       presentation.items.length === 1 && presentation.items[0]?.childThreadId === undefined
         ? undefined

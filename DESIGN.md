@@ -20,7 +20,7 @@ GOAT 2 is a high-density Agentic Development Environment (ADE) built for eight-h
 
 ### 1.1 Absolute Freeze Invariant (Control Order & Behavior Freeze)
 
-Never alter the control arrangement, keyboard shortcuts, or host behavior of existing workspace chrome (composer footer, 40px topbar, 44px far-left rail, sidebars, right panel) unless explicitly requested. Preserve user muscle memory 100%; UI work concentrates on material depth, the floating 4-corner `14px` rounded main well inside a seamless unified outer shell, pervasive SVG craft, typography density, snappy hover/streaming stability, content legibility, and unified IA.
+Never alter the control arrangement, keyboard shortcuts, or host behavior of existing workspace chrome (composer footer, 40px topbar, 44px far-left rail, sidebars, right panel) unless explicitly requested. Preserve user muscle memory 100%; UI work concentrates on material depth, the docked left-rounded `14px` nested sheets with whisper-quiet idle rims and hover-reveal resize borders, pervasive SVG craft, typography density, snappy hover/streaming stability, content legibility, and unified IA.
 
 ### 1.2 Seven Core Principles
 
@@ -32,10 +32,10 @@ Never alter the control arrangement, keyboard shortcuts, or host behavior of exi
    - `ICON-SYSTEM-01`: All navigation items, Settings groups/pages, Memory tree nodes, Thread Details, `Priority` sort (`•••`) and clear-read (`≡✓`) controls, and toolbar actions use unified **`1.75px` stroke `currentColor` monochrome SVGs**. Never use emoji, raw ASCII pseudo-glyphs (`›`, `▾`), or 2-letter uppercase project monograms (`[AS]`).
    - `ICON-PROVIDER-01`: Every surface identifying a model or agent — desktop composer, mobile 1-line composer, sidebar thread rows, Usage quota rows, and model picker — must render the real **`@goat2/provider-icons`** SVG mark.
    - Every bot avatar renders with **`@goat2/bot-face`** — never initials, emoji, or generic silhouettes.
-3. **Seamless Unified Outer Shell & Floating 4-Corner `14px` Rounded Main Well (`WELL-FLOAT-01`, `KEYCAP-DEPTH-01`):**
-   - Pure achromatic shell-to-well separation: Light `#F5F5F5` unified outer shell (Topbar + Rail + Sidebar) -> `#FFFFFF` floating workspace well; Dark OLED `#0B0B0C` unified outer shell -> `#020203` floating workspace well. Zero blue-grey haze and zero straight vertical divider line between Sidebar and Well.
-   - Main Well (`[data-main-well]`) floats cleanly inside `--surface-shell` with `8px` right/bottom inset, `border-radius: 14px` on all 4 corners, uniform `1px solid var(--well-rim)` hairline on all 4 edges, and `overflow: clip` (zero `box-shadow`, zero `backdrop-filter`, zero bottom merge-fade overlay layer).
-   - Sidebar resize handles stay strictly bounded to the straight vertical edge alongside the rounded well (`top: 54px; bottom: 22px` in Threads, `top: 14px; bottom: 22px` in frame sidebars) so moving the pointer across the 40px topbar or rounded corners never triggers a vertical hairline.
+3. **Docked Left-Rounded `14px` Nested Sheets & Whisper-Quiet Hover-Reveal Rims (`WELL-DOCK-01`, `KEYCAP-DEPTH-01`):**
+   - Pure achromatic shell-to-sidebar-to-well separation: Light `#F5F5F5` outer shell (Topbar + Rail) -> `#F8F8F9` whisper-subtle sidebar -> `#FFFFFF` docked workspace well; Dark OLED `#0B0B0C` outer shell -> `#08080A` whisper-subtle sidebar -> `#020203` docked workspace well. Zero right/bottom floating moat (`margin: 0`).
+   - Both `[data-card]` / `[data-workspace-bg]` (Sidebar sheet) and `[data-main-well]` (Primary workspace sheet) round ONLY their left corners (`border-top-left-radius: 14px; border-bottom-left-radius: 14px;`), dock flush to the right and bottom window edges (`0px`), and use whisper-quiet `1px` idle rims (`--shell-rim` 4.8–5.2%, `--well-rim` 5.5–6%) with `overflow: clip` (zero `box-shadow`, zero `backdrop-filter`, zero bottom merge-fade overlay layer).
+   - Hovering, focusing, or dragging the sidebar resize handle (`top: 54px; bottom: 14px` in Threads, `top: 14px; bottom: 14px` in frame sidebars) sets `data-edge-hover="true"` directly on `[data-main-well]` (zero `:has()`, zero React re-renders) to smoothly illuminate the curved divider rim (`--well-rim-hover`, 24–26%) alongside the bounded `1.5px` resize rail.
    - Intact tactile keycap depth on active objects without clipped top edges.
 4. **Zero Decorative Chrome (`FE-GRADIENT-02`, `FE-SIDE-ACCENT-01`, `FE-BORDER-SHADOW-01`, `FE-PILL-NEST-01`):**
    - No gradient washes or muddy drop shadows on opaque panels.
@@ -54,13 +54,12 @@ Every UI element maps to exactly one tier in the Surface Decision Tree:
 ```text
 Surface role?
 ├─ 1. Outer Window Chrome & Secondary Navigation (44px Rail, 40px Topbar, 236px default / 168px min Sidebar)
-│    └─ L0-Shell: Seamless unified outer shell (#F5F5F5 Light / #0B0B0C Dark OLED)
-│       Zero vertical divider line between Topbar, Rail, and Sidebar
+│    └─ L0-Shell (#F5F5F5 Light / #0B0B0C Dark OLED) + L0.5-Sidebar (#F8F8F9 / #08080A, 14px left-rounded, whisper rim)
 ├─ 2. Right Inspector (292px Right Inspector)
-│    └─ L0.5-Inspector: Calm secondary surface inside the well or beside the floating well with 8px gap
+│    └─ L0.5-Inspector: Calm secondary surface inside or beside the docked well
 ├─ 3. Primary Workspace (Threads, Bots, Fleet, Inbox, Pulls, Usage, Memory, Settings body)
-│    ├─ Pane boundary ──► L1-Well: Floating 4-corner 14px rounded card (#FFFFFF Light / #020203 Dark OLED)
-│    │                    1px solid var(--well-rim) on all 4 sides, 8px right/bottom inset, overflow: clip
+│    ├─ Pane boundary ──► L1-Well: Docked left-rounded 14px sheet (#FFFFFF Light / #020203 Dark OLED)
+│    │                    1px whisper rim on top & left (illuminates on resize hover), 0px right/bottom inset, overflow: clip
 │    └─ Internal prose / tool logs / settings body ──► L1-Flat: Open transparent canvas (no card boxing)
 ├─ 4. Direct Manipulation & Active Objects
 │    ├─ Composer ──► L2-Card: Single-layer 14px tactile card (#FFFFFF Light / #0E0E10 Dark)
@@ -76,9 +75,9 @@ Surface role?
 
 | Semantic Token | Layer / Role | Light (Pure Carbon) | Dark (OLED Deep Black) |
 |---|---|---|---|
-| `--surface-shell` | L0 Seamless unified outer shell (Rail, Topbar, Sidebar) | `#F5F5F5` | `#0B0B0C` |
-| `--surface-sidebar` | L0.5 Secondary sidebar accent token (legacy/toast surfaces) | `#FAFAFA` | `#070708` |
-| `--surface-well` | L1 Floating 4-corner `14px` primary workspace well | `#FFFFFF` | `#020203` |
+| `--surface-shell` | L0 Outer shell (Topbar, Rail) | `#F5F5F5` | `#0B0B0C` |
+| `--surface-sidebar` | L0.5 Whisper-subtle docked left-rounded sidebar surface | `#F8F8F9` | `#08080A` |
+| `--surface-well` | L1 Docked left-rounded `14px` primary workspace well | `#FFFFFF` | `#020203` |
 | `--surface-code-well` | L1 Code, Diff, Inline Visualize & grouped inset well | `#F7F7F8` | `#0A0A0B` |
 | `--surface-bevel-outer` | L2 Segmented control track | `#F4F4F5` | `#0B0B0C` |
 | `--surface-bevel-inner` | L2 Single-layer Composer & tactile keycaps | `#FFFFFF` | `#0E0E10` |
@@ -113,32 +112,36 @@ Surface role?
 
 ---
 
-## 3. Floating Well Geometry, Bounded Resize & Selective Depth Budget
+## 3. Docked Well Geometry, Bounded Resize & Selective Depth Budget
 
-### 3.1 Floating 4-Corner `14px` Rounded Well & Seamless Outer Shell (`WELL-FLOAT-01`)
+### 3.1 Docked Left-Rounded `14px` Nested Sheets & Hover-Reveal Rim (`WELL-DOCK-01`)
 
-Topbar, far-left Rail, and Sidebar share ONE seamless `--surface-shell` canvas with **zero** straight vertical divider lines. Every primary workspace (`Threads`, `Bots`, `Inbox`, `Usage`, `Pulls`, `Routines`, `Fleet`, `Settings`) floats inside that shell as a crisp 4-corner `14px` rounded card (`[data-main-well]`):
+Topbar and far-left Rail sit on `--surface-shell`. Inside, the Sidebar sheet (`[data-card]` / `[data-workspace-bg]`, `--surface-sidebar`) and every primary workspace (`Threads`, `Bots`, `Inbox`, `Usage`, `Pulls`, `Routines`, `Fleet`, `Settings` — `[data-main-well]`, `--surface-well`) dock flush to the right and bottom window edges (`0px` gap) with **left-only `14px` rounding** (`border-top-left-radius: 14px; border-bottom-left-radius: 14px;`) and whisper-quiet `1px` idle rims (`--shell-rim`, `--well-rim`):
 
 ```css
 [data-main-well] {
   background-color: var(--surface-well);
-  border: 1px solid var(--well-rim);
-  border-radius: 14px;
+  border-top: 1px solid var(--well-rim);
+  border-left: 1px solid var(--well-rim);
+  border-top-left-radius: 14px;
+  border-bottom-left-radius: 14px;
   overflow: clip;
-  /* ThreadFrame: top 40px, right 8px, bottom 8px, left 0 */
-  /* P.Frame: margin 0 8px 8px 0 inside seamless [data-card] */
+  transition: border-color 140ms ease;
+  /* ThreadFrame: top 40px, right 0, bottom 0, left 0 */
+  /* P.Frame: margin 0 inside docked left-rounded [data-card] */
+  /* Hover/drag on sidebar resize edge sets data-edge-hover="true" -> --well-rim: var(--well-rim-hover) */
   /* FORBIDDEN on well: box-shadow, backdrop-filter, filter, extra overlay layers */
 }
 ```
 
-Keeping `[data-main-well]` strictly to a pure `1px` border, `14px` radius, and `overflow: clip` (with zero drop shadows, blur filters, or full-width bottom-fade overlay layers) keeps frame pacing locked at 60fps while preserving crisp top-left, bottom-left, top-right, and bottom-right curves.
+Keeping `[data-main-well]` strictly to a pure `1px` top/left border, left-only `14px` radii, and `overflow: clip` (with zero floating moat, zero drop shadows, zero blur filters, and zero `:has()` hover selectors) keeps frame pacing locked at 60fps while maximizing usable viewport area.
 
 ### 3.2 Strictly Bounded Sidebar Resize Edge
 
-The sidebar resize hitzone (`10px`, `cursor: col-resize`) and its `1.5px` hover/drag hairline are bounded strictly to the straight vertical segment of the rounded well — never entering the `40px` topbar and never cutting past the `14px` top-left or bottom-left corners:
+The sidebar resize hitzone (`10px`, `cursor: col-resize`) and its `1.5px` hover/drag hairline are bounded strictly to the straight vertical segment of the docked well — never entering the `40px` topbar and never cutting past the `14px` top-left or bottom-left corners:
 
-- `ThreadFrame` (`[data-sidebar-col]` starts at `top: 0`): `top: 54px; bottom: 22px` (`40px` topbar + `14px` corner; `8px` bottom inset + `14px` corner).
-- `P.Frame` (`[data-resizable-sidebar]` starts below the `40px` topbar): `top: 14px; bottom: 22px`.
+- `ThreadFrame` (`[data-sidebar-col]` starts at `top: 0`): `top: 54px; bottom: 14px` (`40px` topbar + `14px` top-left corner; `14px` bottom-left corner).
+- `P.Frame` (`[data-resizable-sidebar]` starts below the `40px` topbar): `top: 14px; bottom: 14px`.
 
 Bottom controls (`[data-rail-bottom]`, `[data-goat2-composer]`) remain pinned at `z-index: 30` above scrolling content.
 

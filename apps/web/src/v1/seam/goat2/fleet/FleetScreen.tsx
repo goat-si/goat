@@ -700,7 +700,7 @@ export function FleetSidebar(props: FleetSidebarProps) {
 
   return (
     <nav aria-label={tr("fleet.sidebar.ariaLabel")} style={{
-        backgroundColor: "var(--surface-shell)",
+        backgroundColor: "var(--surface-sidebar)",
         boxSizing: "border-box",
         display: "flex",
         flexDirection: "column",

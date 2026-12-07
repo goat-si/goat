@@ -18,6 +18,7 @@ import { FirstRun } from "./FirstRun.tsx";
 import { addedProviders, ago, catalog, iconOf, matches, providerState, rowLine, title } from "./view.ts";
 import { DotMark, ErrorLine, FAINT, INK, LINE, Logo, MUTED, Plus, text } from "./ui.tsx";
 import { useWebT } from "../i18n/index.ts";
+import { SettingsBackToList, SettingsListDetail } from "../settings/SettingsListDetail.tsx";
 
 type SetUi = (patch: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => void;
 
@@ -86,6 +87,9 @@ function ProvidersWorkspace({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
     s.settingsSearch?.scopeMachine ? { scopeMachine: s.settingsSearch.scopeMachine, ...next } : next;
   const select = (instanceId: string) => setUi((s) => ({ settingsSearch: withScopeSearch(s, { instanceId }) }));
   const openCatalog = () => setUi((s) => ({ settingsSearch: withScopeSearch(s, { view: "add" }) }));
+  // Drill-down (narrow pages): a picked provider or the catalog opens the detail; the first run has no list to go back to.
+  const showList = () => setUi((s) => ({ settingsSearch: withScopeSearch(s, {}) }));
+  const detailOpen = view === "add" || added.length === 0 || (wanted !== undefined && added.some((e) => e.instanceId === wanted));
   // Switched off here: stays listed. Switched on or added again: no longer hidden.
   const setKeptOff = (instanceId: string, kept: boolean) => setUi((s) => {
     const list = (s.providersKeptOff ?? []).filter((id) => id !== instanceId);
@@ -131,10 +135,15 @@ function ProvidersWorkspace({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
       onAddCustom={onAddCustom}
     />
   );
-  return <>
-    {list}
-    <div data-providers-main="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, minHeight: 0, overflow: "auto" }}>{main}</div>
-  </>;
+  return (
+    <SettingsListDetail open={detailOpen}>
+      {list}
+      <div data-providers-main="" data-settings-ld-detail="" style={{ alignItems: "center", backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, minHeight: 0, overflow: "auto" }}>
+        {added.length > 0 ? <SettingsBackToList list={tr("providers.sidebar.title")} onBack={showList} padInline={32} maxWidth={view === "add" ? 760 : 720} /> : null}
+        {main}
+      </div>
+    </SettingsListDetail>
+  );
 }
 
 function Centered({ children }: { children: ReactNode }) {
@@ -189,7 +198,7 @@ function ProvidersSidebar({
     || addable.some((item) => item.name.toLowerCase() === normalizedQuery)
   );
   return (
-    <nav aria-label={tr("providers.sidebar.title")} data-providers-sidebar="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", borderRight: "1px solid var(--goat2-border, #ECECEC)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, gap: 2, paddingBottom: 8, paddingInline: 8, paddingTop: 10, width: 280, minHeight: 0 }}>
+    <nav aria-label={tr("providers.sidebar.title")} data-providers-sidebar="" data-settings-ld-list="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", borderRight: "1px solid var(--goat2-border, #ECECEC)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, gap: 2, paddingBottom: 8, paddingInline: 8, paddingTop: 10, width: 280, minHeight: 0 }}>
       <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between", paddingBottom: 8, paddingInline: 8, paddingTop: 4 }}>
         <div style={text(13, INK, 600)}>{tr("providers.sidebar.title")}</div>
         {/* The check status is text beside the button, so the button's name ("Check all providers again") is all a

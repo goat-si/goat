@@ -316,7 +316,7 @@ export function SettingsNav({
       data-settings-nav=""
       style={{
         alignSelf: "stretch",
-        backgroundColor: "var(--surface-shell)",
+        backgroundColor: "var(--surface-sidebar)",
         boxSizing: "border-box",
         display: "flex",
         flexDirection: "column",
