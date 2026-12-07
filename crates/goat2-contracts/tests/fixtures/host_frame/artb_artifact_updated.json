@@ -1,0 +1,23 @@
+{
+  "type": "artifact_updated",
+  "subId": "artifacts",
+  "artifact": {
+    "artifactId": "art_0123456789abcdef0123456789abcdef",
+    "title": "Release status",
+    "kind": "html",
+    "status": "active",
+    "threadId": "thr_1",
+    "latestVersion": 2,
+    "latestVersionId": "artv_0123456789abcdef0123456789abcdef",
+    "capabilities": {
+      "ai": false,
+      "storage": false,
+      "offlineSnapshot": false,
+      "share": false
+    },
+    "origin": "imported",
+    "createdAtMs": 1765065600000,
+    "updatedAtMs": 1765065660000
+  },
+  "deleted": true
+}

@@ -4977,6 +4977,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribeFleetUsage { .. }
         | Command::SubscribePhones { .. }
         | Command::SubscribeStorageCleanup { .. }
+        | Command::SubscribeArtifacts { .. }
         | Command::SubscribeProviders { .. }
         | Command::SubscribeInbox { .. }
         | Command::SubscribeAttention { .. }
@@ -11670,6 +11671,13 @@ impl WsHost for Host {
         &self,
     ) -> Option<tokio::sync::watch::Receiver<crate::worktree::storage::RunFeed>> {
         Some(self.inner.storage_cleanup.watch_run())
+    }
+
+    fn watch_artifacts(
+        &self,
+    ) -> Option<tokio::sync::broadcast::Receiver<crate::api::ArtifactUpdate>> {
+        self.artifact_store()
+            .map(|_| self.inner.artifact_updates.subscribe())
     }
 
     fn this_machine(&self) -> Option<goat2_contracts::MachineRef> {

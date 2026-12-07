@@ -1283,6 +1283,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::RunStorageCleanup { .. }
         | ClientFrame::RespondWorktreeCleanupPreview { .. }
         | ClientFrame::SubscribeStorageCleanup { .. }
+        // - Durable artifact changes (GOAT Artifacts P1-B): local UI only until P1-D decides a phone surface
+        | ClientFrame::SubscribeArtifacts { .. }
         | ClientFrame::ForgetMachine { .. }
         | ClientFrame::TrustMachine { .. }
         | ClientFrame::RevokeComputerUseApp { .. }

@@ -2687,6 +2687,16 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
                             }
+                            ClientFrame::SubscribeArtifacts { sub_id } => {
+                                subs.remove(&sub_id);
+                                match app.host.watch_artifacts() {
+                                    Some(rx) => {
+                                        let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
+                                        let handle=tokio::spawn(async move { artifacts_feed(rx,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+                                    }
+                                    None => error(&tx,Some(sub_id),None,"not_available","artifacts are not turned on on this host"),
+                                }
+                            }
                             ClientFrame::SubscribeStorageCleanup { sub_id } => {
                                 subs.remove(&sub_id);
                                 match app.host.watch_storage_cleanup() {
@@ -3925,6 +3935,8 @@ async fn host_status(
                         keep_awake_while_agents_work: crate::keep_awake::supports_keep_awake(
                             std::env::consts::OS,
                         ),
+                        // GOAT Artifacts P1-B: capability artifacts/1 (the store is open).
+                        artifacts: host.watch_artifacts().is_some(),
                         // docs/design/pen-lan-off.md: connections on this network, where the host drives Pen's switch.
                         lan_connections: lan_connections.clone(),
                         // C5-47: true when this host runs the real computer-use engine.
@@ -4031,6 +4043,31 @@ async fn host_status(
 /// then the latest run), so a run's end is never lost when the next run starts before this task woke.
 /// A run's end publishes its report first; before sending an ended run the report is checked again,
 /// so the report that run made goes out before the run's end.
+/// subscribe_artifacts (GOAT Artifacts P1-B): one `artifact_updated` per committed artifact change.
+/// A client that falls more than the channel behind skips ahead (the frames are metadata hints; it
+/// can re-list with `artifact.list`).
+async fn artifacts_feed(
+    mut rx: tokio::sync::broadcast::Receiver<goat2_host_ports::api::ArtifactUpdate>,
+    tx: Tx,
+    sub_id: String,
+) {
+    use tokio::sync::broadcast::error::RecvError;
+    loop {
+        match rx.recv().await {
+            Ok(update) => send(
+                &tx,
+                HostFrame::ArtifactUpdated {
+                    sub_id: sub_id.clone(),
+                    artifact: update.artifact,
+                    deleted: update.deleted,
+                },
+            ),
+            Err(RecvError::Lagged(_)) => continue,
+            Err(RecvError::Closed) => return,
+        }
+    }
+}
+
 async fn storage_cleanup_feed(
     mut rx: tokio::sync::watch::Receiver<
         Option<std::sync::Arc<goat2_contracts::storage_cleanup::StorageCleanupReport>>,

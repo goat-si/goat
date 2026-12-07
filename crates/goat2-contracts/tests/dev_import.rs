@@ -95,6 +95,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         keybindings: false,
         storage_measure: false,
         keep_awake_while_agents_work: false,
+        artifacts: false,
         lan_connections: None,
         computer_use_apps: false,
         desktop_apps: false,

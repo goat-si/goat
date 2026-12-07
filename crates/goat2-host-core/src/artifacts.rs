@@ -47,7 +47,23 @@ pub(crate) fn open_store(enabled: bool, data_dir: &Path, host_id: &str) -> Optio
     }
 }
 
+/// Artifact changes a slow `subscribe_artifacts` client may fall behind by before it skips ahead
+/// (it can re-list; the frames are metadata hints).
+pub(crate) const UPDATES_CAPACITY: usize = 256;
+
 impl Host {
+    /// Tells `subscribe_artifacts` clients about a committed artifact change (none listening is fine).
+    pub(crate) fn publish_artifact_update(
+        &self,
+        artifact: goat2_contracts::ArtifactRecord,
+        deleted: bool,
+    ) {
+        let _ = self
+            .inner
+            .artifact_updates
+            .send(crate::api::ArtifactUpdate { artifact, deleted });
+    }
+
     /// The artifact store, when the switch is on and it opened.
     pub fn artifact_store(&self) -> Option<&ArtifactStore> {
         self.inner.artifacts.as_ref()

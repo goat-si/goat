@@ -141,7 +141,7 @@ pub(crate) async fn handle_host(
             false,
         ));
     }
-    let answer = match path {
+    let answer: Result<SurfaceResult, SurfaceResult> = match path {
         "artifact.create" => create(&store, caller, args).await,
         "artifact.update" => update(&store, caller, args).await,
         "artifact.read" => read(&store, args).await,
@@ -150,7 +150,17 @@ pub(crate) async fn handle_host(
         "artifact.promote" => promote(host, &store, caller, args).await,
         _ => return None,
     };
-    Some(answer.unwrap_or_else(|refused| refused))
+    let answer = answer.unwrap_or_else(|refused| refused);
+    // A committed write (never a replay or a read) reaches subscribe_artifacts clients.
+    if let SurfaceResult::Ok { value, .. } = &answer
+        && path != "artifact.read"
+        && path != "artifact.list"
+        && value["replayed"] == false
+        && let Ok(artifact) = serde_json::from_value(value["artifact"].clone())
+    {
+        host.publish_artifact_update(artifact, path == "artifact.delete");
+    }
+    Some(answer)
 }
 
 async fn create(

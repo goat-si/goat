@@ -30,6 +30,14 @@ pub trait RemoteThreadView: Send + Sync {
 pub type StorageCleanupRunWatch =
     tokio::sync::watch::Receiver<goat2_host_worktree::storage::RunFeed>;
 
+/// One committed artifact change for `subscribe_artifacts` (GOAT Artifacts P1-B): the record after a
+/// create, update or promote, or as it was when it was deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactUpdate {
+    pub artifact: goat2_contracts::ArtifactRecord,
+    pub deleted: bool,
+}
+
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {
@@ -345,6 +353,12 @@ pub trait WsHost: Send + Sync + 'static {
     /// this host answers cleanup commands only after the run (no `storage_cleanup_run` frames, and
     /// `host_status.storageCleanupBackground` stays false).
     fn watch_storage_cleanup_run(&self) -> Option<StorageCleanupRunWatch> {
+        None
+    }
+    /// Durable artifact changes (GOAT Artifacts P1-B): every committed create, update, promote and
+    /// delete. None = this host's artifact store is off (`host_status.artifacts` false and
+    /// `subscribe_artifacts` answers not_available).
+    fn watch_artifacts(&self) -> Option<tokio::sync::broadcast::Receiver<ArtifactUpdate>> {
         None
     }
     /// Wakes whenever [WsHost::host_status] may have changed.

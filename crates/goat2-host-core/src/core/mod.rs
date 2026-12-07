@@ -928,6 +928,8 @@ pub struct Inner {
     /// The private local artifact store when `artifacts_store_enabled` is on and it opened
     /// ([crate::artifacts]).
     pub(crate) artifacts: Option<goat2_host_store::artifacts::ArtifactStore>,
+    /// Committed artifact changes for `subscribe_artifacts` (GOAT Artifacts P1-B).
+    pub(crate) artifact_updates: tokio::sync::broadcast::Sender<crate::api::ArtifactUpdate>,
     /// The approval gates' per-thread view of the log (gate_log.rs): a gated call reads only the
     /// lines written since the previous one.
     pub gate_logs: crate::gate_log::GateLogs,
@@ -1930,6 +1932,10 @@ impl Host {
                 bots: Mutex::new(Vec::new()),
                 bot: crate::bot::BotState::with_model_policy(bot_model_policy),
                 artifacts,
+                artifact_updates: tokio::sync::broadcast::channel(
+                    crate::artifacts::UPDATES_CAPACITY,
+                )
+                .0,
                 inbox_feed: inbox_feed::InboxFeed::default(),
                 dedupe: Mutex::new(commands::DedupeCache::new()),
                 held_queues: Mutex::new(held_queues),

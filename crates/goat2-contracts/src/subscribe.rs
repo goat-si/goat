@@ -646,6 +646,18 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
     },
+    /// Subscribe to durable artifact changes on this host (capability [crate::ARTIFACTS_CAPABILITY],
+    /// `host_status.artifacts`; GOAT Artifacts P1-B): one `artifact_updated` per committed create,
+    /// update, promote or delete. Send it only to a host that advertises the capability; a host with
+    /// the artifact store off answers `not_available`. A client that never subscribes never receives
+    /// `artifact_updated`.
+    #[serde(deserialize_with = "closed_subscribe_artifacts")]
+    #[schemars(extend("additionalProperties" = false))]
+    SubscribeArtifacts {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        sub_id: String,
+    },
     /// Subscribe to the latest whole cleanup report; absent report means none yet.
     #[serde(deserialize_with = "closed_subscribe_storage_cleanup")]
     #[schemars(extend("additionalProperties" = false))]
@@ -8765,6 +8777,20 @@ pub enum HostFrame {
         sub_id: String,
         run: crate::storage_cleanup::StorageCleanupRun,
     },
+    /// A durable artifact changed (GOAT Artifacts P1-B), on a `subscribe_artifacts` subscription
+    /// only: its record after a create, update or promote, or as it was when it was deleted
+    /// (`deleted`). Metadata only, never artifact text. Sent only to a client that subscribed, so
+    /// an older client never meets this frame type.
+    #[serde(deserialize_with = "closed_artifact_updated")]
+    #[schemars(extend("additionalProperties" = false))]
+    ArtifactUpdated {
+        sub_id: String,
+        artifact: crate::ArtifactRecord,
+        /// True when the artifact was deleted. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        deleted: bool,
+    },
     /// Entire live fleet snapshot, sent on subscribe and whenever it changes; never stored.
     Fleet {
         sub_id: String,
@@ -9012,6 +9038,12 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         keep_awake_while_agents_work: bool,
+        /// This host's durable artifact store is open (capability [crate::ARTIFACTS_CAPABILITY],
+        /// GOAT Artifacts P1-B): it serves `subscribe_artifacts` and the `artifact.*` agent tools.
+        /// Omitted when false, which is also what a host before this field sends.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        artifacts: bool,
         /// Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's
         /// switch, as a host before this field sends; the UI shows the switch only when present.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -10513,6 +10545,8 @@ closed_frame!(closed_phone_pairing_ended, (String, String, crate::PhonePairingOu
     #[serde(deserialize_with = "crate::phone::read_phone_id")] pairing_id: String,
     outcome: crate::PhonePairingOutcome
 }, |r: Raw| (r.sub_id, r.pairing_id, r.outcome));
+closed_frame!(closed_subscribe_artifacts, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_artifact_updated, (String, crate::ArtifactRecord, bool), { sub_id: String, artifact: crate::ArtifactRecord, #[serde(default)] deleted: bool }, |r: Raw| (r.sub_id, r.artifact, r.deleted));
 closed_frame!(closed_subscribe_storage_cleanup, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_storage_cleanup_report, (String, Option<crate::storage_cleanup::StorageCleanupReport>), { sub_id: String, #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] report: Option<crate::storage_cleanup::StorageCleanupReport> }, |r: Raw| (r.sub_id, r.report));
 closed_frame!(closed_storage_cleanup_run, (String, crate::storage_cleanup::StorageCleanupRun), { sub_id: String, run: crate::storage_cleanup::StorageCleanupRun }, |r: Raw| (r.sub_id, r.run));
