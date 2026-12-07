@@ -122,14 +122,27 @@ test("GitHub viewed write checks the PR file and sends one mutation", async () =
     const mutation = h.requests.find((request) => request.query.includes("SetFileViewed"));
     assert.match(mutation?.query ?? "", /markFileAsViewed/);
     assert.match(mutation?.query ?? "", /unmarkFileAsViewed/);
-    assert.equal(JSON.stringify(mutation?.variables).includes("src/a.ts"), true);
-    assert.equal(JSON.stringify(mutation?.variables).includes("true"), true);
+    assert.deepEqual(mutation?.variables, { _0_pullRequestId: "PR_fixture", _0_path: "src/a.ts", _0_viewed: true });
     await assert.rejects(adapter.writePullRequest!("pr.set_file_viewed", key, { path: "other", viewed: true }, credential("fixture-token"), signal()));
     assert.equal(h.requests.filter((request) => request.query.includes("SetFileViewed")).length, 1);
     await adapter.writePullRequest!("pr.set_file_viewed", key, { path: "src/a.ts", viewed: false }, credential("fixture-token"), signal());
     assert.equal(h.requests.filter((request) => request.query.includes("SetFileViewed")).length, 2);
-    assert.equal(JSON.stringify(h.requests.filter((request) => request.query.includes("SetFileViewed"))[1]?.variables).includes("false"), true);
+    assert.deepEqual(h.requests.filter((request) => request.query.includes("SetFileViewed"))[1]?.variables, { _0_pullRequestId: "PR_fixture", _0_path: "src/a.ts", _0_viewed: false });
     assert.equal(h.noReplay.filter(Boolean).length, 2);
+  } finally { await h.runtime.dispose(); }
+});
+test("viewed write refuses a path beyond the five-page bound without a mutation", async () => {
+  let page = 0;
+  const h = harness((request) => {
+    if (!request.query.includes("PullRequestFilesViewed")) throw new Error("mutation must not be sent");
+    page++;
+    return { body: { data: { repository: { pullRequest: { files: { pageInfo: { hasNextPage: true, endCursor: `page-${page}` }, nodes: [{ path: `src/${page}.ts`, viewerViewedState: "UNVIEWED" }] } } } } } };
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    await assert.rejects(adapter.writePullRequest!("pr.set_file_viewed", key, { path: "src/6.ts", viewed: true }, credential("fixture-token"), signal()));
+    assert.equal(page, 5);
+    assert.equal(h.requests.some((request) => request.query.includes("SetFileViewed")), false);
   } finally { await h.runtime.dispose(); }
 });
 test("GitHub viewed read pages with the admitted credential and reports the bounded tail", async () => {

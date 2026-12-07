@@ -1,4 +1,5 @@
 import { createRoot } from "react-dom/client";
+import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { updateClientSettings } from "../../hooks/useSettings.ts";
@@ -32,6 +33,43 @@ function mount(port: ReturnType<typeof createTestForgePort>) {
   root.render(<V1Boundary><V1PullRequestDetailSurface threadId="t1" cwd="/repo" reference={{ host: "github.com", repository: "goat-si/goat", number: 7712 }} detailTab="code" visible onChangeDetailTab={() => {}} onBackToList={() => {}} /></V1Boundary>);
   cleanup = () => { root.unmount(); el.remove(); };
 }
+function mountWithTabs(port: ReturnType<typeof createTestForgePort>) {
+  installForgePort(port);
+  const el = document.createElement("div"); el.style.cssText = "width:1000px;height:800px;display:flex"; document.body.append(el);
+  const root = createRoot(el);
+  function Surface() {
+    const [tab, setTab] = useState<"summary" | "timeline" | "code">("code");
+    return <V1Boundary><V1PullRequestDetailSurface threadId="t1" cwd="/repo" reference={{ host: "github.com", repository: "goat-si/goat", number: 7712 }} detailTab={tab} visible onChangeDetailTab={(value) => { if (value === "summary" || value === "timeline" || value === "code") setTab(value); }} onBackToList={() => {}} /></V1Boundary>;
+  }
+  root.render(<Surface />); cleanup = () => { root.unmount(); el.remove(); };
+}
+it("keeps a viewed write locked when leaving and returning to Code", async () => {
+  const permissions = { capabilities: { diff: true, comment: false, actions: [], mergeMethods: [], search: false, viewedFiles: "host" as const, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: [], comment: false, resolve: false, verdicts: [], requestReviewers: false }, accountId: "42" };
+  let finish: () => void = () => {};
+  const setPrFileViewed = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+  mountWithTabs({ ...createTestForgePort({ enabled: true }), supportsPrMethod: () => true, getPrCapabilities: async () => permissions, supportsPullRequestDiff: () => true, getPullRequestDiff: async () => ({ patch: patch("src/a.ts", "first"), truncated: false, nextCursor: null, revision }), getPullRequestViewedFiles: async () => ({ files: [{ path: "src/a.ts", state: "unviewed" as const }], truncated: false }), setPrFileViewed } as ReturnType<typeof createTestForgePort>);
+  await page.getByRole("checkbox", { name: "Viewed src/a.ts" }).click();
+  await page.getByRole("tab", { name: "Summary" }).click();
+  await page.getByRole("tab", { name: "Code" }).click();
+  await expect.element(page.getByRole("checkbox", { name: "Viewed src/a.ts" })).toBeDisabled();
+  expect(setPrFileViewed).toHaveBeenCalledTimes(1); finish();
+});
+it("keeps unknown writes locked until a later viewed read succeeds", async () => {
+  const permissions = { capabilities: { diff: true, comment: false, actions: [], mergeMethods: [], search: false, viewedFiles: "host" as const, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: [], comment: false, resolve: false, verdicts: [], requestReviewers: false }, accountId: "42" };
+  let rejectWrite: (error: Error) => void = () => {}, finishRead: (value: { files: { path: string; state: "unviewed" }[]; truncated: boolean }) => void = () => {};
+  let readCount = 0;
+  const getPullRequestViewedFiles = vi.fn(() => { readCount++; return readCount < 3 ? Promise.resolve({ files: [{ path: "src/a.ts", state: "unviewed" as const }], truncated: false }) : new Promise<{ files: { path: string; state: "unviewed" }[]; truncated: boolean }>((resolve) => { finishRead = resolve; }); });
+  const setPrFileViewed = vi.fn(() => new Promise<void>((_resolve, reject) => { rejectWrite = reject; }));
+  mountWithTabs({ ...createTestForgePort({ enabled: true }), supportsPrMethod: () => true, getPrCapabilities: async () => permissions, supportsPullRequestDiff: () => true, getPullRequestDiff: async () => ({ patch: patch("src/a.ts", "first"), truncated: false, nextCursor: null, revision }), getPullRequestViewedFiles, setPrFileViewed } as ReturnType<typeof createTestForgePort>);
+  await page.getByRole("checkbox", { name: "Viewed src/a.ts" }).click();
+  await page.getByRole("button", { name: "Refresh pull request" }).click();
+  await expect.poll(() => readCount).toBeGreaterThanOrEqual(2);
+  rejectWrite(Object.assign(new Error("lost reply"), { code: "unknown_outcome" }));
+  await expect.poll(() => readCount).toBeGreaterThanOrEqual(3);
+  await expect.element(page.getByRole("checkbox", { name: "Viewed src/a.ts" })).toBeDisabled();
+  finishRead({ files: [{ path: "src/a.ts", state: "unviewed" }], truncated: false });
+  await expect.element(page.getByRole("checkbox", { name: "Viewed src/a.ts" })).toBeEnabled();
+});
 it("shows viewed and changed-since-viewed files with their count", async () => {
   const permissions = { capabilities: { diff: true, comment: false, actions: [], mergeMethods: [], search: false, viewedFiles: "host" as const, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: [], comment: false, resolve: false, verdicts: [], requestReviewers: false } };
   const getPullRequestViewedFiles = vi.fn(async () => ({ files: [{ path: "src/a.ts", state: "viewed" as const }, { path: "src/b.ts", state: "dismissed" as const }], truncated: false }));
@@ -83,7 +121,7 @@ it("warns when a viewed write has an unknown outcome", async () => {
   await expect.poll(() => toast.mock.calls.length).toBeGreaterThan(0);
   expect(toast).toHaveBeenCalledWith(expect.objectContaining({ type: "error", title: expect.stringMatching(/may have/i) }));
   expect(setPrFileViewed).toHaveBeenCalledTimes(1);
-  await expect.element(page.getByRole("checkbox", { name: "Viewed src/a.ts" })).toBeDisabled();
+  await expect.element(page.getByRole("checkbox", { name: "Viewed src/a.ts" })).toBeEnabled();
   toast.mockRestore();
 });
 it("renders paged PR diffs and switches to a commit", async () => {
