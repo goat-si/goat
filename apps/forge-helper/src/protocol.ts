@@ -223,6 +223,7 @@ export interface PullRequestCheck {
 
 export interface PullRequestDetail {
   readonly summary: PullRequestSummary;
+  readonly closingIssues?: { readonly totalCount: number; readonly issues: ReadonlyArray<{ readonly number: number; readonly title: string; readonly state: "open" | "closed"; readonly url: string; readonly repository: string }> };
   readonly mergeQueueRemoval?: { readonly id: string; readonly removedAt: string; readonly reason: string | null };
   readonly body?: string;
   readonly headSha?: string;

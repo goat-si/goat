@@ -639,6 +639,7 @@ impl PrSurfaceLease {
                 let summary = service.read(id).await?;
                 Ok(PullRequestDetail {
                     merge_queue_removal: None,
+                    closing_issues: None,
                     summary,
                     body: None,
                     head_sha: None,
