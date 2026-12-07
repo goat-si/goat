@@ -17,3 +17,16 @@ Base remains `26654285833b77a1ef9c7094b3bed32c1590e765`; preliminary commit `5c6
 `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated` passed 6 tests. The fake-transport and private-wire command passed 21 tests; the Source Control browser file passed 3 tests. A Git services card screenshot was captured as `gh36-token-diagnostics.png` in lane scratch. An earlier browser invocation failed before running because its preflight path was relative to the web directory; the subsequent invocation used the root preflight and passed. The private-wire test briefly failed after adding the authenticated-only invariant because its test status was unknown; the fixture was corrected and the rerun passed.
 
 NOT RUN: failing-first host and browser tests. Remaining requested gates and their results are recorded in the next update.
+
+## Verification on implementation `39a687d0f5`
+
+- `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated`: 6 passed; `cargo test -p goat2-contracts`: passed, including 44 roundtrip tests.
+- `pnpm -r typecheck`, `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check` (0 problems), and `cargo fmt --check`: passed.
+- `cargo clippy -p goat2-contracts -p goat2-host-forge --all-targets -- -D warnings` and `cargo clippy -p goat2-host --all-targets -- -D warnings`: passed.
+- `cargo check -p goat2-host-core -p goat2-host --tests`: passed after the handler fixture update.
+- `RUST_TEST_THREADS=4 cargo test -p goat2-host-forge`: 411 passed. The focused `forge_providers_and_pull_request_get_reads_and_conflicts` host WebSocket handler test passed.
+- `node --import ./packages/v1/shared/src/testing/gitEnv.setup.ts --import ./apps/forge-helper/test/support/v1Hooks.ts --test apps/forge-helper/test/v1/github-token-diagnostics.test.ts apps/forge-helper/test/github-token-diagnostics.test.ts apps/forge-helper/test/private-wire.test.ts`: 21 passed. `cd apps/web && pnpm exec vitest run --project unit src/host/fakeHost`: 29 passed; the focused GitHub account picker browser file: 3 passed.
+- Post-implementation regression experiments: disabling the Settings line made the new browser test fail, and restoring it made 3 tests pass. Disabling the host conversion made the focused host handler test fail on its expected diagnostic; restoring it made the focused host test pass again. This is not a claim that those tests were run before implementation.
+- Disk preflight passed before heavy commands; the lane `target/` was 11 GB, with zero `.dSYM` bundles. Screenshot: `gh36-token-diagnostics.png` in lane scratch.
+
+NOT RUN: true failing-first executions of the host and browser tests (the red/green experiments above were performed after implementation); full workspace test suite and independent review.
