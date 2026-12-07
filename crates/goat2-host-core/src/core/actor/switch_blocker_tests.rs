@@ -148,6 +148,7 @@ async fn rapid_same_instance_switch_race_preserves_latest_model_selection() {
             .fold(&thread_id)
             .is_none_or(|f| f.counters.runs == 0 || f.active_run_id.is_some())
         {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -318,6 +319,7 @@ async fn goal_control_clears_pending_state_on_cancel_switch_and_allows_held_cold
     let thread_b = start_thread("start-goal-b", "goal target").await;
     tokio::time::timeout(Duration::from_secs(5), async {
         while fake.active_turn(&thread_b).is_none() {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -330,6 +332,7 @@ async fn goal_control_clears_pending_state_on_cancel_switch_and_allows_held_cold
             .fold(&thread_b)
             .is_none_or(|f| f.counters.runs == 0 || f.active_run_id.is_some())
         {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -340,6 +343,7 @@ async fn goal_control_clears_pending_state_on_cancel_switch_and_allows_held_cold
     let thread_a = start_thread("start-goal-a", "slot holder").await;
     tokio::time::timeout(Duration::from_secs(5), async {
         while fake.active_turn(&thread_a).is_none() {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -421,6 +425,7 @@ async fn goal_control_clears_pending_state_on_cancel_switch_and_allows_held_cold
             .fold(&thread_a)
             .is_none_or(|f| f.counters.runs == 0 || f.active_run_id.is_some())
         {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -430,6 +435,7 @@ async fn goal_control_clears_pending_state_on_cancel_switch_and_allows_held_cold
     let thread_c = start_thread("start-goal-c", "held cold thread").await;
     tokio::time::timeout(Duration::from_secs(5), async {
         while fake.active_turn(&thread_c).is_none() {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -469,6 +475,7 @@ async fn goal_control_clears_pending_state_on_cancel_switch_and_allows_held_cold
                 .runtime_of(&thread_c)
                 .is_some_and(|rt| rt.session_alive)
         {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -606,6 +613,7 @@ async fn deferred_bot_switch_interaction_mode_survives_provider_disable() {
     .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while codex.active_turn(&tid).is_none() {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -698,6 +706,7 @@ async fn deferred_bot_switch_interaction_mode_survives_provider_disable() {
     assert!(codex.finish_turn(&tid, "done on codex"));
     tokio::time::timeout(Duration::from_secs(5), async {
         while host.store().card(&tid).unwrap().status != ThreadStatus::Idle {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -822,6 +831,7 @@ async fn engine_start_injects_goat_scratch_into_launch_env() {
 
     let deadline = Instant::now() + std::time::Duration::from_secs(10);
     while Instant::now() < deadline && fake.start_targets().is_empty() {
+        // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     let target = fake
@@ -916,6 +926,7 @@ async fn a_bot_brief_drops_its_notes_when_memory_is_turned_off_before_the_send()
     release_tx.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
         while fake.active_turn(&tid).is_none() {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -1032,6 +1043,7 @@ async fn personal_memory_revocation_during_a_running_turn_withholds_shared_memor
             .capabilities
             .is_none_or(|caps| caps.personal_memory)
         {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -1071,6 +1083,7 @@ async fn personal_memory_revocation_during_a_running_turn_withholds_shared_memor
             .iter()
             .any(|text| text.contains("deploy after revocation"))
         {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -1213,6 +1226,7 @@ async fn memory_turned_off_before_the_send_is_not_sent() {
         release_tx.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(10), async {
             while fake.active_turn(&tid).is_none() {
+                // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
@@ -1392,6 +1406,7 @@ kind: project
             } else {
                 fake.turn_starts_held_by_all() == 0
             } {
+                // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
@@ -1413,6 +1428,7 @@ kind: project
         }
         tokio::time::timeout(Duration::from_secs(10), async {
             while fake.active_turn(&tid).is_none() {
+                // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
@@ -1532,6 +1548,7 @@ async fn a_resend_the_session_gate_refuses_restarts_the_session_without_memory()
     .unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
         while fake.ungated_turns_held() == 0 {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -1549,6 +1566,7 @@ async fn a_resend_the_session_gate_refuses_restarts_the_session_without_memory()
     resend_hold.release();
     let ran = tokio::time::timeout(Duration::from_secs(10), async {
         while fake.active_turn(&tid).is_none() {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -1704,6 +1722,7 @@ async fn memory_off_restarts_a_session_with_frozen_memory_before_its_next_turn()
     .unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
         while fake.active_turn(&tid).is_none() {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -1746,6 +1765,7 @@ async fn memory_off_restarts_a_session_with_frozen_memory_before_its_next_turn()
             {
                 return (turn_id, input_ids, texts.join("\n"));
             }
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -1768,6 +1788,7 @@ async fn memory_off_restarts_a_session_with_frozen_memory_before_its_next_turn()
     assert!(fake.finish_turn(&tid, "It mounts on /mesh/memory."));
     tokio::time::timeout(Duration::from_secs(10), async {
         while host.store().card(&tid).unwrap().status != ThreadStatus::Idle {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -1783,6 +1804,7 @@ async fn memory_off_restarts_a_session_with_frozen_memory_before_its_next_turn()
     .unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
         while fake.turn_texts(&tid).len() < 2 {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -1912,6 +1934,7 @@ async fn a_ceiling_change_restarts_the_session_with_memory_built_afresh() {
     host.command(send("ceiling-in-1")).await.unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
         while fake.active_turn(&tid).is_none() {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -1920,6 +1943,7 @@ async fn a_ceiling_change_restarts_the_session_with_memory_built_afresh() {
     assert!(fake.finish_turn(&tid, "hi"));
     tokio::time::timeout(Duration::from_secs(10), async {
         while host.store().card(&tid).unwrap().status != ThreadStatus::Idle {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -1934,6 +1958,7 @@ async fn a_ceiling_change_restarts_the_session_with_memory_built_afresh() {
     host.command(send("ceiling-in-2")).await.unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
         while fake.turn_texts(&tid).len() < 2 {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -2053,6 +2078,7 @@ async fn memory_turn(
     .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         while fake.turn_texts(tid).len() < turns {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     })
@@ -2065,6 +2091,7 @@ async fn memory_turn_done(host: &Host, fake: &crate::engine::fake::FakeEngine, t
     assert!(fake.finish_turn(tid, "done"));
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         while host.store().card(tid).unwrap().status != goat2_contracts::ThreadStatus::Idle {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     })
@@ -2173,6 +2200,7 @@ async fn a_resumed_session_never_reuses_a_block_built_before_a_policy_change() {
         assert!(fake.crash(&tid, "gone"));
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             while host.inner.sessions.lock().unwrap().contains_key(&tid) {
+                // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         })
@@ -2370,6 +2398,7 @@ async fn memory_v2_frozen_l1_per_turn_recall_dedup_receipts_and_slash_skip() {
     .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while fake.active_turn(&tid).is_none() {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -2417,6 +2446,7 @@ async fn memory_v2_frozen_l1_per_turn_recall_dedup_receipts_and_slash_skip() {
     assert!(fake.finish_turn(&tid, "It mounts on /mesh/memory."));
     tokio::time::timeout(Duration::from_secs(5), async {
         while host.store().card(&tid).unwrap().status != ThreadStatus::Idle {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -2447,6 +2477,7 @@ async fn memory_v2_frozen_l1_per_turn_recall_dedup_receipts_and_slash_skip() {
     .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while fake.turn_texts(&tid).len() < 2 {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -2468,6 +2499,7 @@ async fn memory_v2_frozen_l1_per_turn_recall_dedup_receipts_and_slash_skip() {
     assert!(fake.finish_turn(&tid, "Confirmed."));
     tokio::time::timeout(Duration::from_secs(5), async {
         while host.store().card(&tid).unwrap().status != ThreadStatus::Idle {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -2491,6 +2523,7 @@ async fn memory_v2_frozen_l1_per_turn_recall_dedup_receipts_and_slash_skip() {
     .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while fake.turn_texts(&tid).len() < 3 {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -2594,6 +2627,7 @@ async fn memory_v2_isolated_bot_and_post_run_extraction_stays_bot_local() {
     .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while fake.active_turn(&tid).is_none() {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -2677,6 +2711,7 @@ async fn memory_v2_isolated_bot_and_post_run_extraction_stays_bot_local() {
 
     tokio::time::timeout(Duration::from_secs(5), async {
         while host.store().card(&tid).unwrap().status != ThreadStatus::Idle {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -2706,6 +2741,7 @@ async fn memory_v2_isolated_bot_and_post_run_extraction_stays_bot_local() {
     };
     tokio::time::timeout(Duration::from_secs(5), async {
         while !read_tree(&bot_episodic).contains("always verify in Seoul first") {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -2802,6 +2838,7 @@ async fn memory_v2_worker_of_isolated_bot_cannot_read_or_recall_shared_memory() 
 
     tokio::time::timeout(Duration::from_secs(5), async {
         while fake.active_turn(&worker_tid).is_none() {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -2825,6 +2862,7 @@ async fn memory_v2_worker_of_isolated_bot_cannot_read_or_recall_shared_memory() 
     assert!(fake.finish_turn(&worker_tid, "Worker done."));
     tokio::time::timeout(Duration::from_secs(5), async {
         while host.store().card(&worker_tid).unwrap().status != ThreadStatus::Idle {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -2901,6 +2939,7 @@ async fn memory_v2_resumed_session_preserves_frozen_l1_hash_and_dedup_across_res
 
     tokio::time::timeout(Duration::from_secs(5), async {
         while fake.active_turn(&tid).is_none() {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -2915,6 +2954,7 @@ async fn memory_v2_resumed_session_preserves_frozen_l1_hash_and_dedup_across_res
     assert!(fake.finish_turn(&tid, "Port 9443."));
     tokio::time::timeout(Duration::from_secs(5), async {
         while host.store().card(&tid).unwrap().status != ThreadStatus::Idle {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -2929,6 +2969,7 @@ async fn memory_v2_resumed_session_preserves_frozen_l1_hash_and_dedup_across_res
     ));
     tokio::time::timeout(Duration::from_secs(3), async {
         while !sidecar.is_file() {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -2960,6 +3001,7 @@ async fn memory_v2_resumed_session_preserves_frozen_l1_hash_and_dedup_across_res
     .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while fake.turn_texts(&tid).len() < 2 {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -2990,6 +3032,7 @@ async fn memory_v2_resumed_session_preserves_frozen_l1_hash_and_dedup_across_res
     assert!(fake.finish_turn(&tid, "Confirmed."));
     tokio::time::timeout(Duration::from_secs(5), async {
         while host.store().card(&tid).unwrap().status != ThreadStatus::Idle {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -2998,6 +3041,7 @@ async fn memory_v2_resumed_session_preserves_frozen_l1_hash_and_dedup_across_res
     assert!(fake.crash(&tid, "session ended"));
     tokio::time::timeout(Duration::from_secs(3), async {
         while host.inner.memory.model_manager().active_sessions() != 0 {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -3103,6 +3147,7 @@ async fn dynamic_capability_delta_injects_cua_and_screen_code_on_enable_and_pres
                     if matching.len() >= count && idle {
                         return matching;
                     }
+                    // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
@@ -3204,6 +3249,7 @@ async fn dynamic_capability_delta_injects_cua_and_screen_code_on_enable_and_pres
             {
                 return (matching, req_id);
             }
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -3413,6 +3459,7 @@ async fn start_claude_code_mode_thread(
                     .and_then(|i| i.append_system_prompt)
                     .unwrap_or_default();
             }
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })

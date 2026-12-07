@@ -281,6 +281,7 @@ async fn settled_preparation(host: &Host, id: &ThreadId) -> Option<WorktreePrepa
         {
             return preparation;
         }
+        // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 }

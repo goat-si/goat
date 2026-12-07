@@ -122,6 +122,7 @@ async fn sota7a_r2_revocation_stops_bot_and_child_sessions() {
     send_test_input(&host, &child, "child-input").await;
     tokio::time::timeout(Duration::from_secs(10), async {
         while fake.active_turn(&parent).is_none() || fake.active_turn(&child).is_none() {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -135,6 +136,7 @@ async fn sota7a_r2_revocation_stops_bot_and_child_sessions() {
             >= 2
     );
     revoke_vault(&host, &bot).await;
+    // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
     tokio::time::timeout(Duration::from_secs(5), async { loop { let calls = fake.calls(); let stopped = |thread: &ThreadId| calls.iter().any(|call| matches!(call, crate::engine::fake::FakeCall::Shutdown { thread_id } if thread_id == thread)); if stopped(&parent) && stopped(&child) { break; } tokio::time::sleep(Duration::from_millis(10)).await; } }).await.expect("revoking vault access must stop both sessions");
     for thread in [&parent, &child] {
         let lines = host.inner.store.read_after(thread, 0).unwrap();
@@ -150,6 +152,7 @@ async fn sota7a_r2_revocation_during_gated_start_never_delivers_server() {
     send_test_input(&host, &bot.session_thread_id, "held-input").await;
     tokio::time::timeout(Duration::from_secs(10), async {
         while fake.starts_in_flight() == 0 {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -165,6 +168,7 @@ async fn sota7a_r2_revocation_during_gated_start_never_delivers_server() {
             .capabilities
             .is_none_or(|caps| caps.personal_vaults)
         {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -180,6 +184,7 @@ async fn sota7a_r2_revocation_during_gated_start_never_delivers_server() {
             || fake.refused_sends() == 0
             || fake.start_external_mcp_servers().is_empty()
         {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -324,6 +329,7 @@ async fn actor_injects_external_mcp_servers_and_binds_approval_guards_to_session
 
     tokio::time::timeout(Duration::from_secs(5), async {
         while !fake.turn_attempts().iter().any(|(id, _)| id == &thread_id) {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -372,6 +378,7 @@ async fn actor_injects_external_mcp_servers_and_binds_approval_guards_to_session
             .runtime_of(&thread_id)
             .is_some_and(|rt| rt.active_run.is_some())
         {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -383,6 +390,7 @@ async fn actor_injects_external_mcp_servers_and_binds_approval_guards_to_session
             .runtime_of(&thread_id)
             .is_some_and(|rt| rt.session_alive)
         {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -427,6 +435,7 @@ async fn actor_injects_external_mcp_servers_and_binds_approval_guards_to_session
             {
                 break;
             }
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })

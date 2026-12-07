@@ -351,6 +351,7 @@ async fn persisted_unsupported_plan_refuses_before_engine_and_default_recovers()
             while !codex.calls().iter().any(
                 |call| matches!(call, FakeCall::Turn { thread_id, input_ids, .. } if thread_id == &ids[1] && input_ids.iter().any(|id| id == "persisted-codex-plan")),
             ) {
+                // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
@@ -367,6 +368,7 @@ async fn persisted_unsupported_plan_refuses_before_engine_and_default_recovers()
             }) {
                 break reason;
             }
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -444,6 +446,7 @@ async fn persisted_unsupported_plan_refuses_before_engine_and_default_recovers()
             if cursor_started && codex_started {
                 break;
             }
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -637,6 +640,7 @@ async fn merge_back_input_persists_metadata_and_keeps_stop_hold() {
     received.await.unwrap().unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while !fake.turn_attempts().iter().any(|(thread, _)| thread == &id) {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -774,6 +778,7 @@ async fn fork_head_failed_reply_releases_real_actor_hold() {
     .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while !fake.turn_attempts().iter().any(|(id, _)| id == &source) {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
