@@ -29,6 +29,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::{broadcast, watch};
 
+use super::azure_credentials::{AzureCredentialConfig, AzureCredentialProblem, AzureCredentials};
 use super::cli_credentials::{CliCredentialConfig, CliCredentialProblem, CliCredentials};
 use super::credentials::{CredentialSource, CredentialStore};
 use super::git_actions::isolated_fetch::{UpstreamFetchCoordinator, UpstreamRefreshOutcome};
@@ -281,6 +282,9 @@ fn parse_origin(remote: &str) -> Option<(String, String)> {
         (host, path.trim_matches('/').to_owned())
     };
     let lower_path = path.to_ascii_lowercase();
+    if let Some(azure) = azure_origin(&host, &lower_path) {
+        return Some(azure);
+    }
     let repository = lower_path
         .strip_suffix(".git")
         .unwrap_or(&lower_path)
@@ -294,6 +298,42 @@ fn parse_origin(remote: &str) -> Option<(String, String)> {
     }
     Some((host, repository))
 }
+/// Azure DevOps Services hosts (the cloud service under both of its names).
+fn is_azure_devops_host(host: &str) -> bool {
+    host == "dev.azure.com" || host.ends_with(".visualstudio.com")
+}
+
+/// Azure DevOps remotes keep v1's repository key: the web path up to and including _git/<name>,
+/// lowercase, a trailing .git kept (v1 source-control-azure-devops shared/definition.ts:35-60,
+/// docs/design/forge-azure-devops.md section 1). SSH spellings map to the web host.
+fn azure_origin(host: &str, path: &str) -> Option<(String, String)> {
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts
+        .iter()
+        .any(|part| part.is_empty() || *part == "." || *part == "..")
+    {
+        return None;
+    }
+    match (host, parts.as_slice()) {
+        ("ssh.dev.azure.com", ["v3", org, project, repo]) => Some((
+            "dev.azure.com".to_owned(),
+            format!("{org}/{project}/_git/{repo}"),
+        )),
+        ("vs-ssh.visualstudio.com", ["v3", org, project, repo])
+            if org.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') =>
+        {
+            Some((
+                format!("{org}.visualstudio.com"),
+                format!("{project}/_git/{repo}"),
+            ))
+        }
+        _ if is_azure_devops_host(host) && parts.len() >= 2 && parts[parts.len() - 2] == "_git" => {
+            Some((host.to_owned(), path.to_owned()))
+        }
+        _ => None,
+    }
+}
+
 /// Maximum number of linked pull request detail fetches executed concurrently.
 pub const THREAD_PR_FETCH_CONCURRENCY: usize = 4;
 /// Default TTL for per-(repo, branch) open-PR discovery cache entries
@@ -402,6 +442,8 @@ pub struct ForgeHostConfig {
     /// The user's GitHub CLI / GH_TOKEN login, used when the store has no credential for a host.
     /// Production (`ForgeHost::open` without a config) always reads it; test configs opt in here.
     pub cli_credentials: Option<CliCredentialConfig>,
+    /// The user's Azure CLI / AZURE_DEVOPS_EXT_PAT login for Azure DevOps Services hosts, same rule.
+    pub azure_credentials: Option<AzureCredentialConfig>,
 }
 
 impl std::fmt::Debug for ForgeHostConfig {
@@ -414,6 +456,7 @@ impl std::fmt::Debug for ForgeHostConfig {
             .field("text_generator", &self.text_generator.is_some())
             .field("poll", &self.poll)
             .field("cli_credentials", &self.cli_credentials.is_some())
+            .field("azure_credentials", &self.azure_credentials.is_some())
             .finish()
     }
 }
@@ -484,6 +527,7 @@ impl From<GitActionError> for ForgeHostError {
 enum SourceFailure {
     Host(ForgeHostError),
     Cli(CliCredentialProblem),
+    Azure(AzureCredentialProblem),
 }
 
 impl From<ForgeHostError> for SourceFailure {
@@ -661,6 +705,7 @@ pub struct ForgeHost {
     credentials: Option<Arc<CredentialStore>>,
     credential_source: Option<Arc<dyn CredentialSource>>,
     cli_credentials: Option<Arc<CliCredentials>>,
+    azure_credentials: Option<Arc<AzureCredentials>>,
     secret_reader: Option<Arc<dyn ReferenceReader>>,
     pr_driver: Arc<dyn ForgePrDriver>,
     has_explicit_pr_driver: bool,
@@ -710,6 +755,12 @@ impl ForgeHost {
             cfg.cli_credentials.clone()
         }
         .map(CliCredentials::new);
+        let azure_credentials = if allow_env_helper {
+            Some(AzureCredentialConfig::default())
+        } else {
+            cfg.azure_credentials.clone()
+        }
+        .map(AzureCredentials::new);
         let (service, helper) = match (cfg.service, cfg.helper) {
             (Some(svc), helper) => (Some(svc), helper),
             (None, Some(helper)) => (
@@ -748,6 +799,7 @@ impl ForgeHost {
             credentials,
             credential_source: cfg.credential_source,
             cli_credentials,
+            azure_credentials,
             secret_reader,
             pr_driver,
             has_explicit_pr_driver,
@@ -1024,18 +1076,21 @@ impl ForgeHost {
     async fn resolve_credential_source(
         &self,
         host: Option<&str>,
+        repository: Option<&str>,
     ) -> Result<(Arc<dyn CredentialSource>, Option<String>), ForgeHostError> {
-        self.resolve_credential_source_typed(host)
+        self.resolve_credential_source_typed(host, repository)
             .await
             .map_err(|failure| match failure {
                 SourceFailure::Host(error) => error,
                 SourceFailure::Cli(problem) => ForgeHostError::Unavailable(problem.message()),
+                SourceFailure::Azure(problem) => ForgeHostError::Unavailable(problem.message()),
             })
     }
 
     async fn resolve_credential_source_typed(
         &self,
         host: Option<&str>,
+        repository: Option<&str>,
     ) -> Result<(Arc<dyn CredentialSource>, Option<String>), SourceFailure> {
         if let Some(src) = &self.credential_source {
             return Ok((src.clone(), host.map(str::to_owned)));
@@ -1054,6 +1109,15 @@ impl ForgeHost {
                         Some(host.to_owned()),
                     ));
                 }
+            }
+            // Azure DevOps Services hosts: the Azure login only (docs/design/forge-azure-devops.md);
+            // the organization comes from the PR repository and is checked before any child runs.
+            if is_azure_devops_host(&normalized) {
+                return Ok((
+                    self.azure_credential_source(&normalized, repository)
+                        .await?,
+                    Some(normalized),
+                ));
             }
             // GitLab hosts are gitlab.com and the host GITLAB_HOST names (never a GitHub host); everything
             // else goes to the GitHub login, whose typed problem is returned as is.
@@ -1135,6 +1199,30 @@ impl ForgeHost {
         };
         cli.resolve(host).await.map_err(SourceFailure::Cli)?;
         Ok(Arc::new(cli.source(host)))
+    }
+
+    /// The user's Azure login for 'host' and the organization 'repository' names. One snapshot is
+    /// read first only to report a missing login with what to run; the returned source reads the
+    /// login again for every snapshot.
+    async fn azure_credential_source(
+        &self,
+        host: &str,
+        repository: Option<&str>,
+    ) -> Result<Arc<dyn CredentialSource>, SourceFailure> {
+        let Some(azure) = &self.azure_credentials else {
+            return Err(ForgeHostError::Unavailable(
+                "No forge credential is configured for this host.".to_owned(),
+            )
+            .into());
+        };
+        let source = azure
+            .source(host, repository)
+            .ok_or(SourceFailure::Azure(AzureCredentialProblem::NotApplicable))?;
+        azure
+            .resolve(host, repository)
+            .await
+            .map_err(SourceFailure::Azure)?;
+        Ok(source)
     }
 
     /// Atomically mutate and persist `thread-prs.json` before committing to in-memory state so a
@@ -2433,7 +2521,7 @@ impl ForgeHost {
         };
         let target_cwd = cwd.unwrap_or_else(|| self.data_dir.clone());
         let read = if service.is_scoped() {
-            let (source, authority) = match self.resolve_credential_source(None).await {
+            let (source, authority) = match self.resolve_credential_source(None, None).await {
                 Ok(source) => source,
                 Err(ForgeHostError::Unavailable(message))
                     if message == "No forge credential is configured." =>
@@ -2581,7 +2669,7 @@ impl ForgeHost {
         };
         let service = self.service.as_ref().ok_or(ForgeError::Unavailable)?;
         let (source, _) = self
-            .resolve_credential_source_typed(Some(&host))
+            .resolve_credential_source_typed(Some(&host), Some(repository.as_str()))
             .await
             .map_err(|error| match error {
                 SourceFailure::Host(ForgeHostError::Unavailable(message))
@@ -2601,6 +2689,18 @@ impl ForgeHost {
                     ForgeError::Transport
                 }
                 SourceFailure::Cli(CliCredentialProblem::Failed { .. }) => ForgeError::Unavailable,
+                SourceFailure::Azure(
+                    AzureCredentialProblem::NotApplicable
+                    | AzureCredentialProblem::AzMissing { .. }
+                    | AzureCredentialProblem::NotSignedIn { .. }
+                    | AzureCredentialProblem::Rejected { .. },
+                ) => ForgeError::Unauthenticated,
+                SourceFailure::Azure(AzureCredentialProblem::Unreachable { .. }) => {
+                    ForgeError::Transport
+                }
+                SourceFailure::Azure(AzureCredentialProblem::Failed { .. }) => {
+                    ForgeError::Unavailable
+                }
             })?;
         let request = PullRequestListRef {
             cwd,
@@ -2650,7 +2750,9 @@ impl ForgeHost {
         };
         let operation = ForgeOperation::PullRequestActivity;
         let read = if service.is_scoped() {
-            let (source, _) = self.resolve_credential_source(Some(&request.host)).await?;
+            let (source, _) = self
+                .resolve_credential_source(Some(&request.host), Some(request.repository.as_str()))
+                .await?;
             service
                 .read_fresh_scoped(
                     request,
@@ -2698,7 +2800,9 @@ impl ForgeHost {
             number: pr.number,
         };
         if service.is_scoped() {
-            let (source, _) = self.resolve_credential_source(Some(&request.host)).await?;
+            let (source, _) = self
+                .resolve_credential_source(Some(&request.host), Some(request.repository.as_str()))
+                .await?;
             let operation = if include_detail {
                 ForgeOperation::PullRequestDetail
             } else {
@@ -2959,7 +3063,9 @@ impl ForgeHost {
             ));
         };
         let surface_id = if service.is_scoped() {
-            let (source, _) = self.resolve_credential_source(Some(&request.host)).await?;
+            let (source, _) = self
+                .resolve_credential_source(Some(&request.host), Some(request.repository.as_str()))
+                .await?;
             service.open_scoped_surface(
                 request.clone(),
                 ExecutionContext {
@@ -3585,7 +3691,7 @@ mod host_config_tests {
     }
 
     async fn credential_error(host: &ForgeHost, name: &str) -> String {
-        match host.resolve_credential_source(Some(name)).await {
+        match host.resolve_credential_source(Some(name), None).await {
             Ok(_) => panic!("expected no credential for {name}"),
             Err(error) => error.to_string(),
         }
@@ -3862,3 +3968,7 @@ mod host_config_tests {
         assert!(!host_default.serves_forge());
     }
 }
+
+#[cfg(test)]
+#[path = "azure_wiring_tests.rs"]
+mod azure_wiring_tests;
