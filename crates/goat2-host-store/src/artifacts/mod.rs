@@ -318,9 +318,21 @@ pub struct ArtifactPage {
 /// Removes an artifact and every version it has.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeleteArtifact {
+    /// Idempotency key (design section 7, `opKind` `delete`): a retry after a lost answer replays
+    /// the first answer even though the artifact is gone.
+    pub request: Option<RequestKey>,
     pub artifact_id: ArtifactId,
     /// When set, the delete is refused (`version_conflict`) unless this is still the latest version.
     pub expected_version: Option<u32>,
+}
+
+/// The result of a committed (or replayed) delete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteOutcome {
+    /// The artifact as it was when it was deleted.
+    pub artifact: ArtifactRecord,
+    /// True when this is the stored answer of an earlier request with the same key and payload.
+    pub replayed: bool,
 }
 
 /// Logical quota usage (design section 6).
@@ -1417,16 +1429,44 @@ impl ArtifactStore {
     /// transaction, then GC unlinks the blobs no other version names. A version a later phase
     /// holds (share, offline snapshot) keeps the whole artifact (`invalid_request`). Returns the
     /// record as it was. Earlier request-ledger answers stay replayable (design section 7).
-    pub fn delete(&self, req: &DeleteArtifact) -> Result<ArtifactRecord, ArtifactStoreError> {
+    pub fn delete(&self, req: &DeleteArtifact) -> Result<DeleteOutcome, ArtifactStoreError> {
         let _permit = self.inner.writes.try_acquire()?;
         if !req.artifact_id.is_well_formed() || req.expected_version == Some(0) {
             return Err(err(Code::InvalidRequest, "invalid artifact delete"));
         }
+        if let Some(key) = &req.request {
+            validate_key(key)?;
+        }
+        let key = ledger_key(&req.request, "delete");
+        let payload_sha256 = payload_hash(&serde_json::json!([
+            "delete",
+            req.artifact_id.as_str(),
+            req.expected_version
+        ]));
         let record = {
             let mut conn = self.writer();
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(sql)?;
+            let now = self.now();
+            // The ledger comes first, so a retry of a committed delete replays instead of
+            // answering not_found.
+            if let Some(key) = &key
+                && let Some(row) = ledger_row(&tx, key, &payload_sha256, now, &self.inner.limits)?
+            {
+                let artifact: ArtifactRecord = serde_json::from_str(&row?)
+                    .map_err(|_| err(Code::Corrupt, "bad request ledger row"))?;
+                tx.execute(
+                    "UPDATE request_ledger SET last_used_at_ms = ?5 WHERE host_id = ?1 AND caller_scope = ?2 AND op_kind = ?3 AND client_request_id = ?4",
+                    params![key.host_id, key.caller_scope, key.op_kind, key.client_request_id, to_i64(now)],
+                )
+                .map_err(sql)?;
+                tx.commit().map_err(sql)?;
+                return Ok(DeleteOutcome {
+                    artifact,
+                    replayed: true,
+                });
+            }
             let record = load_artifact(&tx, &req.artifact_id)?
                 .ok_or_else(|| err(Code::NotFound, "artifact not found"))?;
             if req
@@ -1466,13 +1506,21 @@ impl ArtifactStore {
                 params![req.artifact_id.as_str()],
             )
             .map_err(sql)?;
+            if let Some(key) = &key {
+                let json = serde_json::to_string(&record)
+                    .map_err(|_| err(Code::Corrupt, "could not encode a delete result"))?;
+                ledger_insert_json(&tx, key, &payload_sha256, &json, now, &self.inner.limits)?;
+            }
             tx.commit().map_err(sql)?;
             record
         };
         // Unreferenced blobs go now; a failed pass leaves counted rows the next pass finishes.
         let _ = self.gc();
         self.after_write();
-        Ok(record)
+        Ok(DeleteOutcome {
+            artifact: record,
+            replayed: false,
+        })
     }
 
     /// Pins a version so retention never prunes it; the pin past the per-artifact cap is refused.
@@ -1873,15 +1921,15 @@ fn load_versions(
         .map_err(sql)
 }
 
-/// Looks up a live (unexpired) ledger entry: same payload -> the stored result, different payload ->
-/// `idempotency_conflict`.
-fn ledger_lookup(
+/// Looks up a live (unexpired) ledger entry: same payload -> the stored result JSON, different
+/// payload -> `idempotency_conflict`.
+fn ledger_row(
     conn: &Connection,
     key: &LedgerKey,
     payload_sha256: &str,
     now: u64,
     limits: &ArtifactLimits,
-) -> Result<Option<LedgerHit>, ArtifactStoreError> {
+) -> Result<Option<Result<String, ArtifactStoreError>>, ArtifactStoreError> {
     let row: Option<(String, String, i64)> = conn
         .query_row(
             "SELECT payload_sha256, result_json, created_at_ms FROM request_ledger WHERE host_id = ?1 AND caller_scope = ?2 AND op_kind = ?3 AND client_request_id = ?4",
@@ -1902,10 +1950,26 @@ fn ledger_lookup(
             "client request id was used with a different request",
         ))));
     }
-    let mut outcome: WriteOutcome = serde_json::from_str(&result_json)
-        .map_err(|_| err(Code::Corrupt, "bad request ledger row"))?;
-    outcome.replayed = true;
-    Ok(Some(Ok(outcome)))
+    Ok(Some(Ok(result_json)))
+}
+
+/// [ledger_row] for a create or update: the stored [WriteOutcome], marked replayed.
+fn ledger_lookup(
+    conn: &Connection,
+    key: &LedgerKey,
+    payload_sha256: &str,
+    now: u64,
+    limits: &ArtifactLimits,
+) -> Result<Option<LedgerHit>, ArtifactStoreError> {
+    let Some(row) = ledger_row(conn, key, payload_sha256, now, limits)? else {
+        return Ok(None);
+    };
+    Ok(Some(row.and_then(|json| {
+        let mut outcome: WriteOutcome = serde_json::from_str(&json)
+            .map_err(|_| err(Code::Corrupt, "bad request ledger row"))?;
+        outcome.replayed = true;
+        Ok(outcome)
+    })))
 }
 
 /// Records a committed write and evicts expired and least recently used entries.
@@ -1917,14 +1981,25 @@ fn ledger_insert(
     now: u64,
     limits: &ArtifactLimits,
 ) -> Result<(), ArtifactStoreError> {
+    let result_json = serde_json::to_string(outcome)
+        .map_err(|_| err(Code::Corrupt, "could not encode a write result"))?;
+    ledger_insert_json(tx, key, payload_sha256, &result_json, now, limits)
+}
+
+fn ledger_insert_json(
+    tx: &Transaction<'_>,
+    key: &LedgerKey,
+    payload_sha256: &str,
+    result_json: &str,
+    now: u64,
+    limits: &ArtifactLimits,
+) -> Result<(), ArtifactStoreError> {
     let cutoff = now.saturating_sub(limits.request_retention_ms);
     tx.execute(
         "DELETE FROM request_ledger WHERE created_at_ms <= ?1",
         params![to_i64(cutoff)],
     )
     .map_err(sql)?;
-    let result_json = serde_json::to_string(outcome)
-        .map_err(|_| err(Code::Corrupt, "could not encode a write result"))?;
     tx.execute(
         "INSERT OR REPLACE INTO request_ledger (host_id, caller_scope, op_kind, client_request_id, payload_sha256, result_json, created_at_ms, last_used_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
         params![key.host_id, key.caller_scope, key.op_kind, key.client_request_id, payload_sha256, result_json, to_i64(now)],

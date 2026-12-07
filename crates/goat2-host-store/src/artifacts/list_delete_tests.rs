@@ -127,11 +127,13 @@ fn delete_removes_every_version_and_frees_only_unshared_blobs() {
 
     let deleted = store
         .delete(&DeleteArtifact {
+            request: None,
             artifact_id: a.artifact_id.clone(),
             expected_version: Some(2),
         })
         .unwrap();
-    assert_eq!(deleted.latest_version, 2);
+    assert_eq!(deleted.artifact.latest_version, 2);
+    assert!(!deleted.replayed);
     assert_eq!(store.get(&a.artifact_id).unwrap_err().code, Code::NotFound);
     assert_eq!(
         store.read(&a.artifact_id, Some(1)).unwrap_err().code,
@@ -143,6 +145,7 @@ fn delete_removes_every_version_and_frees_only_unshared_blobs() {
     assert_eq!(store.usage().unwrap().artifacts, 1);
     assert_exact(&store);
     let again = DeleteArtifact {
+        request: None,
         artifact_id: a.artifact_id,
         expected_version: None,
     };
@@ -151,6 +154,7 @@ fn delete_removes_every_version_and_frees_only_unshared_blobs() {
     // The last reference goes too, and the store is empty and exact.
     store
         .delete(&DeleteArtifact {
+            request: None,
             artifact_id: b.artifact_id,
             expected_version: None,
         })
@@ -167,6 +171,7 @@ fn delete_checks_the_expected_version_and_holds() {
     let a = store.create(create_req("a", "one")).unwrap().artifact;
     store.update(replace(&a.artifact_id, 1, "two")).unwrap();
     let stale = DeleteArtifact {
+        request: None,
         artifact_id: a.artifact_id.clone(),
         expected_version: Some(1),
     };
@@ -176,10 +181,12 @@ fn delete_checks_the_expected_version_and_holds() {
     );
     for bad in [
         DeleteArtifact {
+            request: None,
             artifact_id: a.artifact_id.clone(),
             expected_version: Some(0),
         },
         DeleteArtifact {
+            request: None,
             artifact_id: ArtifactId::new("art_1"),
             expected_version: None,
         },
@@ -191,6 +198,7 @@ fn delete_checks_the_expected_version_and_holds() {
         "UPDATE artifact_versions SET hold_count = 1 WHERE version = 1",
     );
     let held = DeleteArtifact {
+        request: None,
         artifact_id: a.artifact_id.clone(),
         expected_version: None,
     };
@@ -264,4 +272,44 @@ fn a_schema_1_database_migrates_with_every_artifact_local() {
     assert_eq!(sqlite::user_version(&store.writer()).unwrap(), 2);
     assert_eq!(store.get(&id).unwrap().origin, ArtifactOrigin::Local);
     assert_eq!(store.read(&id, None).unwrap().text, "x");
+}
+
+#[test]
+fn a_keyed_delete_replays_after_the_artifact_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let a = store.create(create_req("a", "one")).unwrap().artifact;
+    let keyed = DeleteArtifact {
+        request: key("same-id"),
+        artifact_id: a.artifact_id.clone(),
+        expected_version: Some(1),
+    };
+    let first = store.delete(&keyed).unwrap();
+    assert!(!first.replayed);
+    // The answer was lost; the retry finds the artifact gone and still gets the first answer.
+    let retry = store.delete(&keyed).unwrap();
+    assert!(retry.replayed);
+    assert_eq!(retry.artifact, first.artifact);
+    // The same key with another payload is a different request.
+    let other = DeleteArtifact {
+        expected_version: None,
+        ..keyed.clone()
+    };
+    assert_eq!(
+        store.delete(&other).unwrap_err().code,
+        Code::IdempotencyConflict
+    );
+    // Keys are per operation: a create may use the same client request id.
+    let mut create = create_req("b", "two");
+    create.request = key("same-id");
+    assert!(!store.create(create).unwrap().replayed);
+    // A failed delete records nothing, so its key can be retried.
+    let missing = DeleteArtifact {
+        request: key("missing"),
+        artifact_id: a.artifact_id,
+        expected_version: None,
+    };
+    assert_eq!(store.delete(&missing).unwrap_err().code, Code::NotFound);
+    assert_eq!(store.delete(&missing).unwrap_err().code, Code::NotFound);
+    assert_exact(&store);
 }
