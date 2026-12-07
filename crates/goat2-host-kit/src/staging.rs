@@ -54,3 +54,21 @@ pub fn make_staging_private(dir: &Path) -> std::io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    /// The staging folder ends owner-only whatever USERDOMAIN and USERNAME say. Run it on Windows as
+    /// is and with `USERDOMAIN=NO-SUCH-DOMAIN`: that name maps to no SID, and before WA-4 the icacls
+    /// grant failed there after the inheritance was removed (docs/design/windows-landmine-audit.md WA-4).
+    #[test]
+    fn staging_folder_is_owner_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path().join("staging");
+        std::fs::create_dir(&staging).unwrap();
+        super::make_staging_private(&staging).unwrap();
+        assert!(crate::owner_acl::is_owner_only(&staging).unwrap());
+        let inside = staging.join("file");
+        std::fs::write(&inside, b"x").unwrap();
+        assert!(crate::owner_acl::is_owner_only(&inside).unwrap());
+    }
+}
