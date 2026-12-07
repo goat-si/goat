@@ -360,3 +360,41 @@ async fn pr_template_prefers_exact_name_before_mixed_case() {
         Some("exact")
     );
 }
+
+#[tokio::test]
+async fn pr_template_choices_come_from_the_base_tree() {
+    let (_dir, cwd) = repo();
+    std::fs::create_dir_all(cwd.join(".github/PULL_REQUEST_TEMPLATE")).unwrap();
+    std::fs::write(
+        cwd.join(".github/PULL_REQUEST_TEMPLATE/bug.md"),
+        "bug template",
+    )
+    .unwrap();
+    std::fs::write(
+        cwd.join(".github/PULL_REQUEST_TEMPLATE/feature.md"),
+        "feature template",
+    )
+    .unwrap();
+    std::fs::write(
+        cwd.join(".github/pull_request_template.md"),
+        "default template",
+    )
+    .unwrap();
+    git(&cwd, &["add", "-A"]);
+    git(&cwd, &["commit", "-m", "templates"]);
+    std::fs::write(
+        cwd.join(".github/PULL_REQUEST_TEMPLATE/bug.md"),
+        "uncommitted",
+    )
+    .unwrap();
+    let choices = list_pr_templates(&Git::default(), &cwd, "HEAD")
+        .await
+        .unwrap();
+    assert_eq!(choices.len(), 3);
+    assert!(choices.iter().any(
+        |(path, body)| path == ".github/PULL_REQUEST_TEMPLATE/bug.md" && body == "bug template"
+    ));
+    assert!(choices.iter().any(
+        |(path, body)| path == ".github/pull_request_template.md" && body == "default template"
+    ));
+}
