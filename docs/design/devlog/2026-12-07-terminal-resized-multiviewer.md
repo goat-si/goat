@@ -30,8 +30,19 @@ Baseline `goat2` at `4351cfd5463` (2026-12-07). Observed by reading code at that
   and the size change and its event happen under the attach's state lock. A subscription takes its
   starting size under the same lock as its event receiver, so the size it reports and the events
   after it never disagree. A grid equal to the current one announces nothing.
-- Each subscription is told the current grid once per attach it follows (after the first output),
-  and again after it lagged, because a resize may have been among the missed events.
+- Each subscription is told the current grid once per attach it follows (after the replay up to
+  the subscription), and again after it lagged, because a resize may have been among the missed
+  events.
+- Terra C review round 1 (P1): output that came after a resize must reach the client after the
+  resize frame. Each `TerminalEvent::Resized` carries a `GridChange` with a per-attach `seq` and
+  the buffer position where it took effect, and output events carry their epoch. The stream sends
+  output only up to the position of the event it handles, then the resize. Resizes with a `seq`
+  already sent (stale after a lag) are skipped (round 1 P2).
+- Terra C review round 1 (P1): a resize is skipped only when it is the last grid asked for and
+  either still queued or what the core has. The count of queued writes is released by a drop guard
+  on the commit closure, so a frame dropped unwritten (deadline guard, closed connection) does not
+  block later resizes. A core notification does not change what this host asked for. Guarded
+  resizes keep the old rule (skip only when the core already has the grid).
 - Clients map the frame to the v1 `activity` event with `cols`/`rows` (web seam and
   client-runtime). The view does not send a resize back because of it.
 - Sizing policy stays last-writer-wins, the GOAT 2 behaviour before this change. v1 used the smallest
@@ -47,6 +58,13 @@ Baseline `goat2` at `4351cfd5463` (2026-12-07). Observed by reading code at that
   (viewer B never got a `terminal_resized` frame).
 - Green after: `cargo test -p goat2-host-ports --lib terminal::ws` -> 9 passed;
   `cargo test -p goat2-host-terminal --lib terminal::` -> 57 passed, 1 ignored.
+- Round 1 fixes: `output_after_a_resize_follows_the_resize_frame_for_a_slow_viewer` failed with
+  the previous unbounded drain (AFTER reached the client before the 132x50 frame) and passes with
+  the bounded drain. `cargo test -p goat2-host-terminal -p goat2-host-ports` -> 57 + 98 passed.
+  The service test now also covers another core client changing the grid and the earlier grid
+  being written again.
+- `cargo test -p goat2-contracts --test roundtrip` fails `canonical_and_derived_round_trip_and_validate`
+  (256 vs 258 roots) on `origin/goat2` `91f148c7bcc` without this change too; not caused here.
 - `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated` regenerated
   `packages/contracts-rs`; fixtures `host_frame/terminal_resized.json` and
   `client_frame/subscribe_terminal_resize_notifications.json` added.

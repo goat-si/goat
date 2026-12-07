@@ -17,8 +17,8 @@ use tokio::task::JoinHandle;
 
 use super::history::HistoryRead;
 use super::service::{
-    AttachHandle, Subscription, TerminalCursor, TerminalError, TerminalEvent, TerminalInfo,
-    TerminalService,
+    AttachHandle, GridChange, Subscription, TerminalCursor, TerminalError, TerminalEvent,
+    TerminalInfo, TerminalService,
 };
 use crate::api::{CommandError, Reason, WsHost, command_error};
 
@@ -716,16 +716,18 @@ impl Out {
         .await
     }
 
-    /// The terminal's grid, for a client that asked for it; true when the stream may go on.
-    async fn resized(&self, (cols, rows): (u16, u16)) -> bool {
-        if !self.resizes {
+    /// The terminal's grid, for a client that asked for it, unless a newer one of this attach was
+    /// sent already (`sent`: the last `seq` sent); true when the stream may go on.
+    async fn resized(&self, grid: GridChange, sent: &mut Option<u64>) -> bool {
+        if !self.resizes || sent.is_some_and(|seq| seq >= grid.seq) {
             return true;
         }
+        *sent = Some(grid.seq);
         self.send(HostFrame::TerminalResized {
             sub_id: self.sub_id.clone(),
             terminal_id: self.terminal_id.clone(),
-            cols,
-            rows,
+            cols: grid.cols,
+            rows: grid.rows,
         })
         .await
     }
@@ -733,8 +735,32 @@ impl Out {
     /// Everything the attach's buffer holds after `at`. Output always comes from the buffer, so a
     /// frame never splits a character and never mixes attaches; a cursor a clear made stale is a reset.
     async fn drain(&self, attach: &AttachHandle, at: &mut TerminalCursor) -> bool {
+        self.drain_to(attach, at, None).await
+    }
+
+    /// [`Self::drain`], but no further than `until`: output after a resize goes out after that
+    /// resize's frame, so the client parses it under its grid. An `until` of another epoch is from
+    /// before a clear this stream already read past (events arrive in order): nothing to send.
+    async fn drain_to(
+        &self,
+        attach: &AttachHandle,
+        at: &mut TerminalCursor,
+        until: Option<TerminalCursor>,
+    ) -> bool {
         loop {
-            let r = attach.read(Some(*at), REPLAY_CHUNK);
+            let max = match until {
+                Some(u) if u.epoch == at.epoch => {
+                    if at.position >= u.position {
+                        return true;
+                    }
+                    usize::try_from(u.position - at.position)
+                        .unwrap_or(REPLAY_CHUNK)
+                        .min(REPLAY_CHUNK)
+                }
+                Some(_) => return true,
+                None => REPLAY_CHUNK,
+            };
+            let r = attach.read(Some(*at), max);
             if (!r.read.data.is_empty() || r.read.gap || r.reset)
                 && !self.output(r.epoch, &r.read, r.reset).await
             {
@@ -879,16 +905,17 @@ async fn stream(
         if !out.output(sub.read.epoch, &first, reset).await {
             return;
         }
-        // The grid of this attach now (a reconnected client may hold an older one); changes follow
-        // as events, taken under the same lock as this size.
-        if !out.resized(sub.size).await {
-            return;
-        }
         let mut at = TerminalCursor {
             epoch: sub.read.epoch,
             position: first.position,
         };
-        if !out.drain(&attach, &mut at).await {
+        // The replay up to the subscription, then the grid of this attach at that point (a
+        // reconnected client may hold an older one). Later output and grid changes follow as
+        // events, taken under the same lock as this grid.
+        let mut grid_sent = None;
+        if !out.drain_to(&attach, &mut at, Some(sub.grid.at)).await
+            || !out.resized(sub.grid, &mut grid_sent).await
+        {
             return;
         }
         let mut events = sub.events;
@@ -898,22 +925,35 @@ async fn stream(
                 disconnects = 0;
                 loop {
                     match events.recv().await {
-                        Ok(TerminalEvent::Output { .. }) | Ok(TerminalEvent::Cleared) => {
+                        Ok(TerminalEvent::Output { epoch, end, .. }) => {
+                            let until = TerminalCursor {
+                                epoch,
+                                position: end,
+                            };
+                            if !out.drain_to(&attach, &mut at, Some(until)).await {
+                                return;
+                            }
+                        }
+                        Ok(TerminalEvent::Cleared) => {
                             if !out.drain(&attach, &mut at).await {
                                 return;
                             }
                         }
                         // Fell behind: the output from the buffer, and the grid again in case a
-                        // resize was among the missed events.
+                        // resize was among the missed events. Older resizes still queued are
+                        // skipped by their `seq`.
                         Err(broadcast::error::RecvError::Lagged(_)) => {
                             if !out.drain(&attach, &mut at).await
-                                || !out.resized(attach.size()).await
+                                || !out.resized(attach.grid(), &mut grid_sent).await
                             {
                                 return;
                             }
                         }
-                        Ok(TerminalEvent::Resized { cols, rows }) => {
-                            if !out.resized((cols, rows)).await {
+                        // Output before the resize first, then the grid it changed to.
+                        Ok(TerminalEvent::Resized(grid)) => {
+                            if !out.drain_to(&attach, &mut at, Some(grid.at)).await
+                                || !out.resized(grid, &mut grid_sent).await
+                            {
                                 return;
                             }
                         }
@@ -1324,6 +1364,55 @@ mod tests {
                 .await
                 .is_none()
         );
+    }
+
+    /// Terra C review P1: a stream that fell behind (its client is slow) must not send output that
+    /// came after a resize before that resize's frame, or the client parses it under the old grid.
+    #[tokio::test]
+    async fn output_after_a_resize_follows_the_resize_frame_for_a_slow_viewer() {
+        let core = FakeCore::start(vec![]).await;
+        let service = resize_test_service(&core);
+        let info = service
+            .open("thr_1", "/work", vec![], 80, 24)
+            .await
+            .unwrap();
+        // One frame of room and nobody reading: the stream blocks on its first frames.
+        let (frames, mut rx) = mpsc::channel::<crate::ws::Tagged>(1);
+        tokio::spawn(stream(
+            service.clone(),
+            Out {
+                frames,
+                live: Arc::new(AtomicBool::new(true)),
+                sub_id: "slow".into(),
+                terminal_id: info.address.clone(),
+                resizes: true,
+            },
+            None,
+            80,
+            24,
+        ));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        core.emit(&info.address, b"BEFORE");
+        core.resized_elsewhere(&info.address, 132, 50);
+        core.emit(&info.address, b"AFTER");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let mut shown = String::new();
+        let mut shown_at_resize = None;
+        while !shown.contains("AFTER") {
+            let f = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .expect("the stream goes on")
+                .unwrap()
+                .0;
+            if f["type"] == "terminal_resized" && f["cols"] == 132 {
+                shown_at_resize = Some(shown.clone());
+            }
+            shown.push_str(f["data"].as_str().unwrap_or_default());
+        }
+        let before = shown_at_resize.expect("the 132x50 frame came before AFTER");
+        assert!(before.contains("BEFORE"), "{before:?}");
+        assert!(!before.contains("AFTER"), "{before:?}");
     }
 
     /// A clear reaches every open view as an empty reset under the new epoch (v1's `cleared` event,

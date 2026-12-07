@@ -1433,7 +1433,8 @@ async fn stale_hc_version_drift_is_reported_in_diagnostics_without_killing_activ
 
 /// 075 P1-5: a grid counts as the terminal's only once its resize frame was written. A guarded
 /// resize the guard refuses leaves the size and tells nobody; one that is written tells every
-/// subscription once, and a subscription taken afterwards starts from that size.
+/// subscription once, and a subscription taken afterwards starts from that size. After another
+/// client of the core changed the grid, asking for the earlier grid again reaches the core again.
 #[tokio::test]
 async fn a_resize_is_announced_once_after_it_was_written() {
     let core = FakeCore::start(vec![]).await;
@@ -1447,7 +1448,7 @@ async fn a_resize_is_announced_once_after_it_was_written() {
         .subscribe(&a, None, 1 << 20, 80, 24)
         .await
         .unwrap();
-    assert_eq!(sub.size, (80, 24));
+    assert_eq!((sub.grid.cols, sub.grid.rows, sub.grid.seq), (80, 24, 0));
 
     let refuse: client::FrameGuard = std::sync::Arc::new(|| false);
     terminals.resize_guarded(&a, 90, 30, refuse).await.unwrap();
@@ -1458,35 +1459,57 @@ async fn a_resize_is_announced_once_after_it_was_written() {
         .unwrap();
     terminals.resize_guarded(&a, 100, 40, allow).await.unwrap();
     terminals.resize(&a, 100, 40).await.unwrap();
-    let resized = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if let TerminalEvent::Resized { cols, rows } = next_event(&mut sub.events).await {
-                return (cols, rows);
-            }
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(resized, (100, 40), "the refused 90x30 never counted");
     assert_eq!(
-        terminals
-            .subscribe(&a, None, 1 << 20, 80, 24)
-            .await
-            .unwrap()
-            .size,
-        (100, 40)
+        next_grid(&mut sub.events).await,
+        (100, 40, 1),
+        "the refused 90x30 never counted"
+    );
+    let later = terminals
+        .subscribe(&a, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    assert_eq!(
+        (later.grid.cols, later.grid.rows, later.grid.seq),
+        (100, 40, 1)
     );
     // Repeats queued before the first write committed may reach the core again (same grid), but
     // nobody is told twice.
     terminals.write(&a, b"x").await.unwrap();
     loop {
         match next_event(&mut sub.events).await {
-            TerminalEvent::Resized { .. } => panic!("a repeated grid was announced again"),
+            TerminalEvent::Resized(_) => panic!("a repeated grid was announced again"),
             TerminalEvent::Output { data, .. } if data.ends_with(b"echo:x") => break,
             _ => {}
         }
     }
-    let log = core.log();
-    assert!(!log.iter().any(|l| l == &format!("resize {a} 90x30")));
-    assert!(log.iter().any(|l| l == &format!("resize {a} 100x40")));
+    let written = |core: &FakeCore| {
+        core.log()
+            .iter()
+            .filter(|l| *l == &format!("resize {a} 100x40"))
+            .count()
+    };
+    assert!(!core.log().iter().any(|l| l == &format!("resize {a} 90x30")));
+    let before = written(&core);
+    assert!(before >= 1);
+
+    core.resized_elsewhere(&a, 80, 24);
+    assert_eq!(next_grid(&mut sub.events).await, (80, 24, 2));
+    terminals.resize(&a, 100, 40).await.unwrap();
+    assert_eq!(next_grid(&mut sub.events).await, (100, 40, 3));
+    // The fake core logs the frame when it reads it, a moment after the writer sent it.
+    for _ in 0..100 {
+        if written(&core) > before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(written(&core), before + 1);
+}
+
+async fn next_grid(events: &mut broadcast::Receiver<TerminalEvent>) -> (u16, u16, u64) {
+    loop {
+        if let TerminalEvent::Resized(grid) = next_event(events).await {
+            return (grid.cols, grid.rows, grid.seq);
+        }
+    }
 }
