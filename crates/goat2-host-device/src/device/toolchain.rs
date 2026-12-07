@@ -423,7 +423,14 @@ async fn run_installer_command(
     program: &str,
     args: &[&str],
 ) -> Result<std::process::Output, InstallerSpawnError> {
-    let mut cmd = Command::new(program);
+    // A bare `npm` never reaches Node's `npm.cmd` on Windows: std appends only `.exe`. Spawn the
+    // PATHEXT match from an absolute PATH entry instead; std quotes a `.cmd` target's arguments and
+    // refuses ones cmd.exe would reinterpret (docs/design/windows-landmine-audit.md WA-2).
+    #[cfg(windows)]
+    let target = find_command_on_path(program).ok_or(InstallerSpawnError::NotFound)?;
+    #[cfg(not(windows))]
+    let target = program;
+    let mut cmd = Command::new(target);
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
     cmd.no_console_window();
     cmd.args(args)
@@ -532,21 +539,13 @@ pub fn prune_old_tool_versions(data_dir: &Path, kind: DeviceToolKind) {
 }
 
 /// Search `PATH` (and standard macOS prefixes) for an executable command.
+#[cfg(not(windows))]
 pub fn find_command_on_path(name: &str) -> Option<PathBuf> {
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
             let candidate = dir.join(name);
             if is_executable_file(&candidate) {
                 return Some(candidate);
-            }
-            #[cfg(windows)]
-            {
-                for ext in ["exe", "cmd", "bat"] {
-                    let with_ext = dir.join(format!("{name}.{ext}"));
-                    if is_executable_file(&with_ext) {
-                        return Some(with_ext);
-                    }
-                }
             }
         }
     }
@@ -556,6 +555,71 @@ pub fn find_command_on_path(name: &str) -> Option<PathBuf> {
             let candidate = Path::new(fallback_dir).join(name);
             if is_executable_file(&candidate) {
                 return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Search `PATH` for a command the way Windows' shell would, minus its risks: only absolute PATH
+/// entries count (a `.` entry or a relative one would let the host's working folder, a cloned
+/// checkout, supply `node.exe`), and the name takes PATHEXT's extensions in order, never the bare
+/// name (npm's extensionless `npm` is a `sh` script) (docs/design/windows-landmine-audit.md WA-2).
+#[cfg(windows)]
+pub fn find_command_on_path(name: &str) -> Option<PathBuf> {
+    windows_command_on_path(
+        name,
+        std::env::var_os("PATH").as_deref(),
+        std::env::var_os("PATHEXT").as_deref(),
+        &|path: &Path| is_executable_file(path),
+    )
+}
+
+/// The Windows lookup of [find_command_on_path] with PATH, PATHEXT and the file test as inputs, so
+/// it is tested on every platform.
+#[cfg(any(windows, test))]
+fn windows_command_on_path(
+    name: &str,
+    path: Option<&std::ffi::OsStr>,
+    pathext: Option<&std::ffi::OsStr>,
+    is_file: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let pathext = pathext
+        .map(|v| v.to_string_lossy().into_owned())
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".to_owned());
+    let extensions: Vec<String> = pathext
+        .split(';')
+        .map(str::trim)
+        .filter(|ext| ext.len() > 1 && ext.starts_with('.'))
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let named_ext = name
+        .rsplit_once('.')
+        .map(|(_, ext)| format!(".{}", ext.to_ascii_lowercase()));
+    let candidates: Vec<String> = match named_ext {
+        Some(ext) if extensions.contains(&ext) => vec![name.to_owned()],
+        _ => extensions
+            .iter()
+            .map(|ext| format!("{name}{ext}"))
+            .collect(),
+    };
+    let path = path?.to_string_lossy().into_owned();
+    for entry in path.split(';') {
+        let dir = entry.trim().trim_matches('"');
+        let bytes = dir.as_bytes();
+        let drive_absolute = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/');
+        if !drive_absolute && !dir.starts_with("\\\\") {
+            continue;
+        }
+        let sep = if dir.ends_with(['\\', '/']) { "" } else { "\\" };
+        for candidate in &candidates {
+            let hit = PathBuf::from(format!("{dir}{sep}{candidate}"));
+            if is_file(&hit) {
+                return Some(hit);
             }
         }
     }
@@ -677,8 +741,76 @@ mod tests {
             Err(InstallerSpawnError::NotFound) => panic!("npm not found"),
             Err(InstallerSpawnError::Other(e)) => panic!("npm failed to start: {e}"),
         };
-        assert!(out.status.success(), "npm --version exited {:?}", out.status);
+        assert!(
+            out.status.success(),
+            "npm --version exited {:?}",
+            out.status
+        );
         assert!(!String::from_utf8_lossy(&out.stdout).trim().is_empty());
+    }
+
+    fn files(paths: &[&str]) -> impl Fn(&Path) -> bool {
+        let set: std::collections::HashSet<String> =
+            paths.iter().map(|p| (*p).to_owned()).collect();
+        move |p: &Path| set.contains(p.to_string_lossy().as_ref())
+    }
+
+    #[test]
+    fn windows_lookup_takes_pathext_order_never_the_bare_shim() {
+        let is_file = files(&[
+            r"C:\nodejs\npm",
+            r"C:\nodejs\npm.ps1",
+            r"C:\nodejs\npm.cmd",
+            r"C:\nodejs\node.exe",
+        ]);
+        let path = std::ffi::OsStr::new(r"C:\nodejs");
+        let find = |name: &str, pathext: Option<&str>| {
+            windows_command_on_path(
+                name,
+                Some(path),
+                pathext.map(std::ffi::OsStr::new),
+                &is_file,
+            )
+        };
+        assert_eq!(find("npm", None), Some(PathBuf::from(r"C:\nodejs\npm.cmd")));
+        assert_eq!(
+            find("node", None),
+            Some(PathBuf::from(r"C:\nodejs\node.exe"))
+        );
+        assert_eq!(
+            find("npm", Some(".COM;.EXE;.PS1;.CMD")),
+            Some(PathBuf::from(r"C:\nodejs\npm.ps1"))
+        );
+        assert_eq!(
+            find("npm.cmd", None),
+            Some(PathBuf::from(r"C:\nodejs\npm.cmd"))
+        );
+        assert_eq!(find("pnpm", None), None);
+    }
+
+    #[test]
+    fn windows_lookup_skips_relative_and_empty_path_entries() {
+        let is_file = files(&[
+            r".\node.exe",
+            r"node.exe",
+            r"tools\node.exe",
+            r"D:\node\node.exe",
+        ]);
+        let path = std::ffi::OsStr::new(r".;;tools;D:\node\");
+        assert_eq!(
+            windows_command_on_path("node", Some(path), None, &is_file),
+            Some(PathBuf::from(r"D:\node\node.exe"))
+        );
+        let unc = files(&[r"\\server\share\node.exe"]);
+        assert_eq!(
+            windows_command_on_path(
+                "node",
+                Some(std::ffi::OsStr::new(r"\\server\share")),
+                None,
+                &unc
+            ),
+            Some(PathBuf::from(r"\\server\share\node.exe"))
+        );
     }
 
     #[test]
