@@ -14,6 +14,9 @@ import { azureDevOpsRepoRefForKey, isAzureDevOpsPullRequestLink, type AzureDevOp
 import { AzureRequest, restPullRequestCli, type AzureRequestScope } from "./azure-devops-pr-rest.ts";
 import { toDetail, toSummary } from "./mapping.ts";
 import { prReaders } from "./pr-reads.ts";
+import { capabilityMetadata, runProviderWrite } from "./provider-writes.ts";
+import { AZURE_VIEWER_PERMISSIONS, AZURE_WRITE_CAPABILITIES, azureDirectWrite, azureViewer } from "./azure-devops-writes.ts";
+import { failClosedPermissions } from "../pr-writes.ts";
 import { requestCredential } from "./runtime.ts";
 import type { ProviderAdapter, ProviderAdapterFactory } from "./types.ts";
 
@@ -87,6 +90,24 @@ export async function makeAzureDevOpsAdapter(runtime: Parameters<ProviderAdapter
 
   return {
     kind: "azure-devops",
+    async writePullRequest(method, key, input, credential, signal) {
+      const ref = admitted(key, credential);
+      if (signal.aborted) throw new ForgeError("cancelled");
+      const target = { ref, credential: { origin: credential.origin, value: credential.value },
+        ...(options.fetcher === undefined ? {} : { fetcher: options.fetcher }) };
+      const direct = await azureDirectWrite(method, key, input, target, signal);
+      if (direct !== null) return direct;
+      return withProvider(key, credential, signal, async (api) => {
+        if (method === "pr.merge_hold") {
+          return runProviderWrite(api, method, key, input, (effect) => execute(effect, key, credential, signal), (value) => checkLink(key, credential, value));
+        }
+        const detail = await execute(api.getChangeRequest(key), key, credential, signal);
+        checkLink(key, credential, detail);
+        const viewer = await azureViewer(target, signal);
+        return { capabilities: AZURE_WRITE_CAPABILITIES, viewerPermissions: failClosedPermissions(AZURE_VIEWER_PERMISSIONS),
+          ...capabilityMetadata(detail, { accountId: viewer.id }) };
+      });
+    },
     getPullRequestTimeline: (key, credential, signal) => withProvider(key, credential, signal, (api) => readers(api).timeline(key, credential, signal)) as ReturnType<NonNullable<ProviderAdapter["getPullRequestTimeline"]>>,
     getPullRequestDiff: (key, credential, signal) => withProvider(key, credential, signal, (api) => readers(api).diff(key, credential, signal)) as ReturnType<NonNullable<ProviderAdapter["getPullRequestDiff"]>>,
     getPullRequestDiffFileContents: (key, credential, signal) => withProvider(key, credential, signal, (api) => readers(api).contents(key, credential, signal)) as ReturnType<NonNullable<ProviderAdapter["getPullRequestDiffFileContents"]>>,

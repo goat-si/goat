@@ -23,6 +23,9 @@ Merged comment-delete tip `66cdf44bc586078f59d83e098309874ed69b69bb`, which incl
 `origin/goat2` at `b2456a140dbf795bd76be19c178782620aff1e30`. The dismissal strings now live
 in the split language catalogs, and demo capabilities retain deletion, dismissal and viewed-file
 support together. The v1 timeline adaptation hash was updated for the combined UI.
+The comment-delete tip `5c433959f054ba5765b14da866dbd90a6318dc98`, updated with the fetched
+integration snapshot `a0578f259286a0fbae35e77e1156ae8d457e6805`, was then merged here
+without rebasing.
 
 No external code was copied, so no provenance row was added.
 

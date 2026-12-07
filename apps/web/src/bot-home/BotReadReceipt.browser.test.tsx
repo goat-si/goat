@@ -77,10 +77,14 @@ it("shows one meta line under the latest read bubble: Read and its time beside t
   const sent = new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" }).format(new Date("2026-12-05T03:12:00Z"));
   expect(receipt.textContent).toBe(`Read · ${sent}`);
   expect(latest.querySelectorAll('[data-bot-slot="read-receipt"]')).toHaveLength(1);
-  // One line: the receipt and the copy button share a vertical centre, the receipt first.
+  // One line: the receipt and the copy button share a vertical centre. Owner 2026-12-07 ("위치 미쳤냐고"): the receipt
+  // ends at the bubble's right edge, so the hover buttons sit before it instead of pushing it in from the edge.
   const middle = (el: HTMLElement) => { const box = el.getBoundingClientRect(); return (box.top + box.bottom) / 2; };
   expect(Math.abs(middle(receipt) - middle(copyButton))).toBeLessThanOrEqual(3);
-  expect(receipt.getBoundingClientRect().right).toBeLessThanOrEqual(copyButton.getBoundingClientRect().left);
+  expect(copyButton.getBoundingClientRect().right).toBeLessThanOrEqual(receipt.getBoundingClientRect().left);
+  const bubbleRight = latest.querySelector<HTMLElement>("[data-user-message-body]")!.closest<HTMLElement>(".rounded-2xl")!.getBoundingClientRect().right;
+  expect(bubbleRight - receipt.getBoundingClientRect().right).toBeGreaterThanOrEqual(0);
+  expect(bubbleRight - receipt.getBoundingClientRect().right).toBeLessThanOrEqual(8);
   // v1's own time for this message is not drawn a second time.
   for (const time of latest.querySelectorAll<HTMLElement>("p.tabular-nums")) expect(time.getClientRects()).toHaveLength(0);
   // The receipt is visible without hovering (v1 reveals its meta row only on hover or focus, with a 200ms fade).
