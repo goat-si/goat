@@ -22,8 +22,10 @@ const clearPaints = (page: Page) => page.evaluate(() => { (window as TerminalTes
 const activeDrawerLabel = async (page: Page) =>
   (await page.locator('[data-terminal-owner="drawer"]:visible .group\\/tab.bg-accent button span.truncate').textContent())!;
 const panelTab = (page: Page, name: string) => page.getByRole("tab", { name, exact: true });
+// The tab's x is a mouse-only control beside the tab (aria-hidden; the keyboard closes a tab with Delete), so it is
+// found by its label rather than by role.
 const closePanelTab = (page: Page, name: string) =>
-  page.locator("[data-right-panel-tabbar]").getByRole("button", { name: `Close ${name}`, exact: true });
+  page.locator("[data-right-panel-tabbar]").locator(`button[aria-label="Close ${name}"]`);
 /** Answers the app's close question: v1 ConfirmDialogHost, mounted at the app root (it replaced window.confirm). */
 async function answerClose(page: Page, title: string, answer: "Confirm" | "Cancel") {
   const dialog = page.getByRole("alertdialog", { name: title });

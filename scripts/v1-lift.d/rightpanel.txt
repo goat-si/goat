@@ -7,7 +7,7 @@ apps/web/src/rightPanelPullRequestReveal.ts
 apps/web/src/rightPanelPullRequestSurface.ts
 apps/web/src/rightPanelLayout.ts
 apps/web/src/workspaceTitlebar.ts
-apps/web/src/components/usePanelTabLayout.ts
+adapted:apps/web/src/components/usePanelTabLayout.ts 65e1b0cbc288b8c96964e81a5cc11cb78292acd136926f8b0b5e37f3658dffef  # GOAT 2: close hold measures the visual tab wrapper (data-right-panel-tab)
 apps/web/src/components/RightPanelSheet.tsx
 apps/web/src/components/rightPanelSurfaceAvailability.ts
 apps/web/src/components/RightPanelSurfaceMenuItem.tsx
