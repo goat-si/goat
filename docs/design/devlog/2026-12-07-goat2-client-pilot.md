@@ -70,6 +70,16 @@ Terra (gpt-6.1-terra xhigh) P/A round 1 at `4351cfd546`: CHANGES. Dispositions:
 4. P3 re-export without a local binding: accepted, both files import and then export.
 5. `StoragePort`: exported as a type only, with no runtime adapter or consumer; a real consumer is an open gap.
 
+## Check (C)
+
+Terra (gpt-6.1-terra xhigh) C round 1 at `8abb74d922` (rebased on `b2456a140d`): APPROVE, no P0/P1. It verified
+every P/A disposition against the code. Fixed forward in the next commit:
+
+1. P2 the package's own tests ran in no CI job or landing gate: `v1-packages.yml` now tests
+   `./packages/goat2-client` beside `./packages/v1/*` (the workflow already triggers on `packages/goat2-client/**`),
+   and the lane-merge mobile gate runs `pnpm --filter @goat2/client test` before the mobile suite.
+2. P3 this entry named only the pre-rebase base: the table and proofs below now give both SHAs.
+
 ## Decisions
 
 - Keep both open-machine policies behind an explicit option instead of choosing one: the brief requires zero
@@ -82,10 +92,12 @@ Terra (gpt-6.1-terra xhigh) P/A round 1 at `4351cfd546`: CHANGES. Dispositions:
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
 | `goat2_r3_l1_goat2_client_pilot` | R3-L1 | this pilot | base `4351cfd546` (2026-12-07) |
+| `goat2_r3_l1_goat2_client_pilot` | R3-L1 | rebased onto `b2456a140d`; PR #4274 | `8abb74d922` (Terra C APPROVE), then the C-fix commit (2026-12-07) |
 
 ## Verification Proofs
 
-Observed on the working tree over base `4351cfd546` (2026-12-07, one lane Mac, not the owner's daily machine):
+Observed on the commit over base `4351cfd546` before the rebase (2026-12-07, one lane Mac, not the owner's daily
+machine):
 
 - Differential trace check (scratch, not committed): 20,000 seeded random traces of hold / release / double release /
   hide / show / connect / disconnect over 3 machines with renamed refs. The shared coordinator emitted exactly the
@@ -107,6 +119,22 @@ Observed on the working tree over base `4351cfd546` (2026-12-07, one lane Mac, n
   (before: `--workspace`).
 - `pnpm --filter @goat2/web build`: built; the failed-start summary is in the main chunk.
 - `expo export --platform ios` (scratch output): iOS bundled 6,136 modules; the Hermes bundle carries the shared code.
+
+Rerun after the rebase on `8abb74d922`: `pnpm install --frozen-lockfile`; typecheck of `@goat2/client`,
+`@goat2/web`, `@goat/client-runtime`, `@goat/mobile`; `pnpm --filter @goat2/client test` (14 passed);
+`pnpm check:ratchets`; `node scripts/check-discipline.ts HEAD^1 HEAD` (0 findings): all exit 0. The full web,
+client-runtime and mobile suites, web build and Metro export were not rerun after the rebase (upstream touched none
+of the changed files except the two workflow files).
+
+C-fix commit: the new `v1-packages.yml` filter runs 2 files / 14 tests; `actionlint` clean; `bash -n
+scripts/lane-merge.sh` clean. `bash scripts/test-lane-merge.sh` reports 48 failures with this branch's script and
+the same 48 with `origin/goat2`'s script (`b2456a140d`, swapped in temporarily): the gate's discipline step cannot
+find `scripts/check-discipline.ts` in the harness's fixture repositories, so the failures predate this change.
+
+## Open Gaps (harness)
+
+- `scripts/test-lane-merge.sh` fixtures lack `scripts/check-discipline.ts` (48 failures on `b2456a140d`); outside
+  this lane's scope, reported to the origin thread.
 
 NOT RUN: Android Metro export; real phone or simulator session; live host / Dev app; Playwright and browser suites;
 full Rust suites (no Rust changed).

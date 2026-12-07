@@ -336,7 +336,8 @@ mobile_gate() {
   # the other scripts/lib helpers, root package.json (engines.node), the tsconfig bases, license and brand inputs.
   grep -Eq '^(apps/mobile/|packages/v1/|packages/goat2-client/|pnpm-lock\.yaml|pnpm-workspace\.yaml|patches/|scripts/lib/|package\.json$|tsconfig\.base\.json$|packages/tsconfig\.base\.json$|third-party-licenses|assets/(dev|nightly|prod)/)' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
   [ -d apps/mobile ] || return 0
-  pnpm --filter @goat/mobile test --maxWorkers=6
+  # @goat2/client (packages/goat2-client) is shared by the phone and the web; its own suite takes about a second.
+  pnpm --filter @goat2/client test && pnpm --filter @goat/mobile test --maxWorkers=6
 }
 # The lifted v1 files must stay GOAT 1's bytes at V1_REF or their recorded adaptation (scripts/v1-lift.py --check, CI
 # Repo Hygiene "v1 lift check"). 475aaf1945c landed a change to a lifted file because this gate did not run it. Runs
