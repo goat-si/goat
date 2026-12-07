@@ -8583,6 +8583,25 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             automatic_git_fetch_interval,
             ..
         } => {
+            let github_account_choices = if let Some(choices) = github_account_choices {
+                let mut normalized = std::collections::BTreeMap::new();
+                for (host, login) in choices {
+                    let host =
+                        crate::forge::cli_credentials::normalize_host(&host).ok_or_else(|| {
+                            command_error(Reason::InvalidRequest, "Invalid GitHub account host.")
+                        })?;
+                    if normalized.insert(host, login).is_some() {
+                        return Err(command_error(
+                            Reason::InvalidRequest,
+                            "Duplicate GitHub account host.",
+                        )
+                        .into());
+                    }
+                }
+                Some(normalized)
+            } else {
+                None
+            };
             let mut next_memory_settings = None;
             let mut prev_auto_settle_on_merge = false;
             // P0-01.8 (v1 #3973): turning memory off waits (bounded) for provider writes that

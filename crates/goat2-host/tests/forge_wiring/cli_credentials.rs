@@ -81,10 +81,15 @@ async fn settings_choice_reaches_gh_and_unavailable_choice_fails_closed() {
     .await;
     let _thread = start_thread(&host, &work).await;
     let cwd = work.to_string_lossy().into_owned();
-    send_json(&mut ws, json!({"type":"update_settings","reqId":"choose-bob","clientRequestId":"choose-bob","githubAccountChoices":{"github.com":"bob"}})).await;
+    send_json(&mut ws, json!({"type":"update_settings","reqId":"choose-bob","clientRequestId":"choose-bob","githubAccountChoices":{"GitHub.com":"bob"}})).await;
     assert_eq!(
         recv_until(&mut ws, |v| v["reqId"] == "choose-bob").await["ok"],
         true
+    );
+    send_json(&mut ws, json!({"type":"update_settings","reqId":"invalid-host","clientRequestId":"invalid-host","githubAccountChoices":{"https://evil":"bob"}})).await;
+    assert_eq!(
+        recv_until(&mut ws, |v| v["reqId"] == "invalid-host").await["ok"],
+        false
     );
     send_json(&mut ws, get_frame("read-bob", &cwd)).await;
     let read_bob = recv_until(&mut ws, |v| v["reqId"] == "read-bob").await;

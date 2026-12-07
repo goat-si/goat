@@ -109,6 +109,21 @@ async fn option_like_login_never_reaches_gh() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn mixed_case_setting_key_matches_normalized_host() {
+    let fake = Fake::new();
+    fake.login("github.com-bob", "tok-bob-1");
+    let credentials = fake.credentials(&[]);
+    credentials.set_choices_getter(Arc::new(|| {
+        HashMap::from([("GitHub.com".into(), "bob".into())])
+    }));
+    assert_eq!(
+        account(&credentials.resolve("github.com").await.unwrap()),
+        "bob"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn gh_login_gives_a_github_snapshot_with_the_verified_account() {
     let fake = Fake::new();
     fake.login("github.com", "tok-alice-1");

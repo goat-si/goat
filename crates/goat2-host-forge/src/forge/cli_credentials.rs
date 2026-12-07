@@ -183,7 +183,19 @@ impl CliCredentials {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let choice = getter.and_then(|get| get().get(&host).cloned());
+        let choice = if let Some(getter) = getter {
+            let choices = getter();
+            let matches: Vec<_> = choices
+                .iter()
+                .filter(|(key, _)| normalize_host(key).as_deref() == Some(host.as_str()))
+                .collect();
+            if matches.len() > 1 {
+                return Err(CliCredentialProblem::Failed { host });
+            }
+            matches.first().map(|(_, login)| (*login).clone())
+        } else {
+            None
+        };
         self.read(&host, choice.as_deref()).await
     }
 
