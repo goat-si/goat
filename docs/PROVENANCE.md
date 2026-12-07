@@ -4630,3 +4630,11 @@ Forge lanes port working code from T3 Code (https://github.com/pingdotgg/t3code,
 | --- | --- | --- |
 | `LICENSES/Orca-MIT.txt` | Orca `LICENSE` @ `1ff2ea4ccf43` | Verbatim. |
 | `crates/goat2-host-forge/src/forge/host.rs` | Orca `src/main/source-control/hosted-review-creation-provider.ts:42-70` @ `1ff2ea4ccf43` | Adapted host-scoped GitLab login selection (gitlab.com or the configured host only); the forge helper verifies the glab binary, token and account. |
+## Forge Gitea / Forgejo reads (lane L4, 2026-12-07)
+
+Source: Orca (github.com/stablyai/orca, MIT, Copyright (c) 2026 Lovecast Inc.) at `1ff2ea4ccf43f98b46b00b5da7a50f66c0c9da1e`.
+
+| GOAT 2 path | Source path:lines @ pinned SHA | Treatment |
+|---|---|---|
+| `apps/forge-helper/src/drivers/gitea-branch.ts` | `src/main/gitea/client.ts:91-108,196-246`, `src/main/gitea/pull-request-head-ownership.ts:16-37` @ `1ff2ea4ccf4` | Adapted: head-filtered lookup, unfiltered fallback scan (5 x 50 bounds) and branch / fork matching; reads go through the helper's admitted Forgejo API call, follow `link` pages, keep only same-repository heads and report a capped scan as truncated. Orca copyright header kept. |
+| `crates/goat2-host-forge/src/forge/gitea_credentials.rs` | `src/main/gitea/auth-config.ts:79-95` @ `1ff2ea4ccf4` | Adapted idea: an environment token applies only to the server URL configured beside it. tea config, account verification and the Rust source are new. |

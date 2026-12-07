@@ -50,6 +50,8 @@ use super::{
 use crate::secrets::ReferenceReader;
 use crate::worktree::git::{Git, GitFailureReason, GroupGuard};
 
+#[path = "gitea.rs"]
+mod gitea;
 #[path = "pr_checkout.rs"]
 mod pr_checkout;
 #[path = "pr_reads.rs"]
@@ -867,7 +869,10 @@ impl ForgeHost {
                 id: inflight_id,
                 armed: true,
             };
-            let result = self.pr_driver.find_open_prs(cwd, branch).await;
+            let result = match self.gitea_branch_prs(cwd, branch).await {
+                Some(result) => result,
+                None => self.pr_driver.find_open_prs(cwd, branch).await,
+            };
             {
                 let mut cache = self.discovery_cache.lock().expect("forge discovery cache");
                 if cache
