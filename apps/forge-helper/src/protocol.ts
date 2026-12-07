@@ -248,6 +248,8 @@ export interface PullRequestDetail {
     readonly rebase: boolean;
     readonly "fast-forward"?: boolean;
   };
+  readonly requiredContexts?: ReadonlyArray<string>;
+  readonly requiredPolicy?: { readonly state: "complete" | "incomplete" | "unknown"; readonly contexts: ReadonlyArray<{ readonly name: string; readonly appId: number | null }>; readonly checkApps: ReadonlyArray<{ readonly name: string; readonly url: string | null; readonly appId: number }> };
 }
 
 export interface PullRequestActivity {

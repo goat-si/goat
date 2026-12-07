@@ -7,6 +7,7 @@ import type { PullRequestMergeQueue } from "./PullRequestMergeQueue.ts";
 import type { PullRequestMergeQueueRemoval } from "./PullRequestMergeQueueRemoval.ts";
 import type { PullRequestMilestoneDetail } from "./PullRequestMilestoneDetail.ts";
 import type { PullRequestSummary } from "./PullRequestSummary.ts";
+import type { RequiredCheckPolicy } from "./RequiredCheckPolicy.ts";
 
 export type PullRequestDetail = { mergeQueue?: PullRequestMergeQueue, maintainerCanModify?: boolean, canEditMaintainerEdits?: boolean, closingIssues?: PullRequestClosingIssues, summary: PullRequestSummary,
 /**
@@ -16,4 +17,12 @@ mergeStateStatus?: string,
 /**
  * Number of commits the branch is behind its base, when known.
  */
-behindBy?: number, body?: string, headSha?: string, reviewers?: Array<PullRequestActor>, checks?: Array<PullRequestCheck>, mergeCapabilities?: MergeCapabilities, mergeQueueRemoval?: PullRequestMergeQueueRemoval, assignees?: Array<PullRequestActor>, milestone?: PullRequestMilestoneDetail, };
+behindBy?: number, body?: string, headSha?: string, reviewers?: Array<PullRequestActor>, checks?: Array<PullRequestCheck>, mergeCapabilities?: MergeCapabilities, mergeQueueRemoval?: PullRequestMergeQueueRemoval, assignees?: Array<PullRequestActor>, milestone?: PullRequestMilestoneDetail,
+/**
+ * Base-branch required check names, absent when policy is unavailable.
+ */
+requiredContexts?: Array<string>,
+/**
+ * Required-check policy, absent for providers that do not expose it.
+ */
+requiredPolicy?: RequiredCheckPolicy, };

@@ -493,6 +493,61 @@ pub struct PullRequestDetail {
     #[schemars(with = "PullRequestMilestoneDetail")]
     #[ts(optional)]
     pub milestone: Option<PullRequestMilestoneDetail>,
+    /// Base-branch required check names, absent when policy is unavailable.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "Vec<String>", length(max = 100))]
+    #[ts(optional)]
+    pub required_contexts: Option<Box<Vec<String>>>,
+    /// Required-check policy, absent for providers that do not expose it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "RequiredCheckPolicy")]
+    #[ts(optional)]
+    pub required_policy: Option<Box<RequiredCheckPolicy>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum RequiredCheckPolicyState {
+    Complete,
+    Incomplete,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RequiredCheckContext {
+    pub name: String,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<u32>")]
+    pub app_id: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RequiredCheckApp {
+    pub name: String,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub url: Option<String>,
+    pub app_id: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RequiredCheckPolicy {
+    pub state: RequiredCheckPolicyState,
+    #[schemars(length(max = 100))]
+    pub contexts: Vec<RequiredCheckContext>,
+    #[schemars(length(max = 100))]
+    pub check_apps: Vec<RequiredCheckApp>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

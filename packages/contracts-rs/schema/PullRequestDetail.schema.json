@@ -487,6 +487,90 @@
         "color"
       ],
       "type": "object"
+    },
+    "RequiredCheckApp": {
+      "additionalProperties": false,
+      "properties": {
+        "appId": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "url",
+        "appId"
+      ],
+      "type": "object"
+    },
+    "RequiredCheckContext": {
+      "additionalProperties": false,
+      "properties": {
+        "appId": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "appId"
+      ],
+      "type": "object"
+    },
+    "RequiredCheckPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "checkApps": {
+          "items": {
+            "$ref": "#/$defs/RequiredCheckApp"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "contexts": {
+          "items": {
+            "$ref": "#/$defs/RequiredCheckContext"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "state": {
+          "$ref": "#/$defs/RequiredCheckPolicyState"
+        }
+      },
+      "required": [
+        "state",
+        "contexts",
+        "checkApps"
+      ],
+      "type": "object"
+    },
+    "RequiredCheckPolicyState": {
+      "enum": [
+        "complete",
+        "incomplete",
+        "unknown"
+      ],
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -540,6 +624,18 @@
     },
     "milestone": {
       "$ref": "#/$defs/PullRequestMilestoneDetail"
+    },
+    "requiredContexts": {
+      "description": "Base-branch required check names, absent when policy is unavailable.",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 100,
+      "type": "array"
+    },
+    "requiredPolicy": {
+      "$ref": "#/$defs/RequiredCheckPolicy",
+      "description": "Required-check policy, absent for providers that do not expose it."
     },
     "reviewers": {
       "items": {

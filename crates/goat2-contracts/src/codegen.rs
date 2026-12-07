@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 268] = [
+pub const ROOTS: [&str; 272] = [
     "PullRequestPermissionsResult",
     "PullRequestActionInput",
     "PullRequestUpdateInput",
@@ -173,6 +173,10 @@ pub const ROOTS: [&str; 268] = [
     "PullRequestSummary",
     "PullRequestRef",
     "PullRequestDetail",
+    "RequiredCheckPolicyState",
+    "RequiredCheckContext",
+    "RequiredCheckApp",
+    "RequiredCheckPolicy",
     "PullRequestMergeQueueRemoval",
     "PullRequestMergeQueue",
     "PullRequestClosingIssue",
@@ -487,6 +491,10 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<PullRequestSummary>(&cfg)?;
         export::<PullRequestRef>(&cfg)?;
         export::<PullRequestDetail>(&cfg)?;
+        export::<RequiredCheckPolicyState>(&cfg)?;
+        export::<RequiredCheckContext>(&cfg)?;
+        export::<RequiredCheckApp>(&cfg)?;
+        export::<RequiredCheckPolicy>(&cfg)?;
         export::<PullRequestMergeQueueRemoval>(&cfg)?;
         export::<PullRequestMergeQueue>(&cfg)?;
         export::<PullRequestClosingIssue>(&cfg)?;
@@ -1017,6 +1025,10 @@ pub fn render_json_schemas() -> Files {
     schema_file::<PullRequestSummary>(&mut files, "PullRequestSummary");
     schema_file::<PullRequestRef>(&mut files, "PullRequestRef");
     schema_file::<PullRequestDetail>(&mut files, "PullRequestDetail");
+    schema_file::<RequiredCheckPolicyState>(&mut files, "RequiredCheckPolicyState");
+    schema_file::<RequiredCheckContext>(&mut files, "RequiredCheckContext");
+    schema_file::<RequiredCheckApp>(&mut files, "RequiredCheckApp");
+    schema_file::<RequiredCheckPolicy>(&mut files, "RequiredCheckPolicy");
     schema_file::<PullRequestMergeQueueRemoval>(&mut files, "PullRequestMergeQueueRemoval");
     schema_file::<PullRequestMergeQueue>(&mut files, "PullRequestMergeQueue");
     schema_file::<PullRequestClosingIssue>(&mut files, "PullRequestClosingIssue");
@@ -1371,6 +1383,10 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "pull_request_summary",
         "pull_request_ref",
         "pull_request_detail",
+        "required_check_policy_state",
+        "required_check_context",
+        "required_check_app",
+        "required_check_policy",
         "pull_request_merge_queue_removal",
         "pull_request_merge_queue",
         "pull_request_closing_issue",

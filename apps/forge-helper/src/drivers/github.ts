@@ -35,6 +35,8 @@ import { allCheckRunIds, rerunAllChecks } from "./github-rerun-all.ts";
 import { queueMutationFor, parseMergeQueueResponse, queueMutationSucceeded } from "./github-merge-queue.ts";
 import { makeMergeQueueClient } from "./github-merge-queue-graphql.ts";
 import { makeCommentWriteClient } from "./github-comment-graphql.ts";
+import { makeRequiredContextsClient, parsePolicyPage } from "./github-required-contexts.ts";
+import { readRequiredPolicy, type RequiredPolicy } from "./github-ruleset-policy.ts";
 import { commentDeleteScope, deleteGitHubComment } from "./github-comment-writes.ts";
 import { dismissGitHubReview, reviewDismissScope } from "./github-review-writes.ts";
 import { isSubjectOfPullRequest } from "../../v1/packages/source-control-github/src/server/gitHubReviewThreadScope.ts";
@@ -201,6 +203,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
     assigneeGraphql: makeAssigneeGraphql,
     commentClient: makeCommentWriteClient,
     mergeQueue: makeMergeQueueClient,
+    requiredContexts: makeRequiredContextsClient,
     viewed: GraphQLClient.make(GraphQLGroup.make(PullRequestFilesViewed).middleware(GitHubGraphQlClient.GitHubGraphQlAuth)).pipe(Effect.provide(GitHubGraphQlClient.layer)),
     search: makeSearchClient,
   }), services));
@@ -652,16 +655,32 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
             if (state.headSha === result.headSha) queueDetail = { mergeQueue: { enabled: state.queueEnabled, autoMergeAllowed: state.autoMergeAllowed, entryState: state.entryState } };
           } catch { if (signal.aborted) throw new ForgeError("cancelled"); }
         }
-        // The optional read shares the host's deadline: it starts only with time left and never delays the core detail past it.
+        let requiredPolicy: RequiredPolicy = { state: "unknown", contexts: [], checkApps: [] };
+        const policyBudget = closingIssuesBudgetMs(Date.now() - started);
+        if (policyBudget > 0) {
+          const [owner, name, ...rest] = key.repository.split("/");
+          if (owner && name && rest.length === 0) {
+            try {
+              const policySignal = AbortSignal.any([signal, AbortSignal.timeout(policyBudget)]);
+              requiredPolicy = await readRequiredPolicy(async (after) => {
+                const page = await read(instance.requiredContexts.RequiredCheckContexts({ owner, name, number: key.number, after }).pipe(GitHubGraphQlClient.call({ host: key.host, operation: "requiredCheckContexts" })), key, credential, policySignal, fixedFailure, true);
+                return parsePolicyPage(page, result.headSha ?? undefined);
+              }, result.baseBranch);
+              if (signal.aborted) throw new ForgeError("cancelled");
+            } catch { if (signal.aborted) throw new ForgeError("cancelled"); }
+          }
+        }
+        const withPolicy = { ...detail, ...queueDetail, requiredPolicy };
+        // The optional read shares the host's deadline and never delays core detail past it.
         const budget = closingIssuesBudgetMs(Date.now() - started);
-        if (budget === 0) return { ...detail, ...queueDetail };
+        if (budget === 0) return withPolicy;
         try {
           const optionalSignal = AbortSignal.any([signal, AbortSignal.timeout(budget)]);
           const closingIssues = boundedClosingIssues(await read(instance.raw.getPullRequestClosingIssues(key), key, credential, optionalSignal, fixedFailure, true), key.host);
-          return closingIssues === undefined ? { ...detail, ...queueDetail } : { ...detail, ...queueDetail, closingIssues };
+          return closingIssues === undefined ? withPolicy : { ...withPolicy, closingIssues };
         } catch {
           if (signal.aborted) throw new ForgeError("cancelled");
-          return { ...detail, ...queueDetail };
+          return withPolicy;
         }
       }, readAssignees(instance.assigneeGraphql, key), key, credential, signal), readMilestone(instance.rest.rest, key), key, credential, signal);
       return { ...detail, ...(assignees === undefined ? {} : { assignees }), ...(milestone === undefined ? {} : { milestone }) };

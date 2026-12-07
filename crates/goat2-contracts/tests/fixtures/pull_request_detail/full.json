@@ -28,6 +28,8 @@
   "behindBy": 3,
   "body": "body",
   "headSha": "abc",
+  "requiredContexts": ["CI", "deploy"],
+  "requiredPolicy": { "state": "complete", "contexts": [{ "name": "CI", "appId": null }], "checkApps": [] },
   "reviewers": [
     {
       "login": "jun",

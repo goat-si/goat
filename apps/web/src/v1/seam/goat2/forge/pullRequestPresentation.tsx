@@ -109,8 +109,9 @@ const FALLBACK_CHECK_STATUS: CheckStatusPresentation = {
 };
 
 export function pullRequestCheckStatusLabel(
-  check: Pick<PullRequestCheck, "status" | "url">,
+  check: Pick<PullRequestCheck, "status" | "url" | "placeholder" | "required">,
 ): string {
+  if (check.placeholder === true && check.required === true && check.status === "pending") return webT("pullRequest.expectedWaiting");
   if (
     check.status === "action-required" &&
     check.url !== null &&
@@ -119,6 +120,37 @@ export function pullRequestCheckStatusLabel(
     return webT("pullRequest.awaitApproval");
   }
   return webT((CHECK_STATUS_MAP[check.status] ?? FALLBACK_CHECK_STATUS).labelKey);
+}
+
+/** Missing required contexts are pending; unavailable policy leaves the provider checks unchanged. */
+export function mergeRequiredContexts(checks: ReadonlyArray<PullRequestCheck>, requiredContexts?: ReadonlyArray<string>, policy?: { readonly state: "complete" | "incomplete" | "unknown"; readonly contexts: ReadonlyArray<{ readonly name: string; readonly appId: number | null }>; readonly checkApps: ReadonlyArray<{ readonly name: string; readonly url: string | null; readonly appId: number }> }): ReadonlyArray<PullRequestCheck> {
+  if (policy !== undefined) {
+    if (policy.state !== "complete") return checks;
+    const used = new Set<number>();
+    const missing: PullRequestCheck[] = [];
+    const counts = new Map<string, number>();
+    for (const context of policy.contexts) counts.set(context.name, (counts.get(context.name) ?? 0) + 1);
+    for (const context of policy.contexts) {
+      const match = checks.findIndex((check) => {
+        if (check.name !== context.name || check.required === false) return false;
+        if (context.appId === null) return true;
+        if (check.required === true && counts.get(context.name) === 1) return true;
+        if (check.url === null) return false;
+        if (checks.filter((other) => other.name === check.name && other.url === check.url).length !== 1) return false;
+        const ids = new Set(policy.checkApps.filter((app) => app.name === check.name && app.url === check.url).map((app) => app.appId));
+        return ids.size === 1 && ids.has(context.appId);
+      });
+      if (match < 0) missing.push({ name: context.name, status: "pending", description: null, url: null, required: true, placeholder: true });
+      else used.add(match);
+    }
+    return [...checks.map((check, index) => used.has(index) ? { ...check, required: true } : check), ...missing];
+  }
+  if (requiredContexts === undefined) return checks;
+  const required = new Set(requiredContexts);
+  // GitHub can report a same-named check from a different app as explicitly non-required.
+  const seen = new Set(checks.filter((check) => check.required !== false).map((check) => check.name));
+  return [...checks.map((check) => required.has(check.name) && check.required !== false ? { ...check, required: true } : check),
+    ...[...required].filter((name) => !seen.has(name)).map((name) => ({ name, status: "pending" as const, description: null, url: null, required: true, placeholder: true }))];
 }
 
 export function PullRequestCheckStatusIcon({ status }: { readonly status: PullRequestCheckStatus }) {
@@ -314,11 +346,15 @@ export function PullRequestDiffStat({
 /** v1 PullRequestChecksPopover.tsx:56-129 @ 916b5ccc1b2 */
 export function PullRequestChecksList({
   checks,
+  requiredContexts,
+  requiredPolicy,
   onOpenExternal,
   onLoadLog,
 }: {
   readonly onLoadLog?: ((url: string) => Promise<{ log: string | null; detail: string | null }>) | undefined;
   readonly checks: ReadonlyArray<PullRequestCheck>;
+  readonly requiredContexts?: ReadonlyArray<string> | undefined;
+  readonly requiredPolicy?: Parameters<typeof mergeRequiredContexts>[2] | undefined;
   readonly onOpenExternal?: ((url: string) => void) | undefined;
 }) {
   const t = useWebT();
@@ -332,12 +368,13 @@ export function PullRequestChecksList({
     try { const value = await onLoadLog(url); const state = value.log === null && value.detail !== null && value.detail !== "log unavailable or expired" && value.detail !== "not a GitHub Actions job" ? "error" : "done"; setLogs((all) => ({ ...all, [url]: { open: all[url]?.open ?? false, state, log: value.log } })); }
     catch { setLogs((all) => ({ ...all, [url]: { open: all[url]?.open ?? false, state: "error" } })); }
   };
-  const { attention, running, completed } = groupPullRequestChecks(checks);
+  const combined = mergeRequiredContexts(checks, requiredContexts, requiredPolicy);
+  const { attention, running, completed } = groupPullRequestChecks(combined);
   const canCollapse = attention.length + running.length > 0 && completed.length > 0;
   const visibleChecks = [...attention, ...running, ...(showAll || !canCollapse ? completed : [])];
   const hasDetails = visibleChecks.some((check) => safeHttpUrl(check.url) !== null);
 
-  if (checks.length === 0) {
+  if (combined.length === 0) {
     return <p className="text-muted-foreground text-xs">{t("pullRequest.noChecks")}</p>;
   }
 
@@ -417,7 +454,7 @@ export function PullRequestChecksList({
           aria-expanded={showAll}
           onClick={() => setShowAll(!showAll)}
         >
-          {showAll ? t("threadPr.showLess") : t(checks.length === 1 ? "pullRequest.showAllOne" : "pullRequest.showAllOther", { count: checks.length })}
+          {showAll ? t("threadPr.showLess") : t(combined.length === 1 ? "pullRequest.showAllOne" : "pullRequest.showAllOther", { count: combined.length })}
         </Button>
       ) : null}
     </div>

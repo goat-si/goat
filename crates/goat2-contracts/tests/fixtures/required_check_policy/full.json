@@ -1,0 +1,16 @@
+{
+  "state": "complete",
+  "contexts": [
+    {
+      "name": "build",
+      "appId": 42
+    }
+  ],
+  "checkApps": [
+    {
+      "name": "build",
+      "url": "https://github.com/example/repo/actions/runs/1",
+      "appId": 42
+    }
+  ]
+}

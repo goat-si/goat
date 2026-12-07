@@ -1498,6 +1498,12 @@ impl ScopedForgeBackend for ExtendedDetailBackend {
                 protocol::PullRequestDetailEnvelope {
                     detail,
                     milestone: None,
+                    required_contexts: Some(Box::new(vec!["build".into(), "deploy".into()])),
+                    required_policy: Some(Box::new(goat2_contracts::RequiredCheckPolicy {
+                        state: goat2_contracts::RequiredCheckPolicyState::Incomplete,
+                        contexts: vec![],
+                        check_apps: vec![],
+                    })),
                     assignees: Some(vec![goat2_contracts::PullRequestActor {
                         login: "octo".into(),
                         name: None,
@@ -1535,6 +1541,10 @@ async fn extended_detail_survives_cached_and_fresh_scoped_reads() {
         .open_scoped_surface(request(), context.clone(), source.clone())
         .unwrap();
     let detail = service.read_contract_detail(surface).await.unwrap();
+    assert_eq!(
+        detail.required_contexts.as_deref().unwrap(),
+        &["build", "deploy"]
+    );
     assert_eq!(detail.assignees.unwrap()[0].login, "octo");
     assert_eq!(
         service.read_detail(surface).await.unwrap().summary.title,
@@ -1571,6 +1581,53 @@ async fn extended_detail_survives_cached_and_fresh_scoped_reads() {
         "octo"
     );
     assert_eq!(backend.0.calls.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn pull_request_get_returns_required_contexts() {
+    use super::host::{ForgeHost, ForgeHostConfig};
+    let data = tempfile::tempdir().unwrap();
+    let backend = Arc::new(ExtendedDetailBackend(DetailBackend {
+        calls: AtomicUsize::new(0),
+        merged: false,
+    }));
+    let source = Arc::new(FixedSnapshot(
+        Mutex::new(
+            CredentialSnapshot::external(metadata("account-a"), SecretValue::new("test-secret"))
+                .unwrap(),
+        ),
+        AtomicUsize::new(0),
+    ));
+    let host = ForgeHost::open(
+        data.path().to_path_buf(),
+        Some(ForgeHostConfig {
+            service: Some(ForgeService::with_credentials(backend)),
+            credential_source: Some(source),
+            ..Default::default()
+        }),
+        None,
+    );
+    let req = request();
+    let pr = goat2_contracts::PullRequestRef {
+        host: req.host,
+        repository: req.repository,
+        number: req.number,
+    };
+    for refresh in [false, true] {
+        let (_, detail) = host
+            .pull_request_get(data.path().to_path_buf(), pr.clone(), true, refresh)
+            .await
+            .unwrap();
+        let detail = detail.unwrap();
+        assert_eq!(
+            detail.required_contexts.as_deref().unwrap(),
+            &["build", "deploy"]
+        );
+        assert_eq!(
+            detail.required_policy.unwrap().state,
+            goat2_contracts::RequiredCheckPolicyState::Incomplete
+        );
+    }
 }
 
 #[tokio::test]
