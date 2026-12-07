@@ -80,6 +80,11 @@ old-commit tag is an admin action, not a dispatch input.
 
 ## Check (C)
 
+Terra round 3 on `abaca6ec2b5`: **APPROVE** (no P0/P1). P2 fix-forward items for R4-PQ-2: cross-channel and durable key
+continuity beyond the newest same-channel release; protect workflow refs (dispatch of a stale workflow ref, old tag pushes)
+or pin policy independently; check each packaged binary's embedded key. Done in this PR: the gate bounds the downloaded
+previous-release SHA256SUMS / signature sizes, not only the API's reported sizes.
+
 | Command | Result |
 |---|---|
 | `cargo test -p goat2-host-service` | 403 passed, 0 failed, 1 ignored |

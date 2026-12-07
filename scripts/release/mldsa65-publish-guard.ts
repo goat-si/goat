@@ -34,8 +34,11 @@ export async function previousChannelRelease(
     throw new Error(`${newest.release.tag_name} has an unusable SHA256SUMS / ${SHA256SUMS_MLDSA65_SIG_FILE} pair.`);
   }
   const sums = await client.downloadAsset(sumsAsset.id);
-  const signature = Buffer.from(await client.downloadAsset(sigAsset.id)).toString("utf8");
-  return { tag: newest.release.tag_name, sums, signature };
+  const sig = await client.downloadAsset(sigAsset.id);
+  if (sums.byteLength > MAX_SUMS_BYTES || sig.byteLength > MAX_MLDSA65_SIG_FILE_BYTES) {
+    throw new Error(`${newest.release.tag_name} served an oversized SHA256SUMS / ${SHA256SUMS_MLDSA65_SIG_FILE}.`);
+  }
+  return { tag: newest.release.tag_name, sums, signature: Buffer.from(sig).toString("utf8") };
 }
 
 export async function runMldsa65PublishGuard(input: {
