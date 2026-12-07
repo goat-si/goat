@@ -27,7 +27,8 @@ Sources ported (owner rule 2026-12-07, MIT, attribution in docs/PROVENANCE.md):
 
 A PR key is `{host, repository, number}`. For Azure the repository keeps v1's spelling
 (web/src/v1/packages/source-control-azure-devops/src/shared/definition.ts:35-60): the web path up to and
-including `_git/<repo>`, lowercase.
+including `_git/<repo>`, lowercase, with a trailing `.git` kept (v1 keeps it in Azure names, definition.ts:35-45; the
+host's `parse_origin` strips `.git` for other forges and must not for Azure).
 
 | Remote | host | repository |
 |---|---|---|
@@ -54,6 +55,14 @@ pub fn source(self: &Arc<AzureCredentials>, host: &str, repository: Option<&str>
 
 `None` when the host is not an Azure DevOps Services host or the organization cannot be named
 (`dev.azure.com` needs the first repository segment; `<org>.visualstudio.com` names it in the host).
+
+Wiring (plan review R1 P1): `resolve_credential_source_typed(host)` (host.rs:1036) knows only the host, so a
+`dev.azure.com` source could never be built. Every Azure call site already holds the repository:
+`pull_request_list` (host.rs:2525-2551), PR reads and writes (`PullRequestRef`), PR surfaces. The resolver
+gains `repository: Option<&str>` and, for Azure hosts only, asks this source after the stored credential.
+Lane F owns the resolver; this lane hands over the entry point and, if lane F agrees, a separate commit with
+the wiring plus a host test (fake az, fake probe, fake helper) that reads an Azure PR through `ForgeHost`.
+Until that lands the CLI/env path is built but not reachable; the stored-credential path is reachable.
 Every `snapshot()` reads again (credentials.rs:277 contract). Order, as `az devops` itself resolves it:
 
 1. `AZURE_DEVOPS_EXT_PAT` from the host environment (az devops' own variable). It goes only to
@@ -63,6 +72,11 @@ Every `snapshot()` reads again (credentials.rs:277 contract). Order, as `az devo
    cli_credentials.rs: absolute path from PATH then install folders, allowlisted environment without token
    variables, CREATE_NO_WINDOW on Windows, process group kill and a bounded reap on timeout (10 s), output cap.
    The token is read from stdout, never placed in argv.
+   Windows (plan review R1 P2): `az` is `az.cmd`, a batch wrapper that cmd.exe would run with its own
+   children. As v1/T3 do (azureCliLauncher.ts:20-45), the launcher's install is resolved to its bundled
+   interpreter (`<install>\\python.exe -IBm azure.cli`, only when `Lib\\site-packages\\azure\\cli` exists beside
+   it) and that one process is spawned directly, so killing the child ends the read. A launcher without that
+   layout counts as "az missing" (fail closed), never a cmd.exe spawn.
 
 Identity, fail closed: `GET <org URL>/_apis/connectionData` on the snapshot's own origin with the token
 (Basic `:PAT` or Bearer for the az token), redirects refused, 10 s, 64 KiB body cap. Accepted only on 200 JSON
@@ -81,8 +95,11 @@ workspace dependency, rustls, no default features). The az spawn reuses `run()` 
 
 Port of Orca's `azure-devops-api-request.ts` with these changes: the value comes only from the request's
 snapshot (no environment, no `ORCA_*` variables); scheme by token shape (JWT -> `Bearer`, otherwise
-`Basic base64(":" + PAT)`); every URL must stay on the snapshot origin and below the repository's API base;
-`redirect: "manual"` and any 3xx, 203 or non-JSON 200 is `unauthenticated`; 401 -> unauthenticated,
+`Basic base64(":" + PAT)`); every URL must stay on the snapshot origin and be one of two route families: below the repository's
+project API base (`<origin>/<prefix>/<project>/_apis/...`), or exactly `<org URL>/_apis/connectionData` (plan
+review R1 P1); `redirect: "manual"` and any 3xx or 203 is `unauthenticated`; each route states the response
+type it accepts (`application/json` for every read except the blob batch, `application/zip` there) and an
+answer of another type (Azure's HTML sign-in page) is `unauthenticated`; 401 -> unauthenticated,
 403 -> forbidden, 404 -> not found, 429 / 503 with Retry-After -> rate limited; bodies bounded (8 MiB JSON,
 64 MiB blob archive); the request signal aborts the fetch; API version negotiation is kept per origin.
 Tests inject a fake `fetch`.
@@ -140,3 +157,4 @@ DevOps Server env/CLI login, a Settings token UI, `az devops login` keyring PATs
   only for Services hosts, az token path, rejected/anonymous/redirect identity, timeout kill, no token in
   Debug or messages; `parse_origin` Azure cases.
 - Never a real forge in tests.
+
