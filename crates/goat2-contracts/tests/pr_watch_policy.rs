@@ -33,3 +33,15 @@ fn watch_policy_rejects_invalid_modes_and_idle_limits() {
         );
     }
 }
+
+#[test]
+fn old_settings_do_not_claim_watch_policy_capability() {
+    let settings: HostSettings = serde_json::from_value(json!({})).unwrap();
+    assert!(!settings.pull_request_watch_policy_supported);
+    assert!(
+        serde_json::to_value(settings)
+            .unwrap()
+            .get("pullRequestWatchPolicySupported")
+            .is_none()
+    );
+}

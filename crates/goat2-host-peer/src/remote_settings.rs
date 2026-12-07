@@ -177,6 +177,17 @@ pub fn is_mcp_edit_frame(frame: &ClientFrame) -> bool {
     matches!(frame, ClientFrame::UpsertMcpServer { .. })
 }
 
+/// Watch-policy writes require an explicit peer capability; older peers ignore the field.
+pub fn is_watch_policy_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::UpdateSettings {
+            pull_request_watch_policy: Some(_),
+            ..
+        }
+    )
+}
+
 /// True for settings or provider frames that mutate persisted state on the owning host
 /// (transport drop mid-flight must report `unknown_outcome`, and the receiving peer must finish
 /// its dedupe record even if the stream closes).

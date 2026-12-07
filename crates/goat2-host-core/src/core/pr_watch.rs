@@ -91,6 +91,8 @@ struct Pending {
     /// When this PR's first undelivered change was seen: a block lists PRs in this order.
     #[serde(default)]
     since_ms: i64,
+    #[serde(default)]
+    context_ids: Vec<String>,
 }
 
 impl Pending {
@@ -143,6 +145,8 @@ struct Watch {
     started_at: Option<String>,
     #[serde(default)]
     checks_pending: Option<bool>,
+    #[serde(default)]
+    retained_context: Vec<RetainedEvent>,
 }
 
 fn build_card_states(watches: &[Watch]) -> HashMap<ThreadId, Vec<WatchCardState>> {
@@ -661,6 +665,7 @@ pub(crate) async fn register(
         delivered_wakes: Vec::new(),
         started_at: Some(crate::util::now_rfc3339()),
         checks_pending,
+        retained_context: Vec::new(),
     });
     save_and_sync(host, &watches).map_err(|e| e.to_string())?;
     host.forge()
@@ -766,6 +771,7 @@ pub(crate) async fn register_ui(
                 delivered_wakes: Vec::new(),
                 started_at: Some(crate::util::now_rfc3339()),
                 checks_pending,
+                retained_context: Vec::new(),
             });
             save_and_sync(host, &watches)
                 .map_err(|e| Refused::passing(Reason::Internal, e.to_string()))?;
@@ -955,20 +961,175 @@ pub(crate) async fn unregister(
     }
     Ok(removed)
 }
+const MAX_RETAINED_EVENTS: usize = 100;
+const MAX_RETAINED_BYTES: usize = 32 * 1024;
+const MAX_EVENT_BYTES: usize = 4 * 1024;
+const OMITTED_CONTEXT: &str =
+    "- Earlier retained watch events were omitted after reaching the limit.";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct RetainedEvent {
+    id: String,
+    text: String,
+    comment: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EventKind {
+    Comment,
+    Other,
+}
+
+fn clip(value: &str, max: usize) -> String {
+    if value.len() <= max {
+        return value.to_owned();
+    }
+    let mut end = max.saturating_sub(3).min(value.len());
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &value[..end])
+}
+
+fn event_id(key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(key.as_bytes()))
+}
+
+fn context_bytes(events: &[RetainedEvent]) -> usize {
+    serde_json::to_vec(events)
+        .expect("retained events are serializable")
+        .len()
+}
+
+fn bound_context(events: &mut Vec<RetainedEvent>) {
+    for event in events.iter_mut() {
+        event.id = clip(&event.id, 128);
+        event.text = clip(&event.text, MAX_EVENT_BYTES);
+    }
+    let mut dropped = false;
+    while events.len() > MAX_RETAINED_EVENTS || context_bytes(events) > MAX_RETAINED_BYTES {
+        events.remove(0);
+        dropped = true;
+    }
+    if dropped && !events.iter().any(|e| e.id == "omitted") {
+        let notice = RetainedEvent {
+            id: "omitted".into(),
+            text: OMITTED_CONTEXT.into(),
+            comment: false,
+        };
+        events.insert(0, notice);
+        while events.len() > MAX_RETAINED_EVENTS || context_bytes(events) > MAX_RETAINED_BYTES {
+            events.remove(1);
+        }
+    }
+}
+
 #[derive(Default)]
 struct WatchChanges {
     react: Vec<String>,
-    context: Vec<String>,
+    context: Vec<RetainedEvent>,
+    reacting_comments: bool,
+    reacting_other: bool,
 }
 impl WatchChanges {
-    fn add(&mut self, mode: goat2_contracts::PullRequestWatchWakeMode, lines: Vec<String>) {
+    fn add(
+        &mut self,
+        mode: goat2_contracts::PullRequestWatchWakeMode,
+        kind: EventKind,
+        key: &str,
+        lines: Vec<String>,
+    ) {
         use goat2_contracts::PullRequestWatchWakeMode::*;
         match mode {
-            React => self.react.extend(lines),
-            KeepAsContext => self.context.extend(lines),
+            React => {
+                self.reacting_comments |= kind == EventKind::Comment;
+                self.reacting_other |= kind == EventKind::Other;
+                self.react.extend(lines);
+            }
+            KeepAsContext => {
+                let event = RetainedEvent {
+                    id: event_id(key),
+                    text: clip(&lines.join("\n"), MAX_EVENT_BYTES),
+                    comment: kind == EventKind::Comment,
+                };
+                if !self.context.iter().any(|existing| existing.id == event.id) {
+                    self.context.push(event);
+                }
+                bound_context(&mut self.context);
+            }
             Ignore => {}
         }
     }
+}
+
+fn remember_context(watch: &mut Watch, incoming: Vec<RetainedEvent>) -> bool {
+    let mut new_progress = false;
+    for event in incoming {
+        if !watch.retained_context.iter().any(|old| {
+            old.id == event.id || (old.id.starts_with("legacy:") && old.text == event.text)
+        }) {
+            new_progress |= !event.comment;
+            watch.retained_context.push(event);
+        }
+    }
+    bound_context(&mut watch.retained_context);
+    new_progress
+}
+
+fn add_no_checks(
+    events: &mut WatchChanges,
+    policy: &goat2_contracts::PullRequestWatchPolicy,
+    head: &Option<String>,
+    notice: String,
+) {
+    events.add(
+        policy.checks_failed,
+        EventKind::Other,
+        &format!("no-checks:{head:?}"),
+        vec![notice],
+    );
+}
+
+fn comment_wake_count(
+    previous: u32,
+    head_moved: bool,
+    reacting_comments: bool,
+    reacting_other: bool,
+    new_retained_other: bool,
+) -> (u32, bool) {
+    let comments_only = reacting_comments && !reacting_other;
+    let mut count = if head_moved || reacting_other || new_retained_other {
+        0
+    } else {
+        previous
+    };
+    if comments_only {
+        count = count.saturating_add(1);
+    }
+    (count, comments_only)
+}
+
+fn is_coderabbit_acknowledgement(remark: &PullRequestRemark) -> bool {
+    use std::sync::OnceLock;
+    static ACK: OnceLock<regex::Regex> = OnceLock::new();
+    let Some(author) = remark.author.as_ref() else {
+        return false;
+    };
+    let login = author.login.to_ascii_lowercase();
+    if login.strip_suffix("[bot]").unwrap_or(&login) != "coderabbitai" {
+        return false;
+    }
+    let mut units = 0usize;
+    let prefix: String = remark
+        .body
+        .chars()
+        .take_while(|ch| {
+            units += ch.len_utf16();
+            units <= 1000
+        })
+        .collect();
+    ACK.get_or_init(|| regex::Regex::new(r"(?s)<!-- This is an auto-generated reply by CodeRabbit -->.*?<summary>[^\p{L}<]*Actions? performed</summary>\s*(?:<dl>\s*<dd>\s*<br>\s*)?(?:Full review|Review) triggered\.").expect("constant acknowledgement pattern")).is_match(&prefix)
 }
 
 fn remark_mode(
@@ -1014,13 +1175,15 @@ fn changes_with_policy(
                 .is_some_and(|(started, removed)| removed.timestamp() >= started.timestamp()))
     {
         result.add(
-            Mode::React,
+            policy.checks_failed,
+            EventKind::Other,
+            &format!("queue:{}", removal.id),
             vec![format!(
                 "- It was removed from the merge queue without merging{}.",
                 removal
                     .reason
                     .as_ref()
-                    .map(|reason| format!(": {reason}"))
+                    .map(|r| format!(": {}", clip(r, 512)))
                     .unwrap_or_default()
             )],
         );
@@ -1037,25 +1200,21 @@ fn changes_with_policy(
     ) && !checks.iter().any(|check| check.placeholder == Some(true))
     {
         let head_moved = w.cursor.head.is_some() && next.head != w.cursor.head;
-        let fresh: Vec<_> = detail
-            .checks
-            .as_ref()
-            .into_iter()
-            .flatten()
-            .filter(|check| {
+        let fresh: Vec<_> = checks
+            .iter()
+            .filter(|c| {
                 matches!(
-                    check.status,
+                    c.status,
                     PullRequestCheckStatus::Failure | PullRequestCheckStatus::Cancelled
                 )
             })
-            .filter(|check| head_moved || !previous.contains(&check.name))
+            .filter(|c| head_moved || !previous.contains(&c.name))
             .collect();
         if !fresh.is_empty() {
-            let mut lines = vec![format!("- Checks failed{commit}:")];
-            lines.extend(fresh.iter().map(|check| {
+            let line = |check: &PullRequestCheck| {
                 format!(
                     "  - {} ({}){}",
-                    check.name,
+                    clip(&check.name, 256),
                     match check.required {
                         Some(true) => "required",
                         Some(false) => "advisory",
@@ -1064,18 +1223,39 @@ fn changes_with_policy(
                     check
                         .url
                         .as_ref()
-                        .map(|u| format!(" {u}"))
+                        .map(|u| format!(" {}", clip(u, 1024)))
                         .unwrap_or_default()
                 )
-            }));
-            result.add(policy.checks_failed, lines);
+            };
+            if policy.checks_failed == Mode::KeepAsContext {
+                for check in fresh {
+                    result.add(
+                        policy.checks_failed,
+                        EventKind::Other,
+                        &format!("failed:{:?}:{}:{:?}", next.head, check.name, check.url),
+                        vec![format!("- Checks failed{commit}:"), line(check)],
+                    );
+                }
+            } else {
+                let mut lines = vec![format!("- Checks failed{commit}:")];
+                lines.extend(fresh.iter().map(|check| line(check)));
+                result.add(policy.checks_failed, EventKind::Other, "failures", lines);
+            }
         }
     }
     if let Some(line) = approval_change(
         w.cursor.workflow_approvals_required,
         next.workflow_approvals_required,
     ) {
-        result.add(policy.checks_failed, vec![line]);
+        result.add(
+            policy.checks_failed,
+            EventKind::Other,
+            &format!(
+                "approval:{:?}:{:?}",
+                next.head, next.workflow_approvals_required
+            ),
+            vec![line],
+        );
     }
     if next.checks.is_some() && (next.head != w.cursor.head || next.checks != w.cursor.checks) {
         let checks = detail
@@ -1095,6 +1275,8 @@ fn changes_with_policy(
         }) {
             result.add(
                 policy.checks_passed,
+                EventKind::Other,
+                &format!("passed:{:?}:{:?}", next.head, next.checks),
                 vec![format!(
                     "- All {} {}{} passed{}.",
                     selected.len(),
@@ -1123,16 +1305,45 @@ fn changes_with_policy(
                         && r.author
                             .as_ref()
                             .is_none_or(|a| !a.login.eq_ignore_ascii_case(&activity.viewer))
+                        && !is_coderabbit_acknowledgement(r)
                 })
                 .collect()
         })
         .unwrap_or_default();
+    let render = |r: &PullRequestRemark| {
+        format!(
+            "  - {}: {}{}",
+            r.author
+                .as_ref()
+                .map(|a| clip(&a.login, 256))
+                .unwrap_or_else(|| "someone".into()),
+            if r.body.trim().is_empty() {
+                clip(r.review_state.as_deref().unwrap_or("reviewed"), 300)
+            } else {
+                clip(&r.body, 1200)
+            },
+            r.url
+                .as_ref()
+                .map(|u| format!(" {}", clip(u, 1024)))
+                .unwrap_or_default()
+        )
+    };
     for mode in [Mode::React, Mode::KeepAsContext] {
         let remarks: Vec<_> = fresh
             .iter()
+            .copied()
             .filter(|r| remark_mode(r, policy) == mode)
             .collect();
-        if !remarks.is_empty() {
+        if mode == Mode::KeepAsContext {
+            for r in remarks {
+                result.add(
+                    mode,
+                    EventKind::Comment,
+                    &format!("remark:{}:{}", r.id, timestamp(r)),
+                    vec!["- 1 new comment:".into(), render(r)],
+                );
+            }
+        } else if !remarks.is_empty() {
             let mut lines = vec![format!(
                 "- {} new {}:",
                 remarks.len(),
@@ -1142,31 +1353,19 @@ fn changes_with_policy(
                     "comments"
                 }
             )];
-            lines.extend(remarks.iter().map(|r| {
-                format!(
-                    "  - {}: {}{}",
-                    r.author
-                        .as_ref()
-                        .map(|a| a.login.as_str())
-                        .unwrap_or("someone"),
-                    if r.body.trim().is_empty() {
-                        r.review_state.as_deref().unwrap_or("reviewed").to_owned()
-                    } else {
-                        r.body.chars().take(300).collect()
-                    },
-                    r.url.as_ref().map(|u| format!(" {u}")).unwrap_or_default()
-                )
-            }));
-            result.add(mode, lines);
+            lines.extend(remarks.iter().map(|r| render(r)));
+            result.add(mode, EventKind::Comment, "remarks", lines);
         }
     }
     let head_moved = w.cursor.head.is_some() && next.head != w.cursor.head;
     if conflict_allowed && next.conflicting && (!w.cursor.conflicting || head_moved) {
         result.add(
             policy.conflicts,
+            EventKind::Other,
+            &format!("conflict:{:?}", next.head),
             vec![format!(
                 "- The branch now conflicts with {}.",
-                detail.summary.base_branch
+                clip(&detail.summary.base_branch, 256)
             )],
         );
     } else if conflict_allowed
@@ -1178,9 +1377,11 @@ fn changes_with_policy(
     {
         result.add(
             policy.conflicts,
+            EventKind::Other,
+            &format!("rebase:{:?}", next.head),
             vec![format!(
                 "- The branch requires a rebase onto {}.",
-                detail.summary.base_branch
+                clip(&detail.summary.base_branch, 256)
             )],
         );
     }
@@ -1244,6 +1445,36 @@ async fn apply(
         base.restore(&mut watches[index]);
     }
     let base = Base::of(&watches[index]);
+    let legacy = std::mem::take(&mut watches[index].cursor.context);
+    if !legacy.is_empty() {
+        let text = clip(&legacy.join("\n"), MAX_EVENT_BYTES);
+        let id = format!("legacy:{}", event_id(&text));
+        remember_context(
+            &mut watches[index],
+            vec![RetainedEvent {
+                id,
+                text,
+                comment: false,
+            }],
+        );
+    }
+    if let Some(pending) = watches[index].pending.as_ref()
+        && pending.context_ids.is_empty()
+        && let Some((_, text)) = pending
+            .text
+            .split_once("- Earlier watch events retained as context:\n")
+    {
+        let text = clip(text.trim_end_matches(PROGRESS_NOTE).trim(), MAX_EVENT_BYTES);
+        let id = format!("legacy:{}", event_id(&text));
+        remember_context(
+            &mut watches[index],
+            vec![RetainedEvent {
+                id,
+                text,
+                comment: false,
+            }],
+        );
+    }
     let mut next = if terminal {
         let mut next = watches[index].cursor.clone();
         next.state = detail.summary.state.clone();
@@ -1277,7 +1508,7 @@ async fn apply(
                     <= i64::from(days) * 24 * 60 * 60
             })
     });
-    let events = if terminal {
+    let mut events = if terminal {
         WatchChanges::default()
     } else {
         changes_with_policy(
@@ -1289,16 +1520,6 @@ async fn apply(
             conflict_allowed,
         )?
     };
-    let mut lines = events.react;
-    next.context.extend(events.context);
-    if next.context.len() > 100 {
-        let remove = next.context.len() - 99;
-        next.context.drain(..remove);
-        next.context.insert(
-            0,
-            "- Earlier retained watch events were omitted after reaching the limit.".to_owned(),
-        );
-    }
     // GOAT 1 pullRequestWatch.ts:251-273,521-523 reports a head with no checks once.
     if !terminal
         && let Some(checks) = detail.checks.as_ref()
@@ -1322,13 +1543,7 @@ async fn apply(
                     "- No checks have reported{commit} after {} minutes. None may be configured to run on this change.",
                     (now - since) / 60_000
                 );
-                match policy.checks_passed {
-                    goat2_contracts::PullRequestWatchWakeMode::React => lines.push(notice),
-                    goat2_contracts::PullRequestWatchWakeMode::KeepAsContext => {
-                        next.context.push(notice)
-                    }
-                    goat2_contracts::PullRequestWatchWakeMode::Ignore => {}
-                }
+                add_no_checks(&mut events, &policy, &next.head, notice);
                 w.no_checks_reported = true;
             }
         } else {
@@ -1336,27 +1551,25 @@ async fn apply(
             w.no_checks_reported = true;
         }
     }
-    // Retained context rides with the next wake and is cleared only in that pending cursor.
-    if (terminal || !lines.is_empty()) && !next.context.is_empty() {
+    let new_retained_other = remember_context(&mut watches[index], events.context);
+    let (count, comments_only) = comment_wake_count(
+        watches[index].comment_wakes,
+        next.head != watches[index].cursor.head,
+        events.reacting_comments,
+        events.reacting_other,
+        new_retained_other,
+    );
+    watches[index].comment_wakes = count;
+    let exhausted = comments_only && count >= 10;
+    let mut lines = events.react;
+    let mut context_ids = Vec::new();
+    if (terminal || !lines.is_empty()) && !watches[index].retained_context.is_empty() {
         lines.push("- Earlier watch events retained as context:".to_owned());
-        lines.append(&mut next.context);
+        for event in &watches[index].retained_context {
+            context_ids.push(event.id.clone());
+            lines.push(event.text.clone());
+        }
     }
-    // GOAT 1 pullRequestWatch.ts:350-352,380: progress resets the comment loop limit.
-    let comments_only = lines
-        .first()
-        .is_some_and(|line| line.starts_with("- ") && line.contains(" new comment"))
-        && !lines.iter().any(|line| {
-            line.starts_with("- The branch")
-                || line.starts_with("- All ")
-                || line.starts_with("- Checks")
-        });
-    if next.head != watches[index].cursor.head || (!lines.is_empty() && !comments_only) {
-        watches[index].comment_wakes = 0;
-    }
-    if comments_only {
-        watches[index].comment_wakes = watches[index].comment_wakes.saturating_add(1);
-    }
-    let exhausted = comments_only && watches[index].comment_wakes >= 10;
     if complete_read {
         watches[index].failures = 0;
         watches[index].retry_at_ms = 0;
@@ -1428,6 +1641,7 @@ async fn apply(
         batch_of: None,
         base: (!ended).then_some(base),
         since_ms,
+        context_ids,
     });
     save_and_sync(host, &watches).map_err(|e| e.to_string())?;
     drop(_lock);
@@ -1569,6 +1783,7 @@ pub(crate) async fn sweep(host: &Host) -> Result<(), String> {
                                 batch_of: None,
                                 base: None,
                                 since_ms,
+                                context_ids: Vec::new(),
                             });
                             w.retry_at_ms = 0;
                         }
@@ -1676,6 +1891,7 @@ mod tests {
             delivered_wakes: Vec::new(),
             started_at: None,
             checks_pending: None,
+            retained_context: Vec::new(),
         }
     }
 
@@ -1830,23 +2046,58 @@ mod tests {
         assert!(
             events
                 .context
+                .iter()
+                .map(|e| e.text.as_str())
+                .collect::<Vec<_>>()
                 .join("\n")
                 .contains("2 workflow runs are awaiting approval")
         );
-        assert!(events.context.join("\n").contains("Checks failed"));
-        assert!(!events.context.join("\n").contains("coverage"));
+        assert!(
+            events
+                .context
+                .iter()
+                .map(|e| e.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+                .contains("Checks failed")
+        );
+        assert!(
+            !events
+                .context
+                .iter()
+                .map(|e| e.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+                .contains("coverage")
+        );
         policy.allowed_bot_logins.push("BUILD".into());
         let events = changes_with_policy(&w, &d, Some(&a), &next, &policy, true).unwrap();
         assert!(events.react.join("\n").contains("coverage"));
         policy.allowed_bot_logins.clear();
         policy.bot_remarks = Mode::KeepAsContext;
         let events = changes_with_policy(&w, &d, Some(&a), &next, &policy, true).unwrap();
-        assert!(events.context.join("\n").contains("coverage"));
+        assert!(
+            events
+                .context
+                .iter()
+                .map(|e| e.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+                .contains("coverage")
+        );
         policy.checks_failed = Mode::Ignore;
         let events = changes_with_policy(&w, &d, Some(&a), &next, &policy, true).unwrap();
-        assert!(!events.context.join("\n").contains("Checks failed"));
+        assert!(
+            !events
+                .context
+                .iter()
+                .map(|e| e.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+                .contains("Checks failed")
+        );
         let mut retained = next;
-        retained.context = events.context;
+        retained.context = events.context.iter().map(|e| e.text.clone()).collect();
         let restored: Cursor =
             serde_json::from_str(&serde_json::to_string(&retained).unwrap()).unwrap();
         assert!(restored.context.join("\n").contains("coverage"));
@@ -1874,9 +2125,118 @@ mod tests {
             changes_with_policy(&w, &d, None, &next, &policy, true)
                 .unwrap()
                 .context
+                .iter()
+                .map(|e| e.text.as_str())
+                .collect::<Vec<_>>()
                 .join("\n")
                 .contains("conflicts")
         );
+    }
+
+    #[test]
+    fn no_checks_obeys_failed_checks_policy() {
+        use goat2_contracts::PullRequestWatchWakeMode as Mode;
+        for mode in [Mode::React, Mode::KeepAsContext, Mode::Ignore] {
+            let policy = goat2_contracts::PullRequestWatchPolicy {
+                checks_failed: mode,
+                checks_passed: Mode::Ignore,
+                ..Default::default()
+            };
+            let mut events = WatchChanges::default();
+            add_no_checks(
+                &mut events,
+                &policy,
+                &Some("head".into()),
+                "- No checks".into(),
+            );
+            assert_eq!(!events.react.is_empty(), mode == Mode::React);
+            assert_eq!(!events.context.is_empty(), mode == Mode::KeepAsContext);
+        }
+    }
+
+    #[test]
+    fn ten_comment_wakes_do_not_reset_for_previously_retained_check_context() {
+        let mut count = 0;
+        let mut w = watch();
+        remember_context(
+            &mut w,
+            vec![RetainedEvent {
+                id: "old-check".into(),
+                text: "- Checks failed".into(),
+                comment: false,
+            }],
+        );
+        for expected in 1..=10 {
+            let (next, comments_only) = comment_wake_count(count, false, true, false, false);
+            assert!(comments_only);
+            assert_eq!(next, expected);
+            count = next;
+        }
+        assert_eq!(comment_wake_count(count, false, true, false, true).0, 1);
+    }
+
+    #[test]
+    fn merge_queue_removal_obeys_failed_checks_policy() {
+        use goat2_contracts::PullRequestWatchWakeMode as Mode;
+        let mut w = watch();
+        let d = detail("success");
+        w.cursor = cursor(&d, Some(&activity()), None).unwrap();
+        let mut raw = serde_json::to_value(&d).unwrap();
+        raw["mergeQueueRemoval"] =
+            json!({"id":"new", "removedAt":"2026-01-01T00:00:01Z", "reason":"checks failed"});
+        let d: PullRequestDetail = serde_json::from_value(raw).unwrap();
+        let next = cursor(&d, None, Some(&w.cursor)).unwrap();
+        for mode in [Mode::React, Mode::KeepAsContext, Mode::Ignore] {
+            let policy = goat2_contracts::PullRequestWatchPolicy {
+                checks_failed: mode,
+                ..Default::default()
+            };
+            let events = changes_with_policy(&w, &d, None, &next, &policy, true).unwrap();
+            assert_eq!(!events.react.is_empty(), mode == Mode::React);
+            assert_eq!(!events.context.is_empty(), mode == Mode::KeepAsContext);
+        }
+    }
+
+    #[test]
+    fn coderabbit_acknowledgements_do_not_wake_allowed_bots() {
+        let mut w = watch();
+        let d = detail("success");
+        w.cursor = cursor(&d, Some(&activity()), None).unwrap();
+        w.cursor.remarks_through = "2026-01-01T00:00:00Z".into();
+        let mut a = activity();
+        a.comments = serde_json::from_value(json!([{"id":"ack", "kind":"issue-comment", "author":{"login":"coderabbitai[bot]", "isBot":true, "name":null, "avatarUrl":null}, "body":"<!-- This is an auto-generated reply by CodeRabbit --><details><summary>Actions performed</summary><dl><dd><br>Full review triggered.</dd></dl></details>", "createdAt":"2026-01-01T00:00:01Z", "editedAt":null, "url":null, "path":null, "reviewState":null}])).unwrap();
+        let next = cursor(&d, Some(&a), Some(&w.cursor)).unwrap();
+        let policy = goat2_contracts::PullRequestWatchPolicy {
+            allowed_bot_logins: vec!["coderabbitai".into()],
+            ..Default::default()
+        };
+        let events = changes_with_policy(&w, &d, Some(&a), &next, &policy, true).unwrap();
+        assert!(events.react.is_empty());
+        assert!(events.context.is_empty());
+    }
+
+    #[test]
+    fn retained_context_has_event_and_byte_bounds() {
+        let mut w = watch();
+        let mut d = detail("pending");
+        w.cursor = cursor(&d, Some(&activity()), None).unwrap();
+        d.checks = Some((0..120).map(|n| serde_json::from_value(json!({"name":format!("{n}{}", "x".repeat(8000)), "status":"failure", "description":null, "url": format!("https://example.com/{}", "y".repeat(8000)), "required":false})).unwrap()).collect());
+        let next = cursor(&d, None, Some(&w.cursor)).unwrap();
+        let policy = goat2_contracts::PullRequestWatchPolicy {
+            checks_failed: goat2_contracts::PullRequestWatchWakeMode::KeepAsContext,
+            ..Default::default()
+        };
+        let events = changes_with_policy(&w, &d, None, &next, &policy, true).unwrap();
+        assert!(events.context.len() <= 100);
+        assert!(
+            events
+                .context
+                .iter()
+                .map(|e| e.text.len() + e.id.len())
+                .sum::<usize>()
+                <= 32768
+        );
+        assert!(context_bytes(&events.context) <= MAX_RETAINED_BYTES);
     }
 
     #[test]

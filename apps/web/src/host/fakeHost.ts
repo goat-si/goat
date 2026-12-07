@@ -248,6 +248,7 @@ export function defaultFakeHostSettings(overrides?: Partial<HostSettings>): Host
     textGenerationModelSelection: { instanceId: "codex", model: "gpt-6-luna", options: [{ id: "reasoningEffort", value: "low" }] },
     sourceControlWritingStyle: "repo_conventions",
     githubAccountChoices: {},
+    pullRequestWatchPolicySupported: true,
     pullRequestWatchPolicy: { checksFailed: "react", checksPassed: "react", humanRemarks: "react", botRemarks: "ignore", allowedBotLogins: [], conflicts: "react", conflictMaxIdleDays: 3 },
     sourceControlCustomInstructions: "",
     followChangeRequestTemplates: true,

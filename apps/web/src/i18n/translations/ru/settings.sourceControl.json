@@ -63,6 +63,7 @@
   "settings.sourceControl.watchIgnore": "Игнорировать",
   "settings.sourceControl.watchReact": "Пробудить ветку",
   "settings.sourceControl.watchTitle": "Отслеживание запросов на слияние",
+  "settings.sourceControl.watchUnsupported": "Обновите этот хост, чтобы изменить настройки отслеживания.",
   "settings.sourceControl.worktreesSubtitle": "Параметры по умолчанию на уровне хоста, применяемые при создании изолированных рабочих деревьев Git.",
   "settings.sourceControl.worktreesTitle": "Рабочие деревья и ветки"
 }

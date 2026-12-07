@@ -63,6 +63,7 @@
   "settings.sourceControl.watchIgnore": "무시",
   "settings.sourceControl.watchReact": "스레드 깨우기",
   "settings.sourceControl.watchTitle": "풀 리퀘스트 감시",
+  "settings.sourceControl.watchUnsupported": "감시 설정을 변경하려면 이 호스트를 업데이트하세요.",
   "settings.sourceControl.worktreesSubtitle": "격리된 Git 워크트리를 만들 때 적용되는 호스트 기본값이에요.",
   "settings.sourceControl.worktreesTitle": "워크트리 및 브랜치"
 }

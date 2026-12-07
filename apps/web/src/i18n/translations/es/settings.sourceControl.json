@@ -63,6 +63,7 @@
   "settings.sourceControl.watchIgnore": "Ignorar",
   "settings.sourceControl.watchReact": "Activar hilo",
   "settings.sourceControl.watchTitle": "Seguimiento de solicitudes de cambios",
+  "settings.sourceControl.watchUnsupported": "Actualiza este host para cambiar la configuración de seguimiento.",
   "settings.sourceControl.worktreesSubtitle": "Valores predeterminados del host que se aplican al crear árboles de trabajo de Git aislados.",
   "settings.sourceControl.worktreesTitle": "Árboles de trabajo y ramas"
 }

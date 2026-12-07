@@ -49,6 +49,7 @@ export function SourceControlSettingsMain() {
   const [savingAccount, setSavingAccount] = useState(false);
   const [accountError, setAccountError] = useState<string | null>(null);
 
+  const watchCapabilityGenerationRef = useRef(0);
   const mountedRef = useRef(true);
   const forgeReqSeqRef = useRef(0);
 
@@ -64,6 +65,7 @@ export function SourceControlSettingsMain() {
     savePatch,
   } = useScopedHostSettingsFeed({
     onReset: () => {
+      watchCapabilityGenerationRef.current = 0;
       setSavingWatch(false);
       setWatchError(null);
       setSavingOrigin(false);
@@ -72,6 +74,7 @@ export function SourceControlSettingsMain() {
       setAccountError(null);
     },
     onLiveFrame: () => {
+      watchCapabilityGenerationRef.current = scopeGenRef.current;
       setOriginError(null);
     },
   });
@@ -138,9 +141,10 @@ export function SourceControlSettingsMain() {
 
   const startFromOrigin = hostSettings?.newWorktreesStartFromOrigin ?? true;
   const hostLive = settingsStatus === "live" && hostSettings !== null;
+  const watchSupported = hostLive && watchCapabilityGenerationRef.current === scopeGeneration && hostSettings?.pullRequestWatchPolicySupported === true;
 
   const saveWatchPolicy = (policy: PullRequestWatchPolicy) => {
-    if (!hostLive || savingWatch || isAllEnvironments) return;
+    if (!watchSupported || savingWatch || isAllEnvironments) return;
     const generation = scopeGenRef.current;
     setSavingWatch(true);
     setWatchError(null);
@@ -236,7 +240,7 @@ export function SourceControlSettingsMain() {
         <SettingsScopeSentence compact />
 
         <PullRequestWatchPolicyCard value={hostSettings?.pullRequestWatchPolicy ?? DEFAULT_WATCH_POLICY}
-          disabled={!hostLive || savingWatch || isAllEnvironments} save={saveWatchPolicy} error={watchError} />
+          disabled={!watchSupported || savingWatch || isAllEnvironments} unsupported={hostLive && !watchSupported && !isAllEnvironments} save={saveWatchPolicy} error={watchError} />
 
         {/* Live Forge Providers */}
         <section aria-label={webT("settings.sourceControl.forgeTitle")} data-forge-providers-card="" style={CARD_STYLE}>

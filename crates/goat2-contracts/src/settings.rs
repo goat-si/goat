@@ -398,6 +398,10 @@ pub struct HostSettings {
     #[serde(default)]
     #[ts(as = "Option<PullRequestWatchPolicy>", optional)]
     pub pull_request_watch_policy: PullRequestWatchPolicy,
+    /// This settings feed's host accepts pullRequestWatchPolicy updates; never inferred for old peers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub pull_request_watch_policy_supported: bool,
 }
 
 fn default_goat_bot_alerts() -> GoatBotAlerts {
@@ -498,6 +502,7 @@ impl Default for HostSettings {
             new_worktrees_start_from_origin: true,
             text_generation_model_selection: default_text_generation_model_selection(),
             pull_request_watch_policy: Default::default(),
+            pull_request_watch_policy_supported: false,
             source_control_writing_style: Default::default(),
             github_account_choices: BTreeMap::new(),
             source_control_custom_instructions: String::new(),
@@ -654,6 +659,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         new_worktrees_start_from_origin: f.new_worktrees_start_from_origin,
         text_generation_model_selection: f.text_generation_model_selection,
         pull_request_watch_policy: f.pull_request_watch_policy,
+        pull_request_watch_policy_supported: false,
         source_control_writing_style: f.source_control_writing_style,
         github_account_choices: f.github_account_choices,
         source_control_custom_instructions: f.source_control_custom_instructions,

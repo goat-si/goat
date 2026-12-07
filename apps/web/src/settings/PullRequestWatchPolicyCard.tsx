@@ -9,9 +9,10 @@ export const DEFAULT_WATCH_POLICY: PullRequestWatchPolicy = {
 
 type ModeKey = "checksFailed" | "checksPassed" | "humanRemarks" | "botRemarks" | "conflicts";
 
-export function PullRequestWatchPolicyCard({ value, disabled, save, error }: {
+export function PullRequestWatchPolicyCard({ value, disabled, unsupported = false, save, error }: {
   readonly value: PullRequestWatchPolicy;
   readonly disabled: boolean;
+  readonly unsupported?: boolean;
   readonly save: (value: PullRequestWatchPolicy) => void;
   readonly error: string | null;
 }) {
@@ -56,6 +57,7 @@ export function PullRequestWatchPolicyCard({ value, disabled, save, error }: {
             if (days !== value.conflictMaxIdleDays) save({ ...value, conflictMaxIdleDays: days });
           }} />
       </SettingRow>
+      {unsupported ? <p role="status">{t("settings.sourceControl.watchUnsupported")}</p> : null}
       {error ? <div role="alert">{error}</div> : null}
     </section>
   );

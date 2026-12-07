@@ -63,6 +63,7 @@
   "settings.sourceControl.watchIgnore": "忽略",
   "settings.sourceControl.watchReact": "唤醒线程",
   "settings.sourceControl.watchTitle": "拉取请求监视",
+  "settings.sourceControl.watchUnsupported": "更新此主机以更改监视设置。",
   "settings.sourceControl.worktreesSubtitle": "创建隔离的 Git 工作树时应用的主机级默认值。",
   "settings.sourceControl.worktreesTitle": "工作树与分支"
 }

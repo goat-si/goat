@@ -221,4 +221,8 @@ providerOrder?: Array<string>,
 /**
  * Policy for watched pull request events.
  */
-pullRequestWatchPolicy?: PullRequestWatchPolicy, };
+pullRequestWatchPolicy?: PullRequestWatchPolicy,
+/**
+ * This settings feed's host accepts pullRequestWatchPolicy updates; never inferred for old peers.
+ */
+pullRequestWatchPolicySupported?: boolean, };

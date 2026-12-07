@@ -63,6 +63,7 @@
   "settings.sourceControl.watchIgnore": "Ignorer",
   "settings.sourceControl.watchReact": "Réveiller le fil",
   "settings.sourceControl.watchTitle": "Surveillance des pull requests",
+  "settings.sourceControl.watchUnsupported": "Mettez cet hôte à jour pour modifier les réglages de surveillance.",
   "settings.sourceControl.worktreesSubtitle": "Valeurs par défaut au niveau de l’hôte appliquées lors de la création d’arbres de travail Git isolés.",
   "settings.sourceControl.worktreesTitle": "Arbres de travail et branches"
 }

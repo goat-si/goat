@@ -9,7 +9,8 @@ pub(super) async fn settings_feed(
     sub_id: String,
 ) {
     loop {
-        let settings = rx.borrow_and_update().clone();
+        let mut settings = rx.borrow_and_update().clone();
+        settings.pull_request_watch_policy_supported = true;
         send(
             &tx,
             HostFrame::Settings {

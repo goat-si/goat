@@ -9,3 +9,13 @@ Failing first: `cargo test -p goat2-contracts --test pr_watch_policy` failed bot
 After GH-30 landed as `4692e637ab`, rebased and preserved its newly failed checks and approval-read cache. On tree `e3b8c7b61d1271b8c6e315300a7c0fab41171d93`, 26 watch tests, 69 four-thread forge wiring tests, the two-host settings handler, five-crate Clippy, host test compilation, typecheck, ratchets, the browser test and fakeHost unit tests passed. CLI settings-key and MCP settings-schema discovery tests passed. Rebased through `5a255201c254e9f3234f3010942a524443da7a6f`: on `e7d6c95636994a22fb5b1150f08006f320fb37d4`, generated contracts and 44 roundtrip tests, host test compilation, typecheck, ratchets, browser and fakeHost tests passed. Contract generation and roundtrip passed again on `f9199f2a337e64fe21ce28ce8ce77b58e00d7a02`; the subsequent upstream commit only changed the forge helper and provenance. Host test compilation passed on `7522ac8885e7a1fe0a8469c3afde8fc30355866c`.
 
 NOT RUN: Pre-implementation failing-first executions for the host watch and browser interaction tests; both were added after implementation. No final full-suite rerun on the later helper-only rebase; the exact earlier test trees are listed above.
+
+## Review fixes
+
+Review on `c46679932161af703b49ff35daa7f7d87060fc85` found lost pending context, unsafe mixed-version remote writes, and four event policy and bounds issues. Failing-first watch tests reproduced five failures (pending rebuild and terminal loss, missing independent persistence, queue policy, CodeRabbit acknowledgement and context bounds). The old-peer write test returned `unknown_outcome` instead of `remote_outdated`, and the old-remote UI test failed before capability gating.
+
+Retained events now have stable IDs and live on the watch independently of pending cursor rebuilds; a pending wake records the IDs it carries and removes them only after delivery. Event and byte bounds are enforced with an explicit omission notice. Queue and no-check events use the failed-check mode, CodeRabbit acknowledgements are filtered using the bounded v1 pattern, and comment wake counting uses typed event categories. The settings feed reports a per-target capability; old peers cannot receive policy writes without advertising the new mesh capability.
+
+On the pre-rebase worktree, `RUST_TEST_THREADS=4 cargo test -p goat2-host-core --lib pr_watch` passed 33 tests, including busy-thread replacement and reopened-host delivery. The remote settings test passed both supporting-target and old-peer cases; scoped UI tests passed for both old and supporting hosts.
+
+NOT RUN: Final rebase, generated contracts, final gates, refreshed screenshot and push.

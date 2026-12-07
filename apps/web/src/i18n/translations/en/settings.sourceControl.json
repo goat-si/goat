@@ -63,6 +63,7 @@
   "settings.sourceControl.watchIgnore": "Ignore",
   "settings.sourceControl.watchReact": "Wake thread",
   "settings.sourceControl.watchTitle": "Pull request watches",
+  "settings.sourceControl.watchUnsupported": "Update this host to change pull request watch settings.",
   "settings.sourceControl.worktreesSubtitle": "Host-level defaults applied when creating isolated Git worktrees.",
   "settings.sourceControl.worktreesTitle": "Worktrees & branches"
 }

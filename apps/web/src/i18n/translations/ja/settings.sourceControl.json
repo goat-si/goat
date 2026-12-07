@@ -63,6 +63,7 @@
   "settings.sourceControl.watchIgnore": "無視",
   "settings.sourceControl.watchReact": "スレッドを起動",
   "settings.sourceControl.watchTitle": "プルリクエストの監視",
+  "settings.sourceControl.watchUnsupported": "監視設定を変更するには、このホストを更新してください。",
   "settings.sourceControl.worktreesSubtitle": "分離された Git ワークツリーを作成するときに適用される、ホストレベルのデフォルト値です。",
   "settings.sourceControl.worktreesTitle": "ワークツリーとブランチ"
 }

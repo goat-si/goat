@@ -246,6 +246,167 @@ async fn watch_context_waits_for_a_later_wake_without_repeating() {
 }
 
 #[tokio::test]
+async fn retained_context_survives_rebuild_and_terminal_replacement() {
+    use goat2_contracts::PullRequestWatchWakeMode;
+    let prs = Prs::default();
+    for number in [7, 8] {
+        prs.add(number);
+    }
+    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let cwd = dir.path().display().to_string();
+    let (tid, caller) = start_thread_with_mode(
+        &host,
+        &codex,
+        "context-rebuild",
+        &cwd,
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    host.inner
+        .settings
+        .update(|settings| {
+            settings.pull_request_watch_policy.human_remarks =
+                PullRequestWatchWakeMode::KeepAsContext
+        })
+        .unwrap();
+    for number in [7, 8] {
+        watch(&host, &caller, number).await;
+    }
+    for number in [7, 8] {
+        prs.edit(number, |detail, activity| {
+            detail.checks = Some(vec![check("failure")]);
+            activity
+                .comments
+                .push(comment("held", "Retain this comment."));
+        });
+    }
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    let repeated: Value =
+        serde_json::from_slice(&std::fs::read(watches_file(&host)).unwrap()).unwrap();
+    for watch in repeated.as_array().unwrap() {
+        assert_eq!(
+            watch["retained_context"].as_array().unwrap().len(),
+            1,
+            "{repeated}"
+        );
+    }
+    for number in [7, 8] {
+        prs.edit(number, |detail, activity| {
+            detail.checks = Some(vec![check("success")]);
+            activity.comments.clear();
+        });
+    }
+    prs.edit(8, |detail, _| {
+        detail.summary.state = PullRequestState::Closed
+    });
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    let file: Value = serde_json::from_slice(&std::fs::read(watches_file(&host)).unwrap()).unwrap();
+    for watch in file.as_array().unwrap() {
+        assert_eq!(
+            watch["retained_context"]
+                .to_string()
+                .matches("Retain this comment.")
+                .count(),
+            1,
+            "{file}"
+        );
+        assert_eq!(
+            watch["pending"]["text"]
+                .as_str()
+                .unwrap()
+                .matches("Retain this comment.")
+                .count(),
+            1,
+            "{file}"
+        );
+    }
+    assert!(codex.finish_turn(&tid, "done"));
+    wait_for_watch_inputs(&host, &tid, 1).await;
+    let text = &watch_inputs(&host, &tid)[0].1;
+    assert_eq!(text.matches("Retain this comment.").count(), 2, "{text}");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn retained_context_is_persisted_independently_before_restart() {
+    use goat2_contracts::PullRequestWatchWakeMode;
+    let prs = Prs::default();
+    prs.add(7);
+    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let cwd = dir.path().display().to_string();
+    let (tid, caller) = start_thread_with_mode(
+        &host,
+        &codex,
+        "context-restart",
+        &cwd,
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    host.inner
+        .settings
+        .update(|settings| {
+            settings.pull_request_watch_policy.human_remarks =
+                PullRequestWatchWakeMode::KeepAsContext
+        })
+        .unwrap();
+    watch(&host, &caller, 7).await;
+    prs.edit(7, |detail, activity| {
+        detail.checks = Some(vec![check("failure")]);
+        activity
+            .comments
+            .push(comment("restart", "Remember across restart."));
+    });
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(watches_file(&host)).unwrap()).unwrap();
+    assert!(saved[0]["pending"].is_object());
+    assert!(
+        saved[0]["retained_context"]
+            .to_string()
+            .contains("Remember across restart."),
+        "{saved}"
+    );
+    host.shutdown().await;
+    drop(host);
+    let persisted: Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("pr-watches.json")).unwrap())
+            .unwrap();
+    assert!(
+        persisted[0]["retained_context"]
+            .to_string()
+            .contains("Remember across restart.")
+    );
+    let opts = HostOptions {
+        forge: Some(forge(&prs)),
+        memory_sample: Duration::from_secs(3600),
+        ..HostOptions::new(dir.path().to_owned(), 2, "ui-token".into(), cwd.clone())
+    };
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let restarted = Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    restarted.start(&[]).await.unwrap();
+    wait_idle(&restarted, &tid).await;
+    crate::core::pr_watch::sweep(&restarted).await.unwrap();
+    wait_for_watch_inputs(&restarted, &tid, 1).await;
+    crate::core::pr_watch::sweep(&restarted).await.unwrap();
+    let all = watch_inputs(&restarted, &tid);
+    assert_eq!(
+        all.iter()
+            .map(|(_, text)| text.matches("Remember across restart.").count())
+            .sum::<usize>(),
+        1,
+        "{all:?}"
+    );
+    restarted.shutdown().await;
+}
+
+#[tokio::test]
 async fn watch_updates_wait_for_the_turn_and_arrive_as_one_block_with_the_newest_state() {
     let prs = Prs::default();
     for number in [7, 8, 9] {

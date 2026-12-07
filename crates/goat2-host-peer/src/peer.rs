@@ -163,6 +163,8 @@ pub const MESH_CAP_UI_REMOTE_SKILLS_MCP: &str = "ui_remote_settings.skills_mcp/1
 /// and secret values go into its own store; replies show secrets only as set or not set. A host
 /// sends it only to a peer that advertises this.
 pub const MESH_CAP_UI_REMOTE_MCP_EDIT: &str = "ui_remote_settings.mcp_edit/1";
+/// Peer accepts pull request watch policy updates without dropping the field.
+pub const MESH_CAP_UI_WATCH_POLICY: &str = "ui_remote_settings.watch_policy/1";
 /// Peer takes a person's attachments for its own threads (`ui_attachment_offer` and
 /// `ui_attachment_chunk` on `/mesh/rpc`), then a `send_input` naming them through
 /// [MESH_CAP_UI_THREAD_CONTROL].
@@ -269,6 +271,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_REMOTE_ATTACHMENTS,
     MESH_CAP_REMOTE_REPORT_ATTACHMENTS,
     MESH_CAP_REMOTE_ARTIFACTS,
+    MESH_CAP_UI_WATCH_POLICY,
 ];
 
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).

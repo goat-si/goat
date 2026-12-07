@@ -480,6 +480,38 @@ describe("Settings machine scope across all host-backed pages", () => {
     });
   });
 
+  it("disables watch policy writes to an older remote host", async () => {
+    const { container, transport } = mountScopedPage({
+      pathname: "/settings/source-control", initialScopeMachine: MAC_B.nodeId,
+      transportOpts: { remoteSettingsData: {} }, children: <SourceControlSettingsMain />,
+    });
+    const select = await waitForUi(() => {
+      const el = container.querySelector<HTMLSelectElement>('select[aria-label="Failed checks"]');
+      expect(el).not.toBeNull();
+      expect(el?.disabled).toBe(true);
+      expect(container.querySelector('[data-watch-policy]')?.textContent).toContain("Update this host");
+      return el;
+    });
+    act(() => { if (select) { select.value = "ignore"; select.dispatchEvent(new Event("change", { bubbles: true })); } });
+    expect(transport.sent.filter((f) => f.type === "update_settings")).toHaveLength(0);
+  });
+
+  it("enables watch policy writes only for a supporting target", async () => {
+    const { container, transport } = mountScopedPage({
+      pathname: "/settings/source-control", initialScopeMachine: MAC_B.nodeId,
+      transportOpts: { remoteSettingsData: { pullRequestWatchPolicySupported: true } }, children: <SourceControlSettingsMain />,
+    });
+    const select = await waitForUi(() => {
+      const el = container.querySelector<HTMLSelectElement>('select[aria-label="Failed checks"]');
+      expect(el?.disabled).toBe(false);
+      return el;
+    });
+    act(() => { if (select) { select.value = "ignore"; select.dispatchEvent(new Event("change", { bubbles: true })); } });
+    await waitForUi(() => expect(transport.sent.filter((f) => f.type === "update_settings")).toEqual([
+      expect.objectContaining({ machine: MAC_B, pullRequestWatchPolicy: expect.objectContaining({ checksFailed: "ignore" }) }),
+    ]));
+  });
+
   it("Source Control: switching to Mac B hides local forge discovery and toggles worktree default on Mac B only", async () => {
     const { container, transport } = mountScopedPage({
       pathname: "/settings/source-control",

@@ -72,6 +72,14 @@ async fn remote_settings_subscription_and_update_only_change_target_machine() {
         "{remote_initial}"
     );
     assert_eq!(remote_initial["settings"]["computerUseEnabled"], true);
+    assert_eq!(
+        remote_initial["settings"]["pullRequestWatchPolicySupported"],
+        true
+    );
+    assert_eq!(
+        local_initial["settings"]["pullRequestWatchPolicySupported"],
+        true
+    );
 
     // Update settings on remote machine B only.
     send_json(
@@ -1676,6 +1684,26 @@ async fn provider_setup_on_peer_without_capability_is_remote_outdated() {
         a.fake.install_updates().is_none(),
         "nothing runs on the home machine"
     );
+    a.host.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn watch_policy_write_to_old_settings_peer_fails_closed() {
+    let a = open_test_host("device-a", "Mac A").await;
+    a.host.set_peer_dialer(Arc::new(DropAfterReceiveDialer));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws?token=ui-token", listener.local_addr().unwrap());
+    let app = router(Arc::new(a.host.clone()));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut ws = tokio_tungstenite::connect_async(&url).await.unwrap().0;
+    send_json(&mut ws, json!({"type":"update_settings", "reqId":"policy-old", "clientRequestId":"policy-old-key", "pullRequestWatchPolicy":{"botRemarks":"react"}, "machine":remote_machine()})).await;
+    let res = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "policy-old"
+    })
+    .await;
+    assert_eq!(res["ok"], false, "{res}");
+    assert_eq!(res["error"]["reason"], "remote_outdated", "{res}");
     a.host.shutdown().await;
     server.abort();
 }

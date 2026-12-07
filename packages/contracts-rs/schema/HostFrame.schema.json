@@ -7948,6 +7948,10 @@
           },
           "description": "Policy for watched pull request events."
         },
+        "pullRequestWatchPolicySupported": {
+          "description": "This settings feed's host accepts pullRequestWatchPolicy updates; never inferred for old peers.",
+          "type": "boolean"
+        },
         "showAgentCursor": {
           "default": true,
           "description": "Whether the agent cursor overlay is shown during screen automation (default true).",
