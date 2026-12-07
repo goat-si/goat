@@ -157,6 +157,29 @@ impl CodexEngineFactory {
             routes: Default::default(),
         }
     }
+
+    /// Whether the instance's credentials still count as refused after this probe. A refused
+    /// turn marks the instance (auth::Rejections); a ChatGPT sign-in the probe reads back is then
+    /// confirmed by asking Codex to refresh it (`account/read {refreshToken: true}`, the sign-in's
+    /// own check): a confirmed refresh clears the mark, so one refused turn (PC1 2026-12-07: a
+    /// signed-in Codex showed "not signed in" until some later turn completed) does not hide a
+    /// working sign-in. An API key is proven only by a turn, a new key or a sign-out.
+    async fn still_rejected(
+        &self,
+        probe: &goat2_contracts::ProviderProbeResult,
+        target: &goat2_engine_api::ProviderTarget,
+    ) -> bool {
+        let instance = target.instance_id.as_str();
+        if !self.auth.rejected.contains(instance) {
+            return false;
+        }
+        let chatgpt = probe.auth.status == goat2_contracts::ServerProviderAuthStatus::Authenticated
+            && probe.auth.auth_type.as_deref() == Some("chatgpt");
+        if !chatgpt {
+            return true;
+        }
+        !self.auth.confirm_sign_in(&self.options, target).await
+    }
 }
 
 #[async_trait]
@@ -264,7 +287,7 @@ impl EngineFactory for CodexEngineFactory {
         target: &goat2_engine_api::ProviderTarget,
     ) -> Result<goat2_contracts::ProviderProbeResult, EngineError> {
         let mut result = crate::probe::probe_instance(&self.options, target).await;
-        if self.auth.rejected.contains(target.instance_id.as_str()) {
+        if self.still_rejected(&result, target).await {
             crate::probe::mark_rejected(&mut result);
         }
         Ok(result)
@@ -292,7 +315,7 @@ impl EngineFactory for CodexEngineFactory {
                 None => routes.remove(target.instance_id.as_str()),
             };
         }
-        if self.auth.rejected.contains(target.instance_id.as_str()) {
+        if self.still_rejected(&outcome.probe, target).await {
             crate::probe::mark_rejected(&mut outcome.probe);
             if outcome.probe.auth.status
                 == goat2_contracts::ServerProviderAuthStatus::Unauthenticated
@@ -480,7 +503,11 @@ pub(crate) fn instance_layout(
             .filter(|p| !p.as_os_str().is_empty())
     };
     let shared = target.shared_home.clone().or_else(|| env("CODEX_HOME"));
-    let user_home = env("HOME").unwrap_or_default();
+    // Windows usually has no HOME (PC1's host runs without one): the profile folder, as Codex's
+    // own home lookup uses there; empty would put `.codex` under the host's working folder.
+    let user_home = env("HOME")
+        .or_else(|| env("USERPROFILE"))
+        .unwrap_or_default();
     Some(home_layout::resolve(
         shared.as_deref(),
         target.home.as_deref(),

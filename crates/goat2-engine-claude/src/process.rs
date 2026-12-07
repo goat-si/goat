@@ -128,6 +128,14 @@ pub fn resolve_program(
     cwd: Option<&Path>,
 ) -> io::Result<PathBuf> {
     let text = program.as_os_str();
+    // Windows: an npm install leaves only shims and the native installer stays off PATH, so a
+    // bare `claude` is found the way crate::windows_program describes; anything else as before.
+    if cfg!(windows)
+        && text == "claude"
+        && let Some(found) = crate::windows_program::resolve_on_host(child_path)
+    {
+        return Ok(found);
+    }
     if !cfg!(unix) || program.is_absolute() || text.is_empty() {
         return Ok(program.to_path_buf());
     }
