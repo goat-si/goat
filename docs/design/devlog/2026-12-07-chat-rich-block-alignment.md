@@ -48,5 +48,10 @@ Appearance > Chat width setting stays the reader's lever for more room.
 - Gates: pnpm -r typecheck exit 0; pnpm check:ratchets exit 0; v1-lift --check 0 problems; check-discipline 0 findings.
 - Design lint (cxc-dev-design ui-lint.mjs): static on the changed CSS and test, 0 findings; --render on the scene at 390
   and 1280 px, WARN only (axis labels under 12px, 5 overlapping text boxes), the same counts as base.
+- Light review (Codex gpt-6.1-terra xhigh, one round): PASS, no P0/P1. Its two P2 test gaps were fixed forward: the
+  thread scene now requires the html-render block, and at 1440 px the thread's 12-column table frame must reach into the
+  right gutter and be painted there.
+- Pre-existing, unrelated: e2e/htmlrender.spec.ts fails the same way on clean base (the sandboxed frame never shows its
+  page); bot-home-narrow and bot-home-korean pass.
 - NOT RUN: mobile web view on a phone-sized device (apps/mobile is native; the web view shares these rules, and the 390 px
   render lint showed no horizontal overflow). NOT RUN: Windows/macOS packaged app (CSS only).

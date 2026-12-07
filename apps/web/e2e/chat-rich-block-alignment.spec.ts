@@ -105,6 +105,15 @@ for (const scene of ["v1-rich-blocks", "v1-rich-blocks-bot"] as const) {
         const l = await layout(page);
         console.log(scene, width, scheme, JSON.stringify(l));
         expectAligned(l, scene + " " + width + " " + scheme);
+        if (scene === "v1-rich-blocks") {
+          // The thread holds an html.render page too; it must be measured, never skipped.
+          expect(l.blocks.map((b) => b.name)).toContain("html-render");
+        }
+        if (scene === "v1-rich-blocks" && width === 1440) {
+          // A 1440px thread pane has spare width: the 12-column table's frame reaches into the right gutter, painted.
+          expect(l.wideTable.width, "wide table frame uses the right gutter").toBeGreaterThan(l.prose.width + 40);
+          expect(l.wideTable.paintedInGutter).toBe(true);
+        }
         await page.locator("[data-live-visual]").first().evaluate((el) => el.scrollIntoView({ block: "start" }));
         await page.screenshot({ path: test.info().outputPath(scene + "-" + width + "-" + scheme + "-visuals.png") });
       });
