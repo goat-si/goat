@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ForgeProviderStatus } from "../host/wire.ts";
 import { useClient } from "../host/HostProvider.tsx";
+import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import { FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { SETTINGS_SOURCE_CONTROL_PATH } from "./SettingsMode.tsx";
@@ -55,6 +56,7 @@ export function SourceControlSettingsMain() {
     unavailableReason,
     isRemoteScope,
     isAllEnvironments,
+    remoteMachine,
     targetLabel,
     scopeGeneration,
     savePatch,
@@ -72,14 +74,20 @@ export function SourceControlSettingsMain() {
   const scopeGenRef = useRef(scopeGeneration);
   scopeGenRef.current = scopeGeneration;
   const originSaveSeqRef = useRef(0);
+  // Another machine: its own git and forge CLIs and GitHub App sign-in run there when this home host forwards them
+  // (host_status remoteSourceControl); an older home host would answer for itself, so the page only says where.
+  const remoteSourceControl = useHostCapability(client, "remoteSourceControl") === true;
+  const remoteTarget = isRemoteScope && !isAllEnvironments && remoteSourceControl ? remoteMachine : null;
+  const forgeBlocked = isRemoteScope && !remoteTarget;
+  const forgeInput = remoteTarget ? { machine: remoteTarget } : {};
 
   const fetchProviders = () => {
-    if (isRemoteScope) return;
+    if (forgeBlocked) return;
     const seq = ++forgeReqSeqRef.current;
     setForgeLoading(true);
     setForgeError(null);
     void client
-      .forgeProviders()
+      .forgeProviders(forgeInput)
       .then((res) => {
         if (!mountedRef.current || forgeReqSeqRef.current !== seq) return;
         setForgeLoading(false);
@@ -99,7 +107,8 @@ export function SourceControlSettingsMain() {
   // oxlint-disable-next-line goat/react-effect-budget -- load forge provider discovery from HostClient on mount for local machine
   useEffect(() => {
     mountedRef.current = true;
-    if (isRemoteScope) {
+    setProviders([]);
+    if (forgeBlocked) {
       setForgeLoading(false);
       setForgeError(null);
       return () => {
@@ -110,7 +119,7 @@ export function SourceControlSettingsMain() {
     setForgeLoading(true);
     setForgeError(null);
     void client
-      .forgeProviders()
+      .forgeProviders(forgeInput)
       .then((res) => {
         if (!mountedRef.current || forgeReqSeqRef.current !== seq) return;
         setForgeLoading(false);
@@ -128,7 +137,7 @@ export function SourceControlSettingsMain() {
     return () => {
       mountedRef.current = false;
     };
-  }, [client, isRemoteScope]);
+  }, [client, forgeBlocked, remoteTarget?.nodeId]);
 
   const startFromOrigin = hostSettings?.newWorktreesStartFromOrigin ?? true;
   const hostLive = settingsStatus === "live" && hostSettings !== null;
@@ -218,7 +227,7 @@ export function SourceControlSettingsMain() {
             title={webT("settings.sourceControl.forgeTitle")}
             description={webT("settings.sourceControl.forgeSubtitle")}
             action={
-              !isRemoteScope ? (
+              !forgeBlocked ? (
                 <button
                   type="button"
                   disabled={forgeLoading}
@@ -233,19 +242,19 @@ export function SourceControlSettingsMain() {
             }
           />
 
-          {isRemoteScope ? (
+          {forgeBlocked ? (
             <div data-forge-providers-remote-only="" style={text(12, MUTED)}>
               {webT("settings.sourceControl.remoteOnly", { target: targetLabel })}
             </div>
           ) : null}
 
-          {!isRemoteScope && forgeError ? (
+          {!forgeBlocked && forgeError ? (
             <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>
               {forgeError}
             </div>
           ) : null}
 
-          {isRemoteScope ? null : forgeLoading && providers.length === 0 ? (
+          {forgeBlocked ? null : forgeLoading && providers.length === 0 ? (
             <div role="status" style={text(12, MUTED)}>
               {webT("settings.sourceControl.loading")}
             </div>
@@ -338,7 +347,12 @@ export function SourceControlSettingsMain() {
           )}
         </section>
 
-        <GithubAppSignInCard isRemoteScope={isRemoteScope} targetLabel={targetLabel} />
+        <GithubAppSignInCard
+          key={remoteTarget?.nodeId ?? (isRemoteScope ? "remote" : "local")}
+          isRemoteScope={isRemoteScope}
+          targetLabel={targetLabel}
+          remoteTarget={remoteTarget}
+        />
 
         {/* Live Host Worktree Defaults */}
         <section aria-label={webT("settings.sourceControl.worktreesTitle")} style={CARD_STYLE}>

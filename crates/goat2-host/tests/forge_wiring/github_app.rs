@@ -224,7 +224,8 @@ async fn github_app_sign_in_serves_reads_and_signs_out() {
     assert_eq!(refused["ok"], false, "{refused}");
     assert_eq!(backend.calls.load(Ordering::SeqCst), calls);
 
-    // The frame cannot name another machine.
+    // A machine this host cannot reach is refused (another machine of the mesh runs it there:
+    // tests/remote_source_control.rs).
     let mut remote = app_frame("remote", "status", None);
     remote["machine"] = json!({"nodeId": "peer", "name": "Peer"});
     send_json(&mut ws, remote).await;

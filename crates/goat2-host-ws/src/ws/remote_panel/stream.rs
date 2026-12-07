@@ -261,11 +261,16 @@ pub(in crate::ws) fn handle_ui_frame(
     ) {
         return Some(frame);
     }
-    // Settings > Skills & MCP asks another machine for its own global skills (no thread): that is a
-    // settings frame (`ui_remote_settings.skills_mcp/1`, `remote_settings::handle_ui_frame`).
+    // Settings > Skills & MCP asks another machine for its own global skills (no thread), and
+    // Settings > Source Control for its own CLIs (no thread): those are settings frames
+    // (`ui_remote_settings.skills_mcp/1`, `ui_remote_settings.source_control/1`,
+    // `remote_settings::handle_ui_frame`).
     if matches!(
         frame,
         ClientFrame::RescanGlobalSkills {
+            thread_id: None,
+            ..
+        } | ClientFrame::ForgeProviders {
             thread_id: None,
             ..
         }

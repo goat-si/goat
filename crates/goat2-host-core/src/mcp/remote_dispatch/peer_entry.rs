@@ -30,6 +30,22 @@ pub(super) async fn handle_peer_rpc_ui_settings(
             false,
         );
     }
+    // Starting, cancelling or ending a GitHub sign-in here changes this machine's credential: the
+    // same trust as starting a thread here (provider sign-in, UiProviderFlow), on top of settings.
+    if matches!(
+        &*frame,
+        goat2_contracts::ClientFrame::ForgeGithubApp { action, .. }
+            if *action != goat2_contracts::ForgeGithubAppAction::Status
+    ) && !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads))
+    {
+        return PeerRpcResponse::err(
+            req_id,
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "Peer is not permitted to sign in to GitHub on this machine",
+            false,
+        );
+    }
     let reply = Box::pin(crate::ws::remote_settings::execute_peer_settings_frame(
         host,
         frame,

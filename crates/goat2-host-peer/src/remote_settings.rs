@@ -30,6 +30,11 @@ const ALLOWED_SETTINGS_TYPES: &[&str] = &[
     // Add or change an MCP server on the target (MESH_CAP_UI_REMOTE_MCP_EDIT): command, arguments,
     // URL and secret values the person typed, stored only in the target's secret store.
     "upsert_mcp_server",
+    // Settings > Source Control on the target (MESH_CAP_UI_REMOTE_SOURCE_CONTROL): its git and
+    // forge CLIs (no thread, no cwd) and its GitHub App device sign-in. The token stays there;
+    // only the user code and verification URL GitHub shows a person come back.
+    "forge_providers",
+    "forge_github_app",
 ];
 
 /// Closed deserializer for `PeerRpcBody::UiSettings`: accepts only the allowlisted settings and
@@ -74,6 +79,11 @@ pub fn skills_mcp_refusal(frame: &ClientFrame) -> Option<&'static str> {
         {
             Some("a remote skills rescan names no thread or folder")
         }
+        ClientFrame::ForgeProviders { thread_id, cwd, .. }
+            if thread_id.is_some() || cwd.is_some() =>
+        {
+            Some("a remote Source Control check names no thread or folder")
+        }
         _ => None,
     }
 }
@@ -101,7 +111,13 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::RemoveGlobalSkill { machine, .. }
         | ClientFrame::PatchMcpServer { machine, .. }
         | ClientFrame::RemoveMcpServer { machine, .. }
-        | ClientFrame::UpsertMcpServer { machine, .. } => machine.as_ref(),
+        | ClientFrame::UpsertMcpServer { machine, .. }
+        | ClientFrame::ForgeProviders {
+            machine,
+            thread_id: None,
+            ..
+        }
+        | ClientFrame::ForgeGithubApp { machine, .. } => machine.as_ref(),
         _ => None,
     }
 }
@@ -129,7 +145,13 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::RemoveGlobalSkill { machine, .. }
         | ClientFrame::PatchMcpServer { machine, .. }
         | ClientFrame::RemoveMcpServer { machine, .. }
-        | ClientFrame::UpsertMcpServer { machine, .. } => {
+        | ClientFrame::UpsertMcpServer { machine, .. }
+        | ClientFrame::ForgeProviders {
+            machine,
+            thread_id: None,
+            ..
+        }
+        | ClientFrame::ForgeGithubApp { machine, .. } => {
             *machine = None;
             true
         }
@@ -177,6 +199,15 @@ pub fn is_mcp_edit_frame(frame: &ClientFrame) -> bool {
     matches!(frame, ClientFrame::UpsertMcpServer { .. })
 }
 
+/// True for the Settings > Source Control frames that only a peer advertising
+/// [crate::peer::MESH_CAP_UI_REMOTE_SOURCE_CONTROL] accepts (older peers decode the allowlist closed).
+pub fn is_source_control_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::ForgeProviders { .. } | ClientFrame::ForgeGithubApp { .. }
+    )
+}
+
 /// True for settings or provider frames that mutate persisted state on the owning host
 /// (transport drop mid-flight must report `unknown_outcome`, and the receiving peer must finish
 /// its dedupe record even if the stream closes).
@@ -194,6 +225,10 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::PatchMcpServer { .. }
             | ClientFrame::RemoveMcpServer { .. }
             | ClientFrame::UpsertMcpServer { .. }
+    ) || matches!(
+        frame,
+        ClientFrame::ForgeGithubApp { action, .. }
+            if *action != goat2_contracts::ForgeGithubAppAction::Status
     )
 }
 
