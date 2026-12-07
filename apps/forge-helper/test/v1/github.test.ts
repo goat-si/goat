@@ -98,6 +98,32 @@ test("activity tails preserve truncation and reject repeated or incomplete pages
   assert.equal(await completeReviewThreadTails(truncated, async () => { throw Error("must not read"); }), truncated);
 });
 const credential = (value: string, account = "account"): CredentialSnapshot => ({ provider: "github", origin: "https://github.com", account, sourceFingerprint: "stable-fingerprint", value });
+test("viewed read rejects missing connections and missing continuation cursors", async () => {
+  for (const repository of [null, { pullRequest: null }, { pullRequest: { files: null } }, { pullRequest: { files: { pageInfo: { hasNextPage: true, endCursor: null }, nodes: [] } } }, { pullRequest: { files: { pageInfo: { hasNextPage: true, endCursor: "  " }, nodes: [] } } }]) {
+    const h = harness(() => ({ body: { data: { repository } } }));
+    try {
+      const adapter = await makeGitHubAdapter(h.runtime);
+      await assert.rejects(adapter.getPullRequestViewedFiles!(key, credential("fixture-token"), signal()));
+    } finally { await h.runtime.dispose(); }
+  }
+});
+test("GitHub viewed read pages with the admitted credential and reports the bounded tail", async () => {
+  let page = 0;
+  const h = harness((request) => {
+    assert.match(request.query, /PullRequestFilesViewed/);
+    page++;
+    return { body: { data: { repository: { pullRequest: { files: { pageInfo: { hasNextPage: true, endCursor: `cursor-${page}` }, nodes: [{ path: `src/${page}.ts`, viewerViewedState: page === 1 ? "DISMISSED" : "VIEWED" }] } } } } } };
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const result = await adapter.getPullRequestViewedFiles!(key, credential("fixture-token"), signal());
+    assert.equal(h.requests.length, 5);
+    assert.ok(h.requests.every((request) => request.authorization === "Bearer fixture-token"));
+    assert.equal(result.truncated, true);
+    assert.equal(result.files[0]?.state, "dismissed");
+    assert.equal(result.files[4]?.state, "viewed");
+  } finally { await h.runtime.dispose(); }
+});
 const node = (title = "Pull request 7") => ({
   number: 7, title, url: "https://github.com/acme/web/pull/7", state: "OPEN", isDraft: false,
   mergeable: "MERGEABLE", reviewDecision: null, additions: 12, deletions: 3, changedFiles: 2,
@@ -189,6 +215,81 @@ const response = (request: Incoming, title = "Pull request 7", extra: Record<str
   if (request.query.includes("PullRequestCore")) return { body: coreResponse({ title, state: "CLOSED", headRefOid: "", ...extra }) };
   throw new Error(`Unexpected request: ${request.query.slice(0, 60)}`);
 };
+
+test("detail reads closing issues separately and tolerates unsupported connections", async () => {
+  const issue = { number: 23, title: "Repair cache", state: "OPEN", url: "https://github.com/other/repo/issues/23", repository: { nameWithOwner: "other/repo" } };
+  for (const connection of [{ totalCount: 12, nodes: [issue] }, null, undefined, "unsupported"] as const) {
+    const h = harness((request) => request.query.includes("PullRequestClosingIssues")
+      ? connection === "unsupported" ? { body: { errors: [{ message: "unknown field" }] } } : { body: { data: { repository: { pullRequest: connection === undefined ? {} : { closingIssuesReferences: connection } } } } }
+      : response(request));
+    try {
+      const adapter = await makeGitHubAdapter(h.runtime);
+      const detail = await adapter.getPullRequestDetail(key, credential("synthetic"), signal());
+      assert.deepEqual(detail.closingIssues, connection && connection !== "unsupported" ? { totalCount: 12, issues: [{ number: 23, title: "Repair cache", state: "open", url: issue.url, repository: "other/repo" }] } : undefined);
+      assert.equal(h.requests.filter((r) => r.query.includes("PullRequestClosingIssues")).length, 1);
+    } finally { await h.runtime.dispose(); }
+  }
+});
+
+test("a stalled optional closing issues query is cancelled without losing detail", async () => {
+  const h = harness((request) => request.query.includes("PullRequestClosingIssues") ? "hang" : response(request));
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const waiters = new Map<number, (frame: any) => void>();
+    const server = createServer({
+      makeDriver: () => ({
+        getPullRequest: (input, abort, context) => adapter.getPullRequest(input, context.credential!, abort),
+        getPullRequestDetail: (input, abort, context) => adapter.getPullRequestDetail(input, context.credential!, abort),
+      }),
+      write: (line, done) => { const frame = JSON.parse(line); waiters.get(frame.id)?.(frame); done(); },
+      diagnostic: () => {}, exit: () => {},
+    });
+    const send = (id: number, method: string, params: unknown) => new Promise<any>((resolve) => {
+      waiters.set(id, resolve); server.handleLine(JSON.stringify({ id, method, params }));
+    });
+    try {
+      await send(1, "initialize", { protocol: 1, driver: "real" });
+      const deadline = AbortSignal.timeout(8000);
+      const timeout = new Promise<never>((_, reject) => deadline.addEventListener("abort", () => reject(new Error("detail deadline exceeded")), { once: true }));
+      const frame = await Promise.race([send(2, "pr.detail", { ...key, credential: credential("synthetic") }), timeout]);
+      assert.equal(frame.result.summary.title, "Pull request 7");
+      assert.equal(frame.result.closingIssues, undefined);
+    } finally { await server.close(); }
+    assert.equal(h.wasInterrupted(), true);
+    assert.equal(h.noReplay.at(-1), true);
+  } finally { await h.runtime.dispose(); }
+});
+
+test("closing issue query refuses redirects and validates and bounds payloads", async () => {
+  const issue = { number: 23, title: "x".repeat(300), state: "OPEN", url: "https://github.com/other/repo/issues/23", repository: { nameWithOwner: "other/repo" } };
+  for (const payload of [{ totalCount: 1, nodes: [issue] }, { totalCount: 11, nodes: Array(11).fill(issue) }, { totalCount: 0, nodes: [issue] }, { totalCount: 1, nodes: [{ ...issue, repository: { nameWithOwner: "../bad" } }] }, 307, 308] as const) {
+    const h = harness((request) => request.query.includes("PullRequestClosingIssues")
+      ? typeof payload === "number" ? { status: payload, headers: { location: "https://api.github.com/other" } } : { body: { data: { repository: { pullRequest: { closingIssuesReferences: payload } } } } }
+      : response(request));
+    try {
+      const adapter = await makeGitHubAdapter(h.runtime);
+      const detail = await adapter.getPullRequestDetail(key, credential("synthetic"), signal());
+      if (typeof payload !== "number" && payload.totalCount === 1 && payload.nodes[0]?.repository.nameWithOwner === "other/repo") {
+        assert.equal(detail.closingIssues?.issues[0]?.title, "x".repeat(255) + "…");
+      } else assert.equal(detail.closingIssues, undefined);
+      assert.equal(h.noReplay.at(-1), true);
+      assert.equal(h.requests.filter((r) => r.query.includes("PullRequestClosingIssues")).length, 1);
+    } finally { await h.runtime.dispose(); }
+  }
+});
+
+test("caller cancellation still cancels a stalled optional query", async () => {
+  const h = harness((request) => request.query.includes("PullRequestClosingIssues") ? "hang" : response(request));
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const controller = new AbortController();
+    const pending = adapter.getPullRequestDetail(key, credential("synthetic"), controller.signal);
+    await h.onStart;
+    controller.abort();
+    await assert.rejects(pending, { code: "cancelled" });
+    assert.equal(h.wasInterrupted(), true);
+  } finally { await h.runtime.dispose(); }
+});
 
 test("GitHub list uses the admitted credential and retains the scope on an empty page", async () => {
   const h = harness((request) => {
@@ -291,7 +392,7 @@ test("real driver normalizes summary and detail, including nullable author and h
     assert.equal(detail.summary.title, "Pull request 7"); assert.equal(detail.summary.author, undefined);
     assert.equal(detail.headSha, undefined); assert.equal(detail.body, ""); assert.deepEqual(detail.reviewers, []);
     assert.deepEqual(detail.mergeCapabilities, { merge: true, squash: false, rebase: true });
-    assert.deepEqual(h.requests.map((r) => r.authorization), ["Bearer synthetic-one", "Bearer synthetic-one"]);
+    assert.deepEqual(h.requests.map((r) => r.authorization), ["Bearer synthetic-one", "Bearer synthetic-one", "Bearer synthetic-one"]);
     assert.deepEqual(h.processes, [["gh", "config", "get", "http_unix_socket"]]);
   } finally { await h.runtime.dispose(); }
 });
@@ -532,7 +633,7 @@ test("concurrent detail reads and rotation remain isolated on the same PR", asyn
     assert.equal(a.summary.title, "Bearer synthetic-detail-a"); assert.equal(b.summary.title, "Bearer synthetic-detail-b");
     const rotated = await adapter.getPullRequestDetail(key, credential("synthetic-detail-c", "same"), signal());
     assert.equal(rotated.summary.title, "Bearer synthetic-detail-c");
-    assert.deepEqual(h.requests.map((r) => r.authorization).sort(), ["Bearer synthetic-detail-a", "Bearer synthetic-detail-b", "Bearer synthetic-detail-c"].sort());
+    assert.deepEqual(h.requests.map((r) => r.authorization).sort(), ["Bearer synthetic-detail-a", "Bearer synthetic-detail-a", "Bearer synthetic-detail-b", "Bearer synthetic-detail-b", "Bearer synthetic-detail-c", "Bearer synthetic-detail-c"].sort());
   } finally { await h.runtime.dispose(); }
 });
 

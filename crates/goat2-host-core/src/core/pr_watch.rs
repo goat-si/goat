@@ -1559,6 +1559,7 @@ mod tests {
         fn proto_detail() -> ProtoDetail {
             ProtoDetail {
                 merge_queue_removal: None,
+                closing_issues: None,
                 summary: detail("pending").summary,
                 body: Some(String::new()),
                 head_sha: Some("abc".into()),

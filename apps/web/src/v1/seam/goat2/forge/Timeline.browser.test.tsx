@@ -55,3 +55,11 @@ it("renders GitHub emoji and PR reference links in timeline Markdown", async () 
   await expect.element(page.getByText(/Thanks 🚀 see/)).toBeVisible();
   await expect.element(page.getByRole("link", { name: "#123" })).toHaveAttribute("href", "https://github.com/goat-si/goat/issues/123");
 });
+
+it("renders suggestions inside review threads", async () => {
+  const thread = activity.reviewThreads[0]!;
+  const suggestionActivity = { ...activity, reviewThreads: [{ ...thread, comments: [{ ...thread.comments[0]!, body: '```suggestion\nreplacement\n```' }] }] };
+  mount({ ...createTestForgePort({ enabled: true }), supportsPullRequestTimeline: () => true, getPullRequestTimeline: async () => suggestionActivity } as ReturnType<typeof createTestForgePort>);
+  await expect.element(page.getByText("Suggested change")).toBeVisible();
+  await expect.element(page.getByText("replacement")).toBeVisible();
+});

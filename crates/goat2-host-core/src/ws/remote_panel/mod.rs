@@ -132,6 +132,7 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::PullRequestLabelCandidates { .. }
         | ClientFrame::PullRequestCheckLog { .. }
         | ClientFrame::PullRequestTimeline { .. }
+        | ClientFrame::PullRequestViewedFiles { .. }
         | ClientFrame::PullRequestDiff { .. }
         | ClientFrame::PullRequestDiffFileContents { .. }
         | ClientFrame::PullRequestLinkedThreads { .. }
@@ -852,6 +853,7 @@ async fn execute_forge_panel(
         | ClientFrame::PullRequestLabelCandidates { .. }
         | ClientFrame::PullRequestCheckLog { .. }
         | ClientFrame::PullRequestTimeline { .. }
+        | ClientFrame::PullRequestViewedFiles { .. }
         | ClientFrame::PullRequestDiff { .. }
         | ClientFrame::PullRequestDiffFileContents { .. }
         | ClientFrame::PullRequestLinkedThreads { .. }
@@ -866,6 +868,7 @@ async fn execute_forge_panel(
                 | ClientFrame::PullRequestLabelCandidates { cwd, .. }
                 | ClientFrame::PullRequestCheckLog { cwd, .. }
                 | ClientFrame::PullRequestTimeline { cwd, .. }
+                | ClientFrame::PullRequestViewedFiles { cwd, .. }
                 | ClientFrame::PullRequestDiff { cwd, .. }
                 | ClientFrame::PullRequestDiffFileContents { cwd, .. }
                 | ClientFrame::PullRequestLinkedThreads { cwd, .. } => Some(cwd.as_str()),
@@ -888,6 +891,7 @@ async fn execute_forge_panel(
                     | ClientFrame::PullRequestLabelCandidates { cwd, .. }
                     | ClientFrame::PullRequestCheckLog { cwd, .. }
                     | ClientFrame::PullRequestTimeline { cwd, .. }
+                    | ClientFrame::PullRequestViewedFiles { cwd, .. }
                     | ClientFrame::PullRequestDiff { cwd, .. }
                     | ClientFrame::PullRequestDiffFileContents { cwd, .. }
                     | ClientFrame::PullRequestLinkedThreads { cwd, .. } => *cwd = canonical,

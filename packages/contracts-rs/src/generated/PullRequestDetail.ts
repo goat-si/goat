@@ -2,10 +2,11 @@
 import type { MergeCapabilities } from "./MergeCapabilities.ts";
 import type { PullRequestActor } from "./PullRequestActor.ts";
 import type { PullRequestCheck } from "./PullRequestCheck.ts";
+import type { PullRequestClosingIssues } from "./PullRequestClosingIssues.ts";
 import type { PullRequestMergeQueueRemoval } from "./PullRequestMergeQueueRemoval.ts";
 import type { PullRequestSummary } from "./PullRequestSummary.ts";
 
-export type PullRequestDetail = { summary: PullRequestSummary,
+export type PullRequestDetail = { closingIssues?: PullRequestClosingIssues, summary: PullRequestSummary,
 /**
  * Provider merge state; unknown future values are preserved.
  */

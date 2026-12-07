@@ -121,6 +121,59 @@
         }
       ]
     },
+    "PullRequestClosingIssue": {
+      "additionalProperties": false,
+      "properties": {
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "title",
+        "state",
+        "url",
+        "repository"
+      ],
+      "type": "object"
+    },
+    "PullRequestClosingIssues": {
+      "additionalProperties": false,
+      "properties": {
+        "issues": {
+          "items": {
+            "$ref": "#/$defs/PullRequestClosingIssue"
+          },
+          "type": "array"
+        },
+        "totalCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "totalCount",
+        "issues"
+      ],
+      "type": "object"
+    },
     "PullRequestMergeQueueRemoval": {
       "additionalProperties": false,
       "properties": {
@@ -350,6 +403,9 @@
         "$ref": "#/$defs/PullRequestCheck"
       },
       "type": "array"
+    },
+    "closingIssues": {
+      "$ref": "#/$defs/PullRequestClosingIssues"
     },
     "headSha": {
       "type": "string"

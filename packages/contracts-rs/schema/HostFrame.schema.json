@@ -2703,6 +2703,16 @@
         "pullRequestTimeline": {
           "$ref": "#/$defs/PullRequestActivity"
         },
+        "pullRequestViewedFiles": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestViewedFiles"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "purgedDeleteReceiptId": {
           "description": "Result of `purge_delete_receipt`: id of the permanently removed recovery receipt.",
           "type": "string"
@@ -14912,6 +14922,59 @@
         }
       ]
     },
+    "PullRequestClosingIssue": {
+      "additionalProperties": false,
+      "properties": {
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "title",
+        "state",
+        "url",
+        "repository"
+      ],
+      "type": "object"
+    },
+    "PullRequestClosingIssues": {
+      "additionalProperties": false,
+      "properties": {
+        "issues": {
+          "items": {
+            "$ref": "#/$defs/PullRequestClosingIssue"
+          },
+          "type": "array"
+        },
+        "totalCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "totalCount",
+        "issues"
+      ],
+      "type": "object"
+    },
     "PullRequestComment": {
       "additionalProperties": false,
       "properties": {
@@ -15048,6 +15111,9 @@
             "$ref": "#/$defs/PullRequestCheck"
           },
           "type": "array"
+        },
+        "closingIssues": {
+          "$ref": "#/$defs/PullRequestClosingIssues"
         },
         "headSha": {
           "type": "string"
@@ -15948,6 +16014,49 @@
         "url"
       ],
       "type": "object"
+    },
+    "PullRequestViewedFile": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/PullRequestViewedState"
+        }
+      },
+      "required": [
+        "path",
+        "state"
+      ],
+      "type": "object"
+    },
+    "PullRequestViewedFiles": {
+      "additionalProperties": false,
+      "properties": {
+        "files": {
+          "items": {
+            "$ref": "#/$defs/PullRequestViewedFile"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "files",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "PullRequestViewedState": {
+      "enum": [
+        "viewed",
+        "unviewed",
+        "dismissed"
+      ],
+      "type": "string"
     },
     "PullRequestViewerPermissions": {
       "properties": {

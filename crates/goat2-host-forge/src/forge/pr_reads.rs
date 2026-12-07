@@ -61,6 +61,21 @@ impl ForgeHost {
         };
         result.map_err(Into::into)
     }
+    pub async fn pull_request_viewed_files(
+        &self,
+        cwd: PathBuf,
+        reference: goat2_contracts::PullRequestRef,
+    ) -> Result<goat2_contracts::PullRequestViewedFiles, ForgeHostError> {
+        match self
+            .pr_read(cwd, reference, PrReadParams::ViewedFiles)
+            .await?
+        {
+            ForgeRead::ViewedFiles(value) => Ok(value),
+            _ => Err(ForgeHostError::Failed(
+                "unexpected forge viewed files response".into(),
+            )),
+        }
+    }
     pub async fn pull_request_timeline(
         &self,
         cwd: PathBuf,
