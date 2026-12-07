@@ -493,7 +493,11 @@ fn build_forwarded_input(
     }
     if method == "set_value" || method == "right_click" {
         forwarded.remove("target");
-        if method == "set_value" && !requests_foreground_delivery(args) {
+        // macOS `cua-driver` `set_value` declares `additionalProperties: false` without
+        // `delivery_mode`; Windows/Linux accept `delivery_mode` on `set_value`.
+        if method == "set_value"
+            && (cfg!(target_os = "macos") || !requests_foreground_delivery(args))
+        {
             forwarded.remove("delivery_mode");
         }
         forwarded.insert("pid".into(), json!(bound.pid));
@@ -532,10 +536,12 @@ pub fn apply_foreground_delivery(
     args: &Map<String, Value>,
     foreground_granted: bool,
 ) {
+    let set_value_supports_delivery = !cfg!(target_os = "macos");
     if foreground_granted
         && INPUT_METHODS.contains(&method)
         && method != "move_cursor"
-        && (forwarded.contains_key("delivery_mode") || method == "set_value")
+        && (forwarded.contains_key("delivery_mode")
+            || (method == "set_value" && set_value_supports_delivery))
         && args.get("send") != Some(&Value::Bool(true))
         && requests_foreground_delivery(args)
     {
@@ -1094,7 +1100,9 @@ mod settle_planning_tests {
         assert!(!plain_sv.contains_key("target"));
         assert!(!plain_sv.contains_key("delivery_mode"));
 
-        // set_value with foreground: true preserves delivery_mode: "foreground" once granted (DF-207)
+        // set_value with foreground: true preserves delivery_mode: "foreground" on platforms whose
+        // cua-driver schema accepts it (Windows/Linux), and omits it on macOS where set_value has
+        // additionalProperties: false without delivery_mode (DF-207 / B4).
         let fg_args = json!({"value": "hello", "foreground": true});
         let mut fg_sv = build_forwarded_input(
             "set_value",
@@ -1104,7 +1112,14 @@ mod settle_planning_tests {
             None,
         );
         apply_foreground_delivery("set_value", &mut fg_sv, fg_args.as_object().unwrap(), true);
-        assert_eq!(fg_sv["delivery_mode"], "foreground");
+        if cfg!(target_os = "macos") {
+            assert!(
+                !fg_sv.contains_key("delivery_mode"),
+                "macOS set_value schema rejects delivery_mode: {fg_sv:?}"
+            );
+        } else {
+            assert_eq!(fg_sv["delivery_mode"], "foreground");
+        }
     }
 
     #[test]
