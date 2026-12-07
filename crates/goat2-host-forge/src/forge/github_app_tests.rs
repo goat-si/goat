@@ -252,6 +252,7 @@ impl Harness {
             if status.state != ForgeGithubAppState::Pending {
                 return status;
             }
+            // discipline-allow: test-fixed-sleep bounded poll (10 s max) until the host-side flow reports an end state; no fixed wait is relied on.
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("sign-in did not settle");
@@ -619,6 +620,7 @@ async fn cancel_and_sign_out_end_a_pending_flow_before_it_can_store() {
         host.last_result.unwrap().outcome,
         ForgeGithubAppOutcome::Cancelled
     );
+    // discipline-allow: test-fixed-sleep negative window only: the deterministic commit fence is proven in a_stale_flow_never_overwrites_a_newer_session.
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(h.store.app_records().unwrap().is_empty());
 
@@ -631,6 +633,7 @@ async fn cancel_and_sign_out_end_a_pending_flow_before_it_can_store() {
         .handle(ForgeGithubAppAction::SignOut, Some(HOST))
         .await
         .unwrap();
+    // discipline-allow: test-fixed-sleep negative window only: the deterministic commit fence is proven in a_stale_flow_never_overwrites_a_newer_session.
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(h.store.app_records().unwrap().is_empty());
     assert_eq!(h.host_status().state, ForgeGithubAppState::SignedOut);
@@ -881,6 +884,7 @@ async fn background_refresher_keeps_the_plain_source_fresh() {
         if h.stored_token().await.ok().as_deref() == Some(ACCESS_2) {
             return;
         }
+        // discipline-allow: test-fixed-sleep bounded poll (10 s max) until the refresher has rotated the record.
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("the refresher did not rotate the token");

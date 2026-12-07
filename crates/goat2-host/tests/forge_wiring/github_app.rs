@@ -197,6 +197,7 @@ async fn github_app_sign_in_serves_reads_and_signs_out() {
             signed_in = reply;
             break;
         }
+        // discipline-allow: test-fixed-sleep bounded poll (200 x 50 ms) until the host-side flow reports signedIn.
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let row = &signed_in["value"]["forgeGithubApp"]["hosts"][0];
