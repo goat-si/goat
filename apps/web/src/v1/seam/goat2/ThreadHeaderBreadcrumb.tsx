@@ -16,8 +16,10 @@ export function ThreadHeaderBreadcrumb({ project, title, parent, launchedBy, onO
   const effectiveParent = parent ?? (launchedBy?.threadId ? { threadId: launchedBy.threadId, title: launchedBy.title ?? launchedBy.threadTitle ?? "Parent thread" } : null);
   return (
     <V1Boundary data-thread-header="" style={{ display: "flex", flex: "1 1 0%", minWidth: 0 }}>
-      <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
-        <WorkspaceBreadcrumb ariaLabel="Thread breadcrumb" className="flex-1 overflow-clip [overflow-clip-margin:2px]">
+      {/* UX audit R12: with no room for text (a narrow window) the breadcrumb hides as a whole; otherwise the project and
+          title shrink to nothing and only the "/" between them stays, a stray mark after the logo. */}
+      <div className="@container/thread-header flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
+        <WorkspaceBreadcrumb ariaLabel="Thread breadcrumb" className="flex-1 overflow-clip [overflow-clip-margin:2px] @max-[4rem]/thread-header:hidden">
           {project ? (
             <>
               <WorkspaceBreadcrumbItem className="max-w-1/2 shrink">
