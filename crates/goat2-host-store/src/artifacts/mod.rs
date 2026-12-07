@@ -15,14 +15,14 @@
 //! client yet (P1-B adds the `artifact.*` tools).
 
 mod blobs;
+#[cfg(test)]
+mod crash_tests;
 mod diff;
 mod disk;
 mod recovery;
 mod sqlite;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod crash_tests;
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -1464,7 +1464,7 @@ fn hash_in_use(
     .map_err(sql)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // reason: one INSERT's columns, all from transaction B's locals
 fn insert_version(
     tx: &Transaction<'_>,
     artifact_id: &ArtifactId,
