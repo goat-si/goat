@@ -787,6 +787,8 @@ async fn the_receiver_refuses_a_fence_it_cannot_confirm_before_anything_runs() {
             caller_thread_title: None,
             launched_by: None,
             bot_work_kind: None,
+            grant: None,
+            attachments: Vec::new(),
         },
         brain_fence: brain,
     };
@@ -934,6 +936,8 @@ async fn a_receiver_write_after_its_confirmation_ran_out_creates_nothing() {
         caller_thread_title: None,
         launched_by: None,
         bot_work_kind: None,
+        grant: None,
+        attachments: Vec::new(),
     };
     let from_sender = Peer {
         node_id: SENDER.into(),

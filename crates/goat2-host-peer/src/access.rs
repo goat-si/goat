@@ -404,6 +404,9 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         // Agent-origin remote dispatch operations.
         PeerRpcBody::LaunchThread { .. }
         | PeerRpcBody::SendThread { .. }
+        | PeerRpcBody::AgentAttachmentPrepare { .. }
+        | PeerRpcBody::AgentAttachmentOffer { .. }
+        | PeerRpcBody::AgentAttachmentChunk { .. }
         | PeerRpcBody::ReadThread { .. }
         | PeerRpcBody::ReadThreadOptions { .. }
         | PeerRpcBody::ListThreads { .. }

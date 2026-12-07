@@ -2240,6 +2240,8 @@ fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBody) -> bool
         // so the transfer it belongs to ends with its PUT, never left waiting for its idle timeout
         // by a stream that closed under it.
         | PeerRpcBody::UiAttachmentChunk { .. }
+        // An agent's chunk, likewise (lane AT).
+        | PeerRpcBody::AgentAttachmentChunk { .. }
         // Holds this machine's admission until OpenCodex ends: never cut by a closing stream.
         | PeerRpcBody::OpencodexChildSync { .. } => true,
         PeerRpcBody::UiThreadPanel { frame } => super::remote_panel::is_mutating_panel_frame(frame),
@@ -2249,6 +2251,8 @@ fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBody) -> bool
         PeerRpcBody::UiNewThreadOptions {}
         | PeerRpcBody::UiListRefs { .. }
         | PeerRpcBody::UiAttachmentOffer { .. }
+        | PeerRpcBody::AgentAttachmentPrepare { .. }
+        | PeerRpcBody::AgentAttachmentOffer { .. }
         | PeerRpcBody::UiAssetOpen { .. }
         | PeerRpcBody::UiAssetRead { .. }
         | PeerRpcBody::LaunchThread { .. }

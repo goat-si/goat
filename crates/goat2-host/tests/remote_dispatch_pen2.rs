@@ -9,6 +9,8 @@
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
+#[path = "remote_dispatch_pen2/agent_attachments.rs"]
+mod agent_attachments;
 #[path = "remote_dispatch_pen2/bot_remote_lanes.rs"]
 mod bot_remote_lanes;
 #[path = "remote_dispatch_pen2/delegation_delivery.rs"]
@@ -2413,6 +2415,8 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
             caller_thread_title: None,
             launched_by: None,
             bot_work_kind: None,
+            grant: None,
+            attachments: Vec::new(),
         },
     };
     let wire_json = serde_json::to_value(&wire_req).unwrap();
@@ -2769,6 +2773,8 @@ async fn remote_launch_carries_caller_title_and_never_trusts_spoofed_launched_by
                 run_id: None,
             }),
             bot_work_kind: None,
+            grant: None,
+            attachments: Vec::new(),
         },
     };
     let resp = peer_b.host.handle_peer_rpc(&auth_peer, req).await;
@@ -5408,6 +5414,8 @@ async fn a_remote_launch_cwd_with_tilde_runs_in_the_receiving_hosts_home() {
             caller_thread_title: None,
             launched_by: None,
             bot_work_kind: None,
+            grant: None,
+            attachments: Vec::new(),
         },
     };
     let resp = peer_b
