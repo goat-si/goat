@@ -1,0 +1,502 @@
+//! CLI login resolution with a fake gh (no network, no real environment, keychain or gh config).
+
+use super::*;
+
+const FAKE_GH: &str = r#"#!/bin/sh
+dir="$(dirname "$0")"
+echo "$*" >> "$dir/calls.log"
+case "$1 $2" in
+  "auth token")
+    if [ -f "$dir/hang" ]; then echo $$ > "$dir/hang.pid"; exec sleep 600; fi
+    if [ -n "$GH_TOKEN$GITHUB_TOKEN$GH_ENTERPRISE_TOKEN$GITHUB_ENTERPRISE_TOKEN" ]; then echo "LEAK" >> "$dir/calls.log"; fi
+    if [ -f "$dir/token-$4" ]; then cat "$dir/token-$4"; exit 0; fi
+    echo "no oauth token found for $4" >&2; exit 1;;
+  "api --hostname")
+    case "$3" in
+      github.com|*.ghe.com) tok="$GH_TOKEN";;
+      *) tok="$GH_ENTERPRISE_TOKEN"; [ "$GH_HOST" = "$3" ] || tok="";;
+    esac
+    if [ -z "$tok" ] && [ -f "$GH_CONFIG_DIR/stored-login" ]; then cat "$GH_CONFIG_DIR/stored-login"; exit 0; fi
+    if [ -f "$dir/offline" ]; then echo "error connecting to $3" >&2; exit 1; fi
+    case "$tok" in
+      tok-alice*) echo alice;;
+      tok-bob*) echo bob;;
+      *) echo "HTTP 401: Bad credentials (https://$3/user)" >&2; exit 1;;
+    esac;;
+esac
+"#;
+
+struct Fake {
+    dir: tempfile::TempDir,
+}
+
+impl Fake {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let gh = dir.path().join("bin");
+        std::fs::create_dir(&gh).unwrap();
+        let program = gh.join("gh");
+        std::fs::write(&program, FAKE_GH).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        Self { dir }
+    }
+    fn bin(&self) -> PathBuf {
+        self.dir.path().join("bin")
+    }
+    fn login(&self, host: &str, token: &str) {
+        std::fs::write(
+            self.bin().join(format!("token-{host}")),
+            format!("{token}\n"),
+        )
+        .unwrap();
+    }
+    fn calls(&self) -> String {
+        std::fs::read_to_string(self.bin().join("calls.log")).unwrap_or_default()
+    }
+    fn env(&self, extra: &[(&str, &str)]) -> HashMap<String, OsString> {
+        let mut env = HashMap::from([
+            ("PATH".to_owned(), OsString::from("/usr/bin:/bin")),
+            ("HOME".to_owned(), self.dir.path().as_os_str().to_owned()),
+        ]);
+        for (key, value) in extra {
+            env.insert((*key).to_owned(), (*value).into());
+        }
+        env
+    }
+    /// gh named explicitly.
+    fn credentials(&self, extra: &[(&str, &str)]) -> Arc<CliCredentials> {
+        CliCredentials::new(CliCredentialConfig {
+            gh_program: Some(self.bin().join("gh")),
+            env: Some(self.env(extra)),
+            search_dirs: Some(Vec::new()),
+            timeout: None,
+        })
+    }
+}
+
+fn account(snapshot: &CredentialSnapshot) -> &str {
+    snapshot.identity().account().unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn gh_login_gives_a_github_snapshot_with_the_verified_account() {
+    let fake = Fake::new();
+    fake.login("github.com", "tok-alice-1");
+    let snapshot = fake.credentials(&[]).resolve("GitHub.com").await.unwrap();
+    assert_eq!(snapshot.identity().provider(), "github");
+    assert_eq!(snapshot.identity().origin(), "https://github.com");
+    assert_eq!(account(&snapshot), "alice");
+    assert_eq!(snapshot.value().unwrap().expose(), "tok-alice-1");
+    assert!(!format!("{snapshot:?}").contains("tok-alice"));
+    let calls = fake.calls();
+    assert!(
+        calls.contains("auth token --hostname github.com"),
+        "{calls}"
+    );
+    assert!(
+        !calls.contains("LEAK"),
+        "gh auth token saw a token variable"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn gh_token_env_wins_over_the_gh_login_for_github_com() {
+    let fake = Fake::new();
+    fake.login("github.com", "tok-alice-1");
+    let snapshot = fake
+        .credentials(&[("GH_TOKEN", "tok-bob-env")])
+        .resolve("github.com")
+        .await
+        .unwrap();
+    assert_eq!(account(&snapshot), "bob");
+    assert!(!fake.calls().contains("auth token"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn github_com_token_never_goes_to_another_host() {
+    let fake = Fake::new();
+    let creds = fake.credentials(&[("GH_TOKEN", "tok-bob-env"), ("GITHUB_TOKEN", "tok-bob-2")]);
+    for host in [
+        "git.acme.example",
+        "evil.ghe.com",
+        "github.com.evil.example",
+    ] {
+        let problem = creds.resolve(host).await.unwrap_err();
+        assert_eq!(
+            problem,
+            CliCredentialProblem::NotSignedIn {
+                host: host.to_owned()
+            }
+        );
+        assert!(!problem.message().contains("tok-"));
+    }
+    let calls = fake.calls();
+    assert!(
+        !calls.contains("api"),
+        "no token was sent anywhere: {calls}"
+    );
+    assert!(!calls.contains("LEAK"), "{calls}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn enterprise_env_token_only_for_the_gh_host_it_names() {
+    let fake = Fake::new();
+    let creds = fake.credentials(&[
+        ("GH_HOST", "Git.Acme.Example"),
+        ("GH_ENTERPRISE_TOKEN", "tok-alice-ghe"),
+    ]);
+    let snapshot = creds.resolve("git.acme.example").await.unwrap();
+    assert_eq!(snapshot.identity().origin(), "https://git.acme.example");
+    assert_eq!(account(&snapshot), "alice");
+    assert_eq!(
+        creds.resolve("other.acme.example").await.unwrap_err(),
+        CliCredentialProblem::NotSignedIn {
+            host: "other.acme.example".into()
+        }
+    );
+    assert_eq!(
+        creds.resolve("github.com").await.unwrap_err(),
+        CliCredentialProblem::NotSignedIn {
+            host: "github.com".into()
+        }
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn enterprise_gh_login_is_used_for_its_own_host() {
+    let fake = Fake::new();
+    fake.login("git.acme.example", "tok-bob-ghe");
+    let snapshot = fake
+        .credentials(&[])
+        .resolve("git.acme.example")
+        .await
+        .unwrap();
+    assert_eq!(account(&snapshot), "bob");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn not_signed_in_says_what_to_run_and_retry_works_after_login() {
+    let fake = Fake::new();
+    let creds = fake.credentials(&[]);
+    let problem = creds.resolve("github.com").await.unwrap_err();
+    assert_eq!(
+        problem,
+        CliCredentialProblem::NotSignedIn {
+            host: "github.com".into()
+        }
+    );
+    assert!(
+        problem
+            .message()
+            .contains("gh auth login --hostname github.com")
+    );
+    fake.login("github.com", "tok-alice-1");
+    assert_eq!(
+        account(&creds.resolve("github.com").await.unwrap()),
+        "alice"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn missing_gh_is_reported_with_the_install_hint() {
+    let fake = Fake::new();
+    let creds = CliCredentials::new(CliCredentialConfig {
+        gh_program: None,
+        env: Some(fake.env(&[
+            ("GH_TOKEN", "tok-alice-env"),
+            ("PATH", "/nonexistent-goat-test"),
+        ])),
+        search_dirs: Some(Vec::new()),
+        timeout: None,
+    });
+    let problem = creds.resolve("github.com").await.unwrap_err();
+    assert_eq!(
+        problem,
+        CliCredentialProblem::GhMissing {
+            host: "github.com".into()
+        }
+    );
+    assert!(problem.message().contains("https://cli.github.com"));
+    assert!(!problem.message().contains("tok-"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn gh_outside_path_is_found_in_an_install_folder() {
+    let fake = Fake::new();
+    fake.login("github.com", "tok-alice-1");
+    // launchd's PATH: gh is not on it.
+    let creds = CliCredentials::new(CliCredentialConfig {
+        gh_program: None,
+        env: Some(fake.env(&[("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")])),
+        search_dirs: Some(vec![PathBuf::from("/nonexistent-goat-test"), fake.bin()]),
+        timeout: None,
+    });
+    assert_eq!(
+        account(&creds.resolve("github.com").await.unwrap()),
+        "alice"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_rejected_token_and_an_unreachable_host_are_told_apart() {
+    let fake = Fake::new();
+    fake.login("github.com", "tok-nobody");
+    let creds = fake.credentials(&[]);
+    let problem = creds.resolve("github.com").await.unwrap_err();
+    assert_eq!(
+        problem,
+        CliCredentialProblem::Rejected {
+            host: "github.com".into()
+        }
+    );
+    assert!(problem.message().contains("gh auth refresh"));
+    fake.login("github.com", "tok-alice-2");
+    std::fs::write(fake.bin().join("offline"), "").unwrap();
+    assert_eq!(
+        creds.resolve("github.com").await.unwrap_err(),
+        CliCredentialProblem::Unreachable {
+            host: "github.com".into()
+        }
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn invalid_hosts_never_reach_gh() {
+    let fake = Fake::new();
+    let creds = fake.credentials(&[("GH_TOKEN", "tok-alice-env")]);
+    for host in [
+        "",
+        "github.com/x",
+        "-oProxyCommand=x",
+        "a b",
+        "user@github.com",
+        "github.com:0",
+        "github.com:99999",
+        "..",
+        "git..hub.com",
+        "github.com:",
+    ] {
+        assert_eq!(
+            creds.resolve(host).await.unwrap_err(),
+            CliCredentialProblem::InvalidHost,
+            "{host}"
+        );
+    }
+    assert_eq!(fake.calls(), "");
+    assert_eq!(
+        normalize_host("GitHub.com:8443").as_deref(),
+        Some("github.com:8443")
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn every_snapshot_reads_the_login_again_and_sees_an_account_switch() {
+    let fake = Fake::new();
+    fake.login("github.com", "tok-alice-1");
+    let creds = fake.credentials(&[]);
+    let source = creds.source("github.com");
+    let first = source.snapshot().await.unwrap();
+    let again = source.snapshot().await.unwrap();
+    assert_eq!(first.identity(), again.identity());
+    let calls = fake.calls();
+    assert_eq!(calls.matches("auth token").count(), 2, "{calls}");
+    assert_eq!(
+        calls.matches("api --hostname").count(),
+        1,
+        "account is looked up once per token: {calls}"
+    );
+    // gh auth switch: the next snapshot carries the other account and token.
+    fake.login("github.com", "tok-bob-1");
+    let switched = source.snapshot().await.unwrap();
+    assert_ne!(switched.identity(), first.identity());
+    assert_eq!(account(&switched), "bob");
+    // gh auth logout: the source stops answering.
+    std::fs::remove_file(fake.bin().join("token-github.com")).unwrap();
+    assert_eq!(
+        source.snapshot().await.unwrap_err(),
+        CredentialError::Unavailable
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ghe_com_login_is_checked_with_gh_token_and_never_a_stored_login() {
+    let fake = Fake::new();
+    let stored = fake.dir.path().join("gh-config");
+    std::fs::create_dir(&stored).unwrap();
+    // Another account gh has stored: the account check must never fall back to it.
+    std::fs::write(stored.join("stored-login"), "mallory\n").unwrap();
+    let creds = fake.credentials(&[("GH_CONFIG_DIR", stored.to_str().unwrap())]);
+    fake.login("tenant.ghe.com", "tok-alice-ghe");
+    let snapshot = creds.resolve("tenant.ghe.com").await.unwrap();
+    assert_eq!(account(&snapshot), "alice");
+    fake.login("tenant.ghe.com", "tok-nobody");
+    assert_eq!(
+        creds.resolve("tenant.ghe.com").await.unwrap_err(),
+        CliCredentialProblem::Rejected {
+            host: "tenant.ghe.com".into()
+        }
+    );
+    fake.login("git.acme.example", "tok-nobody");
+    assert_eq!(
+        creds.resolve("git.acme.example").await.unwrap_err(),
+        CliCredentialProblem::Rejected {
+            host: "git.acme.example".into()
+        }
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cancelled_read_kills_its_gh_and_the_next_read_sees_the_current_login() {
+    let fake = Fake::new();
+    fake.login("github.com", "tok-alice-1");
+    std::fs::write(fake.bin().join("hang"), "").unwrap();
+    let creds = fake.credentials(&[]);
+    let task = tokio::spawn({
+        let creds = creds.clone();
+        async move { creds.resolve("github.com").await }
+    });
+    // Wait (bounded) until the fake gh proves it started before cancelling the read.
+    let pid_file = fake.bin().join("hang.pid");
+    let mut pid = None;
+    for _ in 0..200 {
+        if let Some(value) = std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|text| text.trim().parse::<i32>().ok())
+        {
+            pid = Some(value);
+            break;
+        }
+        // discipline-allow: test-fixed-sleep bounded poll interval, not a fixed wait before a read
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let pid = pid.expect("fake gh started");
+    task.abort();
+    let _ = task.await;
+    let mut gone = false;
+    for _ in 0..200 {
+        // SAFETY: signal 0 only checks whether the pid still exists.
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            gone = true;
+            break;
+        }
+        // discipline-allow: test-fixed-sleep bounded poll interval, not a fixed wait before a read
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(gone, "the cancelled read left its gh child running");
+    std::fs::remove_file(fake.bin().join("hang")).unwrap();
+    fake.login("github.com", "tok-bob-1");
+    assert_eq!(account(&creds.resolve("github.com").await.unwrap()), "bob");
+}
+
+#[test]
+fn config_debug_shows_no_values() {
+    let config = CliCredentialConfig {
+        gh_program: None,
+        env: Some(HashMap::from([(
+            "GH_TOKEN".to_owned(),
+            OsString::from("tok-canary-7f3e"),
+        )])),
+        search_dirs: None,
+        timeout: None,
+    };
+    let text = format!("{config:?}");
+    assert!(text.contains("GH_TOKEN"));
+    assert!(!text.contains("tok-canary"), "{text}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_gh_that_overruns_its_deadline_is_killed_and_reported() {
+    let fake = Fake::new();
+    fake.login("github.com", "tok-alice-1");
+    std::fs::write(fake.bin().join("hang"), "").unwrap();
+    let creds = CliCredentials::new(CliCredentialConfig {
+        gh_program: Some(fake.bin().join("gh")),
+        env: Some(fake.env(&[])),
+        search_dirs: Some(Vec::new()),
+        timeout: Some(Duration::from_millis(500)),
+    });
+    // The run's own deadline ends it; the outer bound only keeps a regression from hanging the suite.
+    let problem = tokio::time::timeout(Duration::from_secs(20), creds.resolve("github.com"))
+        .await
+        .expect("resolve returned after the gh deadline")
+        .unwrap_err();
+    assert_eq!(
+        problem,
+        CliCredentialProblem::Failed {
+            host: "github.com".into()
+        }
+    );
+    // Under load the deadline can pass before the fake writes its pid; then there is nothing to
+    // check. When it did start, it must be gone.
+    if let Some(pid) = std::fs::read_to_string(fake.bin().join("hang.pid"))
+        .ok()
+        .and_then(|text| text.trim().parse::<i32>().ok())
+    {
+        // SAFETY: signal 0 only checks whether the pid still exists.
+        assert_ne!(
+            unsafe { libc::kill(pid, 0) },
+            0,
+            "the overrunning gh is still running"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_gh_that_overruns_its_deadline_is_killed_and_reported_on_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = dir.path().join("gh.cmd");
+    // Signals it started, then hangs with its pipes open.
+    std::fs::write(
+        &gh,
+        "@echo off\r\necho started> \"%~dp0started\"\r\nping -n 600 127.0.0.1\r\n",
+    )
+    .unwrap();
+    let creds = CliCredentials::new(CliCredentialConfig {
+        gh_program: Some(gh),
+        env: Some(HashMap::from([
+            (
+                "SystemRoot".to_owned(),
+                std::env::var_os("SystemRoot").unwrap_or_default(),
+            ),
+            (
+                "PATH".to_owned(),
+                std::env::var_os("PATH").unwrap_or_default(),
+            ),
+        ])),
+        search_dirs: Some(Vec::new()),
+        timeout: Some(Duration::from_millis(1500)),
+    });
+    let problem = tokio::time::timeout(Duration::from_secs(30), creds.resolve("github.com"))
+        .await
+        .expect("resolve returned after the gh deadline")
+        .unwrap_err();
+    assert!(
+        dir.path().join("started").exists(),
+        "the fake gh never started"
+    );
+    assert_eq!(
+        problem,
+        CliCredentialProblem::Failed {
+            host: "github.com".into()
+        }
+    );
+}

@@ -29,6 +29,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::{broadcast, watch};
 
+use super::cli_credentials::{CliCredentialConfig, CliCredentialProblem, CliCredentials};
 use super::credentials::{CredentialSource, CredentialStore};
 use super::git_actions::isolated_fetch::{UpstreamFetchCoordinator, UpstreamRefreshOutcome};
 use super::git_actions::text_generation::GitTextGenerator;
@@ -398,6 +399,9 @@ pub struct ForgeHostConfig {
     pub text_generator: Option<Arc<dyn GitTextGenerator>>,
     pub poll: ForgePollCadence,
     pub git: Git,
+    /// The user's GitHub CLI / GH_TOKEN login, used when the store has no credential for a host.
+    /// Production (`ForgeHost::open` without a config) always reads it; test configs opt in here.
+    pub cli_credentials: Option<CliCredentialConfig>,
 }
 
 impl std::fmt::Debug for ForgeHostConfig {
@@ -409,6 +413,7 @@ impl std::fmt::Debug for ForgeHostConfig {
             .field("credential_source", &self.credential_source.is_some())
             .field("text_generator", &self.text_generator.is_some())
             .field("poll", &self.poll)
+            .field("cli_credentials", &self.cli_credentials.is_some())
             .finish()
     }
 }
@@ -471,6 +476,19 @@ impl From<GitActionError> for ForgeHostError {
             GitActionError::Unavailable(msg) => Self::Unavailable(msg),
             GitActionError::GitFailed(msg) | GitActionError::ForgeFailed(msg) => Self::Failed(msg),
         }
+    }
+}
+
+/// Why no credential source could be resolved: a host-side error, or the CLI login's own reason
+/// (kept typed so the PR list can map it to a precise forge error).
+enum SourceFailure {
+    Host(ForgeHostError),
+    Cli(CliCredentialProblem),
+}
+
+impl From<ForgeHostError> for SourceFailure {
+    fn from(value: ForgeHostError) -> Self {
+        Self::Host(value)
     }
 }
 
@@ -642,6 +660,7 @@ pub struct ForgeHost {
     helper: Option<Arc<HelperBackend>>,
     credentials: Option<Arc<CredentialStore>>,
     credential_source: Option<Arc<dyn CredentialSource>>,
+    cli_credentials: Option<Arc<CliCredentials>>,
     secret_reader: Option<Arc<dyn ReferenceReader>>,
     pr_driver: Arc<dyn ForgePrDriver>,
     has_explicit_pr_driver: bool,
@@ -685,6 +704,12 @@ impl ForgeHost {
         let allow_env_helper = config.is_none();
         let cfg = config.unwrap_or_default();
         let credentials = CredentialStore::open(data_dir.join("forge-credentials")).ok();
+        let cli_credentials = if allow_env_helper {
+            Some(CliCredentialConfig::default())
+        } else {
+            cfg.cli_credentials.clone()
+        }
+        .map(CliCredentials::new);
         let (service, helper) = match (cfg.service, cfg.helper) {
             (Some(svc), helper) => (Some(svc), helper),
             (None, Some(helper)) => (
@@ -722,6 +747,7 @@ impl ForgeHost {
             helper,
             credentials,
             credential_source: cfg.credential_source,
+            cli_credentials,
             secret_reader,
             pr_driver,
             has_explicit_pr_driver,
@@ -993,42 +1019,67 @@ impl ForgeHost {
         self.repo_lock(key)
     }
 
-    /// Resolve a credential source for a scoped `ForgeService` request.
-    fn resolve_credential_source(
+    /// Resolve a credential source for a scoped `ForgeService` request: the stored credential for
+    /// the host, else the user's GitHub login (GH_TOKEN / `gh auth token`, cli_credentials.rs).
+    async fn resolve_credential_source(
         &self,
         host: Option<&str>,
     ) -> Result<(Arc<dyn CredentialSource>, Option<String>), ForgeHostError> {
+        self.resolve_credential_source_typed(host)
+            .await
+            .map_err(|failure| match failure {
+                SourceFailure::Host(error) => error,
+                SourceFailure::Cli(problem) => ForgeHostError::Unavailable(problem.message()),
+            })
+    }
+
+    async fn resolve_credential_source_typed(
+        &self,
+        host: Option<&str>,
+    ) -> Result<(Arc<dyn CredentialSource>, Option<String>), SourceFailure> {
         if let Some(src) = &self.credential_source {
             return Ok((src.clone(), host.map(str::to_owned)));
         }
-        let Some(store) = &self.credentials else {
-            return Err(ForgeHostError::Unavailable(
-                "forge credential store is unavailable".to_owned(),
-            ));
-        };
+        let store = self.credentials.as_ref();
         if let Some(host) = host {
-            let origin = format!("https://{}", host.to_ascii_lowercase());
-            let id = store
-                .find_for_origin(&origin)
-                .map_err(|_| {
+            if let Some(store) = store {
+                let origin = format!("https://{}", host.to_ascii_lowercase());
+                if let Some(id) = store.find_for_origin(&origin).map_err(|_| {
                     ForgeHostError::Unavailable("forge credential unavailable".to_owned())
-                })?
-                .ok_or_else(|| {
-                    ForgeHostError::Unavailable(
-                        "No forge credential is configured for this host.".to_owned(),
-                    )
-                })?;
+                })? {
+                    return Ok((
+                        Arc::new(store.source(id, self.secret_reader.clone())),
+                        Some(host.to_owned()),
+                    ));
+                }
+            }
             return Ok((
-                Arc::new(store.source(id, self.secret_reader.clone())),
+                self.cli_credential_source(host).await?,
                 Some(host.to_owned()),
             ));
         }
-        let (id, origin) = store
-            .find_any()
-            .map_err(|_| ForgeHostError::Unavailable("forge credential unavailable".to_owned()))?
-            .ok_or_else(|| {
-                ForgeHostError::Unavailable("No forge credential is configured.".to_owned())
-            })?;
+        let stored = match store {
+            Some(store) => store.find_any().map_err(|_| {
+                ForgeHostError::Unavailable("forge credential unavailable".to_owned())
+            })?,
+            None => None,
+        };
+        let Some((id, origin)) = stored else {
+            // No stored credential: the GitHub login on this host, if there is one.
+            return match self.cli_credential_source("github.com").await {
+                Ok(source) => Ok((source, Some("github.com".to_owned()))),
+                Err(_) => Err(ForgeHostError::Unavailable(
+                    "No forge credential is configured.".to_owned(),
+                )
+                .into()),
+            };
+        };
+        let Some(store) = store else {
+            return Err(ForgeHostError::Unavailable(
+                "forge credential store is unavailable".to_owned(),
+            )
+            .into());
+        };
         let authority = url::Url::parse(&origin).ok().and_then(|u| {
             let h = u.host_str()?.to_owned();
             Some(match u.port() {
@@ -1040,6 +1091,22 @@ impl ForgeHost {
             Arc::new(store.source(id, self.secret_reader.clone())),
             authority,
         ))
+    }
+
+    /// The user's CLI login for `host`. One snapshot is read first only to report a missing login
+    /// with what to run; the returned source reads the login again for every snapshot.
+    async fn cli_credential_source(
+        &self,
+        host: &str,
+    ) -> Result<Arc<dyn CredentialSource>, SourceFailure> {
+        let Some(cli) = &self.cli_credentials else {
+            return Err(ForgeHostError::Unavailable(
+                "No forge credential is configured for this host.".to_owned(),
+            )
+            .into());
+        };
+        cli.resolve(host).await.map_err(SourceFailure::Cli)?;
+        Ok(Arc::new(cli.source(host)))
     }
 
     /// Atomically mutate and persist `thread-prs.json` before committing to in-memory state so a
@@ -2338,7 +2405,7 @@ impl ForgeHost {
         };
         let target_cwd = cwd.unwrap_or_else(|| self.data_dir.clone());
         let read = if service.is_scoped() {
-            let (source, authority) = match self.resolve_credential_source(None) {
+            let (source, authority) = match self.resolve_credential_source(None).await {
                 Ok(source) => source,
                 Err(ForgeHostError::Unavailable(message))
                     if message == "No forge credential is configured." =>
@@ -2485,17 +2552,28 @@ impl ForgeHost {
             _ => return Err(ForgeError::BadRequest),
         };
         let service = self.service.as_ref().ok_or(ForgeError::Unavailable)?;
-        let source: Arc<dyn CredentialSource> = if let Some(source) = &self.credential_source {
-            source.clone()
-        } else {
-            let store = self.credentials.as_ref().ok_or(ForgeError::Unavailable)?;
-            let origin = format!("https://{}", host.to_ascii_lowercase());
-            let id = store
-                .find_for_origin(&origin)
-                .map_err(|_| ForgeError::Unavailable)?
-                .ok_or(ForgeError::Unauthenticated)?;
-            Arc::new(store.source(id, self.secret_reader.clone()))
-        };
+        let (source, _) = self
+            .resolve_credential_source_typed(Some(&host))
+            .await
+            .map_err(|error| match error {
+                SourceFailure::Host(ForgeHostError::Unavailable(message))
+                    if message == "forge credential unavailable"
+                        || message == "forge credential store is unavailable" =>
+                {
+                    ForgeError::Unavailable
+                }
+                SourceFailure::Host(_) => ForgeError::Unauthenticated,
+                SourceFailure::Cli(CliCredentialProblem::InvalidHost) => ForgeError::BadRequest,
+                SourceFailure::Cli(
+                    CliCredentialProblem::GhMissing { .. }
+                    | CliCredentialProblem::NotSignedIn { .. }
+                    | CliCredentialProblem::Rejected { .. },
+                ) => ForgeError::Unauthenticated,
+                SourceFailure::Cli(CliCredentialProblem::Unreachable { .. }) => {
+                    ForgeError::Transport
+                }
+                SourceFailure::Cli(CliCredentialProblem::Failed { .. }) => ForgeError::Unavailable,
+            })?;
         let request = PullRequestListRef {
             cwd,
             host,
@@ -2544,7 +2622,7 @@ impl ForgeHost {
         };
         let operation = ForgeOperation::PullRequestActivity;
         let read = if service.is_scoped() {
-            let (source, _) = self.resolve_credential_source(Some(&request.host))?;
+            let (source, _) = self.resolve_credential_source(Some(&request.host)).await?;
             service
                 .read_fresh_scoped(
                     request,
@@ -2592,7 +2670,7 @@ impl ForgeHost {
             number: pr.number,
         };
         if service.is_scoped() {
-            let (source, _) = self.resolve_credential_source(Some(&request.host))?;
+            let (source, _) = self.resolve_credential_source(Some(&request.host)).await?;
             let operation = if include_detail {
                 ForgeOperation::PullRequestDetail
             } else {
@@ -2646,7 +2724,7 @@ impl ForgeHost {
                     Err(err) => return Err(err.into()),
                 }
             } else {
-                let lease = self.open_pr_surface(request)?;
+                let lease = self.open_pr_surface(request).await?;
                 lease.read_detail().await?
             };
             let summary = detail.summary.clone();
@@ -2843,7 +2921,7 @@ impl ForgeHost {
 
     /// Open a visibility lease on `request` for `subscribe_pull_request` (handles both scoped
     /// production `ForgeService` and fake test `ForgeService` without panicking).
-    pub fn open_pr_surface(
+    pub async fn open_pr_surface(
         &self,
         request: PullRequestRef,
     ) -> Result<PrSurfaceLease, ForgeHostError> {
@@ -2853,7 +2931,7 @@ impl ForgeHost {
             ));
         };
         let surface_id = if service.is_scoped() {
-            let (source, _) = self.resolve_credential_source(Some(&request.host))?;
+            let (source, _) = self.resolve_credential_source(Some(&request.host)).await?;
             service.open_scoped_surface(
                 request.clone(),
                 ExecutionContext {

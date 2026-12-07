@@ -3618,6 +3618,7 @@ async fn remote_watch_thread_pull_request_forwards_to_owner() {
         pr_driver: None,
         text_generator: None,
         credential_source: None,
+        cli_credentials: None,
         poll: ForgePollCadence {
             open_interval: Duration::from_secs(600),
             checks_pending_interval: Duration::from_secs(600),
