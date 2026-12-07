@@ -17,14 +17,18 @@ const handleNewThread: NewThreadHandler = async (projectRef) => {
   const port = currentPalettePort();
   const alias = consumeCreatedProjectAlias(projectRef.projectId);
   if (alias !== null) {
+    // Lane RP: a project added on the New chat's other machine stays on that machine (its environment is its node id),
+    // and its latest open thread is one of that machine's cards.
+    const remote = projectRef.environmentId !== GOAT2_ENVIRONMENT_ID ? projectRef.environmentId : null;
     if (!alias.created && port !== null) {
-      const latest = latestOpenThreadOf(port.cards(), alias.project.id);
+      const cards = remote === null ? port.cards() : Object.fromEntries(Object.entries(port.cards()).filter(([, card]) => card.machine?.nodeId === remote));
+      const latest = latestOpenThreadOf(cards, alias.project.id);
       if (latest !== null) {
         port.openThread(latest.id);
         return;
       }
     }
-    targetNewThread(scopeProjectRef(GOAT2_ENVIRONMENT_ID, ProjectId.make(alias.project.id)));
+    targetNewThread(scopeProjectRef(remote ?? GOAT2_ENVIRONMENT_ID, ProjectId.make(alias.project.id)));
     port?.openNewThread();
     return;
   }

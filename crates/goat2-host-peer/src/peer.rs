@@ -97,6 +97,12 @@ pub const MESH_CAP_UI_REMOTE_BROWSER_PREVIEW: &str = "ui_remote_panels.browser_p
 /// `live_view_input` over an active `/mesh/panel_stream` live-view subscription, with RAII
 /// disconnect/revocation release.
 pub const MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL: &str = "ui_remote_panels.live_view_control/1";
+/// Peer takes a person's Add project from another machine's UI (lane RP, owner P0 2026-12-07):
+/// `browse_directory`, `open_project_folder` and `create_project` as `PeerRpcBody::UiProjects` on
+/// `/mesh/rpc`, run on this machine's own folders and projects. Needs [PeerCapability::ControlThreads].
+/// Older peers decode `PeerRpcBody` with `deny_unknown_fields`, so it is sent only to a peer that
+/// advertises this; the sender answers `remote_outdated` otherwise.
+pub const MESH_CAP_UI_REMOTE_ADD_PROJECT: &str = "ui_remote_panels.add_project/1";
 pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_SYNC;
 /// Capability advertised only when a live remote-update transport executor is configured.
 pub const MESH_CAP_REMOTE_UPDATE: &str = "remote_update/1";
@@ -144,7 +150,7 @@ pub const MESH_CAP_REMOTE_WAIT_REPLY: &str = "remote_dispatch.wait_reply/1";
 /// brain lease of the sending machine. Older peers decode the request with `deny_unknown_fields`,
 /// so the Pool's main bot dispatches a write only to a peer that advertises this.
 pub const MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE: &str = "remote_dispatch.brain_fence/1";
-pub const MESH_CAPABILITIES: [&str; 47 + cfg!(unix) as usize] = [
+pub const MESH_CAPABILITIES: [&str; 48 + cfg!(unix) as usize] = [
     "cards",
     "host_status",
     "usage",
@@ -183,6 +189,7 @@ pub const MESH_CAPABILITIES: [&str; 47 + cfg!(unix) as usize] = [
     MESH_CAP_UI_REMOTE_PREVIEW,
     MESH_CAP_UI_REMOTE_BROWSER_PREVIEW,
     MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL,
+    MESH_CAP_UI_REMOTE_ADD_PROJECT,
     MESH_CAP_MEMORY_SYNC,
     MESH_CAP_MUX,
     MESH_CAP_SEARCH_THREADS,

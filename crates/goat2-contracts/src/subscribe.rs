@@ -1272,6 +1272,16 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "Vec<crate::project_ops::ClosedProjectScript>")]
         scripts: Option<Vec<crate::ProjectScript>>,
+        /// Another machine of this fleet does the add (lane RP, mesh capability
+        /// `ui_remote_panels.add_project/1`); absent or this machine: this host. Phones never send it.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Change a project (project settings; C5-15). The fields of [crate::ProjectUpdateInput] (v1
     /// `project.update`, tools.ts:108, `ProjectUpdatePayload` project.ts:203-222) laid flat and decoded by
@@ -1393,6 +1403,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         workspace_root: crate::ProjectText,
+        /// Another machine of this fleet does the add (lane RP, mesh capability
+        /// `ui_remote_panels.add_project/1`); absent or this machine: this host. Phones never send it.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Subscribe to whole live host pressure, disk and admission snapshots on subscribe and change.
     /// This feed is never stored; unsubscribe ends it. A queued thread in waitingThreadIds shows
@@ -3851,6 +3871,16 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "String", length(min = 1, max = 512), regex(pattern = r"\S"))]
         cwd: Option<String>,
+        /// Another machine of this fleet does the add (lane RP, mesh capability
+        /// `ui_remote_panels.add_project/1`); absent or this machine: this host. Phones never send it.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Read a file of a workspace (lane P3-F; v1 `projects.readFile`, `ProjectReadFileInput`
     /// project.ts:454-460 @ 916b5ccc1b2). `relativePath` is relative to `cwd`, or an absolute host
@@ -7606,6 +7636,12 @@ pub struct MachineNewThreadOptions {
     pub providers: Vec<ServerProviderEntry>,
     /// Projects whose folders are inside a Git working tree.
     pub worktree_project_ids: Vec<crate::ProjectId>,
+    /// The machine takes a person's Add project (browse, open or create a folder) from another
+    /// machine (lane RP). Set by the host that asked, from the machine's own
+    /// `ui_remote_panels.add_project/1` in its hello; omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub add_project: bool,
 }
 
 /// Outcome of `stop_held_turn` (GOAT 1 `OrchestrationV2StopHeldTurnResult.outcome`).
@@ -11036,9 +11072,10 @@ closed_frame!(closed_memory_turn_receipt, (String, String, ThreadId, String, Opt
     #[serde(deserialize_with = "client_frame_id")] turn_id: String,
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.turn_id, r.machine));
-closed_frame!(closed_open_project_folder, (String, String, crate::ProjectText), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, workspace_root: crate::ProjectText
-}, |r: Raw| (r.req_id, r.client_request_id, r.workspace_root));
+closed_frame!(closed_open_project_folder, (String, String, crate::ProjectText, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, workspace_root: crate::ProjectText,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.workspace_root, r.machine));
 
 /// A JSON object that refuses a repeated key, as a struct decoder does.
 struct UniqueObject(serde_json::Map<String, serde_json::Value>);
@@ -11075,6 +11112,19 @@ where
     D: serde::Deserializer<'de>,
     T: serde::de::DeserializeOwned,
 {
+    keyed_project_input_on(d, false)
+        .map(|(req_id, client_request_id, input, _)| (req_id, client_request_id, input))
+}
+
+/// [keyed_project_input] that also takes an optional closed `machine` out of the frame (lane RP).
+fn keyed_project_input_on<'de, D, T>(
+    d: D,
+    allow_machine: bool,
+) -> Result<(String, String, T, Option<crate::MachineRef>), D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
     fn invalid<E: serde::de::Error>() -> E {
         E::custom("invalid client frame")
     }
@@ -11087,8 +11137,12 @@ where
     let UniqueObject(mut map) = UniqueObject::deserialize(d).map_err(|_| invalid())?;
     let req_id = take_id(&mut map, "reqId")?;
     let client_request_id = take_id(&mut map, "clientRequestId")?;
+    let machine = match allow_machine.then(|| map.remove("machine")).flatten() {
+        Some(value) => Some(closed_machine_ref(value).map_err(|_| invalid())?),
+        None => None,
+    };
     let input = T::deserialize(serde_json::Value::Object(map)).map_err(|_| invalid())?;
-    Ok((req_id, client_request_id, input))
+    Ok((req_id, client_request_id, input, machine))
 }
 
 type CreateProjectFields = (
@@ -11099,12 +11153,13 @@ type CreateProjectFields = (
     Option<bool>,
     Option<ModelSelection>,
     Option<Vec<crate::ProjectScript>>,
+    Option<crate::MachineRef>,
 );
 fn closed_create_project<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<CreateProjectFields, D::Error> {
-    let (req_id, client_request_id, input): (_, _, crate::ProjectCreateInput) =
-        keyed_project_input(d)?;
+    let (req_id, client_request_id, input, machine): (_, _, crate::ProjectCreateInput, _) =
+        keyed_project_input_on(d, true)?;
     Ok((
         req_id,
         client_request_id,
@@ -11113,6 +11168,7 @@ fn closed_create_project<'de, D: serde::Deserializer<'de>>(
         input.create_workspace_root_if_missing,
         input.default_model_selection,
         input.scripts,
+        machine,
     ))
 }
 
@@ -12526,10 +12582,17 @@ fn browse_path(raw: String) -> Option<String> {
         .then(|| trimmed.to_owned())
 }
 
+type BrowseDirectoryFields = (
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<crate::MachineRef>,
+);
 /// `browse_directory` is closed; both paths are trimmed and bounded (no value is echoed on refusal).
 fn closed_browse_directory<'de, D: serde::Deserializer<'de>>(
     d: D,
-) -> Result<(String, String, String, Option<String>), D::Error> {
+) -> Result<BrowseDirectoryFields, D::Error> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Raw {
@@ -12540,6 +12603,8 @@ fn closed_browse_directory<'de, D: serde::Deserializer<'de>>(
         partial_path: String,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         cwd: Option<String>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
     }
     let invalid = || serde::de::Error::custom("invalid client frame");
     let r = Raw::deserialize(d).map_err(|_| invalid())?;
@@ -12548,7 +12613,7 @@ fn closed_browse_directory<'de, D: serde::Deserializer<'de>>(
         Some(cwd) => Some(browse_path(cwd).ok_or_else(invalid)?),
         None => None,
     };
-    Ok((r.req_id, r.client_request_id, partial_path, cwd))
+    Ok((r.req_id, r.client_request_id, partial_path, cwd, r.machine))
 }
 
 closed_frame!(closed_workspace_list_entries, (String, String, String, String, Option<ThreadId>, Option<crate::MachineRef>), {

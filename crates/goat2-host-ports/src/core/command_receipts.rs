@@ -728,7 +728,8 @@ mod tests {
             workspace_root: None,
             create_workspace_root_if_missing: None,
             default_model_selection: None,
-            scripts: None
+            scripts: None,
+            machine: None,
         }));
         let (req_id, client_request_id, thread_id) = common();
         assert!(is_durable_receipt_command(&Command::StopThread {

@@ -913,8 +913,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
 
   const commandPalette = (
     <V1CommandPalette
-      browse={async (partialPath, cwd) => {
-        const r = await client.command({ type: "browse_directory", partialPath, ...(cwd ? { cwd } : {}) });
+      browse={async (partialPath, cwd, machine) => {
+        const r = await client.command({ type: "browse_directory", partialPath, ...(cwd ? { cwd } : {}), ...(machine ? { machine } : {}) });
         return (r.ok ? r.value?.directoryBrowse : undefined) ?? { error: r.error ?? { message: webT("app.hostRefused") } };
       }}
       cloneProject={async (input) => {
@@ -927,7 +927,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         const action = result.value?.projectCloneAction;
         return result.ok && action ? { ok: true, applied: action.applied } : { ok: false, error: result.error?.message ?? "Clone cancellation failed." };
       }}
-      openProjectFolder={(workspaceRoot, options) => openPaletteProject(client, workspaceRoot, options)}
+      openProjectFolder={(workspaceRoot, options, machine) => openPaletteProject(client, workspaceRoot, options, machine)}
       cards={() => shortcutStateRef.current.cards}
       openThread={(threadId) => setUi({ mode: "threads", threadId })}
       openNewThread={() => setUi({ mode: "threads", threadId: null })}

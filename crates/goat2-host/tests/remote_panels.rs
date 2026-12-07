@@ -2451,6 +2451,7 @@ async fn n7_threadless_remote_list_refs_routes_over_real_ui_ws() {
             create_workspace_root_if_missing: None,
             default_model_selection: None,
             scripts: None,
+            machine: None,
         })
         .await
         .unwrap();
@@ -2992,6 +2993,7 @@ async fn peer_linked_pr_read_only_discloses_authorized_thread() {
                     create_workspace_root_if_missing: None,
                     default_model_selection: None,
                     scripts: None,
+                    machine: None,
                 })
                 .await
                 .unwrap()

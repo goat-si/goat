@@ -2246,6 +2246,10 @@ fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBody) -> bool
         PeerRpcBody::UiSettings { frame } => {
             goat2_host_peer::remote_settings::is_mutating_settings_frame(frame)
         }
+        // Lane RP: a peer's open or create of a project finishes even if the stream closes.
+        PeerRpcBody::UiProjects { frame } => {
+            goat2_host_peer::remote_projects::is_mutating_projects_frame(frame)
+        }
         PeerRpcBody::UiNewThreadOptions {}
         | PeerRpcBody::UiListRefs { .. }
         | PeerRpcBody::UiAttachmentOffer { .. }

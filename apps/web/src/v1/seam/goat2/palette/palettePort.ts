@@ -1,6 +1,6 @@
 // GOAT 2 seam (G20): Host port connecting lifted GOAT 1 CommandPalette (@916b5ccc1b2) to live GOAT 2 host state.
 // Follows the same install/subscribe pattern as providerPort.ts and inbox/source.ts.
-import type { DirectoryBrowse, Project, ThreadCard, ProjectCloneSnapshot, SourceControlCloneProtocol } from "@goat2/contracts-rs";
+import type { DirectoryBrowse, MachineRef, Project, ThreadCard, ProjectCloneSnapshot, SourceControlCloneProtocol } from "@goat2/contracts-rs";
 import { useSyncExternalStore } from "react";
 import type { HostThreadSearcher } from "./search.ts";
 
@@ -15,13 +15,17 @@ export interface PaletteBotEntry {
 export interface PaletteHostPort {
   readonly cloneProject?: (input: { remoteUrl: string; destinationPath: string; title?: string; protocol?: SourceControlCloneProtocol }) => Promise<{ readonly ok: true; readonly cloneId: string; readonly snapshot: ProjectCloneSnapshot } | { readonly ok: false; readonly reason?: string; readonly error: string }>;
   readonly cancelProjectClone?: (cloneId: string) => Promise<{ readonly ok: true; readonly applied: boolean } | { readonly ok: false; readonly error: string }>;
+  /** `machine`: browse another machine's folders (lane RP, Add project on the New chat's Run on machine). */
   readonly browse: (
     partialPath: string,
     cwd?: string,
+    machine?: MachineRef,
   ) => Promise<DirectoryBrowse | { readonly error: { readonly code?: string; readonly reason?: string; readonly message: string } }>;
+  /** `machine`: open or create the folder as a project of another machine (lane RP). */
   readonly openProjectFolder: (
     workspaceRoot: string,
     options?: { readonly createIfMissing: boolean; readonly title: string },
+    machine?: MachineRef,
   ) => Promise<{ readonly project: Project; readonly created: boolean } | { readonly error: string }>;
   readonly cards: () => Readonly<Record<string, ThreadCard>>;
   readonly openThread: (threadId: string) => void;
