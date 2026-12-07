@@ -56,3 +56,6 @@ All-target clippy for contracts, host-forge, host-peer, host-ports, host-ws, hos
 and `cargo check -p goat2-host-core -p goat2-host --tests`, passed on the rebased code.
 NOT RUN: the complete host-core, host-peer, host-ports and host-ws test suites on this slice;
 the focused peer handshake, WebSocket handler and helper transport tests passed as described.
+Rebased onto integration commit `aeaafb29b5`; the combined generated contract was regenerated
+and its six-test gate passed. The earlier complete gates above were on `71ff7ddfb2`.
+NOT RUN: post-rebase full Rust and web gates; these are queued for the refreshed stack.
