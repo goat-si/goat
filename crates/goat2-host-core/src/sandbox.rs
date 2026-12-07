@@ -582,7 +582,7 @@ pub fn resolve_launcher_binary(configured: Option<&Path>) -> Result<PathBuf, Hos
     }
 
     if let Some(path_var) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_var) {
+        for dir in goat2_engine_api::path_env::executable_folders(&path_var) {
             let candidate = dir.join(bin_name);
             if candidate.is_file() {
                 return Ok(candidate);

@@ -904,10 +904,11 @@ fn resolve_git(
     } else {
         "/bin:/usr/bin"
     };
-    let found = std::env::split_paths(&path_var.unwrap_or_else(|| default.into()))
-        .filter_map(|dir| std::path::absolute(dir.join(program)).ok())
-        .filter(|path| std::fs::metadata(path).is_ok_and(|m| m.is_file()))
-        .collect::<Vec<_>>();
+    let found =
+        goat2_engine_api::path_env::executable_folders(&path_var.unwrap_or_else(|| default.into()))
+            .filter_map(|dir| std::path::absolute(dir.join(program)).ok())
+            .filter(|path| std::fs::metadata(path).is_ok_and(|m| m.is_file()))
+            .collect::<Vec<_>>();
     if found.is_empty() {
         return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
     }

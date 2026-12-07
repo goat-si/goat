@@ -1,6 +1,6 @@
 # lane F (goat2_ui): thread composer footer controls (gap G5; DECISIONS bd393b0 slice 3)
 apps/web/src/components/chat/ComposerAttachAction.tsx
-apps/web/src/components/chat/ComposerFooterControls.tsx
+adapted:apps/web/src/components/chat/ComposerFooterControls.tsx 2b07470e626084627073c05ab6bae6b949a6199f613e4972dd015aaea2602127  # GOAT 2 UX audit: neutral approval and composer primary controls
 apps/web/src/components/chat/runtimeModeConfig.ts
 adapted:apps/web/src/components/chat/ComposerSurface.tsx 49755bfd152b4f89fc12be41b34d3e75fce772242d5ec7b1d8e1eb68b9563225  # GOAT 2 desktop redesign adaptation; attached-banner card handoff and drawer inset
 # composer status banners (goat2_composer_status_banners): GOAT 1 attached banner stack, activity banners & tasks drawer

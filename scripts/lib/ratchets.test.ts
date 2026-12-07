@@ -3,7 +3,15 @@ import assert from 'node:assert/strict';
 import { analyzeRustSource, analyzePlaceholderSource } from './ratchets.ts';
 import { SPAWN_GUARD_ALLOWLIST } from './spawn-guard-allowlist.ts';
 import { windowsSpawnFindings } from './ratchet-windows-spawns.ts';
-import { windowsReadonlySyncFindings } from './ratchet-windows-sync.ts';
+import { windowsReadonlySyncFindings, windowsSplitPathsFindings } from './ratchet-windows-sync.ts';
+
+test('Windows split_paths ratchet sends PATH splits through path_env', () => {
+  const check = (file: string, source: string) => windowsSplitPathsFindings(file, source).map(x => x.line);
+  assert.deepEqual(check('crates/a/src/lib.rs', 'fn a(p: &OsStr) { for d in std::env::split_paths(p) {} }\nfn b(p: &OsStr) { goat2_engine_api::path_env::split_paths(p); }\n#[cfg(unix)]\nfn c(p: &OsStr) { std::env::split_paths(p); }\n// std::env::split_paths in a comment\nfn d(p: Option<&str>) { p.map(std::env::split_paths); }'), [1, 6]);
+  assert.deepEqual(check('crates/goat2-engine-api/src/path_env.rs', 'fn s(p: &OsStr) { std::env::split_paths(p); }'), []);
+  assert.deepEqual(check('crates/a/src/lib.rs', 'use std::env;\nfn a(p: &OsStr) { env::split_paths(p); }\nuse std::env::{self, split_paths};\nfn b(p: &OsStr) { crate::path_env::split_paths(p); goat2_engine_api::path_env::split_paths(p); }'), [2, 3]);
+  assert.deepEqual(check('crates/a/tests/it.rs', 'fn s(p: &OsStr) { std::env::split_paths(p); }'), []);
+});
 
 test('Windows read-only sync ratchet flags folder syncs outside Unix-only code', () => {
   const check = (file: string, source: string) => windowsReadonlySyncFindings(file, source).map(x => x.line);

@@ -553,7 +553,7 @@ pub fn prune_old_tool_versions(data_dir: &Path, kind: DeviceToolKind) {
 #[cfg(not(windows))]
 pub fn find_command_on_path(name: &str) -> Option<PathBuf> {
     if let Some(path_var) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_var) {
+        for dir in goat2_engine_api::path_env::split_paths(&path_var) {
             let candidate = dir.join(name);
             if is_executable_file(&candidate) {
                 return Some(candidate);
@@ -624,7 +624,7 @@ fn windows_command_on_path(
             .collect(),
     };
     let path = path?.to_string_lossy().into_owned();
-    for entry in split_windows_path(&path) {
+    for entry in goat2_engine_api::path_env::split_windows(&path) {
         let dir = entry.trim();
         let bytes = dir.as_bytes();
         let drive_absolute = bytes.len() >= 3
@@ -643,22 +643,6 @@ fn windows_command_on_path(
         }
     }
     None
-}
-
-/// PATH split the way Windows reads it: `;` separates entries except inside double quotes, and the
-/// quotes themselves are dropped (`"C:\a;b";C:\c` is `C:\a;b` and `C:\c`).
-#[cfg(any(windows, test))]
-fn split_windows_path(path: &str) -> Vec<String> {
-    let mut entries = vec![String::new()];
-    let mut quoted = false;
-    for c in path.chars() {
-        match c {
-            '"' => quoted = !quoted,
-            ';' if !quoted => entries.push(String::new()),
-            _ => entries.last_mut().expect("never empty").push(c),
-        }
-    }
-    entries
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -946,6 +930,18 @@ mod tests {
         assert_eq!(
             windows_command_on_path("node", Some(path), None, &is_file),
             Some(PathBuf::from(r"C:\a;b\node.exe"))
+        );
+    }
+
+    /// A hand-edited PATH with an unmatched quote hides nothing after it: Windows' own process
+    /// search does not read quotes (fuck-powershell path-unmatched-quote-swallows, WA-7).
+    #[test]
+    fn windows_lookup_survives_an_unmatched_quote() {
+        let is_file = files(&[r"C:\nodejs\node.exe"]);
+        let path = std::ffi::OsStr::new(r#"C:\x;"C:\broken;C:\nodejs"#);
+        assert_eq!(
+            windows_command_on_path("node", Some(path), None, &is_file),
+            Some(PathBuf::from(r"C:\nodejs\node.exe"))
         );
     }
 

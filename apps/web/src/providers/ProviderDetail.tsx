@@ -82,7 +82,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
   const cancelInstall = () => act.run("install-cancel", () => call("providerInstall.cancel", { instanceId: e.instanceId, operationId: e.install?.operationId ?? "" }));
 
   return (
-    <div data-provider-detail={e.instanceId} style={{ display: "flex", flexDirection: "column", maxWidth: 720, paddingBlock: 28, paddingInline: 32, width: "100%", boxSizing: "border-box" }}>
+    <div data-provider-detail={e.instanceId} data-settings-ld-pad="" style={{ display: "flex", flexDirection: "column", maxWidth: 720, paddingBlock: 28, paddingInline: 32, width: "100%", boxSizing: "border-box" }}>
       <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 12, paddingBottom: 6 }}>
         <Logo icon={iconOf(e)} tile={36} />
         <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
@@ -92,7 +92,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
             <span data-provider-state="" style={text(12, MUTED)}>{headerLine(e, now, locale)}</span>
           </div>
         </div>
-        <div style={{ alignItems: "center", display: "flex", flexShrink: 0, gap: 8 }}>
+        <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8 }}>
           <span style={text(12, MUTED)}>{e.enabled ? tr("providers.detail.on") : tr("providers.state.off")}</span>
           <Toggle on={e.enabled} label={tr("providers.detail.toggleAria", { name: t.name })} disabled={act.busy === "toggle" || removing} onChange={(on) => void setEnabled(on)} />
           <Button actionId="check" disabled={act.busy !== null} onClick={() => void refresh()}>
@@ -389,7 +389,7 @@ function AccountSection({ e, onAddAccount }: { e: ServerProviderEntry; onAddAcco
       {body}
       <ErrorLine error={act.error} />
       {onAddAccount ? (
-        <div style={{ alignItems: "center", display: "flex", gap: 8, paddingTop: 4 }}>
+        <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8, paddingTop: 4 }}>
           {SEPARATE_ACCOUNT_DRIVERS.has(e.driver) ? (
             <>
               <LinkButton onClick={onAddAccount}><Plus /><span style={text(13, INK, 500)}>{tr("providers.auth.addAccount")}</span></LinkButton>
