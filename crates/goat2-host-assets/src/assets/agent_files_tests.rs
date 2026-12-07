@@ -1,0 +1,287 @@
+use super::*;
+use std::fs;
+
+fn policy_none() -> impl Fn(&Path) -> bool {
+    |_p: &Path| false
+}
+
+fn hold(paths: &[(&Path, RootKind)]) -> Roots {
+    let raw = policy_none();
+    let policy = BoundaryPolicy {
+        home: None,
+        data_dirs: &[],
+        managed_worktrees: &[],
+        is_raw_tmp: &raw,
+    };
+    let candidates: Vec<_> = paths
+        .iter()
+        .map(|(p, k)| RootCandidate {
+            path: p.to_path_buf(),
+            kind: k.clone(),
+        })
+        .collect();
+    Roots::hold(&candidates, &policy)
+}
+
+fn s(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+#[test]
+fn strip_verbatim_drops_prefixes_only() {
+    assert_eq!(strip_verbatim(r"\\?\C:\work\a.png"), r"C:\work\a.png");
+    assert_eq!(strip_verbatim(r"\\?\UNC\srv\share\a"), r"\\srv\share\a");
+    assert_eq!(strip_verbatim(r"\\?\Volume{x}\a"), r"\\?\Volume{x}\a");
+    assert_eq!(strip_verbatim("/Users/a/b"), "/Users/a/b");
+    assert_eq!(display_name(r"\\?\C:\work\shot.png"), "shot.png");
+    assert_eq!(display_name("/a/b/log.txt"), "log.txt");
+}
+
+#[test]
+fn secret_rules() {
+    for p in [
+        "/w/.env",
+        "/w/app/.env.local",
+        "/w/.ssh/config",
+        "/w/x/.git/config",
+        "/w/.config/gh/hosts.yml",
+        "/w/id_ed25519",
+        "/w/id_rsa.pub",
+        "/w/certs/server.pem",
+        "/w/a.KEY",
+        "/w/.netrc",
+        "/w/Library/Keychains/login.keychain-db",
+        "/w/.npmrc",
+    ] {
+        assert!(is_secret_path(Path::new(p)), "{p} should be secret");
+    }
+    for p in [
+        "/w/.env.example",
+        "/w/shot.png",
+        "/w/logs/build.log",
+        "/w/.config/other/x",
+        "/w/environment.txt",
+        "/w/keys.txt",
+    ] {
+        assert!(!is_secret_path(Path::new(p)), "{p} should be allowed");
+    }
+}
+
+#[test]
+fn workspace_roots_that_are_too_broad_or_secret_are_dropped() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let ws = home.join("project");
+    let ssh = home.join(".ssh");
+    let data = home.join(".goat2");
+    let worktree = data.join("worktrees").join("p").join("wt");
+    for d in [&ws, &ssh, &worktree, &data.join("threads")] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let home_real = fs::canonicalize(&home).unwrap();
+    let data_real = fs::canonicalize(&data).unwrap();
+    let wt_real = data_real.join("worktrees");
+    let tmp_marker = fs::canonicalize(&ws).unwrap();
+    let is_tmp = move |p: &Path| p == tmp_marker.as_path();
+    let policy = BoundaryPolicy {
+        home: Some(&home_real),
+        data_dirs: std::slice::from_ref(&data_real),
+        managed_worktrees: std::slice::from_ref(&wt_real),
+        is_raw_tmp: &is_tmp,
+    };
+    let held = |p: &Path| {
+        !Roots::hold(
+            &[RootCandidate {
+                path: p.to_path_buf(),
+                kind: RootKind::Workspace,
+            }],
+            &policy,
+        )
+        .is_empty()
+    };
+    assert!(!held(&home), "home itself");
+    assert!(!held(temp.path()), "an ancestor of home");
+    assert!(!held(Path::new("/")), "filesystem root");
+    assert!(!held(&ssh), "credential store");
+    assert!(!held(&data.join("threads")), "GOAT data dir");
+    assert!(!held(&ws), "raw temp (marked by the test)");
+    assert!(held(&worktree), "managed worktree inside the data dir");
+}
+
+#[test]
+fn owned_roots_must_stay_inside_their_parent() {
+    let temp = tempfile::tempdir().unwrap();
+    let threads = temp.path().join("threads");
+    let blobs = threads.join("t1").join("blobs");
+    fs::create_dir_all(&blobs).unwrap();
+    let outside = temp.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let ok = hold(&[(
+        &blobs,
+        RootKind::Owned {
+            parent: threads.clone(),
+        },
+    )]);
+    assert!(!ok.is_empty());
+    #[cfg(unix)]
+    {
+        // blobs/ swapped for a link to a folder outside the threads folder: dropped.
+        let artifacts = threads.join("t1").join("artifacts");
+        std::os::unix::fs::symlink(&outside, &artifacts).unwrap();
+        let swapped = hold(&[(
+            &artifacts,
+            RootKind::Owned {
+                parent: threads.clone(),
+            },
+        )]);
+        assert!(swapped.is_empty());
+    }
+}
+
+#[test]
+fn admits_a_png_as_an_image_with_its_digest() {
+    let temp = tempfile::tempdir().unwrap();
+    let ws = temp.path().join("ws");
+    fs::create_dir_all(ws.join("shots")).unwrap();
+    let bytes = b"\x89PNG\r\n\x1a\n0123456789abcdef".to_vec();
+    fs::write(ws.join("shots/a.png"), &bytes).unwrap();
+    fs::write(ws.join("notes.png"), b"plain text, not an image").unwrap();
+    fs::write(ws.join("build.log"), b"ok\n").unwrap();
+    let roots = hold(&[(&ws, RootKind::Workspace)]);
+    let a = admit(&s(&ws.join("shots/a.png")), &roots, None).unwrap();
+    assert_eq!(a.kind, ChatAttachmentTypeKnown::Image);
+    assert_eq!(a.mime_type, "image/png");
+    assert_eq!(a.name, "a.png");
+    assert_eq!(a.size_bytes, bytes.len() as u64);
+    let want: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(a.sha256, want);
+    assert!(matches!(
+        a.upload_request(),
+        AttachmentUploadRequest::Image { .. }
+    ));
+    let mut back = Vec::new();
+    let mut file = a.file;
+    file.read_to_end(&mut back).unwrap();
+    assert_eq!(back, bytes, "the handle is returned at offset 0");
+    let n = admit(&s(&ws.join("notes.png")), &roots, None).unwrap();
+    assert_eq!(n.kind, ChatAttachmentTypeKnown::File);
+    let l = admit(&s(&ws.join("build.log")), &roots, None).unwrap();
+    assert_eq!((l.kind, l.mime_type.as_str()), (ChatAttachmentTypeKnown::File, "text/plain"));
+}
+
+#[test]
+fn refusals() {
+    let temp = tempfile::tempdir().unwrap();
+    let ws = temp.path().join("ws");
+    let outside = temp.path().join("outside");
+    fs::create_dir_all(ws.join("dir")).unwrap();
+    fs::create_dir_all(ws.join(".git")).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("secret.txt"), b"x").unwrap();
+    fs::write(ws.join(".env"), b"TOKEN=1").unwrap();
+    fs::write(ws.join("id_ed25519"), b"k").unwrap();
+    fs::write(ws.join(".git/config"), b"[core]").unwrap();
+    fs::write(ws.join("empty.txt"), b"").unwrap();
+    fs::write(ws.join("big.bin"), vec![7u8; 2048]).unwrap();
+    let roots = hold(&[(&ws, RootKind::Workspace)]);
+    let refused = |p: PathBuf| admit(&s(&p), &roots, None).unwrap_err();
+    assert_eq!(refused(outside.join("secret.txt")), AdmitError::Outside);
+    assert_eq!(refused(ws.join(".env")), AdmitError::Secret);
+    assert_eq!(refused(ws.join("id_ed25519")), AdmitError::Secret);
+    assert_eq!(refused(ws.join(".git/config")), AdmitError::Secret);
+    assert_eq!(refused(ws.join("dir")), AdmitError::NotAFile);
+    assert_eq!(refused(ws.join("empty.txt")), AdmitError::Empty);
+    assert_eq!(refused(ws.join("missing.txt")), AdmitError::NotFound);
+    assert_eq!(refused(ws.join("dir/../.env")), AdmitError::Invalid);
+    assert_eq!(admit("relative/a.txt", &roots, None).unwrap_err(), AdmitError::Invalid);
+    assert_eq!(
+        admit(&s(&ws.join("big.bin")), &roots, Some(1024)).unwrap_err(),
+        AdmitError::TooLarge { limit: 1024 }
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn links_are_never_followed() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let ws = temp.path().join("ws");
+    let outside = temp.path().join("outside");
+    fs::create_dir_all(ws.join("real")).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("o.txt"), b"outside").unwrap();
+    fs::write(ws.join("real/in.txt"), b"inside").unwrap();
+    symlink(outside.join("o.txt"), ws.join("escape.txt")).unwrap();
+    symlink(&outside, ws.join("escape_dir")).unwrap();
+    symlink(ws.join("real/in.txt"), ws.join("inner.txt")).unwrap();
+    let roots = hold(&[(&ws, RootKind::Workspace)]);
+    let refused = |p: PathBuf| admit(&s(&p), &roots, None).unwrap_err();
+    assert_eq!(refused(ws.join("escape.txt")), AdmitError::Symlink);
+    assert_eq!(refused(ws.join("escape_dir/o.txt")), AdmitError::Symlink);
+    assert_eq!(refused(ws.join("inner.txt")), AdmitError::Symlink);
+    assert!(admit(&s(&ws.join("real/in.txt")), &roots, None).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_for_a_link_after_holding_fails_closed() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let ws = temp.path().join("ws");
+    let outside = temp.path().join("outside");
+    fs::create_dir_all(ws.join("sub")).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(ws.join("sub/a.txt"), b"inside").unwrap();
+    fs::write(outside.join("a.txt"), b"outside").unwrap();
+    let roots = hold(&[(&ws, RootKind::Workspace)]);
+    // An ancestor below the held root swapped for a link between hold and open.
+    fs::rename(ws.join("sub"), temp.path().join("sub-moved")).unwrap();
+    symlink(&outside, ws.join("sub")).unwrap();
+    assert_eq!(
+        admit(&s(&ws.join("sub/a.txt")), &roots, None).unwrap_err(),
+        AdmitError::Symlink
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_root_swapped_for_a_link_before_holding_is_judged_by_where_it_leads() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let ws = home.join("project");
+    fs::create_dir_all(&ws).unwrap();
+    fs::create_dir_all(home.join(".ssh")).unwrap();
+    fs::write(home.join(".ssh/known_hosts"), b"x").unwrap();
+    // The workspace replaced by a link into a credential store before it is held.
+    fs::remove_dir(&ws).unwrap();
+    symlink(home.join(".ssh"), &ws).unwrap();
+    let roots = hold(&[(&ws, RootKind::Workspace)]);
+    assert!(roots.is_empty(), "a root resolving into ~/.ssh is dropped");
+    assert_eq!(
+        admit(&s(&ws.join("known_hosts")), &roots, None).unwrap_err(),
+        AdmitError::Outside
+    );
+    // And a root that resolves to home itself (too broad) is dropped too.
+    fs::remove_file(&ws).unwrap();
+    symlink(&home, &ws).unwrap();
+    let real_home = fs::canonicalize(&home).unwrap();
+    let raw = policy_none();
+    let policy = BoundaryPolicy {
+        home: Some(&real_home),
+        data_dirs: &[],
+        managed_worktrees: &[],
+        is_raw_tmp: &raw,
+    };
+    let roots = Roots::hold(
+        &[RootCandidate {
+            path: ws.clone(),
+            kind: RootKind::Workspace,
+        }],
+        &policy,
+    );
+    assert!(roots.is_empty());
+}

@@ -1,0 +1,614 @@
+//! Files an agent names by path to send to another thread or machine (lane AT,
+//! docs/design/agent-attachments.md "Boundary").
+//!
+//! A thread may send only files inside its own roots: its workspace or worktree, its thread folder's
+//! `blobs/` and `artifacts/`, and its `GOAT_SCRATCH` folder. [Roots::hold] resolves each root once,
+//! checks where it really is (a data folder must stay inside the host's own folder, a workspace must
+//! not be a filesystem root, the home folder, a temp folder, a GOAT data folder or a credential
+//! store) and, on Unix, holds it open along its link-free path ([crate::files::anchored::open_root]),
+//! so a root or one of its ancestors swapped for a link before or after the check cannot widen the
+//! boundary. [admit] then opens a file below a held root one name at a time without following any
+//! link (Unix), or opens it without following a final reparse point and checks the real path of the
+//! opened handle (Windows). Every byte hashed or sent is read from that one handle.
+//!
+//! This stops accidental leaks and a peer asking for files of a thread it may not read; it is not a
+//! sandbox against the local agent, which already runs with its thread's runtime mode.
+
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Component, Path, PathBuf};
+
+use goat2_contracts::ChatAttachmentTypeKnown;
+use goat2_contracts::attachment_upload::{AttachmentImageMimeType, AttachmentUploadRequest};
+use goat2_contracts::limits::{ATTACHMENT_FILE_MAX_BYTES, ATTACHMENT_IMAGE_MAX_BYTES};
+use sha2::{Digest, Sha256};
+
+/// Most paths one call may attach (as `thread.send_attachments`).
+pub const AGENT_ATTACHMENTS_MAX: usize = 8;
+
+/// What a root is, which decides how its real location is checked.
+#[derive(Debug, Clone)]
+pub enum RootKind {
+    /// The thread's workspace or worktree.
+    Workspace,
+    /// A folder the host owns (`blobs/`, `artifacts/`, the scratch folder): its real location must
+    /// stay inside the real location of `parent`.
+    Owned { parent: PathBuf },
+}
+
+/// One root as the host knows it (before it is resolved).
+#[derive(Debug, Clone)]
+pub struct RootCandidate {
+    pub path: PathBuf,
+    pub kind: RootKind,
+}
+
+/// What a workspace root may not be.
+pub struct BoundaryPolicy<'a> {
+    /// The user's home folder.
+    pub home: Option<&'a Path>,
+    /// GOAT data folders (`~/.goat`, `~/.goat2`, `~/.goat2-dev`, this host's data dir).
+    pub data_dirs: &'a [PathBuf],
+    /// Managed worktree folders inside those data folders, where a workspace may live.
+    pub managed_worktrees: &'a [PathBuf],
+    /// A raw temp directory (`goat2-host-worktree` `is_raw_tmp_path`).
+    pub is_raw_tmp: &'a dyn Fn(&Path) -> bool,
+}
+
+struct HeldRoot {
+    /// The spelling the host gave.
+    lexical: PathBuf,
+    /// Its real, link-free location (no verbatim prefix).
+    real: PathBuf,
+    #[cfg(unix)]
+    fd: std::os::fd::OwnedFd,
+}
+
+/// A thread's roots, resolved, checked and (on Unix) held open.
+pub struct Roots {
+    held: Vec<HeldRoot>,
+}
+
+/// Why a path cannot be sent. Messages never quote file contents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdmitError {
+    /// Not an absolute path, or one with `.`/`..` segments or control characters.
+    Invalid,
+    NotFound,
+    Outside,
+    Symlink,
+    Secret,
+    NotAFile,
+    Empty,
+    TooLarge { limit: u64 },
+    /// The file could not be read, or changed while it was read.
+    Unreadable,
+}
+
+impl AdmitError {
+    /// The refusal's reason string.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Invalid => "invalid_params",
+            Self::NotFound => "attachment_not_found",
+            Self::Outside => "attachment_outside_boundary",
+            Self::Symlink => "attachment_symlink",
+            Self::Secret => "attachment_secret_path",
+            Self::NotAFile => "not_a_file",
+            Self::Empty => "empty_file",
+            Self::TooLarge { .. } => "payload_too_large",
+            Self::Unreadable => "attachment_unreadable",
+        }
+    }
+
+    /// A readable refusal naming the file by its name only.
+    pub fn message(self, name: &str) -> String {
+        match self {
+            Self::Invalid => format!("'{name}' is not an absolute path to a file"),
+            Self::NotFound => format!("'{name}' does not exist"),
+            Self::Outside => format!(
+                "'{name}' is outside this thread's workspace, its thread folder and its scratch folder; copy it there first"
+            ),
+            Self::Symlink => {
+                format!("'{name}' is reached through a link, which is not followed; copy the file instead")
+            }
+            Self::Secret => format!("'{name}' looks like a secret or credential file and is never sent"),
+            Self::NotAFile => format!("'{name}' is not a regular file (archive a folder first)"),
+            Self::Empty => format!("'{name}' is empty"),
+            Self::TooLarge { limit } => format!(
+                "'{name}' is larger than {} MB",
+                limit.div_ceil(1024 * 1024)
+            ),
+            Self::Unreadable => format!("'{name}' could not be read (or changed while it was read)"),
+        }
+    }
+}
+
+/// An admitted file: its upload metadata, digest and the handle every byte is read from (at offset 0).
+#[derive(Debug)]
+pub struct AdmittedFile {
+    pub name: String,
+    pub kind: ChatAttachmentTypeKnown,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    /// SHA-256 of the bytes, lower-case hex.
+    pub sha256: String,
+    pub file: File,
+}
+
+impl AdmittedFile {
+    /// The upload this file needs (the upload store checks it again).
+    pub fn upload_request(&self) -> AttachmentUploadRequest {
+        let image = match self.mime_type.as_str() {
+            "image/gif" => Some(AttachmentImageMimeType::Gif),
+            "image/jpeg" => Some(AttachmentImageMimeType::Jpeg),
+            "image/png" => Some(AttachmentImageMimeType::Png),
+            "image/webp" => Some(AttachmentImageMimeType::Webp),
+            _ => None,
+        };
+        match (self.kind, image) {
+            (ChatAttachmentTypeKnown::Image, Some(mime_type)) => AttachmentUploadRequest::Image {
+                name: self.name.clone(),
+                mime_type,
+                size_bytes: self.size_bytes,
+            },
+            _ => AttachmentUploadRequest::File {
+                name: self.name.clone(),
+                mime_type: self.mime_type.clone(),
+                size_bytes: self.size_bytes,
+            },
+        }
+    }
+}
+
+/// `\\?\C:\x` -> `C:\x`, `\\?\UNC\server\share` -> `\\server\share`; anything else unchanged.
+/// Pure, so it is tested on every platform; no verbatim prefix reaches a name, message or peer.
+pub fn strip_verbatim(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    if let Some(rest) = path.strip_prefix(r"\\?\") {
+        let b = rest.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            return rest.to_owned();
+        }
+    }
+    path.to_owned()
+}
+
+fn simplify(path: PathBuf) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(strip_verbatim(&path.to_string_lossy()))
+    } else {
+        path
+    }
+}
+
+const SECRET_DIRS: &[&str] = &[
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".kube",
+    ".docker",
+    ".azure",
+    ".password-store",
+    "keychains",
+    "keyrings",
+    ".git",
+];
+const SECRET_CONFIG_DIRS: &[&str] = &["gh", "gcloud", "git"];
+const SECRET_FILES: &[&str] = &[".netrc", ".git-credentials", ".npmrc", ".pypirc"];
+const SECRET_PREFIXES: &[&str] = &["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+const SECRET_EXTENSIONS: &[&str] = &[
+    "pem",
+    "key",
+    "p12",
+    "pfx",
+    "jks",
+    "keystore",
+    "kdbx",
+    "ppk",
+    "keychain",
+    "keychain-db",
+];
+const ENV_ALLOWED: &[&str] = &[".env.example", ".env.sample", ".env.template"];
+
+/// Whether a path (its components, any order of roots and names) looks like a secret or credential
+/// store. Compared lower-case on every platform (stricter than the file system on Linux).
+pub fn is_secret_path(path: &Path) -> bool {
+    let parts: Vec<String> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_string_lossy().to_lowercase()),
+            _ => None,
+        })
+        .collect();
+    let last = parts.len().saturating_sub(1);
+    for (i, part) in parts.iter().enumerate() {
+        if SECRET_DIRS.contains(&part.as_str()) {
+            return true;
+        }
+        if part == ".config"
+            && parts
+                .get(i + 1)
+                .is_some_and(|next| SECRET_CONFIG_DIRS.contains(&next.as_str()))
+        {
+            return true;
+        }
+        if i == last && is_secret_name(part) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_secret_name(name: &str) -> bool {
+    if (name == ".env" || name.starts_with(".env.")) && !ENV_ALLOWED.contains(&name) {
+        return true;
+    }
+    if SECRET_FILES.contains(&name) || SECRET_PREFIXES.iter().any(|p| name.starts_with(p)) {
+        return true;
+    }
+    Path::new(name)
+        .extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|ext| SECRET_EXTENSIONS.contains(&ext))
+}
+
+fn components_eq(a: &OsStr, b: &OsStr) -> bool {
+    if cfg!(any(target_os = "macos", windows)) {
+        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    } else {
+        a == b
+    }
+}
+
+/// `path` below `root` as its remaining normal components (same comparison as the file system).
+fn below(path: &Path, root: &Path) -> Option<Vec<std::ffi::OsString>> {
+    let mut p = path.components();
+    for r in root.components() {
+        match (r, p.next()?) {
+            (Component::Normal(a), Component::Normal(b)) => {
+                if !components_eq(a, b) {
+                    return None;
+                }
+            }
+            (Component::Prefix(a), Component::Prefix(b)) => {
+                if !components_eq(a.as_os_str(), b.as_os_str()) {
+                    return None;
+                }
+            }
+            (Component::RootDir, Component::RootDir) => {}
+            _ => return None,
+        }
+    }
+    p.map(|c| match c {
+        Component::Normal(s) => Some(s.to_os_string()),
+        _ => None,
+    })
+    .collect()
+}
+
+fn inside(path: &Path, root: &Path) -> bool {
+    below(path, root).is_some()
+}
+
+/// Too broad to count as a workspace: a filesystem or drive root, the home folder or one of its
+/// ancestors, or a raw temp directory.
+fn too_broad(real: &Path, policy: &BoundaryPolicy<'_>) -> bool {
+    real.parent().is_none()
+        || policy.home.is_some_and(|home| inside(home, real))
+        || (policy.is_raw_tmp)(real)
+}
+
+fn in_goat_data(real: &Path, policy: &BoundaryPolicy<'_>) -> bool {
+    policy.data_dirs.iter().any(|d| inside(real, d))
+        && !policy.managed_worktrees.iter().any(|w| inside(real, w))
+}
+
+fn real_of(path: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(path).ok().map(simplify)
+}
+
+impl Roots {
+    /// Resolves, checks and holds each candidate once. A candidate that does not exist, resolves
+    /// somewhere it may not be, or cannot be held is dropped (fail closed).
+    pub fn hold(candidates: &[RootCandidate], policy: &BoundaryPolicy<'_>) -> Self {
+        let mut held = Vec::new();
+        for candidate in candidates {
+            let Some(real) = real_of(&candidate.path) else {
+                continue;
+            };
+            let allowed = match &candidate.kind {
+                RootKind::Workspace => {
+                    !too_broad(&real, policy)
+                        && !is_secret_path(&real)
+                        && !in_goat_data(&real, policy)
+                }
+                RootKind::Owned { parent } => {
+                    real_of(parent).is_some_and(|parent| inside(&real, &parent) && real != parent)
+                }
+            };
+            if !allowed {
+                continue;
+            }
+            #[cfg(unix)]
+            {
+                // Walks the checked real path from `/` without following any link: a root (or an
+                // ancestor) swapped for a link since it was resolved fails here.
+                let Ok(fd) = crate::files::anchored::open_root(&real) else {
+                    continue;
+                };
+                held.push(HeldRoot {
+                    lexical: candidate.path.clone(),
+                    real,
+                    fd,
+                });
+            }
+            #[cfg(not(unix))]
+            held.push(HeldRoot {
+                lexical: candidate.path.clone(),
+                real,
+            });
+        }
+        Self { held }
+    }
+
+    /// Whether no root survived.
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+}
+
+/// The file name the caller gave, for messages (never a full path).
+pub fn display_name(raw: &str) -> String {
+    let name = raw
+        .rsplit(['/', '\\'])
+        .find(|s| !s.is_empty())
+        .unwrap_or(raw);
+    goat2_contracts::text::clamp_chars(name, 120)
+}
+
+fn lexical_ok(path: &Path, raw: &str) -> bool {
+    path.is_absolute()
+        && !raw.chars().any(char::is_control)
+        && !path
+            .components()
+            .any(|c| matches!(c, Component::CurDir | Component::ParentDir))
+}
+
+/// MIME type for a file name; images only when the bytes agree.
+fn mime_for(name: &str, head: &[u8]) -> (ChatAttachmentTypeKnown, String) {
+    let ext = Path::new(name)
+        .extension()
+        .and_then(OsStr::to_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let by_ext = match ext.as_str() {
+        "txt" | "log" | "out" => "text/plain",
+        "md" | "markdown" => "text/markdown",
+        "json" | "jsonl" | "ndjson" => "application/json",
+        "csv" => "text/csv",
+        "yaml" | "yml" => "application/yaml",
+        "toml" => "application/toml",
+        "xml" => "application/xml",
+        "patch" | "diff" => "text/x-diff",
+        "zip" => "application/zip",
+        "tar" => "application/x-tar",
+        "gz" | "tgz" => "application/gzip",
+        "zst" => "application/zstd",
+        "xz" => "application/x-xz",
+        "bundle" => "application/x-git-bundle",
+        _ => super::content_type_for_path(Path::new(name)),
+    };
+    let image_ext = matches!(by_ext, "image/png" | "image/jpeg" | "image/gif" | "image/webp");
+    match super::sniff_media_mime(head) {
+        Some(sniffed) if image_ext && sniffed == by_ext => {
+            (ChatAttachmentTypeKnown::Image, sniffed.to_owned())
+        }
+        // Image name, other bytes: sent as a file of its sniffed type (or untyped).
+        _ if image_ext => (
+            ChatAttachmentTypeKnown::File,
+            "application/octet-stream".to_owned(),
+        ),
+        _ => (ChatAttachmentTypeKnown::File, by_ext.to_owned()),
+    }
+}
+
+/// Admits `raw` against `roots`: the opened handle, its metadata and digest. `max_bytes` replaces
+/// the attachment caps (artifacts); `None` uses 10 MB for an image and 50 MB for a file.
+pub fn admit(raw: &str, roots: &Roots, max_bytes: Option<u64>) -> Result<AdmittedFile, AdmitError> {
+    let path = Path::new(raw);
+    if !lexical_ok(path, raw) {
+        return Err(AdmitError::Invalid);
+    }
+    let path = simplify(path.to_path_buf());
+    let (root, rest) = roots
+        .held
+        .iter()
+        .find_map(|root| {
+            below(&path, &root.lexical)
+                .or_else(|| below(&path, &root.real))
+                .map(|rest| (root, rest))
+        })
+        .ok_or(AdmitError::Outside)?;
+    if rest.is_empty() {
+        return Err(AdmitError::NotAFile);
+    }
+    let relative: PathBuf = rest.iter().collect();
+    if is_secret_path(&relative) {
+        return Err(AdmitError::Secret);
+    }
+    let mut file = open_below(root, &rest)?;
+    let meta = file.metadata().map_err(|_| AdmitError::Unreadable)?;
+    if !meta.is_file() {
+        return Err(AdmitError::NotAFile);
+    }
+    let size = meta.len();
+    if size == 0 {
+        return Err(AdmitError::Empty);
+    }
+    let name = rest
+        .last()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or(AdmitError::NotAFile)?;
+    let mut head = [0u8; 32];
+    let got = read_up_to(&mut file, &mut head)?;
+    let (kind, mime_type) = mime_for(&name, &head[..got]);
+    let limit = max_bytes.unwrap_or(match kind {
+        ChatAttachmentTypeKnown::Image => ATTACHMENT_IMAGE_MAX_BYTES,
+        _ => ATTACHMENT_FILE_MAX_BYTES,
+    });
+    if size > limit {
+        return Err(AdmitError::TooLarge { limit });
+    }
+    file.seek(SeekFrom::Start(0))
+        .map_err(|_| AdmitError::Unreadable)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = file.read(&mut buf).map_err(|_| AdmitError::Unreadable)?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if total > size {
+            return Err(AdmitError::Unreadable);
+        }
+        hasher.update(&buf[..n]);
+    }
+    if total != size {
+        return Err(AdmitError::Unreadable);
+    }
+    file.seek(SeekFrom::Start(0))
+        .map_err(|_| AdmitError::Unreadable)?;
+    let sha256 = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok(AdmittedFile {
+        name: goat2_contracts::text::clamp_chars(&name, 255),
+        kind,
+        mime_type,
+        size_bytes: size,
+        sha256,
+        file,
+    })
+}
+
+fn read_up_to(file: &mut File, buf: &mut [u8]) -> Result<usize, AdmitError> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match file.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return Err(AdmitError::Unreadable),
+        }
+    }
+    Ok(filled)
+}
+
+#[cfg(unix)]
+fn open_below(root: &HeldRoot, rest: &[std::ffi::OsString]) -> Result<File, AdmitError> {
+    use crate::files::anchored::{self, EntryKind};
+    use std::os::fd::OwnedFd;
+    let refusal = |dir: &OwnedFd, segment: &OsStr, error: std::io::Error| {
+        match anchored::kind_at(dir, segment) {
+            Ok(EntryKind::Symlink) => AdmitError::Symlink,
+            Ok(EntryKind::File | EntryKind::Other) if error.raw_os_error() == Some(libc::ENOTDIR) => {
+                AdmitError::NotFound
+            }
+            Ok(_) => AdmitError::Unreadable,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => AdmitError::NotFound,
+            Err(_) => AdmitError::Unreadable,
+        }
+    };
+    let (last, dirs) = rest.split_last().ok_or(AdmitError::NotAFile)?;
+    let mut owned: Option<OwnedFd> = None;
+    for segment in dirs {
+        let dir = owned.as_ref().unwrap_or(&root.fd);
+        match anchored::open_dir_at(dir, segment) {
+            Ok(next) => owned = Some(next),
+            Err(error) => return Err(refusal(dir, segment, error)),
+        }
+    }
+    let dir = owned.as_ref().unwrap_or(&root.fd);
+    anchored::open_file_at(dir, last).map_err(|error| refusal(dir, last, error))
+}
+
+#[cfg(windows)]
+fn open_below(root: &HeldRoot, rest: &[std::ffi::OsString]) -> Result<File, AdmitError> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    let path: PathBuf = std::iter::once(root.real.clone().into_os_string())
+        .chain(rest.iter().cloned())
+        .collect();
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(&path)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => AdmitError::NotFound,
+            _ => AdmitError::Unreadable,
+        })?;
+    let meta = file.metadata().map_err(|_| AdmitError::Unreadable)?;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(AdmitError::Symlink);
+    }
+    // Whatever was opened, its real location decides: a junction or link anywhere on the way that
+    // leads out of the root is refused, whenever it was swapped in.
+    let real = PathBuf::from(strip_verbatim(
+        &opened_path(&file)
+            .map_err(|_| AdmitError::Unreadable)?
+            .to_string_lossy(),
+    ));
+    if !inside(&real, &root.real) {
+        return Err(AdmitError::Outside);
+    }
+    if is_secret_path(&real) {
+        return Err(AdmitError::Secret);
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn opened_path(file: &File) -> std::io::Result<PathBuf> {
+    use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFinalPathNameByHandleW(
+            handle: *mut std::ffi::c_void,
+            path: *mut u16,
+            len: u32,
+            flags: u32,
+        ) -> u32;
+    }
+    let handle = file.as_raw_handle();
+    // SAFETY: the valid file handle is held throughout both calls; a null buffer requests length.
+    let needed = unsafe { GetFinalPathNameByHandleW(handle, std::ptr::null_mut(), 0, 0) };
+    if needed == 0 || needed > 32768 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut buffer = vec![0u16; needed as usize];
+    // SAFETY: buffer holds the reported number of writable UTF-16 code units.
+    let written = unsafe { GetFinalPathNameByHandleW(handle, buffer.as_mut_ptr(), needed, 0) };
+    if written == 0 || written >= needed {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(std::ffi::OsString::from_wide(&buffer[..written as usize]).into())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_below(_root: &HeldRoot, _rest: &[std::ffi::OsString]) -> Result<File, AdmitError> {
+    Err(AdmitError::Unreadable)
+}
+
+#[cfg(test)]
+#[path = "agent_files_tests.rs"]
+mod tests;

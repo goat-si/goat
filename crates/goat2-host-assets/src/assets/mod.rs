@@ -16,6 +16,7 @@
 //! [uploads]: attachment uploads (C5-36), PUT `/api/attachments/upload/{token}` on [upload_router]
 //! with the same CORS, published into the thread's blobs and this service's index.
 
+pub mod agent_files;
 pub mod app_icons;
 mod dimensions;
 mod html_list;
