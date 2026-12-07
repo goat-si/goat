@@ -168,6 +168,7 @@ export interface V1PullRequestsToolbarProps {
   readonly loading: boolean;
   readonly enabled: boolean;
   readonly searchInputRef: RefObject<HTMLInputElement | null>;
+  readonly hideSearch?: boolean | undefined;
   readonly onUpdateFilters: (patch: Partial<PullRequestScreenFilters>) => void;
   readonly onSubmitQuery: (query: string) => void;
   readonly onRefresh: () => void;
@@ -181,6 +182,7 @@ export function V1PullRequestsToolbar({
   loading,
   enabled,
   searchInputRef,
+  hideSearch = false,
   onUpdateFilters,
   onSubmitQuery,
   onRefresh,
@@ -194,45 +196,47 @@ export function V1PullRequestsToolbar({
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-48 flex-1">
-          <SearchIcon
-            aria-hidden
-            className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-          />
-          <Input
-            ref={searchInputRef}
-            aria-label={webT("pulls.searchAria")}
-            value={filters.query}
-            onChange={(event) => onUpdateFilters({ query: event.target.value })}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                onSubmitQuery(filters.query.trim());
-              } else if (event.key === "Escape" && filters.query.length > 0) {
-                event.preventDefault();
-                event.stopPropagation();
-                onUpdateFilters({ query: "" });
-                onSubmitQuery("");
-              }
-            }}
-            placeholder={webT("pulls.searchPlaceholder")}
-            size="sm"
-            className="pl-8 pr-7"
-          />
-          {filters.query.length > 0 ? (
-            <button
-              type="button"
-              aria-label={webT("pulls.clearSearch")}
-              onClick={() => {
-                onUpdateFilters({ query: "" });
-                onSubmitQuery("");
+      <div className={cn("flex flex-wrap items-center gap-2", hideSearch && "justify-end")}>
+        {!hideSearch ? (
+          <div className="relative min-w-48 flex-1">
+            <SearchIcon
+              aria-hidden
+              className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+            />
+            <Input
+              ref={searchInputRef}
+              aria-label={webT("pulls.searchAria")}
+              value={filters.query}
+              onChange={(event) => onUpdateFilters({ query: event.target.value })}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  onSubmitQuery(filters.query.trim());
+                } else if (event.key === "Escape" && filters.query.length > 0) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onUpdateFilters({ query: "" });
+                  onSubmitQuery("");
+                }
               }}
-              className="absolute top-1/2 right-1.5 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-            >
-              <XIcon aria-hidden className="size-3" />
-            </button>
-          ) : null}
-        </div>
+              placeholder={webT("pulls.searchPlaceholder")}
+              size="sm"
+              className="pl-8 pr-7"
+            />
+            {filters.query.length > 0 ? (
+              <button
+                type="button"
+                aria-label={webT("pulls.clearSearch")}
+                onClick={() => {
+                  onUpdateFilters({ query: "" });
+                  onSubmitQuery("");
+                }}
+                className="absolute top-1/2 right-1.5 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <XIcon aria-hidden className="size-3" />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
 
         <Select
           value={filters.sort}

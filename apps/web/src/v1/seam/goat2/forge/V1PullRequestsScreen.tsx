@@ -1,5 +1,5 @@
 // Full-screen Pull Requests inbox and split detail reader for GOAT 2's `/pull-requests` route (`mode: "pulls"`).
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import type { Project, PullRequestCheck, PullRequestDetail, PullRequestDetailTab } from "@goat2/contracts-rs";
 import {
   LayersIcon,
@@ -45,6 +45,7 @@ import {
   groupPullRequests,
   hasAnyNonDefaultFilter,
   isNoRepositoryError,
+  mergeExternalPullRequestFilters,
   mergeListedPullRequests,
   partitionPullRequestsByInvolvement,
   PULL_REQUEST_LIST_PAGE_LIMIT,
@@ -54,6 +55,7 @@ import {
   type ListedPullRequest,
   type ProjectPullRequestError,
   type ProjectPullRequestPageState,
+  type PullRequestExternalFilterPatch,
   type PullRequestInvolvementGroupKey,
   type PullRequestInvolvementKeys,
   type PullRequestLabel,
@@ -100,15 +102,19 @@ const INVOLVEMENT_GROUP_LABEL_KEYS = {
 type PartitionPage = ProjectPullRequestPageState & { involvement: "authored" | "reviewing" };
 
 export interface V1PullRequestsScreenProps {
-  readonly projects: ReadonlyArray<
-    Pick<Project, "id" | "title" | "workspaceRoot" | "archivedAt" | "deletedAt">
-  >;
+  readonly projects: ReadonlyArray<Pick<Project, "id" | "title" | "workspaceRoot" | "archivedAt" | "deletedAt">>;
   readonly projectsUnavailable: string | null;
+  readonly externalFilters?: PullRequestExternalFilterPatch | undefined;
+  readonly externalFiltersVersion?: number | undefined;
+  readonly externalSubmitVersion?: number | undefined;
+  readonly onFiltersChange?: ((filters: PullRequestScreenFilters) => void) | undefined;
+  readonly hideToolbarSearch?: boolean | undefined;
+  readonly externalSearchInputRef?: RefObject<HTMLInputElement | null> | undefined;
 }
 
 export function V1PullRequestsScreen({
-  projects,
-  projectsUnavailable,
+  projects, projectsUnavailable, externalFilters, externalFiltersVersion, externalSubmitVersion,
+  onFiltersChange, hideToolbarSearch = false, externalSearchInputRef,
 }: V1PullRequestsScreenProps) {
   const webT = useWebT();
   const client = useOptionalHostClient();
@@ -117,6 +123,20 @@ export function V1PullRequestsScreen({
   const projectScopeKey = workspaceProjects.map((p) => `${p.id}\0${p.workspaceRoot}`).join("|");
 
   const [filters, setFilters] = useState<PullRequestScreenFilters>(readPullRequestScreenFilters);
+  const [submittedQuery, setSubmittedQuery] = useState(() => filters.query.trim());
+  const [seenExternalVersion, setSeenExternalVersion] = useState(externalFiltersVersion ?? 0);
+  if (externalFiltersVersion !== undefined && externalFilters && externalFiltersVersion !== seenExternalVersion) {
+    setSeenExternalVersion(externalFiltersVersion);
+    const nextFilters = mergeExternalPullRequestFilters(filters, externalFilters);
+    setFilters(nextFilters);
+    writePullRequestScreenFilters(nextFilters);
+    if (externalFilters.query !== undefined && externalFilters.query.trim().length === 0) setSubmittedQuery("");
+  }
+  const [seenSubmitVersion, setSeenSubmitVersion] = useState(externalSubmitVersion ?? 0);
+  if (externalSubmitVersion !== undefined && externalSubmitVersion !== seenSubmitVersion) {
+    setSeenSubmitVersion(externalSubmitVersion);
+    setSubmittedQuery((externalFilters?.query ?? filters.query).trim());
+  }
   // A saved project filter whose project was removed or archived scopes to every project instead of
   // leaving the list empty on each visit; the saved value stays until the person changes it.
   const scopedProjectId = workspaceProjects.some((project) => project.id === filters.projectId)
@@ -124,7 +144,6 @@ export function V1PullRequestsScreen({
     : "";
   const scopedFilters: PullRequestScreenFilters =
     scopedProjectId === filters.projectId ? filters : { ...filters, projectId: scopedProjectId };
-  const [submittedQuery, setSubmittedQuery] = useState(() => filters.query.trim());
   const [entries, setEntries] = useState<ReadonlyArray<ListedPullRequest>>([]);
   const [involvementKeys, setInvolvementKeys] = useState<PullRequestInvolvementKeys | null>(null);
   const [pages, setPages] = useState<ReadonlyArray<ProjectPullRequestPageState>>([]);
@@ -141,6 +160,8 @@ export function V1PullRequestsScreen({
   const [enrichmentByKey, setEnrichmentByKey] = useState<Record<string, PullRequestRowEnrichment>>({});
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const externalSearchRefHolder = useRef(externalSearchInputRef);
+  externalSearchRefHolder.current = externalSearchInputRef;
   const requestSeqRef = useRef(0);
   const userDismissedDetailRef = useRef(false);
   const selectedEntryRef = useRef<ListedPullRequest | null>(null);
@@ -278,8 +299,9 @@ export function V1PullRequestsScreen({
         !detailMaximizedRef.current
       ) {
         event.preventDefault();
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
+        const searchTarget = externalSearchRefHolder.current?.current ?? searchInputRef.current;
+        searchTarget?.focus();
+        searchTarget?.select();
         return;
       }
       if (
@@ -637,12 +659,14 @@ export function V1PullRequestsScreen({
     const next = { ...filters, ...patch };
     setFilters(next);
     writePullRequestScreenFilters(next);
+    onFiltersChange?.(next);
   };
 
   const resetFilters = () => {
     setFilters(DEFAULT_PULL_REQUEST_FILTERS);
     writePullRequestScreenFilters(DEFAULT_PULL_REQUEST_FILTERS);
     setSubmittedQuery("");
+    onFiltersChange?.(DEFAULT_PULL_REQUEST_FILTERS);
   };
 
   const loadChecks = async (entry: ListedPullRequest): Promise<ReadonlyArray<PullRequestCheck>> => {
@@ -683,6 +707,7 @@ export function V1PullRequestsScreen({
               loading={loading}
               enabled={enabled}
               searchInputRef={searchInputRef}
+              hideSearch={hideToolbarSearch}
               onUpdateFilters={updateFilters}
               onSubmitQuery={setSubmittedQuery}
               onRefresh={() => setRefreshTick((tick) => tick + 1)}

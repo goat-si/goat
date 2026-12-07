@@ -1679,6 +1679,28 @@ export declare const V1PullRequestsScreen: ComponentType<{
     Pick<import("@goat2/contracts-rs").Project, "id" | "title" | "workspaceRoot" | "archivedAt" | "deletedAt">
   >;
   readonly projectsUnavailable: string | null;
+  readonly externalFilters?: {
+    readonly query?: string | undefined;
+    readonly projectId?: string | undefined;
+    readonly state?: import("@goat2/contracts-rs").PullRequestListState | undefined;
+    readonly involvement?: import("@goat2/contracts-rs").PullRequestInvolvement | undefined;
+    readonly draft?: "all" | "only" | "hide" | undefined;
+    readonly review?: "all" | "approved" | "changes-requested" | "review-required" | "none" | undefined;
+    readonly checks?: "all" | "passing" | "failing" | "pending" | undefined;
+  } | undefined;
+  readonly externalFiltersVersion?: number | undefined;
+  readonly externalSubmitVersion?: number | undefined;
+  readonly onFiltersChange?: ((filters: {
+    readonly state: import("@goat2/contracts-rs").PullRequestListState;
+    readonly involvement: import("@goat2/contracts-rs").PullRequestInvolvement;
+    readonly query: string;
+    readonly projectId: string;
+    readonly draft: "all" | "only" | "hide";
+    readonly review: "all" | "approved" | "changes-requested" | "review-required" | "none";
+    readonly checks: "all" | "passing" | "failing" | "pending";
+  }) => void) | undefined;
+  readonly hideToolbarSearch?: boolean | undefined;
+  readonly externalSearchInputRef?: import("react").RefObject<HTMLInputElement | null> | undefined;
 }>;
 /** Settings › Storage (Neon W8): v1 storage sections + mounted P5-U2 disk usage, worktree rules, and cleanup preview. */
 export declare const StorageSettingsScreen: ComponentType<{
