@@ -1,8 +1,15 @@
 //! Windows Task Scheduler lifecycle. Ownership is checked before every mutation.
+//!
+//! A managed install (`<prefix>\versions\<v>\goat2-host.exe`) registers the stable path
+//! `<prefix>\current\<unit>\goat2-host.exe`, a junction to the active version folder
+//! (windows_stable.rs), so an update repoints the junction and leaves the task alone (#4263). Every
+//! build of one install recognizes the same task: its stable path, or a versioned path of that
+//! install registered before it, which the next install or update moves to the stable path once.
 use super::{
     Spec,
     systemd::ServiceCommand,
     task::{self, Runner},
+    windows_stable::{self, Stable},
 };
 use base64::Engine as _;
 use serde_json::{Value, json};
@@ -68,13 +75,44 @@ trait Manager: Runner {
     fn stop_timeout(&self) -> Duration {
         Duration::from_secs(120)
     }
+    /// The folder the stable path's junction points at; None when there is none.
+    fn junction_target(&self, link: &Path) -> Result<Option<PathBuf>, String> {
+        windows_stable::read(link).map_err(|e| format!("stable path {}: {e}", link.display()))
+    }
+    /// Point the stable path's junction at a version folder (created when absent).
+    fn point_junction(&self, link: &Path, target: &Path) -> Result<(), String> {
+        if let Some(parent) = link.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        windows_stable::point(link, target).map_err(|e| {
+            format!(
+                "point the stable path {} at {}: {e}",
+                link.display(),
+                target.display()
+            )
+        })
+    }
+    /// Remove the stable path's junction (never the version folder it points at).
+    fn remove_junction(&self, link: &Path) -> Result<(), String> {
+        windows_stable::remove(link)
+            .map_err(|e| format!("remove the stable path {}: {e}", link.display()))
+    }
 }
 impl Manager for task::ProcessRunner {}
+
+const FOREIGN: &str = "foreign or changed scheduled task; refusing change";
 
 struct Context<'a> {
     runner: &'a dyn Manager,
     dir: &'a Path,
+    /// What a task registered now starts: the stable path for a managed install, else `binary`.
     spec: Spec,
+    /// The executable running this command.
+    binary: PathBuf,
+    /// The stable path of the managed install this command belongs to.
+    stable: Option<Stable>,
+    /// The version folder `binary` lives in, which install points the stable path at.
+    source: Option<PathBuf>,
     name: String,
     account: String,
     sid: String,
@@ -103,11 +141,47 @@ impl Context<'_> {
         Ok(out.stdout)
     }
     fn verify_owned(&self) -> Result<bool, String> {
-        let Some(xml) = self.xml()? else {
-            return Ok(false);
+        self.registered().map(|command| command.is_some())
+    }
+    /// The command of the owned task; None when there is no task.
+    fn registered(&self) -> Result<Option<PathBuf>, String> {
+        match self.xml()? {
+            None => Ok(None),
+            Some(xml) => self.owned_command(&xml).map(Some),
+        }
+    }
+    /// The command of `xml` when the whole task is ours: it starts what this command registers,
+    /// the stable path of this install, or a version of this install registered before the stable
+    /// path existed. Every other definition is foreign.
+    fn owned_command(&self, xml: &str) -> Result<PathBuf, String> {
+        let command = task::plain_windows_path(&task::task_executable(xml).map_err(|_| FOREIGN)?);
+        let accepted = command == task::plain_windows_path(&self.spec.exe)
+            || self.stable.as_ref().is_some_and(|stable| {
+                command == stable.exe
+                    || managed_exe(&stable.prefix, &command, None).is_ok_and(|exe| exe == command)
+            });
+        if !accepted {
+            return Err(FOREIGN.into());
+        }
+        let spec = Spec {
+            exe: command.clone(),
+            ..self.spec.clone()
         };
-        task::verify_xml_owned(&xml, &self.spec, &self.account, &self.sid)?;
-        Ok(true)
+        task::verify_xml_owned(xml, &spec, &self.account, &self.sid)?;
+        Ok(command)
+    }
+    /// The managed version executable `path` starts: the stable path through its junction.
+    fn resolve(&self, path: &Path) -> Result<PathBuf, String> {
+        let stable = self.stable.as_ref().ok_or("not a managed installation")?;
+        let path = task::plain_windows_path(path);
+        if path == stable.exe {
+            let target = self
+                .runner
+                .junction_target(&stable.link)?
+                .ok_or("the stable path points at no version")?;
+            return managed_exe(&stable.prefix, &target.join(windows_stable::HOST_EXE), None);
+        }
+        managed_exe(&stable.prefix, &path, None)
     }
     fn xml(&self) -> Result<Option<String>, String> {
         let out = self.raw("schtasks.exe", &["/Query", "/TN", &self.name, "/XML"])?;
@@ -182,7 +256,8 @@ impl Context<'_> {
         task::parse_task_state(&task::decode_output(&out)?)
     }
     fn report(&self) -> Result<Value, String> {
-        let installed = self.verify_owned()?;
+        let registered = self.registered()?;
+        let installed = registered.is_some();
         let (manager_running, enabled, pid) = if installed {
             let (running, enabled) = self.scheduler_state()?;
             (running, enabled, self.pid()?.unwrap_or(0))
@@ -205,8 +280,15 @@ impl Context<'_> {
         if installed && !running {
             problems.push("service-stopped");
         }
+        // A task of this install that still names a version folder: the next install or update
+        // moves it to the stable path (once; after that updates never change the task).
+        if let (Some(stable), Some(command)) = (&self.stable, &registered)
+            && *command != stable.exe
+        {
+            problems.push("service-versioned-path");
+        }
         Ok(
-            json!({"installed":installed,"running":running,"state":if running {"running"} else if !installed {"not installed"} else if host["running"] == true {"held by another host"} else {"inactive"},"manager":"task","name":self.name,"mainPid":pid,"enabled":enabled,"problems":problems,"server":host}),
+            json!({"installed":installed,"running":running,"state":if running {"running"} else if !installed {"not installed"} else if host["running"] == true {"held by another host"} else {"inactive"},"manager":"task","name":self.name,"registeredExe":registered,"mainPid":pid,"enabled":enabled,"problems":problems,"server":host}),
         )
     }
     fn verify_running(&self, previous: Option<u32>) -> Result<Value, String> {
@@ -300,28 +382,48 @@ impl Context<'_> {
         }
         Ok(old)
     }
-    fn execute(&self, command: ServiceCommand) -> Result<Value, String> {
-        std::fs::create_dir_all(self.dir).map_err(|e| format!("service data directory: {e}"))?;
-        let _lock = super::lock_unit(&self.dir.join(".goat2-service.lock"), self.deadline)?;
-        match command {
-            ServiceCommand::Status => self.report(),
-            ServiceCommand::Install {
-                no_start,
-                allow_dev_binary,
-            } => {
-                if !allow_dev_binary && super::systemd::bad_binary(&self.spec.exe) {
-                    return Err("refusing binary under a temporary or cargo target directory; use --allow-dev-binary".into());
-                }
-                if self.spec.exe.file_name().and_then(|s| s.to_str()) != Some("goat2-host.exe") {
-                    return Err("executable must be named goat2-host.exe".into());
-                }
-                let exists = self.verify_owned()?;
-                if exists && !no_start {
-                    self.stop()?;
+    /// Register what this build starts and, unless --no-start, restart the service on it. The task
+    /// is registered before anything is stopped, so a refused registration (a task an administrator
+    /// session registered) leaves the running service alone; a later failure restores the task
+    /// definition, the stable path and the running service.
+    fn install(&self, no_start: bool, allow_dev_binary: bool) -> Result<Value, String> {
+        if !allow_dev_binary && super::systemd::bad_binary(&self.binary) {
+            return Err("refusing binary under a temporary or cargo target directory; use --allow-dev-binary".into());
+        }
+        if self.binary.file_name().and_then(|s| s.to_str()) != Some("goat2-host.exe") {
+            return Err("executable must be named goat2-host.exe".into());
+        }
+        let original = self.xml()?;
+        let existing = match &original {
+            Some(xml) => Some(self.owned_command(xml)?),
+            None => None,
+        };
+        let link_before = match &self.stable {
+            Some(stable) => self.owned_link(stable)?,
+            None => None,
+        };
+        // A managed install points the stable path at this build's version folder.
+        let target = match (&self.stable, &self.source) {
+            (Some(stable), Some(source)) if link_before.as_deref() != Some(source.as_path()) => {
+                Some((stable.link.clone(), source.clone()))
+            }
+            _ => None,
+        };
+        let mut pointed = false;
+        let mut created: Option<Option<String>> = None;
+        // A task that already starts what this install registers is left alone, so a standard
+        // token can reinstall over a task an administrator session registered. Otherwise no
+        // instance runs through the junction yet (the task does not start it), so it may be
+        // pointed before the registration.
+        if existing.as_deref() != Some(self.spec.exe.as_path()) {
+            let outcome = (|| -> Result<(), String> {
+                if let Some((link, source)) = &target {
+                    self.runner.point_junction(link, source)?;
+                    pointed = true;
                 }
                 let xml = super::render_task(&self.spec, &self.account)?;
                 let temp = TempXml::create(self.dir, &super::task_xml_utf16(&xml))?;
-                if exists != self.verify_owned()? {
+                if self.xml()? != original {
                     return Err("task changed before creation".into());
                 }
                 self.checked_output(
@@ -334,17 +436,208 @@ impl Context<'_> {
                         temp.path.to_str().ok_or("non-UTF-8 XML path")?,
                         "/F",
                     ],
-                )?;
+                )
+                .map_err(|e| {
+                    if original.is_some() {
+                        format!("{e}; {}", elevation_hint(&self.binary, self.dir))
+                    } else {
+                        e
+                    }
+                })?;
+                // What this install registered, read back at once: a rollback restores the
+                // original only over exactly this definition.
+                created = Some(self.xml().ok().flatten());
                 drop(temp);
-                if !self.verify_owned()? {
+                if self.registered()?.as_deref() != Some(self.spec.exe.as_path()) {
                     return Err("created task disappeared".into());
                 }
-                if no_start {
-                    return self.report();
-                }
-                self.start()?;
-                self.verify_running(None)
+                Ok(())
+            })();
+            if let Err(error) = outcome {
+                return Err(self.undo_install(
+                    error,
+                    InstallChanges {
+                        original: &original,
+                        created: &created,
+                        link_before: &link_before,
+                        pointed_to: pointed
+                            .then(|| target.as_ref().map(|(_, source)| source.as_path()))
+                            .flatten(),
+                        restarted: false,
+                        restart: false,
+                    },
+                ));
             }
+        }
+        if no_start {
+            if target.is_some() && !pointed {
+                // The task already starts the stable path, and the scheduler may start it at any
+                // moment: only a restart through install or update switches it, because those
+                // check for an instance after the switch and undo it.
+                let mut report = self.report()?;
+                report["warnings"] = json!([format!(
+                    "the service keeps its version; to switch to this one run '{}' service install --data-dir '{}' (it restarts the service) or goat2-host update --yes",
+                    self.binary.display(),
+                    self.dir.display()
+                )]);
+                return Ok(report);
+            }
+            return self.report();
+        }
+        // The original service must be confirmed stopped before anything else changes: after an
+        // unconfirmed stop (a refusal, a lost response) it may still run or may have exited, and
+        // neither may be taken for an instance this install started.
+        let previous = if original.is_some() {
+            self.stop().map_err(|e| {
+                format!(
+                    "{e}; the stop is unconfirmed, so nothing else was changed{}. Check goat2-host service status --data-dir '{}' and run goat2-host service restart --data-dir '{}' if the service is stopped",
+                    if created.is_some() {
+                        " (the task is already registered for this version and starts it on its next start)"
+                    } else {
+                        ""
+                    },
+                    self.dir.display(),
+                    self.dir.display()
+                )
+            })?
+        } else {
+            None
+        };
+        let result = (|| -> Result<Value, String> {
+            if let Some((link, source)) = target.as_ref().filter(|_| !pointed) {
+                self.ensure_idle()?;
+                self.runner.point_junction(link, source)?;
+                pointed = true;
+            }
+            self.start()?;
+            self.verify_running(None)
+        })();
+        match result {
+            // A fresh install has no earlier service to restore.
+            Err(error) if original.is_some() => Err(self.undo_install(
+                error,
+                InstallChanges {
+                    original: &original,
+                    created: &created,
+                    link_before: &link_before,
+                    pointed_to: pointed
+                        .then(|| target.as_ref().map(|(_, source)| source.as_path()))
+                        .flatten(),
+                    restarted: true,
+                    restart: previous.is_some(),
+                },
+            )),
+            other => other,
+        }
+    }
+
+    /// Put back what a failed install changed, under the same lock: stop an instance it started,
+    /// restore the original task definition and the stable path (only while it still points where
+    /// this install put it), and start the service again when it ran before.
+    fn undo_install(&self, error: String, changes: InstallChanges<'_>) -> String {
+        let InstallChanges {
+            original,
+            created,
+            link_before,
+            pointed_to,
+            restarted,
+            restart,
+        } = changes;
+        let undo = (|| -> Result<(), String> {
+            // After the restart began, any instance is the one this install started: stop it.
+            // Before it, the instance running is the original service, which is left running.
+            if restarted {
+                if self.pid()?.is_some() {
+                    self.stop()?;
+                }
+                if self.xml()?.is_some() {
+                    self.ensure_idle()?;
+                }
+            }
+            if let Some(created) = created
+                && self.xml()? != *original
+            {
+                // Only the definition this install registered is replaced by the original; a
+                // task changed since then (or a registration that could not be read back) is
+                // left for a person.
+                if created.is_none() || self.xml()? != *created {
+                    return Err(
+                        "task definition changed or registration outcome is unknown; refusing to restore it"
+                            .into(),
+                    );
+                }
+                let Some(xml) = original else {
+                    return Ok(());
+                };
+                let temp = TempXml::create(self.dir, &super::task_xml_utf16(xml))?;
+                self.checked_output(
+                    "schtasks.exe",
+                    &[
+                        "/Create",
+                        "/TN",
+                        &self.name,
+                        "/XML",
+                        temp.path.to_str().ok_or("non-UTF-8 XML path")?,
+                        "/F",
+                    ],
+                )?;
+                if self.xml()? != *original {
+                    return Err("restored task definition differs from the original".into());
+                }
+            }
+            if let (Some(stable), Some(now)) = (&self.stable, pointed_to) {
+                if self.runner.junction_target(&stable.link)?.as_deref() != Some(now) {
+                    return Err("the stable path changed; refusing to restore it".into());
+                }
+                match link_before {
+                    Some(before) => self.runner.point_junction(&stable.link, before)?,
+                    None => self.runner.remove_junction(&stable.link)?,
+                }
+            }
+            if restart {
+                self.start()?;
+                self.verify_running(None)?;
+            }
+            Ok(())
+        })();
+        match undo {
+            Ok(()) if restart => {
+                format!("{error}; the previous service was restored and restarted")
+            }
+            Ok(()) => format!("{error}; the previous service was left as it was"),
+            Err(e) => format!(
+                "{error}; restoring the previous service failed: {e}. Inspect with goat2-host service status --data-dir '{}' and schtasks.exe /Query /TN '{}' /V",
+                self.dir.to_string_lossy().replace('\'', "''"),
+                self.name.replace('\'', "''")
+            ),
+        }
+    }
+
+    /// The version folder the stable path points at, which must be one of this install's; a
+    /// junction to anything else is not GOAT's and is never repointed or removed.
+    fn owned_link(&self, stable: &Stable) -> Result<Option<PathBuf>, String> {
+        let target = self.runner.junction_target(&stable.link)?;
+        if let Some(target) = &target
+            && (target.parent() != Some(stable.prefix.join("versions").as_path())
+                || target.file_name().is_none())
+        {
+            return Err(format!(
+                "the stable path {} points outside this installation ({}); refusing change",
+                stable.link.display(),
+                target.display()
+            ));
+        }
+        Ok(target)
+    }
+    fn execute(&self, command: ServiceCommand) -> Result<Value, String> {
+        std::fs::create_dir_all(self.dir).map_err(|e| format!("service data directory: {e}"))?;
+        let _lock = super::lock_unit(&self.dir.join(".goat2-service.lock"), self.deadline)?;
+        match command {
+            ServiceCommand::Status => self.report(),
+            ServiceCommand::Install {
+                no_start,
+                allow_dev_binary,
+            } => self.install(no_start, allow_dev_binary),
             ServiceCommand::Restart => {
                 let old = self.stop()?;
                 self.start()?;
@@ -361,6 +654,23 @@ impl Context<'_> {
             }
         }
     }
+}
+
+/// What a failed install changed, for [Context::undo_install].
+struct InstallChanges<'a> {
+    /// The task definition before the install (None: there was no task).
+    original: &'a Option<String>,
+    /// Some when the install registered a new definition: that definition read back at once
+    /// (None when it could not be read).
+    created: &'a Option<Option<String>>,
+    /// Where the stable path pointed before the install.
+    link_before: &'a Option<PathBuf>,
+    /// Where the install pointed the stable path, when it did.
+    pointed_to: Option<&'a Path>,
+    /// Whether the restart had begun (the original service was stopped).
+    restarted: bool,
+    /// Whether the original service ran and is to be started again.
+    restart: bool,
 }
 
 struct TempXml {
@@ -394,10 +704,19 @@ fn encode_script(script: &str) -> String {
 pub fn dispatch(command: ServiceCommand, dir: &Path) -> Result<Value, (i32, String)> {
     // A new task gets the plain path a person reads in Task Scheduler; ownership checks accept a
     // task written either way (task::verify_xml_owned).
-    let exe = std::env::current_exe()
+    let binary = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map(|exe| task::plain_windows_path(&exe))
         .map_err(|e| (1, e.to_string()))?;
+    // A managed build registers its install's stable path; any other build (a dev build, the
+    // desktop app's copy) registers itself.
+    let (stable, source) = match windows_stable::managed_parts(&binary) {
+        Some((prefix, version)) => (Some(Stable::new(&prefix, dir)), Some(version)),
+        None => (None, None),
+    };
+    let exe = stable
+        .as_ref()
+        .map_or_else(|| binary.clone(), |stable| stable.exe.clone());
     let runner = task::ProcessRunner;
     let (account, sid) = identity(&runner).map_err(|e| (1, e))?;
     let ctx = Context {
@@ -410,11 +729,24 @@ pub fn dispatch(command: ServiceCommand, dir: &Path) -> Result<Value, (i32, Stri
             port: 0,
             path_env: std::env::var("PATH").unwrap_or_default(),
         },
+        binary,
+        stable,
+        source,
         account,
         sid,
         deadline: Instant::now() + Duration::from_secs(160),
     };
     ctx.execute(command).map_err(|e| (1, e))
+}
+
+/// What to do when Task Scheduler refuses to change a task this account may only read: a task an
+/// administrator session registered gives the user read access only (DESKTOP-7ITA50E, 0x120089).
+fn elevation_hint(binary: &Path, dir: &Path) -> String {
+    format!(
+        "if Task Scheduler refused because an administrator session registered the task, run & '{}' service install --data-dir '{}' once in an elevated PowerShell of this same account: it moves the task to the stable path, and later updates never change the task",
+        binary.to_string_lossy().replace('\'', "''"),
+        dir.to_string_lossy().replace('\'', "''")
+    )
 }
 
 fn identity(runner: &dyn Runner) -> Result<(String, String), String> {
@@ -495,15 +827,19 @@ fn status_for_update_with(
     account: &str,
     sid: &str,
 ) -> Result<Value, String> {
+    let stable = Stable::new(&canonical_prefix(prefix)?, dir);
     let mut ctx = Context {
         runner,
         dir,
         spec: Spec {
-            exe: PathBuf::new(),
+            exe: stable.exe.clone(),
             data_dir: dir.into(),
             port: 0,
             path_env: String::new(),
         },
+        binary: PathBuf::new(),
+        stable: Some(stable),
+        source: None,
         name: super::windows_task_name(dir),
         account: account.into(),
         sid: sid.into(),
@@ -512,10 +848,8 @@ fn status_for_update_with(
     let Some(xml) = ctx.xml()? else {
         return Ok(json!({"installed": false, "running": false}));
     };
-    let exe = task::task_executable(&xml)?;
-    if managed_exe(prefix, &exe, None)? != task::plain_windows_path(&exe) {
-        return Err("installed executable path is not canonical".into());
-    }
+    let exe = ctx.owned_command(&xml)?;
+    let version_exe = ctx.resolve(&exe)?;
     ctx.spec.exe = exe.clone();
     let mut report = ctx.report()?;
     if report["running"] == true {
@@ -525,20 +859,33 @@ fn status_for_update_with(
             .ok_or("invalid task pid")?;
         let loaded =
             runner.process_executable(pid, ctx.remaining()?.min(Duration::from_secs(10)))?;
-        if managed_exe(prefix, &loaded, None)? != task::plain_windows_path(&exe)
-            || ctx.pid()? != Some(pid)
-        {
+        if ctx.resolve(&loaded)? != version_exe || ctx.pid()? != Some(pid) {
             return Err("running task executable or pid does not match registration".into());
         }
     }
-    if ctx.xml()?.as_deref() != Some(xml.as_str()) {
+    if ctx.xml()?.as_deref() != Some(xml.as_str()) || ctx.resolve(&exe)? != version_exe {
         return Err("task definition changed during status inspection".into());
     }
     report["registeredExe"] = json!(exe);
+    // The version folder the task starts (through the stable path's junction when it has one).
+    report["versionExe"] = json!(version_exe);
     Ok(report)
 }
 
-fn recovery_commands(dir: &Path, name: &str, old_xml: &str, start: bool) -> String {
+/// The install prefix, canonical in its plain Win32 form (the form task commands use).
+fn canonical_prefix(prefix: &Path) -> Result<PathBuf, String> {
+    std::fs::canonicalize(prefix)
+        .map(|p| task::plain_windows_path(&p))
+        .map_err(|e| format!("canonicalize prefix: {e}"))
+}
+
+fn recovery_commands(
+    dir: &Path,
+    name: &str,
+    old_xml: &str,
+    start: bool,
+    old_binary: Option<&Path>,
+) -> String {
     let encoded = base64::engine::general_purpose::STANDARD.encode(super::task_xml_utf16(old_xml));
     let path = dir
         .join("goat2-recovery-task.xml")
@@ -551,8 +898,19 @@ fn recovery_commands(dir: &Path, name: &str, old_xml: &str, start: bool) -> Stri
     } else {
         String::new()
     };
+    // A task on the stable path is never rewritten by an update: it starts whatever its junction
+    // points at, and the old build points it back (leaving the unchanged task alone).
+    let restore = match old_binary {
+        Some(old) => format!(
+            "& '{}' service install --no-start --data-dir '{data_dir}'",
+            old.to_string_lossy().replace('\'', "''")
+        ),
+        None => format!(
+            "[IO.File]::WriteAllBytes('{path}', [Convert]::FromBase64String('{encoded}'))\nschtasks.exe /Create /TN '{name}' /XML '{path}' /F"
+        ),
+    };
     format!(
-        "Inspect in PowerShell:\ngoat2-host service status --data-dir '{data_dir}'\nschtasks.exe /Query /TN '{name}' /V\nAfter independently confirming the task is owned and no host or task instance is running, recover in PowerShell:\n[IO.File]::WriteAllBytes('{path}', [Convert]::FromBase64String('{encoded}'))\nschtasks.exe /Create /TN '{name}' /XML '{path}' /F{start_command}"
+        "Inspect in PowerShell:\ngoat2-host service status --data-dir '{data_dir}'\nschtasks.exe /Query /TN '{name}' /V\nAfter independently confirming the task is owned and no host or task instance is running, recover in PowerShell:\n{restore}{start_command}"
     )
 }
 
@@ -566,6 +924,11 @@ fn update_with(
     sid: &str,
 ) -> Result<Value, String> {
     let new_exe = managed_exe(prefix, exe, Some(version))?;
+    let new_dir = new_exe
+        .parent()
+        .ok_or("managed executable has no version folder")?
+        .to_path_buf();
+    let stable = Stable::new(&canonical_prefix(prefix)?, dir);
     let deadline = Instant::now() + Duration::from_secs(180);
     let _lock = super::lock_unit(&dir.join(".goat2-service.lock"), deadline)?;
     let mut ctx = Context {
@@ -573,11 +936,14 @@ fn update_with(
         dir,
         name: super::windows_task_name(dir),
         spec: Spec {
-            exe: new_exe,
+            exe: stable.exe.clone(),
             data_dir: dir.into(),
             port: 0,
             path_env: String::new(),
         },
+        binary: new_exe.clone(),
+        stable: Some(stable.clone()),
+        source: None,
         account: account.into(),
         sid: sid.into(),
         deadline,
@@ -585,10 +951,12 @@ fn update_with(
     let old_xml = ctx
         .xml()?
         .ok_or("service is not installed; update will not install it")?;
-    let old_exe = task::task_executable(&old_xml)?;
-    if managed_exe(prefix, &old_exe, None)? != task::plain_windows_path(&old_exe) {
-        return Err("installed executable path is not canonical; refusing update".into());
-    }
+    // The task starts the stable path (switched by repointing its junction) or, registered before
+    // the stable path existed, a version folder of this install (moved to the stable path once).
+    let old_command = ctx.owned_command(&old_xml)?;
+    let old_stable = old_command == stable.exe;
+    let link_before = ctx.owned_link(&stable)?;
+    let old_exe = ctx.resolve(&old_command)?;
     let old_installed_version = old_exe
         .parent()
         .and_then(Path::file_name)
@@ -597,9 +965,9 @@ fn update_with(
         .ok_or("installed version is not UTF-8")?
         .to_owned();
     let new_spec = ctx.spec.clone();
-    ctx.spec.exe = old_exe;
+    ctx.spec.exe = old_command.clone();
     let old_spec = ctx.spec.clone();
-    task::verify_xml_owned(&old_xml, &ctx.spec, account, sid)?;
+    let recovery_binary = old_stable.then_some(old_exe.as_path());
     let report = ctx.report()?;
     let old_version = report["server"]["version"]
         .as_str()
@@ -651,8 +1019,7 @@ fn update_with(
                                 pid,
                                 ctx.remaining()?.min(Duration::from_secs(10)),
                             )?;
-                            if managed_exe(prefix, &loaded, None)?
-                                != task::plain_windows_path(&old_spec.exe)
+                            if ctx.resolve(&loaded)? != old_exe
                                 || ctx.pid()? != Some(pid)
                                 || ctx.xml()?.as_deref() != Some(old_xml.as_str())
                             {
@@ -693,13 +1060,13 @@ fn update_with(
                     // (S9c final review P1): nothing was replaced, but never call it a clean abort.
                     return Err(format!(
                         "service stop failed: {error}; original service still answered and nothing was replaced, but the stop may still be pending; if 'goat2-host service status' then shows it stopped: {}",
-                        recovery_commands(dir, &ctx.name, &old_xml, true)
+                        recovery_commands(dir, &ctx.name, &old_xml, true, recovery_binary)
                     ));
                 }
                 Err(inspect_error) => {
                     return Err(format!(
                         "service stop failed: {error}; stop outcome is uncertain: {inspect_error}. {}",
-                        recovery_commands(dir, &ctx.name, &old_xml, true)
+                        recovery_commands(dir, &ctx.name, &old_xml, true, recovery_binary)
                     ));
                 }
             }
@@ -716,6 +1083,7 @@ fn update_with(
         None
     };
     let mut registered_xml: Option<String> = None;
+    let mut pointed = false;
     let result = (|| -> Result<Value, String> {
         if ctx.xml()?.as_deref() != Some(&old_xml) {
             return Err("service changed after stop; refusing replacement".into());
@@ -726,28 +1094,46 @@ fn update_with(
             return Err("a host is running after service stop; refusing replacement".into());
         }
         runner.ensure_host_absent(dir)?;
-        let xml = super::render_task(&new_spec, account)?;
-        let temp = TempXml::create(dir, &super::task_xml_utf16(&xml))?;
-        if ctx.xml()?.as_deref() != Some(&old_xml) {
-            return Err("service changed before replacement".into());
+        if runner.junction_target(&stable.link)? != link_before {
+            return Err("the stable path changed during the update; refusing replacement".into());
         }
-        ctx.ensure_stopped()?;
-        runner.ensure_host_absent(dir)?;
-        ctx.checked_output(
-            "schtasks.exe",
-            &[
-                "/Create",
-                "/TN",
-                &ctx.name,
-                "/XML",
-                temp.path.to_str().ok_or("non-UTF-8 XML path")?,
-                "/F",
-            ],
-        )?;
-        ctx.spec = new_spec.clone();
-        let registered = ctx.xml()?.ok_or("updated task disappeared")?;
-        task::verify_xml_owned(&registered, &ctx.spec, account, sid)?;
-        registered_xml = Some(registered);
+        if old_stable {
+            // The task already starts the stable path: point it at the new version. The task
+            // definition is not touched, so a standard token completes the update.
+            runner.point_junction(&stable.link, &new_dir)?;
+            pointed = true;
+            if ctx.xml()?.as_deref() != Some(&old_xml) {
+                return Err("service changed during the version switch".into());
+            }
+            ctx.spec = new_spec.clone();
+        } else {
+            // Once: move a versioned task to the stable path, pointed at the new version.
+            let xml = super::render_task(&new_spec, account)?;
+            let temp = TempXml::create(dir, &super::task_xml_utf16(&xml))?;
+            if ctx.xml()?.as_deref() != Some(&old_xml) {
+                return Err("service changed before replacement".into());
+            }
+            ctx.ensure_stopped()?;
+            runner.ensure_host_absent(dir)?;
+            runner.point_junction(&stable.link, &new_dir)?;
+            pointed = true;
+            ctx.checked_output(
+                "schtasks.exe",
+                &[
+                    "/Create",
+                    "/TN",
+                    &ctx.name,
+                    "/XML",
+                    temp.path.to_str().ok_or("non-UTF-8 XML path")?,
+                    "/F",
+                ],
+            )
+            .map_err(|e| format!("{e}; {}", elevation_hint(&new_exe, dir)))?;
+            ctx.spec = new_spec.clone();
+            let registered = ctx.xml()?.ok_or("updated task disappeared")?;
+            task::verify_xml_owned(&registered, &ctx.spec, account, sid)?;
+            registered_xml = Some(registered);
+        }
         ctx.ensure_stopped()?;
         if runner.host_status(dir, ctx.remaining()?.min(Duration::from_secs(2)))["running"] != false
         {
@@ -779,7 +1165,9 @@ fn update_with(
                 task::verify_xml_owned(&current, &ctx.spec, account, sid)?;
             }
             if let Some(replacement_pid) = ctx.pid()? {
-                if current == old_xml {
+                // An instance is the replacement only when this update changed what the task
+                // starts: its definition, or the junction of a task on the stable path.
+                if current == old_xml && !(old_stable && pointed) {
                     return Err("old task has a running instance; refusing rollback".into());
                 }
                 if ctx.xml()?.as_deref() != Some(current.as_str()) {
@@ -817,6 +1205,21 @@ fn update_with(
             if ctx.xml()?.as_deref() != Some(old_xml.as_str()) {
                 return Err("restored task definition differs from the original".into());
             }
+            if pointed {
+                ctx.ensure_stopped()?;
+                runner.ensure_host_absent(dir)?;
+                // Only a junction still pointing where this update put it is restored.
+                if runner.junction_target(&stable.link)?.as_deref() != Some(new_dir.as_path()) {
+                    return Err("the stable path changed; refusing to restore it".into());
+                }
+                match &link_before {
+                    Some(target) => runner.point_junction(&stable.link, target)?,
+                    None => runner.remove_junction(&stable.link)?,
+                }
+                if runner.junction_target(&stable.link)? != link_before {
+                    return Err("the stable path was not restored".into());
+                }
+            }
             ctx.ensure_stopped()?;
             runner.ensure_host_absent(dir)?;
             if pid.is_some() {
@@ -841,7 +1244,7 @@ fn update_with(
             Err(e) => {
                 format!(
                     "update failed: {error}; rollback refused or failed: {e}. {}",
-                    recovery_commands(dir, &ctx.name, &old_xml, pid.is_some())
+                    recovery_commands(dir, &ctx.name, &old_xml, pid.is_some(), recovery_binary)
                 )
             }
         });
@@ -884,6 +1287,14 @@ mod tests {
         localized_not_found: bool,
         /// schtasks /Query fails for a task that exists (access denied).
         query_denied: bool,
+        /// Junctions by link path (the stable path's), and scripted failures to point one.
+        links: std::collections::HashMap<PathBuf, PathBuf>,
+        point_failures: VecDeque<bool>,
+        /// The scheduler starts an instance (logon trigger, restart on failure, a person's /Run)
+        /// at the moment the junction is repointed.
+        start_on_point: bool,
+        /// Someone else replaces the task definition when the next /Run is attempted, which fails.
+        replace_xml_on_run: Option<String>,
     }
     #[derive(Default)]
     struct Fake(RefCell<State>);
@@ -1003,6 +1414,10 @@ mod tests {
                     String::new()
                 }
                 "/Run" => {
+                    if let Some(xml) = state.replace_xml_on_run.take() {
+                        state.xml = Some(xml);
+                        return Err("scripted run failure".into());
+                    }
                     if state.fail_run || state.run_failures.pop_front().unwrap_or(false) {
                         return Err("scripted run failure".into());
                     }
@@ -1015,20 +1430,26 @@ mod tests {
                     state.host_pid = pid;
                     state.last_pid = pid;
                     if let Some(xml) = &state.xml {
+                        // The task starts its command; a stable path through its junction.
                         let exe = task::task_executable(xml).unwrap();
-                        if let Some(version) = exe
-                            .parent()
+                        let folder = exe.parent().map(|link| {
+                            state
+                                .links
+                                .get(link)
+                                .cloned()
+                                .unwrap_or_else(|| link.to_path_buf())
+                        });
+                        if let Some(version) = folder
+                            .as_deref()
                             .and_then(Path::file_name)
                             .and_then(|v| v.to_str())
+                            .map(str::to_owned)
                         {
-                            if version == "old" {
-                                state.version = "old".into();
-                            } else if version == "new" {
-                                state.version = state
-                                    .new_version_override
-                                    .clone()
-                                    .unwrap_or_else(|| "new".into());
-                            }
+                            state.version = if version == "new" {
+                                state.new_version_override.clone().unwrap_or(version)
+                            } else {
+                                version
+                            };
                         }
                     }
                     String::new()
@@ -1128,6 +1549,31 @@ mod tests {
                 Duration::from_secs(5)
             }
         }
+        fn junction_target(&self, link: &Path) -> Result<Option<PathBuf>, String> {
+            Ok(self.0.borrow().links.get(link).cloned())
+        }
+        fn point_junction(&self, link: &Path, target: &Path) -> Result<(), String> {
+            let mut state = self.0.borrow_mut();
+            state.calls.push("point".into());
+            if state.point_failures.pop_front().unwrap_or(false) {
+                return Err("scripted junction failure".into());
+            }
+            state.links.insert(link.to_path_buf(), target.to_path_buf());
+            if std::mem::take(&mut state.start_on_point) {
+                let pid = state.last_pid + 1;
+                state.pid = Some(pid);
+                state.host_pid = pid;
+                state.last_pid = pid;
+                state.version = "mixed".into();
+            }
+            Ok(())
+        }
+        fn remove_junction(&self, link: &Path) -> Result<(), String> {
+            let mut state = self.0.borrow_mut();
+            state.calls.push("unlink".into());
+            state.links.remove(link);
+            Ok(())
+        }
     }
     fn context<'a>(fake: &'a Fake, dir: &'a Path) -> Context<'a> {
         Context {
@@ -1139,11 +1585,35 @@ mod tests {
                 port: 0,
                 path_env: "test".into(),
             },
+            binary: dir.join("goat2-host.exe"),
+            stable: None,
+            source: None,
             name: super::super::windows_task_name(dir),
             account: "S-1-5-21-123".into(),
             sid: "S-1-5-21-123".into(),
             deadline: Instant::now() + Duration::from_secs(20),
         }
+    }
+    /// The command as the build in `prefix/versions/<version>` runs it (dispatch's managed case).
+    fn managed_context<'a>(
+        fake: &'a Fake,
+        dir: &'a Path,
+        prefix: &Path,
+        version: &str,
+    ) -> Context<'a> {
+        let prefix = canonical_prefix(prefix).unwrap();
+        let binary = prefix.join("versions").join(version).join("goat2-host.exe");
+        let (root, source) = windows_stable::managed_parts(&binary).unwrap();
+        let stable = Stable::new(&root, dir);
+        let mut ctx = context(fake, dir);
+        ctx.spec.exe = stable.exe.clone();
+        ctx.binary = binary;
+        ctx.stable = Some(stable);
+        ctx.source = Some(source);
+        ctx
+    }
+    fn stable_of(prefix: &Path, dir: &Path) -> Stable {
+        Stable::new(&canonical_prefix(prefix).unwrap(), dir)
     }
     fn temp() -> tempfile::TempDir {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/service-test-fixtures");
@@ -1197,7 +1667,8 @@ mod tests {
         );
         assert_eq!(ctx.execute(install()).unwrap()["running"], true);
         assert_eq!(ctx.execute(install()).unwrap()["running"], true);
-        assert_eq!(mutations(&fake), ["/Create", "/Run", "/Create", "/Run"]);
+        // The second install finds the task it would register and leaves it alone.
+        assert_eq!(mutations(&fake), ["/Create", "/Run", "/Run"]);
     }
     #[test]
     fn a_failed_or_unknown_state_query_fails_closed_without_mutating() {
@@ -1421,18 +1892,25 @@ mod tests {
         assert_eq!(report["mainPid"], 43);
         assert_eq!(report["server"]["version"], "new");
         let state = fake.0.borrow();
+        // The versioned task moved to the stable path, which points at the new version.
+        let stable = stable_of(&prefix, tmp.path());
         assert_eq!(
             task::task_executable(state.xml.as_ref().unwrap()).unwrap(),
-            task::plain_windows_path(&new)
+            stable.exe
+        );
+        assert_eq!(
+            state.links.get(&stable.link),
+            Some(&task::plain_windows_path(new.parent().unwrap()))
         );
         let stop = state
             .calls
             .iter()
             .position(|v| v == "graceful-stop")
             .unwrap();
+        let point = state.calls.iter().position(|v| v == "point").unwrap();
         let create = state.calls.iter().position(|v| v == "/Create").unwrap();
         let run = state.calls.iter().position(|v| v == "/Run").unwrap();
-        assert!(stop < create && create < run);
+        assert!(stop < point && point < create && create < run);
         assert!(!state.calls.iter().any(|v| v == "/End"));
     }
 
@@ -1501,6 +1979,7 @@ mod tests {
             "task's name",
             "xml",
             true,
+            None,
         );
         assert!(
             commands
@@ -1508,6 +1987,19 @@ mod tests {
         );
         assert!(commands.contains("schtasks.exe /Query /TN 'task''s name' /V"));
         assert!(commands.contains("schtasks.exe /Run /TN 'task''s name'"));
+        // A task on the stable path is restored by the old build pointing it back; it is never
+        // re-registered.
+        let commands = recovery_commands(
+            Path::new("C:\\Users\\O'Brien\\goat data"),
+            "task's name",
+            "xml",
+            true,
+            Some(Path::new("C:\\p\\versions\\v'1\\goat2-host.exe")),
+        );
+        assert!(commands.contains(
+            "& 'C:\\p\\versions\\v''1\\goat2-host.exe' service install --no-start --data-dir 'C:\\Users\\O''Brien\\goat data'\nschtasks.exe /Run /TN 'task''s name'"
+        ));
+        assert!(!commands.contains("/Create"));
     }
 
     #[test]
@@ -1634,7 +2126,10 @@ mod tests {
         let status = |fake: &Fake| {
             status_for_update_with(fake, tmp.path(), &prefix, "S-1-5-21-123", "S-1-5-21-123")
         };
-        assert_eq!(status(&fake).unwrap()["registeredExe"], json!(old));
+        assert_eq!(
+            status(&fake).unwrap()["registeredExe"],
+            json!(task::plain_windows_path(&old))
+        );
         fake.0.borrow_mut().loaded_exe = Some(new);
         assert!(
             status(&fake)
@@ -1646,7 +2141,10 @@ mod tests {
             state.pid = None;
             state.host_pid = 0;
         }
-        assert_eq!(status(&fake).unwrap()["registeredExe"], json!(old));
+        assert_eq!(
+            status(&fake).unwrap()["registeredExe"],
+            json!(task::plain_windows_path(&old))
+        );
         fake.0.borrow_mut().xml = Some("<Task/>".into());
         assert!(status(&fake).is_err());
     }
@@ -1970,5 +2468,501 @@ mod tests {
                 .count(),
             2
         );
+    }
+    /// A prefix holding the versions old, new and third (each a goat2-host.exe file).
+    fn versions(tmp: &Path) -> PathBuf {
+        let prefix = tmp.join("prefix");
+        for version in ["old", "new", "third"] {
+            let dir = prefix.join("versions").join(version);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("goat2-host.exe"), b"binary").unwrap();
+        }
+        prefix
+    }
+    fn version_dir(prefix: &Path, version: &str) -> PathBuf {
+        canonical_prefix(prefix)
+            .unwrap()
+            .join("versions")
+            .join(version)
+    }
+    /// The task the old build installs: the stable path pointed at old, running as pid 42.
+    fn stable_fixture(tmp: &Path, fake: &Fake) -> PathBuf {
+        let prefix = versions(tmp);
+        managed_context(fake, tmp, &prefix, "old")
+            .execute(install())
+            .unwrap();
+        prefix
+    }
+    fn calls_of(fake: &Fake, call: &str) -> usize {
+        fake.0.borrow().calls.iter().filter(|c| *c == call).count()
+    }
+    const S: &str = "S-1-5-21-123";
+
+    /// #4263: the task one build of an install registered was "foreign or changed" to every other
+    /// build, so goat2-host service status from the next release refused it. Every build of the
+    /// install recognizes its task, on the stable path or on a version folder of the same install;
+    /// another install's task stays foreign.
+    #[test]
+    fn every_build_of_one_install_recognizes_its_task() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let prefix = stable_fixture(tmp.path(), &fake);
+        let newer = managed_context(&fake, tmp.path(), &prefix, "new");
+        let report = newer.execute(ServiceCommand::Status).unwrap();
+        assert_eq!(report["installed"], true);
+        assert_eq!(report["running"], true);
+        assert_eq!(
+            report["registeredExe"],
+            json!(stable_of(&prefix, tmp.path()).exe)
+        );
+        assert_eq!(report["problems"], json!([]));
+
+        // A task an older build registered on its version folder: ours, to be moved once.
+        let mut legacy = context(&fake, tmp.path());
+        legacy.spec.exe = version_dir(&prefix, "old").join("goat2-host.exe");
+        fake.0.borrow_mut().xml =
+            Some(super::super::render_task(&legacy.spec, &legacy.account).unwrap());
+        let report = newer.execute(ServiceCommand::Status).unwrap();
+        assert_eq!(report["installed"], true);
+        assert_eq!(report["problems"], json!(["service-versioned-path"]));
+
+        // Another install's version folder is not this install's task.
+        let other = versions(&tmp.path().join("elsewhere"));
+        legacy.spec.exe = version_dir(&other, "old").join("goat2-host.exe");
+        fake.0.borrow_mut().xml =
+            Some(super::super::render_task(&legacy.spec, &legacy.account).unwrap());
+        for command in [
+            ServiceCommand::Status,
+            ServiceCommand::Restart,
+            ServiceCommand::Uninstall,
+            install(),
+        ] {
+            let err = newer.execute(command).unwrap_err();
+            assert!(err.contains("foreign or changed"), "{err}");
+        }
+        assert_eq!(mutations(&fake), ["/Create", "/Run"]);
+    }
+
+    #[test]
+    fn a_managed_install_registers_the_stable_path_pointed_at_its_version() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let prefix = stable_fixture(tmp.path(), &fake);
+        let stable = stable_of(&prefix, tmp.path());
+        let state = fake.0.borrow();
+        assert_eq!(
+            task::task_executable(state.xml.as_ref().unwrap()).unwrap(),
+            stable.exe
+        );
+        assert_eq!(
+            state.links.get(&stable.link),
+            Some(&version_dir(&prefix, "old"))
+        );
+        assert_eq!(state.version, "old");
+        let at = |call: &str| state.calls.iter().position(|c| c == call).unwrap();
+        assert!(at("point") < at("/Create") && at("/Create") < at("/Run"));
+    }
+
+    /// A standard token may not rewrite a task an administrator session registered (scripted here
+    /// as a /Create that always fails): installing another build of the install stops the service,
+    /// repoints the junction and starts it again without registering the task.
+    #[test]
+    fn installing_another_build_repoints_without_registering_the_task() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let prefix = stable_fixture(tmp.path(), &fake);
+        let before = fake.0.borrow().xml.clone();
+        fake.0.borrow_mut().create_failures.extend([true; 4]);
+        let report = managed_context(&fake, tmp.path(), &prefix, "new")
+            .execute(install())
+            .unwrap();
+        assert_eq!(report["server"]["version"], "new");
+        assert_eq!(mutations(&fake), ["/Create", "/Run", "/Run"]);
+        let state = fake.0.borrow();
+        assert_eq!(state.xml, before);
+        assert_eq!(
+            state.links.get(&stable_of(&prefix, tmp.path()).link),
+            Some(&version_dir(&prefix, "new"))
+        );
+        let stop = state
+            .calls
+            .iter()
+            .position(|c| c == "graceful-stop")
+            .unwrap();
+        let point = state.calls.iter().rposition(|c| c == "point").unwrap();
+        let run = state.calls.iter().rposition(|c| c == "/Run").unwrap();
+        assert!(stop < point && point < run);
+    }
+
+    /// The installer registers with --no-start while the service runs: the junction under a
+    /// running host is left alone and the result says how to switch.
+    #[test]
+    fn install_no_start_never_repoints_a_running_service() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let prefix = stable_fixture(tmp.path(), &fake);
+        let report = managed_context(&fake, tmp.path(), &prefix, "new")
+            .execute(ServiceCommand::Install {
+                no_start: true,
+                allow_dev_binary: true,
+            })
+            .unwrap();
+        assert_eq!(report["running"], true);
+        let warning = report["warnings"][0].as_str().unwrap();
+        assert!(
+            warning.contains("keeps its version") && warning.contains("service install"),
+            "{warning}"
+        );
+        assert_eq!(calls_of(&fake, "point"), 1);
+        assert_eq!(mutations(&fake), ["/Create", "/Run"]);
+        assert_eq!(
+            fake.0
+                .borrow()
+                .links
+                .get(&stable_of(&prefix, tmp.path()).link),
+            Some(&version_dir(&prefix, "old"))
+        );
+    }
+
+    /// --no-start over a running versioned task moves it to the stable path (as it re-registered
+    /// the task before), pointed at the new version for its next start; the host keeps running.
+    #[test]
+    fn install_no_start_moves_a_running_versioned_task_to_the_stable_path() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let prefix = versions(tmp.path());
+        let mut legacy = context(&fake, tmp.path());
+        legacy.spec.exe = version_dir(&prefix, "old").join("goat2-host.exe");
+        {
+            let mut state = fake.0.borrow_mut();
+            state.xml = Some(super::super::render_task(&legacy.spec, &legacy.account).unwrap());
+            state.pid = Some(42);
+            state.host_pid = 42;
+            state.last_pid = 42;
+            state.version = "old".into();
+        }
+        let report = managed_context(&fake, tmp.path(), &prefix, "new")
+            .execute(ServiceCommand::Install {
+                no_start: true,
+                allow_dev_binary: true,
+            })
+            .unwrap();
+        assert_eq!(report["mainPid"], 42);
+        assert_eq!(report["problems"], json!([]));
+        let stable = stable_of(&prefix, tmp.path());
+        let state = fake.0.borrow();
+        assert_eq!(
+            task::task_executable(state.xml.as_ref().unwrap()).unwrap(),
+            stable.exe
+        );
+        assert_eq!(
+            state.links.get(&stable.link),
+            Some(&version_dir(&prefix, "new"))
+        );
+        assert!(!state.calls.iter().any(|c| c == "graceful-stop"));
+        drop(state);
+        assert_eq!(mutations(&fake), ["/Create"]);
+    }
+
+    /// The unelevated update #4263 needed: a task on the stable path is updated by repointing its
+    /// junction, release after release; Task Scheduler is never asked for a new definition.
+    #[test]
+    fn update_of_a_stable_task_repoints_and_never_registers() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let prefix = stable_fixture(tmp.path(), &fake);
+        let before = fake.0.borrow().xml.clone();
+        fake.0.borrow_mut().create_failures.extend([true; 4]);
+        for (version, pid) in [("new", 43), ("third", 44)] {
+            let exe = prefix.join("versions").join(version).join("goat2-host.exe");
+            let report = update_with(&fake, tmp.path(), &prefix, &exe, version, S, S).unwrap();
+            assert_eq!(report["server"]["version"], version);
+            assert_eq!(report["mainPid"], pid);
+            assert_eq!(
+                fake.0
+                    .borrow()
+                    .links
+                    .get(&stable_of(&prefix, tmp.path()).link),
+                Some(&version_dir(&prefix, version))
+            );
+        }
+        assert_eq!(fake.0.borrow().xml, before);
+        assert_eq!(mutations(&fake), ["/Create", "/Run", "/Run", "/Run"]);
+        let status = status_for_update_with(&fake, tmp.path(), &prefix, S, S).unwrap();
+        assert_eq!(
+            status["registeredExe"],
+            json!(stable_of(&prefix, tmp.path()).exe)
+        );
+        assert_eq!(
+            status["versionExe"],
+            json!(version_dir(&prefix, "third").join("goat2-host.exe"))
+        );
+        fake.0.borrow_mut().loaded_exe = Some(version_dir(&prefix, "new").join("goat2-host.exe"));
+        let err = status_for_update_with(&fake, tmp.path(), &prefix, S, S).unwrap_err();
+        assert!(err.contains("does not match registration"), "{err}");
+    }
+
+    /// A versioned task is moved to the stable path by its first update; later updates only
+    /// repoint the junction.
+    #[test]
+    fn update_moves_a_versioned_task_to_the_stable_path_once() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+        update_with(&fake, tmp.path(), &prefix, &new, "new", S, S).unwrap();
+        let third = prefix.join("versions/third/goat2-host.exe");
+        std::fs::create_dir_all(third.parent().unwrap()).unwrap();
+        std::fs::write(&third, b"binary").unwrap();
+        let report = update_with(&fake, tmp.path(), &prefix, &third, "third", S, S).unwrap();
+        assert_eq!(report["server"]["version"], "third");
+        assert_eq!(calls_of(&fake, "/Create"), 1);
+        assert_eq!(calls_of(&fake, "point"), 2);
+    }
+
+    /// Task Scheduler refuses to move a task an administrator session registered: the update rolls
+    /// back to the untouched old task (the junction it made is removed again) and names the one
+    /// elevated step.
+    #[test]
+    fn a_refused_move_to_the_stable_path_rolls_back_and_names_the_elevated_step() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+        let original = fake.0.borrow().xml.clone();
+        fake.0.borrow_mut().create_failures.push_back(true);
+        let err = update_with(&fake, tmp.path(), &prefix, &new, "new", S, S).unwrap_err();
+        assert!(
+            err.contains("rolled back to old")
+                && err.contains("elevated PowerShell")
+                && err.contains("service install --data-dir"),
+            "{err}"
+        );
+        let state = fake.0.borrow();
+        assert_eq!(state.xml, original);
+        assert_eq!(state.links.get(&stable_of(&prefix, tmp.path()).link), None);
+        assert!(state.calls.iter().any(|c| c == "unlink"));
+        assert_eq!(state.version, "old");
+        assert_eq!(state.pid, Some(43));
+    }
+
+    /// A replacement that reports another version is stopped and the junction points back at the
+    /// old version, which runs again; the task is never registered.
+    #[test]
+    fn a_failed_stable_update_points_the_junction_back() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let prefix = stable_fixture(tmp.path(), &fake);
+        let before = fake.0.borrow().xml.clone();
+        fake.0.borrow_mut().new_version_override = Some("wrong".into());
+        let new = prefix.join("versions/new/goat2-host.exe");
+        let err = update_with(&fake, tmp.path(), &prefix, &new, "new", S, S).unwrap_err();
+        assert!(err.contains("rolled back to old"), "{err}");
+        let state = fake.0.borrow();
+        assert_eq!(state.xml, before);
+        assert_eq!(
+            state.links.get(&stable_of(&prefix, tmp.path()).link),
+            Some(&version_dir(&prefix, "old"))
+        );
+        assert_eq!(state.version, "old");
+        drop(state);
+        assert_eq!(mutations(&fake), ["/Create", "/Run", "/Run", "/Run"]);
+    }
+
+    /// The stable path is replaced by something other than its junction: the update refuses to
+    /// touch it and restarts the old service.
+    #[test]
+    fn a_stable_path_that_changed_refuses_the_switch() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let prefix = stable_fixture(tmp.path(), &fake);
+        let new = prefix.join("versions/new/goat2-host.exe");
+        fake.0.borrow_mut().links.clear();
+        let err = update_with(&fake, tmp.path(), &prefix, &new, "new", S, S).unwrap_err();
+        assert!(err.contains("points at no version"), "{err}");
+        assert_eq!(calls_of(&fake, "graceful-stop"), 0);
+        assert_eq!(mutations(&fake), ["/Create", "/Run"]);
+    }
+    /// Review R1 P1: installing over a running versioned task registers before it stops anything,
+    /// so a refused registration (a task an administrator session registered) leaves the service
+    /// running as it was and removes the junction the install made.
+    #[test]
+    fn a_refused_install_leaves_the_running_service_alone() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let (prefix, _, _) = update_fixture(tmp.path(), &fake);
+        let original = fake.0.borrow().xml.clone();
+        fake.0.borrow_mut().create_failures.push_back(true);
+        let err = managed_context(&fake, tmp.path(), &prefix, "new")
+            .execute(install())
+            .unwrap_err();
+        assert!(
+            err.contains("elevated PowerShell") && err.contains("left as it was"),
+            "{err}"
+        );
+        let state = fake.0.borrow();
+        assert_eq!(state.xml, original);
+        assert_eq!(state.pid, Some(42));
+        assert_eq!(state.links.get(&stable_of(&prefix, tmp.path()).link), None);
+        assert!(!state.calls.iter().any(|c| c == "graceful-stop"));
+    }
+
+    /// Review R1 P1: a new build that does not start after the switch is undone: the junction
+    /// points back and the version that ran before runs again.
+    #[test]
+    fn a_failed_start_after_install_restores_the_previous_service() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let prefix = stable_fixture(tmp.path(), &fake);
+        fake.0.borrow_mut().run_failures.push_back(true);
+        let err = managed_context(&fake, tmp.path(), &prefix, "new")
+            .execute(install())
+            .unwrap_err();
+        assert!(err.contains("restored and restarted"), "{err}");
+        let state = fake.0.borrow();
+        assert_eq!(
+            state.links.get(&stable_of(&prefix, tmp.path()).link),
+            Some(&version_dir(&prefix, "old"))
+        );
+        assert_eq!(state.version, "old");
+        assert!(state.pid.is_some());
+    }
+
+    /// Review R1 P1: Task Scheduler starts an instance while the junction is being repointed. The
+    /// checks after the switch find it; the rollback stops it, points the junction back and starts
+    /// the old version, so no host keeps running with another version's helpers.
+    #[test]
+    fn a_scheduler_start_during_the_switch_is_stopped_and_rolled_back() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let prefix = stable_fixture(tmp.path(), &fake);
+        fake.0.borrow_mut().start_on_point = true;
+        let new = prefix.join("versions/new/goat2-host.exe");
+        let err = update_with(&fake, tmp.path(), &prefix, &new, "new", S, S).unwrap_err();
+        assert!(err.contains("rolled back to old"), "{err}");
+        assert_eq!(calls_of(&fake, "graceful-stop"), 2);
+        let state = fake.0.borrow();
+        assert_eq!(
+            state.links.get(&stable_of(&prefix, tmp.path()).link),
+            Some(&version_dir(&prefix, "old"))
+        );
+        assert_eq!(state.version, "old");
+    }
+
+    /// Review R1 P2: a junction at the stable path that points outside this install is not GOAT's:
+    /// install, update and status refuse it and never repoint or remove it.
+    #[test]
+    fn a_junction_pointing_outside_the_install_is_refused() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let prefix = stable_fixture(tmp.path(), &fake);
+        let link = stable_of(&prefix, tmp.path()).link;
+        let elsewhere = canonical_prefix(tmp.path()).unwrap().join("elsewhere");
+        fake.0
+            .borrow_mut()
+            .links
+            .insert(link.clone(), elsewhere.clone());
+        let points = calls_of(&fake, "point");
+        let err = managed_context(&fake, tmp.path(), &prefix, "new")
+            .execute(install())
+            .unwrap_err();
+        assert!(err.contains("points outside this installation"), "{err}");
+        let new = prefix.join("versions/new/goat2-host.exe");
+        let err = update_with(&fake, tmp.path(), &prefix, &new, "new", S, S).unwrap_err();
+        assert!(err.contains("points outside this installation"), "{err}");
+        assert!(status_for_update_with(&fake, tmp.path(), &prefix, S, S).is_err());
+        assert_eq!(calls_of(&fake, "point"), points);
+        assert_eq!(calls_of(&fake, "graceful-stop"), 0);
+        assert_eq!(fake.0.borrow().links.get(&link), Some(&elsewhere));
+    }
+    /// Review R2 P1: the original service's stop is refused or its response is lost after the
+    /// host exited. Install changes nothing else, never stops a second time and never calls the
+    /// original a replacement; it says how to check and restart.
+    #[test]
+    fn an_unconfirmed_stop_switches_nothing_and_never_stops_twice() {
+        for lost_response in [false, true] {
+            let tmp = temp();
+            let fake = Fake::default();
+            let prefix = stable_fixture(tmp.path(), &fake);
+            {
+                let mut state = fake.0.borrow_mut();
+                state.refuse_stop = !lost_response;
+                state.stop_response_lost = lost_response;
+            }
+            let err = managed_context(&fake, tmp.path(), &prefix, "new")
+                .execute(install())
+                .unwrap_err();
+            assert!(
+                err.contains("stop is unconfirmed") && err.contains("service restart"),
+                "{err}"
+            );
+            assert_eq!(calls_of(&fake, "graceful-stop"), 1);
+            assert_eq!(calls_of(&fake, "point"), 1);
+            assert_eq!(mutations(&fake), ["/Create", "/Run"]);
+            assert_eq!(
+                fake.0
+                    .borrow()
+                    .links
+                    .get(&stable_of(&prefix, tmp.path()).link),
+                Some(&version_dir(&prefix, "old"))
+            );
+        }
+    }
+
+    /// Review R2 P1: --no-start never repoints a task already on the stable path, running or not:
+    /// the scheduler may start it between any check and the switch, and --no-start has no later
+    /// check. The switch is left to install or update.
+    #[test]
+    fn install_no_start_never_repoints_a_stable_task() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let prefix = stable_fixture(tmp.path(), &fake);
+        {
+            let mut state = fake.0.borrow_mut();
+            state.pid = None;
+            state.host_pid = 0;
+        }
+        let report = managed_context(&fake, tmp.path(), &prefix, "new")
+            .execute(ServiceCommand::Install {
+                no_start: true,
+                allow_dev_binary: true,
+            })
+            .unwrap();
+        assert!(
+            report["warnings"][0]
+                .as_str()
+                .unwrap()
+                .contains("keeps its version")
+        );
+        assert_eq!(calls_of(&fake, "point"), 1);
+        assert_eq!(
+            fake.0
+                .borrow()
+                .links
+                .get(&stable_of(&prefix, tmp.path()).link),
+            Some(&version_dir(&prefix, "old"))
+        );
+    }
+
+    /// Review R2 P2: a task someone replaced after the install registered its own is not
+    /// overwritten by the rollback.
+    #[test]
+    fn undo_never_replaces_a_task_changed_since_the_install() {
+        let tmp = temp();
+        let fake = Fake::default();
+        let (prefix, _, _) = update_fixture(tmp.path(), &fake);
+        // Another build of this install registered its own version folder meanwhile: still this
+        // install's task, but not the definition the install made.
+        let third = prefix.join("versions/third/goat2-host.exe");
+        std::fs::create_dir_all(third.parent().unwrap()).unwrap();
+        std::fs::write(&third, b"binary").unwrap();
+        let mut other = context(&fake, tmp.path());
+        other.spec.exe = version_dir(&prefix, "third").join("goat2-host.exe");
+        let replaced = super::super::render_task(&other.spec, &other.account).unwrap();
+        fake.0.borrow_mut().replace_xml_on_run = Some(replaced.clone());
+        let err = managed_context(&fake, tmp.path(), &prefix, "new")
+            .execute(install())
+            .unwrap_err();
+        assert!(err.contains("refusing to restore it"), "{err}");
+        assert_eq!(fake.0.borrow().xml.as_deref(), Some(replaced.as_str()));
+        assert_eq!(calls_of(&fake, "/Create"), 1);
     }
 }

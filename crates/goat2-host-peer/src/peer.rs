@@ -97,6 +97,12 @@ pub const MESH_CAP_UI_REMOTE_BROWSER_PREVIEW: &str = "ui_remote_panels.browser_p
 /// `live_view_input` over an active `/mesh/panel_stream` live-view subscription, with RAII
 /// disconnect/revocation release.
 pub const MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL: &str = "ui_remote_panels.live_view_control/1";
+/// Peer takes a person's Add project from another machine's UI (lane RP, owner P0 2026-12-07):
+/// `browse_directory`, `open_project_folder` and `create_project` as `PeerRpcBody::UiProjects` on
+/// `/mesh/rpc`, run on this machine's own folders and projects. Needs [PeerCapability::ControlThreads].
+/// Older peers decode `PeerRpcBody` with `deny_unknown_fields`, so it is sent only to a peer that
+/// advertises this; the sender answers `remote_outdated` otherwise.
+pub const MESH_CAP_UI_REMOTE_ADD_PROJECT: &str = "ui_remote_panels.add_project/1";
 pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_SYNC;
 /// Capability advertised only when a live remote-update transport executor is configured.
 pub const MESH_CAP_REMOTE_UPDATE: &str = "remote_update/1";
@@ -114,6 +120,11 @@ pub const MESH_CAP_UI_THREAD_CHILD_MACHINES: &str = "ui_thread_view.child_machin
 pub const MESH_CAP_EFFECTIVE_CWD: &str = "effective_cwd/1";
 /// Peer serves thread-scoped remote Files, terminal and Git/Version Control operations.
 pub const MESH_CAP_UI_REMOTE_PANELS: &str = "ui_remote_panels/1";
+/// Peer prepares a pull request checkout in a new GOAT-managed worktree in its own data folder for
+/// a person on another machine (`git_prepare_pull_request_thread` with `mode: worktree` through
+/// [MESH_CAP_UI_REMOTE_PANELS]). Older peers refuse that mode, so a host sends it only to a peer
+/// that advertises this and tells the UI through `MachineNewThreadOptions.prWorktreeCheckout`.
+pub const MESH_CAP_UI_REMOTE_PR_WORKTREE: &str = "ui_remote_panels.pr_worktree/1";
 /// Peer streams live `HostFrame::GitActionProgress` frames for `ClientFrame::GitRunAction` over
 /// [PEER_PANEL_STREAM_PATH].
 pub const MESH_CAP_UI_REMOTE_GIT_ACTION_STREAM: &str = "ui_remote_git_action_stream/1";
@@ -144,7 +155,16 @@ pub const MESH_CAP_REMOTE_WAIT_REPLY: &str = "remote_dispatch.wait_reply/1";
 /// brain lease of the sending machine. Older peers decode the request with `deny_unknown_fields`,
 /// so the Pool's main bot dispatches a write only to a peer that advertises this.
 pub const MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE: &str = "remote_dispatch.brain_fence/1";
-pub const MESH_CAPABILITIES: [&str; 47 + cfg!(unix) as usize] = [
+/// The peer takes an agent's attachments for its threads (lane AT, docs/design/agent-attachments.md):
+/// [crate::rpc::PeerRpcBody::AgentAttachmentPrepare], `AgentAttachmentOffer`, `AgentAttachmentChunk`,
+/// and `grant` + `attachments` on `SendThread` / `LaunchThread`.
+pub const MESH_CAP_REMOTE_ATTACHMENTS: &str = "remote_dispatch.attachments/1";
+/// The peer takes files with an agent's origin report (lane AT PR 3): `AgentAttachmentPrepare` for
+/// a `Report` operation, and `grant` + `attachments` on `DeliverOriginReport`. Separate from
+/// [MESH_CAP_REMOTE_ATTACHMENTS]: `DeliverOriginReport` is `deny_unknown_fields`, so a peer that
+/// takes files only for sends and launches is never sent the fields.
+pub const MESH_CAP_REMOTE_REPORT_ATTACHMENTS: &str = "remote_dispatch.report_attachments/1";
+pub const MESH_CAPABILITIES: [&str; 51 + cfg!(unix) as usize] = [
     "cards",
     "host_status",
     "usage",
@@ -183,6 +203,7 @@ pub const MESH_CAPABILITIES: [&str; 47 + cfg!(unix) as usize] = [
     MESH_CAP_UI_REMOTE_PREVIEW,
     MESH_CAP_UI_REMOTE_BROWSER_PREVIEW,
     MESH_CAP_UI_REMOTE_LIVE_VIEW_CONTROL,
+    MESH_CAP_UI_REMOTE_ADD_PROJECT,
     MESH_CAP_MEMORY_SYNC,
     MESH_CAP_MUX,
     MESH_CAP_SEARCH_THREADS,
@@ -190,11 +211,14 @@ pub const MESH_CAPABILITIES: [&str; 47 + cfg!(unix) as usize] = [
     MESH_CAP_UI_THREAD_CHILD_MACHINES,
     MESH_CAP_EFFECTIVE_CWD,
     MESH_CAP_UI_REMOTE_PANELS,
+    MESH_CAP_UI_REMOTE_PR_WORKTREE,
     MESH_CAP_UI_REMOTE_GIT_ACTION_STREAM,
     MESH_CAP_UI_REMOTE_VCS_STATUS,
     MESH_CAP_UI_REMOTE_SETTINGS,
     MESH_CAP_UI_ATTACHMENTS,
     MESH_CAP_OPENCODEX_CHILD_SYNC,
+    MESH_CAP_REMOTE_ATTACHMENTS,
+    MESH_CAP_REMOTE_REPORT_ATTACHMENTS,
 ];
 
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).

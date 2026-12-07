@@ -5,8 +5,12 @@ import * as fs from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 
 type Catalog = Record<string, string>;
-const catalog = (locale: string): Catalog =>
-  JSON.parse(fs.readFileSync(new URL("../src/i18n/translations/" + locale + ".json", import.meta.url), "utf8")) as Catalog;
+// A language's GOAT 2 catalog: the domain files in src/i18n/translations/<locale>/ merged, as translations/<locale>.ts does.
+const catalog = (locale: string): Catalog => {
+  const dir = new URL("../src/i18n/translations/" + locale + "/", import.meta.url);
+  const files = fs.readdirSync(dir).filter((file) => file.endsWith(".json")).sort();
+  return Object.assign({}, ...files.map((file) => JSON.parse(fs.readFileSync(new URL(file, dir), "utf8")) as Catalog)) as Catalog;
+};
 // GOAT 1's lifted catalog (hash keys), for rows the lifted v1 components render through gt-react.
 const v1Catalog = (locale: string): Catalog =>
   JSON.parse(fs.readFileSync(new URL("../src/v1/i18n/translations/" + locale + ".json", import.meta.url), "utf8")) as Catalog;

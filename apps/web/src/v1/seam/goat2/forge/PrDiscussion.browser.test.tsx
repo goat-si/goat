@@ -26,7 +26,7 @@ it("exposes permitted comment edits, reactions and review-thread controls on the
   const activity = { comments: [{ id: "issue-1", kind: "issue-comment" as const, author, body: "Issue discussion", createdAt: "2026-12-04T12:00:00Z", url: null, path: null, reviewState: null, canEdit: true }], commentCount: 1, commentsTruncated: false, reviewThreads: [{ id: "review-1", path: "src/a.ts", line: 1, side: "right" as const, isResolved: false, isOutdated: false, canResolve: true, comments: [{ id: "r1", author, body: "Review discussion", createdAt: "2026-12-04T12:01:00Z", url: null, canEdit: true }] }], commits: [] };
   const base = createTestForgePort({ enabled: true });
   const edit = vi.fn(async () => {}), reply = vi.fn(async () => {}), resolve = vi.fn(async () => {}), react = vi.fn(async () => {});
-  const permissions = { capabilities: { diff: true, comment: true, reactions: true, actions: [], mergeMethods: [], search: false, review: { inlineComment: false, reply: true, resolve: true, verdicts: [] }, reviewers: { request: false, listCandidates: false }, edit: { changeRequest: false, comment: true } }, viewerPermissions: { actions: [], comment: true, resolve: true, verdicts: [], requestReviewers: false } };
+  const permissions = { capabilities: { diff: true, comment: true, deleteComment: true, reactions: true, actions: [], mergeMethods: [], search: false, review: { inlineComment: false, reply: true, resolve: true, verdicts: [] }, reviewers: { request: false, listCandidates: false }, edit: { changeRequest: false, comment: true } }, viewerPermissions: { actions: [], comment: true, resolve: true, verdicts: [], requestReviewers: false } };
   installForgePort({ ...base, supportsPullRequestTimeline: () => true, getPullRequestTimeline: async () => activity, supportsPrMethod: () => true, getPrCapabilities: async () => permissions, updatePrComment: edit, replyPrThread: reply, setPrThreadResolution: resolve, setPrReaction: react });
   client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: "integration" });
   mount = document.createElement("div"); mount.style.cssText = "width:1440px;height:900px"; document.body.append(mount); root = createRoot(mount);
@@ -39,6 +39,10 @@ it("exposes permitted comment edits, reactions and review-thread controls on the
   await page.getByRole("textbox", { name: "Edit comment" }).fill("Edited discussion");
   await page.getByRole("button", { name: "Save comment" }).click();
   await expect.poll(() => edit.mock.calls.length).toBe(1);
+  await page.getByRole("button", { name: "Delete comment", exact: true }).first().click();
+  expect(edit).toHaveBeenCalledTimes(1);
+  await page.getByRole("button", { name: "Confirm delete comment" }).click();
+  await expect.poll(() => edit.mock.calls.length).toBe(2);
   await page.getByRole("button", { name: "Reply to thread" }).click();
   await page.getByLabelText("Reply to review thread").fill("Reply text");
   await page.getByRole("button", { name: "Send reply" }).click();

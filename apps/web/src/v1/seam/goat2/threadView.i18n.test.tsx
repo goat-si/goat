@@ -2,7 +2,6 @@
 // Lane goat2_ts_p6_i18n_sweep (PRD part6 #4): the thread view, its sidebar and the agents and lineage surfaces show
 // the active language, not English written into the component. Each check reads the expected text from the language's
 // catalog by key, so it fails while the key (or the component's use of it) is missing.
-import * as fs from "node:fs";
 import { act, createElement, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -23,11 +22,13 @@ import { TimelineRowActivityCtx, TimelineRowCtx } from "../../components/chat/ti
 vi.mock("@legendapp/list/react", () => ({ LegendList: () => null }));
 
 type Catalog = Readonly<Record<string, string>>;
+const WEB_CATALOGS = import.meta.glob<{ readonly default: Catalog }>("../../../i18n/translations/*.ts", { eager: true });
 const catalogs = new Map<string, Catalog>();
 function catalog(locale: string): Catalog {
   let found = catalogs.get(locale);
   if (!found) {
-    found = JSON.parse(fs.readFileSync(new URL("../../../i18n/translations/" + locale + ".json", import.meta.url), "utf8")) as Catalog;
+    found = WEB_CATALOGS["../../../i18n/translations/" + locale + ".ts"]?.default;
+    if (!found) throw new Error("no catalog module for " + locale);
     catalogs.set(locale, found);
   }
   return found;

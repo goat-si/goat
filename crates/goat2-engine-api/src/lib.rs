@@ -396,6 +396,72 @@ pub struct NativeForkSpec {
 }
 
 impl SessionSpec {
+    /// A first start of `thread_id`'s engine with nothing optional set: provider settings epoch
+    /// 0, no resume pointer, host and process generation 1, no added instructions, the
+    /// driver's default instance, no external MCP servers, the engine's own native subagent
+    /// default and no skills. Tests and drivers build on it with the `with_*` setters (or struct
+    /// update syntax), so a new optional field changes this one place. The host's own session
+    /// start writes every field out, so it has to decide each new one.
+    pub fn new(thread_id: ThreadId, engine: EngineConfig, mcp: McpEndpoint) -> Self {
+        Self {
+            provider_catalog_epoch: 0,
+            thread_id,
+            engine,
+            resume: None,
+            mcp,
+            host_generation: 1,
+            process_generation: 1,
+            instructions: None,
+            instance: None,
+            external_mcp_servers: Vec::new(),
+            native_subagent_limit: None,
+            skills: SessionSkills::default(),
+        }
+    }
+
+    /// Resume this engine session pointer instead of starting fresh.
+    pub fn with_resume(mut self, resume: Option<EngineRef>) -> Self {
+        self.resume = resume;
+        self
+    }
+
+    /// Set the host and process generations.
+    pub fn with_generations(mut self, host_generation: u64, process_generation: u64) -> Self {
+        self.host_generation = host_generation;
+        self.process_generation = process_generation;
+        self
+    }
+
+    /// Set the instructions GOAT adds to the engine's own.
+    pub fn with_instructions(mut self, instructions: Option<Instructions>) -> Self {
+        self.instructions = instructions;
+        self
+    }
+
+    /// Run as this provider instance.
+    pub fn with_instance(mut self, instance: Option<ProviderTarget>) -> Self {
+        self.instance = instance;
+        self
+    }
+
+    /// Set the user's external MCP servers for this session.
+    pub fn with_external_mcp_servers(mut self, servers: Vec<ResolvedExternalMcpServer>) -> Self {
+        self.external_mcp_servers = servers;
+        self
+    }
+
+    /// Set the most engine-native subagents this thread may run at once.
+    pub fn with_native_subagent_limit(mut self, limit: Option<u32>) -> Self {
+        self.native_subagent_limit = limit;
+        self
+    }
+
+    /// Set the session's skill directories and runtime flags.
+    pub fn with_skills(mut self, skills: SessionSkills) -> Self {
+        self.skills = skills;
+        self
+    }
+
     /// How to launch the engine binary. None = the driver's default (its CLI on PATH).
     pub fn launch(&self) -> Option<&LaunchSpec> {
         self.instance.as_ref()?.launch.as_ref()
@@ -599,6 +665,106 @@ pub struct TurnSettings {
     /// starts ([EngineSession::reports_turn_started]) echoes it in [EngineEvent::TurnStarted], so
     /// the host never has to guess which start a running turn belongs to. Other drivers ignore it.
     pub run_id: Option<RunId>,
+}
+
+impl TurnSettings {
+    /// Settings for `model_selection` in `runtime_mode`, with the default interaction mode and
+    /// no run. The host's turn start writes every field out; this is for tests and drivers.
+    pub fn new(
+        model_selection: goat2_contracts::ModelSelection,
+        runtime_mode: goat2_contracts::RuntimeMode,
+    ) -> Self {
+        Self {
+            model_selection,
+            runtime_mode,
+            interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
+            run_id: None,
+        }
+    }
+
+    /// Set the interaction mode.
+    pub fn with_interaction_mode(
+        mut self,
+        interaction_mode: goat2_contracts::ProviderInteractionMode,
+    ) -> Self {
+        self.interaction_mode = interaction_mode;
+        self
+    }
+
+    /// Set the run this turn starts.
+    pub fn with_run_id(mut self, run_id: Option<RunId>) -> Self {
+        self.run_id = run_id;
+        self
+    }
+}
+
+/// Answer to a turn start.
+#[cfg(test)]
+mod constructor_default_tests {
+    use super::*;
+    use goat2_contracts::{
+        ModelSelection, ProviderInstanceId, ProviderInteractionMode, RuntimeMode,
+    };
+
+    fn model() -> ModelSelection {
+        ModelSelection {
+            instance_id: ProviderInstanceId::from("fake"),
+            model: "fake-model".into(),
+            options: None,
+        }
+    }
+
+    /// Tests across the engine crates build on these defaults: a change here changes what they
+    /// start, so it must be deliberate.
+    #[test]
+    fn session_spec_and_turn_settings_defaults() {
+        let engine = EngineConfig {
+            interaction_mode: None,
+            provider_instance_id: ProviderInstanceId::from("fake"),
+            model_selection: model(),
+            runtime_mode: RuntimeMode::FullAccess,
+            cwd: "/tmp".into(),
+        };
+        let mcp = McpEndpoint {
+            url: "http://127.0.0.1:9/mcp".into(),
+            bearer_token: "token".into(),
+        };
+        let spec = SessionSpec::new(ThreadId::from("t"), engine.clone(), mcp.clone());
+        assert_eq!(spec.thread_id, ThreadId::from("t"));
+        assert_eq!(spec.engine, engine);
+        assert_eq!(spec.mcp, mcp);
+        assert_eq!(spec.provider_catalog_epoch, 0);
+        assert_eq!(spec.resume, None);
+        assert_eq!((spec.host_generation, spec.process_generation), (1, 1));
+        assert_eq!(spec.instructions, None);
+        assert!(spec.instance.is_none());
+        assert!(spec.external_mcp_servers.is_empty());
+        assert_eq!(spec.native_subagent_limit, None);
+        assert!(spec.skills == SessionSkills::default());
+
+        let spec = spec
+            .with_generations(3, 7)
+            .with_native_subagent_limit(Some(0));
+        assert_eq!((spec.host_generation, spec.process_generation), (3, 7));
+        assert_eq!(spec.native_subagent_limit, Some(0));
+
+        let settings = TurnSettings::new(model(), RuntimeMode::ApprovalRequired);
+        assert_eq!(
+            settings,
+            TurnSettings {
+                model_selection: model(),
+                runtime_mode: RuntimeMode::ApprovalRequired,
+                interaction_mode: ProviderInteractionMode::Default,
+                run_id: None,
+            }
+        );
+        let run = RunId::from("run-1");
+        let settings = settings
+            .with_interaction_mode(ProviderInteractionMode::Plan)
+            .with_run_id(Some(run.clone()));
+        assert_eq!(settings.interaction_mode, ProviderInteractionMode::Plan);
+        assert_eq!(settings.run_id, Some(run));
+    }
 }
 
 /// Answer to a turn start.

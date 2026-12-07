@@ -746,3 +746,155 @@ it("W9 P0-1: agent tab blocks cross-origin loopback redirect, subresources/WS/DN
   await life.closeTab("tab-agent-egress");
   await life.closeTab("tab-person-egress");
 });
+
+it("managed popup navigate/goBack/goForward act directly on popup WebContents without polluting TabStore, and teardown detaches control session", async () => {
+  const { createTabLife, createTabStore } = await import("./TabLife.ts");
+  const { makeTestPort } = await import("../test-fixtures/previewTestkit.ts");
+  const kit = makeTestPort();
+  const store = createTabStore(kit.port);
+  const opener = makeListenedWebContents(401);
+  let windowOpenHandler: ((details: Electron.HandlerDetails) => Electron.WindowOpenHandlerResponse) | undefined;
+  Object.assign(opener.webContents, {
+    getURL: () => "https://app.example.com/start",
+    isFocused: () => false,
+    setWindowOpenHandler: (handler: (details: Electron.HandlerDetails) => Electron.WindowOpenHandlerResponse) => {
+      windowOpenHandler = handler;
+    },
+  });
+  kit.setFromId((id) => (id === 401 ? opener.webContents : null));
+
+  let popupUrl = "https://accounts.example.com/step1";
+  let popupDestroyed = false;
+  const loadURL = mock.fn(async (nextUrl: string) => {
+    popupUrl = nextUrl;
+  });
+  const reload = mock.fn();
+  const goBack = mock.fn();
+  const goForward = mock.fn();
+  const popupChild = makeListenedWebContents(402);
+  Object.assign(popupChild.webContents, {
+    getURL: () => popupUrl,
+    isDestroyed: () => popupDestroyed,
+    loadURL,
+    reload,
+    setWindowOpenHandler: mock.fn(),
+    navigationHistory: {
+      canGoBack: () => true,
+      canGoForward: () => true,
+      goBack,
+      goForward,
+    },
+  });
+
+  const detachedControlIds: number[] = [];
+  const leaveBusyPage = mock.fn(async () => undefined);
+  const control = {
+    attachGuestLifecycle: () => () => {},
+    restoreControlSession: async () => {},
+    detachControlSession: async (webContentsId: number) => {
+      detachedControlIds.push(webContentsId);
+    },
+    ensureControlSession: async () => ({}),
+    leaveBusyPage,
+    resumeIfFrozen: async () => {},
+  };
+  const life = createTabLife({
+    port: kit.port,
+    store,
+    control: control as never,
+    input: {
+      attach: () => () => {},
+      syncMenuShortcuts: () => undefined,
+      isAgentInjectingInput: () => false,
+    } as never,
+    screencast: {
+      keepFrameCaptureWebContentsUnthrottled: async () => {},
+      restoreRecordingCursor: () => undefined,
+      withIdleSession: async (_tabId: string, fn: () => unknown) => fn(),
+    } as never,
+    mainWindow: () => undefined,
+    isAgentTab: (id) => id === "tab-popup-nav",
+    createManagedPopupHost: (options) => ({
+      webContents: (options.webContents ?? popupChild.webContents) as never,
+      destroy: () => {
+        popupDestroyed = true;
+        popupChild.listeners.get("destroyed")?.();
+      },
+      isDestroyed: () => popupDestroyed,
+    }),
+  });
+
+  await life.createTab("tab-popup-nav");
+  await life.registerWebview("tab-popup-nav", 401);
+  assert.ok(windowOpenHandler);
+  const openRes = windowOpenHandler({
+    url: "https://accounts.example.com/step1",
+    disposition: "new-window",
+    features: "width=500,height=600",
+  } as Electron.HandlerDetails);
+  assert.equal(openRes.action, "allow");
+  openRes.createWindow?.({
+    ...openRes.overrideBrowserWindowOptions,
+    webContents: popupChild.webContents,
+  } as Electron.BrowserWindowConstructorOptions);
+
+  const popup = life.listPopups("tab-popup-nav")[0];
+  assert.ok(popup, "expected registered popup");
+  assert.equal(store.get().has(popup.tabId), false, "popup must not be in TabStore");
+
+  // 1. navigate() loads URL directly on popupWc without polluting TabStore.
+  await life.navigate(popup.tabId, "https://accounts.example.com/step2");
+  assert.equal(loadURL.mock.callCount(), 1);
+  assert.equal(loadURL.mock.calls[0]?.arguments[0], "https://accounts.example.com/step2");
+  assert.equal(leaveBusyPage.mock.callCount(), 1);
+  assert.equal(store.get().has(popup.tabId), false, "navigate() on popup must NEVER insert bogus TabStore entry");
+
+  // 2. navigate() to current URL reloads popupWc directly.
+  await life.navigate(popup.tabId, "https://accounts.example.com/step2");
+  assert.equal(reload.mock.callCount(), 1);
+  assert.equal(store.get().has(popup.tabId), false);
+
+  // 3. goBack() and goForward() resolve live popup WebContents.
+  await life.goBack(popup.tabId);
+  await life.goForward(popup.tabId);
+  assert.equal(goBack.mock.callCount(), 1);
+  assert.equal(goForward.mock.callCount(), 1);
+
+  // 4. Popup teardown detaches control session for popupWc.id.
+  const closedPopupId = popup.tabId;
+  popup.close();
+  assert.ok(detachedControlIds.includes(402), `expected detachControlSession(402), got ${JSON.stringify(detachedControlIds)}`);
+
+  // P1-2: Navigating a closed/unregistered :popup: tabId must throw PreviewTabNotFoundError without polluting TabStore!
+  await assert.rejects(
+    () => life.navigate(closedPopupId, "https://accounts.example.com/after-close"),
+    (error: unknown) => error instanceof Error && error.name === "PreviewTabNotFoundError",
+  );
+  assert.equal(store.get().has(closedPopupId), false, "closed popup navigate must never insert a zombie TabStore entry");
+
+  await life.closeTab("tab-popup-nav");
+});
+
+it("Input.withAgentInputInjection falls back to resolvePopup when tab is absent from TabStore", async () => {
+  const { createGuestInput } = await import("./Input.ts");
+  const { createTabStore } = await import("./TabLife.ts");
+  const { makeTestPort } = await import("../test-fixtures/previewTestkit.ts");
+  const kit = makeTestPort();
+  const store = createTabStore(kit.port);
+  const setIgnoreMenuShortcuts = mock.fn();
+  const popupWc = {
+    id: 499,
+    isDestroyed: () => false,
+    setIgnoreMenuShortcuts,
+  } as unknown as Electron.WebContents;
+  const input = createGuestInput({
+    port: kit.port,
+    store,
+    resolvePopup: (tabId) => (tabId === "opener:popup:1" ? { webContents: popupWc } : undefined),
+  });
+  await input.withAgentInputInjection("opener:popup:1", async () => {
+    assert.equal(input.isAgentInjectingInput("opener:popup:1"), true);
+  });
+  assert.equal(input.isAgentInjectingInput("opener:popup:1"), false);
+  assert.deepEqual(setIgnoreMenuShortcuts.mock.calls.map((c) => c.arguments), [[true]]);
+});

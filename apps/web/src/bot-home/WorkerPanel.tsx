@@ -217,7 +217,8 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
         overflow: "clip",
         paddingBlock: 18,
         paddingInline: 16,
-        width: 320,
+        // The bot panel's width (BotPanelDock.tsx); 320 px as an overlay sheet.
+        width: "var(--goat2-bot-panel-width, 320px)",
       }}
     >
       {header}

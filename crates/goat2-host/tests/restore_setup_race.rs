@@ -173,6 +173,7 @@ fn a_restore_paused_after_its_checks_starts_no_setup_script_once_its_thread_is_d
                 create_workspace_root_if_missing: None,
                 default_model_selection: None,
                 scripts: Some(scripts),
+                machine: None,
             })
             .await
             .unwrap();

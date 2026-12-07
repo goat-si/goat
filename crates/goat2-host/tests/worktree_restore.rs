@@ -120,6 +120,7 @@ async fn register_project(host: &Host, repo: &Path) -> goat2_contracts::ProjectI
             create_workspace_root_if_missing: None,
             default_model_selection: None,
             scripts: None,
+            machine: None,
         })
         .await
         .unwrap();
@@ -643,6 +644,8 @@ async fn cleanup_then_status_and_restore_from_snapshot() {
             agent_tool_listing: None,
             enable_agent_theme_writes: None,
             disabled_built_in_skills: None,
+            github_account_choices: None,
+            github_account_choice_patch: None,
             storage_cleanup: Some(StorageCleanupSettingsPatch {
                 worktree_cleanup_preview: Some(false),
                 worktree_keep_recent: Some(None),
@@ -918,6 +921,8 @@ async fn snapshot_conflict_and_passing_retry_and_fresh_mode_idempotency() {
             agent_tool_listing: None,
             enable_agent_theme_writes: None,
             disabled_built_in_skills: None,
+            github_account_choices: None,
+            github_account_choice_patch: None,
             storage_cleanup: Some(StorageCleanupSettingsPatch {
                 worktree_cleanup_preview: Some(false),
                 worktree_keep_recent: Some(None),

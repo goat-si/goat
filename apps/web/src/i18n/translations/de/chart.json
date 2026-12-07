@@ -1,0 +1,17 @@
+{
+  "chart.area": "Flächendiagramm",
+  "chart.bar": "Balkendiagramm",
+  "chart.copiedJson": "Diagramm-JSON kopiert",
+  "chart.copyJson": "Diagramm-JSON kopieren",
+  "chart.donut": "Ringdiagramm",
+  "chart.groupedBar": "gruppiertes Balkendiagramm",
+  "chart.inspect": "Datenpunkte berühren oder anklicken, um Werte anzusehen",
+  "chart.legend": "Diagrammlegende",
+  "chart.line": "Liniendiagramm",
+  "chart.pie": "Kreisdiagramm",
+  "chart.renderingDefault": "Diagramm wird gerendert…",
+  "chart.renderingNamed": "{title} wird gerendert…",
+  "chart.scatter": "Streudiagramm",
+  "chart.stackedBar": "gestapeltes Balkendiagramm",
+  "chart.streaming": "Streaming…"
+}

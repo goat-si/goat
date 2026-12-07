@@ -1,0 +1,23 @@
+{
+  "branchDelete.actionsAria": "Branch-Aktionen für {branch}",
+  "branchDelete.cancel": "Abbrechen",
+  "branchDelete.commitShort": "Commit {sha}",
+  "branchDelete.deleteBranch": "Branch löschen",
+  "branchDelete.deleteBranchEllipsis": "Branch löschen…",
+  "branchDelete.deleteFailedTitle": "Branch {branch} konnte nicht gelöscht werden",
+  "branchDelete.deletedTitle": "Branch {branch} gelöscht",
+  "branchDelete.forceDelete": "Löschen erzwingen",
+  "branchDelete.forceDeleteBranch": "Branch {branch} erzwungen löschen",
+  "branchDelete.genericError": "Ein Fehler ist aufgetreten.",
+  "branchDelete.keepBranch": "Branch {branch} behalten",
+  "branchDelete.menuAria": "Aktionen für {branch}",
+  "branchDelete.recreatedAt": "Neu erstellt bei {sha}",
+  "branchDelete.restoreFailedTitle": "Branch {branch} konnte nicht wiederhergestellt werden",
+  "branchDelete.restoredTitle": "Branch {branch} wiederhergestellt",
+  "branchDelete.undo": "Rückgängig",
+  "branchDelete.unmergedConfirmHeader": "{prompt} · Abbrechen / Löschen erzwingen",
+  "branchDelete.unmergedOne": "1 nicht zusammengeführter Commit",
+  "branchDelete.unmergedOther": "{count} nicht zusammengeführte Commits",
+  "branchDelete.unmergedUnknown": "Nicht zusammengeführte Commits",
+  "branchDelete.worktreeBadge": "Worktree"
+}

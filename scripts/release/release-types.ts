@@ -521,7 +521,7 @@ export async function hashFile(filePath: string): Promise<FileHashResult> {
   };
 }
 
-function normalizePem(raw: string): string {
+export function normalizePem(raw: string): string {
   const trimmed = raw.trim();
   return trimmed.includes("\\n") && !trimmed.includes("\n")
     ? trimmed.replace(/\\n/gu, "\n")

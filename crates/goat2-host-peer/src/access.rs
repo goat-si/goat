@@ -394,7 +394,9 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         | PeerRpcBody::UiAttachmentOffer { .. }
         | PeerRpcBody::UiAttachmentChunk { .. }
         | PeerRpcBody::UiAssetOpen { .. }
-        | PeerRpcBody::UiAssetRead { .. } => PeerCapability::ControlThreads,
+        | PeerRpcBody::UiAssetRead { .. }
+        // A person's Add project on this machine (lane RP): the same trust as starting a thread here.
+        | PeerRpcBody::UiProjects { .. } => PeerCapability::ControlThreads,
         // Machine-scoped settings and provider configuration: owner-trusted full peers only.
         PeerRpcBody::UiSettings { .. } | PeerRpcBody::UiPatchProviderInstance { .. } => {
             PeerCapability::ManageSettings
@@ -404,6 +406,9 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         // Agent-origin remote dispatch operations.
         PeerRpcBody::LaunchThread { .. }
         | PeerRpcBody::SendThread { .. }
+        | PeerRpcBody::AgentAttachmentPrepare { .. }
+        | PeerRpcBody::AgentAttachmentOffer { .. }
+        | PeerRpcBody::AgentAttachmentChunk { .. }
         | PeerRpcBody::ReadThread { .. }
         | PeerRpcBody::ReadThreadOptions { .. }
         | PeerRpcBody::ListThreads { .. }
@@ -471,7 +476,20 @@ mod tests {
                     workspace_strategy: None,
                 },
             },
+            // Lane RP: a person's Add project on this machine.
+            PeerRpcBody::UiProjects {
+                frame: Box::new(
+                    serde_json::from_value(serde_json::json!({
+                        "type": "open_project_folder", "reqId": "r", "clientRequestId": "c",
+                        "workspaceRoot": "/tmp/app"
+                    }))
+                    .unwrap(),
+                ),
+            },
         ];
+        assert!(
+            crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_UI_REMOTE_ADD_PROJECT)
+        );
 
         for body in &bodies {
             let cap = required_peer_rpc_capability(body);

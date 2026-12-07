@@ -170,19 +170,26 @@ struct Backend {
     live: Option<Box<dyn WatchBackend>>,
     /// Folders the OS is watching now.
     actual: HashSet<PathBuf>,
-    /// Their identity (device, inode) when registered, on Unix. An inotify watch follows the folder
+    /// Their identity ([FolderId]) when registered, on Unix. An inotify watch follows the folder
     /// itself, so a watched folder moved by a rename of an unwatched folder above it keeps reporting
     /// from its new place; [WatchHub::moved] compares this identity with what the path holds now.
-    ids: HashMap<PathBuf, (u64, u64)>,
+    ids: HashMap<PathBuf, FolderId>,
 }
 
+/// Device, inode and birth time (statx; None where the file system does not record it). The birth
+/// time tells a folder deleted and made again from the one watched when the file system hands the
+/// same inode number back (ext4 does so at once, fuck-powershell case ext4-inode-reuse).
+type FolderId = (u64, u64, Option<std::time::SystemTime>);
+
 #[cfg(unix)]
-fn identity(path: &Path) -> Option<(u64, u64)> {
+fn identity(path: &Path) -> Option<FolderId> {
     use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    std::fs::metadata(path)
+        .ok()
+        .map(|m| (m.dev(), m.ino(), m.created().ok()))
 }
 #[cfg(not(unix))]
-fn identity(_path: &Path) -> Option<(u64, u64)> {
+fn identity(_path: &Path) -> Option<FolderId> {
     None
 }
 
@@ -648,5 +655,35 @@ impl Drop for WatchSub {
         touched.sort();
         touched.dedup();
         self.hub.reconcile(&touched);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod identity_tests {
+    use super::identity;
+    use std::os::unix::fs::MetadataExt;
+
+    /// fuck-powershell case ext4-inode-reuse: a watched folder deleted and made again can get the
+    /// same inode number back; its identity still differs, so the re-arm check sees a new folder.
+    #[test]
+    fn a_folder_made_again_on_a_reused_inode_has_another_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("root");
+        std::fs::create_dir(&path).unwrap();
+        let before = identity(&path).unwrap();
+        let old_ino = std::fs::metadata(&path).unwrap().ino();
+        // The birth time has nanosecond resolution, but give the clock a tick anyway.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let mut reused = false;
+        for _ in 0..200 {
+            std::fs::remove_dir(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            if std::fs::metadata(&path).unwrap().ino() == old_ino {
+                reused = true;
+                break;
+            }
+        }
+        eprintln!("inode reused = {reused}");
+        assert_ne!(identity(&path).unwrap(), before);
     }
 }

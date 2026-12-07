@@ -13,7 +13,7 @@ use ts_rs::TS;
 mod subscribe_pr;
 use subscribe_pr::{
     closed_pr_check_log, closed_pr_diff, closed_pr_diff_file_contents, closed_pr_linked_threads,
-    closed_pr_timeline,
+    closed_pr_timeline, closed_pr_workflow_runs,
 };
 
 #[path = "subscribe_pr_write.rs"]
@@ -1272,6 +1272,16 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "Vec<crate::project_ops::ClosedProjectScript>")]
         scripts: Option<Vec<crate::ProjectScript>>,
+        /// Another machine of this fleet does the add (lane RP, mesh capability
+        /// `ui_remote_panels.add_project/1`); absent or this machine: this host. Phones never send it.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Change a project (project settings; C5-15). The fields of [crate::ProjectUpdateInput] (v1
     /// `project.update`, tools.ts:108, `ProjectUpdatePayload` project.ts:203-222) laid flat and decoded by
@@ -1393,6 +1403,16 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         workspace_root: crate::ProjectText,
+        /// Another machine of this fleet does the add (lane RP, mesh capability
+        /// `ui_remote_panels.add_project/1`); absent or this machine: this host. Phones never send it.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Subscribe to whole live host pressure, disk and admission snapshots on subscribe and change.
     /// This feed is never stored; unsubscribe ends it. A queued thread in waitingThreadIds shows
@@ -1659,6 +1679,24 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "crate::SourceControlWritingStyle")]
         source_control_writing_style: Option<crate::SourceControlWritingStyle>,
+        /// Replaces the host-to-login GitHub account choices; an empty map clears them.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "std::collections::BTreeMap<String, String>")]
+        github_account_choices: Option<std::collections::BTreeMap<String, String>>,
+        /// Atomically set or clear one host's GitHub account choice.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "std::collections::BTreeMap<String, Option<String>>")]
+        github_account_choice_patch: Option<std::collections::BTreeMap<String, Option<String>>>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -3269,6 +3307,24 @@ pub enum ClientFrame {
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
     },
+    /// GitHub App device sign-in on this host (forge lane L2): `status`, or `start` / `cancel` /
+    /// `signOut` for one allowed `host`. Answer: `command_result` with `forgeGithubApp`. Local
+    /// machine only: never forwarded to peers or remote panels, refused on the phone router.
+    #[serde(deserialize_with = "closed_forge_github_app")]
+    #[schemars(extend("additionalProperties" = false))]
+    ForgeGithubApp {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        action: crate::ForgeGithubAppAction,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 253))]
+        host: Option<String>,
+    },
     #[serde(deserialize_with = "closed_pull_request_list")]
     #[schemars(extend("additionalProperties" = false))]
     PullRequestList {
@@ -3719,6 +3775,12 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
+        /// Ask for `terminal_resized` frames: the terminal's grid now, then each time it changes
+        /// (another viewer or another client of the core resized it). A host that predates this
+        /// field ignores it and never sends them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        resize_notifications: Option<bool>,
     },
     /// Keys or pasted text, terminal-encoded. No `command_result` (keystrokes are high-rate); a
     /// failure comes back as an `error` frame naming the terminal.
@@ -3851,6 +3913,16 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "String", length(min = 1, max = 512), regex(pattern = r"\S"))]
         cwd: Option<String>,
+        /// Another machine of this fleet does the add (lane RP, mesh capability
+        /// `ui_remote_panels.add_project/1`); absent or this machine: this host. Phones never send it.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Read a file of a workspace (lane P3-F; v1 `projects.readFile`, `ProjectReadFileInput`
     /// project.ts:454-460 @ 916b5ccc1b2). `relativePath` is relative to `cwd`, or an absolute host
@@ -6616,6 +6688,35 @@ pub enum ClientFrame {
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
     },
+    #[serde(deserialize_with = "closed_pr_set_file_viewed")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestSetFileViewed {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        input: crate::PullRequestFileViewedWireInput,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
     #[serde(deserialize_with = "closed_pr_request_reviewers")]
     #[schemars(extend("additionalProperties" = false))]
     PullRequestRequestReviewers {
@@ -6768,6 +6869,41 @@ pub enum ClientFrame {
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
     },
+    #[serde(deserialize_with = "closed_pr_workflow_runs")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestWorkflowRuns {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional, type = "number")]
+        run_id: Option<u64>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
     #[serde(deserialize_with = "closed_pr_check_log")]
     #[schemars(extend("additionalProperties" = false))]
     PullRequestCheckLog {
@@ -6800,6 +6936,34 @@ pub enum ClientFrame {
     #[serde(deserialize_with = "closed_pr_timeline")]
     #[schemars(extend("additionalProperties" = false))]
     PullRequestTimeline {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    #[serde(deserialize_with = "closed_pr_timeline")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestViewedFiles {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         req_id: String,
@@ -7324,6 +7488,9 @@ impl ClientFrame {
             | Self::ForgeProviders {
                 client_request_id, ..
             }
+            | Self::ForgeGithubApp {
+                client_request_id, ..
+            }
             | Self::PullRequestList {
                 client_request_id, ..
             }
@@ -7354,6 +7521,9 @@ impl ClientFrame {
             | Self::PullRequestSetReaction {
                 client_request_id, ..
             }
+            | Self::PullRequestSetFileViewed {
+                client_request_id, ..
+            }
             | Self::PullRequestRequestReviewers {
                 client_request_id, ..
             }
@@ -7369,10 +7539,16 @@ impl ClientFrame {
             | Self::PullRequestCapabilities {
                 client_request_id, ..
             }
+            | Self::PullRequestWorkflowRuns {
+                client_request_id, ..
+            }
             | Self::PullRequestCheckLog {
                 client_request_id, ..
             }
             | Self::PullRequestTimeline {
+                client_request_id, ..
+            }
+            | Self::PullRequestViewedFiles {
                 client_request_id, ..
             }
             | Self::PullRequestDiff {
@@ -7606,6 +7782,17 @@ pub struct MachineNewThreadOptions {
     pub providers: Vec<ServerProviderEntry>,
     /// Projects whose folders are inside a Git working tree.
     pub worktree_project_ids: Vec<crate::ProjectId>,
+    /// The machine takes a person's Add project (browse, open or create a folder) from another
+    /// machine (lane RP). Set by the host that asked, from the machine's own
+    /// `ui_remote_panels.add_project/1` in its hello; omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub add_project: bool,
+    /// The machine prepares a pull request checkout in a new worktree of its own for a person on
+    /// another machine. Set by the host that asked, from the machine's own capability; omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub pr_worktree_checkout: bool,
 }
 
 /// Outcome of `stop_held_turn` (GOAT 1 `OrchestrationV2StopHeldTurnResult.outcome`).
@@ -7977,6 +8164,15 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "Vec<crate::ForgeProviderStatus>")]
     pub forge_providers: Option<Vec<crate::ForgeProviderStatus>>,
+    /// Result of `forge_github_app` (forge lane L2). Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ForgeGithubAppStatus")]
+    pub forge_github_app: Option<Box<crate::ForgeGithubAppStatus>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -8516,7 +8712,21 @@ pub struct CommandValue {
         deserialize_with = "crate::serde_util::present_nonnull"
     )]
     #[ts(optional)]
+    pub pull_request_viewed_files: Option<Box<PullRequestViewedFiles>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
     pub pull_request_check_log: Option<Box<PullRequestCheckLog>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    pub pull_request_workflow_runs: Option<Box<PullRequestWorkflowRuns>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -10050,6 +10260,16 @@ pub enum HostFrame {
         #[ts(optional)]
         signal: Option<i32>,
     },
+    /// The terminal's grid (only on a `subscribe_terminal` with `resizeNotifications`): sent once
+    /// for each attach the subscription follows (and again after it fell behind), then whenever
+    /// the grid changes, whoever changed it, the subscription's own client included. A viewer draws
+    /// at most this grid; it does not send a resize back because of it.
+    TerminalResized {
+        sub_id: String,
+        terminal_id: String,
+        cols: u16,
+        rows: u16,
+    },
     /// `subscribe_workspace`: these folders are now watched (v1 `fileWatchResync` ready signal).
     /// A folder listed before this frame may have changed in between, so the client reads each
     /// one again. `failed` names folders that could not be watched (gone, or not a folder).
@@ -11036,9 +11256,10 @@ closed_frame!(closed_memory_turn_receipt, (String, String, ThreadId, String, Opt
     #[serde(deserialize_with = "client_frame_id")] turn_id: String,
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.turn_id, r.machine));
-closed_frame!(closed_open_project_folder, (String, String, crate::ProjectText), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, workspace_root: crate::ProjectText
-}, |r: Raw| (r.req_id, r.client_request_id, r.workspace_root));
+closed_frame!(closed_open_project_folder, (String, String, crate::ProjectText, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, workspace_root: crate::ProjectText,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.workspace_root, r.machine));
 
 /// A JSON object that refuses a repeated key, as a struct decoder does.
 struct UniqueObject(serde_json::Map<String, serde_json::Value>);
@@ -11075,6 +11296,19 @@ where
     D: serde::Deserializer<'de>,
     T: serde::de::DeserializeOwned,
 {
+    keyed_project_input_on(d, false)
+        .map(|(req_id, client_request_id, input, _)| (req_id, client_request_id, input))
+}
+
+/// [keyed_project_input] that also takes an optional closed `machine` out of the frame (lane RP).
+fn keyed_project_input_on<'de, D, T>(
+    d: D,
+    allow_machine: bool,
+) -> Result<(String, String, T, Option<crate::MachineRef>), D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
     fn invalid<E: serde::de::Error>() -> E {
         E::custom("invalid client frame")
     }
@@ -11087,8 +11321,12 @@ where
     let UniqueObject(mut map) = UniqueObject::deserialize(d).map_err(|_| invalid())?;
     let req_id = take_id(&mut map, "reqId")?;
     let client_request_id = take_id(&mut map, "clientRequestId")?;
+    let machine = match allow_machine.then(|| map.remove("machine")).flatten() {
+        Some(value) => Some(closed_machine_ref(value).map_err(|_| invalid())?),
+        None => None,
+    };
     let input = T::deserialize(serde_json::Value::Object(map)).map_err(|_| invalid())?;
-    Ok((req_id, client_request_id, input))
+    Ok((req_id, client_request_id, input, machine))
 }
 
 type CreateProjectFields = (
@@ -11099,12 +11337,13 @@ type CreateProjectFields = (
     Option<bool>,
     Option<ModelSelection>,
     Option<Vec<crate::ProjectScript>>,
+    Option<crate::MachineRef>,
 );
 fn closed_create_project<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<CreateProjectFields, D::Error> {
-    let (req_id, client_request_id, input): (_, _, crate::ProjectCreateInput) =
-        keyed_project_input(d)?;
+    let (req_id, client_request_id, input, machine): (_, _, crate::ProjectCreateInput, _) =
+        keyed_project_input_on(d, true)?;
     Ok((
         req_id,
         client_request_id,
@@ -11113,6 +11352,7 @@ fn closed_create_project<'de, D: serde::Deserializer<'de>>(
         input.create_workspace_root_if_missing,
         input.default_model_selection,
         input.scripts,
+        machine,
     ))
 }
 
@@ -11948,6 +12188,40 @@ fn closed_forge_providers<'de, D: serde::Deserializer<'de>>(
     Ok((r.req_id, r.client_request_id, r.cwd, r.thread_id, r.machine))
 }
 
+type ForgeGithubAppFields = (String, String, crate::ForgeGithubAppAction, Option<String>);
+/// `host` is required for every action except `status`, and is a bare host name (the host
+/// validates it again against its allowlist).
+fn closed_forge_github_app<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<ForgeGithubAppFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        action: crate::ForgeGithubAppAction,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        host: Option<String>,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    let host_ok = match &r.host {
+        Some(host) => {
+            !host.is_empty()
+                && host.len() <= 253
+                && host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'))
+        }
+        None => r.action == crate::ForgeGithubAppAction::Status,
+    };
+    if !host_ok {
+        return Err(serde::de::Error::custom("invalid client frame"));
+    }
+    Ok((r.req_id, r.client_request_id, r.action, r.host))
+}
+
 #[allow(clippy::type_complexity)]
 type PullRequestListFields = (
     String,
@@ -12526,10 +12800,17 @@ fn browse_path(raw: String) -> Option<String> {
         .then(|| trimmed.to_owned())
 }
 
+type BrowseDirectoryFields = (
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<crate::MachineRef>,
+);
 /// `browse_directory` is closed; both paths are trimmed and bounded (no value is echoed on refusal).
 fn closed_browse_directory<'de, D: serde::Deserializer<'de>>(
     d: D,
-) -> Result<(String, String, String, Option<String>), D::Error> {
+) -> Result<BrowseDirectoryFields, D::Error> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Raw {
@@ -12540,6 +12821,8 @@ fn closed_browse_directory<'de, D: serde::Deserializer<'de>>(
         partial_path: String,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         cwd: Option<String>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
     }
     let invalid = || serde::de::Error::custom("invalid client frame");
     let r = Raw::deserialize(d).map_err(|_| invalid())?;
@@ -12548,7 +12831,7 @@ fn closed_browse_directory<'de, D: serde::Deserializer<'de>>(
         Some(cwd) => Some(browse_path(cwd).ok_or_else(invalid)?),
         None => None,
     };
-    Ok((r.req_id, r.client_request_id, partial_path, cwd))
+    Ok((r.req_id, r.client_request_id, partial_path, cwd, r.machine))
 }
 
 closed_frame!(closed_workspace_list_entries, (String, String, String, String, Option<ThreadId>, Option<crate::MachineRef>), {
@@ -13048,4 +13331,58 @@ mod link_pr_url_tests {
 pub struct PullRequestCheckLog {
     pub log: Option<String>,
     pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkflowRun {
+    #[ts(type = "number")]
+    pub id: u64,
+    pub name: String,
+    pub run_number: u32,
+    pub attempt: u32,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub event: String,
+    pub started_at: Option<String>,
+    pub updated_at: Option<String>,
+    pub url: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkflowJob {
+    #[ts(type = "number")]
+    pub id: u64,
+    pub name: String,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
+pub struct PullRequestWorkflowRuns {
+    pub runs: Vec<WorkflowRun>,
+    pub jobs: Vec<WorkflowJob>,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
+pub struct PullRequestViewedFiles {
+    pub files: Vec<PullRequestViewedFile>,
+    pub truncated: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
+pub struct PullRequestViewedFile {
+    pub path: String,
+    pub state: PullRequestViewedState,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum PullRequestViewedState {
+    Viewed,
+    Unviewed,
+    Dismissed,
 }

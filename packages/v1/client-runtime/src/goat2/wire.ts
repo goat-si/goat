@@ -10,7 +10,7 @@ import {
 } from "@goat2/contracts-rs";
 import { decodePhoneHello } from "./frames.ts";
 import { ConnectionTransientError } from "../connection/model.ts";
-import { utf8ByteLength } from "./utf8.ts";
+import { utf8ByteLength } from "@goat2/client";
 import { decodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
 import { hostStatusBotModelPolicy, remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import type { ClientFrame, HostFrame, DecodedPhoneHello as PhoneHello, CommandBody, ReadBody, SubscribeBody } from "./frames.ts";
@@ -86,6 +86,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   storage_cleanup_run: true,
   terminal_exited: true,
   terminal_output: true,
+  terminal_resized: true,
   text_append: true,
   thread_caught_up: true,
   thread_event: true,

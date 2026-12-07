@@ -7,6 +7,7 @@ pub mod phone;
 mod push;
 mod push_fold;
 pub mod remote_panel;
+mod remote_projects;
 pub mod remote_settings;
 mod remote_thread;
 mod storage_measure;
@@ -1986,6 +1987,12 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             let Some(next) = with_authority(&mut || remote_settings::handle_ui_frame(taken.take()?, &app.host, &tx, &mut remote_settings_conn, &mut subs)) else { continue };
                             frame = next;
                         }
+                        // A person's Add project on another machine goes to that machine (lane RP).
+                        if matches!(frame, ClientFrame::BrowseDirectory { machine: Some(_), .. } | ClientFrame::OpenProjectFolder { machine: Some(_), .. } | ClientFrame::CreateProject { machine: Some(_), .. }) {
+                            let mut taken = Some(frame);
+                            let Some(next) = with_authority(&mut || remote_projects::handle_ui_frame(taken.take()?, &app.host, &tx)) else { continue };
+                            frame = next;
+                        }
                         // Several filesystem/process frames bypass core command dispatch below.
                         // Apply the same thread ownership check before any of their handlers run.
                         if matches!(
@@ -2030,13 +2037,16 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 | ClientFrame::PullRequestReplyThread { .. }
                                 | ClientFrame::PullRequestSetThreadResolution { .. }
                                 | ClientFrame::PullRequestSetReaction { .. }
+                                | ClientFrame::PullRequestSetFileViewed { .. }
                                 | ClientFrame::PullRequestRequestReviewers { .. }
                                 | ClientFrame::PullRequestSetLabels { .. }
                                 | ClientFrame::PullRequestCapabilities { .. }
                                 | ClientFrame::PullRequestReviewerCandidates { .. }
                                 | ClientFrame::PullRequestLabelCandidates { .. }
                                 | ClientFrame::PullRequestCheckLog { .. }
+                                | ClientFrame::PullRequestWorkflowRuns { .. }
                                 | ClientFrame::PullRequestTimeline { .. }
+                                | ClientFrame::PullRequestViewedFiles { .. }
                                 | ClientFrame::PullRequestDiff { .. }
                                 | ClientFrame::PullRequestDiffFileContents { .. }
                                 | ClientFrame::PullRequestLinkedThreads { .. }
@@ -2061,7 +2071,9 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     | ClientFrame::PullRequestReviewerCandidates { .. }
                                     | ClientFrame::PullRequestLabelCandidates { .. }
                                     | ClientFrame::PullRequestCheckLog { .. }
+                                    | ClientFrame::PullRequestWorkflowRuns { .. }
                                 | ClientFrame::PullRequestTimeline { .. }
+                                | ClientFrame::PullRequestViewedFiles { .. }
                                     | ClientFrame::PullRequestDiff { .. }
                                     | ClientFrame::PullRequestDiffFileContents { .. }
                                     | ClientFrame::PullRequestLinkedThreads { .. }
@@ -3992,12 +4004,15 @@ async fn host_status(
                                 "pull_request_reply_thread",
                                 "pull_request_set_thread_resolution",
                                 "pull_request_set_reaction",
+                                "pull_request_set_file_viewed",
                                 "pull_request_reviewer_candidates",
                                 "pull_request_request_reviewers",
                                 "pull_request_label_candidates",
                                 "pull_request_set_labels",
                                 "pull_request_check_log",
+                                "pull_request_workflow_runs",
                                 "pull_request_timeline",
+                                "pull_request_viewed_files",
                                 "pull_request_diff",
                                 "pull_request_diff_file_contents",
                                 "pull_request_linked_threads",

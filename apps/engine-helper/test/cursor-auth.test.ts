@@ -895,3 +895,43 @@ test("FileCursorCredentialStore.save catches mkdir failures with a safe fixed er
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("CursorKeychain applies cooldown after a timed-out read settles instead of piling up prompts (keychain-locked-headless)", async () => {
+  let calls = 0;
+  let nowMs = 10_000;
+  let failWithTimeout = true;
+  const kc = createCursorKeychain({
+    read: async () => {
+      calls++;
+      if (failWithTimeout) throw new CursorKeychainTimeoutError();
+      return "recovered-token";
+    },
+    timeoutMs: 50,
+    timeoutCooldownMs: 60_000,
+    now: () => nowMs,
+  });
+
+  await assert.rejects(kc.accessToken(), CursorKeychainTimeoutError);
+  assert.equal(calls, 1);
+
+  // During cooldown, repeated unattended calls fail fast without re-invoking Keychain.
+  nowMs += 1_000;
+  await assert.rejects(kc.accessToken(), CursorKeychainTimeoutError);
+  assert.equal(calls, 1, "must not re-invoke Keychain during timeout cooldown");
+
+  // clearCache() resets cooldown immediately (explicit user retry).
+  failWithTimeout = false;
+  kc.clearCache();
+  assert.equal(await kc.accessToken(), "recovered-token");
+  assert.equal(calls, 2);
+
+  // Cooldown also expires once timeoutCooldownMs elapses.
+  kc.clearCache();
+  failWithTimeout = true;
+  await assert.rejects(kc.accessToken(), CursorKeychainTimeoutError);
+  assert.equal(calls, 3);
+  nowMs += 60_001;
+  failWithTimeout = false;
+  assert.equal(await kc.accessToken(), "recovered-token");
+  assert.equal(calls, 4);
+});

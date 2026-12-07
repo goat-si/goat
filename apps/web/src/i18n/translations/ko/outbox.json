@@ -1,0 +1,9 @@
+{
+  "outbox.copyToComposer": "입력창에 복사",
+  "outbox.delete": "삭제",
+  "outbox.failedPrefix": "전송 실패",
+  "outbox.retry": "다시 시도",
+  "outbox.sending": "보내는 중",
+  "outbox.unconfirmed": "확인되지 않음",
+  "outbox.waitingForHost": "호스트 연결을 기다리는 중"
+}

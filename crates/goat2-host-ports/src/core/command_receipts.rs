@@ -42,6 +42,7 @@ pub fn is_durable_receipt_command(command: &Command) -> bool {
             | Command::PullRequestReplyThread { .. }
             | Command::PullRequestSetThreadResolution { .. }
             | Command::PullRequestSetReaction { .. }
+            | Command::PullRequestSetFileViewed { .. }
             | Command::PullRequestRequestReviewers { .. }
             | Command::PullRequestSetLabels { .. }
     )
@@ -59,6 +60,7 @@ pub fn is_pr_write(command: &Command) -> bool {
             | Command::PullRequestReplyThread { .. }
             | Command::PullRequestSetThreadResolution { .. }
             | Command::PullRequestSetReaction { .. }
+            | Command::PullRequestSetFileViewed { .. }
             | Command::PullRequestRequestReviewers { .. }
             | Command::PullRequestSetLabels { .. }
     )
@@ -728,7 +730,8 @@ mod tests {
             workspace_root: None,
             create_workspace_root_if_missing: None,
             default_model_selection: None,
-            scripts: None
+            scripts: None,
+            machine: None,
         }));
         let (req_id, client_request_id, thread_id) = common();
         assert!(is_durable_receipt_command(&Command::StopThread {

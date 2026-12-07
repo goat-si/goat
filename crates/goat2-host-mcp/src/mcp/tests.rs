@@ -1284,6 +1284,7 @@ impl McpHost for Fake {
             "pull_request.read" => "pull_request.read",
             "pull_request.checks" => "pull_request.checks",
             "pull_request.activity" => "pull_request.activity",
+            "pull_request.action" => "pull_request.action",
             "review_findings.record" => "review_findings.record",
             "review_findings.export" => "review_findings.export",
             "computer_use.request" => "computer_use.request",
@@ -2194,6 +2195,10 @@ fn registry_examples_decode() {
                 "pull_request.activity" => {
                     serde_json::from_value::<extra_dispatch::PullRequestActivityArgs>(a).map(|_| ())
                 }
+                "pull_request.action" => {
+                    serde_json::from_value::<goat2_contracts::PullRequestActionMcpInput>(a)
+                        .map(|_| ())
+                }
                 "review_findings.record" => {
                     serde_json::from_value::<goat2_contracts::ReviewFindingsRecordMcpInput>(a)
                         .map(|_| ())
@@ -2635,7 +2640,12 @@ fn registry_schema_fields_match_structs() {
                 fields::<api::TaskCreateArgs>(&full);
             }
             "thread.status" => fields::<api::ThreadStatusArgs>(e),
-            "origin.report" => fields::<api::OriginReportArgs>(e),
+            // Absent-only attachments (lane AT 3/4): add them so the round trip lists them.
+            "origin.report" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"]["attachments"] = json!(["/work/shot.png"]);
+                fields::<api::OriginReportArgs>(&full);
+            }
             // The second example sets the reply wait fields, which are omitted when absent.
             "thread.send" => fields_of::<api::ThreadSendArgs>(
                 e,
@@ -2871,6 +2881,13 @@ fn registry_schema_fields_match_structs() {
             "pull_request.watch" => fields::<extra_dispatch::PullRequestWatchArgs>(e),
             "pull_request.unwatch" => fields::<extra_dispatch::PullRequestUnwatchArgs>(e),
             "pull_request.read" => fields::<extra_dispatch::PullRequestReadArgs>(e),
+            // Generated from the contract; every optional field set so none is skipped.
+            "pull_request.action" => fields_of::<goat2_contracts::PullRequestActionMcpInput>(
+                e,
+                json!({"threadId":"t","url":"u","repository":"r","number":1,"action":"merge",
+                    "headSha":"h","mergeMethod":"squash","body":"b","labels":["l"],
+                    "reviewers":[{"id":"i"}],"clientRequestId":"k"}),
+            ),
             "pull_request.checks" => fields::<extra_dispatch::PullRequestChecksArgs>(e),
             "pull_request.activity" => fields::<extra_dispatch::PullRequestActivityArgs>(e),
             "review_findings.record" => fields::<goat2_contracts::ReviewFindingsRecordMcpInput>(e),
@@ -3202,6 +3219,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "pull_request.read"
                 | "pull_request.checks"
                 | "pull_request.activity"
+                | "pull_request.action"
                 | "review_findings.record"
                 | "review_findings.export"
                 | "computer_use.request"

@@ -1,0 +1,18 @@
+{
+  "mcpApp.action.reopen": "アプリを再び開く",
+  "mcpApp.action.retry": "再試行",
+  "mcpApp.action.retrying": "再試行中…",
+  "mcpApp.action.showApp": "アプリを表示",
+  "mcpApp.closed": "アプリを閉じました。",
+  "mcpApp.confirmCallTool": "{server} による {tool} の実行を許可しますか？",
+  "mcpApp.confirmSendMessage": "{server} からこのメッセージを送信しますか？",
+  "mcpApp.defaultTitle": "MCP アプリ",
+  "mcpApp.enterFullscreen": "全画面にする",
+  "mcpApp.error.documentUnavailable": "アプリのドキュメントを利用できません。",
+  "mcpApp.error.invalidUrl": "アプリの URL が無効か、ブロックされています。",
+  "mcpApp.error.unavailable": "MCP アプリを利用できません。",
+  "mcpApp.exitFullscreen": "全画面を終了",
+  "mcpApp.fullscreen": "全画面",
+  "mcpApp.loadingAria": "MCP アプリを読み込み中",
+  "mcpApp.stoppedNavigated": "このアプリは別のページに移動したため停止されました。"
+}

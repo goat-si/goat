@@ -157,7 +157,9 @@ impl ForgeBackend for MockForgeBackend {
         Ok(match params {
             PrReadParams::CheckoutInfo => ForgeRead::CheckoutInfo(goat2_host::forge::checkout_info::CheckoutInfo { number: request.number, title: "Test PR".into(), url: format!("https://github.com/{}/pull/{}", request.repository, request.number), base_branch: "main".into(), head_branch: "feature".into(), head_sha: None, head_repository_name_with_owner: None, is_cross_repository: false, head_ref: format!("refs/pull/{}/head", request.number), head_repository_clone_url: None }),
             PrReadParams::CheckLog { .. } => ForgeRead::CheckLog(goat2_contracts::PullRequestCheckLog { log: Some("fixture log".into()), detail: None }),
+            PrReadParams::WorkflowRuns { .. } => ForgeRead::WorkflowRuns(goat2_contracts::PullRequestWorkflowRuns { runs: vec![], jobs: vec![], truncated: false }),
             PrReadParams::Timeline => ForgeRead::Timeline(serde_json::from_value(json!({"comments":[],"commentCount":0,"commentsTruncated":false,"reviewThreads":[],"commits":[]})).unwrap()),
+            PrReadParams::ViewedFiles => ForgeRead::ViewedFiles(serde_json::from_value(json!({"files":[{"path":"a","state":"dismissed"}],"truncated":true})).unwrap()),
             PrReadParams::Diff { .. } => ForgeRead::Diff(goat2_contracts::PullRequestDiffResult { patch: "test patch".into(), truncated: false, next_cursor: None, omitted_file_stats: None, revision: None, withheld_files_readable: None }),
             PrReadParams::Contents { .. } => ForgeRead::DiffFileContents(goat2_contracts::PullRequestDiffFileContentsResult { old_contents: "old".into(), new_contents: "new".into() }),
         })
@@ -573,6 +575,9 @@ impl ForgePrDriver for MockPrDriver {
 fn sample_detail(checks_state: PullRequestChecksState, check_status: &str) -> ProtoDetail {
     ProtoDetail {
         merge_queue_removal: None,
+        closing_issues: None,
+        maintainer_can_modify: None,
+        can_edit_maintainer_edits: None,
         summary: PullRequestSummary {
             host: "github.com".into(),
             repository: "owner/repo".into(),
@@ -608,6 +613,8 @@ fn sample_detail(checks_state: PullRequestChecksState, check_status: &str) -> Pr
             required: Some(true),
             placeholder: None,
         }]),
+        merge_state_status: None,
+        behind_by: None,
         merge_capabilities: None,
     }
 }
@@ -732,6 +739,8 @@ async fn start_ws_host(
             credential_source: None,
             gitea_credentials: None,
             cli_credentials: None,
+            github_app: None,
+            azure_credentials: None,
             text_generator: None,
             poll: ForgePollCadence {
                 open_interval: Duration::from_secs(600),
@@ -2491,8 +2500,12 @@ async fn subscribe_pull_request_refreshes_on_push_and_closes_lease_on_unsubscrib
 async fn forge_providers_and_pull_request_get_reads_and_conflicts() {
     let workspace = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
-    let backend =
-        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let mut detail = sample_detail(PullRequestChecksState::Passing, "success");
+    detail.maintainer_can_modify = Some(false);
+    detail.can_edit_maintainer_edits = Some(true);
+    detail.merge_state_status = Some(goat2_host::forge::protocol::MergeStateStatus::Blocked);
+    detail.behind_by = Some(3);
+    let backend = MockForgeBackend::with_detail(detail);
     let pr_driver = MockPrDriver::new();
     let (host, mut ws, server) =
         start_ws_host(data.path(), backend.clone(), pr_driver.clone()).await;
@@ -2596,6 +2609,19 @@ async fn forge_providers_and_pull_request_get_reads_and_conflicts() {
     let pg4 = recv_until(&mut ws, |v| v["reqId"] == "pg4").await;
     assert_eq!(pg4["ok"], true, "{pg4}");
     assert_eq!(pg4["value"]["pullRequestDetail"]["headSha"], "deadbeef");
+    assert_eq!(
+        pg4["value"]["pullRequestDetail"]["maintainerCanModify"],
+        false
+    );
+    assert_eq!(
+        pg4["value"]["pullRequestDetail"]["canEditMaintainerEdits"],
+        true
+    );
+    assert_eq!(
+        pg4["value"]["pullRequestDetail"]["mergeStateStatus"],
+        "BLOCKED"
+    );
+    assert_eq!(pg4["value"]["pullRequestDetail"]["behindBy"], 3);
     assert_eq!(backend.detail_calls.load(Ordering::SeqCst), 1);
 
     host.shutdown().await;
@@ -2613,7 +2639,9 @@ async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
     let thread_id = start_thread(&host, workspace.path()).await;
     for (kind, field) in [
         ("pull_request_check_log", "pullRequestCheckLog"),
+        ("pull_request_workflow_runs", "pullRequestWorkflowRuns"),
         ("pull_request_timeline", "pullRequestTimeline"),
+        ("pull_request_viewed_files", "pullRequestViewedFiles"),
         ("pull_request_diff", "pullRequestDiff"),
         (
             "pull_request_diff_file_contents",
@@ -2634,6 +2662,10 @@ async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
         let response = recv_until(&mut ws, |v| v["reqId"] == kind).await;
         assert_eq!(response["ok"], true, "{response}");
         assert!(response["value"].get(field).is_some(), "{response}");
+        if kind == "pull_request_viewed_files" {
+            assert_eq!(response["value"][field]["files"][0]["state"], "dismissed");
+            assert_eq!(response["value"][field]["truncated"], true);
+        }
         frame["reqId"] = format!("{kind}-replay").into();
         send_json(&mut ws, frame.clone()).await;
         let replay = recv_until(&mut ws, |v| v["reqId"] == format!("{kind}-replay")).await;
@@ -2667,6 +2699,7 @@ async fn linked_pr_threads_include_store_metadata_over_websocket() {
             create_workspace_root_if_missing: None,
             default_model_selection: None,
             scripts: None,
+            machine: None,
         })
         .await
         .unwrap()
@@ -3473,6 +3506,8 @@ async fn repository_list_uses_origin_without_project_identity() {
             credential_source: None,
             gitea_credentials: None,
             cli_credentials: None,
+            github_app: None,
+            azure_credentials: None,
             text_generator: None,
             poll: ForgePollCadence::default(),
             git: Default::default(),
@@ -3528,6 +3563,8 @@ async fn repository_list_reports_git_spawn_failure_as_transport() {
             credential_source: None,
             gitea_credentials: None,
             cli_credentials: None,
+            github_app: None,
+            azure_credentials: None,
             text_generator: None,
             poll: ForgePollCadence::default(),
             git: goat2_host::worktree::git::Git::new("/nonexistent/pr-wp1-git"),
@@ -3609,7 +3646,9 @@ impl ScopedForgeBackend for MockScopedBackend {
                 ForgeOperation::PullRequestActivity
                 | ForgeOperation::PullRequestCheckoutInfo
                 | ForgeOperation::PullRequestTimeline
+                | ForgeOperation::PullRequestViewedFiles
                 | ForgeOperation::PullRequestCheckLog
+                | ForgeOperation::PullRequestWorkflowRuns
                 | ForgeOperation::PullRequestDiff
                 | ForgeOperation::PullRequestDiffFileContents => {
                     Err(Box::new(goat2_host::forge::ForgeError::Unavailable) as ForgeBackendError)
@@ -3674,6 +3713,8 @@ async fn p1_4_scoped_forge_service_end_to_end_without_panic() {
             credential_source: None,
             gitea_credentials: None,
             cli_credentials: None,
+            github_app: None,
+            azure_credentials: None,
             text_generator: None,
             poll: ForgePollCadence {
                 open_interval: Duration::from_secs(600),
@@ -3842,6 +3883,7 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
         "pull_request_label_candidates",
         "pull_request_set_labels",
         "pull_request_timeline",
+        "pull_request_viewed_files",
         "pull_request_diff",
         "pull_request_diff_file_contents",
         "pull_request_linked_threads",
@@ -4123,6 +4165,8 @@ async fn wave_b3_multi_pr_thread_pull_request_and_git_status_over_ws() {
             credential_source: None,
             gitea_credentials: None,
             cli_credentials: None,
+            github_app: None,
+            azure_credentials: None,
             text_generator: None,
             poll: ForgePollCadence::default(),
             git: Default::default(),
@@ -5300,3 +5344,6 @@ mod pr_write_wiring;
 #[cfg(unix)]
 #[path = "forge_wiring/cli_credentials.rs"]
 mod cli_credential_wiring;
+
+#[path = "forge_wiring/github_app.rs"]
+mod github_app_wiring;

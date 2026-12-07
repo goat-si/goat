@@ -3,7 +3,6 @@
 // language for GOAT 1's 9 languages (v1 apps/web/gt.config.json:2-3 @916b5ccc). GOAT 1 switched by setting
 // document.documentElement.lang once the chosen catalog loaded (src/v1/i18n/runtime.ts activateLocale); this test
 // switches the same way and waits for GOAT 2's own catalog to load.
-import * as fs from "node:fs";
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,16 +15,17 @@ import { memoryStorage } from "../host/outbox.ts";
 import { SettingsNav } from "../settings/SettingsNav.tsx";
 import { UiStore } from "../ui-state/uiState.ts";
 import { setGoat2InboxSource, useV1RequestDock, V1InboxScreen, type V1DockRequest } from "@v1/surfaces";
-import en from "./translations/en.json";
+import en from "./translations/en.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 const SWITCHED_LOCALES = ["de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"] as const;
 type Catalog = Readonly<Record<string, string>>;
 
+const WEB_CATALOGS = import.meta.glob<{ readonly default: Catalog }>("./translations/*.ts", { eager: true });
+
 function catalog(locale: string): Catalog {
-  const file = new URL("./translations/" + locale + ".json", import.meta.url);
-  return fs.existsSync(file) ? (JSON.parse(fs.readFileSync(file, "utf8")) as Catalog) : {};
+  return WEB_CATALOGS["./translations/" + locale + ".ts"]?.default ?? {};
 }
 
 function fill(template: string, vars: Record<string, string>): string {

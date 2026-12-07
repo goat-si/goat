@@ -1,5 +1,5 @@
 import { constants as fsConstants } from "node:fs";
-import { open } from "node:fs/promises";
+import { lstat, open, realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import type { SendUserTurnOptions } from "@muse-code/sdk";
 import type { EngineInput } from "../../protocol.ts";
@@ -29,26 +29,138 @@ export class ImageReadError extends Error {
   }
 }
 
-export async function readRegularImageFile(path: string, maxBytes: number): Promise<Uint8Array> {
+export interface FileIdentity {
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly birthtimeNs?: bigint;
+}
+
+/**
+ * Compares two `bigint` file identities across `lstat` and `fstat`.
+ * Always requires a non-zero matching `ino` and matching `birthtimeNs` when both are non-zero.
+ * `allowZeroDev` may only be set when one side comes from Windows `lstat()` (where libuv reports
+ * `dev === 0n` while `fstat()` reports the NTFS volume serial number); POSIX and handle-to-handle
+ * comparisons always require strict `dev` equality.
+ */
+export function sameFileIdentity(
+  a: FileIdentity,
+  b: FileIdentity,
+  options?: { readonly allowZeroDev?: boolean },
+): boolean {
+  if (a.ino === 0n || b.ino === 0n || a.ino !== b.ino) {
+    return false;
+  }
+  if (
+    a.birthtimeNs !== undefined &&
+    b.birthtimeNs !== undefined &&
+    a.birthtimeNs !== 0n &&
+    b.birthtimeNs !== 0n &&
+    a.birthtimeNs !== b.birthtimeNs
+  ) {
+    return false;
+  }
+  const allowZeroDev = options?.allowZeroDev === true;
+  if (allowZeroDev && (a.dev === 0n || b.dev === 0n)) {
+    return true;
+  }
+  return a.dev === b.dev;
+}
+
+export async function readRegularImageFile(
+  path: string,
+  maxBytes: number,
+  options?: {
+    readonly noFollowFlag?: number | undefined;
+    readonly onBeforeOpenForTest?: () => Promise<void>;
+    readonly platform?: NodeJS.Platform;
+  },
+): Promise<Uint8Array> {
   if (maxBytes <= 0) {
     throw new ImageReadError("Muse image attachment is too large", "too_large");
   }
+  const platform = options?.platform ?? process.platform;
+  const allowZeroLstatDev = platform === "win32";
+  const noFollowFlag =
+    options !== undefined && "noFollowFlag" in options ? options.noFollowFlag : fsConstants.O_NOFOLLOW;
+  let pre:
+    | { readonly dev: bigint; readonly ino: bigint; readonly birthtimeNs: bigint; readonly realPath: string }
+    | undefined;
+  if (noFollowFlag === undefined) {
+    // Windows omits O_NOFOLLOW (best-effort non-atomic guard in pure Node.js): capture pre-open
+    // lstat identity + canonical realpath, then verify strict handle-to-handle (dev, ino, birthtimeNs)
+    // and lstat/realpath consistency after open so a symlink/hardlink swap fails closed while
+    // tolerating libuv's Windows lstat dev=0n.
+    const preStat = await lstat(path, { bigint: true });
+    if (preStat.isSymbolicLink() || !preStat.isFile() || preStat.ino === 0n) {
+      throw new ImageReadError("Cannot read Muse image", "unreadable");
+    }
+    const preRealPath = await realpath(path);
+    const preRealLstat = await lstat(preRealPath, { bigint: true });
+    if (
+      preRealLstat.isSymbolicLink() ||
+      !preRealLstat.isFile() ||
+      !sameFileIdentity(preStat, preRealLstat, { allowZeroDev: allowZeroLstatDev })
+    ) {
+      throw new ImageReadError("Cannot read Muse image", "unreadable");
+    }
+    pre = {
+      dev: preStat.dev,
+      ino: preStat.ino,
+      birthtimeNs: preStat.birthtimeNs,
+      realPath: preRealPath,
+    };
+  }
+  if (options?.onBeforeOpenForTest) {
+    await options.onBeforeOpenForTest();
+  }
   const flags =
     fsConstants.O_RDONLY |
-    (fsConstants.O_NOFOLLOW ?? 0) |
+    (noFollowFlag ?? 0) |
     (fsConstants.O_NONBLOCK ?? 0);
   const handle = await open(path, flags);
   try {
-    const stat = await handle.stat();
-    if (!stat.isFile() || stat.size <= 0) {
+    const stat = await handle.stat({ bigint: true });
+    if (!stat.isFile() || stat.size <= 0n) {
       throw new ImageReadError("Cannot read Muse image", "unreadable");
     }
-    if (stat.size > maxBytes) {
+    if (pre !== undefined) {
+      const post = await lstat(path, { bigint: true });
+      if (post.isSymbolicLink() || !post.isFile()) {
+        throw new ImageReadError("Cannot read Muse image", "unreadable");
+      }
+      const postRealPath = await realpath(path);
+      const resolvedLstat = await lstat(postRealPath, { bigint: true });
+      const verifyHandle = await open(postRealPath, flags);
+      let verifyStat: Awaited<ReturnType<typeof verifyHandle.stat>>;
+      try {
+        verifyStat = await verifyHandle.stat({ bigint: true });
+      } finally {
+        await verifyHandle.close();
+      }
+      if (
+        resolvedLstat.isSymbolicLink() ||
+        !resolvedLstat.isFile() ||
+        !verifyStat.isFile() ||
+        postRealPath !== pre.realPath ||
+        post.dev !== pre.dev ||
+        resolvedLstat.dev !== pre.dev ||
+        !sameFileIdentity(pre, stat, { allowZeroDev: allowZeroLstatDev }) ||
+        !sameFileIdentity(pre, post, { allowZeroDev: allowZeroLstatDev }) ||
+        !sameFileIdentity(pre, resolvedLstat, { allowZeroDev: allowZeroLstatDev }) ||
+        // Strict handle-to-handle comparison: both fstats populate real volume dev even on Windows NTFS.
+        !sameFileIdentity(stat, verifyStat, { allowZeroDev: false }) ||
+        (allowZeroLstatDev && (stat.dev === 0n || verifyStat.dev === 0n))
+      ) {
+        throw new ImageReadError("Cannot read Muse image", "unreadable");
+      }
+    }
+    if (stat.size > BigInt(maxBytes)) {
       throw new ImageReadError("Muse image attachment is too large", "too_large");
     }
+    const sizeNum = Number(stat.size);
     const chunks: Buffer[] = [];
     let total = 0;
-    const buf = Buffer.allocUnsafe(Math.min(stat.size, 64 * 1024));
+    const buf = Buffer.allocUnsafe(Math.min(sizeNum, 64 * 1024));
     while (true) {
       const { bytesRead } = await handle.read(buf, 0, buf.length, null);
       if (bytesRead === 0) break;

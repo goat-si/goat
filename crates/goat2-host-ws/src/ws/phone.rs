@@ -1046,7 +1046,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PullRequestReviewerCandidates { .. }
         | ClientFrame::PullRequestLabelCandidates { .. }
         | ClientFrame::PullRequestCheckLog { .. }
+        | ClientFrame::PullRequestWorkflowRuns { .. }
         | ClientFrame::PullRequestTimeline { .. }
+        | ClientFrame::PullRequestViewedFiles { .. }
         | ClientFrame::PullRequestDiff { .. }
         | ClientFrame::PullRequestDiffFileContents { .. }
         | ClientFrame::PullRequestLinkedThreads { .. }
@@ -1111,10 +1113,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::CreateAssetUrl { .. }
         | ClientFrame::CreateAttachmentUploadUrl { .. }
         | ClientFrame::AnswerSecretRequest { .. }
-        | ClientFrame::CreateProject { .. }
         | ClientFrame::UpdateProject { .. }
         | ClientFrame::DeleteProject { .. }
-        | ClientFrame::OpenProjectFolder { .. }
         | ClientFrame::RemoveWorktree { .. }
         | ClientFrame::RestoreThreadWorkspace { .. }
         | ClientFrame::McpAppRequest { .. }
@@ -1163,7 +1163,6 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
 
         // filesystem:read / filesystem:write
         ClientFrame::WorkspaceListEntries { .. }
-        | ClientFrame::BrowseDirectory { .. }
         | ClientFrame::WorkspaceReadFile { .. }
         | ClientFrame::WorkspaceAssetUrl { .. }
         | ClientFrame::WorkspaceGitStatus { .. }
@@ -1202,6 +1201,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PullRequestReplyThread { .. }
         | ClientFrame::PullRequestSetThreadResolution { .. }
         | ClientFrame::PullRequestSetReaction { .. }
+        | ClientFrame::PullRequestSetFileViewed { .. }
         | ClientFrame::PullRequestRequestReviewers { .. }
         | ClientFrame::PullRequestSetLabels { .. } => PhoneFramePolicy::Scope("source-control:write"),
 
@@ -1223,6 +1223,24 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         ClientFrame::RescanGlobalSkills { .. }
         | ClientFrame::ImportFromDev { .. }
         | ClientFrame::DismissDevImportOffer { .. } => PhoneFramePolicy::Scope("settings:write"),
+
+        // Add project (lane RP): on the phone's own host as before; on another machine of the fleet
+        // (`machine: Some(_)`) desktop-only, as a phone reaches every machine itself (1-hop) and never
+        // pivots through a host to another.
+        ClientFrame::BrowseDirectory { machine, .. } => {
+            if machine.is_none() {
+                PhoneFramePolicy::Scope("filesystem:read")
+            } else {
+                PhoneFramePolicy::LocalUiOnly
+            }
+        }
+        ClientFrame::CreateProject { machine, .. } | ClientFrame::OpenProjectFolder { machine, .. } => {
+            if machine.is_none() {
+                PhoneFramePolicy::Scope("orchestration:operate")
+            } else {
+                PhoneFramePolicy::LocalUiOnly
+            }
+        }
 
         // Conditionally allowed on paired phones: local reads stay allowed (`orchestration:read`),
         // while remote-machine reads (`machine: Some(_)`) stay desktop-only so a phone never pivots via a hub.
@@ -1333,6 +1351,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::OpencodexSync { .. }
         | ClientFrame::LinkThreadPullRequest { .. }
         | ClientFrame::UnlinkThreadPullRequest { .. }
+        // GitHub App sign-in writes this host's forge credentials (forge lane L2).
+        | ClientFrame::ForgeGithubApp { .. }
         | ClientFrame::LocateThread { .. } => PhoneFramePolicy::LocalUiOnly,
 
         ClientFrame::SlackChannel { request, .. } => slack_channel_policy(request),
@@ -1608,6 +1628,21 @@ mod tests {
         }
     }
 
+    /// GitHub App sign-in writes this host's forge credentials: never from a phone (forge lane L2).
+    #[test]
+    fn github_app_sign_in_is_local_ui_only() {
+        let every_scope: Vec<&str> = goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES.to_vec();
+        for value in [
+            json!({"type":"forge_github_app","reqId":"r","clientRequestId":"c","action":"status"}),
+            json!({"type":"forge_github_app","reqId":"r","clientRequestId":"c","action":"start","host":"github.com"}),
+            json!({"type":"forge_github_app","reqId":"r","clientRequestId":"c","action":"signOut","host":"github.com"}),
+        ] {
+            let frame: ClientFrame = serde_json::from_value(value).unwrap();
+            assert_eq!(phone_frame_policy(&frame), PhoneFramePolicy::LocalUiOnly);
+            assert!(!phone_frame_allowed_for_scopes(&frame, &every_scope));
+        }
+    }
+
     #[test]
     fn phone_frame_policy_enforces_required_scopes_for_narrowed_pairings() {
         let checkout: ClientFrame = serde_json::from_value(json!({"type":"git_prepare_pull_request_thread", "reqId":"r", "clientRequestId":"c", "cwd":"/repo", "reference":"7", "mode":"local"})).unwrap();
@@ -1646,11 +1681,15 @@ mod tests {
         for kind in [
             "pull_request_check_log",
             "pull_request_timeline",
+            "pull_request_viewed_files",
             "pull_request_diff",
             "pull_request_diff_file_contents",
             "pull_request_linked_threads",
         ] {
             let mut value = json!({"type":kind,"reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"owner/repo","number":1}});
+            if kind == "pull_request_check_log" {
+                value["checkUrl"] = "https://github.com/owner/repo/actions/runs/1".into();
+            }
             if kind == "pull_request_diff_file_contents" {
                 value["changeType"] = "change".into();
                 value["oldPath"] = "a".into();
@@ -1689,6 +1728,10 @@ mod tests {
             (
                 "pull_request_set_reaction",
                 json!({"content":"thumbs-up","reacted":true}),
+            ),
+            (
+                "pull_request_set_file_viewed",
+                json!({"path":"src/a", "viewed":true}),
             ),
             (
                 "pull_request_request_reviewers",

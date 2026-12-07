@@ -20,6 +20,7 @@ import {
 } from "./BotSvgChips.tsx";
 import { useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
 import { useWebLocale } from "../i18n/index.ts";
+import { useFoldLongBotAnswers } from "../ui-state/botAnswerFold.ts";
 import type { BotChatPolish } from "./BotChatPolish.tsx";
 
 type SlotKind = "actions" | "meta-actions" | "fold" | "table" | "divider" | "read-receipt";
@@ -103,9 +104,44 @@ function isExpandedFold(
   return false;
 }
 
+/**
+ * Grok-like rhythm (owner 2026-12-07): stamps `data-bot-gap` on every message row: "tight" when the row before it (an
+ * answer's meta row aside) is a message from the same speaker, "speaker" otherwise (also the first rendered row, which in
+ * a long chat is only the top of the rendered window). botChatPolish.css turns these into a small gap inside one
+ * speaker's run of bubbles and a modest one between speakers.
+ */
+function stampBotSpeakerGaps(rows: readonly HTMLElement[]) {
+  let previous: HTMLElement | null = null;
+  for (const row of rows) {
+    const kind = row.dataset.timelineRowKind;
+    if (kind === "assistant-meta") continue;
+    if (kind === "message") {
+      const gap = previous?.dataset.timelineRowKind === "message" && previous.dataset.messageRole === row.dataset.messageRole ? "tight" : "speaker";
+      if (row.dataset.botGap !== gap) row.dataset.botGap = gap;
+    }
+    previous = row;
+  }
+}
+
+/**
+ * The rendered rows in page order. The list virtualizes and reuses its row containers, so DOM order is not page order;
+ * a row's own box is empty while this layer hides it (display: none), so its place is read from the list cell holding
+ * it, and a zero-height cell sorts before the row that starts where it ends.
+ */
+function rowsInPageOrder(root: HTMLElement): HTMLElement[] {
+  return [...root.querySelectorAll<HTMLElement>("[data-timeline-row-kind]")]
+    .map((row) => {
+      const box = (row.parentElement ?? row).getBoundingClientRect();
+      return { row, top: box.top, bottom: box.bottom };
+    })
+    .sort((a, b) => a.top - b.top || a.bottom - b.bottom)
+    .map(({ row }) => row);
+}
+
 /** Stamps `data-bot-group="single|first|middle|last"` on consecutive bot bubbles and marks non-last `assistant-meta` rows. */
 function stampBotBubbleGroups(root: HTMLElement, answers: readonly BotAnswer[], dividerKey: string | null) {
-  const rows = [...root.querySelectorAll<HTMLElement>("[data-timeline-row-kind]")];
+  const rows = rowsInPageOrder(root);
+  stampBotSpeakerGaps(rows);
   const groups: Array<{ readonly bubbles: HTMLElement[]; readonly nonLastMeta: HTMLElement[] }> = [];
   let current: { bubbles: HTMLElement[]; pendingMeta: HTMLElement[]; nonLastMeta: HTMLElement[] } | null = null;
 
@@ -189,6 +225,8 @@ function placeSlots(
   latestReadId: string | null,
   foldOverrides: ReadonlyMap<string, FoldOverride>,
   findQuery: string,
+  /** Settings > Appearance "Fold long bot answers" (#4245): off shows every answer in full, with no Show more. */
+  foldLong: boolean,
 ): SlotEntry[] {
   const out: SlotEntry[] = [];
   const push = (kind: SlotKind, el: HTMLElement, answerKey: string | null) => out.push({ id: slotId(el), kind, el, answerKey, table: null });
@@ -215,7 +253,7 @@ function placeSlots(
     if (markdown && visual) markdown.dataset.botVisual = "true";
     else markdown?.removeAttribute("data-bot-visual");
     let fold = childSlot(body, "fold");
-    if (markdown && !visual && isLongBotBubble(answer.text)) {
+    if (markdown && !visual && foldLong && isLongBotBubble(answer.text)) {
       const expanded = isExpandedFold(`${threadId ?? ""}:${answer.key}`, answer.text, foldOverrides, findQuery);
       markdown.dataset.botFoldable = "true";
       markdown.dataset.botFolded = expanded ? "false" : "true";
@@ -258,16 +296,31 @@ function placeSlots(
       attribution !== "automation" &&
       attribution !== "agent" &&
       userRow.dataset.messageId === latestReadId;
+    // v1's meta line under the bubble (time, then revert / copy buttons, shown on hover) and its time.
+    const meta = userRow.querySelector<HTMLElement>("[data-user-message-meta]");
+    const time = meta?.querySelector<HTMLElement>("[data-user-message-time]") ?? null;
     if (isLatestRead && body) {
       const slot = existing ?? makeSlot("read-receipt");
-      // Right under the bubble, above v1's hover row (time, copy, revert) that keeps its height while invisible.
-      const bubble = userBubble(body);
-      if (bubble) {
-        if (bubble.nextElementSibling !== slot) bubble.after(slot);
-      } else if (body.lastElementChild !== slot) body.append(slot);
+      const line = time?.parentElement ?? null;
+      if (meta && time && line) {
+        // The receipt and the send time are the same moment: "Read · 8:52 PM" stands in for the time on v1's meta line,
+        // beside the copy button, so the bubble shows one meta line (as the mobile Bot chat's one caption). It goes last
+        // on the line, so it ends at the bubble's right edge and screen readers meet it where it shows (owner 2026-12-07).
+        if (line.lastElementChild !== slot) line.append(slot);
+        meta.setAttribute("data-bot-read-meta", "");
+        time.setAttribute("data-bot-read-time", "");
+      } else {
+        // No v1 meta line (a folded message): right under the bubble.
+        const bubble = userBubble(body);
+        if (bubble) {
+          if (bubble.nextElementSibling !== slot) bubble.after(slot);
+        } else if (body.lastElementChild !== slot) body.append(slot);
+      }
       push("read-receipt", slot, null);
     } else {
       existing?.remove();
+      meta?.removeAttribute("data-bot-read-meta");
+      time?.removeAttribute("data-bot-read-time");
     }
   }
   return out;
@@ -320,6 +373,7 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
   const [foldOverrides, setFoldOverrides] = useState<ReadonlyMap<string, FoldOverride>>(() => new Map());
   const { threadId, answers, latestReadUserMessageId, dispatchUnread } = polish;
   const findQuery = useThreadFindQueryForId(threadId);
+  const foldLong = useFoldLongBotAnswers();
   const dividerKey = polish.unread.dividerKey;
 
   const toggleFold = (answerKey: string, nextExpanded: boolean) => {
@@ -342,7 +396,7 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
     const scan = () => {
       queued = false;
       if (disposed) return;
-      const next = placeSlots(root, threadId, answers, dividerKey, latestReadUserMessageId, foldOverrides, findQuery);
+      const next = placeSlots(root, threadId, answers, dividerKey, latestReadUserMessageId, foldOverrides, findQuery, foldLong);
       setSlots((prev) => (sameSlots(prev, next) ? prev : next));
       setScroller(root.querySelector<HTMLElement>(SCROLLER));
     };
@@ -375,7 +429,7 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [root, threadId, answers, dividerKey, latestReadUserMessageId, foldOverrides, findQuery]);
+  }, [root, threadId, answers, dividerKey, latestReadUserMessageId, foldOverrides, findQuery, foldLong]);
 
   // ratchet-allow react-effect-hooks -- removes the slots and attributes this layer added to v1's DOM when the bot chat goes away
   useEffect(() => {
@@ -384,12 +438,15 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
       for (const slot of root.querySelectorAll("[data-bot-slot]")) slot.remove();
       for (const tools of root.querySelectorAll("[data-bot-table-tools]")) tools.removeAttribute("data-bot-table-tools");
       for (const grouped of root.querySelectorAll("[data-bot-group]")) grouped.removeAttribute("data-bot-group");
+      for (const gapped of root.querySelectorAll("[data-bot-gap]")) gapped.removeAttribute("data-bot-gap");
       for (const meta of root.querySelectorAll("[data-bot-group-meta]")) meta.removeAttribute("data-bot-group-meta");
       for (const folded of root.querySelectorAll("[data-bot-foldable]")) {
         folded.removeAttribute("data-bot-foldable");
         folded.removeAttribute("data-bot-folded");
       }
       for (const visual of root.querySelectorAll("[data-bot-visual]")) visual.removeAttribute("data-bot-visual");
+      for (const meta of root.querySelectorAll("[data-bot-read-meta]")) meta.removeAttribute("data-bot-read-meta");
+      for (const time of root.querySelectorAll("[data-bot-read-time]")) time.removeAttribute("data-bot-read-time");
     };
   }, [root]);
 

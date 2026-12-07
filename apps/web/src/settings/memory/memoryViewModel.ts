@@ -26,9 +26,9 @@ import {
   type MemorySyncPeerState,
   type MemorySyncPeerStatus,
 } from "../../host/memory.ts";
+import { utf8ByteLength as sharedUtf8ByteLength } from "@goat2/client";
 import { getWebLocale, webT, type WebTranslationKey } from "../../i18n/index.ts";
 
-const UTF8_ENCODER = new TextEncoder();
 const L1_FILE_SET: ReadonlySet<string> = new Set<string>(MEMORY_L1_FILES);
 export const FORBIDDEN_JARGON_PATTERN = /\b(?:journal|journals|vector|vectors|hlc|lww)\b/i;
 
@@ -163,8 +163,9 @@ function computePercent(usedBytes: number, capBytes: number): number {
   return Math.max(0, Math.min(100, Math.round((usedBytes / capBytes) * 100)));
 }
 
+/** The whole UTF-8 length (one argument: a second one never caps it). */
 export function utf8ByteLength(text: string): number {
-  return UTF8_ENCODER.encode(text).byteLength;
+  return sharedUtf8ByteLength(text);
 }
 
 export function isL1MemoryFile(path: string): boolean {
@@ -964,4 +965,34 @@ export function estimateForgetPurgeScope(
     1 + peers.filter((peer) => peer.state === "caught_up" || peer.state === "idle").length;
   const hasGitDir = status ? readMemoryStatusDetail(status).hasGitDir : false;
   return { fileCount, historyVersionCount, syncedDeviceCount, totalDeviceCount, hasGitDir };
+}
+
+/** What a memory tree row shows: a human title when the host knows one, the file name otherwise. */
+export interface MemoryFileRowLabel {
+  /** Main label: the file's title (project name, thread title, bot name, page title) or file name. */
+  readonly primary: string;
+  /** Smaller second line: the file name under a title, plus the host's context (date, bot). */
+  readonly secondary: string | null;
+  /** Hover text: the full logical path, then the first line of the page. */
+  readonly tooltip: string;
+  /** `true` when {@link primary} is a title rather than the file name. */
+  readonly titled: boolean;
+}
+
+export function memoryFileRowLabel(file: MemoryFileEntry, fileName: string): MemoryFileRowLabel {
+  const title = file.title?.trim() ?? "";
+  const subtitle = file.subtitle?.trim() ?? "";
+  const summary = file.summary?.trim() ?? "";
+  const titled = title.length > 0;
+  const secondaryParts: string[] = [];
+  if (titled) secondaryParts.push(fileName);
+  if (subtitle.length > 0 && !fileName.includes(subtitle) && subtitle !== title) {
+    secondaryParts.push(subtitle);
+  }
+  return {
+    primary: titled ? title : fileName,
+    secondary: secondaryParts.length > 0 ? secondaryParts.join(" · ") : null,
+    tooltip: summary.length > 0 ? `${file.path}\n${summary}` : file.path,
+    titled,
+  };
 }

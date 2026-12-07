@@ -5,7 +5,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { HostSupervisor, groupAlive, killGroup, parseAnnounce, type HostPhase, type HostState } from "./hostSupervisor.ts";
+import {
+  HostSupervisor,
+  groupAlive,
+  killGroup,
+  parseAnnounce,
+  type HostPhase,
+  type HostState,
+  type KillGroupOptions,
+  type ProcessTreeOps,
+} from "./hostSupervisor.ts";
 import { cleanHostTestEnv } from "./test-fixtures/cleanTestEnv.ts";
 
 const FAKE_HOST = fileURLToPath(new URL("./test-fixtures/fake-host.mjs", import.meta.url));
@@ -44,10 +53,58 @@ async function until(check: () => boolean, timeoutMs = 10_000): Promise<void> {
 }
 
 /** killGroup that reports the group still alive (without touching it) the first time, then works. */
-function survivesFirstKill(): (pgid: number, graceMs: number, killWaitMs?: number) => Promise<boolean> {
+function survivesFirstKill(): (pgid: number, graceMs: number, killWaitMs?: number, options?: KillGroupOptions) => Promise<boolean> {
   let calls = 0;
-  return (pgid, graceMs, killWaitMs) => (++calls === 1 ? Promise.resolve(false) : killGroup(pgid, graceMs, killWaitMs));
+  return (pgid, graceMs, killWaitMs, options) => (++calls === 1 ? Promise.resolve(false) : killGroup(pgid, graceMs, killWaitMs, options));
 }
+
+/**
+ * Another platform's process ops over a pid that always answers alive: on Windows, once the host's
+ * exit was seen, its pid may already belong to an unrelated process (corpus windows-fast-pid-reuse).
+ */
+function strangerHoldsThePid(platform: NodeJS.Platform): ProcessTreeOps & { readonly sent: NodeJS.Signals[] } {
+  const sent: NodeJS.Signals[] = [];
+  return { platform, alive: () => true, signal: (_pgid, signal) => void sent.push(signal), sent };
+}
+
+test("Windows: a host pid whose exit was seen is never signalled, even when that pid answers alive again", async () => {
+  const ops = strangerHoldsThePid("win32");
+  assert.equal(await killGroup(4242, 0, 0, { ops, leaderExited: () => true }), true);
+  assert.deepEqual(ops.sent, [], "taskkill was sent to a pid the host no longer owns");
+});
+
+test("Windows: a host that exits during the grace wait gets no SIGKILL at its reused pid", async () => {
+  const ops = strangerHoldsThePid("win32");
+  let exited = false;
+  const signal = ops.signal;
+  const watched: ProcessTreeOps = { ...ops, signal: (pgid, sig) => { signal(pgid, sig); if (sig === "SIGTERM") exited = true; } };
+  assert.equal(await killGroup(4242, 50, 0, { ops: watched, leaderExited: () => exited }), true);
+  assert.deepEqual(ops.sent, ["SIGTERM"], "a SIGKILL (taskkill /F) went to the reused pid");
+});
+
+test("POSIX: the group is still signalled after its leader exited (its agents keep the group)", async () => {
+  const ops = strangerHoldsThePid("darwin");
+  assert.equal(await killGroup(4242, 0, 0, { ops, leaderExited: () => true }), false);
+  assert.deepEqual(ops.sent, ["SIGTERM", "SIGKILL"]);
+});
+
+test("the supervisor tells killGroup whether the host's exit was seen: after a crash yes, at quit of a live host no", async () => {
+  const calls: Array<{ readonly pgid: number; readonly leaderExited: boolean | undefined }> = [];
+  const recording = (pgid: number, graceMs: number, killWaitMs?: number, options?: KillGroupOptions) => {
+    calls.push({ pgid, leaderExited: options?.leaderExited?.() });
+    return killGroup(pgid, graceMs, killWaitMs, options);
+  };
+  const h = await harness("crash-first-after-ready", { killGroup: recording });
+  h.supervisor.start();
+  await until(() => h.pids("host").length === 2);
+  await h.reached("ready");
+  const [crashed, live] = h.pids("host");
+  await h.supervisor.stop();
+  assert.deepEqual(calls, [
+    { pgid: crashed, leaderExited: true },
+    { pgid: live, leaderExited: false },
+  ]);
+});
 
 
 async function harness(

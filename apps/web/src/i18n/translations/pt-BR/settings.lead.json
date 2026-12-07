@@ -1,0 +1,18 @@
+{
+  "settings.lead.about": "Versão do app, atualizações, notas de versão e licenças open source.",
+  "settings.lead.appearance": "Tema, contraste, largura de leitura, tipografia e movimento neste dispositivo.",
+  "settings.lead.botsChannels": "Gerencie bots e canais de mensagens como Slack, Telegram e Discord.",
+  "settings.lead.developer": "Estado da conexão ao vivo, metadados do build, contagens do armazenamento, saúde dos provedores e diagnósticos com dados sensíveis ocultos.",
+  "settings.lead.devices": "Gerencie simuladores, emuladores e dispositivos físicos neste computador e o acesso dos agentes.",
+  "settings.lead.general": "Padrões de exibição, leitura, diff, barra lateral, links, campo de mensagem, adiamento, worktrees e confirmações.",
+  "settings.lead.goatBot": "O GOAT Bot responde às suas mensagens e inicia trabalhos por você.",
+  "settings.lead.goatBotTitle": "GOAT Bot",
+  "settings.lead.integrations": "Skills globais, servidores MCP externos e ferramentas de agentes.",
+  "settings.lead.keybindings": "Atalhos de teclado deste aplicativo.",
+  "settings.lead.memoryStorage": "Arquivos de memória, uso de disco, retenção de worktrees e threads arquivadas.",
+  "settings.lead.notifications": "Alertas de threads e bots, sons e preferências de emblema.",
+  "settings.lead.projectsGit": "Projetos acompanhados, forjas Git e padrões de worktree.",
+  "settings.lead.providers": "Os agentes de código que o GOAT executa, com suas contas e modelos.",
+  "settings.lead.securitySystem": "Cofre de segredos, permissões do sistema, diagnósticos e atualizações.",
+  "settings.lead.storage": "Onde os worktrees ficam, quando são limpos, além de artefatos e logs."
+}

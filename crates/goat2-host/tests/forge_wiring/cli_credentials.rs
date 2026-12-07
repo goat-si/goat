@@ -7,14 +7,19 @@ use goat2_host::forge::cli_credentials::CliCredentialConfig;
 
 const FAKE_GH: &str = r#"#!/bin/sh
 # The fake finds its own tools; the PATH it was given may hold none (and never a real gh).
-PATH=/usr/bin:/bin:$PATH; export PATH
+PATH=$PATH:/usr/bin:/bin; export PATH
 dir="$(dirname "$0")"
 case "$1 $2" in
   "auth token")
+    if [ "$5" = "--user" ]; then
+      if [ -f "$dir/token-$4-$6" ]; then cat "$dir/token-$4-$6"; exit 0; fi
+      exit 1
+    fi
     if [ -f "$dir/token-$4" ]; then cat "$dir/token-$4"; exit 0; fi
     echo "no oauth token found for $4" >&2; exit 1;;
   "api --hostname")
     [ "$GH_TOKEN" = "tok-octocat-cli" ] && { echo octocat; exit 0; }
+    [ "$GH_TOKEN" = "tok-bob-cli" ] && { echo bob; exit 0; }
     echo "HTTP 401: Bad credentials" >&2; exit 1;;
 esac
 exit 1
@@ -42,6 +47,90 @@ fn fake_gh(dir: &Path) -> CliCredentialConfig {
         search_dirs: Some(vec![bin]),
         timeout: None,
     }
+}
+
+#[tokio::test]
+async fn settings_choice_reaches_gh_and_unavailable_choice_fails_closed() {
+    let (_repo_dir, _bare, work) = init_repo_with_origin();
+    run_git(
+        &work,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@github.com:owner/repo.git",
+        ],
+    );
+    let data = tempfile::tempdir().unwrap();
+    let gh_home = tempfile::tempdir().unwrap();
+    let cli = fake_gh(gh_home.path());
+    std::fs::write(
+        gh_home.path().join("bin/token-github.com-bob"),
+        "tok-bob-cli\n",
+    )
+    .unwrap();
+    let backend = Arc::new(MockScopedBackend {
+        calls: AtomicUsize::new(0),
+        detail: Mutex::new(sample_detail(PullRequestChecksState::Passing, "success")),
+        expected_token: "tok-bob-cli".into(),
+    });
+    let (host, mut ws, server) = start_ws_host_with_config(
+        data.path(),
+        Some(cli_host_config(backend.clone(), Some(cli))),
+    )
+    .await;
+    let _thread = start_thread(&host, &work).await;
+    let cwd = work.to_string_lossy().into_owned();
+    send_json(&mut ws, json!({"type":"update_settings","reqId":"choose-bob","clientRequestId":"choose-bob","githubAccountChoices":{"GitHub.com":"bob","other.example":"carol"}})).await;
+    assert_eq!(
+        recv_until(&mut ws, |v| v["reqId"] == "choose-bob").await["ok"],
+        true
+    );
+    send_json(&mut ws, json!({"type":"update_settings","reqId":"patch-bob","clientRequestId":"patch-bob","githubAccountChoicePatch":{"GitHub.com":"bob"}})).await;
+    assert_eq!(
+        recv_until(&mut ws, |v| v["reqId"] == "patch-bob").await["ok"],
+        true
+    );
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(data.path().join("settings.json")).unwrap()).unwrap();
+    assert_eq!(
+        saved["settings"]["githubAccountChoices"]["other.example"],
+        "carol"
+    );
+    send_json(&mut ws, json!({"type":"update_settings","reqId":"invalid-host","clientRequestId":"invalid-host","githubAccountChoices":{"https://evil":"bob"}})).await;
+    assert_eq!(
+        recv_until(&mut ws, |v| v["reqId"] == "invalid-host").await["ok"],
+        false
+    );
+    send_json(&mut ws, get_frame("read-bob", &cwd)).await;
+    let read_bob = recv_until(&mut ws, |v| v["reqId"] == "read-bob").await;
+    assert_eq!(read_bob["ok"], true, "{read_bob}");
+    let calls = backend.calls.load(Ordering::SeqCst);
+    send_json(&mut ws, json!({"type":"update_settings","reqId":"choose-missing","clientRequestId":"choose-missing","githubAccountChoices":{"github.com":"missing"}})).await;
+    assert_eq!(
+        recv_until(&mut ws, |v| v["reqId"] == "choose-missing").await["ok"],
+        true
+    );
+    send_json(&mut ws, get_frame("read-missing", &cwd)).await;
+    let reply = recv_until(&mut ws, |v| v["reqId"] == "read-missing").await;
+    assert_eq!(reply["ok"], false);
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("missing")
+    );
+    send_json(&mut ws, json!({"type":"pull_request_list","reqId":"list-missing","clientRequestId":"list-missing","cwd":cwd,"state":"all","involvement":"all","limit":20})).await;
+    let list = recv_until(&mut ws, |v| v["reqId"] == "list-missing").await;
+    assert!(
+        list["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("missing")
+    );
+    assert_eq!(backend.calls.load(Ordering::SeqCst), calls);
+    host.shutdown().await;
+    server.abort();
 }
 
 fn cli_host_config(

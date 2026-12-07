@@ -124,6 +124,60 @@ fn a_reopened_handle_refuses_a_log_changed_outside_the_store() {
     }
 }
 
+/// fuck-powershell case ext4-inode-reuse: ext4 hands a freed inode number to the next file
+/// created, so a log deleted and written again with the same bytes outside the store can come back
+/// with the same device and inode. A reopened append handle and the recovery check still refuse
+/// it: the identity also carries the file's birth time and inode generation, which a new file
+/// never shares with the one it replaced.
+#[cfg(unix)]
+#[test]
+fn a_log_recreated_on_a_reused_inode_is_still_refused() {
+    use std::os::unix::fs::MetadataExt;
+    for case in ["append", "recovery"] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_capped(dir.path(), 1);
+        let (t, u) = (tid("t"), tid("u"));
+        store
+            .create_thread(Some(t.clone()), created("t", "/w"))
+            .unwrap();
+        store
+            .create_thread(Some(u.clone()), created("u", "/w"))
+            .unwrap();
+        store.append(&t, vec![input("i1", "one")]).unwrap();
+        // u's append closes t's handle, so nothing holds t's inode open.
+        store.append(&u, vec![input("j1", "one")]).unwrap();
+        let path = log_path(dir.path(), "t");
+        let text = std::fs::read(&path).unwrap();
+        let old_ino = std::fs::metadata(&path).unwrap().ino();
+        // Delete and write again until the file system hands back the same inode number (ext4
+        // does so on the first try). Elsewhere the inode differs and the refusal still holds.
+        let mut reused = false;
+        for _ in 0..200 {
+            std::fs::remove_file(&path).unwrap();
+            std::fs::write(&path, &text).unwrap();
+            if std::fs::metadata(&path).unwrap().ino() == old_ino {
+                reused = true;
+                break;
+            }
+        }
+        eprintln!("{case}: inode reused = {reused}");
+        let err = match case {
+            "append" => store.append(&t, vec![input("i2", "two")]).unwrap_err(),
+            _ => store.recovery_boundary(&t).unwrap_err(),
+        };
+        assert!(
+            matches!(&err, StoreError::CorruptLog { detail, .. }
+                if detail.contains("outside the store") || detail.contains("identity changed")),
+            "{case}: {err:?}"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            text,
+            "{case}: nothing appended"
+        );
+    }
+}
+
 /// A handle that is still open keeps working (no reopen, no check) and a fresh store's first
 /// append opens one after the tail check.
 #[test]

@@ -1521,3 +1521,69 @@ func TestEntitlementVerifierRevocationDeterministicEvictionAllTables(t *testing.
 		t.Fatal("latest node revocation node_f should remain active")
 	}
 }
+
+// Regression test for handshake-window entitlement revocation: if an entitlement JTI is revoked
+// after websocket.Accept completes (101 Switching Protocols sent) and before the handler locks
+// s.mu to join s.socks, the server must still send WebSocket close 4403 (wire.CodeRelayAuth)
+// rather than aborting with raw TCP EOF (ws.CloseNow).
+func TestEntitlementRevokedBetweenAcceptAndJoinCloses4403(t *testing.T) {
+	pub, priv := genEd25519(t)
+	lv, clk := meterLive(t, 1<<20)
+	lv.s.Entitlements = &EntitlementVerifier{
+		Keys:   map[string]ed25519.PublicKey{"k1": pub},
+		Issuer: "https://auth.example",
+	}
+	lv.s.RequireEntitlement = true
+
+	id := newID(t)
+	uplinkTok, err := SignEntitlement(priv, "k1", Entitlement{
+		AccountID:    "acct_race",
+		NodeID:       id.NodeID(),
+		JTI:          "jti_uplink_ok",
+		Tier:         "pro",
+		Scopes:       []string{"uplink", "client", "control"},
+		RelayAllowed: true,
+		IssuedAt:     clk.Now().Unix(),
+		ExpiresAt:    clk.Now().Add(time.Hour).Unix(),
+		Issuer:       "https://auth.example",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = lv.uplinkWithAuth(t, id, "Authorization", "Bearer "+uplinkTok, "")
+
+	clientTok, err := SignEntitlement(priv, "k1", Entitlement{
+		AccountID:    "acct_race",
+		JTI:          "jti_handshake_race",
+		Tier:         "pro",
+		Scopes:       []string{"client", "control"},
+		RelayAllowed: true,
+		IssuedAt:     clk.Now().Unix(),
+		ExpiresAt:    clk.Now().Add(time.Hour).Unix(),
+		Issuer:       "https://auth.example",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lv.s.Hooks.afterAccept = func(nodeID, role string) {
+		if role == "client" && nodeID == id.NodeID() {
+			lv.s.RevokeEntitlement("jti_handshake_race", time.Time{})
+		}
+	}
+
+	wsURL, _ := wire.WebSocketURL(lv.url, "/v1/client/"+id.NodeID())
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + clientTok}},
+	})
+	if err != nil {
+		t.Fatalf("client dial failed: %v", err)
+	}
+	defer ws.CloseNow()
+
+	if _, _, err := ws.Read(ctx); websocket.CloseStatus(err) != websocket.StatusCode(wire.CodeRelayAuth) {
+		t.Fatalf("revoked client close status = %d (err=%v), want %d", websocket.CloseStatus(err), err, wire.CodeRelayAuth)
+	}
+}

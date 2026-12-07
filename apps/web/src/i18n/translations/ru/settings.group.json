@@ -1,0 +1,12 @@
+{
+  "settings.group.advanced": "Дополнительно",
+  "settings.group.agents": "Агенты",
+  "settings.group.app": "Приложение",
+  "settings.group.automation": "Автоматизация",
+  "settings.group.data": "Данные",
+  "settings.group.general": "Общие",
+  "settings.group.machines": "Компьютеры",
+  "settings.group.securityAccess": "Безопасность и доступ",
+  "settings.group.system": "Система",
+  "settings.group.workspace": "Рабочая область"
+}

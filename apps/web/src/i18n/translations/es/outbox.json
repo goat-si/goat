@@ -1,0 +1,9 @@
+{
+  "outbox.copyToComposer": "Copiar al editor de mensajes",
+  "outbox.delete": "Eliminar",
+  "outbox.failedPrefix": "No enviado",
+  "outbox.retry": "Reintentar",
+  "outbox.sending": "Enviando",
+  "outbox.unconfirmed": "Sin confirmar",
+  "outbox.waitingForHost": "Esperando al host"
+}

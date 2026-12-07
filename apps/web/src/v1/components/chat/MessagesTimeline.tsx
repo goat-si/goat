@@ -267,6 +267,8 @@ interface MessagesTimelineProps {
   onViewportAttach?: (viewport: TimelineViewport) => () => void;
   findOpen?: boolean;
   hideEmptyPlaceholder?: boolean;
+  /** GOAT 2 Bot chat: a short conversation starts from the bottom, right above the composer (LegendList alignItemsAtEnd). */
+  alignItemsAtEnd?: boolean;
   /** Composer space to center the empty state against; held steady through collapse. */
   emptyPlaceholderInset: number;
   topFadeEnabled?: boolean;
@@ -312,7 +314,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   awaitingRequestId = null,
   listRef,
   onScrollableNodeChange,
-  timelineEntries,
+  timelineEntries: allTimelineEntries,
   findOpen = false,
   findExpanded = false,
   findQuery = "",
@@ -365,6 +367,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   onToolOutputCollapsedAtEnd,
   onViewportAttach,
   hideEmptyPlaceholder = false,
+  alignItemsAtEnd = false,
   emptyPlaceholderInset,
   topFadeEnabled = false,
   historyControls,
@@ -399,6 +402,24 @@ const ConversationTimeline = memo(function ConversationTimeline({
     listState.rememberedPosition?.atEnd === false || findOpen ? null : listIdentityKey,
   );
   const restoringThreadPosition = positionedThreadKey !== listIdentityKey;
+  const [findListReady, setFindListReady] = useState(false);
+  // LegendList 3.3.5 opens at the end by retrying a scroll offset it measured before its first layout. Older
+  // entries prepended in that window (the requests dock and the Inbox detail read older pages as a thread opens)
+  // leave it scrolling back to that stale end, which reads as the reader scrolling up and releases follow. Until
+  // the list has loaded it shows the entries from the one it opened with; the older ones follow on load, and from
+  // then on maintainVisibleContentPosition keeps the visible rows in place.
+  const [openingFirstEntryId, setOpeningFirstEntryId] = useState<TimelineEntry["id"] | null>(null);
+  if (!findListReady && openingFirstEntryId === null && allTimelineEntries.length > 0) {
+    setOpeningFirstEntryId(allTimelineEntries[0]!.id);
+  }
+  const openingStart =
+    findListReady || openingFirstEntryId === null
+      ? 0
+      : allTimelineEntries.findIndex((entry) => entry.id === openingFirstEntryId);
+  const timelineEntries = useMemo(
+    () => (openingStart > 0 ? allTimelineEntries.slice(openingStart) : allTimelineEntries),
+    [allTimelineEntries, openingStart],
+  );
   const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const [settlingListIdentity, setSettlingListIdentity] = useState<string | null>(listIdentityKey);
   const [playingAudioRows, setPlayingAudioRows] = useState<ReadonlyMap<HTMLAudioElement, string>>(
@@ -748,7 +769,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
     viewport: timelineViewportElement,
     onManualNavigation: navigateTimeline,
   });
-  const [findListReady, setFindListReady] = useState(false);
   const handleListLoad = () => {
     onCitationListLoad();
     setFindListReady(true);
@@ -1275,6 +1295,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
       viewport?.dispose();
       if (viewportRef.current === viewport) viewportRef.current = null;
       setTimelineViewport((current) => (current === viewport ? null : current));
+      // A list that mounts again opens again: hold older entries until it loads (openingFirstEntryId).
+      setFindListReady(false);
+      setOpeningFirstEntryId(null);
       // Refresh frames only read the list; disclosure frames still run so the
       // settle flag clears.
       cancelContentOverflowFrame();
@@ -1427,6 +1450,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               getItemType={getItemType}
               renderItem={renderItem}
               estimatedItemSize={90}
+              alignItemsAtEnd={alignItemsAtEnd}
               initialScrollAtEnd={
                 liveFollowEnabled &&
                 !findActive &&

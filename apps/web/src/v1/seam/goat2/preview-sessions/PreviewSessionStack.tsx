@@ -299,7 +299,7 @@ function CardPicture({ card, stopped, large, controls, agentCursor, allowUnscope
       </TimelineThreadContext.Provider>
     </div>
   );
-  if (hosted && card.status !== "stopped") {
+  if (hosted && (card.status !== "stopped" || card.keepLive === true)) {
     return <NativeBrowserPicture hosted={hosted} live={visible} layoutVersion={`${layoutVersion}|${large ? "large" : "card"}`} controls={controls} fallback={browserFallback} />;
   }
   if (card.kind === "device" && onDeviceShieldClick) {

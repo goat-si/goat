@@ -11,6 +11,7 @@ import {
   type ClientSettings,
 } from "@goat/contracts";
 import { useWebT } from "../../../i18n/index.ts";
+import { useFoldLongBotAnswers, writeFoldLongBotAnswers } from "../../../ui-state/botAnswerFold.ts";
 import { discoverInstalledFonts } from "../../components/settings/FontFamilyPicker";
 import { TypographySection } from "../../components/settings/TypographySettings";
 import {
@@ -227,6 +228,7 @@ export function AppearanceSettingsScreen() {
   const { theme, resolvedTheme, systemDark, setAppearanceMode } = useTheme();
   const settings = useClientSettings();
   const reducedMotion = useReducedMotion();
+  const foldLongBotAnswers = useFoldLongBotAnswers();
   const { activePaletteId, customThemes, environmentTheme } = useAppearancePaletteState();
 
   const [storageWarning, setStorageWarning] = useState<string | null>(null);
@@ -824,6 +826,18 @@ export function AppearanceSettingsScreen() {
                     ))}
                   </SelectPopup>
                 </Select>
+              }
+            />
+            <SettingsRow
+              id="bot-fold-long-answers"
+              title={webT("settings.appearance.botFold.title")}
+              description={webT("settings.appearance.botFold.description")}
+              control={
+                <Switch
+                  checked={foldLongBotAnswers}
+                  onCheckedChange={(checked) => writeFoldLongBotAnswers(Boolean(checked))}
+                  aria-label={webT("settings.appearance.botFold.title")}
+                />
               }
             />
           </SettingsSection>

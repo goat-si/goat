@@ -1,0 +1,8 @@
+{
+  "backgroundWork.command": "命令",
+  "backgroundWork.details": "详情",
+  "backgroundWork.running": "运行中",
+  "backgroundWork.started": "开始于 {time}",
+  "backgroundWork.title": "后台工作",
+  "backgroundWork.waiting": "等待中"
+}
