@@ -253,3 +253,47 @@ Proof: RED on the S1 plan code, `the_plan_reads_each_repository_once` spent 24 c
 (with and without a remote: on a remote, another branch's tip, contained, alone, detached; the default-branch check with
 a remote default, the project branch, a detached project HEAD) and `still_listed_matches_scan_one_with_fewer_git_calls`
 (2 git calls against at least 5; hint not a project and project gone from the context take the full check).
+
+## S2 review (terra, full): APPROVE at `319fc028e1`
+
+No P0/P1. P2 handled in S3: `spawn_log` now records a git once it started (it counted attempts); the saved-commit facts
+are read at planning (remote and branch tips), and the check right before the move re-reads the worktree, its HEAD,
+ownership and live threads but not those refs. That plan-to-move window existed before S2 (the per-worktree
+`for-each-ref --contains` ran at planning too); batching makes it as long as the pass. It is not claimed to be
+re-validated at the move. Load proof on `319fc028e1`: 50/50 (the five S1 timing tests plus
+`the_plan_reads_each_repository_once`, busy loop on every core, Mac mini).
+
+## Owner decision on A2 (coordinator, 2026-12-07)
+
+(a) for S2/S3: A2 is met for everything up to the removal (preview run 410 -> 41 git for 150 worktrees in 3 repositories:
+3 per repository + 1 per worktree whose commit no other branch has as tip); the removal core stays as measured, about 66
+git per removed worktree (per removal: ls-files 16, rev-parse 19, write-tree 7, commit-tree 6, add 4, config 3, diff 3,
+for-each-ref 3, status 1, read-tree 1, update-ref 1, worktree 2). After S3: one narrow slice (b') de-duplicates identical
+read-only git calls inside one removal, keeping write-tree/commit-tree/add, the verify step and the move as they are,
+proven by byte-identical snapshot commits/trees on the dirty, untracked, ignored, submodule and symlink fixtures and a
+before/after count; stop and report if it saves under 30 % of the core.
+
+## S3: acceptance
+
+| | result | evidence |
+|---|---|---|
+| A1 | confirm answers in 21 ms with 150 worktrees in 3 repositories; the run completes; removed/kept 120/30 with the same reasons before and after S2 | `cleanup_measure_150_worktrees_in_3_repositories` (by hand); `background_confirms_answer_at_once_and_progress_ends_with_the_report` (< 1 s per answer while a pass waits) |
+| A2 | planning met (3 per repository + 1 per unresolved candidate); removal core missed, owner decision (a) above | `the_plan_reads_each_repository_once` (RED 24 on S1 code, GREEN 4); measurement table in S2 |
+| A3 | five confirms: one run, one report, one run id | `five_confirms_while_a_pass_runs_join_one_run` (old wire, RED on base), `background_confirms_answer_at_once_and_progress_ends_with_the_report` |
+| A4 | progress while running, then a finished state with the report's counts, report before the run's end | same test; `storage_cleanup_feed_tests`; `inbox_frames` |
+| A5 | snapshot before move; kept without snapshots; a thread that turns live mid-run keeps its worktree; unreadable status keeps; restore works | `storage_cleanup_previews_first_then_removes_after_confirm`, `scheduled_storage_cleanup_respects_preview_and_keeps_dirty_without_snapshot` (worktree_threads), `a_thread_that_turns_live_mid_run_keeps_its_worktree` (new), `unknown_keep_when_policy_fails_closed_as_any_local_files`, `cleanup_then_status_and_restore_from_snapshot` (worktree_restore) |
+| A6 | 50/50 under a busy loop on every core, `RUST_TEST_THREADS=4`, twice (S1 head, S2 head) | load script under `~/.cache/goat2/scratch/wc/` |
+| A7 | Windows PC1 (desktop-7ita50e): see below | delegated task `thr_c2e0666f8a134772ad690fb0f92aad6f` |
+| A8 | cargo test of touched crates, `pnpm -r typecheck`, `pnpm check:ratchets`, web/desktop panel tests | S1 and S2 sections; fast CI green on both PRs |
+
+GOAT 1 (origin/dev `98ff572b9c2`, `storageCleanupWorker.ts:14-59`, `storageCleanup.ts:1078-1095`): a capacity-1 worker; a
+confirm awaits the whole sweep (`runNow`) and a seen queues one (`requestSweep`); no progress and no immediate answer.
+GOAT 2 keeps the coalescing (one run, a sweep request = one more pass) and adds the opt-in immediate answer, the progress
+feed and per-repository reads. GOAT 1 parity gaps that predate this lane and stay open (terra, `storageCleanup.ts:650-665,
+696-728`): other-home bindings, linked-worktree/branch change and settlement grace checks, and `shipped()`/PR merge state
+for `worktree_on_merge`.
+
+What did not improve (LOOP-PESSIMIST): the confirmed run over 150 worktrees still takes about a minute and about 66 git
+processes per removal; the answer and the UI no longer wait for it, but the machine still pays it. The hypothesis that
+per-worktree reads dominated died for the removal path (they dominated only planning). Evidence that would refute the
+direction: a removal-core trim (b') that cannot keep snapshots byte-identical.
