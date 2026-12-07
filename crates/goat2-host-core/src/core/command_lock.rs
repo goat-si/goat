@@ -184,6 +184,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         }
         crate::api::Command::PullRequestLabelCandidates { .. } => "PullRequestLabelCandidates",
         crate::api::Command::PullRequestCapabilities { .. } => "PullRequestCapabilities",
+        crate::api::Command::PullRequestCheckLog { .. } => "PullRequestCheckLog",
         crate::api::Command::PullRequestTimeline { .. } => "PullRequestTimeline",
         crate::api::Command::PullRequestDiff { .. } => "PullRequestDiff",
         crate::api::Command::PullRequestDiffFileContents { .. } => "PullRequestDiffFileContents",

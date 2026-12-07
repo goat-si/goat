@@ -73,6 +73,22 @@ impl ForgeHost {
             )),
         }
     }
+    pub async fn pull_request_check_log(
+        &self,
+        cwd: PathBuf,
+        reference: goat2_contracts::PullRequestRef,
+        check_url: String,
+    ) -> Result<goat2_contracts::PullRequestCheckLog, ForgeHostError> {
+        match self
+            .pr_read(cwd, reference, PrReadParams::CheckLog { check_url })
+            .await?
+        {
+            ForgeRead::CheckLog(value) => Ok(value),
+            _ => Err(ForgeHostError::Failed(
+                "unexpected forge check log response".into(),
+            )),
+        }
+    }
     pub async fn pull_request_diff(
         &self,
         cwd: PathBuf,
