@@ -43,13 +43,13 @@ it("shows Korean decision submission and next states", () => {
  act(()=>root.render(<V1I18n>{createElement(ComposerPrimaryActions,{...props,pendingAction:{...props.pendingAction,isLastQuestion:false}})}</V1I18n>));
  expect(view.querySelector('button[type=submit]')?.textContent).toBe(ko['ux.decision.nextQuestion']);
  act(()=>root.render(<V1I18n>{createElement(ComposerPrimaryActions,{...props,pendingAction:{...props.pendingAction,isResponding:true}})}</V1I18n>));
- expect(view.querySelector('button[type=submit]')?.textContent).toBe(ko['secret.action.submitting']);
+ expect(view.querySelector('button[type=submit]')?.textContent).toBe(ko['ux.decision.submitting']);
 });
 
 it("shows Korean background work actions and accessible name", () => {
  const item=backgroundWorkBannerItem({threadId:ThreadId.make('t'),tasks:[{taskId:'a',kind:'subagent',description:'worker',childThreadId:ThreadId.make('c'),startedAt:'2026-12-03T10:00:00.000Z'}],stopDisabled:false,stopping:false,onStop:async()=>{},onOpenThread:()=>{}})!;
  const view=mount(<>{item.description}{item.actions}</>);
- expect(view.textContent).toContain(ko['secret.action.show']);
- expect(view.textContent).toContain(ko['previewSessions.stop']);
+ expect(view.textContent).toContain(ko['ux.background.show']);
+ expect(view.textContent).toContain(ko['ux.background.stop']);
  expect(view.querySelector('button[aria-label]')?.getAttribute('aria-label')).toBe(ko['ux.background.showSubagent'].replace('{label}','worker'));
 });

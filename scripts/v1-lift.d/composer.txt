@@ -6,4 +6,4 @@ adapted:apps/web/src/components/chat/ComposerSurface.tsx 49755bfd152b4f89fc12be4
 # composer status banners (goat2_composer_status_banners): GOAT 1 attached banner stack, activity banners & tasks drawer
 apps/web/src/components/chat/BackgroundWorkDetails.tsx
 apps/web/src/components/chat/ComposerTasksBadge.tsx
-apps/web/src/components/chat/ThreadActivityBanners.tsx
+adapted:apps/web/src/components/chat/ThreadActivityBanners.tsx 8483ef88df86620be428970201abf7126737310ed55a0dbddf0bd6d78bb6dd2d  # GOAT 2: visible labels from GOAT 2 catalogs (UX audit i18n)

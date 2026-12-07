@@ -282,7 +282,7 @@ export function backgroundWorkBannerItem(input: {
                       aria-label={webT(presentation.items.length === 1 ? "ux.background.showSubagent" : "ux.background.openSubagent", { label: item.label })}
                       onClick={() => onOpenThread(childThreadId)}
                     >
-                      {presentation.items.length === 1 ? webT("secret.action.show") : item.label}
+                      {presentation.items.length === 1 ? webT("ux.background.show") : item.label}
                     </InlineButton>
                     {separator}
                   </span>
@@ -299,7 +299,7 @@ export function backgroundWorkBannerItem(input: {
           disabled={input.stopDisabled}
           onClick={() => void input.onStop()}
         >
-          {webT(input.stopping ? "ux.background.stopping" : "previewSessions.stop")}
+          {webT(input.stopping ? "ux.background.stopping" : "ux.background.stop")}
         </Button>
       </>
     ),

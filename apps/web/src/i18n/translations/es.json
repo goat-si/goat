@@ -7143,5 +7143,8 @@
   "ux.sidebar.priorityActions": "Acciones de prioridad",
   "ux.background.showSubagent": "Mostrar subagente {label}",
   "ux.background.openSubagent": "Abrir subagente {label}",
-  "ux.background.stopping": "Deteniendo..."
+  "ux.background.stopping": "Deteniendo...",
+  "ux.decision.submitting": "Enviando...",
+  "ux.background.show": "Ver",
+  "ux.background.stop": "Detener"
 }

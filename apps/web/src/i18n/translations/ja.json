@@ -7143,5 +7143,8 @@
   "ux.sidebar.priorityActions": "優先度の操作",
   "ux.background.showSubagent": "サブエージェント {label} を表示",
   "ux.background.openSubagent": "サブエージェント {label} を開く",
-  "ux.background.stopping": "停止中..."
+  "ux.background.stopping": "停止中...",
+  "ux.decision.submitting": "送信中...",
+  "ux.background.show": "表示",
+  "ux.background.stop": "停止"
 }

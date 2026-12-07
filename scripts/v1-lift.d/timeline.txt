@@ -101,7 +101,7 @@ apps/web/src/components/chat/ComposerPendingApprovalPanel.tsx
 apps/web/src/components/chat/ComposerPendingApprovalActions.tsx
 adapted:apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx 8808e1b7b5551cfafd07c85244a78d19273af0f90ccfc29ad3c544b437247dd0  # GOAT 2: restart-resumed note uses webT with English/Korean copy and no em dash (orch O1, D-2026-12-03-A)
 # SecretRequestCard: next step (sign-in dock over provider_auth_respond)
-adapted:apps/web/src/components/chat/ComposerPrimaryActions.tsx 2af2338c748413ef8282d5e0ca68c6fe9320d9ad1667c4e4a20c70f6dcd04612  # GOAT 2 desktop redesign adaptation
+adapted:apps/web/src/components/chat/ComposerPrimaryActions.tsx 58bb0a723398f379f7b8f3d5995afa6ca3bff8e94e382f929a8713c0ba68d31c  # GOAT 2 desktop redesign adaptation
 apps/web/src/composerPlaceholder.ts
 apps/web/src/components/chat/ComposerBanner.tsx
 adapted:apps/web/src/components/chat/ComposerBannerStack.tsx 2acb6e649e08d30036280c20dd143474024beef1c68e30c4ed7d7c3bea3e4ec5  # GOAT 2 (W2): deduplicate narrow-width (i) overflow popover to a single trigger displaying title + description

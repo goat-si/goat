@@ -75,7 +75,7 @@ const formatPendingPrimaryActionLabel = (input: {
   t: ReturnType<typeof useWebT>;
 }) => {
   if (input.isResponding) {
-    return input.t("secret.action.submitting");
+    return input.t("ux.decision.submitting");
   }
   if (input.compact) {
     return input.t(input.isLastQuestion ? "ux.decision.submit" : "ux.decision.next");

@@ -7143,5 +7143,8 @@
   "ux.sidebar.priorityActions": "우선순위 작업",
   "ux.background.showSubagent": "하위 에이전트 {label} 보기",
   "ux.background.openSubagent": "하위 에이전트 {label} 열기",
-  "ux.background.stopping": "중지 중..."
+  "ux.background.stopping": "중지 중...",
+  "ux.decision.submitting": "제출하는 중...",
+  "ux.background.show": "보기",
+  "ux.background.stop": "중지"
 }
