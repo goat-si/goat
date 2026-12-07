@@ -2830,7 +2830,7 @@ mod removal_tests {
     // after the one before, so four answers had other reports (nothing left to remove).
     #[tokio::test]
     async fn five_confirms_while_a_pass_runs_join_one_run() {
-        let (_f, [a, b], host, first) = previewed("wc-join").await;
+        let (f, [a, b], host, first) = previewed("wc-join").await;
         let preview = first.worktree_preview.unwrap();
         let held = host.inner.storage_cleanup.run_lock().lock_owned().await;
         let mut answers = Vec::new();
@@ -2841,7 +2841,15 @@ mod removal_tests {
                 async move { cleanup_command(&host, frame).await },
             ));
         }
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        eventually_true("all five confirms reached the run", || {
+            crate::worktree::cleanup_run::RESPONSES
+                .lock()
+                .unwrap()
+                .get(&f.data)
+                .copied()
+                == Some(5)
+        })
+        .await;
         drop(held);
         let mut reports = Vec::new();
         for answer in answers {
@@ -3001,6 +3009,7 @@ mod removal_tests {
         .await;
         let id = host.inner.storage_cleanup.active_run().unwrap();
         let started = host.inner.storage_cleanup.runs_started();
+        // discipline-allow: test-fixed-sleep negative check: ten 40 ms ticks pass and must start nothing; no event marks a skipped tick
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         assert_eq!(
             host.inner.storage_cleanup.runs_started(),

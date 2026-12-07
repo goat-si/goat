@@ -165,10 +165,14 @@ fn first_run(id: &str, trigger: StorageCleanupTrigger, started: i64) -> StorageC
 /// Tests: per data dir, a one-shot pause right after a pass's gate (`reached` is notified, then the
 /// pass waits for `release`), and how many passes ran.
 #[cfg(test)]
-#[allow(clippy::type_complexity)]
-pub(crate) static AFTER_GATE: std::sync::LazyLock<
-    std::sync::Mutex<HashMap<PathBuf, (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
-> = std::sync::LazyLock::new(Default::default);
+pub(crate) type GateHook = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+#[cfg(test)]
+pub(crate) static AFTER_GATE: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, GateHook>>> =
+    std::sync::LazyLock::new(Default::default);
+/// Tests: preview responses that reached a run (started or joined), per data dir.
+#[cfg(test)]
+pub(crate) static RESPONSES: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, usize>>> =
+    std::sync::LazyLock::new(Default::default);
 #[cfg(test)]
 pub(crate) static PASSES: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, usize>>> =
     std::sync::LazyLock::new(Default::default);
@@ -914,6 +918,14 @@ pub async fn respond_and_publish(
     let Some((run, done)) = accept(host, trigger, WhenActive::Join(follow_up)) else {
         return Ok((latest(), None));
     };
+    #[cfg(test)]
+    {
+        *RESPONSES
+            .lock()
+            .unwrap()
+            .entry(host.inner.opts.data_dir.clone())
+            .or_default() += 1;
+    }
     if background {
         return Ok((latest(), Some(run)));
     }

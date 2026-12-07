@@ -176,9 +176,7 @@ impl StorageCleanup {
         finish: impl FnOnce(&Self),
     ) -> Option<FollowUp> {
         let mut slot = self.flight.lock().expect("cleanup flight");
-        let Some(flight) = slot.as_mut().filter(|f| f.id == id) else {
-            return None;
-        };
+        let flight = slot.as_mut().filter(|f| f.id == id)?;
         if let Some(f) = flight.follow_up.take()
             && (f.force || f.generation > pass_generation)
         {
