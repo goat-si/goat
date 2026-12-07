@@ -41,6 +41,8 @@ describe("the machine a string names follows its platform", () => {
     ["linux", "zh", "providers.detail.thisMac", "这台电脑"],
     ["win32", "zh", "desktop.quitUnknown", "此 PC 上运行的工作可能会停止"],
     ["linux", "de", "providers.catalog.groupMac", "Auf diesem Computer"],
+    ["linux", "de", "desktop.updateInstallNeedsAdmin", "Ihr Konto kann nicht in GOAT oder dessen Ordner schreiben; für Updates ist daher ein Administrator erforderlich. Server, mit denen diese App verbunden ist, einschließlich der SSH-Laufzeit dieses Computers, aktualisieren sich weiterhin selbst."],
+    ["linux", "ru", "desktop.updateInstallNeedsAdmin", "У вашей учётной записи нет прав на запись в GOAT или его папку, поэтому для установки обновлений нужен администратор. Серверы, к которым подключается приложение, включая среду SSH этого компьютера, продолжают обновляться самостоятельно."],
   ] as const)("%s %s %s", async (platform, locale, key, expected) => {
     await loadWebLocale(locale);
     onPlatform(platform);

@@ -106,7 +106,7 @@ test("all nine catalogs produce payloads accepted by the native validator", asyn
   const { DESKTOP_TEXT_EN, setDesktopUiStrings } = await import("./i18n/desktopText.ts");
   // The renderer fills the machine word ("Mac", "PC", "computer", with each language's grammar) through t() before it
   // sends (apps/web/src/i18n/machine.ts), so the payload carries only the other placeholders.
-  const machineWord = /\{(machineNoun|machineObj|machineSubj|machinePrep|machineMid|machineEnd|thisMachine|ThisMachine)\}/g;
+  const machineWord = /\{(machineNoun|machineObj|machineSubj|machinePrep|machineGen|machineMid|machineEnd|thisMachine|ThisMachine)\}/g;
   try {
     for (const locale of ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"]) {
       const catalog = JSON.parse(readFileSync(new URL(`../../web/src/i18n/translations/${locale}.json`, import.meta.url), "utf8")) as Record<string, string>;

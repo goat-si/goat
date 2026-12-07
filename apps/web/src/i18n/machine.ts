@@ -6,6 +6,7 @@
 //   {thisMachine} / {ThisMachine}  French: "ce Mac" / "ce PC" / "cet ordinateur"
 //   {machineObj} / {machineSubj}   Korean: the noun with its object / subject particle (Mac을, PC를, 컴퓨터를)
 //   {machinePrep}                  Russian: the prepositional form (этом Mac, этом ПК, этом компьютере)
+//   {machineGen}                   Russian and German genitive (этого компьютера; dieses PCs, dieses Computers)
 //   {machineMid} / {machineEnd}    Japanese and Chinese: spacing around a Latin noun inside and at the end of a phrase
 import type { WebLocale } from "./index.ts";
 
@@ -42,7 +43,11 @@ const cjk = (pc: string, computer: string): ByKind => ({
 
 const MACHINE_VARS: Readonly<Record<WebLocale, ByKind>> = {
   en: latin("Mac", "PC", "computer"),
-  de: latin("Mac", "PC", "Computer"),
+  de: {
+    mac: { machineNoun: "Mac", machineGen: "Mac" },
+    windows: { machineNoun: "PC", machineGen: "PCs" },
+    linux: { machineNoun: "Computer", machineGen: "Computers" },
+  },
   es: latin("Mac", "PC", "equipo"),
   "pt-BR": latin("Mac", "PC", "computador"),
   fr: {
@@ -51,9 +56,9 @@ const MACHINE_VARS: Readonly<Record<WebLocale, ByKind>> = {
     linux: { machineNoun: "ordinateur", thisMachine: "cet ordinateur", ThisMachine: "Cet ordinateur" },
   },
   ru: {
-    mac: { machineNoun: "Mac", machinePrep: "Mac" },
-    windows: { machineNoun: "ПК", machinePrep: "ПК" },
-    linux: { machineNoun: "компьютер", machinePrep: "компьютере" },
+    mac: { machineNoun: "Mac", machinePrep: "Mac", machineGen: "Mac" },
+    windows: { machineNoun: "ПК", machinePrep: "ПК", machineGen: "ПК" },
+    linux: { machineNoun: "компьютер", machinePrep: "компьютере", machineGen: "компьютера" },
   },
   ko: {
     mac: { machineNoun: "Mac", machineObj: "Mac을", machineSubj: "Mac이" },
@@ -69,7 +74,7 @@ export function machineVars(locale: WebLocale, kind: MachineKind = describedMach
 }
 
 // Exactly the names above; {machine}, {machineName}, {machines} and {machineId} are caller values naming one machine.
-export const MACHINE_FORMS = ["machineNoun", "machineObj", "machineSubj", "machinePrep", "machineMid", "machineEnd", "thisMachine", "ThisMachine"] as const;
+export const MACHINE_FORMS = ["machineNoun", "machineObj", "machineSubj", "machinePrep", "machineGen", "machineMid", "machineEnd", "thisMachine", "ThisMachine"] as const;
 export const MACHINE_PLACEHOLDER = new RegExp(`\\{(${MACHINE_FORMS.join("|")})\\}`);
 export function namesMachine(template: string): boolean {
   return MACHINE_PLACEHOLDER.test(template);

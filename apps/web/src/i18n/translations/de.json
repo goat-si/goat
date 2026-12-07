@@ -6100,7 +6100,7 @@
   "desktop.hostBlockedOther": "Ein anderer goat2-host belegt diesen Datenordner",
   "desktop.updateInstallTranslocated": "GOAT kann sich nicht aktualisieren, solange es vom Download-Ort aus läuft. Verschieben Sie GOAT nach Programme und öffnen Sie es erneut. Server, mit denen diese App verbunden ist, einschließlich der SSH-Laufzeit dieses Mac, aktualisieren sich weiterhin selbst.",
   "desktop.updateInstallReadOnly": "GOAT kann sich nicht von einem schreibgeschützten Datenträger aus aktualisieren. Verschieben Sie GOAT nach Programme und öffnen Sie es erneut. Server, mit denen diese App verbunden ist, einschließlich der SSH-Laufzeit dieses Mac, aktualisieren sich weiterhin selbst.",
-  "desktop.updateInstallNeedsAdmin": "Ihr Konto kann nicht in GOAT oder dessen Ordner schreiben; für Updates ist daher ein Administrator erforderlich. Server, mit denen diese App verbunden ist, einschließlich der SSH-Laufzeit dieses {machineNoun}, aktualisieren sich weiterhin selbst.",
+  "desktop.updateInstallNeedsAdmin": "Ihr Konto kann nicht in GOAT oder dessen Ordner schreiben; für Updates ist daher ein Administrator erforderlich. Server, mit denen diese App verbunden ist, einschließlich der SSH-Laufzeit dieses {machineGen}, aktualisieren sich weiterhin selbst.",
   "desktop.updateUrlMalformed": "Die Update-URL ist ungültig.",
   "desktop.updateDiagnostic01": "Die Update-URL darf keine eingebetteten Zugangsdaten enthalten.",
   "desktop.updateDiagnostic02": "Die Update-URL muss HTTPS verwenden (erhalten: {v1}).",

@@ -23,9 +23,9 @@ export interface WebI18nReport {
 const PLACEHOLDER = /\{([A-Za-z0-9_]+)\}/g;
 
 // The machine a string describes is one word filled per language and platform (apps/web/src/i18n/machine.ts): a language
-// may use its grammatical form ({machineObj} in Korean, {machinePrep} in Russian, {thisMachine} in French, {machineMid}
+// may use its grammatical form ({machineObj} in Korean, {machinePrep} or {machineGen} in Russian, {thisMachine} in French, {machineMid}
 // in Japanese and Chinese) where English says {machineNoun}, so these count as one placeholder, named machineNoun.
-const MACHINE_FORMS = new Set(["machineNoun", "machineObj", "machineSubj", "machinePrep", "machineMid", "machineEnd", "thisMachine", "ThisMachine"]);
+const MACHINE_FORMS = new Set(["machineNoun", "machineObj", "machineSubj", "machinePrep", "machineGen", "machineMid", "machineEnd", "thisMachine", "ThisMachine"]);
 
 function placeholders(value: string): string {
   const names = [...value.matchAll(PLACEHOLDER)].map((match) => match[1] ?? "");

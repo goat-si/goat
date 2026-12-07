@@ -202,7 +202,7 @@ export function t(
   const catalog = catalogs[activeLocale];
   if (!catalog) void ensureWebLocale(activeLocale);
   const template = catalog?.[key] ?? en[key];
-  // Strings that name the machine ("this {machine}") get its noun for this language and platform (machine.ts).
+  // Strings that name the machine ("this {machineNoun}") get its noun for this language and platform (machine.ts).
   const withMachine = namesMachine(template) ? { ...machineVars(catalog ? activeLocale : "en"), ...vars } : vars;
   return formatWebMessage(template, withMachine);
 }
