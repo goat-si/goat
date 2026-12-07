@@ -40,7 +40,7 @@ Baseline `6a58c05b5` (origin/goat2, 2026-12-07).
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_fix_4262_win_update_leftover` | #4262 lane | NSIS script, helper, desktop state, Settings and Update dialog | in progress (2026-12-07) |
+| `goat2_fix_4262_win_update_leftover` | #4262 lane | NSIS script, helper, desktop state, Settings and Update dialog | code tip `6e469289a`, READY for the coordinator (gh pr create refused on the lane VM) (2026-12-07) |
 
 ## Verification Proofs
 - Review R1 (gpt-6.1-terra xhigh, on `98cac3359`): CHANGES, P1 junction followed when its RMDir fails, P2 marker
@@ -48,6 +48,14 @@ Baseline `6a58c05b5` (origin/goat2, 2026-12-07).
 - Windows run 1 on `98cac3359` (scratch probe install): did not reach PASS 0; the harness imported
   package-platform-release.ts, which needs `@electron/fuses` (no node_modules in the scratch checkout). The harness and
   the model test now import `windows-nsis-script.ts` (node built-ins only). Desktop updater tests there: 20/20 pass.
+- Review R2 (same reviewer, on `69978ca20`): APPROVE; P2 (scan through a top-level link that cannot be removed)
+  fixed in `6e469289a` with a red-first model test.
+- Windows runs 2 and 3 (Windows 11, Node 22.22.0, NSIS 3.10, probe app only): `windows-update-e2e.ts` PASS
+  0,1,2,3,4,6,7,8,5 exit 0 on `69978ca20` and on `6e469289a`; model tests 25/25 and desktop tests 20/20 there; probe
+  key, folders and processes gone afterwards.
+- `pnpm check:ratchets` exit 0 (after moving the NSIS builder and the new updater tests to their own files);
+  `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings; web unit tests for updates/settings/desktop 590 pass.
+- NOT RUN: Windows arm64; an update from the currently shipped Nightly installer to this one.
 - `node --test scripts/release/windows-nsis-update.test.ts`: new model (marker text, links, locked files, kills); the
   #4262 cases fail on the baseline script (9 of 20 red) and pass with the change.
 - Desktop unit tests (`windowsUpdateInstaller.test.ts`, `DesktopUpdates.test.ts`) and web screen tests
