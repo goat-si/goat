@@ -24,7 +24,7 @@ apps/web/src/components/files/fileTreeExpansion.test.ts
 apps/web/src/components/files/fileTreePathReconciliation.test.ts
 apps/web/src/diffFileActions.test.ts
 # P3-F viewers (S14: md, image, large file first page). v1 @ 916b5ccc1b2, verbatim.
-adapted:apps/web/src/components/files/FilePreviewPanel.tsx 4011d6fd1cf53a7c2944393f0ff9e44bf4976cead267a8531594e77dd49645cb  # GOAT 2 DF3 2367d73141 (P0): workspace file writes are thread-bound; the save sends its threadId and refuses without a thread
+adapted:apps/web/src/components/files/FilePreviewPanel.tsx 989e294aa5d67677b64ca5344818c58b8ba1018143a8885f49ced64817835e3c  # GOAT 2 DF3 2367d73141 (P0): workspace file writes are thread-bound; the save sends its threadId and refuses without a thread
 apps/web/src/components/files/LargeTextViewer.tsx
 apps/web/src/components/files/largeText.worker.ts
 apps/web/src/components/files/largeTextProtocol.ts
