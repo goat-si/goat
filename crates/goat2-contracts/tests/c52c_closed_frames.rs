@@ -109,6 +109,7 @@ fn pull_request_list_validates_its_closed_inputs() {
         ("labels", json!(["bug\" is:open"])),
         ("labels", json!([])),
         ("labels", json!(vec!["bug"; 11])),
+        ("labels", json!(["bug\u{2028}is:open"])),
     ] {
         let mut frame = base.clone();
         frame[key] = value;
