@@ -51,7 +51,7 @@ export function useComposerAttachmentUploads({ threadId, machine = null, draftKe
   const available = connected && transport && allowed;
   // The draft's entries live in a module store, not in this component: unmounting the composer (another screen opened)
   // keeps the files, their previews and their uploads; only remove and send let them go (#4259).
-  const key = composerAttachmentDraftKey(draftKey, threadId);
+  const key = composerAttachmentDraftKey(draftKey, threadId, machine?.nodeId ?? null);
   const read = () => readComposerAttachmentDraft(client, key);
   const write = (next: ReadonlyArray<FileEntry>) => writeComposerAttachmentDraft(client, key, next);
   const entries = useSyncExternalStore(subscribeComposerAttachmentDrafts, read, read);

@@ -22,6 +22,10 @@ draft still holds both the text and the image chip, with its upload state, and t
   `[composer draft key, thread id]`; unmounting the composer no longer releases uploads or revokes previews; only remove and
   send do. The bot composer passes its `bot:<id>` draft key so it never shares the new-thread draft.
 - Switching threads now keeps each thread's staged files for its return (as its text is kept).
+- The key also names the machine a remote thread runs on (review P2), so two machines' threads never share a draft.
+- While a host client has staged files, the draft store keeps it installed as the upload host (`installTimelineHost`):
+  uploads find their host through that install, which the composer held while mounted, so an image still being prepared
+  or queued when the composer unmounted failed with "Not connected" (observed in the browser test below before this).
 - The app makes one host client per window (a host change reloads it), so there is no release on client change; browser
   tests release staged drafts in `afterEach` (`__releaseComposerAttachmentDraftsForTests`) so one test's uploads never reach
   the next test's fake host.
@@ -35,11 +39,21 @@ draft still holds both the text and the image chip, with its upload state, and t
 - `playwright test e2e/composer-draft-attachments.spec.ts`: 2 failed on the baseline (chip count 0 after Go back), 2 passed with the fix.
 - `vitest --project browser composerUploads.browser.test.tsx`: the thread-switch-and-return test failed on the baseline, 14/14 passed
   with the fix (3 consecutive runs); `src/v1/seam/goat2/composer`, `composerUploads`, `src/bot-home` browser tests 47/47.
+- `composerUploads.browser.test.tsx` "finishes an image's upload while the composer is away": the composer unmounts (flushSync)
+  while the image is still being prepared; the upload reached "failed" while away before the store held the host install,
+  "ready" after (15/15, 3 consecutive runs).
+- Light review (Codex gpt-6.1-terra xhigh, local, round 1) on `0d6de70088`: APPROVE, no P0/P1; three P2 (machine key fixed in
+  the follow-up commit, two listed under Open Gaps).
 - `pnpm -r typecheck`, `pnpm check:ratchets`, `pnpm check:i18n`, `python3 scripts/v1-lift.py --check`: pass.
 - `e2e/composer-enter.spec.ts:59` and `e2e/composer-folder-drop.spec.ts:60,102` fail on the baseline and with the fix alike
   (unrelated, pre-existing).
 - NOT RUN: full browser and e2e suites; macOS desktop app build (TS-only web change).
 
 ## Open Gaps
+- P2 (review): a file staged on a bot chat while its first message is starting stays under the bot's no-thread draft when the
+  thread appears (the text follows the bot key). Next step: move the bot's unsent entries to the new thread's key when it is the
+  thread the uploads were minted for.
+- P2 (review): deleting a thread does not drop its staged files (they stay in memory for the session, unreachable). Next step:
+  release the deleted thread's draft in the delete path (`apps/web/src/threads/ThreadMode.tsx` delete handler).
 - P2: a reload (or app restart) still drops staged images while the text stays; GOAT 1 persisted image data URLs. Next step:
   persist ready uploads' ids or bytes with the draft (IndexedDB) and re-stage them on load.

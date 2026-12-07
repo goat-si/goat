@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
 import { ATTACHMENT_FILE_MAX_BYTES, ATTACHMENT_IMAGE_MAX_BYTES } from "@goat2/contracts-rs";
@@ -8,6 +9,8 @@ import { HostProvider } from "../../../host/HostProvider.tsx";
 import { memoryStorage } from "../../../host/outbox.ts";
 import { useComposerAttachmentUploads, type ComposerUploads } from "./useComposerAttachmentUploads.ts";
 import { __releaseComposerAttachmentDraftsForTests } from "./composerAttachmentDrafts.ts";
+import { composerAttachmentDraftKey, readComposerAttachmentDraft } from "./composerAttachmentDrafts.ts";
+import { readAttachmentUpload } from "../../lib/attachmentUploadQueue";
 import { V1ThreadComposer } from "./composer/V1ThreadComposer.tsx";
 
 const cleanup: Array<() => void> = [];
@@ -24,9 +27,11 @@ function mount(enabled: boolean, threadId: string | null) {
   let current: ComposerUploads | undefined;
   function Harness({ target }: { target: string | null }) { current = useComposerAttachmentUploads({ threadId: target }); return <span>{current.items.map((item) => item.status).join(",")}</span>; }
   const render = (target: string | null) => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><Harness target={target} /></HostProvider>);
+  /** Another screen: the composer unmounts while the host stays connected. */
+  const leave = () => flushSync(() => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><span /></HostProvider>));
   render(threadId);
   cleanup.push(() => { root.unmount(); div.remove(); client.close(); });
-  return { host, client, render, get: () => current! };
+  return { host, client, render, leave, get: () => current! };
 }
 
 it("uploads image and file, sends them, and resolves the image asset", async () => {
@@ -57,6 +62,24 @@ it("does not expose the previous thread's uploads after switching threads, and k
   render("t-copy");
   await expect.poll(() => get().attachments).toEqual(staged);
   expect(get().items.map((item) => [item.name, item.status])).toEqual([["a.txt", "ready"]]);
+});
+
+it("finishes an image's upload while the composer is away and shows it ready on return (#4259)", async () => {
+  const { client, get, leave, render } = mount(true, "t-copy");
+  await expect.poll(() => get()?.available).toBe(true);
+  const canvas = new OffscreenCanvas(640, 400);
+  canvas.getContext("2d")!.fillRect(0, 0, 640, 400);
+  const image = new File([await canvas.convertToBlob({ type: "image/png" })], "away.png", { type: "image/png" });
+  get().add([image]);
+  // Left in the same task: the image is still being prepared (async), its upload not yet started.
+  leave();
+  // Away from the composer, the image is prepared and its upload finishes.
+  const staged = () => readComposerAttachmentDraft(client, composerAttachmentDraftKey(null, "t-copy"));
+  expect(staged()).toHaveLength(1);
+  await expect.poll(() => staged()[0]?.preparing === undefined && readAttachmentUpload(staged()[0]!.attachment.id)?.status, { timeout: 10_000 }).toBe("ready");
+  render("t-copy");
+  await expect.poll(() => get().items.map((item) => [item.name, item.status])).toEqual([["away.png", "ready"]]);
+  expect(get().attachments).toHaveLength(1);
 });
 
 it("rejects an oversized file with v1's message", async () => {
