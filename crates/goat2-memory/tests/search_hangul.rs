@@ -1,6 +1,7 @@
 use std::fs;
 
 use goat2_contracts::{MemoryIncompleteReason, MemoryIndexState, MemoryMatchKind, MemoryScope};
+use goat2_memory::search::HybridSearchV2Request;
 use goat2_memory::search::strip_hangul_suffix;
 use goat2_memory::{EditRequest, MemoryStore, SearchRequest};
 use tempfile::TempDir;
@@ -33,6 +34,65 @@ fn hangul_particle_stripping_rules() {
     assert_eq!(strip_hangul_suffix("문서으로"), "문서으로");
     // 1-syllable stem must NOT be stripped
     assert_eq!(strip_hangul_suffix("강을"), "강을");
+}
+
+#[test]
+fn latin_and_digit_words_shed_a_trailing_korean_particle() {
+    assert_eq!(strip_hangul_suffix("api를"), "api");
+    assert_eq!(strip_hangul_suffix("goat2에서"), "goat2");
+    assert_eq!(strip_hangul_suffix("macmini에서는"), "macmini");
+    assert_eq!(strip_hangul_suffix("rust로"), "rust");
+    // The word must stay a searchable 3+ character term.
+    assert_eq!(strip_hangul_suffix("pr이"), "pr이");
+    // A Hangul tail that is not a particle is part of the word.
+    assert_eq!(strip_hangul_suffix("goat2앱"), "goat2앱");
+    assert_eq!(strip_hangul_suffix("v2버전"), "v2버전");
+    // Only a whole particle is stripped, never part of a longer Hangul run.
+    assert_eq!(strip_hangul_suffix("api문서를"), "api문서를");
+}
+
+#[test]
+fn v2_exact_lane_matches_latin_words_written_with_korean_particles() {
+    let dir = TempDir::new().unwrap();
+    let mut store = MemoryStore::open(dir.path(), "dev-a").unwrap();
+    store
+        .write_file(edit(
+            "projects/deploy.md",
+            "# Deploy\n- 야간 배포는 macmini에서 실행한다\n- goat2 배포 순서는 빌드 다음 업로드\n",
+        ))
+        .unwrap();
+    store
+        .write_file(edit(
+            "concepts/usage.md",
+            "# Usage\n- 사용량 API 응답은 1분 동안 캐시된다\n",
+        ))
+        .unwrap();
+    store.rebuild_index().unwrap();
+
+    for (query, expected_path) in [
+        // Query side: the particle hides the word from both the exact and the trigram lane.
+        ("API를", "concepts/usage.md"),
+        ("goat2에서는", "projects/deploy.md"),
+        // Document side: `macmini에서` is one token, so the whole-token lane missed `macmini`.
+        ("macmini", "projects/deploy.md"),
+    ] {
+        let res = store
+            .search_v2(
+                HybridSearchV2Request {
+                    query: query.to_owned(),
+                    ..HybridSearchV2Request::default()
+                },
+                None,
+            )
+            .unwrap();
+        assert!(
+            res.hits
+                .iter()
+                .any(|h| h.path == expected_path && h.exact_hit),
+            "query `{query}` should be an exact hit in `{expected_path}`, got {:?}",
+            res.hits
+        );
+    }
 }
 
 #[test]

@@ -571,7 +571,13 @@ impl DeterministicHashEmbedder {
 
         let mut features: BTreeMap<String, (u32, f32)> = BTreeMap::new();
         for tok in &tokens {
-            let stem = crate::search::strip_hangul_suffix(tok);
+            // Only all-Hangul tokens are stemmed here, as before the mixed-script particle rule in
+            // `strip_hangul_suffix`: this embedder's model id names its features, so they must not move.
+            let stem = if tok.chars().all(is_hangul_syllable) {
+                crate::search::strip_hangul_suffix(tok)
+            } else {
+                tok.clone()
+            };
             let entry = features.entry(format!("w:{stem}")).or_insert((0, 2.2));
             entry.0 = entry.0.saturating_add(1);
 

@@ -8,6 +8,12 @@ use crate::semantic::{BEKKO_EMBEDDING_DIM, l2_normalize};
 const MAX_INPUT_TOKENS: usize = 8192;
 const MAX_WINDOW_TOKENS: usize = 512;
 const OVERLAP: usize = 64;
+/// Padded tokens per ONNX run (rows x the longest window in the run). Each run pads to its longest
+/// window and attention grows with rows x seq^2, so 4 x 512-token windows was the measured peak
+/// limit (PERF-P0-01); this budget keeps every run at or below it.
+const BATCH_TOKEN_BUDGET: usize = 4 * MAX_WINDOW_TOKENS;
+/// Row cap for runs of very short windows (search queries).
+const MAX_BATCH_ROWS: usize = 32;
 
 pub(super) struct Window {
     pub(super) ids: Vec<u32>,
@@ -81,6 +87,31 @@ pub(super) fn split(encoding: &Encoding, input: usize) -> Result<Vec<Window>, Me
 
 pub(super) struct Accumulator {
     vectors: Vec<Vec<f32>>,
+}
+
+/// Groups windows into ONNX runs: sorted by length so a short window never pads to a long one,
+/// each run holding as many windows as fit [`BATCH_TOKEN_BUDGET`] padded tokens. Before, runs of
+/// four windows in input order padded short chunks to their longest neighbour: 600 chunks indexed
+/// in 13.7 s, now 8.4 s, with the same vectors (Apple M5 Pro; the devlog has the table).
+pub(super) fn batches(windows: &[Window]) -> Vec<Vec<&Window>> {
+    let mut sorted: Vec<&Window> = windows.iter().collect();
+    sorted.sort_by_key(|w| w.ids.len());
+    let mut out: Vec<Vec<&Window>> = Vec::new();
+    let mut current: Vec<&Window> = Vec::new();
+    for window in sorted {
+        // Sorted ascending, so this window is the run's longest if it joins.
+        let rows = current.len() + 1;
+        if !current.is_empty()
+            && (rows > MAX_BATCH_ROWS || rows * window.ids.len() > BATCH_TOKEN_BUDGET)
+        {
+            out.push(std::mem::take(&mut current));
+        }
+        current.push(window);
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
 }
 
 impl Accumulator {
@@ -163,5 +194,47 @@ mod tests {
         let out = sums.finish();
         assert_eq!(out[0], y);
         assert!((out[1][0] / out[1][1] - 510.0 / 152.0).abs() < 0.0001);
+    }
+
+    #[test]
+    fn batches_sort_windows_and_respect_the_token_budget() {
+        let mut all = Vec::new();
+        for (input, len) in [20, 1000, 5, 300, 60].into_iter().enumerate() {
+            all.extend(split(&encoding(len), input).unwrap());
+        }
+        let runs = batches(&all);
+        let flat: Vec<&Window> = runs.iter().flatten().copied().collect();
+        assert_eq!(flat.len(), all.len());
+        for window in &all {
+            assert_eq!(
+                flat.iter().filter(|w| std::ptr::eq(**w, window)).count(),
+                1,
+                "every window runs exactly once"
+            );
+        }
+        assert!(flat.windows(2).all(|p| p[0].ids.len() <= p[1].ids.len()));
+        for run in &runs {
+            let longest = run.iter().map(|w| w.ids.len()).max().unwrap();
+            assert!(run.len() * longest <= BATCH_TOKEN_BUDGET);
+        }
+        // The short windows share one run (5 x 300 padded tokens) and the two 512-token windows
+        // run apart from them, instead of every run padding to a 512-token neighbour.
+        let lens: Vec<Vec<usize>> = runs
+            .iter()
+            .map(|run| run.iter().map(|w| w.ids.len()).collect())
+            .collect();
+        assert_eq!(lens, [vec![5, 20, 60, 108, 300], vec![512, 512]]);
+    }
+
+    #[test]
+    fn batches_cap_rows_of_short_windows() {
+        let all: Vec<Window> = (0..70)
+            .flat_map(|i| split(&encoding(4), i).unwrap())
+            .collect();
+        let sizes: Vec<usize> = batches(&all).iter().map(Vec::len).collect();
+        assert_eq!(
+            sizes,
+            [MAX_BATCH_ROWS, MAX_BATCH_ROWS, 70 - 2 * MAX_BATCH_ROWS]
+        );
     }
 }

@@ -214,6 +214,12 @@ impl Worker {
             embed_worker::IDLE_EXIT_ENV,
             config.worker_idle_exit.as_secs().max(1).to_string(),
         );
+        // macOS malloc keeps the large blocks a process frees dirty in a cache, so they stay in its
+        // footprint: about 270 MB that ONNX Runtime frees after loading the model, and each run's
+        // tensors without the CPU arena. The worker turns that cache off; with the arena it is as
+        // fast (load footprint 469 -> 201 MB; docs/design/devlog/2026-12-08-bekko-worker-perf-opt.md).
+        #[cfg(target_os = "macos")]
+        cmd.env("MallocLargeCache", "0");
         for (key, value) in &config.extra_env {
             cmd.env(key, value);
         }

@@ -492,6 +492,45 @@ fn ort_backend_load_embed_and_unload_3d_hidden_state() {
 }
 
 #[test]
+fn ort_backend_batch_vectors_match_one_input_at_a_time() {
+    // Runs are sorted by window length across all inputs, so each vector must still land on its
+    // own input: a long multi-window text and short ones of different lengths, mixed.
+    let dir = tempfile::tempdir().unwrap();
+    let model_path = dir.path().join("model.onnx");
+    let tokenizer_path = dir.path().join("tokenizer.json");
+    fs::write(&model_path, build_test_onnx_3d_model()).unwrap();
+    fs::write(&tokenizer_path, minimal_wordlevel_tokenizer_json()).unwrap();
+    let backend = OrtBekkoInferenceBackend::new();
+    backend.load(&model_path, &tokenizer_path).unwrap();
+
+    let long = ["rust memory korean search"; 300].join(" ");
+    let mut skewed = ["rust"; 700].join(" ");
+    skewed.push_str(&[" semantic"; 200].concat());
+    let inputs = vec![
+        long,
+        "local".to_owned(),
+        skewed,
+        "memory".to_owned(),
+        "korean search local".to_owned(),
+    ];
+    let batch = backend.embed_batch(&inputs).unwrap();
+    assert_eq!(batch.len(), inputs.len());
+    for (i, text) in inputs.iter().enumerate() {
+        let alone = backend.embed_batch(std::slice::from_ref(text)).unwrap();
+        assert!(
+            cosine(&batch[i], &alone[0]) > 1.0 - 1e-5,
+            "input {i} got another input's vector"
+        );
+        for (j, other) in batch.iter().enumerate().filter(|(j, _)| *j != i) {
+            assert!(
+                cosine(&batch[i], other) < 0.9999,
+                "inputs {i} and {j} must differ"
+            );
+        }
+    }
+}
+
+#[test]
 fn bekko_onnx_embedder_with_default_backend_lifecycle() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(
