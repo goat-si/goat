@@ -148,7 +148,7 @@ export interface HostSupervisorOptions {
   /** How often a group that survived SIGKILL is signalled again (default 5 s). */
   readonly stuckRetryMs?: number;
   /** Overrides killGroup (tests simulate a group that survives SIGKILL). */
-  readonly killGroup?: (pgid: number, graceMs: number, killWaitMs?: number) => Promise<boolean>;
+  readonly killGroup?: (pgid: number, graceMs: number, killWaitMs?: number, options?: KillGroupOptions) => Promise<boolean>;
   readonly healthIntervalMs?: number;
   /** Overrides v1's jittered delay (tests). */
   readonly restartDelayMs?: (attempt: number) => number;
@@ -163,17 +163,17 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  * True while any process is still in the group (ESRCH = empty). Windows has no process groups:
  * there the "group" is the host's pid and its process tree (taskkill /T), and alive means the pid.
  */
-export function groupAlive(pgid: number): boolean {
+export function groupAlive(pgid: number, platform: NodeJS.Platform = process.platform): boolean {
   try {
-    process.kill(process.platform === "win32" ? pgid : -pgid, 0);
+    process.kill(platform === "win32" ? pgid : -pgid, 0);
     return true;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 
-function signalGroup(pgid: number, signal: NodeJS.Signals): void {
-  if (process.platform === "win32") {
+function signalGroup(pgid: number, signal: NodeJS.Signals, platform: NodeJS.Platform = process.platform): void {
+  if (platform === "win32") {
     // Node cannot signal a tree on Windows: taskkill ends the host and the agents it started.
     const args = ["/PID", String(pgid), "/T", ...(signal === "SIGKILL" ? ["/F"] : [])];
     try {
@@ -190,6 +190,25 @@ function signalGroup(pgid: number, signal: NodeJS.Signals): void {
   }
 }
 
+/** How killGroup reaches processes; tests pass another platform's (Windows: pid + taskkill /T). */
+export interface ProcessTreeOps {
+  readonly platform: NodeJS.Platform;
+  readonly alive: (pgid: number) => boolean;
+  readonly signal: (pgid: number, signal: NodeJS.Signals) => void;
+}
+
+export interface KillGroupOptions {
+  readonly ops?: ProcessTreeOps;
+  /** Whether the group's leader (the host this app spawned) has been seen to exit. */
+  readonly leaderExited?: () => boolean;
+}
+
+const platformTreeOps = (): ProcessTreeOps => ({
+  platform: process.platform,
+  alive: (pgid) => groupAlive(pgid),
+  signal: (pgid, signal) => signalGroup(pgid, signal),
+});
+
 async function waitUntil(check: () => boolean, timeoutMs: number, stepMs = 25): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -200,12 +219,13 @@ async function waitUntil(check: () => boolean, timeoutMs: number, stepMs = 25): 
 }
 
 /** SIGTERM the group, wait up to graceMs, SIGKILL what is left. Resolves true once the group is empty. */
-export async function killGroup(pgid: number, graceMs: number, killWaitMs = 2_000): Promise<boolean> {
-  if (!groupAlive(pgid)) return true;
-  signalGroup(pgid, "SIGTERM");
-  if (await waitUntil(() => !groupAlive(pgid), graceMs)) return true;
-  signalGroup(pgid, "SIGKILL");
-  return waitUntil(() => !groupAlive(pgid), killWaitMs);
+export async function killGroup(pgid: number, graceMs: number, killWaitMs = 2_000, options: KillGroupOptions = {}): Promise<boolean> {
+  const ops = options.ops ?? platformTreeOps();
+  if (!ops.alive(pgid)) return true;
+  ops.signal(pgid, "SIGTERM");
+  if (await waitUntil(() => !ops.alive(pgid), graceMs)) return true;
+  ops.signal(pgid, "SIGKILL");
+  return waitUntil(() => !ops.alive(pgid), killWaitMs);
 }
 
 export class HostSupervisor {
