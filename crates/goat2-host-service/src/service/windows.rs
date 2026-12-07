@@ -111,7 +111,33 @@ impl Context<'_> {
     }
     fn xml(&self) -> Result<Option<String>, String> {
         let out = self.raw("schtasks.exe", &["/Query", "/TN", &self.name, "/XML"])?;
-        task::query_xml_result(&out)
+        let result = task::query_xml_result(&out);
+        // Any other schtasks failure is "absent" only when the COM API says so.
+        if result.is_err() && !self.task_exists()? {
+            return Ok(None);
+        }
+        result
+    }
+    /// Whether the task exists, read through the Task Scheduler COM API by HRESULT alone: schtasks
+    /// prints its not-found error in the console language, and DESKTOP-7ITA50E printed it in Korean
+    /// (code page 949) in one session and in English in another, so the exact English text
+    /// query_xml_result accepts is not enough. File (0x80070002) or path (0x80070003) not found is
+    /// absent. Any other failure refuses.
+    fn task_exists(&self) -> Result<bool, String> {
+        let script = format!(
+            "$ErrorActionPreference='Stop'; $s=New-Object -ComObject Schedule.Service; $s.Connect(); try {{ $null=$s.GetFolder('\\').GetTask('{}'); 'present' }} catch {{ $e=$_.Exception; while ($e.InnerException) {{ $e=$e.InnerException }}; if ($e.HResult -eq -2147024894 -or $e.HResult -eq -2147024893) {{ 'absent' }} else {{ throw }} }}",
+            self.name.replace('\'', "''")
+        );
+        let encoded = encode_script(&script);
+        let out = self.raw(
+            "powershell.exe",
+            &["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded],
+        )?;
+        match (out.code, task::decode_output(&out.stdout)?.trim()) {
+            (Some(0), "present") => Ok(true),
+            (Some(0), "absent") => Ok(false),
+            _ => Err("cannot inspect scheduled task; refusing change".into()),
+        }
     }
     fn pid(&self) -> Result<Option<u32>, String> {
         self.pid_before(self.deadline)
@@ -366,8 +392,11 @@ fn encode_script(script: &str) -> String {
 
 /// Dispatch a Windows user task request.
 pub fn dispatch(command: ServiceCommand, dir: &Path) -> Result<Value, (i32, String)> {
+    // A new task gets the plain path a person reads in Task Scheduler; ownership checks accept a
+    // task written either way (task::verify_xml_owned).
     let exe = std::env::current_exe()
         .and_then(std::fs::canonicalize)
+        .map(|exe| task::plain_windows_path(&exe))
         .map_err(|e| (1, e.to_string()))?;
     let runner = task::ProcessRunner;
     let (account, sid) = identity(&runner).map_err(|e| (1, e))?;
@@ -410,6 +439,11 @@ fn identity(runner: &dyn Runner) -> Result<(String, String), String> {
     Ok((account, sid))
 }
 
+/// The managed executable `exe` names, canonical and in its plain Win32 form
+/// ([task::plain_windows_path]): `std::fs::canonicalize` answers `\\?\C:\...` while a task's
+/// command (written by this host, the installer or a person) is plain, so callers compare against
+/// the plain form of the path they hold. DESKTOP-7ITA50E refused every update with "installed
+/// executable path is not canonical" because the verbatim answer never equalled the task's command.
 fn managed_exe(prefix: &Path, exe: &Path, version: Option<&str>) -> Result<PathBuf, String> {
     let root = std::fs::canonicalize(prefix).map_err(|e| format!("canonicalize prefix: {e}"))?;
     let path = std::fs::canonicalize(exe).map_err(|e| format!("canonicalize executable: {e}"))?;
@@ -432,7 +466,7 @@ fn managed_exe(prefix: &Path, exe: &Path, version: Option<&str>) -> Result<PathB
     {
         return Err("executable name or version does not match managed installation".into());
     }
-    Ok(path)
+    Ok(task::plain_windows_path(&path))
 }
 
 /// Update an existing service to a staged executable within its managed prefix.
@@ -479,7 +513,7 @@ fn status_for_update_with(
         return Ok(json!({"installed": false, "running": false}));
     };
     let exe = task::task_executable(&xml)?;
-    if managed_exe(prefix, &exe, None)? != exe {
+    if managed_exe(prefix, &exe, None)? != task::plain_windows_path(&exe) {
         return Err("installed executable path is not canonical".into());
     }
     ctx.spec.exe = exe.clone();
@@ -491,7 +525,9 @@ fn status_for_update_with(
             .ok_or("invalid task pid")?;
         let loaded =
             runner.process_executable(pid, ctx.remaining()?.min(Duration::from_secs(10)))?;
-        if managed_exe(prefix, &loaded, None)? != exe || ctx.pid()? != Some(pid) {
+        if managed_exe(prefix, &loaded, None)? != task::plain_windows_path(&exe)
+            || ctx.pid()? != Some(pid)
+        {
             return Err("running task executable or pid does not match registration".into());
         }
     }
@@ -550,7 +586,7 @@ fn update_with(
         .xml()?
         .ok_or("service is not installed; update will not install it")?;
     let old_exe = task::task_executable(&old_xml)?;
-    if managed_exe(prefix, &old_exe, None)? != old_exe {
+    if managed_exe(prefix, &old_exe, None)? != task::plain_windows_path(&old_exe) {
         return Err("installed executable path is not canonical; refusing update".into());
     }
     let old_installed_version = old_exe
@@ -615,7 +651,8 @@ fn update_with(
                                 pid,
                                 ctx.remaining()?.min(Duration::from_secs(10)),
                             )?;
-                            if managed_exe(prefix, &loaded, None)? != old_spec.exe
+                            if managed_exe(prefix, &loaded, None)?
+                                != task::plain_windows_path(&old_spec.exe)
                                 || ctx.pid()? != Some(pid)
                                 || ctx.xml()?.as_deref() != Some(old_xml.as_str())
                             {
@@ -843,6 +880,10 @@ mod tests {
         absence_results: VecDeque<Result<(), String>>,
         /// Replaces the scheduler state query's answer (exit code, stdout) when set.
         state_reply: Option<(Option<i32>, String)>,
+        /// schtasks answers a missing task in Korean (code page 949), as DESKTOP-7ITA50E did.
+        localized_not_found: bool,
+        /// schtasks /Query fails for a task that exists (access denied).
+        query_denied: bool,
     }
     #[derive(Default)]
     struct Fake(RefCell<State>);
@@ -862,7 +903,10 @@ mod tests {
                     .chunks_exact(2)
                     .map(|b| u16::from_le_bytes([b[0], b[1]]))
                     .collect();
-                if String::from_utf16(&units).unwrap().contains(".GetTask(") {
+                let script = String::from_utf16(&units).unwrap();
+                if script.contains("'absent'") {
+                    "exists"
+                } else if script.contains(".GetTask(") {
                     "state"
                 } else {
                     "pid"
@@ -871,9 +915,48 @@ mod tests {
                 args[0]
             };
             // The state query replaced a schtasks /Query; keep its call name for the sequence checks.
-            state
-                .calls
-                .push(if verb == "state" { "/Query" } else { verb }.to_owned());
+            let call = match verb {
+                "state" => "/Query",
+                "exists" => "exists",
+                other => other,
+            };
+            state.calls.push(call.to_owned());
+            if verb == "exists" {
+                let answer = if state.xml.is_some() {
+                    "present"
+                } else {
+                    "absent"
+                };
+                return Ok(task::CommandOutput {
+                    code: Some(0),
+                    stdout: format!("{answer}\r\n").into_bytes(),
+                    stderr: Vec::new(),
+                });
+            }
+            if verb == "/Query" && args.contains(&"/XML") && state.query_denied {
+                return Ok(task::CommandOutput {
+                    code: Some(1),
+                    stdout: Vec::new(),
+                    stderr: b"ERROR: Access is denied.\r\r\n".to_vec(),
+                });
+            }
+            if verb == "/Query"
+                && args.contains(&"/XML")
+                && state.xml.is_none()
+                && state.localized_not_found
+            {
+                // "오류: 지정된 파일을 찾을 수 없습니다." in code page 949.
+                return Ok(task::CommandOutput {
+                    code: Some(1),
+                    stdout: Vec::new(),
+                    stderr: vec![
+                        0xBF, 0xC0, 0xB7, 0xF9, 0x3A, 0x20, 0xC1, 0xF6, 0xC1, 0xA4, 0xB5, 0xC8,
+                        0x20, 0xC6, 0xC4, 0xC0, 0xCF, 0xC0, 0xBB, 0x20, 0xC3, 0xA3, 0xC0, 0xBB,
+                        0x20, 0xBC, 0xF6, 0x20, 0xBE, 0xF8, 0xBD, 0xC0, 0xB4, 0xCF, 0xB4, 0xD9,
+                        0x2E, 0x0D, 0x0D, 0x0A,
+                    ],
+                });
+            }
             if verb == "pid" && state.stopped_once && state.fail_inspection_after_stop {
                 return Err("scripted inspection failure".into());
             }
@@ -1153,6 +1236,33 @@ mod tests {
         assert_eq!(report["running"], false);
         assert_eq!(mutations(&fake), ["/Create"]);
     }
+    /// DESKTOP-7ITA50E: with its hand-made task deleted, every install refused "cannot inspect
+    /// scheduled task" because schtasks said "not found" in Korean. The COM API decides instead:
+    /// absent installs, and a task that exists but cannot be read still refuses.
+    #[test]
+    fn a_localized_not_found_is_read_through_the_com_api() {
+        let tmp = temp();
+        let fake = Fake::default();
+        fake.0.borrow_mut().localized_not_found = true;
+        let ctx = context(&fake, tmp.path());
+        let report = ctx
+            .execute(ServiceCommand::Install {
+                no_start: true,
+                allow_dev_binary: true,
+            })
+            .unwrap();
+        assert_eq!(report["installed"], true);
+        assert_eq!(mutations(&fake), ["/Create"]);
+        assert!(fake.0.borrow().calls.contains(&"exists".to_owned()));
+
+        fake.0.borrow_mut().query_denied = true;
+        let refused = ctx.execute(ServiceCommand::Uninstall).unwrap_err();
+        assert!(
+            refused.contains("cannot inspect scheduled task"),
+            "{refused}"
+        );
+        assert_eq!(mutations(&fake), ["/Create"]);
+    }
     #[test]
     fn mismatched_pid_is_not_running() {
         let tmp = temp();
@@ -1272,11 +1382,27 @@ mod tests {
         (prefix, old, new)
     }
 
+    /// The old task's command may be the verbatim canonical path (written by older builds) or the
+    /// plain one (written by this build, the installer or a person, as on DESKTOP-7ITA50E, whose
+    /// every update failed "installed executable path is not canonical"): both update, and the new
+    /// task gets the plain path.
     #[test]
     fn update_replaces_only_owned_task_and_verifies_new_pid_and_version() {
+        for plain_old_command in [false, true] {
+            update_replaces_owned_task(plain_old_command);
+        }
+    }
+
+    fn update_replaces_owned_task(plain_old_command: bool) {
         let tmp = temp();
         let fake = Fake::default();
-        let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+        let (prefix, old, new) = update_fixture(tmp.path(), &fake);
+        if plain_old_command {
+            let mut ctx = context(&fake, tmp.path());
+            ctx.spec.exe = task::plain_windows_path(&old);
+            let xml = super::super::render_task(&ctx.spec, &ctx.account).unwrap();
+            fake.0.borrow_mut().xml = Some(xml);
+        }
         let report = update_with(
             &fake,
             tmp.path(),
@@ -1292,7 +1418,7 @@ mod tests {
         let state = fake.0.borrow();
         assert_eq!(
             task::task_executable(state.xml.as_ref().unwrap()).unwrap(),
-            new
+            task::plain_windows_path(&new)
         );
         let stop = state
             .calls

@@ -265,6 +265,13 @@ impl AutoUpdateRunner {
                 ));
             }
         };
+        // A part of this machine's check that failed (the runtime probe on Windows) stays visible:
+        // a round that has nothing else to do says so instead of "up to date".
+        let partial_failure = check
+            .errors
+            .iter()
+            .find(|e| e.host == "local")
+            .map(|e| format!("Could not check part of this machine: {}", e.error));
         {
             let mut record = self.lock();
             record.last_check_ms = now;
@@ -277,14 +284,11 @@ impl AutoUpdateRunner {
         let mut home_label = None;
         let mut children_busy: Option<u32> = Some(0);
         // Probing the whole fleet costs an SSH round trip per machine: a Child does it when an
-        // update that must follow its Home is due (or hourly, to find its Home again); a Home does
-        // it before it restarts OpenCodex, to see that every Child is idle.
+        // OpenCodex update (the only one that follows its Home) is due, or hourly to find its Home
+        // again; a Home does it before it restarts OpenCodex, to see that every Child is idle.
         let local = self.local_candidates(&check);
         if role == Some(Role::Child) {
-            // Both OpenCodex and the GOAT 2 server wait until Home/Hub is already on that version.
-            let gated = local
-                .iter()
-                .any(|c| matches!(c.kind, ItemKind::OpenCodex | ItemKind::Server));
+            let gated = local.iter().any(|c| c.kind == ItemKind::OpenCodex);
             let cached = self
                 .lock()
                 .home
@@ -334,6 +338,22 @@ impl AutoUpdateRunner {
             {
                 children_busy = None;
             }
+        }
+        // The whole-fleet check re-probed this machine and replaced the rows apply reads: when it
+        // reports another OpenCodex role, nothing is planned on the role read first (an OpenCodex
+        // apply would run without the Home or Children checks that role required).
+        if local_role(&check) != role {
+            return self.finish(state(
+                own,
+                None,
+                FleetAutoUpdateOutcome::Waiting,
+                Some(
+                    "This machine's OpenCodex role changed during the check; checking again soon"
+                        .to_owned(),
+                ),
+                now,
+                Some(now + policy::ACTIVATION_INTERVAL_MS),
+            ));
         }
         let switches = policy::effective_switches(own, role, home_switches);
         // A Child that cannot read its Home's switches updates no runtime; its server still follows
@@ -390,7 +410,13 @@ impl AutoUpdateRunner {
             return self.finish(state(switches, follows_home, outcome, detail, now, next));
         }
         if plan.apply.is_empty() {
-            if let Some(detail) = home_unread {
+            // Say why runtimes wait only when one is held back for it: an unread Home turns this
+            // Child's runtime switch off (effective_switches). Other reasons (gave up) show as such.
+            let held_for_home = plan
+                .held
+                .iter()
+                .any(|(c, h)| c.kind != ItemKind::Server && *h == Held::SwitchedOff);
+            if let Some(detail) = home_unread.filter(|_| held_for_home) {
                 return self.finish(state(
                     switches,
                     None,
@@ -400,7 +426,20 @@ impl AutoUpdateRunner {
                     Some(now + policy::ACTIVATION_INTERVAL_MS),
                 ));
             }
-            return self.finish(held_state(switches, follows_home, &plan.held, now));
+            let held = held_state(switches, follows_home.clone(), &plan.held, now);
+            if let Some(detail) =
+                partial_failure.filter(|_| held.outcome == FleetAutoUpdateOutcome::UpToDate)
+            {
+                return self.finish(state(
+                    switches,
+                    follows_home,
+                    FleetAutoUpdateOutcome::Waiting,
+                    Some(detail),
+                    now,
+                    Some(now + policy::ACTIVATION_INTERVAL_MS),
+                ));
+            }
+            return self.finish(held);
         }
 
         let (servers, runtimes): (Vec<Candidate>, Vec<Candidate>) = plan
@@ -615,7 +654,10 @@ impl AutoUpdateRunner {
 
     /// This machine's rows, fresh (forced past the 60 s probe cache) and complete: a check that is
     /// still running after the 15 s soft budget is joined until [LOCAL_CHECK_PATIENCE]; a check
-    /// that cannot finish, or that failed for this machine, is never read as "up to date".
+    /// that cannot finish, or that read nothing for this machine, is never read as "up to date".
+    /// When only part of it failed (the runtime probe on Windows, or a server probe), the rows it
+    /// did read still update on their own: a missing row is never a candidate, so nothing moves
+    /// on a guess (a missing OpenCodex row leaves the role unknown).
     async fn local_check(&self) -> Result<FleetUpdateCheckResult, String> {
         let hosts = Some(vec!["local".to_owned()]);
         let mut check = self
@@ -630,15 +672,20 @@ impl AutoUpdateRunner {
                 .check_with_force(true, hosts.clone(), false)
                 .await;
         }
-        if check.checking_more {
+        if check.checking_more || check.timed_out_hosts.iter().any(|h| h == "local") {
             return Err("Could not finish checking this machine; trying again soon".to_owned());
         }
+        let read_local_rows = check.app_and_servers.iter().any(|e| e.host == "local")
+            || check.runtimes.iter().any(|e| e.host == "local");
         if let Some(error) = check
             .errors
             .iter()
-            .find(|e| e.host == "local" || e.host == "fleet")
+            .find(|e| e.host == "fleet" || (e.host == "local" && !read_local_rows))
         {
             return Err(format!("Could not check this machine: {}", error.error));
+        }
+        for error in check.errors.iter().filter(|e| e.host == "local") {
+            tracing::warn!(error = %error.error, "auto-update: part of this machine's check failed");
         }
         Ok(check)
     }
@@ -678,7 +725,22 @@ impl AutoUpdateRunner {
             from_version: pending.from.clone(),
             to_version: pending.to.clone(),
         };
-        let came_back = current.as_deref().map(str::trim) == Some(pending.to.trim());
+        // This round could not read the server's version (its probe failed): neither confirmed
+        // nor failed. The replacement stays pending and is judged on a round that reads it.
+        let Some(current) = current else {
+            return Some(self.finish(state(
+                switches,
+                follows_home.clone(),
+                FleetAutoUpdateOutcome::Waiting,
+                Some(format!(
+                    "{}: could not read this machine's server version to confirm it; checking again soon",
+                    delta(&candidate)
+                )),
+                now,
+                Some(now + policy::ACTIVATION_INTERVAL_MS),
+            )));
+        };
+        let came_back = current.trim() == pending.to.trim();
         if !came_back && now.saturating_sub(pending.started_ms) < SERVER_CONFIRM_MS {
             return Some(state(
                 switches,
@@ -703,9 +765,7 @@ impl AutoUpdateRunner {
         } else {
             let detail = format!(
                 "{}: did not come back on {} (still {})",
-                SERVER_LABEL,
-                pending.to,
-                current.as_deref().unwrap_or("unknown")
+                SERVER_LABEL, pending.to, current
             );
             self.lock().last_failure = Some(detail.clone());
             state(
@@ -805,21 +865,11 @@ fn find_home(check: &FleetUpdateCheckResult) -> Option<(String, String, HomeView
         .strip_suffix(&format!(":{}", row.runtime))
         .unwrap_or(&row.id)
         .to_owned();
-    // If Home runs both a HostServer and a DesktopApp, pick the older reported version so a
-    // Child waits whenever either Home surface is still behind.
-    let server_version = check
-        .app_and_servers
-        .iter()
-        .filter(|e| e.host == row.host)
-        .filter_map(|e| e.current_version.as_deref())
-        .min_by(|a, b| policy::compare_versions(a, b).unwrap_or(std::cmp::Ordering::Equal))
-        .map(str::to_owned);
     Some((
         target_id,
         row.machine_label.clone(),
         HomeView {
             opencodex_version: row.current_version.clone(),
-            server_version,
         },
     ))
 }

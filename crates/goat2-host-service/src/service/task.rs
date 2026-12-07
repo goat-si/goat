@@ -1,5 +1,6 @@
 //! Task Scheduler output parsing, based on the Windows capture in `fixtures/`.
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// A completed manager command. Keep both streams and the numeric exit code for
@@ -395,8 +396,10 @@ pub fn verify_xml_owned(
     if sid.is_empty() {
         return Err("missing account SID".into());
     }
-    let actual = parse_xml(xml)?;
+    let mut actual = parse_xml(xml)?;
     let mut expected = parse_xml(&super::render_task(spec, account)?)?;
+    plain_task_commands(&mut actual);
+    plain_task_commands(&mut expected);
     let principal = expected
         .children
         .iter_mut()
@@ -426,6 +429,40 @@ pub fn task_executable(xml: &str) -> Result<std::path::PathBuf, String> {
         return Err("invalid task command".into());
     }
     Ok(node.text.clone().into())
+}
+
+/// The plain Win32 form of a local verbatim path (`\\?\C:\a\b.exe` -> `C:\a\b.exe`).
+/// `std::fs::canonicalize` answers verbatim paths on Windows, while Task Scheduler, installers
+/// and people write plain ones: a task's command is compared and written in this form so both name
+/// one executable. Any other path (plain, UNC, verbatim UNC, device) is returned unchanged. Pure
+/// string logic, tested on every OS.
+pub fn plain_windows_path(path: &Path) -> PathBuf {
+    let Some(rest) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) else {
+        return path.to_path_buf();
+    };
+    let bytes = rest.as_bytes();
+    let local_drive =
+        bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\';
+    if local_drive {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+/// Writes every `Actions/Exec/Command` of a parsed task in its [plain_windows_path] form.
+fn plain_task_commands(task: &mut XmlElement) {
+    let commands = task
+        .children
+        .iter_mut()
+        .filter(|e| e.name == "Actions")
+        .flat_map(|actions| actions.children.iter_mut().filter(|e| e.name == "Exec"))
+        .flat_map(|exec| exec.children.iter_mut().filter(|e| e.name == "Command"));
+    for command in commands {
+        command.text = plain_windows_path(Path::new(&command.text))
+            .to_string_lossy()
+            .into_owned();
+    }
 }
 
 fn xml_equal(a: &XmlElement, b: &XmlElement, parent: &str) -> bool {
@@ -526,8 +563,74 @@ mod xml_tests {
         }
     }
 
+    /// A task written with the verbatim canonical path (older builds) and one written with the plain
+    /// path (this build, the installer) both verify; another file in either form does not.
+    #[cfg(windows)]
+    #[test]
+    fn a_task_command_verifies_in_either_windows_form_only_for_the_same_file() {
+        let spec = |exe: &str| super::super::Spec {
+            exe: PathBuf::from(exe),
+            data_dir: PathBuf::from(r"C:\Users\u\.goat2"),
+            port: 0,
+            path_env: String::new(),
+        };
+        let verbatim = r"\\?\C:\Users\u\AppData\Local\goat2-host\versions\v\goat2-host.exe";
+        let plain = r"C:\Users\u\AppData\Local\goat2-host\versions\v\goat2-host.exe";
+        let other = r"\\?\C:\Users\u\AppData\Local\goat2-host\versions\w\goat2-host.exe";
+        let unc = r"\\?\UNC\srv\share\versions\v\goat2-host.exe";
+        for (written, expected) in [(verbatim, plain), (plain, verbatim), (plain, plain)] {
+            let xml = super::super::render_task(&spec(written), "S").unwrap();
+            assert!(
+                verify_xml_owned(&xml, &spec(expected), "S", "S").is_ok(),
+                "{written} vs {expected}"
+            );
+        }
+        for (written, expected) in [(other, plain), (unc, plain)] {
+            let xml = super::super::render_task(&spec(written), "S").unwrap();
+            assert!(
+                verify_xml_owned(&xml, &spec(expected), "S", "S").is_err(),
+                "{written} vs {expected}"
+            );
+        }
+    }
+
     #[test]
     fn captured_pen_and_rendered_task() {
+        // Exercised here on every OS; the Windows host compares task commands in this form.
+        let plain = |raw: &str| {
+            plain_windows_path(Path::new(raw))
+                .to_string_lossy()
+                .into_owned()
+        };
+        assert_eq!(
+            plain(r"\\?\C:\Users\super\AppData\Local\goat2-host\versions\v\goat2-host.exe"),
+            r"C:\Users\super\AppData\Local\goat2-host\versions\v\goat2-host.exe"
+        );
+        assert_eq!(plain(r"C:\a\goat2-host.exe"), r"C:\a\goat2-host.exe");
+        // UNC and device namespaces are never rewritten: their plain form may name another file.
+        assert_eq!(
+            plain(r"\\?\UNC\srv\share\a.exe"),
+            r"\\?\UNC\srv\share\a.exe"
+        );
+        assert_eq!(
+            plain(r"\\?\GLOBALROOT\Device\x"),
+            r"\\?\GLOBALROOT\Device\x"
+        );
+        assert_eq!(plain(r"\\?\C:"), r"\\?\C:");
+        let mut task = parse_xml(
+            r"<Task><Actions><Exec><Command>\\?\D:\g\goat2-host.exe</Command></Exec></Actions></Task>",
+        )
+        .unwrap();
+        plain_task_commands(&mut task);
+        assert_eq!(
+            task_executable(&format!(
+                "<Task><Actions><Exec><Command>{}</Command></Exec></Actions></Task>",
+                task.children[0].children[0].children[0].text
+            ))
+            .unwrap(),
+            PathBuf::from(r"D:\g\goat2-host.exe")
+        );
+
         let xml = format!(
             "<?xml{}",
             CAPTURE
