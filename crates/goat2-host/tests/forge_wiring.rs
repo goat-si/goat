@@ -573,6 +573,7 @@ impl ForgePrDriver for MockPrDriver {
 fn sample_detail(checks_state: PullRequestChecksState, check_status: &str) -> ProtoDetail {
     ProtoDetail {
         merge_queue_removal: None,
+        closing_issues: None,
         summary: PullRequestSummary {
             host: "github.com".into(),
             repository: "owner/repo".into(),

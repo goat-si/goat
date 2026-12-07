@@ -368,7 +368,14 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
     async getPullRequestDetail(key, credential, signal) {
       const result = await read(pr.getChangeRequest(key), key, credential, signal);
       verifyUrl(key, result.url);
-      return toDetail(key, result, new Date().toISOString());
+      const detail = toDetail(key, result, new Date().toISOString());
+      try {
+        const closingIssues = await read(instance.raw.getPullRequestClosingIssues(key), key, credential, signal);
+        return closingIssues === undefined ? detail : { ...detail, closingIssues };
+      } catch (error) {
+        if (signal.aborted || (error instanceof ForgeError && error.code === "cancelled")) throw error;
+        return detail;
+      }
     },
     async getPullRequestActivity(key, credential, signal) {
       const [initialActivity, viewer, detail] = await Promise.all([

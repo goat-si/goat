@@ -2,7 +2,8 @@
 import type { MergeCapabilities } from "./MergeCapabilities.ts";
 import type { PullRequestActor } from "./PullRequestActor.ts";
 import type { PullRequestCheck } from "./PullRequestCheck.ts";
+import type { PullRequestClosingIssues } from "./PullRequestClosingIssues.ts";
 import type { PullRequestMergeQueueRemoval } from "./PullRequestMergeQueueRemoval.ts";
 import type { PullRequestSummary } from "./PullRequestSummary.ts";
 
-export type PullRequestDetail = { summary: PullRequestSummary, body?: string, headSha?: string, reviewers?: Array<PullRequestActor>, checks?: Array<PullRequestCheck>, mergeCapabilities?: MergeCapabilities, mergeQueueRemoval?: PullRequestMergeQueueRemoval, };
+export type PullRequestDetail = { closingIssues?: PullRequestClosingIssues, summary: PullRequestSummary, body?: string, headSha?: string, reviewers?: Array<PullRequestActor>, checks?: Array<PullRequestCheck>, mergeCapabilities?: MergeCapabilities, mergeQueueRemoval?: PullRequestMergeQueueRemoval, };

@@ -190,6 +190,21 @@ const response = (request: Incoming, title = "Pull request 7", extra: Record<str
   throw new Error(`Unexpected request: ${request.query.slice(0, 60)}`);
 };
 
+test("detail reads closing issues separately and tolerates unsupported connections", async () => {
+  const issue = { number: 23, title: "Repair cache", state: "OPEN", url: "https://github.com/other/repo/issues/23", repository: { nameWithOwner: "other/repo" } };
+  for (const connection of [{ totalCount: 12, nodes: [issue] }, null, undefined, "unsupported"] as const) {
+    const h = harness((request) => request.query.includes("PullRequestClosingIssues")
+      ? connection === "unsupported" ? { body: { errors: [{ message: "unknown field" }] } } : { body: { data: { repository: { pullRequest: connection === undefined ? {} : { closingIssuesReferences: connection } } } } }
+      : response(request));
+    try {
+      const adapter = await makeGitHubAdapter(h.runtime);
+      const detail = await adapter.getPullRequestDetail(key, credential("synthetic"), signal());
+      assert.deepEqual(detail.closingIssues, connection && connection !== "unsupported" ? { totalCount: 12, issues: [{ number: 23, title: "Repair cache", state: "open", url: issue.url, repository: "other/repo" }] } : undefined);
+      assert.equal(h.requests.filter((r) => r.query.includes("PullRequestClosingIssues")).length, 1);
+    } finally { await h.runtime.dispose(); }
+  }
+});
+
 test("GitHub list uses the admitted credential and retains the scope on an empty page", async () => {
   const h = harness((request) => {
     if (request.url === "https://api.github.com/user") return { body: { id: 123, login: "fixture-viewer" } };
@@ -291,7 +306,7 @@ test("real driver normalizes summary and detail, including nullable author and h
     assert.equal(detail.summary.title, "Pull request 7"); assert.equal(detail.summary.author, undefined);
     assert.equal(detail.headSha, undefined); assert.equal(detail.body, ""); assert.deepEqual(detail.reviewers, []);
     assert.deepEqual(detail.mergeCapabilities, { merge: true, squash: false, rebase: true });
-    assert.deepEqual(h.requests.map((r) => r.authorization), ["Bearer synthetic-one", "Bearer synthetic-one"]);
+    assert.deepEqual(h.requests.map((r) => r.authorization), ["Bearer synthetic-one", "Bearer synthetic-one", "Bearer synthetic-one"]);
     assert.deepEqual(h.processes, [["gh", "config", "get", "http_unix_socket"]]);
   } finally { await h.runtime.dispose(); }
 });
@@ -477,7 +492,7 @@ test("concurrent detail reads and rotation remain isolated on the same PR", asyn
     assert.equal(a.summary.title, "Bearer synthetic-detail-a"); assert.equal(b.summary.title, "Bearer synthetic-detail-b");
     const rotated = await adapter.getPullRequestDetail(key, credential("synthetic-detail-c", "same"), signal());
     assert.equal(rotated.summary.title, "Bearer synthetic-detail-c");
-    assert.deepEqual(h.requests.map((r) => r.authorization).sort(), ["Bearer synthetic-detail-a", "Bearer synthetic-detail-b", "Bearer synthetic-detail-c"].sort());
+    assert.deepEqual(h.requests.map((r) => r.authorization).sort(), ["Bearer synthetic-detail-a", "Bearer synthetic-detail-a", "Bearer synthetic-detail-b", "Bearer synthetic-detail-b", "Bearer synthetic-detail-c", "Bearer synthetic-detail-c"].sort());
   } finally { await h.runtime.dispose(); }
 });
 

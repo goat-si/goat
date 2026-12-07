@@ -646,6 +646,8 @@ export type * from "./PullRequestCheck.ts";
 export type * from "./PullRequestCheckLog.ts";
 export type * from "./PullRequestCheckStatus.ts";
 export type * from "./PullRequestChecksState.ts";
+export type * from "./PullRequestClosingIssue.ts";
+export type * from "./PullRequestClosingIssues.ts";
 export type * from "./PullRequestComment.ts";
 export type * from "./PullRequestCommentInput.ts";
 export type * from "./PullRequestCommentKind.ts";
