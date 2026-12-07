@@ -4663,6 +4663,8 @@
   "settings.storage.loading": "Загрузка настроек хранилища…",
   "settings.storage.unavailable": "Настройки хранилища на этом хосте недоступны.",
   "settings.storage.cleanupRunnerUnavailable": "Запуск очистки и её история на этом хосте пока недоступны.",
+  "settings.storage.cleanupRunning": "Очистка…",
+  "settings.storage.cleanupRunningDetail": "Идёт очистка. На загруженном компьютере это может занять несколько минут; эту страницу можно закрыть.",
   "settings.storage.worktreeLocationUnavailable": "Расположение рабочих деревьев на этом хосте пока недоступно.",
   "settings.storage.diskUsageRemote": "Использование диска показывается прямо на {environment}.",
   "settings.storage.freeSpaceUnavailable": "Отчёт о свободном месте на диске на этом хосте пока недоступен.",

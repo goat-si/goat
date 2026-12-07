@@ -4663,6 +4663,8 @@
   "settings.storage.loading": "Chargement des réglages de stockage…",
   "settings.storage.unavailable": "Les réglages de stockage ne sont pas disponibles sur cet hôte.",
   "settings.storage.cleanupRunnerUnavailable": "L’exécution du nettoyage et son historique ne sont pas encore disponibles sur cet hôte.",
+  "settings.storage.cleanupRunning": "Nettoyage…",
+  "settings.storage.cleanupRunningDetail": "Nettoyage en cours. Sur une machine chargée, cela peut prendre quelques minutes ; vous pouvez quitter cette page.",
   "settings.storage.worktreeLocationUnavailable": "L’emplacement des arbres de travail n’est pas encore disponible sur cet hôte.",
   "settings.storage.diskUsageRemote": "L’utilisation du disque est indiquée directement sur {environment}.",
   "settings.storage.freeSpaceUnavailable": "L’affichage de l’espace disque libre n’est pas encore disponible sur cet hôte.",

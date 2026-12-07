@@ -35,6 +35,28 @@ it("bridges the live preview, permissions and both v1 commands", async () => {
   stop();
   registry.dispose();
 });
+it("shows one running confirm per preview, and a replaced client never leaves it running", async () => {
+  const calls: unknown[] = [];
+  const quietPort: CleanupPort = {
+    watch: (cb) => { cb({ ready: true, report }); return () => {}; },
+    respond: (input) => { calls.push(input); return new Promise<void>(() => {}); }, // a client that never answers
+  };
+  installCleanupPort(quietPort);
+  const registry = AtomRegistry.make();
+  const running = serverEnvironment.worktreeCleanupConfirming({ environmentId: GOAT2_ENVIRONMENT_ID, input: { previewId: "p" } });
+  const stop = registry.subscribe(running, () => {});
+  const confirm = () => void serverEnvironment.respondWorktreeCleanupPreview.run(registry, { environmentId: GOAT2_ENVIRONMENT_ID, input: { previewId: "p", response: "confirm" } });
+  confirm();
+  await Promise.resolve();
+  expect(registry.get(running)).toBe(true);
+  confirm();
+  await Promise.resolve();
+  expect(calls).toHaveLength(1);
+  installCleanupPort({ ...quietPort });
+  expect(registry.get(running)).toBe(false);
+  stop();
+  registry.dispose();
+});
 it("refuses commands when the host has not advertised cleanup", async () => {
   installCleanupPort(null);
   const registry = AtomRegistry.make();

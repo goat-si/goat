@@ -4663,6 +4663,8 @@
   "settings.storage.loading": "Loading storage settings…",
   "settings.storage.unavailable": "Storage settings are not available on this host.",
   "settings.storage.cleanupRunnerUnavailable": "Cleanup runner and history are not available on this host yet.",
+  "settings.storage.cleanupRunning": "Cleaning up…",
+  "settings.storage.cleanupRunningDetail": "Cleaning up now. On a busy machine this can take a few minutes, and you can leave this page.",
   "settings.storage.worktreeLocationUnavailable": "Worktree location is not available on this host yet.",
   "settings.storage.diskUsageRemote": "Disk usage is reported directly on {environment}.",
   "settings.storage.freeSpaceUnavailable": "Free disk space reporting is not available on this host yet.",

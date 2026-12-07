@@ -4663,6 +4663,8 @@
   "settings.storage.loading": "正在加载存储设置…",
   "settings.storage.unavailable": "此主机暂不支持存储设置。",
   "settings.storage.cleanupRunnerUnavailable": "此主机暂不支持清理执行和历史记录。",
+  "settings.storage.cleanupRunning": "正在清理…",
+  "settings.storage.cleanupRunningDetail": "正在清理。在繁忙的机器上可能需要几分钟，你可以离开此页面。",
   "settings.storage.worktreeLocationUnavailable": "此主机暂不支持设置工作树位置。",
   "settings.storage.diskUsageRemote": "磁盘用量请直接在 {environment} 上查看。",
   "settings.storage.freeSpaceUnavailable": "此主机暂不支持报告磁盘剩余空间。",

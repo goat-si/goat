@@ -4663,6 +4663,8 @@
   "settings.storage.loading": "Cargando los ajustes de almacenamiento…",
   "settings.storage.unavailable": "Los ajustes de almacenamiento no están disponibles en este host.",
   "settings.storage.cleanupRunnerUnavailable": "El ejecutor de limpieza y su historial aún no están disponibles en este host.",
+  "settings.storage.cleanupRunning": "Limpiando…",
+  "settings.storage.cleanupRunningDetail": "Limpiando ahora. En un equipo ocupado puede tardar unos minutos; puedes salir de esta página.",
   "settings.storage.worktreeLocationUnavailable": "La ubicación de los árboles de trabajo aún no está disponible en este host.",
   "settings.storage.diskUsageRemote": "El uso del disco se informa directamente en {environment}.",
   "settings.storage.freeSpaceUnavailable": "El informe de espacio libre en disco aún no está disponible en este host.",

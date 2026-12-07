@@ -3121,7 +3121,12 @@ export class HostClient {
     for (const cb of this.cleanupWatchers) cb(feed);
   }
   respondWorktreeCleanupPreview(input: { previewId: string; response: "seen" | "confirm" }): Promise<CommandResult> {
-    return this.command({ type: "respond_worktree_cleanup_preview", previewId: input.previewId, response: input.response });
+    const body: CommandBody = { type: "respond_worktree_cleanup_preview", previewId: input.previewId, response: input.response };
+    // The host answers a confirm after the whole run (scan, then move every matched worktree), which takes minutes on a
+    // busy machine: keep it pending while connected. The panel offers no second confirm while one runs (seam
+    // worktreeCleanup.tsx); after a lost connection the person may confirm the same preview again, which a reconnected
+    // host runs for whatever still matches.
+    return this.command(body, undefined, input.response === "confirm" ? { retainWhileConnected: true } : undefined);
   }
   /** v1 WorktreeCleanupPreviewPanel's Turn off: update_settings with a storageCleanup patch (C5-37). */
   updateStorageCleanupSettings(storageCleanup: StorageCleanupSettingsPatch, machine?: MachineRef): Promise<CommandResult> {
