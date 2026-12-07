@@ -10516,8 +10516,29 @@
         "revision": {
           "type": "string"
         },
+        "subtitle": {
+          "description": "Short context under the title (e.g. `Routine · Ops bot`, the episodic date).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "description": "First fact or line of the page body, clipped, for previews.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "synced": {
           "type": "boolean"
+        },
+        "title": {
+          "description": "Human label for the file (frontmatter `title:`/`name:`, the first `# ` heading, or the\nhost's project name / thread title / bot name for `projects/<key>.md`, `threads/<id>.md`\nand `bots/<id>/...`). Absent when nothing better than the path is known; the path stays\nthe file's identity.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "updatedAt": {
           "type": "string"
@@ -15228,6 +15249,13 @@
     },
     "PullRequestDetail": {
       "properties": {
+        "behindBy": {
+          "description": "Number of commits the branch is behind its base, when known.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
         "body": {
           "type": "string"
         },
@@ -15248,6 +15276,10 @@
         },
         "mergeQueueRemoval": {
           "$ref": "#/$defs/PullRequestMergeQueueRemoval"
+        },
+        "mergeStateStatus": {
+          "description": "Provider merge state; unknown future values are preserved.",
+          "type": "string"
         },
         "reviewers": {
           "items": {
@@ -28330,6 +28362,41 @@
         "subId",
         "terminalId",
         "reason"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The terminal's grid (only on a `subscribe_terminal` with `resizeNotifications`): sent once\nfor each attach the subscription follows (and again after it fell behind), then whenever\nthe grid changes, whoever changed it, the subscription's own client included. A viewer draws\nat most this grid; it does not send a resize back because of it.",
+      "properties": {
+        "cols": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rows": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "terminal_resized",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "terminalId",
+        "cols",
+        "rows"
       ],
       "type": "object"
     },

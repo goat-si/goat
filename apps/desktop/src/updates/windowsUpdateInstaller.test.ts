@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -8,13 +8,19 @@ import {
   buildWindowsHelperArgs,
   assertDefaultInstallFolder,
   clampWindowsWaitSeconds,
+  inspectWindowsUpdateFolder,
+  readWindowsInstallResult,
   resolveWindowsInstallIdentity,
   resolveWindowsPowerShell,
   startWindowsUpdateInstall,
+  WINDOWS_HELPER_RESULT_FILENAME,
   WINDOWS_HELPER_SCRIPT_FILENAME,
   WINDOWS_INSTALL_HELPER_SCRIPT,
+  WINDOWS_UPDATE_FOLDER_MARKER,
+  WINDOWS_UPDATE_FOLDER_MARKER_TEXT,
   type WindowsInstallDeps,
   type WindowsInstallRequest,
+  type WindowsUpdateFolderState,
 } from "./windowsUpdateInstaller.ts";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -91,6 +97,7 @@ describe("buildWindowsHelperArgs", () => {
       logPath: "C:\\u d\\install-helper.log",
       readyPath: "C:\\u d\\x.ready",
       lockPath: "C:\\u d\\install-helper.lock",
+      resultPath: "C:\\u d\\install-helper-result.json",
       waitSeconds: 300,
     });
     // -File binds the rest as literal parameter values; -Command would evaluate "(Nightly)" as code.
@@ -103,6 +110,7 @@ describe("buildWindowsHelperArgs", () => {
     assert.equal(valueAfter(args, "-CurrentExe"), NIGHTLY_EXE);
     assert.equal(valueAfter(args, "-WaitPids"), "1200,1300");
     assert.equal(valueAfter(args, "-TimeoutSeconds"), "300");
+    assert.equal(valueAfter(args, "-ResultPath"), "C:\\u d\\install-helper-result.json");
     // Flags and values alternate after -File: no value was split or glued to another.
     const params = args.slice(args.indexOf("-File") + 2);
     assert.equal(params.length % 2, 0);
@@ -122,6 +130,7 @@ describe("buildWindowsHelperArgs", () => {
           logPath: "l",
           readyPath: "r",
           lockPath: "k",
+          resultPath: "x",
           waitSeconds: 300,
         }),
       UpdateDiagnostic,
@@ -233,6 +242,78 @@ describe("startWindowsUpdateInstall", () => {
     );
     assert.equal(helper.spawns.length, 0);
   });
+
+  it("#4262: refuses before GOAT quits when a folder beside the install would stop the installer, and names it", async () => {
+    for (const blocked of [NIGHTLY_DIR + ".update-new", NIGHTLY_DIR + ".update-old"]) {
+      const asked: string[] = [];
+      const helper: FakeHelper & WindowsInstallDeps = {
+        ...fakeHelper("ready"),
+        inspectUpdateFolder: async (folder: string): Promise<WindowsUpdateFolderState> => {
+          asked.push(folder);
+          return folder === blocked ? "foreign" : "missing";
+        },
+      };
+      const refused = await startWindowsUpdateInstall(await request(), helper).then(
+        () => assert.fail("the update must not start"),
+        (error: unknown) => error,
+      );
+      assert.ok(refused instanceof UpdateDiagnostic);
+      assert.equal(refused.textId, "updateWindowsLeftover");
+      assert.ok(refused.message.includes(blocked), refused.message);
+      assert.equal(helper.spawns.length, 0, "nothing started, so GOAT stays open");
+      assert.ok(asked.includes(blocked));
+    }
+  });
+
+  it("hands over when the folders beside the install are missing or the installer's own (it removes those itself)", async () => {
+    for (const state of ["missing", "owned"] as const) {
+      const helper = { ...fakeHelper("ready"), inspectUpdateFolder: async () => state };
+      const req = await request();
+      await startWindowsUpdateInstall(req, helper);
+      assert.equal(helper.spawns.length, 1);
+      assert.equal(valueAfter(helper.spawns[0]!.args, "-ResultPath"), join(req.updatesDir, WINDOWS_HELPER_RESULT_FILENAME));
+    }
+  });
+});
+
+describe("inspectWindowsUpdateFolder", () => {
+  it("tells the installer's own folders (marker text, or the empty marker of the first swap installer) from any other", async () => {
+    const root = await updatesDir();
+    const folder = async (name: string, marker?: string) => {
+      const dir = join(root, name);
+      await mkdir(dir);
+      if (marker !== undefined) await writeFile(join(dir, WINDOWS_UPDATE_FOLDER_MARKER), marker);
+      return dir;
+    };
+    assert.equal(await inspectWindowsUpdateFolder(join(root, "absent")), "missing");
+    await writeFile(join(root, "a-file"), "x");
+    assert.equal(await inspectWindowsUpdateFolder(join(root, "a-file")), "missing");
+    assert.equal(await inspectWindowsUpdateFolder(await folder("ours", WINDOWS_UPDATE_FOLDER_MARKER_TEXT)), "owned");
+    assert.equal(await inspectWindowsUpdateFolder(await folder("ours-empty", "")), "owned");
+    assert.equal(await inspectWindowsUpdateFolder(await folder("unmarked")), "foreign");
+    assert.equal(await inspectWindowsUpdateFolder(await folder("other-text", "my notes")), "foreign");
+    assert.equal(await inspectWindowsUpdateFolder(await folder("other-case", WINDOWS_UPDATE_FOLDER_MARKER_TEXT.toUpperCase())), "foreign");
+  });
+});
+
+describe("readWindowsInstallResult", () => {
+  it("reads what the helper wrote after a failed installer run", async () => {
+    const dir = await updatesDir();
+    const write = (text: string) => writeFile(join(dir, WINDOWS_HELPER_RESULT_FILENAME), text);
+    assert.equal(await readWindowsInstallResult(dir), null);
+    // ConvertTo-Json -Compress output of the helper's hashtable.
+    await write('{"folder":"C:\\\\Users\\\\Jane Doe\\\\AppData\\\\Local\\\\Programs\\\\GOAT 2 (Nightly).update-old","installerExitCode":6}');
+    assert.deepEqual(await readWindowsInstallResult(dir), {
+      installerExitCode: 6,
+      folder: "C:\\Users\\Jane Doe\\AppData\\Local\\Programs\\GOAT 2 (Nightly).update-old",
+    });
+    await write('\uFEFF{"folder":"","installerExitCode":4}');
+    assert.deepEqual(await readWindowsInstallResult(dir), { installerExitCode: 4, folder: null });
+    for (const bad of ["not json", "null", '{"installerExitCode":0,"folder":""}', '{"installerExitCode":"6"}', '{"installerExitCode":6.5}']) {
+      await write(bad);
+      assert.equal(await readWindowsInstallResult(dir), null, bad);
+    }
+  });
 });
 
 describe("WINDOWS_INSTALL_HELPER_SCRIPT", () => {
@@ -241,6 +322,20 @@ describe("WINDOWS_INSTALL_HELPER_SCRIPT", () => {
     // Path checks never treat brackets in a folder name as wildcards.
     assert.doesNotMatch(WINDOWS_INSTALL_HELPER_SCRIPT, /Test-Path\s+(?!-LiteralPath)/u);
     assert.doesNotMatch(WINDOWS_INSTALL_HELPER_SCRIPT, /Get-ItemProperty\s+(?!-LiteralPath)/u);
+  });
+
+  it("#4262: records why the installer failed before it starts the previous version, and forgets an earlier attempt", () => {
+    const script = WINDOWS_INSTALL_HELPER_SCRIPT;
+    const forget = script.indexOf("[IO.File]::Delete($ResultPath)");
+    const install = script.indexOf("running the installer silently");
+    assert.ok(forget > 0 && forget < install, "a result of an earlier helper is removed before this one installs");
+    const failure = script.slice(script.indexOf("if ($code -ne 0) {"));
+    const record = failure.indexOf("Write-Result $code $installDir");
+    assert.ok(record > 0 && record < failure.indexOf("Start-Previous"), "the result is written before the previous app starts and reads it");
+    // The folder each exit code's message names, in the order the installer checks them (exit 6).
+    assert.match(script, /if \(\$Code -eq 6\) \{\s+foreach \(\$suffix in @\('\.update-new', '\.update-old'\)\)/u);
+    assert.match(script, /\$Code -eq 7\) \{\s+\$folder = \$base \+ '\.update-old'/u);
+    assert.match(script, /\$Code -eq 8\) \{\s+\$folder = \$base\s/u);
   });
 });
 

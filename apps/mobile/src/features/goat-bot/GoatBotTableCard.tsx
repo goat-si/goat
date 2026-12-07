@@ -31,7 +31,7 @@ export function GoatBotTableCard(props: {
   const { copied, copy } = useGoatBotCopyFeedback(SPOKEN);
   return (
     <View
-      className="self-stretch bg-goat-bot-message"
+      className="self-stretch border border-goat-bot-message-border bg-goat-bot-message"
       style={{ borderRadius: 18, paddingVertical: 9, overflow: "hidden" }}
     >
       <ScrollView

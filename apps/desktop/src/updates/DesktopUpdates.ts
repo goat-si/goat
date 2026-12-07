@@ -110,6 +110,12 @@ export class DesktopUpdates {
     this.state = state;
     for (const listener of this.listeners) listener(state);
   }
+  /** A new install attempt replaces what the last one said. */
+  private clearLastInstallFailure(): void {
+    if (this.state.lastInstallFailure === undefined) return;
+    const { lastInstallFailure: _previous, ...rest } = this.state;
+    this.set(rest);
+  }
   private failureMessage(error: unknown, render: () => string): string {
     const value = render();
     this.retainedDiagnostic = error instanceof UpdateDiagnostic ? { value, render } : null;
@@ -238,6 +244,7 @@ export class DesktopUpdates {
         return false;
       }
       await this.options.storage.writeInstallRecord(version);
+      this.clearLastInstallFailure();
       await this.options.updater.quitAndInstall();
       return true;
     } catch {
@@ -313,12 +320,24 @@ export class DesktopUpdates {
   }
   private async restore(): Promise<void> {
     try {
-      const [pending, notApplied] = await Promise.all([this.options.storage.readPendingUpdate(), this.options.storage.readNotAppliedInstallVersion()]);
+      const [pending, notApplied, installerFailure] = await Promise.all([
+        this.options.storage.readPendingUpdate(),
+        this.options.storage.readNotAppliedInstallVersion(),
+        this.options.storage.readInstallerFailure?.() ?? Promise.resolve(null),
+      ]);
       let usable = pending;
       if (pending && (pending.channel !== this.state.channel || !this.isVersionTransitionAllowed(pending.version))) {
         await this.options.storage.writePendingUpdate(null); usable = null;
       }
-      this.set({ ...this.state, pendingUpdate: usable, recoveryStatus: usable ? "restoring" : null, ...(notApplied ? { notAppliedVersion: notApplied } : {}) });
+      // The update did not apply and the Windows installer said why (#4262): Settings and the Update dialog show it.
+      const lastInstallFailure = notApplied && installerFailure ? { version: notApplied, ...installerFailure } : null;
+      this.set({
+        ...this.state,
+        pendingUpdate: usable,
+        recoveryStatus: usable ? "restoring" : null,
+        ...(notApplied ? { notAppliedVersion: notApplied } : {}),
+        ...(lastInstallFailure ? { lastInstallFailure } : {}),
+      });
     } catch (error) {
       this.set({ ...this.state, status: "error", message: this.failureMessage(error, () => desktopText("updateRestoreFailed", { error: describeUpdateErrorCause(error) })), errorContext: "check", canRetry: true });
       throw error;
@@ -561,6 +580,7 @@ export class DesktopUpdates {
         return this.result(true);
       }
       await this.options.storage.writeInstallRecord(target);
+      this.clearLastInstallFailure();
       const finalWork = await this.refreshRunningWorkCount();
       if (finalWork > approvedWorkCount) {
         const countAtRefresh = this.options.runningWork.count();

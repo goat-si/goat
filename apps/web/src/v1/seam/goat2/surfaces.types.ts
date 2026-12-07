@@ -7,7 +7,7 @@ import type { ComponentType, HTMLAttributes, KeyboardEvent as ReactKeyboardEvent
 import type { El } from "../../../paper/parts";
 export type ComposerUploadItem = { id: string; type: "image" | "file"; name: string; mimeType: string; sizeBytes: number; previewUrl?: string; status: "uploading" | "ready" | "failed"; progress?: number; reason?: string; retryable?: boolean; snapShotContext?: import("../../../env.d.ts").DesktopSnapShotContext };
 export type ComposerUploads = { available: boolean; add: (files: File[]) => void; addSnapShot?: (result: Extract<import("../../../env.d.ts").DesktopSnapShotCaptureResult, { readonly ok: true }>) => void; remove: (id: string) => void; retry: (id: string) => void; clearSent: (sentAttachmentIds?: ReadonlyArray<string>) => void; items: ComposerUploadItem[]; attachments: import("@goat2/contracts-rs").ChatAttachmentInput[]; pending: boolean; hasFailed: boolean };
-export declare function useComposerAttachmentUploads(input: { threadId: string | null; machine?: import("@goat2/contracts-rs").MachineRef | null | undefined }): ComposerUploads;
+export declare function useComposerAttachmentUploads(input: { threadId: string | null; machine?: import("@goat2/contracts-rs").MachineRef | null | undefined; draftKey?: string | null | undefined }): ComposerUploads;
 export declare function projectTitleNeedsUpdate(title: string, custom: boolean, next: string, edited: boolean): boolean;
 export declare function projectSettingsToast(type: "error" | "warning", title: string, description?: string): void;
 export declare function shortcutActionToast(type: "success" | "error", title: string, description?: string): void;
@@ -1579,6 +1579,8 @@ export interface AboutUpdateStatusProps {
   readonly omittedReleaseCount?: number;
   /** After a failed install or download: the version's release page, to install it by hand (GOAT 1 #3993). */
   readonly manualDownload?: { readonly version: string; readonly url: string };
+  /** Why the last update did not install (the Windows installer's message and folder, #4262). */
+  readonly failureNotice?: string;
 }
 /** One release's notes as the desktop updater normalizes them (v1 DesktopUpdateReleaseNote, ipc.ts). */
 export interface AboutUpdateReleaseNote {

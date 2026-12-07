@@ -498,8 +498,9 @@
       "path": "packages/source-control-core/src/server/PullRequestProvider.ts",
       "upstream": "packages/source-control-core/src/server/PullRequestProvider.ts",
       "upstreamSha256": "6d06cd1bed9cacbd8ea0274adf228eea82b14c3579a317b27e4508c845852ed9",
-      "sha256": "6d06cd1bed9cacbd8ea0274adf228eea82b14c3579a317b27e4508c845852ed9",
-      "kind": "verbatim"
+      "sha256": "dea134d4700cd68992ed017a4f69942917b8cb9dca82b2e166a8b2fedcda27d2",
+      "kind": "adapted",
+      "adaptation": "Expose GitHub merge state on provider detail."
     },
     {
       "path": "packages/source-control-core/src/server/SourceControlHost.ts",
@@ -1526,8 +1527,9 @@
       "path": "packages/source-control-github/src/server/gitHubPullRequestJson.ts",
       "upstream": "packages/source-control-github/src/server/gitHubPullRequestJson.ts",
       "upstreamSha256": "b8be28ff0dda57aea21f8b765d3b24d4ab5b8a93bc016d54091f01a2f306f7e5",
-      "sha256": "b8be28ff0dda57aea21f8b765d3b24d4ab5b8a93bc016d54091f01a2f306f7e5",
-      "kind": "verbatim"
+      "sha256": "449559f2e2dcc4dba98bb97af5cf88b3d289e0803fe1298f3f6493b2f28945ba",
+      "kind": "adapted",
+      "adaptation": "Preserve the GraphQL merge state in GitHub detail."
     },
     {
       "path": "packages/source-control-github/src/server/gitHubPullRequestJsonTestFixtures.ts",
