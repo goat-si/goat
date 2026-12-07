@@ -1788,3 +1788,188 @@ fn dispatch_workflow_requires_head_workflow_and_writer_capability() {
         .is_err()
     );
 }
+
+#[test]
+fn watch_batches_never_mix_hosts_or_credentials_and_are_bounded() {
+    let identity = |account: &str, secret: &str| {
+        CredentialSnapshot::external(
+            CredentialMetadata {
+                provider: "github".into(),
+                origin: "https://github.com".into(),
+                account: Some(account.into()),
+                secret_kind: None,
+            },
+            SecretValue::new(secret),
+        )
+        .unwrap()
+        .identity()
+        .clone()
+    };
+    let a = identity("account-a", "credential-a");
+    let b = identity("account-b", "credential-a");
+    let c = identity("account-a", "credential-b");
+    let mut scopes = Vec::new();
+    for _ in 0..23 {
+        scopes.push(("github.com".to_owned(), a.clone()));
+    }
+    for _ in 0..2 {
+        scopes.push(("GITHUB.COM".to_owned(), b.clone()));
+    }
+    scopes.push(("github.com".to_owned(), c));
+    scopes.push(("enterprise.example".to_owned(), a));
+    let batches = watch_scope_batches(&scopes);
+    assert_eq!(batches.iter().map(Vec::len).sum::<usize>(), scopes.len());
+    assert!(batches.iter().all(|batch| batch.len() <= 10));
+    for batch in batches {
+        let first = &scopes[batch[0]];
+        assert!(
+            batch
+                .iter()
+                .all(|i| scopes[*i].0.eq_ignore_ascii_case(&first.0) && scopes[*i].1 == first.1)
+        );
+    }
+}
+
+struct WatchBatchBackend(std::sync::Mutex<Vec<usize>>);
+impl ScopedForgeBackend for WatchBatchBackend {
+    fn dispatch(
+        &self,
+        _: &PullRequestRef,
+        _: &ExecutionContext,
+        _: &CredentialIdentity,
+        _: &SecretValue,
+    ) -> Result<
+        BoxFuture<'static, Result<goat2_contracts::PullRequestSummary, ForgeBackendError>>,
+        ForgeBackendError,
+    > {
+        Err(Box::new(ForgeError::Unavailable))
+    }
+    fn dispatch_pr_write(
+        &self,
+        _: &PullRequestRef,
+        method: &str,
+        input: &Value,
+        _: &CredentialIdentity,
+        _: Option<&SecretValue>,
+        fence: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<Value, ForgeBackendError>>, ForgeBackendError> {
+        assert_eq!(method, "pr.watch_fingerprints");
+        let count = input["items"].as_array().unwrap().len();
+        self.0.lock().unwrap().push(count);
+        fence.run(|| ()).unwrap();
+        Ok(async move { Ok(json!({"fingerprints": (0..count).map(|i| if i == 1 { None } else { Some("a".repeat(64)) }).collect::<Vec<_>>() })) }.boxed())
+    }
+}
+
+#[tokio::test]
+async fn watch_batch_uses_one_pinned_request_and_preserves_null_fallback() {
+    let dir = scratch();
+    let backend = Arc::new(WatchBatchBackend(std::sync::Mutex::new(Vec::new())));
+    let snapshot = CredentialSnapshot::external(
+        CredentialMetadata {
+            provider: "github".into(),
+            origin: "https://example.test".into(),
+            account: Some("fixture".into()),
+            secret_kind: None,
+        },
+        SecretValue::new("fixture-secret"),
+    )
+    .unwrap();
+    let host = super::super::ForgeHost::open(
+        dir.path().into(),
+        Some(super::super::ForgeHostConfig {
+            service: Some(ForgeService::with_credentials(backend.clone())),
+            credential_source: Some(Arc::new(Source(snapshot))),
+            ..Default::default()
+        }),
+        None,
+    );
+    let target = |number| {
+        (
+            abs("repo"),
+            goat2_contracts::PullRequestRef {
+                host: "example.test".into(),
+                repository: "org/repo".into(),
+                number: std::num::NonZeroU32::new(number).unwrap(),
+            },
+        )
+    };
+    let values = host
+        .pull_request_watch_fingerprints(&[target(1), target(2), target(3)])
+        .await;
+    assert_eq!(backend.0.lock().unwrap().as_slice(), &[3]);
+    assert!(values[0].is_some());
+    assert!(values[1].is_none());
+    assert!(values[2].is_some());
+    let oversized = host
+        .pull_request_watch_fingerprints(&[target(1), target(u32::MAX)])
+        .await;
+    assert!(oversized[0].is_some());
+    assert!(oversized[1].is_none());
+    assert_eq!(backend.0.lock().unwrap().as_slice(), &[3, 1]);
+}
+
+struct RotatingWatchSource {
+    before: CredentialSnapshot,
+    after: CredentialSnapshot,
+    calls: AtomicUsize,
+    switch_at: usize,
+}
+#[async_trait::async_trait]
+impl CredentialSource for RotatingWatchSource {
+    async fn snapshot(&self) -> Result<CredentialSnapshot, CredentialError> {
+        Ok(
+            if self.calls.fetch_add(1, Ordering::SeqCst) < self.switch_at {
+                self.before.clone()
+            } else {
+                self.after.clone()
+            },
+        )
+    }
+}
+
+#[tokio::test]
+async fn watch_batch_discards_credentials_rotated_before_or_after_dispatch() {
+    for switch_at in [1, 2] {
+        let dir = scratch();
+        let backend = Arc::new(WatchBatchBackend(std::sync::Mutex::new(Vec::new())));
+        let make = |value| {
+            CredentialSnapshot::external(
+                CredentialMetadata {
+                    provider: "github".into(),
+                    origin: "https://example.test".into(),
+                    account: Some("fixture".into()),
+                    secret_kind: None,
+                },
+                SecretValue::new(value),
+            )
+            .unwrap()
+        };
+        let source = RotatingWatchSource {
+            before: make("fixture-old"),
+            after: make("fixture-new"),
+            calls: AtomicUsize::new(0),
+            switch_at,
+        };
+        let host = super::super::ForgeHost::open(
+            dir.path().into(),
+            Some(super::super::ForgeHostConfig {
+                service: Some(ForgeService::with_credentials(backend.clone())),
+                credential_source: Some(Arc::new(source)),
+                ..Default::default()
+            }),
+            None,
+        );
+        let pr = goat2_contracts::PullRequestRef {
+            host: "example.test".into(),
+            repository: "org/repo".into(),
+            number: 1.try_into().unwrap(),
+        };
+        assert_eq!(
+            host.pull_request_watch_fingerprints(&[(abs("repo"), pr)])
+                .await,
+            vec![None]
+        );
+        assert_eq!(backend.0.lock().unwrap().len(), usize::from(switch_at == 2));
+    }
+}
