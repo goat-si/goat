@@ -5357,6 +5357,7 @@
   "chat.revealExplorer": "エクスプローラーで表示",
   "chat.revealFiles": "ファイルで表示",
   "details.worktree": "ワークツリー",
+  "details.removeWorktree": "ワークツリーを削除",
   "details.newWorktree": "新しいワークツリー",
   "details.local": "ローカル",
   "agents.row.uses": "{model} を使用",

@@ -5357,6 +5357,7 @@
   "chat.revealExplorer": "Показать в Проводнике",
   "chat.revealFiles": "Показать в файлах",
   "details.worktree": "Рабочее дерево",
+  "details.removeWorktree": "Удалить рабочее дерево",
   "details.newWorktree": "Новое рабочее дерево",
   "details.local": "Локальная копия",
   "agents.row.uses": "Использует {model}",

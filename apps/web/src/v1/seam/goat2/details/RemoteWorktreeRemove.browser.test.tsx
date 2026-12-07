@@ -42,13 +42,13 @@ for (const scenario of ["old-connected", "old-owner", "owner-refusal"] as const)
   const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
   const sends = () => transport.sent.filter(frame => frame.type === "remove_worktree");
   try {
-    await act(async () => root.render(<V1Boundary><RemoteWorktreeRemove client={client} threadId="shared-id" machine={machine} path="/remote/tree" /></V1Boundary>));
-    await userEvent.click(page.getByRole("button", { name: "Remove", exact: true }).first());
+    await act(async () => root.render(<V1Boundary><RemoteWorktreeRemove client={client} threadId="shared-id" machine={machine} path="/remote/tree">{({ action, notice }) => <>{action}{notice}</>}</RemoteWorktreeRemove></V1Boundary>));
+    await userEvent.click(page.getByRole("button", { name: "Remove worktree", exact: true }));
     await expect.element(page.getByRole("alertdialog")).toBeVisible();
     expect(sends()).toHaveLength(0);
     await userEvent.click(page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }));
     expect(sends()).toHaveLength(0);
-    await userEvent.click(page.getByRole("button", { name: "Remove", exact: true }).first());
+    await userEvent.click(page.getByRole("button", { name: "Remove worktree", exact: true }));
     await userEvent.click(page.getByRole("alertdialog").getByRole("button", { name: "Remove", exact: true }));
     await expect.poll(() => host.textContent).toContain(current ? ownerMessage : "Update GOAT 2");
     if (current) {
