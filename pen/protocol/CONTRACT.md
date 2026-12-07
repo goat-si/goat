@@ -926,7 +926,7 @@ The member is taken exactly as the exact pipe takes it: it must be in the node's
 - `{"t":"busy","error"}`: 512 service streams are already open; nothing was dialed.
 - `{"error"}` with no `t`: a malformed request, refused before anything was dialed. A node older than 1.13 answers `{"error":"unknown op \"service.dial\""}`.
 
-A client sends nothing more until the answer; a connection that ends before the answer cancels the dial (the node keeps up to 64 KiB of bytes sent early as the stream's first bytes and still notices the end). After a ready answer the two directions differ:
+A client sends nothing more until the answer; a connection that ends before the answer cancels the dial (the node keeps up to 64 KiB of bytes sent early as the stream's first bytes and still notices the end; more than that ends the dial without an answer). After a ready answer the two directions differ:
 
 - **Node to program**: the member's bytes, raw. The member's FIN half-closes the socket's write side (the program reads EOF).
 - **Program to node**: frames of a 4-byte big-endian length followed by that many stream bytes (at most 1 MiB per frame). A zero-length frame is the program's FIN. After it the program keeps the socket open and sends nothing more; it closes the socket once it has read to EOF.

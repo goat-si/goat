@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -97,13 +98,21 @@ func (d *Daemon) controlServiceDial(ctx context.Context, c net.Conn, r *bufio.Re
 		for {
 			n, err := raw.Read(buf)
 			first.b = append(first.b, buf[:n]...)
-			if err != nil {
+			if err != nil && !dialing.Load() && errors.Is(err, os.ErrDeadlineExceeded) {
+				// The dial ended and interrupted this read (below): the socket is still the program's.
+				return
+			}
+			if err != nil || len(first.b) > maxEarly {
+				// A hangup, or more early bytes than the node keeps: nobody can take the stream.
 				first.err = err
+				if first.err == nil {
+					first.err = errDialAbort
+				}
 				close(hung)
 				cancel()
 				return
 			}
-			if !dialing.Load() || len(first.b) >= maxEarly {
+			if !dialing.Load() {
 				return
 			}
 		}
@@ -113,7 +122,15 @@ func (d *Daemon) controlServiceDial(ctx context.Context, c net.Conn, r *bufio.Re
 		tok = LoadEntitlementToken(d.st)
 	}
 	sec, used, winner, err := OpenServicePath(relay.WithEntitlement(dctx, tok), d.relays(), d.id, m, req.Name)
+	// The dial is over: stop the reader now (a read still waiting is interrupted), so the bytes it kept go to the frame
+	// reader at once and it does not wait for one more byte.
 	dialing.Store(false)
+	_ = raw.SetReadDeadline(time.Unix(1, 0))
+	<-first.ready
+	if raw.SetReadDeadline(time.Time{}) != nil && err == nil {
+		sec.Close(wire.CodeNormal)
+		return
+	}
 	if err == nil {
 		select {
 		case <-hung:
@@ -244,9 +261,9 @@ func dialErr(err error, m mesh.Member, service string) error {
 	return fmt.Errorf("%s @%s: %w", m.Name, service, err)
 }
 
-// handoff yields what the reader started during the dial got: its bytes, then its error (io.EOF when the socket
-// ended), or io.EOF so MultiReader moves on to the socket when it stopped without one. Only the frame reader reads it,
-// from one goroutine; b and err are written before ready closes.
+// handoff yields what the reader that ran during the dial got: its bytes, then its error (io.EOF when the socket
+// ended), or io.EOF so MultiReader moves on to the socket when it stopped without one. It has stopped before the
+// stream starts; b and err are written before ready closes.
 type handoff struct {
 	ready chan struct{}
 	b     []byte

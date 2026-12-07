@@ -552,3 +552,78 @@ func TestServiceDialEndsAfterBothFinsWithAFullSocket(t *testing.T) {
 		})
 	}
 }
+
+// slowRelay puts a front before rs that holds every client dial for d, so bytes can be sent while a dial runs.
+func slowRelay(t *testing.T, rs *relaytest.Server, d time.Duration) string {
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/v1/client/") {
+			// discipline-allow: test-fixed-sleep the front delays the dial on purpose; nothing waits on its length
+			time.Sleep(d)
+		}
+		rs.Handler().ServeHTTP(w, r)
+	}))
+	t.Cleanup(front.Close)
+	return front.URL
+}
+
+// Bytes sent while the dial runs reach the member as soon as the stream starts, with nothing more sent after them;
+// more than the node keeps ends the dial without an answer.
+func TestServiceDialHandsOverBytesSentDuringTheDial(t *testing.T) {
+	for _, overflow := range []bool{false, true} {
+		name := "kept"
+		if overflow {
+			name = "overflow"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			rs := relaytest.New()
+			defer rs.Close()
+			a := founder(t, ctx, rs, "a", nil)
+			b := joiner(t, ctx, rs, a.invite(t, time.Minute), "b")
+			key := newKey(t)
+			p := newProgram(t, "goat2", key)
+			p.serve()
+			register(t, a, "goat2", p.port(), key)
+			am := memberNamed(t, b, "a")
+			var st Status
+			if err := Call(b.st, Request{Op: "relays", Relays: []string{slowRelay(t, rs, 500*time.Millisecond)}}, &st); err != nil {
+				t.Fatal(err)
+			}
+			c, err := net.Dial("unix", SocketPath(b.st))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			if _, err := c.Write([]byte(dialLine(am, "goat2"))); err != nil {
+				t.Fatal(err)
+			}
+			// discipline-allow: test-fixed-sleep separates the early bytes from the request line inside the 500 ms dial
+			time.Sleep(100 * time.Millisecond)
+			early := frame([]byte("early"))
+			if overflow {
+				early = frame(make([]byte, maxEarly+1))
+			}
+			if _, err := c.Write(early); err != nil {
+				t.Fatal(err)
+			}
+			c.SetReadDeadline(time.Now().Add(10 * time.Second))
+			r := bufio.NewReader(c)
+			ans, err := r.ReadBytes('\n')
+			if overflow {
+				if err == nil {
+					t.Fatalf("answered %q to a program that sent more than the node keeps", ans)
+				}
+				waitFor(t, 5*time.Second, "the overflowing dial kept its slot", func() bool { return len(b.d.dialSlots) == 0 })
+				return
+			}
+			if err != nil || !strings.Contains(string(ans), "\"ready\"") {
+				t.Fatalf("answer %q: %v", ans, err)
+			}
+			got := make([]byte, 5)
+			if _, err := io.ReadFull(r, got); err != nil || string(got) != "early" {
+				t.Fatalf("echo %q: %v (the early bytes waited for more)", got, err)
+			}
+		})
+	}
+}

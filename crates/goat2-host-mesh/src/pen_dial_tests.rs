@@ -361,44 +361,73 @@ fn the_pipes_relay_override_keeps_the_pipe() {
 }
 
 #[tokio::test]
-async fn every_byte_reported_written_is_on_the_socket_without_a_flush() {
+async fn a_cancelled_write_takes_nothing_and_written_bytes_arrive_without_a_flush() {
     use futures_util::FutureExt as _;
-    let (near, far) = UnixStream::pair().unwrap();
+    let (near, mut far) = UnixStream::pair().unwrap();
     let mut s = super::uds::UdsStream::from_socket(near);
-    let chunk = vec![5u8; 100_000];
-    let mut accepted = 0usize;
-    // Writes until the socket is full (a write stays pending), with nobody reading the other end.
-    loop {
+    // Writes until the stream holds all it may (a write stays pending); the writer task does not run in between.
+    let mut sent = Vec::new();
+    for i in 0u8.. {
+        let chunk = vec![i; 50_000];
         match s.write(&chunk).now_or_never() {
-            Some(Ok(n)) => accepted += n,
+            Some(Ok(n)) => sent.extend_from_slice(&chunk[..n]),
             Some(Err(e)) => panic!("{e}"),
+            // This write is cancelled: none of its bytes may reach the node.
             None => break,
         }
     }
-    assert!(accepted > 0);
-    // The far end as a plain non-blocking socket: everything already on it, then WouldBlock.
-    let mut far = far.into_std().unwrap();
+    assert!(!sent.is_empty());
+    // No flush: the stream's writer task delivers every reported byte, in whole frames, and nothing else.
     let mut got = Vec::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        match std::io::Read::read(&mut far, &mut buf) {
-            Ok(0) => break,
-            Ok(n) => got.extend_from_slice(&buf[..n]),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-            Err(e) => panic!("{e}"),
+    let mut buf = vec![0u8; 1 << 16];
+    let mut payload = Vec::new();
+    while payload.len() < sent.len() {
+        let n = tokio::time::timeout(Duration::from_secs(10), far.read(&mut buf))
+            .await
+            .expect("written bytes never arrived")
+            .unwrap();
+        assert!(n > 0);
+        got.extend_from_slice(&buf[..n]);
+        payload.clear();
+        let mut i = 0;
+        while i + 4 <= got.len() {
+            let len = u32::from_be_bytes(got[i..i + 4].try_into().unwrap()) as usize;
+            let have = len.min(got.len() - i - 4);
+            payload.extend_from_slice(&got[i + 4..i + 4 + have]);
+            i += 4 + have;
         }
     }
-    // The frames on the socket carry exactly the bytes the writes reported (the last frame may still be short).
-    let (mut payload, mut i) = (0usize, 0usize);
-    while i + 4 <= got.len() {
-        let len = u32::from_be_bytes(got[i..i + 4].try_into().unwrap()) as usize;
-        let have = len.min(got.len() - i - 4);
-        payload += have;
-        i += 4 + have;
+    assert_eq!(payload, sent);
+}
+
+#[tokio::test]
+async fn a_short_write_can_be_followed_by_shutdown_at_once() {
+    let (near, mut far) = UnixStream::pair().unwrap();
+    let mut s = super::uds::UdsStream::from_socket(near);
+    let big: Vec<u8> = (0..1_000_000u32).map(|i| (i % 249) as u8).collect();
+    let n = s.write(&big).await.unwrap();
+    assert!(n > 0 && n < big.len(), "a write takes at most one frame");
+    s.shutdown().await.unwrap();
+    let mut got = Vec::new();
+    let mut buf = vec![0u8; 1 << 16];
+    loop {
+        let k = tokio::time::timeout(Duration::from_secs(10), far.read(&mut buf))
+            .await
+            .expect("no FIN frame")
+            .unwrap();
+        assert!(k > 0, "the socket ended: a FIN frame never came");
+        got.extend_from_slice(&buf[..k]);
+        if got.len() >= 4 + n + 4 {
+            break;
+        }
     }
+    let len = u32::from_be_bytes(got[..4].try_into().unwrap()) as usize;
+    assert_eq!(len, n);
+    assert_eq!(&got[4..4 + n], &big[..n]);
     assert_eq!(
-        payload, accepted,
-        "bytes reported written are not on the socket"
+        &got[4 + n..],
+        &[0, 0, 0, 0],
+        "the FIN frame follows the short write"
     );
 }
 

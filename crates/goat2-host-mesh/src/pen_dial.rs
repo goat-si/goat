@@ -50,7 +50,7 @@ pub enum PenOpenError {
 pub enum PenServiceStream {
     #[cfg(unix)]
     Uds(UdsStream),
-    Pipe(ServiceStream),
+    Pipe(Box<ServiceStream>),
 }
 
 impl PenServiceStream {
@@ -143,17 +143,19 @@ pub async fn open_pen_service(
     service: &str,
 ) -> Result<PenServiceStream, PenOpenError> {
     #[cfg(unix)]
-    let var = |k: &str| std::env::var(k).ok();
-    if !uds_dial_off(var) && !relays_pinned(node.channel, var) {
-        match uds::try_open(node, target, service, uds::Limits::default()).await {
-            uds::Outcome::Open(s) => return Ok(PenServiceStream::Uds(s)),
-            uds::Outcome::Failed(e) => return Err(e),
-            uds::Outcome::Fallback => {}
+    {
+        let var = |k: &str| std::env::var(k).ok();
+        if !uds_dial_off(var) && !relays_pinned(node.channel, var) {
+            match uds::try_open(node, target, service, uds::Limits::default()).await {
+                uds::Outcome::Open(s) => return Ok(PenServiceStream::Uds(s)),
+                uds::Outcome::Failed(e) => return Err(e),
+                uds::Outcome::Fallback => {}
+            }
         }
     }
-    Ok(PenServiceStream::Pipe(
+    Ok(PenServiceStream::Pipe(Box::new(
         open_service(node, binary, target, service).await?,
-    ))
+    )))
 }
 
 #[cfg(unix)]
@@ -166,8 +168,12 @@ pub(crate) mod uds {
         PathWatch, PenNode, READY_DEADLINE, ServiceTarget, decode_key32, parse_path_line,
         valid_service_name,
     };
+    use std::sync::{Arc, Mutex};
+
     use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader, ReadBuf};
     use tokio::net::UnixStream;
+    use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+    use tokio::sync::{Notify, oneshot};
 
     use super::PenOpenError;
 
@@ -325,31 +331,64 @@ pub(crate) mod uds {
         }
     }
 
-    /// A stream the node carries on its control connection. Writes go straight to the socket: a frame header, then
-    /// the caller's bytes, so every byte reported written is on the socket (nothing waits in a buffer for a flush). A
-    /// frame may span several writes; the node reads frames as they arrive.
-    pub struct UdsStream {
-        io: BufReader<UnixStream>,
-        /// The frame header being sent: hdr[hdr_sent..hdr_len] still has to go out.
-        hdr: [u8; 4],
-        hdr_len: usize,
-        hdr_sent: usize,
-        /// Stream bytes the current frame still declares.
-        left: usize,
-        /// The FIN frame was started: nothing more may be written.
+    /// Bytes a stream may hold queued for its writer task (frames included). A write past it waits for the socket.
+    pub(crate) const MAX_QUEUED: usize = 256 << 10;
+
+    /// What a stream and its writer task share.
+    #[derive(Default)]
+    struct Queue {
+        /// Whole frames not yet taken by the writer task.
+        bytes: Vec<u8>,
+        /// Bytes the writer task took and has not finished writing.
+        inflight: usize,
+        /// The FIN frame was queued: nothing more may be written.
         fin: bool,
+        /// The socket failed: every later write, flush and shutdown fails with this kind.
+        failed: Option<std::io::ErrorKind>,
+        /// The stream's task waiting for room, or for the queue to empty (writes are &mut self: one at a time).
+        waiter: Option<std::task::Waker>,
+    }
+
+    struct Shared {
+        queue: Mutex<Queue>,
+        work: Notify,
+    }
+
+    impl Shared {
+        fn lock(&self) -> std::sync::MutexGuard<'_, Queue> {
+            self.queue.lock().unwrap_or_else(|p| p.into_inner())
+        }
+    }
+
+    /// A stream the node carries on its control connection. A write either queues whole frames (a 4-byte length and
+    /// the bytes) and reports exactly those bytes, or takes nothing and waits: a cancelled or short write never leaves
+    /// half a frame, and a shutdown can always follow. The stream's own writer task drains the queue to the socket, so
+    /// nothing waits for a flush. Dropping the stream ends that task at once; the socket closes without the FIN frame,
+    /// which the node takes for a dropped stream.
+    pub struct UdsStream {
+        prefix: Vec<u8>,
+        read: OwnedReadHalf,
+        shared: Arc<Shared>,
+        _gone: oneshot::Sender<()>,
         path: PathWatch,
     }
 
     impl UdsStream {
         fn new(io: BufReader<UnixStream>, path: PathWatch) -> UdsStream {
+            // Bytes the answer read buffered past its line are the stream's first bytes.
+            let prefix = io.buffer().to_vec();
+            let (read, write) = io.into_inner().into_split();
+            let shared = Arc::new(Shared {
+                queue: Mutex::new(Queue::default()),
+                work: Notify::new(),
+            });
+            let (gone_tx, gone) = oneshot::channel();
+            tokio::spawn(drain(write, shared.clone(), gone));
             UdsStream {
-                io,
-                hdr: [0; 4],
-                hdr_len: 0,
-                hdr_sent: 0,
-                left: 0,
-                fin: false,
+                prefix,
+                read,
+                shared,
+                _gone: gone_tx,
                 path,
             }
         }
@@ -365,24 +404,54 @@ pub(crate) mod uds {
             self.path.clone()
         }
 
-        fn start_header(&mut self, len: usize) {
-            self.hdr = (len as u32).to_be_bytes();
-            self.hdr_len = 4;
-            self.hdr_sent = 0;
-        }
-
-        fn poll_header(&mut self, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            while self.hdr_sent < self.hdr_len {
-                let n = std::task::ready!(
-                    Pin::new(self.io.get_mut())
-                        .poll_write(cx, &self.hdr[self.hdr_sent..self.hdr_len])
-                )?;
-                if n == 0 {
-                    return Poll::Ready(Err(std::io::ErrorKind::WriteZero.into()));
-                }
-                self.hdr_sent += n;
+        /// Ready once everything queued is on the socket.
+        fn poll_empty(&self, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            let mut q = self.shared.lock();
+            if let Some(kind) = q.failed {
+                return Poll::Ready(Err(kind.into()));
             }
-            Poll::Ready(Ok(()))
+            if q.bytes.is_empty() && q.inflight == 0 {
+                return Poll::Ready(Ok(()));
+            }
+            q.waiter = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+
+    /// The writer task: takes whatever is queued and writes it, until the stream is dropped or the socket fails.
+    async fn drain(
+        mut write: OwnedWriteHalf,
+        shared: Arc<Shared>,
+        mut gone: oneshot::Receiver<()>,
+    ) {
+        loop {
+            let chunk = {
+                let mut q = shared.lock();
+                let chunk = std::mem::take(&mut q.bytes);
+                q.inflight = chunk.len();
+                chunk
+            };
+            if chunk.is_empty() {
+                tokio::select! {
+                    () = shared.work.notified() => continue,
+                    _ = &mut gone => return,
+                }
+            }
+            let result = tokio::select! {
+                r = write.write_all(&chunk) => r,
+                _ = &mut gone => return,
+            };
+            let mut q = shared.lock();
+            q.inflight = 0;
+            if let Err(e) = &result {
+                q.failed = Some(e.kind());
+            }
+            if let Some(w) = q.waiter.take() {
+                w.wake();
+            }
+            if result.is_err() {
+                return;
+            }
         }
     }
 
@@ -392,7 +461,13 @@ pub(crate) mod uds {
             cx: &mut Context<'_>,
             buf: &mut ReadBuf<'_>,
         ) -> Poll<std::io::Result<()>> {
-            Pin::new(&mut self.io).poll_read(cx, buf)
+            if !self.prefix.is_empty() {
+                let n = self.prefix.len().min(buf.remaining());
+                buf.put_slice(&self.prefix[..n]);
+                self.prefix.drain(..n);
+                return Poll::Ready(Ok(()));
+            }
+            Pin::new(&mut self.read).poll_read(cx, buf)
         }
     }
 
@@ -402,52 +477,46 @@ pub(crate) mod uds {
             cx: &mut Context<'_>,
             data: &[u8],
         ) -> Poll<std::io::Result<usize>> {
-            let this = self.get_mut();
-            if this.fin {
+            let mut q = self.shared.lock();
+            if let Some(kind) = q.failed {
+                return Poll::Ready(Err(kind.into()));
+            }
+            if q.fin {
                 return Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
             }
             if data.is_empty() {
                 return Poll::Ready(Ok(0));
             }
-            if this.left == 0 {
-                let n = data.len().min(MAX_FRAME);
-                this.start_header(n);
-                this.left = n;
+            let room = MAX_QUEUED.saturating_sub(q.bytes.len() + q.inflight);
+            if room <= 4 {
+                q.waiter = Some(cx.waker().clone());
+                return Poll::Pending;
             }
-            std::task::ready!(this.poll_header(cx))?;
-            let n = data.len().min(this.left);
-            let k = std::task::ready!(Pin::new(this.io.get_mut()).poll_write(cx, &data[..n]))?;
-            if k == 0 {
-                return Poll::Ready(Err(std::io::ErrorKind::WriteZero.into()));
-            }
-            this.left -= k;
-            Poll::Ready(Ok(k))
+            let n = data.len().min(MAX_FRAME).min(room - 4);
+            q.bytes.extend_from_slice(&(n as u32).to_be_bytes());
+            q.bytes.extend_from_slice(&data[..n]);
+            drop(q);
+            self.shared.work.notify_one();
+            Poll::Ready(Ok(n))
         }
 
         fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            let this = self.get_mut();
-            std::task::ready!(this.poll_header(cx))?;
-            Pin::new(this.io.get_mut()).poll_flush(cx)
+            self.poll_empty(cx)
         }
 
-        /// Sends the FIN frame: the member gets this side's end, and the node still delivers what the member sends. The
-        /// socket itself stays open (a socket end means the stream was dropped); dropping the stream closes it.
+        /// Queues the FIN frame and waits until it is on the socket: the member gets this side's end, and the node still
+        /// delivers what the member sends. The socket itself stays open (its end means the stream was dropped).
         fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            let this = self.get_mut();
-            std::task::ready!(this.poll_header(cx))?;
-            if !this.fin {
-                if this.left > 0 {
-                    // A write that declared more bytes than it sent was abandoned: no FIN can follow it.
-                    return Poll::Ready(Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "a frame is unfinished",
-                    )));
+            {
+                let mut q = self.shared.lock();
+                if !q.fin && q.failed.is_none() {
+                    q.fin = true;
+                    q.bytes.extend_from_slice(&0u32.to_be_bytes());
+                    drop(q);
+                    self.shared.work.notify_one();
                 }
-                this.fin = true;
-                this.start_header(0);
             }
-            std::task::ready!(this.poll_header(cx))?;
-            Pin::new(this.io.get_mut()).poll_flush(cx)
+            self.poll_empty(cx)
         }
     }
 }

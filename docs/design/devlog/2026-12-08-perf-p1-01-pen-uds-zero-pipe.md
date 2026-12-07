@@ -37,6 +37,20 @@ process per stream, with zero regression (owner: "절대 회귀는 안된다").
   switch GOAT2_PEN_UDS_DIAL=0 (pipe for every stream). Test the_kill_switch_turns_service_dial_off.
 - P2 a cut-off answer now fails closed (no pipe); P2 the dial-time reader keeps watching for a hangup after early bytes.
 
+## Code review round 2 (Terra xhigh, last round) and fixes
+- P1 Windows build: the cfg(unix) attribute covered only one statement of the socket branch; the whole branch is now one
+  cfg(unix) block (every uds item is cfg(unix); checked by reading, no Windows target installed here).
+- P1 framing under short or cancelled writes: UdsStream now owns a writer task with a 256 KiB queue of whole frames. A
+  write queues whole frames and reports exactly those bytes, or takes nothing and waits; the task drains the queue
+  without a flush; shutdown always follows; drop ends the task at once (socket end without FIN = abort). Tests
+  a_cancelled_write_takes_nothing_and_written_bytes_arrive_without_a_flush, a_short_write_can_be_followed_by_shutdown_at_once.
+- P2 early bytes: when the dial ends the node interrupts the dial-time read (read deadline) and hands its bytes over at
+  once; more than 64 KiB early ends the dial without an answer. TestServiceDialHandsOverBytesSentDuringTheDial failed
+  on 4d4027bd90f (early bytes waited for more, 10 s timeout) and passes now.
+- P2 fix-forward, not changed: a socket that ends before any answer byte still falls back to the pipe. The node ends a
+  session it opened when its control connection ends (abort, or the daemon died with it), so the pipe never runs next
+  to a live session from the same open; at worst the member's program sees one short delivery that closes at once.
+
 ## Known difference
 A daemon restart ends the streams it carries (pipes outlived it). Inbound streams already ended there; links reconnect
 after 125-250 ms, through the pipe while the daemon is down. Accepted by the coordinator (option A) with the kill switch
