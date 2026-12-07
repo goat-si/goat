@@ -22,3 +22,5 @@ Finish routing, generated contracts, live host and screen verification, screensh
 
 ## Review follow-up
 The lead reported approval with two P2s. The Code tab now gates the read on the host advertising `pull_request_viewed_files`; the old-host browser test failed before the fix and passes after it. GitHub read validation now uses the vendored query and state mapper directly through the credential-bound GraphQL service so null connections and invalid continuation cursors fail closed; a fake-transport regression failed before the fix and passes after it. The five-page limit stays unchanged.
+
+The workspace typecheck found the advertised read missing from the `PrActionMethod` type union; the follow-up adds it.
