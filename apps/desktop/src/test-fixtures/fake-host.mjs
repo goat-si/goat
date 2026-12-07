@@ -46,6 +46,7 @@
 //   FAKE_HOST_IDENTITY        identity written to an app-owned host.json instead of the real one
 //   FAKE_HOST_STOP_IDLE_LOG   append a line for every stop-if-idle request
 //   FAKE_HOST_LIFECYCLE_LOG   append a line for every lifecycle status request
+//   FAKE_HOST_ENV_LOG         write the allocator variables this host received (JSON) to this file
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -61,6 +62,10 @@ const record = (role, pid) => {
   if (process.env.FAKE_HOST_PIDS) appendFileSync(process.env.FAKE_HOST_PIDS, `${role} ${pid}\n`);
 };
 record("host", process.pid);
+if (process.env.FAKE_HOST_ENV_LOG) {
+  const names = ["MallocSpaceEfficient", "MallocNanoZone", "GOAT2_HOST_MALLOC_ENV"];
+  writeFileSync(process.env.FAKE_HOST_ENV_LOG, JSON.stringify(Object.fromEntries(names.map((n) => [n, process.env[n] ?? null]))));
+}
 if (modes.has("exit-now")) process.exit(3);
 if (modes.has("already-running")) {
   const holder = Number(process.env.FAKE_HOST_HOLDER_PID ?? 0);

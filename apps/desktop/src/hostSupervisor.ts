@@ -121,6 +121,11 @@ export interface HostSupervisorOptions {
   readonly command: string;
   readonly args?: ReadonlyArray<string>;
   readonly env: NodeJS.ProcessEnv;
+  /**
+   * Adds host-only variables to the copy of env each spawn gets (macOS allocator settings,
+   * backend/hostMallocEnv.ts); env itself is shared with other launchers and stays as it is.
+   */
+  readonly prepareSpawnEnv?: (env: NodeJS.ProcessEnv) => void;
   readonly cwd?: string;
   /** The host's data dir: enables attach-or-spawn and the token from host.json. */
   readonly dataDir?: string;
@@ -914,13 +919,15 @@ export class HostSupervisor {
     this.#set({ phase: "starting", pid: null, announce: null, mode: "owned", token: null, owner: null, updateNeeded: false });
     let child: ChildProcess;
     try {
-      const spawnEnv = this.#opts.getPasskeyBridgeConnection
-        ? (() => {
-            const copy: NodeJS.ProcessEnv = { ...this.#opts.env };
-            applyPasskeyBridgeEnv(copy, this.#opts.getPasskeyBridgeConnection());
-            return copy;
-          })()
-        : this.#opts.env;
+      const spawnEnv =
+        this.#opts.getPasskeyBridgeConnection || this.#opts.prepareSpawnEnv
+          ? (() => {
+              const copy: NodeJS.ProcessEnv = { ...this.#opts.env };
+              this.#opts.prepareSpawnEnv?.(copy);
+              if (this.#opts.getPasskeyBridgeConnection) applyPasskeyBridgeEnv(copy, this.#opts.getPasskeyBridgeConnection());
+              return copy;
+            })()
+          : this.#opts.env;
       child = spawn(this.#opts.command, [...(this.#opts.args ?? [])], {
         cwd: this.#opts.cwd,
         env: spawnEnv,
