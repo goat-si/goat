@@ -21,6 +21,30 @@ use super::*;
 /// vanished (its machine gone, its thread deleted) never holds its launcher's own wake for good.
 const AWAITED_RESULT_MAX: Duration = COMPLETION_WAKE_DEADLINE;
 
+/// How often a watcher holding a run end checks the thread again without a new log line: what
+/// keeps the thread busy can end with none (an awaited launch deleted, its 24 h passing, a
+/// launcher that refused the wake).
+const HELD_RECHECK: Duration = if cfg!(test) {
+    Duration::from_millis(100)
+} else {
+    Duration::from_secs(60)
+};
+
+/// How long a watcher of `thread_id` waits for its next log line before it checks a held run end.
+pub(super) fn recheck_after(host: &Host, thread_id: &ThreadId) -> Duration {
+    if host
+        .inner
+        .remote_dispatch
+        .completion_gate(thread_id)
+        .held
+        .is_some()
+    {
+        HELD_RECHECK
+    } else {
+        COMPLETION_WAKE_DEADLINE
+    }
+}
+
 /// One watched thread's held run end and last self-reported run, kept with the dispatch state so
 /// a restart neither sends a wake it held nor drops the one still owed.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -63,16 +87,17 @@ pub(super) enum RunEndDecision {
     Settled,
 }
 
-/// The rule, free of state: only a completed run end may wait or be settled by a report.
+/// The rule, free of state: a run that delivered its own terminal report is settled whatever its
+/// outcome (one terminal delivery per run); otherwise only a completed run end may wait.
 pub(super) fn decide_run_end(
     outcome: &RunOutcome,
     reported_terminal: bool,
     busy: bool,
 ) -> RunEndDecision {
-    if *outcome != RunOutcome::Completed {
-        RunEndDecision::Deliver
-    } else if reported_terminal {
+    if reported_terminal {
         RunEndDecision::Settled
+    } else if *outcome != RunOutcome::Completed {
+        RunEndDecision::Deliver
     } else if busy {
         RunEndDecision::Hold
     } else {
@@ -212,23 +237,56 @@ pub(super) fn thread_busy(host: &Host, thread_id: &ThreadId) -> bool {
         || host.inner.remote_dispatch.awaits_results(host, thread_id)
 }
 
-/// Whether a run of `thread_id` started after log position `seq`: a run end there was not the
-/// thread's last word, whatever the thread's state is by the time a watcher reads it.
-async fn later_run_started(host: &Host, thread_id: &ThreadId, seq: u64) -> bool {
+/// Whether the thread was busy at the run end at log position `seq`, judged from the log as it
+/// stood then. None when that run end is the end of the log: the thread's current state is then
+/// the state at that run end. A watcher behind the log (lag, a catch-up after a restart) must not
+/// judge an older run end by what happened after it:
+/// - it is busy if a child it started was still unreported, or its goal was active;
+/// - it went straight on (GOAT 1 `wentOn`, `apps/server/src/mcp/launchWatch.ts:420-436` @
+///   98ff572b9c) when the next run carries an input accepted before this run ended.
+///
+/// A run started by a message that arrived after the thread went idle does not make the earlier
+/// run end intermediate.
+async fn busy_in_log(host: &Host, thread_id: &ThreadId, seq: u64) -> Option<bool> {
     if host.inner.store.last_seq(thread_id).unwrap_or(0) <= seq {
-        return false;
+        return None;
     }
     let store = host.inner.store.clone();
     let tid = thread_id.clone();
-    tokio::task::spawn_blocking(move || store.read_after(&tid, seq))
+    let lines = tokio::task::spawn_blocking(move || store.read_after(&tid, 0))
         .await
         .ok()
-        .and_then(Result::ok)
-        .is_some_and(|lines| {
-            lines
-                .iter()
-                .any(|line| matches!(line.event, LogEvent::RunStarted(_)))
-        })
+        .and_then(Result::ok)?;
+    let mut children: HashSet<ThreadId> = HashSet::new();
+    let mut goal_active = false;
+    let mut accepted: HashSet<goat2_contracts::InputId> = HashSet::new();
+    for line in &lines {
+        if line.seq < seq {
+            match &line.event {
+                LogEvent::ChildStarted(started) => {
+                    children.insert(started.child_thread_id.clone());
+                }
+                LogEvent::ChildReported(reported) => {
+                    children.remove(&reported.child_thread_id);
+                }
+                LogEvent::GoalUpdated(update) => {
+                    goal_active = update.goal.as_ref().is_some_and(|goal| {
+                        goal.status == goat2_contracts::ProviderGoalStatus::Active
+                    });
+                }
+                LogEvent::InputAccepted(input) => {
+                    accepted.insert(input.input_id.clone());
+                }
+                _ => {}
+            }
+        } else if line.seq > seq
+            && let LogEvent::RunStarted(next) = &line.event
+        {
+            let went_on = next.input_ids.iter().any(|id| accepted.contains(id));
+            return Some(went_on || !children.is_empty() || goal_active);
+        }
+    }
+    Some(!children.is_empty() || goal_active)
 }
 
 /// Decides `finished` (at log position `seq`) for the watcher of `thread_id` and keeps the held
@@ -243,7 +301,10 @@ pub(super) async fn gate_run_end(
     let reported = gate.reported_run.as_ref() == Some(&finished.run_id);
     let busy = finished.outcome == RunOutcome::Completed
         && !reported
-        && (later_run_started(host, thread_id, seq).await || thread_busy(host, thread_id));
+        && match busy_in_log(host, thread_id, seq).await {
+            Some(busy) => busy || host.inner.remote_dispatch.awaits_results(host, thread_id),
+            None => thread_busy(host, thread_id),
+        };
     let decision = decide_run_end(&finished.outcome, reported, busy);
     let held = (decision == RunEndDecision::Hold).then(|| finished.clone());
     if held.is_some() || gate.held.is_some() {
@@ -274,22 +335,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_completed_run_end_waits_or_is_settled_by_a_report() {
+    fn a_reported_run_is_settled_and_only_a_completed_run_end_waits() {
         use RunEndDecision::*;
         let completed = RunOutcome::Completed;
         assert_eq!(decide_run_end(&completed, false, false), Deliver);
         assert_eq!(decide_run_end(&completed, false, true), Hold);
-        assert_eq!(decide_run_end(&completed, true, true), Settled);
-        assert_eq!(decide_run_end(&completed, true, false), Settled);
         for outcome in [
             RunOutcome::Failed,
             RunOutcome::Interrupted,
             RunOutcome::KnownUnknown,
         ] {
-            for reported in [false, true] {
-                for busy in [false, true] {
-                    assert_eq!(decide_run_end(&outcome, reported, busy), Deliver);
-                }
+            for busy in [false, true] {
+                assert_eq!(decide_run_end(&outcome, false, busy), Deliver);
+            }
+        }
+        for outcome in [
+            completed,
+            RunOutcome::Failed,
+            RunOutcome::Interrupted,
+            RunOutcome::KnownUnknown,
+        ] {
+            for busy in [false, true] {
+                assert_eq!(decide_run_end(&outcome, true, busy), Settled);
             }
         }
     }
@@ -462,29 +529,32 @@ mod restart_tests {
             .and_then(|binding| binding.completion_seq)
     }
 
+    fn bind(host: &Host, launcher: &ThreadId, lane: &ThreadId) {
+        let mut state = host.inner.remote_dispatch.state.lock().unwrap();
+        state.persisted.local_launches.insert(
+            lane.to_string(),
+            LocalLaunchBinding {
+                thread_id: lane.clone(),
+                launcher_thread_id: launcher.clone(),
+                correlation_id: CORRELATION.into(),
+                notify_on_completion: true,
+                report_delivery: ReportDeliveryMode::Wake,
+                next_report_seq: 0,
+                report_receipts: Default::default(),
+                created_at: crate::util::now_rfc3339(),
+                completion_seq: None,
+            },
+        );
+        host.inner.remote_dispatch.persist_locked(&state.persisted);
+    }
+
     #[tokio::test]
-    async fn a_held_run_end_survives_a_restart_and_wakes_once_when_the_goal_ends() {
+    async fn a_held_run_end_survives_a_host_restart_and_wakes_once_when_the_goal_ends() {
         let dir = tempfile::tempdir().unwrap();
         let host = open_host(&dir).await;
         let launcher = thread(&host, &dir, "launcher");
         let lane = thread(&host, &dir, "lane");
-        {
-            let mut state = host.inner.remote_dispatch.state.lock().unwrap();
-            state.persisted.local_launches.insert(
-                lane.to_string(),
-                LocalLaunchBinding {
-                    thread_id: lane.clone(),
-                    launcher_thread_id: launcher.clone(),
-                    correlation_id: CORRELATION.into(),
-                    notify_on_completion: true,
-                    report_delivery: ReportDeliveryMode::Wake,
-                    next_report_seq: 0,
-                    report_receipts: Default::default(),
-                    created_at: crate::util::now_rfc3339(),
-                    completion_seq: None,
-                },
-            );
-        }
+        bind(&host, &launcher, &lane);
         spawn_local_completion_watcher(
             host.clone(),
             lane.clone(),
@@ -502,21 +572,19 @@ mod restart_tests {
         })
         .await;
 
-        // The host stops; the loop's next turn ends while nothing watches.
+        // The watchers stop and the loop's next turn ends while nothing watches; then the host
+        // stops and a new one opens the same data folder.
         host.inner.remote_dispatch.shutdown();
         let second = RunId::new("run-ow-2");
         run(&host, &lane, &second);
+        assert!(saved_seq(&host, &lane).is_some());
+        host.shutdown().await;
+        drop(host);
+        let host = open_host(&dir).await;
 
-        // Restored, the watcher catches up from the saved position: the goal is still active, so
-        // the newer run end replaces the held one and nothing is sent.
-        spawn_local_completion_watcher(
-            host.clone(),
-            lane.clone(),
-            launcher.clone(),
-            CORRELATION.into(),
-            saved_seq(&host, &lane),
-        );
-        until("second run end held", || {
+        // The restored watcher reads the saved state and catches up: the goal is still active,
+        // so the newer run end replaces the held one and nothing is sent.
+        until("second run end held after the restart", || {
             held_run(&host, &lane).as_ref() == Some(&second)
         })
         .await;
@@ -531,6 +599,54 @@ mod restart_tests {
         assert_eq!(
             completion_wakes(&host, &launcher),
             vec![format!("local-complete:{CORRELATION}:{second}")]
+        );
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_held_run_end_is_sent_when_what_it_waited_on_expires_without_a_log_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = open_host(&dir).await;
+        let launcher = thread(&host, &dir, "launcher");
+        let lane = thread(&host, &dir, "lane");
+        bind(&host, &launcher, &lane);
+        spawn_local_completion_watcher(
+            host.clone(),
+            lane.clone(),
+            launcher.clone(),
+            CORRELATION.into(),
+            None,
+        );
+        // The lane waits on a remote worker's result.
+        host.inner
+            .remote_dispatch
+            .await_result("corr-ow-worker", &lane, None);
+        let only = RunId::new("run-ow-only");
+        run(&host, &lane, &only);
+        until("run end held for the worker", || {
+            held_run(&host, &lane).as_ref() == Some(&only)
+        })
+        .await;
+        assert!(completion_wakes(&host, &launcher).is_empty());
+
+        // The worker's wait runs out (its machine gone): nothing is appended to the lane's log.
+        host.inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap()
+            .persisted
+            .awaited_results
+            .get_mut("corr-ow-worker")
+            .unwrap()
+            .since_ms = 0;
+        until("held run end sent by the recheck", || {
+            !completion_wakes(&host, &launcher).is_empty()
+        })
+        .await;
+        assert_eq!(
+            completion_wakes(&host, &launcher),
+            vec![format!("local-complete:{CORRELATION}:{only}")]
         );
         host.shutdown().await;
     }

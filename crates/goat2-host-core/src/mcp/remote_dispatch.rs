@@ -10538,7 +10538,7 @@ async fn handle_deliver_origin_report(
 mod completion_gate;
 use completion_gate::{
     AwaitedResult, CompletionGate, RunEndDecision, due_held_completion, gate_run_end,
-    is_terminal_report,
+    is_terminal_report, recheck_after,
 };
 
 fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding) {
@@ -10577,14 +10577,17 @@ fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding) {
                     _ => Vec::new(),
                 }
             } else {
-                match rx.recv().await {
-                    Ok(ThreadLive::Line(line)) => vec![Arc::unwrap_or_clone(line)],
-                    Ok(_) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                let wait = recheck_after(&watched_host, &watched_tid);
+                match tokio::time::timeout(wait, rx.recv()).await {
+                    // No line for a while: check a held run end below.
+                    Err(_) => Vec::new(),
+                    Ok(Ok(ThreadLive::Line(line))) => vec![Arc::unwrap_or_clone(line)],
+                    Ok(Ok(_)) => continue,
+                    Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
                         catch_up = true;
                         continue;
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => break,
                 }
             };
             for line in lines {
@@ -10904,14 +10907,17 @@ fn spawn_local_completion_watcher(
                     _ => Vec::new(),
                 }
             } else {
-                match rx.recv().await {
-                    Ok(ThreadLive::Line(line)) => vec![Arc::unwrap_or_clone(line)],
-                    Ok(_) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                let wait = recheck_after(&watched_host, &watched);
+                match tokio::time::timeout(wait, rx.recv()).await {
+                    // No line for a while: check a held run end below.
+                    Err(_) => Vec::new(),
+                    Ok(Ok(ThreadLive::Line(line))) => vec![Arc::unwrap_or_clone(line)],
+                    Ok(Ok(_)) => continue,
+                    Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
                         catch_up = true;
                         continue;
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => break,
                 }
             };
             for line in lines {
@@ -10999,6 +11005,8 @@ async fn deliver_local_run_completion(
         .was_local_run_wait_delivered(host, thread_id, &finished.run_id)
         .await
     {
+        // The launcher has this launch's result through its wait.
+        host.inner.remote_dispatch.settle_awaited(correlation_id);
         return true;
     }
     let status = match finished.outcome {
