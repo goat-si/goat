@@ -840,7 +840,7 @@ async fn start_inner(
                 current: host.inner.pen_links.clone(),
                 phones,
                 on_change: Some(Arc::new(move || sched_touch.touch())),
-                lan: Some(crate::pen_lan::LanParts {
+                lan: crate::pen_lan::LIVE.then(|| crate::pen_lan::LanParts {
                     switch: host.inner.lan.clone(),
                     settings: host.inner.settings.clone(),
                 }),

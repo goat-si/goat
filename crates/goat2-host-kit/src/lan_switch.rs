@@ -9,6 +9,10 @@ use std::time::{Duration, Instant};
 use goat2_contracts::LanConnectionsStatus;
 use tokio::sync::watch;
 
+/// Whether the host drives Pen's switch yet: the split-feature switch (docs/lanes/PART1.md), on with the web half
+/// (Settings › Machines switch, Add a machine lease, code-join discovery). goat2-host pen_lan::LIVE follows it.
+pub const HOST_DRIVES_SWITCH: bool = false;
+
 /// How long a lease holds without renewal: a crashed window cannot leave the listener open (rule 4 B).
 pub const LEASE_TTL: Duration = Duration::from_secs(10 * 60);
 

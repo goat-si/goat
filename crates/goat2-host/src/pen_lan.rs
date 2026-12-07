@@ -9,6 +9,17 @@ use goat2_host_kit::lan_switch::LanSwitch;
 use goat2_host_kit::settings::SettingsStore;
 use goat2_mesh::pen::{PenChannel, PenNode, Snapshot, set_direct};
 
+/// The split-feature switch (docs/lanes/PART1.md "Split features ship behind a switch"): the host drives Pen's switch
+/// only once the web half (Settings › Machines switch, Add a machine lease, code-join discovery) lands with it. Until
+/// then the host starts Pen with GOAT2_PEN_DIRECT=lan as before (Windows stays relay only in Pen itself), stores no
+/// advice and shows no switch.
+pub const LIVE: bool = goat2_host_kit::lan_switch::HOST_DRIVES_SWITCH;
+
+/// GOAT2_PEN_DIRECT for a Pen this host starts while the switch is not live: as before the switch existed.
+pub fn legacy_spawn_env(channel: PenChannel) -> (String, String) {
+    (channel.direct_env().to_owned(), "lan".to_owned())
+}
+
 /// How long to wait after a direct.set that failed (an older Pen without the op, a busy socket).
 const RETRY_AFTER_ERROR: Duration = Duration::from_secs(30);
 /// Wake at least this often to drop expired leases.
@@ -77,14 +88,14 @@ pub async fn reconcile(node: PenNode, lan: LanParts) {
         changes.borrow_and_update();
         let want = lan.switch.desired(setting, Instant::now());
         let mut wait = IDLE_WAKE;
-        if let (Some(want), Some(have)) = (want, lan.switch.direct()) {
-            if needs_set(want, &have) {
-                match set_direct(&node, want).await {
-                    Ok(state) => lan.switch.report(Some(state), None),
-                    Err(err) => {
-                        tracing::debug!(%err, want, "direct.set failed; retrying later");
-                        wait = RETRY_AFTER_ERROR;
-                    }
+        if let (Some(want), Some(have)) = (want, lan.switch.direct())
+            && needs_set(want, &have)
+        {
+            match set_direct(&node, want).await {
+                Ok(state) => lan.switch.report(Some(state), None),
+                Err(err) => {
+                    tracing::debug!(%err, want, "direct.set failed; retrying later");
+                    wait = RETRY_AFTER_ERROR;
                 }
             }
         }

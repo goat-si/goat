@@ -11494,6 +11494,10 @@ impl WsHost for Host {
     }
 
     fn lan_connections_status(&self) -> Option<goat2_contracts::LanConnectionsStatus> {
+        // Shown once the host drives Pen's switch (the split-feature switch, with the web half).
+        if !goat2_host_kit::lan_switch::HOST_DRIVES_SWITCH {
+            return None;
+        }
         let setting = self.inner.settings.get().lan_connections;
         Some(self.inner.lan.status(setting, std::time::Instant::now()))
     }

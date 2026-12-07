@@ -81,6 +81,12 @@ Every machine checked on 2026-12-07 had `goat2-pen` on `*:47021` and UDP `*:5353
 
 ### Slice 2: host, contracts, web, docs; the default flips
 
+Slice 2 lands in two pieces behind a switch (docs/lanes/PART1.md "Split features ship behind a switch"): **2a** (Pen
+default off and Windows relay only, the advice, the host's setting, migration and reconcile code, the host mDNS removal,
+docs) ships with the host switch off (`HOST_DRIVES_SWITCH = false`), so the host still starts Pen with `lan` on macOS and
+Linux and nothing changes for people there; Windows becomes relay only, as decided. **2b** (Settings › Machines switch,
+Add a machine lease, code-join discovery, the web tests) turns the switch on.
+
 - Pen: the migration advice `lanAdvice` (rule 5) with the relay latch set only for a still-configured slot under
   `relaysMu` and cleared or ignored while a deletion hold is on, decided and published under one lock; tests for an
   up/down pulse, up then hold before the decision, and a removed slot's late callback (slice 1 review r2).

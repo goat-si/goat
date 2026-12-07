@@ -229,9 +229,10 @@ pub fn spawn_managed(
             } else if supervisor.is_none()
                 && let Some(mut config) = supervisor_config(&data_dir)
             {
-                if let Some(lan) = &lan {
-                    config.extra_env.push(lan.spawn_env(node.channel));
-                }
+                config.extra_env.push(match &lan {
+                    Some(lan) => lan.spawn_env(node.channel),
+                    None => crate::pen_lan::legacy_spawn_env(node.channel),
+                });
                 tracing::info!(
                     dir = %node.dir.display(),
                     channel = ?node.channel,
