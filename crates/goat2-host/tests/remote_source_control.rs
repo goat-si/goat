@@ -350,6 +350,24 @@ async fn source_control_denies_worker_voter_and_phone_peers() {
             assert_eq!(res["ok"], false, "{label} {kind} must be denied: {res}");
         }
     }
+    // A full peer whose thread control was taken away may still read the status, but never start,
+    // cancel or end a sign-in there (the same trust as starting a thread there).
+    mesh.access.set_member_role("node-a", PeerRole::Peer);
+    mesh.access.deny_capability_for_test(
+        "node-a",
+        goat2_host::ws::peer::PeerCapability::ControlThreads,
+    );
+    let read = command(&mut ws, "nc-status", app("nc-st", "status", None)).await;
+    assert_eq!(read["ok"], true, "{read}");
+    for action in ["start", "cancel", "signOut"] {
+        let res = command(
+            &mut ws,
+            &format!("nc-{action}"),
+            app(&format!("nc-k-{action}"), action, Some("github.com")),
+        )
+        .await;
+        assert_eq!(res["ok"], false, "{action} without thread control: {res}");
+    }
     // Nothing started on Mac B.
     let own = goat2_host::api::WsHost::command(
         &mesh.b.host,
