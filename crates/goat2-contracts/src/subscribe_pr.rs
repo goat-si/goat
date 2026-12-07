@@ -1,7 +1,7 @@
 //! Closed deserializers for PR read frames.
 use super::*;
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // reason: the closed frame decoder returns the frame fields as one tuple, like the sibling decoders
 pub(super) fn closed_pr_workflow_runs<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<
@@ -51,7 +51,7 @@ pub(super) fn closed_pr_workflow_runs<'de, D: serde::Deserializer<'de>>(
 }
 
 // discipline-allow: suppression-reason The closed frame deserializer returns the variant fields as a tuple.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // reason: the closed frame decoder returns the frame fields as one tuple, like the sibling decoders
 pub(super) fn closed_pr_check_log<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<
@@ -103,7 +103,7 @@ pub(super) fn closed_pr_check_log<'de, D: serde::Deserializer<'de>>(
         r.machine,
     ))
 }
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // reason: the closed frame decoder returns the frame fields as one tuple, like the sibling decoders
 pub(super) fn closed_pr_timeline<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<
@@ -152,7 +152,7 @@ pub(super) fn closed_pr_timeline<'de, D: serde::Deserializer<'de>>(
         r.machine,
     ))
 }
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // reason: the closed frame decoder returns the frame fields as one tuple, like the sibling decoders
 pub(super) fn closed_pr_diff<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<
@@ -239,7 +239,7 @@ pub(super) fn closed_pr_diff<'de, D: serde::Deserializer<'de>>(
         r.machine,
     ))
 }
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // reason: the closed frame decoder returns the frame fields as one tuple, like the sibling decoders
 pub(super) fn closed_pr_diff_file_contents<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<
@@ -311,7 +311,7 @@ pub(super) fn closed_pr_diff_file_contents<'de, D: serde::Deserializer<'de>>(
         r.machine,
     ))
 }
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // reason: the closed frame decoder returns the frame fields as one tuple, like the sibling decoders
 pub(super) fn closed_pr_linked_threads<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<
