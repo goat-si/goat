@@ -52,6 +52,7 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::PullRequestReplyThread { machine, .. }
         | ClientFrame::PullRequestSetThreadResolution { machine, .. }
         | ClientFrame::PullRequestSetReaction { machine, .. }
+        | ClientFrame::PullRequestSetFileViewed { machine, .. }
         | ClientFrame::PullRequestRequestReviewers { machine, .. }
         | ClientFrame::PullRequestSetLabels { machine, .. }
         | ClientFrame::PullRequestCapabilities { machine, .. }
@@ -103,6 +104,7 @@ pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::PullRequestReplyThread { .. }
             | ClientFrame::PullRequestSetThreadResolution { .. }
             | ClientFrame::PullRequestSetReaction { .. }
+            | ClientFrame::PullRequestSetFileViewed { .. }
             | ClientFrame::PullRequestRequestReviewers { .. }
             | ClientFrame::PullRequestSetLabels { .. }
             | ClientFrame::GitPull { .. }
@@ -136,6 +138,7 @@ pub fn is_forge_write_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::PullRequestReplyThread { .. }
             | ClientFrame::PullRequestSetThreadResolution { .. }
             | ClientFrame::PullRequestSetReaction { .. }
+            | ClientFrame::PullRequestSetFileViewed { .. }
             | ClientFrame::PullRequestRequestReviewers { .. }
             | ClientFrame::PullRequestSetLabels { .. }
     )

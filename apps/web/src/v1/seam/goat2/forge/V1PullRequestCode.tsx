@@ -6,6 +6,8 @@ import type { PullRequestActivity, PullRequestDiffResult, PullRequestRef } from 
 import { Button } from "../../../components/ui/button";
 import { PullRequestCodeTab } from "../../../components/pullRequest/PullRequestCodeTab";
 import type { ForgePort } from "./forgePort.ts";
+import { newId } from "../../../../host/client.ts";
+import { toastManager } from "../../../components/ui/toast";
 
 type DiffInput = Parameters<NonNullable<ForgePort["getPullRequestDiff"]>>[0];
 export function V1PullRequestCode({ port, cwd, reference, threadId, version, refreshTick, initialCommit, onSelectedCommitChange, revealUrl, onRevealSettled, viewedEnabled }: { port: ForgePort; cwd: string; reference: PullRequestRef; threadId: string | null; version: number; refreshTick: number; initialCommit: string | null; onSelectedCommitChange: (oid: string | null) => void; revealUrl?: string | undefined; onRevealSettled?: ((url: string) => void) | undefined; viewedEnabled: boolean }) {
@@ -30,6 +32,24 @@ export function V1PullRequestCode({ port, cwd, reference, threadId, version, ref
   const base = { cwd, pullRequest: reference, ...(threadId ? { threadId } : {}) };
   const [viewed, setViewed] = useState<Awaited<ReturnType<NonNullable<ForgePort["getPullRequestViewedFiles"]>>> | null>(null);
   const [viewedError, setViewedError] = useState(false);
+  const [viewedPending, setViewedPending] = useState(false);
+  const [viewedUncertainAt, setViewedUncertainAt] = useState<number | null>(null);
+  const viewedWritePending = useRef(false);
+  const toggleViewed = async (path: string, checked: boolean) => {
+    if (!port.setPrFileViewed || viewedWritePending.current || !viewed) return;
+    const previous = viewed.files.find((file) => file.path === path);
+    if (!previous) return;
+    viewedWritePending.current = true; setViewedPending(true);
+    setViewed((current) => current && ({ ...current, files: current.files.map((file) => file.path === path ? { ...file, state: checked ? "viewed" : "unviewed" } : file) }));
+    try { await port.setPrFileViewed({ ...base, input: { path, viewed: checked } }, newId()); }
+    catch (error: unknown) {
+      setViewed((current) => current && ({ ...current, files: current.files.map((file) => file.path === path ? previous : file) }));
+      const detail = error as { code?: string; reason?: string } | null;
+      const unknown = detail?.code === "unknown_outcome" || detail?.reason === "unknown_outcome";
+      if (unknown) setViewedUncertainAt(refreshTick);
+      toastManager.add({ type: "error", title: t(unknown ? "pullRequestPanel.actionUncertain" : "pullRequestPanel.actionFailed") });
+    } finally { viewedWritePending.current = false; setViewedPending(false); }
+  };
   // ratchet-allow react-effect-hooks -- viewer marks are scoped to the current PR and credential.
   useEffect(() => {
     let cancelled = false;
@@ -94,5 +114,5 @@ export function V1PullRequestCode({ port, cwd, reference, threadId, version, ref
       ? t("pullRequestPanel.diffMissingRevision")
       : null;
   if (error && !pages.length) return <div className="p-4 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={() => setRetry((n) => n + 1)}>{t("status.action.retry")}</Button></div>;
-  return <><PullRequestCodeTab key={commit ?? "all"} viewed={viewed} viewedError={viewedError} pages={pages} commits={activity?.commits ?? []} reviewThreads={activity?.reviewThreads ?? []} commit={commit} onSelectedCommitChange={selectCommit} loading={loading} error={error ?? paginationError} nextCursor={paginationError ? null : next} onLoadMore={() => { if (next && next !== cursor && !repeatedCursor && !loading) setCursor(next); }} onRetry={() => { if (paginationError) { selectionGeneration.current++; setWithheld({}); setPages([]); setCursor(null); } setRetry((n) => n + 1); }} revealExhausted={repeatedCursor} port={port} input={base} revealUrl={revealUrl} onRevealSettled={onRevealSettled} withheld={withheld} onLoadWithheld={loadWithheld} />{activityError ? <div className="px-4 py-2 text-xs text-destructive">{t("pullRequestPanel.commitsError", { error: activityError })} <Button size="xs" variant="outline" onClick={() => setActivityRetry((n) => n + 1)}>{t("pullRequestPanel.retryCommits")}</Button></div> : null}</>;
+  return <><PullRequestCodeTab key={commit ?? "all"} viewed={viewed} viewedError={viewedError} viewedPending={viewedPending} onViewedChange={viewedEnabled && viewedUncertainAt !== refreshTick && port.supportsPrMethod?.("pull_request_set_file_viewed") === true && port.setPrFileViewed ? toggleViewed : undefined} pages={pages} commits={activity?.commits ?? []} reviewThreads={activity?.reviewThreads ?? []} commit={commit} onSelectedCommitChange={selectCommit} loading={loading} error={error ?? paginationError} nextCursor={paginationError ? null : next} onLoadMore={() => { if (next && next !== cursor && !repeatedCursor && !loading) setCursor(next); }} onRetry={() => { if (paginationError) { selectionGeneration.current++; setWithheld({}); setPages([]); setCursor(null); } setRetry((n) => n + 1); }} revealExhausted={repeatedCursor} port={port} input={base} revealUrl={revealUrl} onRevealSettled={onRevealSettled} withheld={withheld} onLoadWithheld={loadWithheld} />{activityError ? <div className="px-4 py-2 text-xs text-destructive">{t("pullRequestPanel.commitsError", { error: activityError })} <Button size="xs" variant="outline" onClick={() => setActivityRetry((n) => n + 1)}>{t("pullRequestPanel.retryCommits")}</Button></div> : null}</>;
 }

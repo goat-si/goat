@@ -42,6 +42,7 @@ pub fn is_durable_receipt_command(command: &Command) -> bool {
             | Command::PullRequestReplyThread { .. }
             | Command::PullRequestSetThreadResolution { .. }
             | Command::PullRequestSetReaction { .. }
+            | Command::PullRequestSetFileViewed { .. }
             | Command::PullRequestRequestReviewers { .. }
             | Command::PullRequestSetLabels { .. }
     )
@@ -59,6 +60,7 @@ pub fn is_pr_write(command: &Command) -> bool {
             | Command::PullRequestReplyThread { .. }
             | Command::PullRequestSetThreadResolution { .. }
             | Command::PullRequestSetReaction { .. }
+            | Command::PullRequestSetFileViewed { .. }
             | Command::PullRequestRequestReviewers { .. }
             | Command::PullRequestSetLabels { .. }
     )

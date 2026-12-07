@@ -163,6 +163,34 @@ fn v1_merge_without_an_expected_head_remains_available() {
 }
 
 #[test]
+fn viewed_file_write_needs_host_capability_but_not_comment_permission() {
+    let viewer: PullRequestViewerPermissions = serde_json::from_value(json!({"actions":[],"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false})).unwrap();
+    let caps: PullRequestCapabilities = serde_json::from_value(json!({"diff":true,"comment":false,"actions":[],"mergeMethods":[],"search":false,"viewedFiles":"host","review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}})).unwrap();
+    assert!(
+        authorize(
+            "pr.set_file_viewed",
+            &json!({"path":"src/a", "viewed":true}),
+            &caps,
+            &viewer,
+            None
+        )
+        .is_ok()
+    );
+    let mut absent = caps;
+    absent.viewed_files = None;
+    assert!(
+        authorize(
+            "pr.set_file_viewed",
+            &json!({"path":"src/a", "viewed":true}),
+            &absent,
+            &viewer,
+            None
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn every_non_action_write_requires_its_provider_and_viewer_flags() {
     let capability = json!({"diff":true,"comment":true,"actions":[],"mergeMethods":[],"search":false,"reactions":true,"labels":true,"edit":{"changeRequest":true,"comment":true,"maintainerEdits":true},"review":{"inlineComment":true,"reply":true,"resolve":true,"verdicts":["approve"]},"reviewers":{"request":true,"listCandidates":true}});
     let viewer = json!({"actions":[],"comment":true,"resolve":true,"verdicts":["approve"],"requestReviewers":true,"labels":true,"editChangeRequest":true,"maintainerEdits":true});

@@ -581,6 +581,7 @@ impl ScopedForgeBackend for HelperBackend {
                 | "pr.reply_thread"
                 | "pr.set_thread_resolution"
                 | "pr.set_reaction"
+                | "pr.set_file_viewed"
                 | "pr.reviewer_candidates"
                 | "pr.request_reviewers"
                 | "pr.label_candidates"

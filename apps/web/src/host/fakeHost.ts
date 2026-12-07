@@ -605,7 +605,7 @@ export class FakeHost implements Transport {
               ? {
                   pullRequestMethods: [
                     ...(this.world.forgePullRequests.timelines ? ["pull_request_timeline"] : []),
-                    ...(this.world.forgePullRequests.viewedFiles ? ["pull_request_capabilities", "pull_request_viewed_files", "pull_request_diff"] : []),
+                    ...(this.world.forgePullRequests.viewedFiles ? ["pull_request_capabilities", "pull_request_viewed_files", "pull_request_set_file_viewed", "pull_request_diff"] : []),
                     ...(this.world.forgePullRequests.labels ? ["pull_request_label_candidates"] : []),
                   ],
                 }
@@ -2122,6 +2122,13 @@ export class FakeHost implements Transport {
         const viewed = this.world.forgePullRequests?.viewedFiles?.[frame.pullRequest.number];
         if (!viewed) return this.fail("not_available", "Viewed files are unavailable in this demo.");
         return this.ok({ pullRequestViewedFiles: viewed });
+      }
+      case "pull_request_set_file_viewed": {
+        const views = this.world.forgePullRequests?.viewedFiles;
+        const viewed = views?.[frame.pullRequest.number];
+        if (!views || !viewed || !viewed.files.some((file) => file.path === frame.input.path)) return this.fail("not_available", "File is unavailable in this demo.");
+        views[frame.pullRequest.number] = { ...viewed, files: viewed.files.map((file) => file.path === frame.input.path ? { ...file, state: frame.input.viewed ? "viewed" : "unviewed" } : file) };
+        return this.ok({});
       }
       case "pull_request_diff": {
         const diff = this.world.forgePullRequests?.diffs?.[frame.pullRequest.number];

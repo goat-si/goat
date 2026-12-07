@@ -10,6 +10,7 @@ import type { ConnectionState, Transport } from "../../../../host/transport.ts";
 import { createHostForgePort, installForgePort } from "./forgePort.ts";
 import { createTestForgePort, PR_DETAIL } from "./forgeUi.fixtures.ts";
 import { V1PullRequestDetailSurface } from "./V1PullRequestDetailSurface.tsx";
+import { toastManager } from "../../../components/ui/toast";
 
 const revision = { baseSha: "base123", headSha: "head123" };
 const patch = (path: string, line: string) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+${line}\n`;
@@ -57,6 +58,33 @@ it("hides viewed state on an older host without the method", async () => {
   await expect.element(page.getByText("first")).toBeVisible();
   await expect.poll(() => getPullRequestViewedFiles.mock.calls.length).toBe(0);
   expect(document.body.textContent).not.toContain("Could not load viewed states");
+});
+it("optimistically marks a file viewed and rolls back after a failed write", async () => {
+  const toast = vi.spyOn(toastManager, "add");
+  const permissions = { capabilities: { diff: true, comment: false, actions: [], mergeMethods: [], search: false, viewedFiles: "host" as const, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: [], comment: false, resolve: false, verdicts: [], requestReviewers: false } };
+  let rejectWrite: (reason: Error) => void = () => {};
+  const setPrFileViewed = vi.fn(() => new Promise<void>((_resolve, reject) => { rejectWrite = reject; }));
+  mount({ ...createTestForgePort({ enabled: true }), supportsPrMethod: () => true, getPrCapabilities: async () => permissions, supportsPullRequestDiff: () => true, getPullRequestDiff: async () => ({ patch: patch("src/a.ts", "first"), truncated: false, nextCursor: null, revision }), getPullRequestViewedFiles: async () => ({ files: [{ path: "src/a.ts", state: "unviewed" as const }], truncated: false }), setPrFileViewed } as ReturnType<typeof createTestForgePort>);
+  const checkbox = page.getByRole("checkbox", { name: "Viewed src/a.ts" });
+  await checkbox.click();
+  await expect.element(checkbox).toBeChecked();
+  rejectWrite(new Error("write failed"));
+  await expect.element(checkbox).not.toBeChecked();
+  expect(setPrFileViewed).toHaveBeenCalledTimes(1);
+  expect(toast).toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
+  toast.mockRestore();
+});
+it("warns when a viewed write has an unknown outcome", async () => {
+  const toast = vi.spyOn(toastManager, "add");
+  const permissions = { capabilities: { diff: true, comment: false, actions: [], mergeMethods: [], search: false, viewedFiles: "host" as const, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: [], comment: false, resolve: false, verdicts: [], requestReviewers: false } };
+  const setPrFileViewed = vi.fn(async () => { throw Object.assign(new Error("lost reply"), { code: "unknown_outcome" }); });
+  mount({ ...createTestForgePort({ enabled: true }), supportsPrMethod: () => true, getPrCapabilities: async () => permissions, supportsPullRequestDiff: () => true, getPullRequestDiff: async () => ({ patch: patch("src/a.ts", "first"), truncated: false, nextCursor: null, revision }), getPullRequestViewedFiles: async () => ({ files: [{ path: "src/a.ts", state: "unviewed" as const }], truncated: false }), setPrFileViewed } as ReturnType<typeof createTestForgePort>);
+  await page.getByRole("checkbox", { name: "Viewed src/a.ts" }).click();
+  await expect.poll(() => toast.mock.calls.length).toBeGreaterThan(0);
+  expect(toast).toHaveBeenCalledWith(expect.objectContaining({ type: "error", title: expect.stringMatching(/may have/i) }));
+  expect(setPrFileViewed).toHaveBeenCalledTimes(1);
+  await expect.element(page.getByRole("checkbox", { name: "Viewed src/a.ts" })).toBeDisabled();
+  toast.mockRestore();
 });
 it("renders paged PR diffs and switches to a commit", async () => {
   const getPullRequestTimeline = vi.fn(async () => ({ comments: [], commentCount: 0, commentsTruncated: false, reviewThreads: [], commits: [{ oid: "abc12345", messageHeadline: "One commit", committedDate: "2026-01-01T00:00:00Z" }] }));
