@@ -572,7 +572,7 @@ pub(crate) async fn plan_facts(
     // reaches waits for step 2 with its reason, or with the default-branch check it still needs.
     enum Slot<'a> {
         Done(Box<Decision>),
-        Pending(PendingCheck<'a>),
+        Pending(Box<PendingCheck<'a>>),
     }
     let mut slots: Vec<Slot> = Vec::with_capacity(candidates.len());
     for facts in candidates {
@@ -692,12 +692,12 @@ pub(crate) async fn plan_facts(
         };
         match reason {
             None => slots.push(keep(&no_rule())),
-            Some(reason) => slots.push(Slot::Pending(PendingCheck {
+            Some(reason) => slots.push(Slot::Pending(Box::new(PendingCheck {
                 facts,
                 owner,
                 reason,
                 no_rule: no_rule(),
-            })),
+            }))),
         }
     }
     if let Some(p) = progress {
@@ -712,7 +712,7 @@ pub(crate) async fn plan_facts(
     let pending: Vec<&PendingCheck> = slots
         .iter()
         .filter_map(|s| match s {
-            Slot::Pending(p) => Some(p),
+            Slot::Pending(p) => Some(p.as_ref()),
             Slot::Done(_) => None,
         })
         .collect();
