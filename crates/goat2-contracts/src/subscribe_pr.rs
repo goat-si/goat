@@ -1,6 +1,55 @@
 //! Closed deserializers for PR read frames.
 use super::*;
 
+#[allow(clippy::type_complexity)]
+pub(super) fn closed_pr_workflow_runs<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<
+    (
+        String,
+        String,
+        crate::ProjectText,
+        crate::PullRequestRef,
+        Option<u64>,
+        Option<ThreadId>,
+        Option<crate::MachineRef>,
+    ),
+    D::Error,
+> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        run_id: Option<u64>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    if !valid_pr_ref(&r.pull_request)
+        || r.run_id
+            .is_some_and(|id| id == 0 || id > 9_007_199_254_740_991)
+    {
+        return Err(serde::de::Error::custom("invalid client frame"));
+    }
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        r.pull_request,
+        r.run_id,
+        r.thread_id,
+        r.machine,
+    ))
+}
+
 // discipline-allow: suppression-reason The closed frame deserializer returns the variant fields as a tuple.
 #[allow(clippy::type_complexity)]
 pub(super) fn closed_pr_check_log<'de, D: serde::Deserializer<'de>>(

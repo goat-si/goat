@@ -1,4 +1,13 @@
 {
+  "workflowRuns.title": "Запуски рабочих процессов",
+  "workflowRuns.attempt": "Попытка",
+  "workflowRuns.started": "Начало",
+  "workflowRuns.updated": "Обновлено",
+  "workflowRuns.open": "Открыть запуск",
+  "workflowRuns.loading": "Загрузка…",
+  "workflowRuns.error": "Не удалось загрузить запуски. Закройте и откройте снова для повтора.",
+  "workflowRuns.empty": "Нет запусков.",
+  "workflowRuns.emptyJobs": "Нет заданий.",
   "welcome.providers.selectionUnavailable": "Этот вариант больше недоступен. Проверьте провайдеров ещё раз.",
   "welcome.providers.manualCodex": "В терминале на этом устройстве выполните: codex login. Затем проверьте снова.",
   "welcome.providers.manualClaude": "В терминале на этом устройстве выполните: claude auth login. Затем проверьте снова.",

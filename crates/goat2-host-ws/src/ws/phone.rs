@@ -1046,6 +1046,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PullRequestReviewerCandidates { .. }
         | ClientFrame::PullRequestLabelCandidates { .. }
         | ClientFrame::PullRequestCheckLog { .. }
+        | ClientFrame::PullRequestWorkflowRuns { .. }
         | ClientFrame::PullRequestTimeline { .. }
         | ClientFrame::PullRequestDiff { .. }
         | ClientFrame::PullRequestDiffFileContents { .. }

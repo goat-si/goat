@@ -1,4 +1,13 @@
 {
+  "workflowRuns.title": "工作流运行",
+  "workflowRuns.attempt": "尝试",
+  "workflowRuns.started": "开始",
+  "workflowRuns.updated": "更新",
+  "workflowRuns.open": "打开运行",
+  "workflowRuns.loading": "加载中…",
+  "workflowRuns.error": "无法加载运行记录。请关闭并重新打开以重试。",
+  "workflowRuns.empty": "没有工作流运行。",
+  "workflowRuns.emptyJobs": "没有作业。",
   "welcome.providers.selectionUnavailable": "此选项已不可用，请重新检查提供商。",
   "welcome.providers.manualCodex": "在此设备的终端中运行：codex login。然后重新检查。",
   "welcome.providers.manualClaude": "在此设备的终端中运行：claude auth login。然后重新检查。",

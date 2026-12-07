@@ -9,6 +9,18 @@ const diff = { patch: "diff --git a/a b/a\n", truncated: false, nextCursor: null
 const contents = { oldContents: "before", newContents: "after" };
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
+test("workflow reads validate run IDs and result shape", async () => {
+  const replies: Array<Record<string, unknown>> = [];
+  const driver = { getPullRequest: async () => { throw Error("unexpected"); }, getPullRequestWorkflowRuns: async () => ({ runs: [], jobs: [] }) } as ForgeDriver;
+  const server = createServer({ makeDriver: () => driver, write: (line, done) => { replies.push(JSON.parse(line)); done(); }, diagnostic: () => {}, exit: () => {} });
+  const send = async (id: number, method: string, params: unknown) => { server.handleLine(JSON.stringify({ id, method, params })); await tick(); return replies.find((r) => r.id === id); };
+  await send(1, "initialize", { protocol: 1, driver: "fake" });
+  assert.deepEqual((await send(2, "pr.workflow_runs", { ...key, runId: 1 }))?.result, { runs: [], jobs: [] });
+  assert.equal(((await send(3, "pr.workflow_runs", { ...key, runId: -1 }))?.error as { code: string }).code, "bad_request");
+  assert.equal(((await send(4, "pr.workflow_runs", { ...key, extra: true }))?.error as { code: string }).code, "bad_request");
+  await server.close();
+});
+
 test("PR read methods preserve results and reject malformed input", async () => {
   const replies: Array<Record<string, unknown>> = [];
   const driver = { getPullRequest: async () => { throw Error("unexpected"); },

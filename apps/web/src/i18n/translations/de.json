@@ -1,4 +1,13 @@
 {
+  "workflowRuns.title": "Workflow-Läufe",
+  "workflowRuns.attempt": "Versuch",
+  "workflowRuns.started": "Gestartet",
+  "workflowRuns.updated": "Aktualisiert",
+  "workflowRuns.open": "Lauf öffnen",
+  "workflowRuns.loading": "Laden…",
+  "workflowRuns.error": "Workflow-Läufe konnten nicht geladen werden. Zum erneuten Versuch schließen und öffnen.",
+  "workflowRuns.empty": "Keine Workflow-Läufe.",
+  "workflowRuns.emptyJobs": "Keine Jobs.",
   "welcome.providers.selectionUnavailable": "Diese Auswahl ist nicht mehr verfügbar. Prüfe die Agenten erneut.",
   "welcome.providers.manualCodex": "Führe auf diesem Gerät in einem Terminal „codex login“ aus. Prüfe danach erneut.",
   "welcome.providers.manualClaude": "Führe auf diesem Gerät in einem Terminal „claude auth login“ aus. Prüfe danach erneut.",

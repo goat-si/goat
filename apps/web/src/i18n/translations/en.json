@@ -1,4 +1,13 @@
 {
+  "workflowRuns.title": "Workflow runs",
+  "workflowRuns.attempt": "Attempt",
+  "workflowRuns.started": "Started",
+  "workflowRuns.updated": "Updated",
+  "workflowRuns.open": "Open run",
+  "workflowRuns.loading": "Loading…",
+  "workflowRuns.error": "Could not load workflow runs. Close and reopen to retry.",
+  "workflowRuns.empty": "No workflow runs.",
+  "workflowRuns.emptyJobs": "No jobs.",
   "welcome.providers.selectionUnavailable": "This selection is no longer available. Check providers again.",
   "welcome.providers.manualCodex": "In a terminal on this machine, run: codex login. Then check again.",
   "welcome.providers.manualClaude": "In a terminal on this machine, run: claude auth login. Then check again.",

@@ -1,4 +1,13 @@
 {
+  "workflowRuns.title": "워크플로 실행",
+  "workflowRuns.attempt": "시도",
+  "workflowRuns.started": "시작",
+  "workflowRuns.updated": "업데이트",
+  "workflowRuns.open": "실행 열기",
+  "workflowRuns.loading": "불러오는 중…",
+  "workflowRuns.error": "실행을 불러오지 못했습니다. 닫았다가 다시 열어 재시도하세요.",
+  "workflowRuns.empty": "워크플로 실행이 없습니다.",
+  "workflowRuns.emptyJobs": "작업이 없습니다.",
   "welcome.providers.selectionUnavailable": "이 선택 항목을 더 이상 사용할 수 없어요. 제공자 상태를 다시 확인해 주세요.",
   "welcome.providers.manualCodex": "이 기기의 터미널에서 codex login을 실행한 뒤 다시 확인해 주세요.",
   "welcome.providers.manualClaude": "이 기기의 터미널에서 claude auth login을 실행한 뒤 다시 확인해 주세요.",

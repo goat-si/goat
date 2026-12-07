@@ -7,6 +7,9 @@ fn decode(operation: &PrReadParams, value: Value) -> Result<ForgeRead, ForgeErro
         PrReadParams::CheckoutInfo => serde_json::from_value(value).map(ForgeRead::CheckoutInfo),
         PrReadParams::Timeline => serde_json::from_value(value).map(ForgeRead::Timeline),
         PrReadParams::CheckLog { .. } => serde_json::from_value(value).map(ForgeRead::CheckLog),
+        PrReadParams::WorkflowRuns { .. } => {
+            serde_json::from_value(value).map(ForgeRead::WorkflowRuns)
+        }
         PrReadParams::Diff { .. } => serde_json::from_value(value).map(ForgeRead::Diff),
         PrReadParams::Contents { .. } => {
             serde_json::from_value(value).map(ForgeRead::DiffFileContents)
@@ -31,6 +34,12 @@ fn input_for(
         PrReadParams::CheckLog { check_url } => {
             input["checkUrl"] = json!(check_url);
             "pr.check_log"
+        }
+        PrReadParams::WorkflowRuns { run_id } => {
+            if let Some(id) = run_id {
+                input["runId"] = json!(id);
+            }
+            "pr.workflow_runs"
         }
         PrReadParams::Diff {
             cursor,

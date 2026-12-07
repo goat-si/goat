@@ -2703,6 +2703,16 @@
         "pullRequestTimeline": {
           "$ref": "#/$defs/PullRequestActivity"
         },
+        "pullRequestWorkflowRuns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestWorkflowRuns"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "purgedDeleteReceiptId": {
           "description": "Result of `purge_delete_receipt`: id of the permanently removed recovery receipt.",
           "type": "string"
@@ -14812,6 +14822,9 @@
         },
         "withheldFileDiff": {
           "type": "boolean"
+        },
+        "workflowRuns": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -15986,6 +15999,28 @@
         "resolve",
         "verdicts",
         "requestReviewers"
+      ],
+      "type": "object"
+    },
+    "PullRequestWorkflowRuns": {
+      "additionalProperties": false,
+      "properties": {
+        "jobs": {
+          "items": {
+            "$ref": "#/$defs/WorkflowJob"
+          },
+          "type": "array"
+        },
+        "runs": {
+          "items": {
+            "$ref": "#/$defs/WorkflowRun"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "runs",
+        "jobs"
       ],
       "type": "object"
     },
@@ -24990,6 +25025,112 @@
         "threadId",
         "runId",
         "lastActivityAt"
+      ],
+      "type": "object"
+    },
+    "WorkflowJob": {
+      "additionalProperties": false,
+      "properties": {
+        "completedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "conclusion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "startedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "status"
+      ],
+      "type": "object"
+    },
+    "WorkflowRun": {
+      "additionalProperties": false,
+      "properties": {
+        "attempt": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "conclusion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "event": {
+          "type": "string"
+        },
+        "id": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "runNumber": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "startedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "runNumber",
+        "attempt",
+        "status",
+        "event"
       ],
       "type": "object"
     },

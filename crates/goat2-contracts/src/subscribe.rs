@@ -13,7 +13,7 @@ use ts_rs::TS;
 mod subscribe_pr;
 use subscribe_pr::{
     closed_pr_check_log, closed_pr_diff, closed_pr_diff_file_contents, closed_pr_linked_threads,
-    closed_pr_timeline,
+    closed_pr_timeline, closed_pr_workflow_runs,
 };
 
 #[path = "subscribe_pr_write.rs"]
@@ -6768,6 +6768,41 @@ pub enum ClientFrame {
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
     },
+    #[serde(deserialize_with = "closed_pr_workflow_runs")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestWorkflowRuns {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional, type = "number")]
+        run_id: Option<u64>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
     #[serde(deserialize_with = "closed_pr_check_log")]
     #[schemars(extend("additionalProperties" = false))]
     PullRequestCheckLog {
@@ -7367,6 +7402,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::PullRequestCapabilities {
+                client_request_id, ..
+            }
+            | Self::PullRequestWorkflowRuns {
                 client_request_id, ..
             }
             | Self::PullRequestCheckLog {
@@ -8517,6 +8555,13 @@ pub struct CommandValue {
     )]
     #[ts(optional)]
     pub pull_request_check_log: Option<Box<PullRequestCheckLog>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    pub pull_request_workflow_runs: Option<Box<PullRequestWorkflowRuns>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -13048,4 +13093,37 @@ mod link_pr_url_tests {
 pub struct PullRequestCheckLog {
     pub log: Option<String>,
     pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkflowRun {
+    #[ts(type = "number")]
+    pub id: u64,
+    pub name: String,
+    pub run_number: u32,
+    pub attempt: u32,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub event: String,
+    pub started_at: Option<String>,
+    pub updated_at: Option<String>,
+    pub url: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkflowJob {
+    #[ts(type = "number")]
+    pub id: u64,
+    pub name: String,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
+pub struct PullRequestWorkflowRuns {
+    pub runs: Vec<WorkflowRun>,
+    pub jobs: Vec<WorkflowJob>,
 }

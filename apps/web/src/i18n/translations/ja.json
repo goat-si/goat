@@ -1,4 +1,13 @@
 {
+  "workflowRuns.title": "ワークフロー実行",
+  "workflowRuns.attempt": "試行",
+  "workflowRuns.started": "開始",
+  "workflowRuns.updated": "更新",
+  "workflowRuns.open": "実行を開く",
+  "workflowRuns.loading": "読み込み中…",
+  "workflowRuns.error": "実行を読み込めませんでした。閉じて開き直すと再試行できます。",
+  "workflowRuns.empty": "実行はありません。",
+  "workflowRuns.emptyJobs": "ジョブはありません。",
   "welcome.providers.selectionUnavailable": "この選択肢は利用できなくなりました。プロバイダーを再確認してください。",
   "welcome.providers.manualCodex": "このマシンのターミナルで codex login を実行し、再確認してください。",
   "welcome.providers.manualClaude": "このマシンのターミナルで claude auth login を実行し、再確認してください。",

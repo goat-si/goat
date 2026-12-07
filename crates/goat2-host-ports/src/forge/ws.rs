@@ -519,6 +519,7 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
             | ClientFrame::PullRequestReviewerCandidates { .. }
             | ClientFrame::PullRequestLabelCandidates { .. }
             | ClientFrame::PullRequestCheckLog { .. }
+            | ClientFrame::PullRequestWorkflowRuns { .. }
             | ClientFrame::PullRequestTimeline { .. }
             | ClientFrame::PullRequestDiff { .. }
             | ClientFrame::PullRequestDiffFileContents { .. }

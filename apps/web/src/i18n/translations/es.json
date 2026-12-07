@@ -1,4 +1,13 @@
 {
+  "workflowRuns.title": "Ejecuciones de flujo",
+  "workflowRuns.attempt": "Intento",
+  "workflowRuns.started": "Inicio",
+  "workflowRuns.updated": "Actualizado",
+  "workflowRuns.open": "Abrir ejecución",
+  "workflowRuns.loading": "Cargando…",
+  "workflowRuns.error": "No se pudieron cargar las ejecuciones. Cierra y vuelve a abrir para reintentar.",
+  "workflowRuns.empty": "No hay ejecuciones.",
+  "workflowRuns.emptyJobs": "No hay trabajos.",
   "welcome.providers.selectionUnavailable": "Esta selección ya no está disponible. Comprueba los proveedores de nuevo.",
   "welcome.providers.manualCodex": "En una terminal de este dispositivo, ejecuta: codex login. Después, comprueba de nuevo.",
   "welcome.providers.manualClaude": "En una terminal de este dispositivo, ejecuta: claude auth login. Después, comprueba de nuevo.",

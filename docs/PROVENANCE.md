@@ -4629,6 +4629,7 @@ Forge lanes port working code from T3 Code (https://github.com/pingdotgg/t3code,
 | GOAT 2 path | Source repo path:lines @ pinned SHA | Treatment |
 | --- | --- | --- |
 | `LICENSES/Orca-MIT.txt` | Orca `LICENSE` @ `1ff2ea4ccf43` | Verbatim. |
+| `apps/forge-helper/src/drivers/github-workflow-runs.ts` | Orca `src/main/github/client/check/get-pr-check-details.ts:86-161` @ `1ff2ea4ccf43` | Reimplemented the on-demand workflow jobs read with bounded results and PR repository/head admission through GOAT's pinned REST transport; no source text copied. |
 | `crates/goat2-host-core/src/core/pr_watch.rs` | T3 Code `apps/server/src/orchestration-v2/pullRequestWatch.ts:269-284,453-458` @ `1516df5c74da` | Adapt removal event cursor, baseline, merged suppression and wake wording to Rust. |
 | `crates/goat2-host-forge/src/forge/host.rs` | Orca `src/main/source-control/hosted-review-creation-provider.ts:42-70` @ `1ff2ea4ccf43` | Adapted host-scoped GitLab login selection (gitlab.com or the configured host only); the forge helper verifies the glab binary, token and account. |
 ## Forge Gitea / Forgejo reads (lane L4, 2026-12-07)

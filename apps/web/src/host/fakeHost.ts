@@ -602,6 +602,7 @@ export class FakeHost implements Transport {
             ...(this.world.forgePullRequests.timelines || this.world.forgePullRequests.labels
               ? {
                   pullRequestMethods: [
+                    "pull_request_capabilities", "pull_request_workflow_runs",
                     ...(this.world.forgePullRequests.timelines ? ["pull_request_timeline"] : []),
                     ...(this.world.forgePullRequests.labels ? ["pull_request_label_candidates"] : []),
                   ],
@@ -2115,7 +2116,18 @@ export class FakeHost implements Transport {
         if (!timeline) return this.fail("not_available", "Forge and Git actions are not available in this demo.");
         return this.ok({ pullRequestTimeline: timeline });
       }
-      case "forge_providers":
+      case "pull_request_capabilities": {
+        if (!this.world.forgePullRequests) return this.fail("not_available", "Forge is not available in this demo.");
+        return this.ok({ pullRequestCapabilities: { capabilities: { diff: false, comment: false, actions: [], mergeMethods: [], search: false, workflowRuns: true, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: [], comment: false, resolve: false, verdicts: [], requestReviewers: false } } });
+      }
+      case "forge_providers": {
+        if (!this.world.forgePullRequests) return this.fail("not_available", "Forge is not available in this demo.");
+        return this.ok({ forgeProviders: [] });
+      }
+      case "pull_request_workflow_runs": {
+        if (!this.world.forgePullRequests) return this.fail("not_available", "Forge is not available in this demo.");
+        return this.ok({ pullRequestWorkflowRuns: frame.runId === undefined ? { runs: [{ id: 1, name: "CI", runNumber: 42, attempt: 1, status: "completed", conclusion: "success", event: "pull_request", startedAt: "2026-12-07T10:00:00Z", updatedAt: "2026-12-07T10:03:00Z", url: `https://${frame.pullRequest.host}/${frame.pullRequest.repository}/actions/runs/1` }], jobs: [] } : { runs: [], jobs: [{ id: 2, name: "Build and test", status: "completed", conclusion: "success", startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:03:00Z" }] } });
+      }
       case "thread_pull_request":
       case "pull_request_run_action":
       case "pull_request_update":
@@ -2127,7 +2139,6 @@ export class FakeHost implements Transport {
       case "pull_request_set_reaction":
       case "pull_request_request_reviewers":
       case "pull_request_set_labels":
-      case "pull_request_capabilities":
       case "pull_request_reviewer_candidates":
       case "pull_request_check_log":
       case "pull_request_diff":
