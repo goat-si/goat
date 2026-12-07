@@ -56,11 +56,13 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::PullRequestSetFileViewed { machine, .. }
         | ClientFrame::PullRequestRequestReviewers { machine, .. }
         | ClientFrame::PullRequestSetLabels { machine, .. }
+        | ClientFrame::PullRequestSetMilestone { machine, .. }
         | ClientFrame::PullRequestSetAssignees { machine, .. }
         | ClientFrame::PullRequestCapabilities { machine, .. }
         | ClientFrame::PullRequestReviewerCandidates { machine, .. }
         | ClientFrame::PullRequestLabelCandidates { machine, .. }
         | ClientFrame::PullRequestBaseCandidates { machine, .. }
+        | ClientFrame::PullRequestMilestoneCandidates { machine, .. }
         | ClientFrame::PullRequestAssigneeCandidates { machine, .. }
         | ClientFrame::PullRequestCheckLog { machine, .. }
         | ClientFrame::PullRequestWorkflowRuns { machine, .. }
@@ -112,6 +114,7 @@ pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::PullRequestSetFileViewed { .. }
             | ClientFrame::PullRequestRequestReviewers { .. }
             | ClientFrame::PullRequestSetLabels { .. }
+            | ClientFrame::PullRequestSetMilestone { .. }
             | ClientFrame::PullRequestSetAssignees { .. }
             | ClientFrame::GitPull { .. }
             | ClientFrame::GitRunAction { .. }
@@ -147,6 +150,7 @@ pub fn is_forge_write_panel_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::PullRequestSetFileViewed { .. }
             | ClientFrame::PullRequestRequestReviewers { .. }
             | ClientFrame::PullRequestSetLabels { .. }
+            | ClientFrame::PullRequestSetMilestone { .. }
             | ClientFrame::PullRequestSetAssignees { .. }
     )
 }

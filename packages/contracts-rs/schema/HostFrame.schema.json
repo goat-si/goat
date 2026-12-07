@@ -2951,6 +2951,9 @@
         "pullRequestList": {
           "$ref": "#/$defs/PullRequestListResult"
         },
+        "pullRequestMilestoneCandidates": {
+          "$ref": "#/$defs/PullRequestMilestoneCandidateList"
+        },
         "pullRequestReviewerCandidates": {
           "$ref": "#/$defs/PullRequestReviewerCandidateList"
         },
@@ -15310,6 +15313,9 @@
           },
           "type": "array"
         },
+        "milestone": {
+          "type": "boolean"
+        },
         "reactions": {
           "type": "boolean"
         },
@@ -15669,6 +15675,9 @@
           "description": "Provider merge state; unknown future values are preserved.",
           "type": "string"
         },
+        "milestone": {
+          "$ref": "#/$defs/PullRequestMilestoneDetail"
+        },
         "reviewers": {
           "items": {
             "$ref": "#/$defs/PullRequestActor"
@@ -16021,6 +16030,114 @@
           "type": "string"
         }
       ]
+    },
+    "PullRequestMilestone": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dueOn": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "title",
+        "description",
+        "dueOn"
+      ],
+      "type": "object"
+    },
+    "PullRequestMilestoneCandidate": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dueOn": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "isCurrent": {
+          "type": "boolean"
+        },
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "title",
+        "description",
+        "dueOn",
+        "isCurrent"
+      ],
+      "type": "object"
+    },
+    "PullRequestMilestoneCandidateList": {
+      "additionalProperties": false,
+      "properties": {
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/PullRequestMilestoneCandidate"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "candidates",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "PullRequestMilestoneDetail": {
+      "additionalProperties": false,
+      "properties": {
+        "current": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestMilestone"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "current"
+      ],
+      "type": "object"
     },
     "PullRequestOmittedFileStat": {
       "additionalProperties": false,
@@ -16779,6 +16896,9 @@
           "type": "boolean"
         },
         "maintainerEdits": {
+          "type": "boolean"
+        },
+        "milestone": {
           "type": "boolean"
         },
         "requestReviewers": {

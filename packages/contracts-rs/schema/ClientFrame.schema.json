@@ -2596,6 +2596,39 @@
       ],
       "type": "string"
     },
+    "PullRequestMilestoneCandidatesWireInput": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedAccountId": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "PullRequestMilestoneChangeWireInput": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedAccountId": {
+          "type": "string"
+        },
+        "milestone": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "milestone"
+      ],
+      "type": "object"
+    },
     "PullRequestReactionContent": {
       "enum": [
         "thumbs-up",
@@ -15182,6 +15215,96 @@
         },
         "type": {
           "const": "pull_request_assignee_candidates",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/PullRequestMilestoneChangeWireInput"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_set_milestone",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/PullRequestMilestoneCandidatesWireInput"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_milestone_candidates",
           "type": "string"
         }
       },

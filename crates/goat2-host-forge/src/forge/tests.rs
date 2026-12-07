@@ -1497,6 +1497,7 @@ impl ScopedForgeBackend for ExtendedDetailBackend {
             Ok(ForgeRead::DetailWithAssignees(Box::new(
                 protocol::PullRequestDetailEnvelope {
                     detail,
+                    milestone: None,
                     assignees: Some(vec![goat2_contracts::PullRequestActor {
                         login: "octo".into(),
                         name: None,

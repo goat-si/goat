@@ -35,6 +35,8 @@ export async function runProviderWrite(
   switch (method) {
     case "pr.assignee_candidates":
     case "pr.set_assignees": throw new ForgeError("unavailable");
+    case "pr.milestone_candidates":
+    case "pr.set_milestone": throw new ForgeError("unavailable");
     case "pr.routing_identity": if (!api.getRoutingIdentity) throw new ForgeError("unavailable"); return invoke(api.getRoutingIdentity(key));
     case "pr.capabilities": {
       const viewer = await invoke(api.getViewerPermissions({ ...key, includeUpdateBranch: true }));

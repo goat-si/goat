@@ -73,13 +73,13 @@ test("capability and candidate replies must have complete typed shapes", () => {
   assert.equal(isWriteResult("pr.capabilities", { capabilities: { diff: true, comment: true, actions: ["merge"], mergeMethods: ["merge"], search: false, review: { inlineComment: true, reply: true, resolve: true, verdicts: ["approve"] }, reviewers: { request: true, listCandidates: true } }, viewerPermissions: { actions: ["merge"], comment: true, resolve: true, verdicts: ["approve"], requestReviewers: true } }), true);
 });
 
-test("assignee, comment deletion and workflow capabilities coexist and require boolean values", () => {
+test("assignee, milestone, comment deletion and workflow capabilities coexist and require boolean values", () => {
   const capabilities = { diff: true, comment: true, actions: [], mergeMethods: [], search: false,
     review: { inlineComment: true, reply: true, resolve: true, verdicts: [] },
-    reviewers: { request: true, listCandidates: true }, assignees: true, deleteComment: true, workflowRuns: true };
-  const viewerPermissions = { actions: [], comment: true, resolve: true, verdicts: [], requestReviewers: true, assignees: false };
+    reviewers: { request: true, listCandidates: true }, assignees: true, milestone: true, deleteComment: true, workflowRuns: true };
+  const viewerPermissions = { actions: [], comment: true, resolve: true, verdicts: [], requestReviewers: true, assignees: false, milestone: true };
   assert.equal(isWriteResult("pr.capabilities", { capabilities, viewerPermissions }), true);
-  for (const field of ["assignees", "deleteComment", "workflowRuns"] as const) {
+  for (const field of ["assignees", "milestone", "deleteComment", "workflowRuns"] as const) {
     assert.equal(isWriteResult("pr.capabilities", { capabilities: { ...capabilities, [field]: "true" }, viewerPermissions }), false);
   }
 });
@@ -178,6 +178,24 @@ test("a transport failure after write dispatch has an unknown outcome", async ()
   server.handleLine(JSON.stringify({ id: 2, method: "pr.comment", params: { ...key, credential, body: "hello" } }));
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal((responses.find((frame) => frame.id === 2)?.error as { code: string }).code, "result_unknown");
+  await server.close();
+});
+
+test("milestone wire refuses other providers and reports an uncertain write as result_unknown", async () => {
+  const responses: Array<Record<string, unknown>> = [];
+  let calls = 0;
+  const server = createServer({ makeDriver: () => ({ getPullRequest: async () => { throw new Error(); },
+    writePullRequest: async () => { calls++; throw new Error("uncertain"); } }),
+    write: (line, done) => { responses.push(JSON.parse(line) as Record<string, unknown>); done(); },
+    diagnostic: () => {}, exit: () => {} });
+  server.handleLine(JSON.stringify({ id: 1, method: "initialize", params: { protocol: 1, driver: "fixture" } }));
+  await new Promise((resolve) => setImmediate(resolve));
+  server.handleLine(JSON.stringify({ id: 2, method: "pr.set_milestone", params: { ...key, credential, milestone: null } }));
+  server.handleLine(JSON.stringify({ id: 3, method: "pr.set_milestone", params: { ...key, credential: { ...credential, provider: "gitlab" }, milestone: null } }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal((responses.find((frame) => frame.id === 2)?.error as { code: string }).code, "result_unknown");
+  assert.equal((responses.find((frame) => frame.id === 3)?.error as { code: string }).code, "unavailable");
+  assert.equal(calls, 1);
   await server.close();
 });
 

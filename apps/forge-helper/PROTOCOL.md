@@ -89,6 +89,8 @@ GitHub detail may include `closingIssues`: a bounded list (at most ten) and its 
 | `pr.assignee_candidates` | PR identity, credential, optional `query` | `{candidates: [{id, login, name, avatarUrl, isAssigned}], truncated}` |
 | `pr.set_assignees` | PR identity, credential, `{assignees: string[], assigned: boolean}` | `{}` |
 | `pr.search` | `{cwd, host, scopeId, relation, state, repositories?, organizations?, query?, limit, cursor?, credential?, pauses?}` | `{scopeId, host, query, items, truncated, unresolved?, nextCursor?}`; GitHub only, cross-repository search bounded to one page (docs/design/forge-cross-repo-search.md) |
+| `pr.milestone_candidates` | PR identity, credential, optional `query` (1–100 UTF-16 units) | `{candidates: [{number, title, description, dueOn, isCurrent}], truncated}` |
+| `pr.set_milestone` | PR identity and credential, required `{milestone: number | null}` | `{}` |
 | `pr.check_log` | `{cwd, host, repository, number, credential?, pauses?, checkUrl}` | `{log: string | null, detail: string | null}`; GitHub Actions job on the PR head only, log bounded to 4 MiB and 200 lines. Missing logs may contain bounded plain-text check output and up to 50 annotations. |
 | `pr.workflow_runs` | `{cwd, host, repository, number, credential?, pauses?, runId?}` | `{runs, jobs, truncated}`; GitHub Actions runs for the current PR head (at most 30), or jobs for an admitted run (at most 50); `truncated` says more results exist |
 | `pr.timeline` | `{cwd, host, repository, number, credential?, pauses?}` | v1 `PullRequestActivity` |
@@ -106,6 +108,15 @@ GitHub comment deletion uses `pr.update_comment` with kind `delete-issue-comment
 `pr.run_action` with action `dismiss-review`, `reviewId`, and a nonblank `message` of at most
 1024 UTF-16 code units. Both are capability-gated, verify the subject belongs to the requested
 pull request, and never replay a mutation.
+
+Milestones are GitHub-only. Candidate reads return up to 50 open repository milestones; a query
+searches at most ten pages of 50 and `truncated` marks an incomplete scan or result set. An optional `pr.detail` field `milestone: {current: {number, title,
+description, dueOn} | null}` reports the current milestone, including a closed one. Description and
+due date are nullable. Capability and viewer-permission objects may include a boolean `milestone`.
+Setting a milestone requires confirmed repository write permission and a fresh numbered repository
+read proving the milestone is open and has the requested identity; clearing requires confirmed write permission. Issue reads and write responses
+must identify the requested issue by its canonical API URL and number. The returned issue milestone
+must match the requested value, otherwise the write outcome is unknown.
 
 `pr.checkout_info` returns `checkout_unsupported` for providers whose pinned definition has no
 PR head ref (Bitbucket, GitCafe and Cursor Origin). This is distinct from missing credentials or

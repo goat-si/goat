@@ -45,6 +45,7 @@ pub fn is_durable_receipt_command(command: &Command) -> bool {
             | Command::PullRequestSetFileViewed { .. }
             | Command::PullRequestRequestReviewers { .. }
             | Command::PullRequestSetLabels { .. }
+            | Command::PullRequestSetMilestone { .. }
             | Command::PullRequestSetAssignees { .. }
     )
 }
@@ -64,6 +65,7 @@ pub fn is_pr_write(command: &Command) -> bool {
             | Command::PullRequestSetFileViewed { .. }
             | Command::PullRequestRequestReviewers { .. }
             | Command::PullRequestSetLabels { .. }
+            | Command::PullRequestSetMilestone { .. }
             | Command::PullRequestSetAssignees { .. }
     )
 }

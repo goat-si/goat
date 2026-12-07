@@ -53,6 +53,8 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "pull_request_reviewer_candidates",
     "pull_request_set_assignees",
     "pull_request_assignee_candidates",
+    "pull_request_milestone_candidates",
+    "pull_request_set_milestone",
     "pull_request_label_candidates",
     "pull_request_base_candidates",
     "pull_request_workflow_runs",
@@ -138,11 +140,13 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::PullRequestSetFileViewed { thread_id, .. }
         | ClientFrame::PullRequestRequestReviewers { thread_id, .. }
         | ClientFrame::PullRequestSetLabels { thread_id, .. }
+        | ClientFrame::PullRequestSetMilestone { thread_id, .. }
         | ClientFrame::PullRequestSetAssignees { thread_id, .. }
         | ClientFrame::PullRequestCapabilities { thread_id, .. }
         | ClientFrame::PullRequestReviewerCandidates { thread_id, .. }
         | ClientFrame::PullRequestLabelCandidates { thread_id, .. }
         | ClientFrame::PullRequestBaseCandidates { thread_id, .. }
+        | ClientFrame::PullRequestMilestoneCandidates { thread_id, .. }
         | ClientFrame::PullRequestAssigneeCandidates { thread_id, .. }
         | ClientFrame::PullRequestCheckLog { thread_id, .. }
         | ClientFrame::PullRequestWorkflowRuns { thread_id, .. }
@@ -224,11 +228,13 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::PullRequestSetFileViewed { machine, .. }
         | ClientFrame::PullRequestRequestReviewers { machine, .. }
         | ClientFrame::PullRequestSetLabels { machine, .. }
+        | ClientFrame::PullRequestSetMilestone { machine, .. }
         | ClientFrame::PullRequestSetAssignees { machine, .. }
         | ClientFrame::PullRequestCapabilities { machine, .. }
         | ClientFrame::PullRequestReviewerCandidates { machine, .. }
         | ClientFrame::PullRequestLabelCandidates { machine, .. }
         | ClientFrame::PullRequestBaseCandidates { machine, .. }
+        | ClientFrame::PullRequestMilestoneCandidates { machine, .. }
         | ClientFrame::PullRequestAssigneeCandidates { machine, .. }
         | ClientFrame::PullRequestCheckLog { machine, .. }
         | ClientFrame::PullRequestWorkflowRuns { machine, .. }

@@ -506,6 +506,7 @@ impl ForgeHost {
                 | "pr.label_candidates"
                 | "pr.base_candidates"
                 | "pr.assignee_candidates"
+                | "pr.milestone_candidates"
         );
         let _invalidate = mutation.then(|| InvalidateAfterDispatch {
             host: self,
@@ -676,6 +677,10 @@ fn valid_response(method: &str, value: &Value, request: &PullRequestRef) -> bool
             goat2_contracts::PullRequestAssigneeCandidateList,
         >(value.clone())
         .is_ok(),
+        "pr.milestone_candidates" => serde_json::from_value::<
+            goat2_contracts::PullRequestMilestoneCandidateList,
+        >(value.clone())
+        .is_ok(),
         _ => object.is_empty(),
     }
 }
@@ -696,6 +701,7 @@ host_methods! {
     pull_request_base_candidates => "pr.base_candidates",
     pull_request_label_candidates => "pr.label_candidates", pull_request_set_labels => "pr.set_labels",
     pull_request_assignee_candidates => "pr.assignee_candidates", pull_request_set_assignees => "pr.set_assignees",
+    pull_request_milestone_candidates => "pr.milestone_candidates", pull_request_set_milestone => "pr.set_milestone",
 }
 
 fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
@@ -727,6 +733,8 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
         "pr.set_labels" => &["labels", "applied"],
         "pr.assignee_candidates" => &["query"],
         "pr.set_assignees" => &["assignees", "assigned"],
+        "pr.milestone_candidates" => &["query"],
+        "pr.set_milestone" => &["milestone"],
         _ => {
             return Err(ForgeHostError::InvalidRequest(
                 "Unknown pull request operation.".into(),
@@ -850,6 +858,14 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
         "pr.set_assignees" => {
             let v = parse!(goat2_contracts::PullRequestAssigneeChangeInput);
             (1..=25).contains(&v.assignees.len()) && v.assignees.iter().all(|s| nonempty(s))
+        }
+        "pr.milestone_candidates" => parse!(goat2_contracts::PullRequestMilestoneCandidatesInput)
+            .query
+            .as_deref()
+            .is_none_or(|s| nonempty(s) && s.encode_utf16().count() <= 100),
+        "pr.set_milestone" => {
+            let _ = parse!(goat2_contracts::PullRequestMilestoneChangeInput);
+            true
         }
         _ => false,
     };
@@ -1031,6 +1047,9 @@ fn authorize(
         }
         "pr.assignee_candidates" | "pr.set_assignees" => {
             caps.assignees == Some(true) && viewer.assignees == Some(true)
+        }
+        "pr.milestone_candidates" | "pr.set_milestone" => {
+            caps.milestone == Some(true) && viewer.milestone == Some(true)
         }
         _ => return Err(invalid()),
     };
