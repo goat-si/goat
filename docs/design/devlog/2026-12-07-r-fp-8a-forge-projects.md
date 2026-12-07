@@ -35,3 +35,26 @@ Branch `goat2_r_fp_8a_forge_projects`, base `53d7ff0c72`. Owned: `crates/goat2-h
 
 `cargo test -p goat2-host-forge -p goat2-host-projects`, `cargo clippy -p goat2-host-forge -p goat2-host-projects --tests -- -D warnings`,
 `pnpm check:ratchets`, Windows tests on a Windows host, macOS tests on a Mac host, Terra xhigh APPROVE.
+
+## Audit (A) — Terra xhigh P/A round 1: REQUEST_CHANGES, folded in
+
+- P1 `same_folder` (paths.rs) rejected a stored verbatim root against a new plain one before asking the file
+  system: it now compares plain forms first, so legacy `\\?\C:\...` rows still block duplicates (also when gone).
+- P1 the Windows clone publish stored the canonical verbatim path (`service.rs` create-with-publish): stored and
+  returned plain after `stage_op`'s canonical checks.
+- P2 gh/az credential allowlists gained `windir` and `SystemDrive`.
+- P2 `vcs_broadcaster` canonical cwd: left canonical. It is a map key shared with eight raw-canonicalize lookups,
+  git gets a plain cwd from `goat2-host-worktree` `Git::run`, and the upstream fetch converts at
+  `git_actions/isolated_fetch.rs`.
+
+## Build (B) — local commit `080c2b6b68`
+
+## Check (C) — evidence
+
+- Linux (cc-05): red before the fix for `spawn_git_waits_for_the_spawn_lock`,
+  `every_cleared_forge_child_keeps_the_windows_base_environment`,
+  `the_windows_interpreter_runs_az_isolated_in_utf8_mode`; after: `cargo test -p goat2-host-forge -p goat2-host-projects`
+  forge 380 passed, projects 126 passed / 1 ignored; clippy `--tests -D warnings` clean; `pnpm check:ratchets` pass.
+- macOS 26.6.2 (Mac Studio, review worktree at `080c2b6b68`): forge 378 passed, projects 127 passed / 1 ignored,
+  clippy clean; with the `POSIX_SPAWN_CLOEXEC_DEFAULT` line reverted `git_inherits_only_stdio_descriptors_on_macos`
+  fails (`"inherited"` vs `"closed"`), green with it.

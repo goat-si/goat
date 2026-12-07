@@ -2911,9 +2911,10 @@ mod spawn_tests {
         assert_eq!(missing_pid, 0);
     }
 
-    /// R-FP-8a macos-nonatomic-cloexec-spawn-race: git's stderr pipe is made and git is spawned under the host's
-    /// spawn lock, so on macOS (pipe + a separate FD_CLOEXEC) no other guarded spawn can inherit the pipe's write end
-    /// (our reader would wait for that unrelated child) and git cannot inherit another site's half-made pipe.
+    /// R-FP-8a macos-nonatomic-cloexec-spawn-race: spawn_git takes the host's spawn lock (for its stderr pipe and for
+    /// the spawn), so on macOS (pipe + a separate FD_CLOEXEC) no other guarded spawn can inherit the pipe's write end
+    /// and git cannot inherit another site's half-made pipe. This shows spawn_git waits for the lock; it does not tell
+    /// the pipe's guard from the spawn's (both are visible in spawn_git_on_path).
     #[test]
     fn spawn_git_waits_for_the_spawn_lock() {
         let dir = tempfile::tempdir().unwrap();
@@ -2936,8 +2937,10 @@ mod spawn_tests {
             .recv_timeout(Duration::from_secs(10))
             .expect("the holder takes the spawn lock");
 
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let spawner = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
             let mut attempts = 0u64;
             let result = loop {
                 match folder.spawn_git(&git, &[]) {
@@ -2950,6 +2953,10 @@ mod spawn_tests {
             };
             done_tx.send(result.map(|(child, _)| child.0)).unwrap();
         });
+        // The spawner runs before the window is measured (bounded wait), so a late-scheduled thread cannot pass it.
+        started_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the spawner thread starts");
         // While another thread holds the lock, spawn_git must not get past its pipe or its spawn.
         assert!(
             done_rx.recv_timeout(Duration::from_millis(500)).is_err(),
@@ -2982,7 +2989,13 @@ mod spawn_tests {
         let mut fds = [-1 as libc::c_int; 2];
         // SAFETY: `fds` is a valid 2-element array; plain pipe() leaves both ends inheritable on purpose.
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-        let leaked = fds[1];
+        // Owned, so both ends close even when an assertion below fails. Another test's child may inherit them while
+        // they are open; nothing reads the pipe, so that holds up no one.
+        use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+        // SAFETY: pipe() just returned these two open descriptors and nothing else owns them.
+        let (read_end, write_end) =
+            unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        let leaked = write_end.as_raw_fd();
         let git = dir.path().join("fake-git");
         let script = format!(
             "#!/bin/sh\nif [ -e /dev/fd/{leaked} ]; then echo inherited > report; else echo closed > report; fi\nexit 0\n"
@@ -3006,11 +3019,7 @@ mod spawn_tests {
             None,
         )
         .await;
-        // SAFETY: both ends are ours and still open.
-        unsafe {
-            libc::close(fds[0]);
-            libc::close(fds[1]);
-        }
+        drop((read_end, write_end));
         let report = std::fs::read_to_string(destination.join("report")).unwrap();
         assert_eq!(report, "closed\n");
     }
