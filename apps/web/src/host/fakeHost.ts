@@ -605,8 +605,8 @@ export class FakeHost implements Transport {
             ...(this.world.forgePullRequests.timelines || this.world.forgePullRequests.labels || this.world.forgePullRequests.viewedFiles
               ? {
                   pullRequestMethods: [
+                    "pull_request_capabilities", "pull_request_workflow_runs",
                     ...(this.world.forgePullRequests.timelines ? ["pull_request_timeline", "pull_request_update_comment"] : []),
-                    ...(this.world.forgePullRequests.timelines || this.world.forgePullRequests.viewedFiles ? ["pull_request_capabilities"] : []),
                     ...(this.world.forgePullRequests.viewedFiles ? ["pull_request_viewed_files", "pull_request_set_file_viewed", "pull_request_diff"] : []),
                     ...(this.world.forgePullRequests.labels ? ["pull_request_label_candidates"] : []),
                   ],
@@ -2120,16 +2120,15 @@ export class FakeHost implements Transport {
         if (!timeline) return this.fail("not_available", "Forge and Git actions are not available in this demo.");
         return this.ok({ pullRequestTimeline: timeline });
       }
-      case "forge_providers": {
-        if (!this.world.forgePullRequests?.timelines && !this.world.forgePullRequests?.viewedFiles) return this.fail("not_available", "Forge is not available in this demo.");
-        return this.ok({ forgeProviders: [] });
-      }
+      case "forge_providers":
+        if (this.world.forgePullRequests) return this.ok({ forgeProviders: [] });
+        return this.fail("not_available", "Forge and Git actions are not available in this demo.");
       case "pull_request_capabilities": {
         const scene = this.world.forgePullRequests;
-        const timeline = !!scene?.timelines?.[frame.pullRequest.number];
-        const viewed = !!scene?.viewedFiles?.[frame.pullRequest.number];
-        if (!timeline && !viewed) return this.fail("not_available", "Pull request is not available in this demo.");
-        return this.ok({ pullRequestCapabilities: { capabilities: { diff: viewed, comment: timeline, ...(timeline ? { deleteComment: true } : {}), actions: [], mergeMethods: [], search: false, ...(viewed ? { viewedFiles: "host" as const } : {}), review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: [], comment: timeline, resolve: false, verdicts: [], requestReviewers: false } } });
+        if (!scene) return this.fail("not_available", "Capabilities are unavailable in this demo.");
+        const timeline = !!scene.timelines?.[frame.pullRequest.number];
+        const viewed = !!scene.viewedFiles?.[frame.pullRequest.number];
+        return this.ok({ pullRequestCapabilities: { capabilities: { diff: !!scene.diffs?.[frame.pullRequest.number] || viewed, comment: timeline, ...(timeline ? { deleteComment: true } : {}), actions: [], mergeMethods: [], search: false, ...(viewed ? { viewedFiles: "host" as const } : {}), workflowRuns: true, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: [], comment: timeline, resolve: false, verdicts: [], requestReviewers: false } } });
       }
       case "pull_request_update_comment": {
         const timelines = this.world.forgePullRequests?.timelines;
@@ -2141,6 +2140,10 @@ export class FakeHost implements Transport {
         const reviewThreads = timeline.reviewThreads.map((thread) => ({ ...thread, comments: thread.comments.filter((item) => item.id !== commentId) })).filter((thread) => thread.comments.length > 0);
         timelines[frame.pullRequest.number] = { ...timeline, reviewThreads, comments: timeline.comments.filter((item) => item.id !== commentId), commentCount: Math.max(0, timeline.commentCount - 1) };
         return this.ok({});
+      }
+      case "pull_request_workflow_runs": {
+        if (!this.world.forgePullRequests) return this.fail("not_available", "Forge is not available in this demo.");
+        return this.ok({ pullRequestWorkflowRuns: frame.runId === undefined ? { runs: [{ id: 1, name: "CI", runNumber: 42, attempt: 1, status: "completed", conclusion: "success", event: "pull_request", startedAt: "2026-12-07T10:00:00Z", updatedAt: "2026-12-07T10:03:00Z", url: `https://${frame.pullRequest.host}/${frame.pullRequest.repository}/actions/runs/1` }], jobs: [], truncated: false } : { runs: [], truncated: false, jobs: [{ id: 2, name: "Build and test", status: "completed", conclusion: "success", startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:03:00Z" }] } });
       }
       case "pull_request_viewed_files": {
         const viewed = this.world.forgePullRequests?.viewedFiles?.[frame.pullRequest.number];

@@ -71,13 +71,13 @@ const bool = (value: unknown) => typeof value === "boolean";
 const strings = (value: unknown) => Array.isArray(value) && value.every((v) => typeof v === "string");
 const nullableString = (value: unknown) => value === null || typeof value === "string";
 function capabilities(v: unknown): boolean {
-  if (!isObject(v) || !hasOnlyKeys(v, ["diff", "comment", "actions", "mergeMethods", "expectedHeadMergeMethods", "deleteBranch", "deleteComment", "updateMethods", "search", "reactions", "viewedFiles", "review", "reviewers", "edit", "stacks", "stackActions", "labels", "mentions", "referenceSigils", "checksAlwaysReport", "withheldFileDiff"])) return false;
+  if (!isObject(v) || !hasOnlyKeys(v, ["diff", "comment", "actions", "mergeMethods", "expectedHeadMergeMethods", "deleteBranch", "deleteComment", "updateMethods", "search", "reactions", "viewedFiles", "review", "reviewers", "edit", "stacks", "stackActions", "labels", "mentions", "referenceSigils", "checksAlwaysReport", "withheldFileDiff", "workflowRuns"])) return false;
   if (!bool(v.diff) || !bool(v.comment) || !strings(v.actions) || !strings(v.mergeMethods) || !bool(v.search) || !isObject(v.review) || !isObject(v.reviewers)) return false;
   const r = v.review, reviewers = v.reviewers;
   return hasOnlyKeys(r, ["inlineComment", "rangeComment", "reply", "resolve", "verdicts"]) && bool(r.inlineComment) && optional(r, "rangeComment", bool) && bool(r.reply) && bool(r.resolve) && strings(r.verdicts) &&
     hasOnlyKeys(reviewers, ["request", "listCandidates", "searchCandidates"]) && bool(reviewers.request) && bool(reviewers.listCandidates) && optional(reviewers, "searchCandidates", bool) &&
     ["expectedHeadMergeMethods", "updateMethods", "referenceSigils"].every((k) => optional(v, k, strings)) &&
-    ["deleteBranch", "deleteComment", "reactions", "stacks", "stackActions", "labels", "mentions", "checksAlwaysReport", "withheldFileDiff"].every((k) => optional(v, k, bool)) &&
+    ["deleteBranch", "deleteComment", "reactions", "stacks", "stackActions", "labels", "mentions", "checksAlwaysReport", "withheldFileDiff", "workflowRuns"].every((k) => optional(v, k, bool)) &&
     optional(v, "viewedFiles", (x) => oneOf(x, ["host", "environment"])) && optional(v, "edit", (x) => isObject(x) && hasOnlyKeys(x, ["changeRequest", "comment", "maintainerEdits"]) && bool(x.changeRequest) && bool(x.comment) && optional(x, "maintainerEdits", bool));
 }
 function permissions(v: unknown): boolean {

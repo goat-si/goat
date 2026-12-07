@@ -1,0 +1,457 @@
+use super::*;
+use crate::api::WsHost;
+use crate::core::HostOptions;
+use crate::engine::fake::{FakeEngine, FakeScript};
+use crate::engine::{ExternalMcpTransport, ResolvedExternalMcpServer};
+use crate::secrets::{ReferenceReader, SecretValue};
+use crate::stall::StallRecorder;
+use crate::store::{LaneAStore, ThreadStore};
+use goat2_contracts::{McpSecretInput, McpServerInput, SecretReference};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+struct StaticRefReader {
+    provider: String,
+    reference: String,
+    value: String,
+}
+
+async fn revocation_host() -> (
+    tempfile::TempDir,
+    Host,
+    FakeEngine,
+    goat2_contracts::BotProfile,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let host = Host::open(
+        HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+        Arc::new(store),
+        Arc::new(fake.clone()),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    host.inner.memory.update_settings(false, false);
+    host.inner
+        .mcp_servers
+        .as_ref()
+        .unwrap()
+        .upsert(
+            &host.inner.settings,
+            "private-server",
+            McpServerInput::Stdio {
+                enabled: true,
+                command: "private-server".into(),
+                args: vec![],
+                env: BTreeMap::from([(
+                    "API_KEY".into(),
+                    McpSecretInput::Value {
+                        value: "VAULT_REVOCATION_SENTINEL".into(),
+                    },
+                )]),
+            },
+        )
+        .unwrap();
+    let bot = host
+        .bots_snapshot()
+        .into_iter()
+        .find(|bot| bot.bot_id.as_str() == "goat")
+        .unwrap();
+    (dir, host, fake, bot)
+}
+
+async fn send_test_input(host: &Host, thread: &ThreadId, key: &str) {
+    let frame = serde_json::from_value(serde_json::json!({"type":"send_input", "reqId":key, "clientRequestId":key, "threadId":thread, "text":"work", "mode":"followup"})).unwrap();
+    host.command(frame).await.unwrap();
+}
+
+async fn revoke_vault(host: &Host, bot: &goat2_contracts::BotProfile) {
+    let mut caps = goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES;
+    caps.personal_vaults = false;
+    host.command(goat2_contracts::ClientFrame::UpdateBot {
+        req_id: "revoke-vault".into(),
+        client_request_id: "revoke-vault".into(),
+        bot_id: bot.bot_id.clone(),
+        name: None,
+        purpose: None,
+        face: None,
+        default_model_selection: None,
+        instructions: None,
+        exclude_shared_memory: None,
+        capabilities: Some(caps),
+        tools: None,
+        approved_fallbacks: None,
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn sota7a_r2_revocation_stops_bot_and_child_sessions() {
+    let (_dir, host, fake, bot) = revocation_host().await;
+    let parent = bot.session_thread_id.clone();
+    let card = host.inner.store.card(&parent).unwrap();
+    let child = super::super::commands::create_thread(
+        &host,
+        None,
+        super::super::commands::NewThread {
+            project_id: None,
+            kind: ThreadKind::Worker,
+            side_chat_of: None,
+            title: "child".into(),
+            bot_id: None,
+            parent: Some(goat2_contracts::ParentRef {
+                thread_id: parent.clone(),
+                by_item_id: ItemId::new("child-item"),
+            }),
+            launched_by: None,
+            engine: card.engine,
+            bot_work_kind: None,
+        },
+    )
+    .unwrap()
+    .id;
+    send_test_input(&host, &parent, "parent-input").await;
+    send_test_input(&host, &child, "child-input").await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fake.active_turn(&parent).is_none() || fake.active_turn(&child).is_none() {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        fake.start_external_mcp_servers()
+            .iter()
+            .filter(|servers| !servers.is_empty())
+            .count()
+            >= 2
+    );
+    revoke_vault(&host, &bot).await;
+    // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
+    tokio::time::timeout(Duration::from_secs(5), async { loop { let calls = fake.calls(); let stopped = |thread: &ThreadId| calls.iter().any(|call| matches!(call, crate::engine::fake::FakeCall::Shutdown { thread_id } if thread_id == thread)); if stopped(&parent) && stopped(&child) { break; } tokio::time::sleep(Duration::from_millis(10)).await; } }).await.expect("revoking vault access must stop both sessions");
+    for thread in [&parent, &child] {
+        let lines = host.inner.store.read_after(thread, 0).unwrap();
+        assert!(lines.iter().any(|line| matches!(&line.event, LogEvent::RunFinished(done) if done.stopped_by == Some(goat2_contracts::StoppedBy::CapabilitiesChanged) && done.reason.as_deref().is_some_and(|reason| reason.contains("capabilities changed")))), "capability stop must retain its distinct reason");
+    }
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn sota7a_r2_revocation_during_gated_start_never_delivers_server() {
+    let (_dir, host, fake, bot) = revocation_host().await;
+    fake.hold_starts(true);
+    send_test_input(&host, &bot.session_thread_id, "held-input").await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fake.starts_in_flight() == 0 {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let updating_host = host.clone();
+    let updating_bot = bot.clone();
+    let update = tokio::spawn(async move { revoke_vault(&updating_host, &updating_bot).await });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while host
+            .bot(&bot.bot_id)
+            .unwrap()
+            .capabilities
+            .is_none_or(|caps| caps.personal_vaults)
+        {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    fake.hold_starts(false);
+    tokio::time::timeout(Duration::from_secs(10), update)
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fake.starts_in_flight() != 0
+            || fake.refused_sends() == 0
+            || fake.start_external_mcp_servers().is_empty()
+        {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        fake.start_external_mcp_servers()
+            .iter()
+            .all(|servers| servers.is_empty()),
+        "revoked server reached a provider start"
+    );
+    host.shutdown().await;
+}
+
+#[async_trait::async_trait]
+impl ReferenceReader for StaticRefReader {
+    async fn read(&self, reference: &SecretReference) -> Result<SecretValue, ()> {
+        if reference.provider == self.provider && reference.reference == self.reference {
+            Ok(SecretValue::new(self.value.clone()))
+        } else {
+            Err(())
+        }
+    }
+}
+
+#[tokio::test]
+async fn actor_injects_external_mcp_servers_and_binds_approval_guards_to_session_lifetime() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let store = Arc::new(store);
+    let thread_id = ThreadId::new("mcp-session-thread");
+    let card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+        "../../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+    ))
+    .unwrap();
+    store
+        .create(
+            &thread_id,
+            goat2_contracts::ThreadCreated {
+                capability_ceiling: None,
+                kind: goat2_contracts::ThreadKind::User,
+                title: "external mcp test".into(),
+                project_id: None,
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine: card.engine,
+                follow_up_mode: FollowUpMode::Followup,
+                bot_work_kind: None,
+            },
+        )
+        .unwrap();
+
+    let stored_secret = "sk-actor-stored-canary-44444";
+    let ref_secret = "Bearer op-actor-ref-canary-55555";
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let mut options = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+    options.secret_reader = Some(Arc::new(StaticRefReader {
+        provider: "1password".into(),
+        reference: "op://Vault/Mcp/actor-token".into(),
+        value: ref_secret.into(),
+    }));
+    let host = Host::open(
+        options,
+        store,
+        Arc::new(fake.clone()),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+
+    // Configure one stored-secret stdio server and one reference-backed HTTP server.
+    let mcp_store = host.inner.mcp_servers.as_ref().unwrap();
+    mcp_store
+        .upsert(
+            &host.inner.settings,
+            "filesystem",
+            McpServerInput::Stdio {
+                enabled: true,
+                command: "npx".into(),
+                args: vec!["-y".into(), "fs-server".into()],
+                env: BTreeMap::from([(
+                    "API_KEY".into(),
+                    McpSecretInput::Value {
+                        value: stored_secret.into(),
+                    },
+                )]),
+            },
+        )
+        .unwrap();
+    mcp_store
+        .upsert(
+            &host.inner.settings,
+            "linear",
+            McpServerInput::Http {
+                enabled: true,
+                url: "https://mcp.linear.app/sse".into(),
+                headers: BTreeMap::from([(
+                    "Authorization".into(),
+                    McpSecretInput::Reference {
+                        reference: SecretReference {
+                            provider: "1password".into(),
+                            reference: "op://Vault/Mcp/actor-token".into(),
+                        },
+                    },
+                )]),
+            },
+        )
+        .unwrap();
+
+    // Before session start, neither secret is registered in ApprovalValues.
+    assert_eq!(
+        host.inner.approval_values.redact(stored_secret),
+        stored_secret
+    );
+    assert_eq!(host.inner.approval_values.redact(ref_secret), ref_secret);
+
+    // Send an input so the actor starts an engine session.
+    host.command(goat2_contracts::ClientFrame::SendInput {
+        machine: None,
+        context_records: None,
+        req_id: "mcp-send-1".into(),
+        client_request_id: "mcp-input-1".into(),
+        thread_id: thread_id.clone(),
+        text: "hello".into(),
+        mode: InputMode::Followup,
+        attachments: None,
+        workspace_strategy: None,
+        model_override: None,
+    })
+    .await
+    .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !fake.turn_attempts().iter().any(|(id, _)| id == &thread_id) {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("engine session should start and accept turn");
+
+    // FakeEngine received both resolved external MCP servers in SessionSpec.
+    let starts = fake.start_external_mcp_servers();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(
+        starts[0],
+        vec![
+            ResolvedExternalMcpServer {
+                name: "filesystem".into(),
+                provider_name: "filesystem_goat".into(),
+                transport: ExternalMcpTransport::Stdio {
+                    command: "npx".into(),
+                    args: vec!["-y".into(), "fs-server".into()],
+                    env: BTreeMap::from([("API_KEY".into(), stored_secret.into())]),
+                },
+            },
+            ResolvedExternalMcpServer {
+                name: "linear".into(),
+                provider_name: "linear_goat".into(),
+                transport: ExternalMcpTransport::Http {
+                    url: "https://mcp.linear.app/sse".into(),
+                    headers: BTreeMap::from([("Authorization".into(), ref_secret.into())]),
+                },
+            },
+        ]
+    );
+
+    // While the session is alive, ApprovalValues scrubs both resolved secrets.
+    assert_eq!(
+        host.inner
+            .approval_values
+            .redact(&format!("env={stored_secret} hdr={ref_secret}")),
+        "env=[REDACTED] hdr=[REDACTED]"
+    );
+
+    // Finish the running turn cleanly, then stop the engine session (simulated engine exit ->
+    // drop_session) and verify the guards drop immediately.
+    assert!(fake.finish_turn(&thread_id, "done"));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while host
+            .runtime_of(&thread_id)
+            .is_some_and(|rt| rt.active_run.is_some())
+        {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("first turn should finish cleanly");
+    assert!(fake.crash(&thread_id, "process ended"));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while host
+            .runtime_of(&thread_id)
+            .is_some_and(|rt| rt.session_alive)
+        {
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("session should drop after engine exit");
+
+    assert_eq!(
+        host.inner.approval_values.redact(stored_secret),
+        stored_secret,
+        "stored secret guard must drop when session stops"
+    );
+    assert_eq!(
+        host.inner.approval_values.redact(ref_secret),
+        ref_secret,
+        "reference secret guard must drop when session stops"
+    );
+
+    // A failed engine start must also release guards immediately (never leak registrations).
+    fake.set_script(FakeScript {
+        auto_finish: false,
+        fail_start: Some("boom".into()),
+        ..FakeScript::default()
+    });
+    host.command(goat2_contracts::ClientFrame::SendInput {
+        machine: None,
+        context_records: None,
+        req_id: "mcp-send-2".into(),
+        client_request_id: "mcp-input-2".into(),
+        thread_id: thread_id.clone(),
+        text: "trigger failed start".into(),
+        mode: InputMode::Followup,
+        attachments: None,
+        workspace_strategy: None,
+        model_override: None,
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(card) = host.store().card(&thread_id)
+                && card.status == goat2_contracts::ThreadStatus::NeedsYou
+            {
+                break;
+            }
+            // discipline-allow: test-fixed-sleep moved unchanged from core/actor.rs (PART_HOT W3 S1)
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("failed start should settle with a resend request");
+
+    assert_eq!(
+        host.inner.approval_values.redact(stored_secret),
+        stored_secret,
+        "failed start must not retain approval secret guards"
+    );
+    assert_eq!(
+        host.inner.approval_values.redact(ref_secret),
+        ref_secret,
+        "failed start must not retain reference secret guards"
+    );
+
+    host.shutdown().await;
+}

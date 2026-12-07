@@ -5039,6 +5039,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::PullRequestReviewerCandidates { .. }
         | Command::PullRequestLabelCandidates { .. }
         | Command::PullRequestCheckLog { .. }
+        | Command::PullRequestWorkflowRuns { .. }
         | Command::PullRequestTimeline { .. }
         | Command::PullRequestViewedFiles { .. }
         | Command::PullRequestDiff { .. }

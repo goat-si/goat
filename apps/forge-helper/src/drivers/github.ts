@@ -25,6 +25,7 @@ import { failClosedPermissions, pullRequestHoldReason, WritePreconditionError } 
 import type { ProviderAdapter } from "./types.ts";
 import { prReaders } from "./pr-reads.ts";
 import { actionJobId, fetchLogLocation, readCheckLog } from "./github-check-log.ts";
+import { readWorkflowJobs, readWorkflowRuns } from "./github-workflow-runs.ts";
 import { failedCheckRunIds, rerunFailedChecks } from "./github-rerun.ts";
 import { makeCommentWriteClient } from "./github-comment-graphql.ts";
 import { commentDeleteScope, deleteGitHubComment } from "./github-comment-writes.ts";
@@ -239,7 +240,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
         // Re-running failed jobs needs write access, the same grant as approving workflow runs.
         const actions = viewerPermissions.actions.includes("approve-workflows")
           ? [...viewerPermissions.actions, "rerun-failed-checks" as const] : viewerPermissions.actions;
-        return { capabilities: { ...pr.capabilities, deleteComment: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const] },
+        return { capabilities: { ...pr.capabilities, deleteComment: true, workflowRuns: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const] },
           viewerPermissions: { ...failClosedPermissions({ ...viewerPermissions,
           editChangeRequest: viewerPermissions.actions.includes("ready"),
           maintainerEdits: detail.viewerPermissions.maintainerEdits === true }), actions }, ...capabilityMetadata(detail, identity) };
@@ -323,6 +324,14 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
         case "pr.set_labels": if (!pr.setLabels) throw new ForgeError("unavailable"); await invoke(pr.setLabels(args as Parameters<NonNullable<typeof pr.setLabels>>[0])); break;
       }
       return {};
+    },
+    async getPullRequestWorkflowRuns(key, credential, signal) {
+      const detail = await read(pr.getChangeRequest(key), key, credential, signal);
+      verifyUrl(key, detail.url);
+      if (!detail.headSha || !/^[0-9a-f]{40,64}$/iu.test(detail.headSha)) throw new ForgeError("transport");
+      const input = { repository: key.repository, host: key.host, headSha: detail.headSha,
+        rest: (path: string) => read(instance.rest.rest({ host: key.host, operation: "readWorkflowRuns", method: "GET", path }), key, credential, signal, fixedFailure, true) };
+      return key.runId === undefined ? { ...await readWorkflowRuns(input), jobs: [] } : { runs: [], ...await readWorkflowJobs({ ...input, runId: key.runId }) };
     },
     async getPullRequestCheckLog(key, credential, signal) {
       if (actionJobId(key.checkUrl, key.host, key.repository) === null) return { log: null, detail: "not a GitHub Actions job" };

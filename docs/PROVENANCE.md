@@ -4637,6 +4637,7 @@ Forge lanes port working code from T3 Code (https://github.com/pingdotgg/t3code,
 | GOAT 2 path | Source repo path:lines @ pinned SHA | Treatment |
 | --- | --- | --- |
 | `LICENSES/Orca-MIT.txt` | Orca `LICENSE` @ `1ff2ea4ccf43` | Verbatim. |
+| `apps/forge-helper/src/drivers/github-workflow-runs.ts` | Orca `src/main/github/client/check/get-pr-check-details.ts:86-161` @ `1ff2ea4ccf43` | Reimplemented the on-demand workflow jobs read with bounded results and PR repository/head admission through GOAT's pinned REST transport; no source text copied. |
 | `crates/goat2-host-forge/src/forge/cli_credentials.rs` | GOAT 1 `packages/source-control-github/src/server/GitHubCredentials.ts:154-175,204-234` @ `98ff572b9c2`; T3 `packages/source-control-github/src/server/gitHubAuthStatus.ts:36-82` @ `1516df5c74da` | Adapted per-host `gh auth token --user` and status JSON fields; GOAT 2 rejects an unavailable choice instead of falling back to the active account and supports older gh text output. |
 | `crates/goat2-host-forge/src/forge/cli_credentials.rs` | Orca `src/main/github/accounts/gh-account-token.ts:94-117` @ `1ff2ea4ccf43` | Adapted the host-bound unavailable-account failure to GOAT 2's credential resolution. |
 | `crates/goat2-host-core/src/core/pr_watch.rs` | T3 Code `apps/server/src/orchestration-v2/pullRequestWatch.ts:269-284,453-458` @ `1516df5c74da` | Adapt removal event cursor, baseline, merged suppression and wake wording to Rust. |
@@ -4666,3 +4667,9 @@ T3 Code (github.com/pingdotgg/t3code, MIT, Copyright (c) 2026 T3 Tools Inc.) @ `
 | `crates/goat2-host-forge/src/forge/github_app_tasks.rs` | `GitHubAppSignIn.ts:308-376` @ `1516df5c74d` | Ported: the device-code poll (pending, slow_down, expired, denied); GOAT 2 shows only GitHub's error code, never `error_description`. The refresher loop is new. |
 | `crates/goat2-contracts/src/forge_github_app.rs`, `apps/web/src/settings/GithubAppSignInCard.tsx` | `GitHubAppSignIn.ts:92-110` (service shape) @ `1516df5c74d` | Adapted: one Settings frame with status/start/cancel/signOut and a status answer in place of T3's start/wait/cancel service; the card is new GOAT 2 UI. |
 | `apps/forge-helper/src/drivers/azure-devops-writes.ts` | T3 `packages/source-control-azure-devops/src/server/AzureDevOpsPullRequestCli.ts:780-929` (`az repos pr update` actions and fields) @ `1516df5c74da` | Ported (lane L3 slice 2): each action as one repository-scoped REST write on the snapshot-bound transport, never retried or redirected; completion carries the exact source commit; comment and approve/request-changes votes added (T3 had none). |
+
+## Composer draft attachments survive navigation (goat-si/goat#4259, 2026-12-07)
+
+| GOAT 2 path | v1 path:lines @ pin | Treatment |
+|---|---|---|
+| `apps/web/src/v1/seam/goat2/composerAttachmentDrafts.ts`, `apps/web/src/v1/seam/goat2/useComposerAttachmentUploads.ts` | `apps/web/src/composerDraftStore.ts:153-162,331-349` (`ComposerThreadDraftState.images` in the module-level draft store, per thread) @ `916b5ccc1b2` | Adapted idea: as in v1, a draft's staged images and files belong to a module store keyed by draft (host client, composer draft key, thread), so unmounting the composer keeps them, their previews and their uploads; only remove and send release them. v1 also wrote image data URLs to localStorage to survive a reload (`composerDraftStore.ts:2095-2125`); GOAT 2 keeps them for the app session only (open gap in the devlog). The store code is new. |

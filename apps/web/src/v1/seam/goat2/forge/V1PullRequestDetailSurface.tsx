@@ -56,6 +56,7 @@ import { V1PullRequestDescriptionReactions } from "./V1PullRequestDescriptionRea
 // Lazy: the Code tab pulls in the diff worker pool (a Vite ?worker import), which must not load with the panel.
 const V1PullRequestCode = lazy(() => import("./V1PullRequestCode.tsx").then((m) => ({ default: m.V1PullRequestCode })));
 import { V1PullRequestTimeline } from "./V1PullRequestTimeline.tsx";
+import { WorkflowRuns } from "./WorkflowRuns.tsx";
 import { pullRequestKey, resolveScopeMachineNodeId, summaryToRef, useForgePort } from "./forgePort.ts";
 import {
   PullRequestLabelChip,
@@ -591,6 +592,7 @@ export function V1PullRequestDetailSurface({
                   ) : null}
                 </div>
                 <PullRequestChecksList checks={activeDetail.checks ?? []} onLoadLog={cwd && port.getPullRequestCheckLog ? (checkUrl) => port.getPullRequestCheckLog?.({ cwd, pullRequest: reference, checkUrl, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }) ?? Promise.reject(new Error("unavailable")) : undefined} />
+                {cwd && capabilities?.workflowRuns === true && port.supportsPullRequestWorkflowRuns?.() && port.getPullRequestWorkflowRuns ? <WorkflowRuns key={`${actionScopeKey}:${activeDetail.headSha ?? ""}`} load={(runId) => port.getPullRequestWorkflowRuns?.({ cwd, pullRequest: reference, ...(runId === undefined ? {} : { runId }), ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }) ?? Promise.reject(new Error("unavailable"))} /> : null}
                 <PrAutoMergeStatus detail={activeDetail} state={prActions} port={port} />
                 <PrApproveWorkflows key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} />
                 <PrRerunFailedChecks key={`rerun:${confirmScopeKey}:${activeDetail.headSha ?? ""}`} detail={activeDetail} state={prActions} port={port} />

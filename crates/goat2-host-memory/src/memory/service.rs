@@ -171,6 +171,8 @@ pub struct MemoryService {
     prewarm_in_flight: Arc<AtomicBool>,
     rebuild_cancel: Arc<AtomicBool>,
     auto_download_on_startup: AtomicBool,
+    /// Host-known names for project/thread/bot memory files ([Self::set_label_resolver]).
+    label_resolver: std::sync::RwLock<Option<Arc<dyn super::labels::MemoryLabelResolver>>>,
     #[cfg(test)]
     after_blocking_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
@@ -467,6 +469,7 @@ impl MemoryService {
             prewarm_in_flight: Arc::new(AtomicBool::new(false)),
             rebuild_cancel: Arc::new(AtomicBool::new(false)),
             auto_download_on_startup: AtomicBool::new(false),
+            label_resolver: std::sync::RwLock::new(None),
             #[cfg(test)]
             after_blocking_hook: Mutex::new(None),
         }))
@@ -477,6 +480,15 @@ impl MemoryService {
     pub fn set_auto_download_on_startup(&self, enabled: bool) {
         self.auto_download_on_startup
             .store(enabled, Ordering::SeqCst);
+    }
+
+    /// Installs the host's lookup of project names, thread titles and bot names, overlaid on
+    /// [Self::list_files] results as display labels.
+    pub fn set_label_resolver(&self, resolver: Arc<dyn super::labels::MemoryLabelResolver>) {
+        *self
+            .label_resolver
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = Some(resolver);
     }
 
     /// Records that an engine session started, keeping the Bekko embedder warm while active and
@@ -1912,8 +1924,18 @@ impl MemoryService {
         prefix: Option<String>,
         include_conflicts: bool,
     ) -> Result<Vec<MemoryFileEntry>, MemoryError> {
-        self.run_blocking(move |s| s.list_files(prefix.as_deref(), include_conflicts))
-            .await
+        let mut files = self
+            .run_blocking(move |s| s.list_files(prefix.as_deref(), include_conflicts))
+            .await?;
+        let resolver = self
+            .label_resolver
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(resolver) = resolver {
+            super::labels::apply_host_labels(&mut files, resolver.as_ref());
+        }
+        Ok(files)
     }
 
     pub async fn read_file(

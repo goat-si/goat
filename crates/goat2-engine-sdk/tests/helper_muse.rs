@@ -27,29 +27,20 @@ async fn muse_fake_turn_crosses_helper_and_validates_items() {
         model: "muse-example".into(),
         options: None,
     };
-    let spec = SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: ThreadId::from("muse-thread"),
-        engine: EngineConfig {
+    let spec = SessionSpec::new(
+        ThreadId::from("muse-thread"),
+        EngineConfig {
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("muse"),
             model_selection: model.clone(),
             runtime_mode: RuntimeMode::ApprovalRequired,
             cwd: std::env::temp_dir().to_string_lossy().into_owned(),
         },
-        resume: None,
-        mcp: McpEndpoint {
+        McpEndpoint {
             url: "http://127.0.0.1:9/mcp".into(),
             bearer_token: "fake".into(),
         },
-        host_generation: 1,
-        process_generation: 1,
-        instructions: None,
-        instance: None,
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
-    };
+    );
     let mut handle = factory.start(spec).await.expect("Muse starts");
     let result = handle
         .session
@@ -64,12 +55,7 @@ async fn muse_fake_turn_crosses_helper_and_validates_items() {
                 text: "background".into(),
                 attachments: Vec::new(),
             }],
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: model,
-                runtime_mode: RuntimeMode::ApprovalRequired,
-            },
+            &TurnSettings::new(model, RuntimeMode::ApprovalRequired),
         )
         .await;
     assert!(matches!(result, TurnStartResult::Accepted { .. }));
@@ -165,16 +151,14 @@ async fn muse_fake_turn_crosses_helper_and_validates_items() {
         .start_continuation(
             &continuation,
             Vec::new(),
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                model_selection: ModelSelection {
+            &TurnSettings::new(
+                ModelSelection {
                     instance_id: ProviderInstanceId::from("muse"),
                     model: "muse-example".into(),
                     options: None,
                 },
-                runtime_mode: RuntimeMode::ApprovalRequired,
-                run_id: None,
-            },
+                RuntimeMode::ApprovalRequired,
+            ),
         )
         .await;
     let TurnStartResult::Accepted { turn_id } = started else {
@@ -219,29 +203,20 @@ async fn muse_start_sign_in_failure_reaches_the_host() {
         model: "muse-example".into(),
         options: None,
     };
-    let spec = SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: ThreadId::from("muse-auth"),
-        engine: EngineConfig {
+    let spec = SessionSpec::new(
+        ThreadId::from("muse-auth"),
+        EngineConfig {
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("muse"),
             model_selection: model,
             runtime_mode: RuntimeMode::FullAccess,
             cwd: std::env::temp_dir().to_string_lossy().into_owned(),
         },
-        resume: None,
-        mcp: McpEndpoint {
+        McpEndpoint {
             url: "http://127.0.0.1:9/mcp".into(),
             bearer_token: "fake".into(),
         },
-        host_generation: 1,
-        process_generation: 1,
-        instructions: None,
-        instance: None,
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
-    };
+    );
     let Err(error) = factory.start(spec).await else {
         panic!("Muse start must fail")
     };
@@ -265,29 +240,20 @@ async fn muse_updated_approval_reaches_the_host_under_a_new_key() {
         model: "muse-example".into(),
         options: None,
     };
-    let spec = SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: ThreadId::from("muse-update"),
-        engine: EngineConfig {
+    let spec = SessionSpec::new(
+        ThreadId::from("muse-update"),
+        EngineConfig {
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("muse"),
             model_selection: model.clone(),
             runtime_mode: RuntimeMode::ApprovalRequired,
             cwd: std::env::temp_dir().to_string_lossy().into_owned(),
         },
-        resume: None,
-        mcp: McpEndpoint {
+        McpEndpoint {
             url: "http://127.0.0.1:9/mcp".into(),
             bearer_token: "fake".into(),
         },
-        host_generation: 1,
-        process_generation: 1,
-        instructions: None,
-        instance: None,
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
-    };
+    );
     let mut handle = factory.start(spec).await.expect("Muse starts");
     let result = handle
         .session
@@ -302,12 +268,7 @@ async fn muse_updated_approval_reaches_the_host_under_a_new_key() {
                 text: "child-update".into(),
                 attachments: Vec::new(),
             }],
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                model_selection: model,
-                runtime_mode: RuntimeMode::ApprovalRequired,
-                run_id: None,
-            },
+            &TurnSettings::new(model, RuntimeMode::ApprovalRequired),
         )
         .await;
     assert!(matches!(result, TurnStartResult::Accepted { .. }));

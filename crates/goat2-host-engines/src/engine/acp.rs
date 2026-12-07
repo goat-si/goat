@@ -2191,16 +2191,14 @@ mod tests {
             }),
         };
         assert!(session.send_gate_support());
-        let settings = TurnSettings {
-            interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-            run_id: None,
-            model_selection: goat2_contracts::ModelSelection {
+        let settings = TurnSettings::new(
+            goat2_contracts::ModelSelection {
                 instance_id: goat2_contracts::ProviderInstanceId::new("registry"),
                 model: "m".into(),
                 options: None,
             },
-            runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
-        };
+            goat2_contracts::RuntimeMode::FullAccess,
+        );
         let gate: Arc<dyn SendGate> = Arc::new(Open);
         session
             .start_turn_gated(Vec::new(), &settings, Some(Arc::clone(&gate)))
@@ -2681,31 +2679,26 @@ mod tests {
         auth.save_key("grok", "xai-key-default").unwrap();
         auth.save_key("grok-2", "xai-key-second").unwrap();
         let make_spec = |id: &str| SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: "t".into(),
-            engine: goat2_contracts::EngineConfig {
-                interaction_mode: None,
-                provider_instance_id: id.into(),
-                model_selection: goat2_contracts::ModelSelection {
-                    instance_id: id.into(),
-                    model: "default".into(),
-                    options: None,
-                },
-                runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
-                cwd: dir.path().display().to_string(),
-            },
-            resume: None,
-            mcp: goat2_engine_api::McpEndpoint {
-                url: String::new(),
-                bearer_token: String::new(),
-            },
             host_generation: 0,
             process_generation: 0,
-            instructions: None,
-            instance: None,
-            external_mcp_servers: Vec::new(),
-            native_subagent_limit: None,
-            skills: Default::default(),
+            ..SessionSpec::new(
+                "t".into(),
+                goat2_contracts::EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: id.into(),
+                    model_selection: goat2_contracts::ModelSelection {
+                        instance_id: id.into(),
+                        model: "default".into(),
+                        options: None,
+                    },
+                    runtime_mode: goat2_contracts::RuntimeMode::ApprovalRequired,
+                    cwd: dir.path().display().to_string(),
+                },
+                goat2_engine_api::McpEndpoint {
+                    url: String::new(),
+                    bearer_token: String::new(),
+                },
+            )
         };
         let target_2 = ProviderTarget {
             instance_id: "grok-2".into(),
@@ -3083,31 +3076,27 @@ for line in sys.stdin:
             server_password: None,
         };
         let spec = SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: "thr-grok-host".into(),
-            engine: goat2_contracts::EngineConfig {
-                interaction_mode: None,
-                provider_instance_id: "grok".into(),
-                model_selection: goat2_contracts::ModelSelection {
-                    instance_id: "grok".into(),
-                    model: "grok-build".into(),
-                    options: None,
-                },
-                runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
-                cwd: dir.path().display().to_string(),
-            },
-            resume: None,
-            mcp: goat2_engine_api::McpEndpoint {
-                url: String::new(),
-                bearer_token: String::new(),
-            },
             host_generation: 0,
             process_generation: 0,
-            instructions: None,
             instance: Some(target.clone()),
-            external_mcp_servers: Vec::new(),
-            native_subagent_limit: None,
-            skills: Default::default(),
+            ..SessionSpec::new(
+                "thr-grok-host".into(),
+                goat2_contracts::EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: "grok".into(),
+                    model_selection: goat2_contracts::ModelSelection {
+                        instance_id: "grok".into(),
+                        model: "grok-build".into(),
+                        options: None,
+                    },
+                    runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+                    cwd: dir.path().display().to_string(),
+                },
+                goat2_engine_api::McpEndpoint {
+                    url: String::new(),
+                    bearer_token: String::new(),
+                },
+            )
         };
 
         // Initial config: Slot A (Unified), Private Inference off.

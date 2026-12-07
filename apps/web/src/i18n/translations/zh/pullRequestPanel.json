@@ -125,5 +125,16 @@
   "pullRequestPanel.viewedTruncated": "仅显示部分查看状态。",
   "pullRequestPanel.workflowOne": "{count} 个工作流等待批准",
   "pullRequestPanel.workflowOther": "{count} 个工作流等待批准",
+  "pullRequestPanel.workflowRunsAttempt": "尝试",
+  "pullRequestPanel.workflowRunsEmpty": "没有工作流运行。",
+  "pullRequestPanel.workflowRunsEmptyJobs": "没有作业。",
+  "pullRequestPanel.workflowRunsError": "无法加载运行记录。请关闭并重新打开以重试。",
+  "pullRequestPanel.workflowRunsLoading": "加载中…",
+  "pullRequestPanel.workflowRunsMoreJobs": "显示前 50 个作业",
+  "pullRequestPanel.workflowRunsMoreRuns": "显示最近 30 次运行",
+  "pullRequestPanel.workflowRunsOpen": "打开运行",
+  "pullRequestPanel.workflowRunsStarted": "开始",
+  "pullRequestPanel.workflowRunsTitle": "工作流运行",
+  "pullRequestPanel.workflowRunsUpdated": "更新",
   "pullRequestPanel.working": "处理中..."
 }

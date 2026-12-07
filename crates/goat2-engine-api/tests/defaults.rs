@@ -63,16 +63,14 @@ async fn probe_and_set_config_default_to_unsupported() {
     ));
     assert!(factory.capabilities().turns.supports_interrupt);
 
-    let settings = TurnSettings {
-        interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-        run_id: None,
-        model_selection: ModelSelection {
+    let settings = TurnSettings::new(
+        ModelSelection {
             instance_id: ProviderInstanceId::from("claudeAgent"),
             model: "claude-opus-5-5".into(),
             options: None,
         },
-        runtime_mode: RuntimeMode::Auto,
-    };
+        RuntimeMode::Auto,
+    );
     assert!(matches!(
         MinimalSession.set_config(&settings).await,
         Err(EngineError::Unsupported(_))
