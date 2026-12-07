@@ -748,7 +748,8 @@ jobs:
             # No absolute lidge build path may reach a release binary (the native builds carry only /cargo, ~ and
             # /goat2-build remaps and /rustc/<hash>).
             for prefix in "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "${CARGO_HOME:-$HOME/.cargo}" "$HOME/"; do
-              hits="$(LC_ALL=C grep -aoF -- "$prefix" "$path" | wc -l | tr -d ' ')"
+              # grep exits 1 on a clean binary; only status 2 (read error) may fail the pipeline.
+              hits="$({ LC_ALL=C grep -aoF -- "$prefix" "$path" || [ "$?" -eq 1 ]; } | wc -l | tr -d ' ')"
               if [ "$hits" != 0 ]; then echo "::error::$n embeds $hits absolute build path(s) of the lidge runner"; fail=1; fi
             done
             if [ "$PLATFORM" = "windows" ]; then
@@ -1041,7 +1042,8 @@ jobs:
           bash scripts/fetch-cua-driver.sh --platform "$cua_platform" "$RUNNER_TEMP/cua-driver" >/dev/null
 
       # host_xbuild runs beside this leg (no job-level needs, so legs without a lidge build never wait for lidge); the
-      # leg prepares everything else first and waits here, bounded, for its own cross-build to finish.
+      # leg prepares everything else first and waits here, bounded, for its own cross-build to finish. 60 min leaves
+      # room inside the 120-min job for the preparation before and the packaging/NSIS smoke after.
       - name: Wait for the lidge host binaries
         if: env.HOST_PREBUILT == 'true'
         env:
@@ -1049,7 +1051,7 @@ jobs:
           XBUILD_JOB: Cross-build host ${{ matrix.key }}
         run: |
           set -euo pipefail
-          deadline=$((SECONDS + 75 * 60))
+          deadline=$((SECONDS + 60 * 60))
           while :; do
             # A failed poll is retried; tr drops the CR a Windows jq may print.
             state="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?filter=latest&per_page=100" \
@@ -1062,7 +1064,7 @@ jobs:
                 exit 1 ;;
             esac
             if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "::error::$XBUILD_JOB not finished after 75 min (state '${state:-not started}'); is lidge online? LIDGE_RUNNERS=off builds natively"
+              echo "::error::$XBUILD_JOB not finished after 60 min (state '${state:-not started}'); is lidge online? LIDGE_RUNNERS=off builds natively"
               exit 1
             fi
             sleep 30

@@ -20,11 +20,13 @@ Every nightly and stable release builds all 5 OS/architecture targets from the e
 | --- | --- | --- | --- | --- |
 | `darwin-arm64` | `desktop_mac` | `aarch64-apple-darwin` (native `arm64`) | `[self-hosted, macOS, ARM64, goat, mac-studio]` | Developer ID (`U9ATA49N28`) signed, Apple notarized, and stapled |
 | `linux-x64` | `desktop_other` | `x86_64-unknown-linux-gnu` | `["self-hosted","linux","x64","lidge"]` when `vars.LIDGE_RUNNERS == 'on'`, else `ubuntu-24.04` (exact v1 `goat-ci.yml:117` fallback rule) | Unsigned (`GOAT_DESKTOP_SIGNED=false`, matching v1 `goat-nightly.yml:379,722`) |
-| `linux-arm64` | `desktop_other` | `aarch64-unknown-linux-gnu` | `ubuntu-24.04-arm` | Unsigned (`GOAT_DESKTOP_SIGNED=false`) |
-| `win-x64` | `desktop_other` | `x86_64-pc-windows-msvc` | `windows-2025` | Unsigned NSIS setup (`GOAT_DESKTOP_SIGNED=false`, matching v1 `goat-nightly.yml:379,722`) |
+| `linux-arm64` | `desktop_other` (Rust host binaries from `host_xbuild` on lidge when `vars.LIDGE_RUNNERS == 'on'`) | `aarch64-unknown-linux-gnu` | `ubuntu-24.04-arm` | Unsigned (`GOAT_DESKTOP_SIGNED=false`) |
+| `win-x64` | `desktop_other` (Rust host binaries from `host_xbuild` on lidge when `vars.LIDGE_RUNNERS == 'on'`) | `x86_64-pc-windows-msvc` | `windows-2025` | Unsigned NSIS setup (`GOAT_DESKTOP_SIGNED=false`, matching v1 `goat-nightly.yml:379,722`) |
 | `win-arm64` | `desktop_other` | `aarch64-pc-windows-msvc` | `windows-11-arm` | Unsigned NSIS setup (`GOAT_DESKTOP_SIGNED=false`) |
 
 Each `desktop_other` matrix leg builds with an explicit `--target <rust_target>`, verifies packaged binary architectures and updater public keys via `scripts/release/verify-release-artifacts.ts platform` (including `--expect-public-key-file`), runs a real silent NSIS install + `--staged-app-dir` inspection + installed `goat2-host.exe`/`goat2.exe` smoke + silent uninstall on Windows, and extracts/verifies the Linux desktop tarball (ELF `e_machine`, `.desktop` wrapper, bundled `resources/release-public-key.pem`, and host binary smoke).
+
+With `LIDGE_RUNNERS` on, the `host_xbuild` job cross-builds the Rust host binaries of `win-x64` (pinned `cargo-xwin`, static CRT) and `linux-arm64` (`cargo zigbuild`, glibc 2.28) on lidge with the same command, `GOAT2_BUILD_*` and path remapping, and fails on dynamic CRT imports, a missing embedded `goat2-host` manifest or any absolute lidge build path. Those two `desktop_other` legs skip their own Rust build, wait (bounded, 60 minutes) for their artifact after the rest of their preparation, then package, verify and smoke-test it on the real runner as above; the other legs do not wait for lidge. If a cross-build fails, rerun it or set `LIDGE_RUNNERS` to `off` to build every leg natively.
 
 ## Tags, Titles, Prerelease Flags, and Artifact Naming
 
@@ -175,7 +177,7 @@ Both `scripts/goat2-release.ts` (before tagging) and the hosted `ubuntu-24.04` `
 | `GOAT2_RELEASES_PUBLISH` | Must be `'true'` to allow the `publish` job to run. Independent of v1's `GOAT_RELEASES_PUBLISH`. |
 | `GOAT2_STABLE_HOLD` | When `'true'`, blocks stable promotion in both `scripts/goat2-release.ts` and `goat2-release.yml`. |
 | `GOAT2_RELEASE_PUBLIC_KEY` | Ed25519 public key PEM bundled into packaged apps (`Contents/Resources/release-public-key.pem` on macOS, `resources/release-public-key.pem` on Linux/Windows) and verified via `--expect-public-key-file`. **Required for all production releases** (`dry_run == 'false'`) unless committed at `apps/desktop/resources/release-public-key.pem`; `desktop_mac` and `desktop_other` fail early before building if absent. The same public key is committed there (SHA-256 of its DER starts `34d5c0d985a1c0a0`; it verifies `SHA256SUMS.sig` of `goat2-v0.1.0-nightly.20261204.1`), so `scripts/build-dev-app.sh --channel nightly|stable` bundles it too and refuses to build without a key (`GOAT2_RELEASE_PUBLIC_KEY_FILE` overrides it). |
-| `LIDGE_RUNNERS` | When `'on'`, routes `desktop_other` (`linux/x64`) to `["self-hosted","linux","x64","lidge"]`; otherwise falls back to hosted `ubuntu-24.04`. |
+| `LIDGE_RUNNERS` | When `'on'`, routes `desktop_other` (`linux/x64`) to `["self-hosted","linux","x64","lidge"]` and cross-builds the `win-x64` and `linux-arm64` Rust host binaries there (`host_xbuild`); otherwise `linux/x64` falls back to hosted `ubuntu-24.04` and every leg builds its Rust host binaries natively. |
 
 ### Repository & Environment Secrets
 
