@@ -64,7 +64,6 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "MCP request for Universal Code Mode (`goat_run` / `code.run`).\nRaw source code and title are redacted from Debug output.",
   "properties": {
     "code": {
       "description": "JavaScript source, at most 65536 UTF-8 bytes.",

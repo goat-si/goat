@@ -3006,14 +3006,19 @@ fn registry_schema_fields_match_structs() {
             "artifact.list" => fields::<artifacts::ArtifactListArgs>(e),
             "artifact.delete" => fields::<artifacts::ArtifactDeleteArgs>(e),
             "artifact.promote" => fields::<artifacts::ArtifactPromoteArgs>(e),
-            // Generated from the contract struct itself; examples omit optional fields.
+            // Generated from the contract struct itself, in its compact listed form; examples omit
+            // optional fields.
             "screen.run" => assert_eq!(
                 e["inputSchema"],
-                goat2_contracts::codegen::schema_value::<goat2_contracts::ScreenRunRequest>()
+                goat2_host_mcp_catalog::listed_contract_schema(
+                    goat2_contracts::codegen::schema_value::<goat2_contracts::ScreenRunRequest>()
+                )
             ),
             "code.run" => assert_eq!(
                 e["inputSchema"],
-                goat2_contracts::codegen::schema_value::<goat2_contracts::CodeRunRequest>()
+                goat2_host_mcp_catalog::listed_contract_schema(
+                    goat2_contracts::codegen::schema_value::<goat2_contracts::CodeRunRequest>()
+                )
             ),
             "bot.proposals" => fields::<api::BotProposalsArgs>(e),
             // The meta tools have no dedicated serde input structs.

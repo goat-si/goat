@@ -432,7 +432,7 @@ pub fn computer_use_apps_reference_for_os(profile: HostOsProfile) -> String {
 /// Holds the unified 4-surface routing ladder and cell-batching rules once so `<browser>`,
 /// `<computer_use>`, and `<phone_use>` do not repeat them.
 pub const SCREEN_CODE_SKILL_CORE: &str = "<screen_code>\n\
-Routing: shell/API > `screen.tab()` (web) > `screen.app()` (desktop) > `screen.phone()` (iOS/Android); never `screen.app()` on web. Run `goat_screen_run` cells; batch decided steps, observe at end.\n\
+shell/API > `screen.tab()` (web) > `screen.app()` (desktop) > `screen.phone()` (iOS/Android); never `screen.app()` on web. Run `goat_screen_run` cells; batch decided steps, observe at end.\n\
 </screen_code>";
 
 /// Compact resident pointer for Universal Code Mode (`goat_run`; < 400 bytes).
@@ -619,8 +619,7 @@ return { checks };
 /// Compact browser core section for GOAT 2's live `goat_screen_run` browser API (< 4,000 bytes).
 pub fn browser_skill_core(_listed: impl Fn(&str) -> bool) -> String {
     "<browser>\n\
-## GOAT browser\n\
-Use `goat_screen_run` (`screen.tab()`/`screen.openTab()`) for web (prefer API/CLI); other browsers only if named or failed twice. `tab.read()` for text, `tab.observe()` for refs. Verdicts: `confirmed`, `unverifiable` (observe, never resend), `refused` (dismiss, re-observe). Claim unclaimed user tabs; secrets via `tab.fillSecret`/`tab.fillLogin`.\n\
+Web: `screen.tab()`/`screen.openTab()` in `goat_screen_run` (prefer API/CLI); other browsers only if named or failed twice. `tab.read()` for text, `tab.observe()` for refs. Verdicts: `confirmed`; `unverifiable` (observe, never resend); `refused` (dismiss, re-observe). Claim unclaimed user tabs; secrets only via `tab.fillSecret`/`tab.fillLogin`.\n\
 </browser>"
         .to_owned()
 }
@@ -628,11 +627,10 @@ Use `goat_screen_run` (`screen.tab()`/`screen.openTab()`) for web (prefer API/CL
 /// Compact OS-neutral resident L0 computer-use core (`<= 1,200 bytes`).
 /// Prefer [computer_use_skill_core] / [computer_use_skill_core_for_current_os] for OS-tagged L0.
 pub const COMPUTER_USE_SKILL_CORE: &str = "<computer_use>\n\
-## GOAT computer use\n\
 `screen.app()` (bg; web=`screen.tab()`). State app+purpose; bind `{bundleId,windowId}`; `observe()` before numeric refs (`observe({ query: {text|name|role|id} })`).\n\
 - Tier 1 Hard-Block (STOP, ask human): accessibility_denied, screen_recording_denied, automation_denied, user_in_control/Esc, app_excluded/private/secret, confirm/plan guard, Windows UAC/UIPI/Session 0, Wayland portal, lock screen.\n\
-- Tier 2 & unknown refusals (driver_refused, not_editable, window_not_key, input_busy, control_unsupported, unmapped): DO NOT STOP; RefusedResult pass-through -> follow `nextStep`/`playbook`, re-observe & adapt (click+type, setValue, menu/key, `app.bringToFront()`).\n\
-- Readback: `verdict: \"unverifiable\"` is NEVER confirmation; verify via `observe()`/`waitFor()`.\n\
+- Tier 2/unknown refusals (driver_refused, not_editable, window_not_key, input_busy, control_unsupported, unmapped): DO NOT STOP; follow RefusedResult `nextStep`/`playbook`, re-observe, adapt (click+type, setValue, menu/key, `app.bringToFront()`).\n\
+- `verdict: \"unverifiable\"` is NEVER confirmation; verify via `observe()`/`waitFor()`.\n\
 </computer_use>";
 
 /// Renders the compact L0 `<computer_use>` core (`<= 1,200 bytes`, keeping composed Codex
@@ -648,11 +646,10 @@ pub fn computer_use_skill_core(profile: HostOsProfile) -> String {
     };
     format!(
         "<computer_use>\n\
-## GOAT computer use [{tag}]\n\
-`screen.app()` (bg; {os_ctx}; web=`screen.tab()`). State app+purpose; bind `{{bundleId,windowId}}`; `observe()` before numeric refs (`observe({{ query: {{text|name|role|id}} }})`).\n\
+[{tag}] `screen.app()` (bg; {os_ctx}; web=`screen.tab()`). State app+purpose; bind `{{bundleId,windowId}}`; `observe()` before numeric refs (`observe({{ query: {{text|name|role|id}} }})`).\n\
 - Tier 1 Hard-Block (STOP, ask human): accessibility_denied, screen_recording_denied, automation_denied, user_in_control/Esc, app_excluded/private/secret, confirm/plan guard, {tier1_os}lock screen.\n\
-- Tier 2 & unknown refusals (driver_refused, not_editable, window_not_key, input_busy, control_unsupported, unmapped): DO NOT STOP; RefusedResult pass-through -> follow `nextStep`/`playbook`, re-observe & adapt (click+type, setValue, menu/key, `app.bringToFront()`).\n\
-- Readback: `verdict: \"unverifiable\"` is NEVER confirmation; verify via `observe()`/`waitFor()`.\n\
+- Tier 2/unknown refusals (driver_refused, not_editable, window_not_key, input_busy, control_unsupported, unmapped): DO NOT STOP; follow RefusedResult `nextStep`/`playbook`, re-observe, adapt (click+type, setValue, menu/key, `app.bringToFront()`).\n\
+- `verdict: \"unverifiable\"` is NEVER confirmation; verify via `observe()`/`waitFor()`.\n\
 </computer_use>"
     )
 }

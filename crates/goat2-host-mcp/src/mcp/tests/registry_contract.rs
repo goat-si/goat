@@ -664,12 +664,9 @@ fn generated_call_description_uses_registered_common_paths_within_budget() {
         "origin.report",
         "pull_request.link",
         "pull_request.list",
-        "review_findings.record",
         "host.status",
         "provider.list",
-        "ssh.thread_launch",
         "schedule.create",
-        "computer_use.request",
         "decision.request",
         "handoff.create",
     ];
@@ -990,4 +987,70 @@ fn declared_tool_schemas_have_only_nonempty_string_enums() {
         );
     }
     assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// The listed goat_screen_run / goat_run schemas (`listed_contract_schema`) accept and reject
+/// exactly what the full generated contract schemas do, nested limits and the title rules included.
+#[test]
+fn listed_contract_schemas_accept_what_the_full_schemas_accept() {
+    let long = "x".repeat(81);
+    let cases = [
+        (json!({"code": "return 1"}), true),
+        (
+            json!({"code": "return 1", "reset": true, "title": "Read the page"}),
+            true,
+        ),
+        (
+            json!({"code": "return 1", "limits": {"cellWallMs": 1000, "callsPerCell": 4}}),
+            true,
+        ),
+        (json!({}), false),
+        (json!({"code": ""}), false),
+        (json!({"code": "x", "extra": 1}), false),
+        (json!({"code": "x", "reset": null}), false),
+        (json!({"code": "x", "limits": {"cellWallMs": 0}}), false),
+        (json!({"code": "x", "limits": {"cellWallMs": 30001}}), false),
+        (json!({"code": "x", "limits": {"cellWallMs": 1.5}}), false),
+        (json!({"code": "x", "limits": {"unknown": 1}}), false),
+        (json!({"code": "x", "title": "two\nlines"}), false),
+        (json!({"code": "x", "title": "   "}), false),
+        (json!({"code": "x", "title": long}), false),
+    ];
+    for (path, full) in [
+        (
+            "screen.run",
+            goat2_contracts::codegen::schema_value::<goat2_contracts::ScreenRunRequest>(),
+        ),
+        (
+            "code.run",
+            goat2_contracts::codegen::schema_value::<goat2_contracts::CodeRunRequest>(),
+        ),
+    ] {
+        let listed = &registry().iter().find(|e| e["path"] == path).unwrap()["inputSchema"];
+        assert_eq!(
+            listed,
+            &goat2_host_mcp_catalog::listed_contract_schema(full.clone())
+        );
+        for key in ["$schema", "$defs", "title"] {
+            assert!(listed.get(key).is_none(), "{path} lists {key}");
+        }
+        assert!(
+            !listed.to_string().contains("\"format\""),
+            "{path} lists format"
+        );
+        let full_validator = jsonschema::validator_for(&full).unwrap();
+        let listed_validator = jsonschema::validator_for(listed).unwrap();
+        for (args, valid) in &cases {
+            assert_eq!(
+                full_validator.is_valid(args),
+                *valid,
+                "{path} full schema on {args}"
+            );
+            assert_eq!(
+                listed_validator.is_valid(args),
+                *valid,
+                "{path} listed schema on {args}"
+            );
+        }
+    }
 }

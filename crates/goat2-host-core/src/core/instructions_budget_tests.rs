@@ -105,6 +105,57 @@ fn longest_computer_use_core() -> usize {
         .unwrap_or(0)
 }
 
+/// Compact JSON with object keys sorted at every level (serde_json keeps insertion order when a
+/// dependency turns on its `preserve_order` feature, so sort explicitly).
+fn canonical_json(value: &Value) -> String {
+    match value {
+        Value::Object(object) => {
+            let mut keys: Vec<&String> = object.keys().collect();
+            keys.sort();
+            let items: Vec<String> = keys
+                .into_iter()
+                .map(|k| {
+                    format!(
+                        "{}:{}",
+                        Value::String(k.clone()),
+                        canonical_json(&object[k])
+                    )
+                })
+                .collect();
+            format!("{{{}}}", items.join(","))
+        }
+        Value::Array(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(canonical_json)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        other => other.to_string(),
+    }
+}
+
+/// SHA-256 (lowercase hex) of the listed goat_screen_run / goat_run input schemas as
+/// [canonical_json]. The prompt-budget ratchet test recomputes it from the checked-in
+/// contract schema files with its own compaction (`listedContractSchema`), so the TypeScript and Rust
+/// compactions cannot drift apart unnoticed.
+fn listed_contract_schema_sha256() -> Value {
+    use sha2::{Digest, Sha256};
+    let mut out = serde_json::Map::new();
+    for path in ["screen.run", "code.run"] {
+        let entry = goat2_host_mcp_catalog::entry(path).expect("listed tool");
+        let canonical = canonical_json(&entry["inputSchema"]);
+        let digest = Sha256::digest(canonical.as_bytes());
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        out.insert(
+            entry["name"].as_str().unwrap_or_default().to_owned(),
+            json!(hex),
+        );
+    }
+    Value::Object(out)
+}
+
 pub(super) fn measure() -> Value {
     let mut profiles_out = serde_json::Map::new();
     for (name, ctx) in profiles() {
@@ -119,6 +170,7 @@ pub(super) fn measure() -> Value {
         "profiles": profiles_out,
         "computerUseCoreMax": longest_computer_use_core(),
         "tools": tools_out,
+        "listedContractSchemaSha256": listed_contract_schema_sha256(),
     })
 }
 
@@ -157,8 +209,8 @@ fn prompt_budget_snapshot_matches_rendered_prompts() {
 }
 
 /// The prompt-budget ratchet (scripts/lib/ratchets-prompt-budget.ts) measures the generated
-/// goat_screen_run / goat_run input schemas from the checked-in contract schema files; they must
-/// equal what the catalog lists at run time.
+/// goat_screen_run / goat_run input schemas from the checked-in contract schema files; their
+/// listed form must equal what the catalog lists at run time.
 #[test]
 fn listed_contract_schemas_match_the_checked_in_schema_files() {
     for (path, file) in [
@@ -174,7 +226,8 @@ fn listed_contract_schemas_match_the_checked_in_schema_files() {
         let checked_in: Value = serde_json::from_str(file).expect("schema file");
         let listed = &goat2_host_mcp_catalog::entry(path).expect("listed tool")["inputSchema"];
         assert_eq!(
-            listed, &checked_in,
+            listed,
+            &goat2_host_mcp_catalog::listed_contract_schema(checked_in),
             "{path}: packages/contracts-rs/schema is stale; regenerate the contract schemas"
         );
     }

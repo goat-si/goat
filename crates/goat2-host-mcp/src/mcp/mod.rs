@@ -3636,6 +3636,10 @@ fn listed_tools(entries: &[Value]) -> Vec<Tool> {
         })
         .collect()
 }
+/// Paths whose signatures goat_call's description lists as "Common paths" on every session:
+/// the orchestration core plus the paths the resident rules name. Paths used in one narrow flow
+/// (review_findings.record, ssh.thread_launch, computer_use.request) are named by that flow's
+/// brief or skill and found with goat_describe.
 const CORE_SIGNATURE_PATHS: &[&str] = &[
     "thread.read",
     "thread.send",
@@ -3652,12 +3656,9 @@ const CORE_SIGNATURE_PATHS: &[&str] = &[
     "origin.report",
     "pull_request.link",
     "pull_request.list",
-    "review_findings.record",
     "host.status",
     "provider.list",
-    "ssh.thread_launch",
     "schedule.create",
-    "computer_use.request",
     "decision.request",
     "handoff.create",
 ];

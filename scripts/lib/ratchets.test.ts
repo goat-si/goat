@@ -4,7 +4,21 @@ import { analyzeRustSource, analyzePlaceholderSource } from './ratchets.ts';
 import { SPAWN_GUARD_ALLOWLIST } from './spawn-guard-allowlist.ts';
 import { windowsSpawnFindings } from './ratchet-windows-spawns.ts';
 import { windowsReadonlySyncFindings, windowsSplitPathsFindings } from './ratchet-windows-sync.ts';
-import { productionPart, promptBudgetFindings, rustItem, rustStringLiteralBytes } from './ratchets-prompt-budget.ts';
+import * as NodeCrypto from 'node:crypto';
+import * as NodeFS from 'node:fs';
+import * as NodePath from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  PROMPT_CONTRACT_SCHEMAS,
+  PROMPT_REGISTRY_FILE,
+  canonicalJson,
+  listedContractSchema,
+  measurePromptBudget,
+  productionPart,
+  promptBudgetFindings,
+  rustItem,
+  rustStringLiteralBytes,
+} from './ratchets-prompt-budget.ts';
 
 test('Windows split_paths ratchet sends PATH splits through path_env', () => {
   const check = (file: string, source: string) => windowsSplitPathsFindings(file, source).map(x => x.line);
@@ -217,4 +231,44 @@ test('prompt-budget counts production Rust string literals, skill cores, signatu
   assert.throws(() => promptBudgetFindings({ ...sources, mcp: '' }), /CORE_SIGNATURE_PATHS not found/);
   const unsourced = JSON.stringify([{ path: 'other.run', name: 'goat_other', listing: 'core', description: 'o' }]);
   assert.throws(() => promptBudgetFindings({ ...sources, registry: unsourced }), /has no input schema/);
+});
+
+test('prompt-budget listedContractSchema inlines defs and drops $schema, root title and format keywords only', () => {
+  const schema = {
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    title: 'Req',
+    type: 'object',
+    properties: {
+      limits: { $ref: '#/$defs/L', description: 'kept' },
+      format: { type: 'string', title: 'a property named format stays' },
+    },
+    $defs: { L: { type: 'object', description: 'def text loses to the referencing object', properties: { n: { type: 'integer', format: 'uint32', minimum: 1, maximum: 4 } } } },
+  };
+  assert.deepEqual(listedContractSchema(schema), {
+    type: 'object',
+    properties: {
+      limits: { description: 'kept', type: 'object', properties: { n: { type: 'integer', minimum: 1, maximum: 4 } } },
+      format: { type: 'string', title: 'a property named format stays' },
+    },
+  });
+  assert.equal(canonicalJson({ b: [1, { d: 1, c: 'é' }], a: null }), '{"a":null,"b":[1,{"c":"é","d":1}]}');
+});
+
+test('prompt-budget listed contract schemas equal the Rust catalog listing (prompt_budget.json)', () => {
+  const repoRoot = NodePath.resolve(NodePath.dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const read = (file: string) => NodeFS.readFileSync(NodePath.join(repoRoot, file), 'utf8');
+  const snapshot = JSON.parse(read('crates/goat2-host-core/src/core/prompt_budget.json')) as {
+    tools: Record<string, number>;
+    listedContractSchemaSha256: Record<string, string>;
+  };
+  const registry = JSON.parse(read(PROMPT_REGISTRY_FILE)) as { path: string; name: string }[];
+  const measured = measurePromptBudget(repoRoot);
+  for (const [path, file] of Object.entries(PROMPT_CONTRACT_SCHEMAS)) {
+    const name = registry.find(e => e.path === path)?.name ?? '';
+    const listed = canonicalJson(listedContractSchema(JSON.parse(read(file))));
+    const sha = NodeCrypto.createHash('sha256').update(listed, 'utf8').digest('hex');
+    assert.equal(sha, snapshot.listedContractSchemaSha256[name], `${name}: TS listed schema differs from the Rust catalog`);
+    const bytes = measured.find(f => f.detail.startsWith(`${name} (`))?.weight;
+    assert.equal(bytes, snapshot.tools[name], `${name}: ratchet bytes differ from prompt_budget.json`);
+  }
 });
