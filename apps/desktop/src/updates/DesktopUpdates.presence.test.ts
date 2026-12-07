@@ -12,57 +12,61 @@ class Work implements RunningWorkPort {
   subscribe(listener: () => void) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
 }
 
-// an automatic restart never quits the app under a person who is using the computer.
+// An automatic restart never quits the app under a person who is using the computer.
 function presenceSetup(options: { away: () => number; awayRecheckMs?: number }) {
   const feed = new FakeUpdateFeed();
-  const work = new Work();
   const storage = new FakeUpdateStorage();
+  const presence = { asked: 0, awaySeconds: () => { presence.asked += 1; return options.away(); } };
   const updates = new DesktopUpdates({
     currentVersion: "1.0.0",
     channel: "latest",
     installPolicy: "restart-when-idle",
     updater: feed,
-    runningWork: work,
+    runningWork: new Work(),
     storage,
     askInstall: async () => "now",
     autoDownload: false,
-    idleInstallDelayMs: 5,
-    awayRecheckMs: options.awayRecheckMs ?? 5,
-    presence: { awaySeconds: options.away },
+    idleInstallDelayMs: 2,
+    awayRecheckMs: options.awayRecheckMs ?? 2,
+    presence,
   });
   updates.configure();
   feed.check = async () => feed.emit("update-available", { version: "1.1.0" });
   feed.download = async () => feed.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" });
-  return { feed, work, storage, updates };
+  return { feed, storage, updates, presence };
 }
-const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const installs = (feed: FakeUpdateFeed) => feed.calls.filter((c) => c === "install").length;
+/** Waits, at most about 5 s, until the condition holds; the updater's own idle timers are real. */
+async function until(condition: () => boolean, what: string): Promise<void> {
+  for (let i = 0; i < 2_500 && !condition(); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 2)); // discipline-allow: test-fixed-sleep bounded poll of a condition the updater's real timers reach; no child process
+  }
+  assert.ok(condition(), "timed out waiting for " + what);
+}
 
 test("an automatic restart waits while the person uses the computer and goes ahead once they are away", async (t) => {
   let away = 0;
-  const { feed, updates } = presenceSetup({ away: () => away });
+  const { feed, updates, presence } = presenceSetup({ away: () => away });
   t.after(() => updates.dispose());
   await updates.check();
   await updates.download();
-  await settle(40);
+  await until(() => presence.asked >= 3, "three presence checks");
   assert.equal(installs(feed), 0, "no quit while the person is at the computer");
   assert.equal(updates.getState().status, "downloaded");
   assert.equal(updates.getState().message, null);
   away = AUTO_RESTART_AWAY_SECONDS;
-  await settle(40);
-  assert.equal(installs(feed), 1);
+  await until(() => installs(feed) === 1, "the install once away");
   assert.deepEqual(feed.installRequests, [{ automatic: true }]);
 });
 
-test("an automatic install the handoff defers re-arms without an error or an install record", async (t) => {
+test("an automatic install the handoff defers re-arms without an error", async (t) => {
   const { feed, storage, updates } = presenceSetup({ away: () => AUTO_RESTART_AWAY_SECONDS });
   t.after(() => updates.dispose());
   const answers: Array<"deferred" | undefined> = ["deferred"];
   feed.install = () => answers.shift();
   await updates.check();
   await updates.download();
-  await settle(40);
-  assert.ok(installs(feed) >= 2, "the deferred install was tried again");
+  await until(() => installs(feed) === 2, "the retry after the deferred handoff");
   assert.equal(updates.getState().status, "downloaded");
   assert.equal(updates.getState().message, null);
   assert.equal(storage.installTarget, "1.1.0", "the retry that went through wrote its record");
@@ -75,22 +79,24 @@ test("a deferred automatic install leaves no install record behind", async (t) =
   feed.install = () => "deferred";
   await updates.check();
   await updates.download();
-  await settle(40);
-  assert.equal(installs(feed), 1);
-  assert.equal(storage.installTarget, null);
+  await until(() => installs(feed) === 1, "the deferred handoff");
+  await until(() => storage.installTarget === null, "the record removed");
   assert.equal(updates.getState().message, null);
 });
 
 test("pausing installs stops an automatic restart that waits for the person to leave", async (t) => {
   let away = 0;
-  const { feed, updates } = presenceSetup({ away: () => away });
+  const { feed, updates, presence } = presenceSetup({ away: () => away });
   t.after(() => updates.dispose());
   await updates.check();
   await updates.download();
-  await settle(20);
+  await until(() => presence.asked >= 1, "the first presence check");
   updates.setInstallPolicy("paused");
+  const askedAtPause = presence.asked;
   away = AUTO_RESTART_AWAY_SECONDS;
-  await settle(40);
+  // A paused policy clears the idle timer, so nothing asks again and nothing installs.
+  await new Promise((resolve) => setTimeout(resolve, 20)); // discipline-allow: test-fixed-sleep proves an absence: enough real time for several 2 ms rechecks to have run had any been armed
+  assert.ok(presence.asked <= askedAtPause + 1);
   assert.equal(installs(feed), 0);
 });
 
