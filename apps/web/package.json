@@ -28,6 +28,7 @@
     "@goat/pen-protocol": "workspace:*",
     "@goat2/agent-cursor": "workspace:*",
     "@goat2/bot-face": "workspace:*",
+    "@goat2/client": "workspace:*",
     "@goat2/contracts": "workspace:*",
     "@goat2/contracts-rs": "workspace:*",
     "@goat2/provider-icons": "workspace:*",
