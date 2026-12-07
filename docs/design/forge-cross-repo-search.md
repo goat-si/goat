@@ -168,13 +168,15 @@ their shell, default runtime `full-access`); keyed outside MCP clients with `orc
 
 ## Full-screen list
 
-A two-way scope switch in the toolbar: **Workspace** (today's per-project lists) and **GitHub** (this search).
-In GitHub scope the involvement control maps `all -> involved`, `reviewing -> review-requested`, `authored -> authored`, and adds
-`assigned`; the search box accepts `repo:owner/name` and `org:login` tokens, parsed into the structured filters (the rest
-is the phrase). Rows reuse `V1PullRequestsRow`; a row whose repository matches a workspace project opens with that project's
-cwd, any other row opens with the first project's cwd (forge reads need only an admitted cwd). Load more uses `nextCursor`.
-A rate limit shows its retry time; `unresolved` repositories show one line ("GitHub search has no index for ...").
-Screen tests: `PullsScreen.browser.test.tsx` / `V1PullRequestsScreen.test.tsx` with the fake port. Screenshots in the PR.
+A two-way scope switch in the toolbar (shown only when the host answers `pull_request_search`): **Workspace** (today's
+per-project lists) and **All of GitHub** (this search). In GitHub scope the involvement control maps `All -> involved`,
+`Reviewing -> review-requested`, `Authored -> authored`; the search box accepts `repo:owner/name` and `org:login`
+(or `owner:login`) tokens, parsed into the structured filters (`pullRequestSearch.logic.ts`), and the rest is the phrase.
+With a repository or organization token, `All` lists every pull request there (`relation: all`). `assigned` is offered
+to agents only. Rows reuse `V1PullRequestsRow` grouped by repository and open with the first (or filtered) project's cwd
+(forge reads need only an admitted cwd). The local text filter is skipped in GitHub scope because GitHub already matched the
+text against title and body. Load more follows `nextCursor`; a failure (a rate limit included) shows the host's message;
+`unresolved` repositories get one line. Screen tests: `V1PullRequestsScreen.test.tsx` ("GitHub-wide search").
 
 ## Tests (no real forge)
 

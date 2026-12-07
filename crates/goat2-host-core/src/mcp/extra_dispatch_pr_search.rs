@@ -193,3 +193,102 @@ pub(super) async fn handle(
         "nextCursor": next_cursor,
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(value: Value) -> PullRequestListArgs {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn decode(frame: Value) -> Option<goat2_contracts::ClientFrame> {
+        serde_json::from_value(frame).ok()
+    }
+
+    #[test]
+    fn search_arguments_map_to_a_bounded_frame() {
+        let frame = frame_for(
+            &args(json!({"scope":"search","relation":"assigned","states":["merged"],"query":"  login  ","organizations":["acme"],"limit":5})),
+            "/work",
+        )
+        .unwrap();
+        assert_eq!(frame["relation"], "assigned");
+        assert_eq!(frame["state"], "merged");
+        assert_eq!(frame["query"], "login");
+        assert_eq!(frame["limit"], 5);
+        assert!(decode(frame).is_some());
+        let defaults = frame_for(&args(json!({"scope":"search"})), "/work").unwrap();
+        assert_eq!(
+            (
+                defaults["relation"].as_str(),
+                defaults["state"].as_str(),
+                defaults["limit"].as_u64()
+            ),
+            (Some("involved"), Some("open"), Some(20))
+        );
+        assert_eq!(
+            frame_for(&args(json!({"states":["open","merged"]})), "/w").unwrap()["state"],
+            "all"
+        );
+    }
+
+    #[test]
+    fn unbounded_or_malformed_searches_are_refused_before_the_forge() {
+        assert!(frame_for(&args(json!({"relation":"everyone"})), "/w").is_err());
+        assert!(frame_for(&args(json!({"states":["draft"]})), "/w").is_err());
+        assert!(frame_for(&args(json!({"cursor":"not base64 json!"})), "/w").is_err());
+        for bad in [
+            json!({"relation":"all"}),
+            json!({"repositories":["acme/web repo:evil/x"]}),
+            json!({"organizations":["acme org:evil"]}),
+            json!({"repositories":[]}),
+            json!({"limit":51}),
+        ] {
+            let frame = frame_for(&args(bad.clone()), "/w").unwrap();
+            assert!(decode(frame).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_cursor_round_trips_through_its_opaque_string() {
+        let cursor = goat2_contracts::PullRequestSearchCursor {
+            updated_before: "2026-12-07T09:00:00Z".into(),
+            seen_at: vec![goat2_contracts::PullRequestSearchSeen {
+                repository: "acme/web".into(),
+                number: std::num::NonZeroU32::new(7).unwrap(),
+            }],
+            scope_hash: "a".repeat(64),
+        };
+        let opaque = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor).unwrap());
+        let frame = frame_for(&args(json!({"cursor": opaque})), "/w").unwrap();
+        let Some(goat2_contracts::ClientFrame::PullRequestSearch {
+            cursor: Some(back), ..
+        }) = decode(frame)
+        else {
+            panic!("cursor did not decode");
+        };
+        assert_eq!(back, cursor);
+    }
+
+    #[test]
+    fn forge_failures_keep_their_meaning_for_agents() {
+        let reason = |result: SurfaceResult| match result {
+            SurfaceResult::Error { error } => error.reason,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            reason(search_error(ForgeError::Unauthenticated)),
+            "authentication_required"
+        );
+        assert_eq!(reason(search_error(ForgeError::Forbidden)), "forbidden");
+        assert_eq!(
+            reason(search_error(ForgeError::BadRequest)),
+            "invalid_params"
+        );
+        assert_eq!(
+            reason(search_error(ForgeError::PayloadTooLarge)),
+            "invalid_params"
+        );
+    }
+}

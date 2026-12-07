@@ -6861,5 +6861,34 @@ async fn goat_call_and_goat_screen_run_both_return_inline_image_blocks() {
         assert_eq!(content[1]["type"], "image");
         assert_eq!(content[1]["mimeType"], "image/jpeg");
         assert_eq!(content[1]["data"], "SlBFR0JZVEVT");
+async fn outside_clients_cannot_search_the_forge_through_pull_request_list() {
+    let host = Arc::new(Fake::default());
+    let svc = Service::for_test(host.clone());
+    let breaker = circuit_breaker::McpCircuitBreaker::default();
+    let outside = crate::auth::ClientTokenGrant {
+        token_id: "tok_pr".to_owned(),
+        label: "Full".to_owned(),
+        mode: crate::auth::ClientTokenMode::FullAccess,
+        scopes: vec![crate::auth::SCOPE_ORCHESTRATION_READ.to_owned()],
+    };
+    let grant = api::McpGrant::outside_client(outside.clone());
+    let call = |args: Value| {
+        crate::auth::ACTIVE_OUTSIDE_CLIENT.scope(
+            Some(outside.clone()),
+            svc.call(&breaker, grant.clone(), "pull_request.list", args),
+        )
+    };
+    let refused = call(json!({"scope": "search", "relation": "involved"})).await;
+    assert!(
+        matches!(&refused, SurfaceResult::Error { error } if error.reason == "thread_credential_required"),
+        "{refused:?}"
+    );
+    // Linked pull requests stay readable with orchestration:read.
+    for args in [json!({}), json!({"scope": "linked"})] {
+        let linked = call(args).await;
+        assert!(
+            !matches!(&linked, SurfaceResult::Error { error } if error.reason == "thread_credential_required"),
+            "{linked:?}"
+        );
     }
 }
