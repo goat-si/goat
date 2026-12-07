@@ -26,3 +26,10 @@ A second bounded GraphQL query runs after the core detail. Errors and unsupporte
 
 ## Open gaps
 NOT RUN: host wiring test was interrupted twice because the 1-minute machine load exceeded its core count. Final clippy after the test-only change, contract suite beyond generated tests, and size print remain unrun for the same reason.
+
+## Review follow-up
+A review of `6e5443ff614bff403e2b5f32f11e7ab2a3beb691` identified that a stalled optional query could consume the host deadline, that redirects could replay the GraphQL POST, and that malformed optional data could invalidate the core detail. The optional read now has a five-second cancellable deadline and uses the no-replay transport mode; the returned connection is checked for bounded item count, valid total and repository names, and issue titles are capped at 256 characters. Caller cancellation remains effective.
+
+Observed: the stalled-read and bounds regressions failed before the follow-up. The helper JSONL boundary test confirms a stalled second request is interrupted and the core detail is returned; tests also cover 307/308, caller cancellation, oversized lists and titles, inconsistent counts and invalid repositories. `cargo clippy -p goat2-host-forge --all-targets -- -D warnings` passed after disk and load checks.
+
+NOT RUN: a host fake-helper stalled-second-read test; the helper JSONL test exercises the actual optional read and cancellation boundary directly. The earlier interrupted host wiring build and full contracts suite remain unrun.

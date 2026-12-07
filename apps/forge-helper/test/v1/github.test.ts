@@ -205,6 +205,66 @@ test("detail reads closing issues separately and tolerates unsupported connectio
   }
 });
 
+test("a stalled optional closing issues query is cancelled without losing detail", async () => {
+  const h = harness((request) => request.query.includes("PullRequestClosingIssues") ? "hang" : response(request));
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const waiters = new Map<number, (frame: any) => void>();
+    const server = createServer({
+      makeDriver: () => ({
+        getPullRequest: (input, abort, context) => adapter.getPullRequest(input, context.credential!, abort),
+        getPullRequestDetail: (input, abort, context) => adapter.getPullRequestDetail(input, context.credential!, abort),
+      }),
+      write: (line, done) => { const frame = JSON.parse(line); waiters.get(frame.id)?.(frame); done(); },
+      diagnostic: () => {}, exit: () => {},
+    });
+    const send = (id: number, method: string, params: unknown) => new Promise<any>((resolve) => {
+      waiters.set(id, resolve); server.handleLine(JSON.stringify({ id, method, params }));
+    });
+    try {
+      await send(1, "initialize", { protocol: 1, driver: "real" });
+      const deadline = AbortSignal.timeout(8000);
+      const timeout = new Promise<never>((_, reject) => deadline.addEventListener("abort", () => reject(new Error("detail deadline exceeded")), { once: true }));
+      const frame = await Promise.race([send(2, "pr.detail", { ...key, credential: credential("synthetic") }), timeout]);
+      assert.equal(frame.result.summary.title, "Pull request 7");
+      assert.equal(frame.result.closingIssues, undefined);
+    } finally { await server.close(); }
+    assert.equal(h.wasInterrupted(), true);
+    assert.equal(h.noReplay.at(-1), true);
+  } finally { await h.runtime.dispose(); }
+});
+
+test("closing issue query refuses redirects and validates and bounds payloads", async () => {
+  const issue = { number: 23, title: "x".repeat(300), state: "OPEN", url: "https://github.com/other/repo/issues/23", repository: { nameWithOwner: "other/repo" } };
+  for (const payload of [{ totalCount: 1, nodes: [issue] }, { totalCount: 11, nodes: Array(11).fill(issue) }, { totalCount: 0, nodes: [issue] }, { totalCount: 1, nodes: [{ ...issue, repository: { nameWithOwner: "../bad" } }] }, 307, 308] as const) {
+    const h = harness((request) => request.query.includes("PullRequestClosingIssues")
+      ? typeof payload === "number" ? { status: payload, headers: { location: "https://api.github.com/other" } } : { body: { data: { repository: { pullRequest: { closingIssuesReferences: payload } } } } }
+      : response(request));
+    try {
+      const adapter = await makeGitHubAdapter(h.runtime);
+      const detail = await adapter.getPullRequestDetail(key, credential("synthetic"), signal());
+      if (typeof payload !== "number" && payload.totalCount === 1 && payload.nodes[0]?.repository.nameWithOwner === "other/repo") {
+        assert.equal(detail.closingIssues?.issues[0]?.title, "x".repeat(255) + "…");
+      } else assert.equal(detail.closingIssues, undefined);
+      assert.equal(h.noReplay.at(-1), true);
+      assert.equal(h.requests.filter((r) => r.query.includes("PullRequestClosingIssues")).length, 1);
+    } finally { await h.runtime.dispose(); }
+  }
+});
+
+test("caller cancellation still cancels a stalled optional query", async () => {
+  const h = harness((request) => request.query.includes("PullRequestClosingIssues") ? "hang" : response(request));
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const controller = new AbortController();
+    const pending = adapter.getPullRequestDetail(key, credential("synthetic"), controller.signal);
+    await h.onStart;
+    controller.abort();
+    await assert.rejects(pending, { code: "cancelled" });
+    assert.equal(h.wasInterrupted(), true);
+  } finally { await h.runtime.dispose(); }
+});
+
 test("GitHub list uses the admitted credential and retains the scope on an empty page", async () => {
   const h = harness((request) => {
     if (request.url === "https://api.github.com/user") return { body: { id: 123, login: "fixture-viewer" } };
