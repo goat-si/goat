@@ -383,6 +383,7 @@ async fn promoted_local_launch_reply_uses_existing_watcher_once() {
         target.clone(),
         parent.clone(),
         "test-correlation".into(),
+        true,
         None,
     );
     let (mut live, _) = host.watch(&parent);
