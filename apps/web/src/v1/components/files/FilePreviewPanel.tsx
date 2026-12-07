@@ -104,6 +104,10 @@ import { WorkspaceBrowserPreview } from "./WorkspaceBrowserPreview";
 import { breadcrumbPathOf, retainedBreadcrumbTrail, trailChildOf } from "./filePath";
 import { FileMarkdownPreview } from "./FileMarkdownPreview";
 import {
+  FileMarkdownModeSwitcher,
+  type MarkdownViewMode,
+} from "../../seam/goat2/files/FileMarkdownModeSwitcher";
+import {
   type FileCommentAnnotationEntry,
   type FileCommentAnnotationGroup,
   type FileCommentLineAnnotation,
@@ -176,9 +180,15 @@ interface FilePreviewPanelProps {
 const MermaidFilePreview = lazy(() =>
   import("./MermaidFilePreview").then((module) => ({ default: module.MermaidFilePreview })),
 );
+const FileMarkdownWysiwyg = lazy(() =>
+  import("../../seam/goat2/files/FileMarkdownWysiwyg").then((module) => ({
+    default: module.FileMarkdownWysiwyg,
+  })),
+);
 
 const FILE_EXPLORER_STORAGE_KEY = "goat.fileExplorerOpen";
-const RENDER_MARKDOWN_STORAGE_KEY = "goat.renderMarkdown";
+const MARKDOWN_VIEW_MODE_STORAGE_KEY = "goat.markdownViewMode";
+const MarkdownViewModeSchema = Schema.Literals(["wysiwyg", "preview", "source"]);
 const RENDER_BROWSER_FILE_STORAGE_KEY = "goat.renderBrowserFile";
 const RENDER_TABLE_STORAGE_KEY = "goat.renderTable";
 type FilePostRender = <LAnnotation>(
@@ -922,6 +932,62 @@ function EditableFileSurface({
   );
 }
 
+function WysiwygMarkdownSurface({
+  environmentId,
+  cwd,
+  relativePath,
+  contents,
+  threadRef,
+  composerDraftTarget,
+  workspaceMutationId,
+  readOnly,
+  onPendingChange,
+  onSwitchToSource,
+}: Omit<
+  EditableFileSurfaceProps,
+  "resolvedTheme" | "revealLine" | "revealRequestId" | "wordWrap" | "onPostRender"
+> & {
+  threadRef: ScopedThreadRef;
+  readOnly: boolean;
+  workspaceMutationId: string | null;
+  onSwitchToSource: () => void;
+}) {
+  const filesThreadId = useTimelineThreadId();
+  const saveCoordinator = useFileSaveCoordinator({
+    environmentId,
+    threadRef,
+    cwd,
+    relativePath,
+    onPendingChange,
+  });
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {!readOnly ? <FileSaveStatus coordinator={saveCoordinator} /> : null}
+      <Suspense fallback={<FileSurfaceLoading />}>
+        <FileMarkdownWysiwyg
+          contents={contents}
+          cwd={cwd}
+          relativePath={relativePath}
+          threadRef={threadRef}
+          composerDraftTarget={composerDraftTarget}
+          workspaceMutationId={workspaceMutationId}
+          readOnly={readOnly || saveCoordinator.status === "reloading"}
+          isDirty={saveCoordinator.status !== "saved" && saveCoordinator.status !== "reloading"}
+          onChange={(nextContents) => {
+            setProjectFileQueryData(environmentId, cwd, relativePath, nextContents, filesThreadId);
+            saveCoordinator.change(nextContents);
+          }}
+          onSaveNow={() => {
+            saveCoordinator.retry();
+          }}
+          onSwitchToSource={onSwitchToSource}
+        />
+      </Suspense>
+    </div>
+  );
+}
+
 function RenderedMarkdownSurface({
   environmentId,
   cwd,
@@ -1097,10 +1163,10 @@ export default function FilePreviewPanel({
     explorerOpen: explorerOpen && !hideExplorerBesideFile,
     attachmentOpen: attachment !== undefined,
   });
-  const [renderMarkdownPreferred, setRenderMarkdownPreferred] = useLocalStorage(
-    RENDER_MARKDOWN_STORAGE_KEY,
-    false,
-    Schema.Boolean,
+  const [markdownViewModePreferred, setMarkdownViewModePreferred] = useLocalStorage(
+    MARKDOWN_VIEW_MODE_STORAGE_KEY,
+    "wysiwyg" as MarkdownViewMode,
+    MarkdownViewModeSchema,
   );
   const [renderBrowserFilePreferred, setRenderBrowserFilePreferred] = useLocalStorage(
     RENDER_BROWSER_FILE_STORAGE_KEY,
@@ -1129,7 +1195,20 @@ export default function FilePreviewPanel({
   const revealHandled =
     revealLine === null ||
     (handledReveal?.path === relativePath && handledReveal.requestId === revealRequestId);
-  const renderMarkdown = isMarkdown && renderMarkdownPreferred && revealHandled;
+  const markdownReadOnly =
+    isHostFile ||
+    !canWriteFiles ||
+    file.data?.truncated === true ||
+    file.data?.textFormat?.encoding === "unsupported" ||
+    file.data?.textFormat?.lineEnding === "mixed";
+  const effectiveMarkdownMode: MarkdownViewMode = !revealHandled
+    ? "source"
+    : markdownViewModePreferred === "wysiwyg" && markdownReadOnly
+      ? "preview"
+      : markdownViewModePreferred;
+  const renderMarkdownWysiwyg = isMarkdown && effectiveMarkdownMode === "wysiwyg";
+  const renderMarkdownPreview = isMarkdown && effectiveMarkdownMode === "preview";
+  const renderMarkdown = renderMarkdownWysiwyg || renderMarkdownPreview;
   const renderMermaid = isMermaid && renderMermaidPreferred && revealHandled;
   const renderBrowserFile = isPdf || (isHtml && renderBrowserFilePreferred && revealHandled);
   // Rendered documents and media reload through their URL; text views re-read the file.
@@ -1168,7 +1247,7 @@ export default function FilePreviewPanel({
   const setRenderedPreferred = isMermaid
     ? setRenderMermaidPreferred
     : isMarkdown
-      ? setRenderMarkdownPreferred
+      ? (next: boolean) => setMarkdownViewModePreferred(next ? "wysiwyg" : "source")
       : tableDelimiter
         ? setRenderTablePreferred
         : setRenderBrowserFilePreferred;
@@ -1321,7 +1400,20 @@ export default function FilePreviewPanel({
               revealFileManager={revealsInFileManager}
             />
           ) : null}
-          {canToggleRendered && renderedMode ? (
+          {canToggleRendered && renderedMode === "markdown" ? (
+            <FileMarkdownModeSwitcher
+              mode={effectiveMarkdownMode}
+              readOnly={markdownReadOnly}
+              onChange={(nextMode) => {
+                setMarkdownViewModePreferred(nextMode);
+                setHandledReveal(
+                  nextMode !== "source" && relativePath !== null
+                    ? { path: relativePath, requestId: revealRequestId }
+                    : null,
+                );
+              }}
+            />
+          ) : canToggleRendered && renderedMode ? (
             <FileSurfaceAction
               label={renderedToggleLabel(renderedMode, rendered)}
               pressed={rendered}
@@ -1518,7 +1610,24 @@ export default function FilePreviewPanel({
               <Suspense fallback={<FileSurfaceLoading />}>
                 <MermaidFilePreview text={file.data.contents} />
               </Suspense>
-            ) : isMarkdown && renderMarkdown ? (
+            ) : renderMarkdownWysiwyg ? (
+              <WysiwygMarkdownSurface
+                key={relativePath}
+                environmentId={environmentId}
+                cwd={cwd}
+                relativePath={relativePath}
+                threadRef={threadRef}
+                composerDraftTarget={composerDraftTarget}
+                contents={file.data.contents}
+                workspaceMutationId={workspaceMutationId}
+                readOnly={markdownReadOnly}
+                onPendingChange={onPendingChange}
+                onSwitchToSource={() => {
+                  setMarkdownViewModePreferred("source");
+                  setHandledReveal(null);
+                }}
+              />
+            ) : renderMarkdownPreview ? (
               <RenderedMarkdownSurface
                 key={relativePath}
                 environmentId={environmentId}
@@ -1528,13 +1637,7 @@ export default function FilePreviewPanel({
                 composerDraftTarget={composerDraftTarget}
                 contents={file.data.contents}
                 workspaceMutationId={workspaceMutationId}
-                readOnly={
-                  isHostFile ||
-                  !canWriteFiles ||
-                  file.data.truncated ||
-                  file.data.textFormat?.encoding === "unsupported" ||
-                  file.data.textFormat?.lineEnding === "mixed"
-                }
+                readOnly={markdownReadOnly}
                 onPendingChange={onPendingChange}
               />
             ) : tableDelimiter && renderTable ? (

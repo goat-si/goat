@@ -67,7 +67,9 @@ All additive: no existing type changes. Title: 1..=200 characters after trimming
 versions. `store.lock` is taken at open with a bounded wait (5 s) before the open answers `locked`:
 a child process the host just spawned holds a copy of the lock's descriptor until it execs (the
 descriptor is close-on-exec), and a restart can overlap the old process's exit. The opener follows
-the gateway store: symlink refusal on the database and sidecars,
+the gateway store: the data dir is resolved once (SQLite's no-follow open refuses a symlink anywhere
+in the path, and data dirs can sit below one, e.g. macOS `/var -> /private/var`), then symlink
+refusal on the store directory, the database and sidecars,
 `0o600` files, `0o700` directories, value-free errors.
 
 Tables (schema 1):
