@@ -49,3 +49,19 @@ Base `fb6fe139a9`.
   npm's own launcher would mean running Node to pick the script).
 - Owner rule (2026-12-07): at most two Terra rounds, all local; real-Windows proof on `DESKTOP-7ITA50E` replaces a third
   round.
+## Real Windows (DESKTOP-7ITA50E, cee359a244)
+
+- Live npm shim proof (temporary `tests/rfp6_live.rs`, real `npm install -g --prefix` of a `#!/usr/bin/env node` bin):
+  1/1 passed. Covered: the bare name and absolute `.cmd`/`.ps1` resolve to `node.exe` + `cli.js`; args `a`, `b c` arrive
+  exactly; a later-PATH `rfp6-echo.exe` and a `<path>.cmd.exe` keep std's launch.
+- `cargo clippy ... --tests -- -D warnings`: exit 101 at base and branch alike; 25 common diagnostics, 0 new on the branch.
+- `cargo test -p goat2-engine-sdk -p goat2-engine-acp -p goat2-engine-claude --no-fail-fast`: ACP lib 446/446; 107
+  failures, all 107 also fail by name at fb6fe139a9 (pre-existing Windows failures, including 5 Claude auth tests).
+
+## Rebase onto origin/goat2 (owner 2026-12-07, before the single PR push)
+
+- Rebased onto 69b758f1c2 without conflicts. There `rust-file-lines-over-1000` was already 251/250, so the branch moves
+  `probe_grok.rs` tests into `probe_grok_tests.rs` (852 lines) and the SDK spawn-safety tests into
+  `process_spawn_safety_tests.rs` (`process.rs` 831 lines): 250/250.
+- Re-verified after the rebase: cargo test sdk/acp/claude (62 binaries, 0 failed), clippy `-D warnings` clean,
+  `pnpm check:ratchets` pass.
