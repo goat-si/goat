@@ -99,7 +99,7 @@ apps/web/src/components/chat/TimelineV2EventRow.logic.ts
 # Needs-you dock at the composer (owner rule 2026-11-29, docs/structure/70_needs_you_dock.md)
 apps/web/src/components/chat/ComposerPendingApprovalPanel.tsx
 apps/web/src/components/chat/ComposerPendingApprovalActions.tsx
-adapted:apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx 8808e1b7b5551cfafd07c85244a78d19273af0f90ccfc29ad3c544b437247dd0  # GOAT 2: restart-resumed note uses webT with English/Korean copy and no em dash (orch O1, D-2026-12-03-A)
+adapted:apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx a157a54c0301d3f513c5e253421f71adce9b1ba516dad3e3855386891c57d7dc  # GOAT 2: restart-resumed note uses webT with English/Korean copy and no em dash (orch O1, D-2026-12-03-A)
 # SecretRequestCard: next step (sign-in dock over provider_auth_respond)
 adapted:apps/web/src/components/chat/ComposerPrimaryActions.tsx 2af2338c748413ef8282d5e0ca68c6fe9320d9ad1667c4e4a20c70f6dcd04612  # GOAT 2 desktop redesign adaptation
 apps/web/src/composerPlaceholder.ts

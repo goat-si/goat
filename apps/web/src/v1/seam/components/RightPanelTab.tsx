@@ -329,6 +329,8 @@ export function SortableTabList(props: {
       modifiers={TAB_DRAG_MODIFIERS}
       onDragEnd={handleDragEnd}
       onDragStart={props.onDragStart}
+      // The drag announcer (role=status) lives on body: inside the tab list it is a child a tablist may not have.
+      accessibility={{ container: document.body }}
     >
       <SortableContext items={surfaceIds} strategy={horizontalListSortingStrategy}>
         {props.children}
@@ -467,6 +469,52 @@ export function RightPanelTab(
           </TooltipPopup>
         </Tooltip>
       )}
+    </>
+  );
+  return (
+    // The tab and its mouse-only audio / close buttons are siblings, so the tab holds no interactive descendants
+    // (WCAG 4.1.2); the wrapper carries the tab's look. Keyboard: Delete or Backspace on the tab closes it.
+    <div
+      role="presentation"
+      data-right-panel-tab=""
+      ref={setNodeRef}
+      style={{ width: props.width, transform: CSS.Translate.toString(transform), transition }}
+      className={cn(
+        "group/tab flex h-8 shrink-0 items-center rounded-(--control-radius) text-sm transition-colors",
+        narrow ? "gap-1 px-1.5" : "gap-1.5 pr-2.5 pl-1.5",
+        props.ownsDesktopTitleBar && "[-webkit-app-region:no-drag]",
+        props.active
+          ? "bg-accent text-foreground ring-1 ring-inset ring-border"
+          : "text-muted-foreground hover:bg-accent/60 hover:text-foreground active:bg-accent/80",
+        isDragging && "relative z-10 shadow-sm",
+      )}
+    >
+      <div
+        role="tab"
+        id={props.tabId}
+        aria-label={title}
+        aria-selected={props.active}
+        aria-description={props.unread ? t("rightPanel.newAnswer") : undefined}
+        aria-controls={props.active ? props.panelId : undefined}
+        tabIndex={props.active ? 0 : -1}
+        data-active-tab={props.active}
+        onClick={() => onActivate(surface)}
+        onDoubleClick={() => {
+          if (surface.kind === "device" && props.canRename) onStartRename(surface.id);
+        }}
+        onMouseDown={preventTabMiddleButtonDefault}
+        onMouseUp={preventTabMiddleButtonDefault}
+        onAuxClick={(event) => onAuxClick(event, surface)}
+        onContextMenu={(event) => onContextMenu(event, surface)}
+        {...listeners}
+        aria-keyshortcuts="Delete"
+        className={cn(
+          "cursor-pointer flex h-8 min-w-0 flex-1 select-none items-center rounded-(--control-radius) outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          narrow ? "gap-1" : "gap-1.5",
+        )}
+      >
+        {content}
+      </div>
       {audio === "none" || !audioRuntimeTabId ? null : (
         <Tooltip>
           <TooltipTrigger
@@ -474,6 +522,7 @@ export function RightPanelTab(
               <button
                 type="button"
                 tabIndex={-1}
+                aria-hidden="true"
                 className={cn(
                   "cursor-pointer flex shrink-0 items-center justify-center rounded-md hover:bg-muted",
                   narrow ? "size-4" : "size-5",
@@ -502,6 +551,7 @@ export function RightPanelTab(
         type="button"
         aria-label={t("rightPanel.closeTitle", { title })}
         tabIndex={-1}
+        aria-hidden="true"
         className={cn(
           "flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
           !props.active &&
@@ -517,40 +567,6 @@ export function RightPanelTab(
       >
         <XIcon className="size-3.5" />
       </button>
-    </>
-  );
-  return (
-    <div
-      role="tab"
-      id={props.tabId}
-      aria-label={title}
-      aria-selected={props.active}
-      aria-description={props.unread ? t("rightPanel.newAnswer") : undefined}
-      aria-controls={props.active ? props.panelId : undefined}
-      tabIndex={props.active ? 0 : -1}
-      data-active-tab={props.active}
-      onClick={() => onActivate(surface)}
-      onDoubleClick={() => {
-        if (surface.kind === "device" && props.canRename) onStartRename(surface.id);
-      }}
-      onMouseDown={preventTabMiddleButtonDefault}
-      onMouseUp={preventTabMiddleButtonDefault}
-      onAuxClick={(event) => onAuxClick(event, surface)}
-      onContextMenu={(event) => onContextMenu(event, surface)}
-      {...listeners}
-      ref={setNodeRef}
-      style={{ width: props.width, transform: CSS.Translate.toString(transform), transition }}
-      className={cn(
-        "cursor-pointer group/tab flex h-8 shrink-0 select-none items-center rounded-(--control-radius) text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-        narrow ? "gap-1 px-1.5" : "gap-1.5 pr-2.5 pl-1.5",
-        props.ownsDesktopTitleBar && "[-webkit-app-region:no-drag]",
-        props.active
-          ? "bg-accent text-foreground ring-1 ring-inset ring-border"
-          : "text-muted-foreground hover:bg-accent/60 hover:text-foreground active:bg-accent/80",
-        isDragging && "relative z-10 shadow-sm",
-      )}
-    >
-      {content}
     </div>
   );
 }
