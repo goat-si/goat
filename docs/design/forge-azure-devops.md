@@ -1,6 +1,6 @@
 # Forge: Azure DevOps pull requests (lane L3)
 
-Status: plan, 2026-12-07. Base: origin/goat2 ddb7dce3885. Owner target: T3 Code / Orca level or better.
+Status: plan approved after two terra xhigh rounds (R2 P1 closed by lane F's agreement below), 2026-12-07. Base: origin/goat2 ddb7dce3885. Owner target: T3 Code / Orca level or better.
 
 ## Problem
 
@@ -60,9 +60,15 @@ Wiring (plan review R1 P1): `resolve_credential_source_typed(host)` (host.rs:103
 `dev.azure.com` source could never be built. Every Azure call site already holds the repository:
 `pull_request_list` (host.rs:2525-2551), PR reads and writes (`PullRequestRef`), PR surfaces. The resolver
 gains `repository: Option<&str>` and, for Azure hosts only, asks this source after the stored credential.
-Lane F owns the resolver; this lane hands over the entry point and, if lane F agrees, a separate commit with
-the wiring plus a host test (fake az, fake probe, fake helper) that reads an Azure PR through `ForgeHost`.
-Until that lands the CLI/env path is built but not reachable; the stored-credential path is reachable.
+Agreed with lane F (2026-12-07, plan review R2 P1): the wiring is required for this lane's READY and ships as
+a separate commit on this branch, rebased after lane F's GitLab slice (goat2_forge_glab_login) lands, reviewed by
+lane F with the PR. Conditions: `resolve_credential_source_typed(host, repository)` asks this source right after
+the stored credential and only for Azure hosts; non-Azure paths ignore `repository` and the existing steps keep
+their order; the organization is validated before any request (host-label characters, no `..`, no slash) and a
+repository whose organization disagrees with an `<org>.visualstudio.com` host is refused; Azure failures stay
+typed through `SourceFailure` so `pull_request_list` maps them like the gh problems; a `ForgeHost` test (fake
+az with its own PATH and a scratch `AZURE_CONFIG_DIR`, fake identity probe, fake helper) reads an Azure PR end to
+end. A deadline test waits for the fake az to prove it started before arming the deadline (AGENTS.md).
 Every `snapshot()` reads again (credentials.rs:277 contract). Order, as `az devops` itself resolves it:
 
 1. `AZURE_DEVOPS_EXT_PAT` from the host environment (az devops' own variable). It goes only to
@@ -157,4 +163,3 @@ DevOps Server env/CLI login, a Settings token UI, `az devops login` keyring PATs
   only for Services hosts, az token path, rejected/anonymous/redirect identity, timeout kill, no token in
   Debug or messages; `parse_origin` Azure cases.
 - Never a real forge in tests.
-
