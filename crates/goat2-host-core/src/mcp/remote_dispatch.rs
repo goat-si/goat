@@ -9756,25 +9756,37 @@ async fn handle_remote_launch(
 
 /// The refusal of a worktree launch without cwd or projectId, unless this host's default folder
 /// is inside a Git repository. A default folder that cannot be read (an unmounted or stalled
-/// volume, a privacy refusal) is named as such, never as "not a Git repository" (#4106).
+/// volume, a privacy refusal) is named as such with its retryable folder reason, never as "not a
+/// Git repository" (#4106).
 async fn default_folder_refusal(default_cwd: &std::path::Path) -> Option<SurfaceResult> {
-    let refuse = |why: String| {
-        Some(SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "target_required",
-            format!("A worktree launch on this host needs cwd or projectId: {why}"),
-            false,
-        ))
-    };
     if let Err(problem) = goat2_host_worktree::folder_access::probe_folder(default_cwd).await {
-        return refuse(problem.describe(&format!("its default folder {}", default_cwd.display())));
+        use goat2_host_worktree::folder_access::FolderProblem;
+        let code = match problem.problem {
+            FolderProblem::Missing => ErrorCode::FailedPrecondition,
+            FolderProblem::PermissionDenied => ErrorCode::PermissionDenied,
+            FolderProblem::Io => ErrorCode::Unavailable,
+        };
+        return Some(SurfaceResult::err(
+            code,
+            problem.problem.reason_code(),
+            format!(
+                "A worktree launch without cwd or projectId uses this host's default folder. {}",
+                problem.describe(&format!("That folder ({})", default_cwd.display()))
+            ),
+            true,
+        ));
     }
     if default_cwd.ancestors().any(|d| d.join(".git").exists()) {
         return None;
     }
-    refuse(format!(
-        "its default folder {} is not a Git repository.",
-        default_cwd.display()
+    Some(SurfaceResult::err(
+        ErrorCode::InvalidRequest,
+        "target_required",
+        format!(
+            "A worktree launch on this host needs cwd or projectId: its default folder {} is not a Git repository.",
+            default_cwd.display()
+        ),
+        false,
     ))
 }
 
@@ -12800,7 +12812,11 @@ mod unit_tests {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("Volumes/SSD/home");
         let refusal = default_folder_refusal(&missing).await.expect("refused");
-        assert_eq!(refusal_reason(&refusal), "target_required");
+        assert_eq!(refusal_reason(&refusal), "folder_missing");
+        assert!(
+            refusal_retryable(&refusal),
+            "retryable once the volume is back"
+        );
         let text = refusal_message(&refusal);
         assert!(text.contains("cannot be found"), "{text}");
         assert!(!text.contains("is not a Git repository"), "{text}");
@@ -12808,6 +12824,8 @@ mod unit_tests {
         let plain = dir.path().join("plain");
         std::fs::create_dir(&plain).unwrap();
         let refusal = default_folder_refusal(&plain).await.expect("refused");
+        assert_eq!(refusal_reason(&refusal), "target_required");
+        assert!(!refusal_retryable(&refusal));
         assert!(refusal_message(&refusal).contains("is not a Git repository"));
 
         let checkout = dir.path().join("checkout");
@@ -12828,6 +12846,13 @@ mod unit_tests {
     fn refusal_reason(result: &SurfaceResult) -> String {
         match result {
             SurfaceResult::Error { error } => error.reason.clone(),
+            other => panic!("expected an error, got {other:?}"),
+        }
+    }
+
+    fn refusal_retryable(result: &SurfaceResult) -> bool {
+        match result {
+            SurfaceResult::Error { error } => error.retryable,
             other => panic!("expected an error, got {other:?}"),
         }
     }

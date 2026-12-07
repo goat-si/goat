@@ -20,8 +20,10 @@ use std::path::Path;
 use super::create::{
     inspect_existing_branch, resolve_worktree_base_remote, unique_commits_problem,
 };
-use super::folder_access::{FolderAccessError, FolderProblem, classify_git_failure, probe_folder};
-use super::git::{Git, GitFailureReason};
+use super::folder_access::{
+    FolderAccessError, classify_git_failure, git_system_error, probe_folder,
+};
+use super::git::Git;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PreflightError {
@@ -180,22 +182,20 @@ pub async fn check_worktree_base(
             return Err(PreflightError::NotRepository {
                 project_title: title,
                 workspace_root: root_str,
-                check_failed: None,
+                // A system error about another file (git's config) means git could not check.
+                check_failed: if out.success() {
+                    None
+                } else {
+                    git_system_error(&out.stderr)
+                },
             });
         }
-        // A git that stops answering in the project folder is the folder's disk, not git.
-        Err(e)
-            if matches!(
-                e.reason,
-                GitFailureReason::Stalled | GitFailureReason::TimedOut
-            ) =>
-        {
-            return Err(unavailable(FolderAccessError {
-                problem: FolderProblem::Io,
-                detail: format!("git: {}", e.detail.lines().next().unwrap_or_default()),
-            }));
-        }
         Err(e) => {
+            // Git did not start, stalled or timed out: blame the folder only when a second read
+            // of it fails too (it may have gone between the first read and git).
+            if let Err(problem) = probe_folder(cwd).await {
+                return Err(unavailable(problem));
+            }
             return Err(PreflightError::NotRepository {
                 project_title: title,
                 workspace_root: root_str,

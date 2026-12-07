@@ -131,6 +131,16 @@ fn read_folder(path: &Path) -> io::Result<()> {
     std::fs::read_dir(path).map(|_| ())
 }
 
+/// The messages git dies with when it cannot reach its working folder (`setup.c`), each followed
+/// by the system error. Only these blame the folder: the same system error in another message (a
+/// config file git cannot open, say) is about something else.
+const GIT_FOLDER_MESSAGES: [&str; 4] = [
+    "Unable to read current working directory: ",
+    "cannot change to '",
+    "cannot come back to cwd: ",
+    "failed to stat '",
+];
+
 /// The system error texts git prints (POSIX `strerror`, glibc and macOS spellings) when it cannot
 /// read its working folder or a file in it, and what each means for the folder. Git runs with
 /// `LC_ALL=C` for the check, so they are in English.
@@ -155,23 +165,43 @@ const GIT_SYSTEM_ERRORS: [(&str, FolderProblem); 18] = [
     ("Resource deadlock avoided", FolderProblem::Io),
 ];
 
-/// A failed git's stderr, when it says git could not read the folder (`fatal: Unable to read
+/// A failed git's stderr, when it says git could not reach the folder (`fatal: Unable to read
 /// current working directory: Interrupted system call`). None for anything else, including
-/// `not a git repository`.
+/// `not a git repository` and a system error about another file ([`git_system_error`]).
 pub fn classify_git_failure(stderr: &str) -> Option<FolderAccessError> {
-    stderr.lines().find_map(|line| {
-        let line = line.trim();
-        let message = line
-            .strip_prefix("fatal: ")
-            .or_else(|| line.strip_prefix("error: "))?;
-        GIT_SYSTEM_ERRORS
-            .iter()
-            .find(|(text, _)| message.contains(&format!(": {text}")))
-            .map(|(_, problem)| FolderAccessError {
-                problem: *problem,
-                detail: format!("git: {message}"),
-            })
+    git_messages(stderr).find_map(|message| {
+        if !GIT_FOLDER_MESSAGES.iter().any(|m| message.starts_with(m)) {
+            return None;
+        }
+        system_error(message).map(|problem| FolderAccessError {
+            problem,
+            detail: format!("git: {message}"),
+        })
     })
+}
+
+/// A failed git's message naming a system error that is not about the folder (`fatal: unable to
+/// access '/home/a/.config/git/config': Permission denied`): git could not check the folder, which
+/// says nothing about whether it is a repository.
+pub fn git_system_error(stderr: &str) -> Option<String> {
+    git_messages(stderr)
+        .find(|message| system_error(message).is_some())
+        .map(str::to_owned)
+}
+
+fn git_messages(stderr: &str) -> impl Iterator<Item = &str> {
+    stderr.lines().filter_map(|line| {
+        let line = line.trim();
+        line.strip_prefix("fatal: ")
+            .or_else(|| line.strip_prefix("error: "))
+    })
+}
+
+fn system_error(message: &str) -> Option<FolderProblem> {
+    GIT_SYSTEM_ERRORS
+        .iter()
+        .find(|(text, _)| message.contains(&format!(": {text}")))
+        .map(|(_, problem)| *problem)
 }
 
 /// Test hook: probes of a folder fail with a chosen system error, standing in for an unmounted,
@@ -182,7 +212,8 @@ pub mod test_hooks {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
 
-    static FAULTS: Mutex<Vec<(PathBuf, i32)>> = Mutex::new(Vec::new());
+    /// Prefix, OS error, probes still to let through before failing.
+    static FAULTS: Mutex<Vec<(PathBuf, i32, usize)>> = Mutex::new(Vec::new());
 
     /// Probes of `prefix` (and below) fail while this lives.
     pub struct FolderFault {
@@ -191,29 +222,38 @@ pub mod test_hooks {
 
     /// Make every probe of `prefix` (and below) fail with the OS error `raw_os_error`.
     pub fn fail(prefix: &Path, raw_os_error: i32) -> FolderFault {
-        FAULTS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((prefix.to_path_buf(), raw_os_error));
+        fail_after(prefix, raw_os_error, 0)
+    }
+
+    /// [fail], after letting the first `pass` probes through (a volume lost between two reads).
+    pub fn fail_after(prefix: &Path, raw_os_error: i32, pass: usize) -> FolderFault {
+        FAULTS.lock().unwrap_or_else(|e| e.into_inner()).push((
+            prefix.to_path_buf(),
+            raw_os_error,
+            pass,
+        ));
         FolderFault {
             prefix: prefix.to_path_buf(),
         }
     }
 
     pub(super) fn fault_for(path: &Path) -> Option<io::Error> {
-        FAULTS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
+        let mut faults = FAULTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (_, code, pass) = faults
+            .iter_mut()
             .rev()
-            .find(|(prefix, _)| path.starts_with(prefix))
-            .map(|(_, code)| io::Error::from_raw_os_error(*code))
+            .find(|(prefix, _, _)| path.starts_with(prefix))?;
+        if *pass > 0 {
+            *pass -= 1;
+            return None;
+        }
+        Some(io::Error::from_raw_os_error(*code))
     }
 
     impl Drop for FolderFault {
         fn drop(&mut self) {
             let mut faults = FAULTS.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(at) = faults.iter().rposition(|(p, _)| p == &self.prefix) {
+            if let Some(at) = faults.iter().rposition(|(p, _, _)| p == &self.prefix) {
                 faults.remove(at);
             }
         }

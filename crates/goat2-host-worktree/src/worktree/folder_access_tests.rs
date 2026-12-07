@@ -7,7 +7,8 @@ use std::path::Path;
 use goat2_contracts::PreparationFailureReason;
 
 use super::folder_access::{
-    FolderAccessError, FolderProblem, classify_git_failure, classify_io, test_hooks,
+    FolderAccessError, FolderProblem, classify_git_failure, classify_io, git_system_error,
+    test_hooks,
 };
 use super::git::Git;
 use super::preflight::{PreflightError, WorktreeLaunch, check_worktree_base};
@@ -222,6 +223,53 @@ async fn a_readable_folder_that_is_no_repository_is_still_not_a_repository() {
     assert!(!failure.can_retry);
 }
 
+/// Review r1: a system error about another file (git's own config) is a failed check, retryable,
+/// never blamed on the project folder.
+#[tokio::test]
+async fn a_system_error_about_another_file_is_a_failed_check_not_a_folder_problem() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("checkout");
+    std::fs::create_dir(&root).unwrap();
+    let git = failing_git(
+        dir.path(),
+        "fatal: unable to access '/home/a/.config/git/config': Permission denied",
+    );
+    let e = check_worktree_base(&git, &launch(&root)).await.unwrap_err();
+    match &e {
+        PreflightError::NotRepository {
+            check_failed: Some(why),
+            ..
+        } => assert!(why.contains(".config/git/config"), "{why}"),
+        other => panic!("expected a failed check, got {other:?}"),
+    }
+    let failure = prepare(&git, &request(&root, dir.path()))
+        .await
+        .unwrap_err();
+    assert_eq!(failure.reason, PreparationFailureReason::Add);
+    assert!(failure.can_retry);
+}
+
+/// Review r1: when git cannot start, the folder is read again; a folder gone since the first read
+/// is named, one still there leaves git's own error.
+#[tokio::test]
+async fn a_git_that_cannot_start_reads_the_folder_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("checkout");
+    std::fs::create_dir(&root).unwrap();
+    let git = Git::new(dir.path().join("no-such-git"));
+    let e = check_worktree_base(&git, &launch(&root)).await.unwrap_err();
+    match &e {
+        PreflightError::NotRepository {
+            check_failed: Some(why),
+            ..
+        } => assert!(why.contains("Failed to spawn Git process"), "{why}"),
+        other => panic!("expected a failed check, got {other:?}"),
+    }
+    let _gone = test_hooks::fail_after(&root, libc::EIO, 1);
+    let e = check_worktree_base(&git, &launch(&root)).await.unwrap_err();
+    assert_eq!(unavailable(&e), FolderProblem::Io, "{e}");
+}
+
 #[test]
 fn git_messages_and_system_errors_are_classified() {
     let io = |code| classify_io(&std::io::Error::from_raw_os_error(code));
@@ -258,6 +306,16 @@ fn git_messages_and_system_errors_are_classified() {
     );
     assert_eq!(
         git("fatal: detected dubious ownership in repository at '/x'"),
+        None
+    );
+    let config = "fatal: unable to access '/home/a/.config/git/config': Permission denied";
+    assert_eq!(git(config), None, "not about the project folder");
+    assert_eq!(
+        git_system_error(config).as_deref(),
+        Some("unable to access '/home/a/.config/git/config': Permission denied")
+    );
+    assert_eq!(
+        git_system_error("fatal: not a git repository (or any of the parent directories): .git"),
         None
     );
     assert_eq!(
