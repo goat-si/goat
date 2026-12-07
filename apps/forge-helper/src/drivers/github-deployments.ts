@@ -55,11 +55,11 @@ export function readDeployments(rest: RestCall, input: Context) {
       deployments.push({ id: entry.id, environment: entry.environment, state: object(status) && typeof status.state === "string" ? status.state : null, environmentUrl: object(status) ? secureUrl(status.environment_url) : null });
     }
     const result = body(yield* rest({ host: input.host, operation: "readWaitingRuns", method: "GET", path: `${prefix}/actions/runs?head_sha=${encodeURIComponent(input.headSha)}&status=waiting&per_page=${LIMIT + 1}`, maxResponseBytes: 2_000_000 }));
-    if (!object(result) || !Array.isArray(result.workflow_runs) || !Number.isSafeInteger(result.total_count) || (result.total_count as number) < 0) throw new Error("invalid waiting runs");
+    if (!object(result) || !Array.isArray(result.workflow_runs) || !Number.isSafeInteger(result.total_count) || (result.total_count as number) < result.workflow_runs.length) throw new Error("invalid waiting runs");
     const pendingReviews: Array<{ runId: number; environments: Array<{ id: number; name: string }>; canApprove: boolean }> = [];
     let truncated = deploymentsRaw.length > LIMIT || result.workflow_runs.length > LIMIT || (result.total_count as number) > LIMIT || (input.target === null && (result.total_count as number) > 0);
     for (const run of result.workflow_runs.slice(0, LIMIT)) {
-      if (!belongs(run, input) || !object(run) || !id(run.id)) continue;
+      if (!belongs(run, input) || !object(run) || !id(run.id)) { truncated = true; continue; }
       const reviews = pending(body(yield* rest({ host: input.host, operation: "readPendingDeployments", method: "GET", path: `${prefix}/actions/runs/${run.id}/pending_deployments`, maxResponseBytes: 256_000 })), true);
       if (reviews.truncated) truncated = true;
       for (const review of reviews.reviews) {
@@ -72,7 +72,7 @@ export function readDeployments(rest: RestCall, input: Context) {
 }
 
 /** Freshly verify the run and each environment before one review mutation. */
-export function reviewDeployment(rest: RestCall, input: Context & { runId: number; environmentIds: number[]; state: "approved" | "rejected"; comment: string }) {
+export function reviewDeployment(rest: RestCall, input: Context & { runId: number; environmentIds: number[]; state: "approved" | "rejected"; comment: string }, verifyHead: () => Effect.Effect<boolean, unknown>) {
   return Effect.gen(function* () {
     const prefix = repoPath(input.repository);
     if (!prefix || !/^[0-9a-f]{40,64}$/iu.test(input.headSha) || !id(input.runId) || !Array.isArray(input.environmentIds) || input.environmentIds.length === 0 || input.environmentIds.length > LIMIT || !input.environmentIds.every(id) || new Set(input.environmentIds).size !== input.environmentIds.length || !["approved", "rejected"].includes(input.state) || typeof input.comment !== "string" || input.comment.length > 1024) return false;
@@ -87,6 +87,8 @@ export function reviewDeployment(rest: RestCall, input: Context & { runId: numbe
     let reviews: ReturnType<typeof pending>;
     try { reviews = pending(body(fetchedReviews.success)); } catch { return false; }
     if (!input.environmentIds.every((environmentId) => reviews.reviews.some((review) => review.id === environmentId && review.canApprove))) return false;
+    const freshHead = yield* Effect.result(verifyHead());
+    if (Result.isFailure(freshHead) || !freshHead.success) return false;
     const outcome = yield* Effect.result(rest({ host: input.host, operation: "reviewPendingDeployment", method: "POST", path: `${path}/pending_deployments`, body: { environment_ids: input.environmentIds, state: input.state, comment: input.comment } }));
     if (Result.isFailure(outcome)) return yield* Effect.fail("deployment_review_result_unknown" as const);
     let returned: unknown;

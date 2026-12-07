@@ -371,7 +371,10 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
             const detail = await read(pr.getChangeRequest(key), key, credential, signal);
             verifyUrl(key, detail.url);
             if (typeof input.headSha !== "string" || detail.headSha !== input.headSha || typeof input.runId !== "number" || !Array.isArray(input.environmentIds) || !detail.headBranch || !detail.headRepositoryNameWithOwner) throw new WritePreconditionError();
-            const accepted = await invoke(reviewDeployment(instance.rest.rest, { host: key.host, repository: key.repository, headSha: input.headSha, runId: input.runId, environmentIds: input.environmentIds as number[], state: input.action === "approve-deployment" ? "approved" : "rejected", comment: typeof input.message === "string" ? input.message : "", target: { number: key.number, headBranch: detail.headBranch, headRepository: detail.headRepositoryNameWithOwner } }));
+            const accepted = await invoke(reviewDeployment(instance.rest.rest, { host: key.host, repository: key.repository, headSha: input.headSha, runId: input.runId, environmentIds: input.environmentIds as number[], state: input.action === "approve-deployment" ? "approved" : "rejected", comment: typeof input.message === "string" ? input.message : "", target: { number: key.number, headBranch: detail.headBranch, headRepository: detail.headRepositoryNameWithOwner } }, () => pr.getChangeRequest(key).pipe(Effect.map((current) => {
+              try { verifyUrl(key, current.url); } catch { return false; }
+              return current.headSha === input.headSha && current.headBranch === detail.headBranch && current.headRepositoryNameWithOwner?.toLowerCase() === detail.headRepositoryNameWithOwner?.toLowerCase();
+            }))));
             if (!accepted) throw new WritePreconditionError();
             return {};
           }

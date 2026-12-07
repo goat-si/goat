@@ -58,3 +58,20 @@ test("real GitHub adapter refuses a non-reviewer and never replays an ambiguous 
     } finally { await h.runtime.dispose(); }
   }
 });
+
+test("real GitHub adapter refuses a PR head that moves during review admission", async () => {
+  let detailReads = 0;
+  const h = harness((request) => {
+    if (request.url.endsWith("/actions/runs/7/pending_deployments")) return { body: pending };
+    if (request.url.endsWith("/actions/runs/7")) return { body: run };
+    if (request.url.includes("/actions/runs?")) return { body: { total_count: 0, workflow_runs: [] } };
+    if (request.query.includes("PullRequestCore")) detailReads++;
+    return response(request, "Pull request 7", { ...detail, headRefOid: detailReads > 1 ? "b".repeat(40) : headSha });
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    await assert.rejects(adapter.writePullRequest!("pr.run_action", key, { action: "approve-deployment", headSha, runId: 7, environmentIds: [4], message: "" }, credential("fixture"), signal()));
+    assert.ok(detailReads >= 2);
+    assert.equal(h.requests.filter((request) => request.method === "POST" && request.url.endsWith("/pending_deployments")).length, 0);
+  } finally { await h.runtime.dispose(); }
+});

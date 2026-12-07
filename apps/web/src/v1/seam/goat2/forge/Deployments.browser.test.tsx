@@ -14,7 +14,7 @@ it("shows the head deployments and confirms a review with an optional comment", 
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
   root.render(<Deployments load={load} review={review} />);
   await page.getByText("Deployments", { exact: true }).click();
-  await expect.element(page.getByText("production · success")).toBeVisible();
+  await expect.element(page.getByText("production · Succeeded")).toBeVisible();
   await page.getByRole("button", { name: "Approve" }).click();
   expect(review).not.toHaveBeenCalled();
   await page.getByRole("textbox", { name: "Comment (optional)" }).fill("ship it");
@@ -45,4 +45,22 @@ it("confirms a rejection before submitting it", async () => {
   (page.getByRole("button", { name: "Confirm rejection" }).element() as HTMLButtonElement).focus();
   await userEvent.keyboard("{Enter}");
   expect(review).toHaveBeenCalledWith(7, [4], "rejected", "");
+});
+
+it("shows an unknown outcome and prevents a second submission", async () => {
+  const review = vi.fn(async () => false);
+  const load = async () => ({ deployments: [], pendingReviews: [{ runId: 7, environments: [{ id: 4, name: "production" }], canApprove: true }], truncated: false });
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  root.render(<Deployments load={load} review={review} />);
+  await page.getByText("Deployments", { exact: true }).click();
+  await page.getByRole("button", { name: "Approve" }).click();
+  (page.getByRole("button", { name: "Confirm approval" }).element() as HTMLButtonElement).focus();
+  await userEvent.keyboard("{Enter}");
+  expect(review).toHaveBeenCalledOnce();
+  root.render(<Deployments load={load} review={review} uncertain="The review may have been applied." />);
+  await expect.element(page.getByRole("alert")).toHaveTextContent("The review may have been applied.");
+  await expect.element(page.getByRole("button", { name: "Confirm approval" })).toBeDisabled();
+  (page.getByRole("button", { name: "Cancel" }).element() as HTMLButtonElement).focus();
+  await userEvent.keyboard("{Enter}");
+  expect(review).toHaveBeenCalledOnce();
 });

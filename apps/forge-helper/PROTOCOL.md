@@ -105,8 +105,10 @@ GitHub detail may include `closingIssues`: a bounded list (at most ten) and its 
 
 `approve-deployment` and `reject-deployment` actions require the viewed `headSha`, a positive
 `runId`, 1–30 unique positive `environmentIds`, and an optional `message` of at most 1024 UTF-16
-units. The helper rechecks the PR head, run association, event and viewer eligibility before a
-single POST. A lost or malformed POST response returns `result_unknown` and is never replayed.
+units. The helper rechecks the PR head, run association, event and viewer eligibility, then re-reads
+the PR head immediately before a single POST. GitHub's review endpoint has no expected-head guard,
+so a head move between the final read and POST remains possible. A lost or malformed POST response
+returns `result_unknown` and is never replayed.
 
 GitHub assignee candidate IDs are opaque GraphQL user node IDs; submit those IDs unchanged when assigning or removing users.
 

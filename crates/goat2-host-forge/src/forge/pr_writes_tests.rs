@@ -167,6 +167,13 @@ fn deployment_review_requires_fresh_capability_and_guarded_input() {
             )
             .is_err()
         );
+        assert!(
+            validate_input(
+                "pr.run_action",
+                &json!({"action":action,"headSha":"abcdef123","runId":7,"environmentIds":[4,4]})
+            )
+            .is_err()
+        );
     }
 }
 
@@ -238,6 +245,7 @@ fn change_base_update_is_accepted_and_bounded() {
 struct CancelBackend {
     action: &'static str,
     allowed: bool,
+    fail: bool,
     writes: AtomicUsize,
 }
 impl ScopedForgeBackend for CancelBackend {
@@ -282,7 +290,15 @@ impl ScopedForgeBackend for CancelBackend {
             return Ok(async move { Ok(json!({"capabilities":{"diff":true,"comment":false,"actions":[action],"mergeMethods":[],"search":false,"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}},"viewerPermissions":{"actions":actions,"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false}})) }.boxed());
         }
         self.writes.fetch_add(1, Ordering::SeqCst);
-        Ok(async { Ok(json!({})) }.boxed())
+        let fail = self.fail;
+        Ok(async move {
+            if fail {
+                Err(Box::new(ForgeError::Transport) as ForgeBackendError)
+            } else {
+                Ok(json!({}))
+            }
+        }
+        .boxed())
     }
 }
 
@@ -293,6 +309,7 @@ async fn cancel_run_handler_refreshes_permissions_and_checks_head() {
         let backend = Arc::new(CancelBackend {
             action: "cancel-workflow-run",
             allowed,
+            fail: false,
             writes: AtomicUsize::new(0),
         });
         let snapshot = CredentialSnapshot::external(
@@ -348,6 +365,7 @@ async fn dispatch_workflow_handler_refreshes_permissions_and_checks_head() {
         let backend = Arc::new(CancelBackend {
             action: "dispatch-workflow",
             allowed,
+            fail: false,
             writes: AtomicUsize::new(0),
         });
         let snapshot = CredentialSnapshot::external(
@@ -403,6 +421,7 @@ async fn deployment_review_handler_refreshes_permissions_and_checks_head() {
         let backend = Arc::new(CancelBackend {
             action,
             allowed,
+            fail: false,
             writes: AtomicUsize::new(0),
         });
         let snapshot = CredentialSnapshot::external(
@@ -449,6 +468,44 @@ async fn deployment_review_handler_refreshes_permissions_and_checks_head() {
         assert_eq!(result.is_ok(), allowed);
         assert_eq!(backend.writes.load(Ordering::SeqCst), usize::from(allowed));
     }
+}
+
+#[tokio::test]
+async fn deployment_review_transport_failure_has_unknown_outcome() {
+    let dir = scratch();
+    let backend = Arc::new(CancelBackend {
+        action: "approve-deployment",
+        allowed: true,
+        fail: true,
+        writes: AtomicUsize::new(0),
+    });
+    let snapshot = CredentialSnapshot::external(
+        CredentialMetadata {
+            provider: "github".into(),
+            origin: "https://example.test".into(),
+            account: Some("fixture".into()),
+            secret_kind: None,
+        },
+        SecretValue::new("fixture-secret"),
+    )
+    .unwrap();
+    let host = super::super::ForgeHost::open(
+        dir.path().into(),
+        Some(super::super::ForgeHostConfig {
+            service: Some(ForgeService::with_credentials(backend.clone())),
+            credential_source: Some(Arc::new(Source(snapshot))),
+            ..Default::default()
+        }),
+        None,
+    );
+    let pr = goat2_contracts::PullRequestRef {
+        host: "example.test".into(),
+        repository: "org/repo".into(),
+        number: 1.try_into().unwrap(),
+    };
+    let error = host.pull_request_run_action(abs("repo"), pr, json!({"action":"approve-deployment","headSha":"abcdef123","runId":7,"environmentIds":[4]})).await.unwrap_err();
+    assert!(super::super::ForgeHost::is_pull_request_write_outcome_unknown(&error));
+    assert_eq!(backend.writes.load(Ordering::SeqCst), 1);
 }
 
 #[test]
