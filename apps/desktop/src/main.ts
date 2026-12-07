@@ -161,6 +161,7 @@ import type { InstallChoice } from "./updates/DesktopUpdates.ts";
 import { createDesktopUpdaterBackend } from "./updates/desktopUpdateBackend.ts";
 import { createHostRunningWorkAdapter } from "./updates/HostRunningWorkPort.ts";
 import { checkForUpdatesFromMenu } from "./updates/menuUpdateCheck.ts";
+import { backgroundRelaunch } from "./updates/updatePresence.ts";
 import {
   installMacSnapShotIpc,
   normalizeScreenRecordingAccessStatus,
@@ -252,6 +253,7 @@ app.setName(RUNTIME_APP_NAME);
 app.setPath("userData", join(DATA_DIR, "desktop"));
 
 const versionLabel = `${build.branch} ${build.commit}${build.dirty ? "+dirty" : ""}`;
+const startedInBackground = backgroundRelaunch(process.argv);
 const hostExeName = process.platform === "win32" ? "goat2-host.exe" : "goat2-host";
 const hostBinary = app.isPackaged
   ? join(process.resourcesPath, "bin", hostExeName)
@@ -914,6 +916,14 @@ function createWindow(): BrowserWindow {
     void previewManager.prepareWebview(contents);
   });
   win.once("ready-to-show", () => {
+    // After an automatic update the swap helper relaunched this app in the background: show the first window
+    // without taking focus (os-side-effects.md OS-FOCUS). Later windows and the person's clicks reveal as usual.
+    if (startedInBackground.take()) {
+      win.showInactive();
+      if (saved.mainWindowMaximized) win.maximize();
+      backgroundThrottling.reconcile(win);
+      return;
+    }
     if (saved.mainWindowMaximized) win.maximize();
     reveal(win);
   });
@@ -1132,6 +1142,8 @@ const desktopUpdaterBackend = createDesktopUpdaterBackend({
   runningUnderARM64Translation: app.runningUnderARM64Translation,
   env: process.env,
   runningWork: runningWorkAdapter,
+  // An automatic update quits only after this computer has been idle a while (updatePresence.ts).
+  presence: { awaySeconds: () => powerMonitor.getSystemIdleTime() },
   ipcMain,
   isTrustedInvoke: trustedInvoke,
   getBroadcastTargets: () =>
@@ -1850,6 +1862,8 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on("activate", () => {
+    // The person activated the app (Dock click): a window still loading after a background relaunch shows normally.
+    startedInBackground.take();
     if (liveAppWindows().length === 0) createWindow();
   });
 }

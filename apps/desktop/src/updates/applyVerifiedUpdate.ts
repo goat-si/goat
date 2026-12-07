@@ -4,6 +4,7 @@ import { constants } from "node:fs";
 import { access, chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep, win32 } from "node:path";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
+import { BACKGROUND_RELAUNCH_FLAG } from "./updatePresence.ts";
 import { resolveWindowsPowerShell, startWindowsUpdateInstall } from "./windowsUpdateInstaller.ts";
 
 /**
@@ -52,10 +53,21 @@ export interface InPlaceUpdateRequest {
    * quit first stops the host group and closes browser tabs, see main.ts before-quit/will-quit).
    */
   readonly waitSeconds?: number;
+  /**
+   * Automatic installs: relaunch without activating the app (open -n -g ... --args BACKGROUND_RELAUNCH_FLAG on macOS),
+   * so the new app takes no focus (docs/design/os-side-effects.md OS-FOCUS).
+   */
+  readonly relaunchInBackground?: boolean;
+  /**
+   * Asked after staging and checks, right before the helper is started (the last reversible point). False leaves the
+   * installed app untouched, removes the staging folder and answers "deferred".
+   */
+  readonly beforeHandoff?: () => boolean | Promise<boolean>;
 }
 
 export type InPlaceUpdateResult =
   | { readonly kind: "helper-spawned"; readonly method: InPlaceMethod; readonly targetPath: string; readonly logPath: string }
+  | { readonly kind: "deferred" }
   | { readonly kind: "not-applicable" };
 
 export type InPlaceMethod = "mac-dmg" | "mac-zip" | "linux-appimage" | "linux-tarball" | "windows-installer";
@@ -71,15 +83,18 @@ const STALE_STAGING_MS = 60 * 60 * 1000;
  *   $1 pid  $2 target  $3 staged  $4 new temp (beside target)  $5 backup (beside target)  $6 staging dir to remove
  *   $7 log file  $8 relaunch kind (open|exec)  $9 relaunch path  $10 wait seconds (0: as long as the pid lives)
  *   $11 backup policy: delete, or keep when the old app holds files the new release does not (renamed visibly)
+ *   $12 relaunch activation (open only): foreground, or background (open -g, with BACKGROUND_RELAUNCH_FLAG)
  */
 export const SWAP_HELPER_SCRIPT = [
   "set -u",
-  'PID=$1; TARGET=$2; STAGED=$3; NEWTMP=$4; BACKUP=$5; STAGING=$6; LOG=$7; KIND=$8; RELAUNCH=$9; WAIT=${10}; KEEP=${11}',
+  'PID=$1; TARGET=$2; STAGED=$3; NEWTMP=$4; BACKUP=$5; STAGING=$6; LOG=$7; KIND=$8; RELAUNCH=$9; WAIT=${10}; KEEP=${11}; ACTIVATION=${12:-foreground}',
   "log() { printf '%s goat2-update-helper: %s\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" \"$1\" >>\"$LOG\" 2>/dev/null || true; }",
   'cleanup() { rm -rf -- "$STAGING" 2>/dev/null || true; }',
   "relaunch() {",
   '  case "$KIND" in',
-  '    open) open -n "$RELAUNCH" >>"$LOG" 2>&1 || log "relaunch failed" ;;',
+  '    open)',
+  '      if [ "$ACTIVATION" = background ]; then open -n -g "$RELAUNCH" --args ' + BACKGROUND_RELAUNCH_FLAG + ' >>"$LOG" 2>&1 || log "relaunch failed"',
+  '      else open -n "$RELAUNCH" >>"$LOG" 2>&1 || log "relaunch failed"; fi ;;',
   '    exec) nohup "$RELAUNCH" >/dev/null 2>&1 </dev/null & ;;',
   '    *) log "unknown relaunch kind" ;;',
   "  esac",
@@ -441,6 +456,7 @@ export async function applyVerifiedUpdateInPlace(
   if (method === null) return { kind: "not-applicable" };
 
   if (method === "windows-installer") {
+    if (request.beforeHandoff !== undefined && !(await request.beforeHandoff())) return { kind: "deferred" };
     // Windows cannot rename a running app's folder: a detached helper waits for GOAT to exit, runs the NSIS
     // installer silently (it swaps the install folder itself) and starts the new version (windowsUpdateInstaller.ts).
     const started = await startWindowsUpdateInstall(
@@ -457,6 +473,19 @@ export async function applyVerifiedUpdateInPlace(
       },
       deps,
     );
+    // Readiness can take up to helperReadyTimeoutMs: ask again right before the caller quits. The helper is only
+    // waiting for this app to exit, so ending it now leaves the installed app untouched (its lock is a file-share
+    // lock the OS releases with the process).
+    if (request.beforeHandoff !== undefined && !(await request.beforeHandoff())) {
+      if (started.helperPid !== undefined) {
+        try {
+          deps.killProcess?.(started.helperPid);
+        } catch {
+          // Already gone.
+        }
+      }
+      return { kind: "deferred" };
+    }
     return { kind: "helper-spawned", method, targetPath: win32.dirname(request.execPath), logPath: started.logPath };
   }
 
@@ -517,6 +546,10 @@ export async function applyVerifiedUpdateInPlace(
     }
 
     const { newTmp, backup } = swapSidePaths(targetPath, keepBackup);
+    if (request.beforeHandoff !== undefined && !(await request.beforeHandoff())) {
+      await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+      return { kind: "deferred" };
+    }
     const logPath = join(request.updatesDir, SWAP_HELPER_LOG_FILENAME);
     const waitSeconds = Math.max(0, Math.floor(request.waitSeconds ?? 0));
     const args = [
@@ -534,6 +567,7 @@ export async function applyVerifiedUpdateInPlace(
       relaunchPath,
       String(waitSeconds),
       keepBackup ? "keep" : "delete",
+      request.relaunchInBackground === true ? "background" : "foreground",
     ];
     let helperPid: number | undefined;
     try {
