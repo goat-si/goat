@@ -1628,7 +1628,7 @@ async fn handle_pr_watch(host: &Host, caller: &Caller, args: Value) -> SurfaceRe
         }
     };
     SurfaceResult::ok(
-        json!({ "threadId": card.id, "host": summary.host, "repository": summary.repository, "number": summary.number, "url": summary.url, "watching": true, "wasWatching": was_watching, "wakesOn": ["checks", "reviews", "comments", "merged", "closed", "conflicts", "merge_queue"] }),
+        json!({ "threadId": card.id, "host": summary.host, "repository": summary.repository, "number": summary.number, "url": summary.url, "watching": true, "wasWatching": was_watching, "wakesOn": ["checks", "reviews", "comments", "merged", "closed", "conflicts", "merge_queue", "rebase"] }),
     )
 }
 

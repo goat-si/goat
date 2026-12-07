@@ -414,6 +414,10 @@ V1's description budget is 400 characters (`packages/contracts/src/agentSurface/
 
 ## goat2-host core (lane E, 2026-11-28)
 
+| GOAT 2 path | GOAT 1 source | Adaptation |
+|---|---|---|
+| `crates/goat2-host-core/src/core/pr_watch.rs` | `apps/server/src/orchestration-v2/pullRequestWatch.ts:134-145,305-330,525-528` at `98ff572b9c2c2a4b1d2f8aeb7a7536cae7132c84` | Rust rebase transition and default idle suppression. |
+
 Behaviour ported from goat-si/goat `origin/dev` 916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4, re-written in Rust (no code copied;
 the v1 sources are TypeScript/Effect). New logic only where a GOAT 2 decision differs (PRD Part 1, `docs/lanes/PART1.md`).
 
