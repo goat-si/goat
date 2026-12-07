@@ -1,11 +1,12 @@
+import { ForkParentNotice, type ForkParentReader } from "./ForkParentNotice";
 import { useEffect, useId, useState } from "react";
 import type { HostClient } from "../../../../host/client";
 import { useWebT } from "../../../../i18n";
 import { Input } from "../../../components/ui/input";
 
-export function PrBasePicker({ client, cwd, threadId, head, value, onChange }: {
+export function PrBasePicker({ client, cwd, threadId, head, value, onChange, loadParent }: {
   client: HostClient; cwd: string; threadId: string | null; head: string | null;
-  value: string; onChange: (value: string) => void;
+  value: string; onChange: (value: string) => void; loadParent?: ForkParentReader;
 }) {
   const t = useWebT();
   const searchId = useId();
@@ -45,5 +46,6 @@ export function PrBasePicker({ client, cwd, threadId, head, value, onChange }: {
       {branches.map((branch) => <option key={branch} value={branch}>{branch}</option>)}
     </select>
     {error ? <p className="text-xs text-muted-foreground">{t("forge.baseBranchesUnavailable")}</p> : null}
+    {loadParent ? <ForkParentNotice cwd={cwd} threadId={threadId} load={loadParent} /> : null}
   </div>;
 }

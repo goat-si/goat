@@ -43,5 +43,9 @@ test("repository parent RPC scopes results and rejects malformed identities", as
   result = { repository: "fork/project", parent: "../project" };
   assert.equal(((await send(4, "repository.parent", params))?.error as { code: string }).code, "transport");
   assert.equal(((await send(5, "repository.parent", { ...params, repository: "../project" }))?.error as { code: string }).code, "bad_request");
+  result = { repository: "fork/project", parent: "upstream/project" };
+  const credential = { provider: "github", origin: "https://github.com", account: null, sourceFingerprint: "fixture", value: "upstream" };
+  assert.equal(((await send(6, "repository.parent", { ...params, credential }))?.error as { code: string }).code, "transport");
+  assert.equal(((await send(7, "repository.parent", { ...params, credential: { ...credential, origin: "https://other.example" } }))?.error as { code: string }).code, "bad_request");
   await server.close();
 });

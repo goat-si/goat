@@ -16,3 +16,7 @@ The helper RPC `repository.parent` is wired through the credential-bound GitHub 
 validates returned identity and allowed fields. Its fake-driver RPC test failed first and passes;
 the three helper tests and `pnpm --filter @goat2/forge-helper typecheck` pass. Host and UI
 wiring remain outstanding.
+
+The base picker can display a reported fork parent or a lookup failure, with strings in nine
+locales. Its focused browser test failed before the indicator and passed afterward. The picker
+callback is not yet connected to a host command; it is not advertised by the app yet.

@@ -57,6 +57,8 @@
   "forge.editorUnavailable": "편집기를 열 수 없어요.",
   "forge.featureNoChanges": "커밋할 변경 사항이 없어 기능 브랜치 이름을 정할 수 없어요. 직접 브랜치를 만들거나 {branch}에서 계속해 주세요.",
   "forge.featureNoCommit": "이 작업은 변경 사항을 커밋하지 않아 기능 브랜치 이름을 정할 수 없어요. 직접 브랜치를 만들거나 {branch}에서 계속해 주세요.",
+  "forge.forkParent": "{repository}에서 포크함",
+  "forge.forkParentUnavailable": "포크 원본을 불러오지 못했어요.",
   "forge.gitActionError": "Git 작업에 실패했어요.",
   "forge.gitPullError": "Git pull에 실패했어요.",
   "forge.hookRunning": "{hook} 실행 중...",

@@ -99,3 +99,13 @@ it("does not offer the local host capability to a remote thread without a loaded
   expect(document.querySelector('select[aria-label="Base branch"]')).toBeNull();
   expect(listRefs).not.toHaveBeenCalled();
 });
+
+it("shows the authoritative fork parent when the host reports one", async () => {
+  const client = { listRefs: async () => ({ ok: true, value: { isRepo: true, hasPrimaryRemote: true, primaryRemote: "origin", nextCursor: null, totalCount: 0, refs: [] } }) } as unknown as HostClient;
+  const loadParent = vi.fn(async () => ({ repository: "fork/project", parent: "upstream/project" }));
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+  cleanup = () => { root.unmount(); el.remove(); };
+  root.render(<V1Boundary><PrBasePicker client={client} cwd="/repo" threadId="t1" head="topic" value="" onChange={() => {}} loadParent={loadParent} /></V1Boundary>);
+  await expect.element(page.getByText("Forked from upstream/project")).toBeInTheDocument();
+  expect(loadParent).toHaveBeenCalledWith({ cwd: "/repo", threadId: "t1" });
+});
