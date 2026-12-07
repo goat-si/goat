@@ -2,7 +2,8 @@
 // its fleet, finds another GOAT machine on the tailnet (tailnet_peers_list) and joins it with the six-digit code both
 // screens show (code_join_start / code_join_finish, Pen v1.10 code join): no account, no relay. The other machine's
 // person allows it in its dock (CodeJoinDock). Shown over the app once first run named this machine, while it is the
-// only machine in its fleet and a GOAT machine answers on the tailnet; "Use this Mac on its own" puts it away for good
+// only machine in its fleet and a GOAT machine answers on the tailnet, or another computer is on it (its GOAT answers once
+// its person opens Add a machine, docs/design/pen-lan-off.md rule 4); "Use this Mac on its own" puts it away for good
 // on this computer. Nothing shows on a host without host_status.codeJoin and tailnetPeers.
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { TailnetPeer } from "@goat2/contracts-rs";
@@ -10,10 +11,17 @@ import type { HostClient } from "../host/client";
 import { useOptionalHostClient } from "../host/HostProvider";
 import { useWebT } from "../i18n/index.ts";
 import { useMachineIdentity } from "../identity/machineIdentity.ts";
-import { OnboardingJoinPeer, type DiscoveredPeer } from "./OnboardingJoinPeer.tsx";
+import { OnboardingJoinPeer, type DiscoveredPeer, type UnreachablePeer } from "./OnboardingJoinPeer.tsx";
 import { OnboardingSasVerify } from "./OnboardingSasVerify.tsx";
 
 export const CODE_JOIN_DISMISSED_KEY = "goat2.codeJoin.dismissed";
+
+/** What the gate offers (docs/design/pen-lan-off.md rule 4): a GOAT machine that answers, and a computer whose GOAT may
+ * answer once its person opens Add a machine (macOS, Linux) or that never takes a code join (Windows, said so). Phones
+ * and devices of unknown kind are left out, so they never bring the gate up. */
+function offerable(peer: TailnetPeer): boolean {
+  return peer.goat || peer.os === "macos" || peer.os === "linux" || peer.os === "windows";
+}
 
 function readDismissed(): boolean {
   try {
@@ -67,28 +75,29 @@ export function CodeJoinGate() {
   const [dismissed, setDismissed] = useState(readDismissed);
   const [joined, setJoined] = useState(false);
   const [peers, setPeers] = useState<ReadonlyArray<TailnetPeer> | null>(null);
+  const [round, setRound] = useState(0);
   const [connecting, setConnecting] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "list" });
   const [notice, setNotice] = useState<string | null>(null);
   const alone =
     state.status === "ready" && !state.identity.needsConfirmation && state.identity.machines <= 1 && state.identity.machineName != null;
   const eligible = client !== null && codeJoin && tailnet && alone && !dismissed && !joined;
-  // ratchet-allow react-effect-hooks -- Reads the tailnet once when this machine becomes eligible to join another (a host command, not render state).
+  // ratchet-allow react-effect-hooks -- Reads the tailnet when this machine becomes eligible to join another and on every rescan (a host command, not render state); the last list stays on screen meanwhile (slice 2b review r1).
   useEffect(() => {
-    if (!eligible || peers !== null || client === null) return;
+    if (!eligible || client === null) return;
     let live = true;
     void client.tailnetPeersList().then((answer) => {
       if (!live) return;
-      setPeers(answer.ok ? answer.value.peers.filter((peer) => peer.goat) : []);
+      setPeers(answer.ok ? answer.value.peers.filter(offerable) : []);
     });
     return () => {
       live = false;
     };
-  }, [eligible, peers, client]);
-  // ratchet-allow react-effect-hooks -- Reads the tailnet again every 30 s while no GOAT machine answered, so a Home that starts later is still offered.
+  }, [eligible, client, round]);
+  // ratchet-allow react-effect-hooks -- Reads the tailnet again every 30 s while no GOAT machine answered, so a Home that starts later (or opens Add a machine) is still offered.
   useEffect(() => {
-    if (!eligible || peers === null || peers.length > 0) return;
-    const timer = setTimeout(() => setPeers(null), 30_000);
+    if (!eligible || peers === null || peers.some((peer) => peer.goat)) return;
+    const timer = setTimeout(() => setRound((n) => n + 1), 30_000);
     return () => clearTimeout(timer);
   }, [eligible, peers]);
   if (!eligible || client === null || peers === null) return null;
@@ -102,13 +111,16 @@ export function CodeJoinGate() {
     }
     setDismissed(true);
   };
-  const discovered: ReadonlyArray<DiscoveredPeer> = peers.map((peer) => ({
+  const discovered: ReadonlyArray<DiscoveredPeer> = peers.filter((peer) => peer.goat).map((peer) => ({
     id: peer.address,
     name: peer.name,
     source: "tailnet",
     online: true,
     addressHint: peer.address,
   }));
+  const unreachable: ReadonlyArray<UnreachablePeer> = peers
+    .filter((peer) => !peer.goat)
+    .map((peer) => ({ id: peer.address, name: peer.name, windows: peer.os === "windows" }));
   const connect = async (peer: DiscoveredPeer) => {
     setNotice(null);
     setConnecting(peer.id);
@@ -169,7 +181,9 @@ export function CodeJoinGate() {
       {phase.kind === "list" ? (
         <OnboardingJoinPeer
           peers={discovered}
+          unreachable={unreachable}
           connectingPeerId={connecting}
+          onRescan={() => setRound((n) => n + 1)}
           subtitle={webT("onboarding.j2.tailnetSubtitle")}
           backLabel={webT("onboarding.j2.standalone")}
           notice={notice}

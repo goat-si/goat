@@ -156,6 +156,8 @@ pub struct TailnetDevice {
     pub ips: Vec<std::net::IpAddr>,
     /// Its "Online" (absent reads as offline).
     pub online: bool,
+    /// Its "OS" ("macOS", "linux", "windows", "iOS", ...; empty when absent).
+    pub os: String,
 }
 
 impl TailscaleRead {
@@ -299,6 +301,11 @@ pub fn parse_tailscale_status(raw: &str) -> TailscaleRead {
                         .filter_map(|ip| ip.as_str()?.parse().ok())
                         .collect(),
                     online: p.get("Online").and_then(|o| o.as_bool()) == Some(true),
+                    os: p
+                        .get("OS")
+                        .and_then(|o| o.as_str())
+                        .map(|o| o.trim().to_owned())
+                        .unwrap_or_default(),
                 })
                 .collect()
         })
@@ -550,7 +557,7 @@ mod tests {
     #[test]
     fn tailscale_status_gives_each_peers_addresses_and_online_state() {
         let raw = r#"{"BackendState":"Running","Self":{"HostName":"cursor"},
-            "Peer":{"k1":{"HostName":" mac-studio ","TailscaleIPs":["100.64.0.20","fd7a:115c:a1e0::20"],"Online":true},
+            "Peer":{"k1":{"HostName":" mac-studio ","TailscaleIPs":["100.64.0.20","fd7a:115c:a1e0::20"],"Online":true,"OS":"macOS"},
                     "k2":{"HostName":"phone","TailscaleIPs":["100.64.0.40","bogus"],"Online":false},
                     "k3":{"TailscaleIPs":["100.64.0.50"]}}}"#;
         let mut peers = parse_tailscale_status(raw).peers;
@@ -563,16 +570,19 @@ mod tests {
                     host_name: "mac-studio".into(),
                     ips: vec![ip("100.64.0.20"), ip("fd7a:115c:a1e0::20")],
                     online: true,
+                    os: "macOS".into(),
                 },
                 TailnetDevice {
                     host_name: "phone".into(),
                     ips: vec![ip("100.64.0.40")],
                     online: false,
+                    os: String::new(),
                 },
                 TailnetDevice {
                     host_name: String::new(),
                     ips: vec![ip("100.64.0.50")],
                     online: false,
+                    os: String::new(),
                 },
             ]
         );

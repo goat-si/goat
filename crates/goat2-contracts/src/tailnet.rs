@@ -12,6 +12,30 @@ use crate::TailscaleState;
 /// At most this many peers in one answer.
 pub const MAX_TAILNET_PEERS: usize = 64;
 
+/// A tailnet device's operating system, as Tailscale reports it ("OS"); phones and anything else are `other`.
+/// Code join reads it (docs/design/pen-lan-off.md rule 4): a computer that does not answer yet may answer once its
+/// person opens Add a machine, except on Windows, which never takes a code join.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TailnetOs {
+    Macos,
+    Linux,
+    Windows,
+    Other,
+}
+
+impl TailnetOs {
+    /// Tailscale's "OS" value ("macOS", "linux", "windows", "iOS", ...).
+    pub fn from_tailscale(os: &str) -> Self {
+        match os.trim().to_ascii_lowercase().as_str() {
+            "macos" | "darwin" => Self::Macos,
+            "linux" => Self::Linux,
+            "windows" => Self::Windows,
+            _ => Self::Other,
+        }
+    }
+}
+
 /// One online tailnet device that is not a member of this fleet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -34,6 +58,10 @@ pub struct TailnetPeer {
     pub address: String,
     /// GOAT 2 answers there: its Pen node's direct listener on this channel's port says it is one.
     pub goat: bool,
+    /// Its operating system when Tailscale reports one (absent from hosts before pen-lan-off slice 2b).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub os: Option<TailnetOs>,
 }
 
 /// Result of `tailnet_peers_list`.

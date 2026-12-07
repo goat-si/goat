@@ -5,7 +5,7 @@ import { localizeHostError } from "../i18n/hostErrors";
 // GOAT 1 parity @ 916b5ccc1b2: ConnectionEnvironmentsSection.tsx:1496-1751 (fields, "Connect"), HandoffReview.tsx:19-92
 // (the trust review copy), SshPreflightChecklist / preflight.ts copy for failures, PendingSshAddRow toasts.
 import { useEffect, useId, useRef, useState } from "react";
-import type { SshConnectResult, SshForgetResult, SshHostList, SshHostSource } from "@goat2/contracts-rs";
+import type { LanConnectionsStatus, SshConnectResult, SshForgetResult, SshHostList, SshHostSource } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
 import type { TailscaleOffKey } from "../identity/tailscaleReach.ts";
 import { Button, INK, MUTED, FAINT, text } from "../providers/ui.tsx";
@@ -26,6 +26,18 @@ export interface AddMachinePort {
   }) => Promise<AddMachineAnswer<SshConnectResult>>;
   /** Forget a host GOAT saved (its alias and pinned key). */
   readonly forget?: (alias: string) => Promise<AddMachineAnswer<SshForgetResult>>;
+  /** Take or renew (release false) or end (release true) the lease that keeps connections on this network open while
+   * the dialog is open, so a new machine can join this one with a code (lan_lease, docs/design/pen-lan-off.md rule 4 B).
+   * Absent on a host without the switch; refused on Windows (relay only). */
+  readonly lease?: (leaseId: string, release: boolean) => Promise<AddMachineAnswer<LanConnectionsStatus>>;
+}
+
+/** How often an open dialog renews its lease; the host ends one not renewed for 10 minutes. */
+export const LAN_LEASE_RENEW_MS = 60_000;
+
+function newLeaseId(): string {
+  const uuid = globalThis.crypto?.randomUUID?.();
+  return uuid ?? `lease-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 type Phase =
@@ -76,7 +88,37 @@ export function AddMachineDialog({
   const [forgetting, setForgetting] = useState<string | null>(null);
   const [forgetError, setForgetError] = useState<string | null>(null);
   const [listRound, setListRound] = useState(0);
+  // The lease function as the dialog opened with it: the port object is rebuilt on every parent render.
+  const [lease] = useState(() => port.lease);
+  const [leased, setLeased] = useState(false);
   const busy = phase.kind === "connecting";
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Keep connections on this network open while the dialog is open (lan_lease): take on open, renew every minute, end on close.
+  useEffect(() => {
+    if (!lease) return;
+    const id = newLeaseId();
+    let live = true;
+    // One call at a time, in order: the end of the lease never overtakes a take still in flight, which would leave
+    // the host holding it for ten minutes after the dialog closed (slice 2b review r1).
+    let chain: Promise<unknown> = Promise.resolve();
+    const send = (release: boolean) => {
+      const next = chain.then(() => lease(id, release));
+      chain = next.catch(() => undefined);
+      return next;
+    };
+    const take = () => {
+      void send(false).then((answer) => {
+        if (live) setLeased(answer.ok);
+      }, () => undefined);
+    };
+    take();
+    const timer = setInterval(take, LAN_LEASE_RENEW_MS);
+    return () => {
+      live = false;
+      clearInterval(timer);
+      void send(true).catch(() => undefined);
+    };
+  }, [lease]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Load the host's ssh host list once when the dialog opens.
   useEffect(() => {
@@ -187,6 +229,11 @@ export function AddMachineDialog({
         {phase.kind === "form" || phase.kind === "connecting" ? (
           <>
             <div style={text(13, MUTED)}>{webT("fleet.add.description")}</div>
+            {leased ? (
+              <div role="note" data-add-machine-lan-lease="" style={text(12, MUTED)}>
+                {webT("fleet.add.lanLease")}
+              </div>
+            ) : null}
             {tailscaleOff !== null ? (
               <div
                 role="note"
