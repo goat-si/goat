@@ -53,7 +53,18 @@ Baseline `origin/goat2` f3855a3cda (2026-12-08).
 - Live (observed now, this branch's `goat2-host`, scratch data dir, started with `ELECTRON_RUN_AS_NODE=1`): a Codex thread's
   shell reported the switch absent, and the repo's Electron 45.5.0 binary answered `--version` with `v45.5.0` (in Node
   mode it answers `v24.22.3`).
-- RESULTS_PLACEHOLDER
+- Full crate runs on this Mac (observed now, `RUST_TEST_THREADS=4`): `cargo fmt --check` and `cargo check --locked --all-targets` for
+  goat2-engine-acp, goat2-host-device and goat2-host: exit 0. `cargo test -p goat2-host`: every target passes except
+  `seam_contracts`, which needs Go (not installed on this Mac); the targets after it ran on the rebased head.
+  `cargo test -p goat2-host-device`: 180 pass; the one failure,
+  `physical_ios::tests::bridge_script_stream_disconnect_multi_viewer_and_rtcp_unittest`, passes when run alone (timing under load).
+  `cargo test -p goat2-engine-acp`: `grok_sign_in::tests::timeout_kills_grandchild_process_group` hangs on this Mac on base too
+  (pre-existing, unrelated). `antigravity_sign_in::tests::code_login_rejects_huge_no_newline_stdout_boundedly` failed beside it and
+  passes 5/5 alone on base and branch (about 2.3 s against a 3 s deadline).
+- `pnpm -r typecheck` exit 0; `pnpm check:ratchets` exit 0 on the rebased branch (rust-file-lines-over-1000 244/250);
+  `node scripts/check-discipline.ts` 0 findings.
+- Local review: Terra xhigh, APPROVE with no P0/P1. Both P2 notes were applied: the Antigravity cases run in child processes
+  (no `set_var`), and the host test waits for the probe's marker before it waits for the server.
 - NOT RUN: a live Antigravity turn (account quota exhausted on the test Mac); agent-device against a real simulator; Windows
   (`.cmd` shim change is a removed line only); Linux.
 
