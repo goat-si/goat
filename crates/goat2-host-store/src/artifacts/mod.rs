@@ -19,6 +19,8 @@ mod blobs;
 mod crash_tests;
 mod diff;
 mod disk;
+#[cfg(test)]
+mod list_delete_tests;
 mod recovery;
 mod sqlite;
 #[cfg(test)]
@@ -36,7 +38,8 @@ use goat2_contracts::{
     ARTIFACT_MAX_TEXT_BYTES, ARTIFACT_MAX_TITLE_CHARS, ARTIFACT_MIN_FREE_DISK_BYTES,
     ARTIFACT_REQUEST_RETENTION_MS, ARTIFACT_SCHEMA_VERSION, ARTIFACT_SOFT_STORED_BYTES,
     ArtifactCapabilities, ArtifactChange, ArtifactErrorCode, ArtifactId, ArtifactKind,
-    ArtifactRecord, ArtifactStatus, ArtifactVersionId, ArtifactVersionRecord, ThreadId,
+    ArtifactOrigin, ArtifactRecord, ArtifactStatus, ArtifactVersionId, ArtifactVersionRecord,
+    ThreadId,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -60,6 +63,9 @@ const LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(20);
 const MAINTENANCE_INTERVAL: u64 = 64;
 /// Longest host id, caller scope, project id or thread id.
 const MAX_SCOPE_LEN: usize = 256;
+/// Default and largest [ListArtifacts::limit].
+pub const LIST_DEFAULT_LIMIT: u32 = 50;
+pub const LIST_MAX_LIMIT: u32 = 100;
 
 /// A value-free store error: a stable code and a fixed description (never artifact text, titles or
 /// content paths).
@@ -247,6 +253,8 @@ pub struct CreateArtifact {
     pub kind: ArtifactKind,
     pub project_id: Option<String>,
     pub thread_id: Option<ThreadId>,
+    /// Where the text came from (`local` for text written by the caller).
+    pub origin: ArtifactOrigin,
     pub text: String,
 }
 
@@ -284,6 +292,35 @@ pub struct ArtifactContent {
     pub artifact: ArtifactRecord,
     pub version: ArtifactVersionRecord,
     pub text: String,
+}
+
+/// Which artifacts [ArtifactStore::list] returns: newest first (`createdAtMs`, then id), filtered by
+/// every field that is set.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListArtifacts {
+    pub thread_id: Option<ThreadId>,
+    pub project_id: Option<String>,
+    pub kind: Option<ArtifactKind>,
+    /// 1..=[LIST_MAX_LIMIT]; `None` is [LIST_DEFAULT_LIMIT].
+    pub limit: Option<u32>,
+    /// The `next_cursor` of the previous page.
+    pub cursor: Option<String>,
+}
+
+/// One page of [ArtifactStore::list].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactPage {
+    pub artifacts: Vec<ArtifactRecord>,
+    /// Pass as [ListArtifacts::cursor] for the next page; `None` on the last page.
+    pub next_cursor: Option<String>,
+}
+
+/// Removes an artifact and every version it has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteArtifact {
+    pub artifact_id: ArtifactId,
+    /// When set, the delete is refused (`version_conflict`) unless this is still the latest version.
+    pub expected_version: Option<u32>,
 }
 
 /// Logical quota usage (design section 6).
@@ -422,6 +459,7 @@ enum Target {
         kind: ArtifactKind,
         project_id: Option<String>,
         thread_id: Option<ThreadId>,
+        origin: ArtifactOrigin,
     },
     Update {
         artifact_id: ArtifactId,
@@ -517,14 +555,22 @@ fn payload_hash(value: &serde_json::Value) -> String {
 }
 
 fn create_payload(req: &CreateArtifact, title: &str) -> String {
-    payload_hash(&serde_json::json!([
+    let mut fields = serde_json::json!([
         "create",
         title,
         req.kind.as_str(),
         req.project_id,
         req.thread_id.as_ref().map(ThreadId::as_str),
         sha256_hex(req.text.as_bytes()),
-    ]))
+    ]);
+    // Schema 2 added the origin; a local create keeps the P1-A encoding, so a key recorded before
+    // the upgrade still replays.
+    if req.origin != ArtifactOrigin::Local
+        && let Some(list) = fields.as_array_mut()
+    {
+        list.push(serde_json::json!(req.origin.as_str()));
+    }
+    payload_hash(&fields)
 }
 
 fn update_payload(req: &UpdateArtifact) -> String {
@@ -753,6 +799,61 @@ impl ArtifactStore {
         usage_of(&conn, &self.inner.limits)
     }
 
+    /// One page of artifacts, newest first (`createdAtMs`, then id), filtered by every set field
+    /// of `query`. The cursor names the last artifact of the previous page, so a page never
+    /// repeats or skips an artifact that existed on both pages.
+    pub fn list(&self, query: &ListArtifacts) -> Result<ArtifactPage, ArtifactStoreError> {
+        let _permit = self.inner.reads.try_acquire()?;
+        let limit = query.limit.unwrap_or(LIST_DEFAULT_LIMIT);
+        if limit == 0
+            || limit > LIST_MAX_LIMIT
+            || query.project_id.as_deref().is_some_and(|p| !valid_scope(p))
+            || query
+                .thread_id
+                .as_ref()
+                .is_some_and(|t| !valid_scope(t.as_str()))
+            || query.kind.as_ref().is_some_and(|k| !k.is_known())
+        {
+            return Err(err(Code::InvalidRequest, "invalid artifact list query"));
+        }
+        let after = query.cursor.as_deref().map(decode_cursor).transpose()?;
+        let conn = self.reader()?;
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {ARTIFACT_COLUMNS} FROM artifacts WHERE (?1 IS NULL OR thread_id = ?1) AND (?2 IS NULL OR project_id = ?2) AND (?3 IS NULL OR kind = ?3) AND (?4 IS NULL OR created_at_ms < ?4 OR (created_at_ms = ?4 AND artifact_id < ?5)) ORDER BY created_at_ms DESC, artifact_id DESC LIMIT ?6"
+            ))
+            .map_err(sql)?;
+        let rows: Vec<(ArtifactRecord, String)> = stmt
+            .query_map(
+                params![
+                    query.thread_id.as_ref().map(ThreadId::as_str),
+                    query.project_id,
+                    query.kind.as_ref().map(ArtifactKind::as_str),
+                    after.as_ref().map(|(ms, _)| to_i64(*ms)),
+                    after.as_ref().map(|(_, id)| id.as_str()),
+                    i64::from(limit) + 1,
+                ],
+                row_to_artifact,
+            )
+            .map_err(sql)?
+            .collect::<Result<_, _>>()
+            .map_err(sql)?;
+        let mut artifacts = rows
+            .into_iter()
+            .map(with_capabilities)
+            .collect::<Result<Vec<_>, _>>()?;
+        let next_cursor = if artifacts.len() > limit as usize {
+            artifacts.truncate(limit as usize);
+            artifacts.last().map(encode_cursor)
+        } else {
+            None
+        };
+        Ok(ArtifactPage {
+            artifacts,
+            next_cursor,
+        })
+    }
+
     // ---------- writes ----------
 
     /// Creates an artifact with its first version.
@@ -768,6 +869,7 @@ impl ArtifactStore {
                 .as_ref()
                 .is_some_and(|t| !valid_scope(t.as_str()))
             || !req.kind.is_known()
+            || !req.origin.is_known()
         {
             return Err(err(Code::InvalidRequest, "invalid artifact fields"));
         }
@@ -793,6 +895,7 @@ impl ArtifactStore {
                 kind: req.kind,
                 project_id: req.project_id,
                 thread_id: req.thread_id,
+                origin: req.origin,
             },
             prepared,
         };
@@ -1048,10 +1151,11 @@ impl ArtifactStore {
                 kind,
                 project_id,
                 thread_id,
+                origin,
             } => {
                 let version_id = new_version_id();
                 tx.execute(
-                    "INSERT INTO artifacts (artifact_id, title, kind, status, project_id, thread_id, latest_version, latest_version_id, capabilities_json, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?9)",
+                    "INSERT INTO artifacts (artifact_id, title, kind, status, project_id, thread_id, latest_version, latest_version_id, capabilities_json, created_at_ms, updated_at_ms, origin) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?9, ?10)",
                     params![
                         artifact_id.as_str(),
                         title,
@@ -1062,6 +1166,7 @@ impl ArtifactStore {
                         version_id.as_str(),
                         serde_json::to_string(&ArtifactCapabilities::default()).unwrap_or_else(|_| "{}".into()),
                         to_i64(now),
+                        origin.as_str(),
                     ],
                 )
                 .map_err(sql)?;
@@ -1308,6 +1413,68 @@ impl ArtifactStore {
             .map_err(sql)
     }
 
+    /// Deletes an artifact for good: its row and every version (pinned ones too), in one
+    /// transaction, then GC unlinks the blobs no other version names. A version a later phase
+    /// holds (share, offline snapshot) keeps the whole artifact (`invalid_request`). Returns the
+    /// record as it was. Earlier request-ledger answers stay replayable (design section 7).
+    pub fn delete(&self, req: &DeleteArtifact) -> Result<ArtifactRecord, ArtifactStoreError> {
+        let _permit = self.inner.writes.try_acquire()?;
+        if !req.artifact_id.is_well_formed() || req.expected_version == Some(0) {
+            return Err(err(Code::InvalidRequest, "invalid artifact delete"));
+        }
+        let record = {
+            let mut conn = self.writer();
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(sql)?;
+            let record = load_artifact(&tx, &req.artifact_id)?
+                .ok_or_else(|| err(Code::NotFound, "artifact not found"))?;
+            if req
+                .expected_version
+                .is_some_and(|expected| expected != record.latest_version)
+            {
+                return Err(err(
+                    Code::VersionConflict,
+                    "expected version is not the latest",
+                ));
+            }
+            let held: bool = tx
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM artifact_versions WHERE artifact_id = ?1 AND hold_count > 0)",
+                    params![req.artifact_id.as_str()],
+                    |r| r.get(0),
+                )
+                .map_err(sql)?;
+            if held {
+                return Err(err(
+                    Code::InvalidRequest,
+                    "a version of this artifact is held",
+                ));
+            }
+            tx.execute(
+                "UPDATE blobs SET ref_count = ref_count - (SELECT COUNT(*) FROM artifact_versions v WHERE v.artifact_id = ?1 AND v.blob_sha256 = blobs.blob_sha256) WHERE blob_sha256 IN (SELECT blob_sha256 FROM artifact_versions WHERE artifact_id = ?1)",
+                params![req.artifact_id.as_str()],
+            )
+            .map_err(sql)?;
+            tx.execute(
+                "DELETE FROM artifact_versions WHERE artifact_id = ?1",
+                params![req.artifact_id.as_str()],
+            )
+            .map_err(sql)?;
+            tx.execute(
+                "DELETE FROM artifacts WHERE artifact_id = ?1",
+                params![req.artifact_id.as_str()],
+            )
+            .map_err(sql)?;
+            tx.commit().map_err(sql)?;
+            record
+        };
+        // Unreferenced blobs go now; a failed pass leaves counted rows the next pass finishes.
+        let _ = self.gc();
+        self.after_write();
+        Ok(record)
+    }
+
     /// Pins a version so retention never prunes it; the pin past the per-artifact cap is refused.
     pub fn pin_version(
         &self,
@@ -1403,6 +1570,29 @@ fn open_lock_file(path: &Path) -> Result<File, ArtifactStoreError> {
 
 fn new_version_id() -> ArtifactVersionId {
     ArtifactVersionId::new(format!("{}{}", ArtifactVersionId::PREFIX, new_hex_id()))
+}
+
+const CURSOR_PREFIX: &str = "c1.";
+
+/// `c1.<createdAtMs>.<artifactId>`: the last artifact of a page.
+fn encode_cursor(record: &ArtifactRecord) -> String {
+    format!(
+        "{CURSOR_PREFIX}{}.{}",
+        record.created_at_ms, record.artifact_id
+    )
+}
+
+fn decode_cursor(cursor: &str) -> Result<(u64, ArtifactId), ArtifactStoreError> {
+    cursor
+        .strip_prefix(CURSOR_PREFIX)
+        .and_then(|rest| rest.split_once('.'))
+        .and_then(|(ms, id)| {
+            let id = ArtifactId::new(id);
+            (id.is_well_formed() && !ms.starts_with('+'))
+                .then(|| ms.parse::<u64>().ok().map(|ms| (ms, id)))
+                .flatten()
+        })
+        .ok_or_else(|| err(Code::InvalidRequest, "invalid artifact list cursor"))
 }
 
 /// Decodes and verifies a version's text: the decode guard, its recorded length, hash and UTF-8.
@@ -1588,6 +1778,7 @@ fn row_to_artifact(r: &rusqlite::Row<'_>) -> rusqlite::Result<(ArtifactRecord, S
     let kind: String = r.get(2)?;
     let status: String = r.get(3)?;
     let caps: String = r.get(8)?;
+    let origin: String = r.get(11)?;
     Ok((
         ArtifactRecord {
             artifact_id: ArtifactId::new(r.get::<_, String>(0)?),
@@ -1601,11 +1792,23 @@ fn row_to_artifact(r: &rusqlite::Row<'_>) -> rusqlite::Result<(ArtifactRecord, S
             latest_version: r.get(6)?,
             latest_version_id: ArtifactVersionId::new(r.get::<_, String>(7)?),
             capabilities: ArtifactCapabilities::default(),
+            origin: serde_json::from_value(serde_json::Value::String(origin))
+                .unwrap_or(ArtifactOrigin::Unknown(String::new())),
             created_at_ms: to_u64(r.get(9)?),
             updated_at_ms: to_u64(r.get(10)?),
         },
         caps,
     ))
+}
+
+const ARTIFACT_COLUMNS: &str = "artifact_id, title, kind, status, project_id, thread_id, latest_version, latest_version_id, capabilities_json, created_at_ms, updated_at_ms, origin";
+
+fn with_capabilities(
+    (mut record, caps): (ArtifactRecord, String),
+) -> Result<ArtifactRecord, ArtifactStoreError> {
+    record.capabilities =
+        serde_json::from_str(&caps).map_err(|_| err(Code::Corrupt, "bad artifact capabilities"))?;
+    Ok(record)
 }
 
 fn load_artifact(
@@ -1614,18 +1817,13 @@ fn load_artifact(
 ) -> Result<Option<ArtifactRecord>, ArtifactStoreError> {
     let row = conn
         .query_row(
-            "SELECT artifact_id, title, kind, status, project_id, thread_id, latest_version, latest_version_id, capabilities_json, created_at_ms, updated_at_ms FROM artifacts WHERE artifact_id = ?1",
+            &format!("SELECT {ARTIFACT_COLUMNS} FROM artifacts WHERE artifact_id = ?1"),
             params![artifact_id.as_str()],
             row_to_artifact,
         )
         .optional()
         .map_err(sql)?;
-    row.map(|(mut record, caps)| {
-        record.capabilities = serde_json::from_str(&caps)
-            .map_err(|_| err(Code::Corrupt, "bad artifact capabilities"))?;
-        Ok(record)
-    })
-    .transpose()
+    row.map(with_capabilities).transpose()
 }
 
 const VERSION_COLUMNS: &str = "artifact_id, version, version_id, blob_sha256, raw_bytes, stored_bytes, pinned, change, created_at_ms";
