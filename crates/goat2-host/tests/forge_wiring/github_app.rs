@@ -146,6 +146,7 @@ async fn github_app_sign_in_serves_reads_and_signs_out() {
     let port = fake_github().await;
     let backend = Arc::new(MockScopedBackend {
         calls: AtomicUsize::new(0),
+        involvements: Mutex::new(Vec::new()),
         detail: Mutex::new(sample_detail(PullRequestChecksState::Passing, "success")),
         expected_token: APP_TOKEN.into(),
     });
@@ -239,6 +240,7 @@ async fn github_app_sign_in_without_an_app_is_hidden_with_a_reason() {
     let port = fake_github().await;
     let backend = Arc::new(MockScopedBackend {
         calls: AtomicUsize::new(0),
+        involvements: Mutex::new(Vec::new()),
         detail: Mutex::new(sample_detail(PullRequestChecksState::Passing, "success")),
         expected_token: APP_TOKEN.into(),
     });
