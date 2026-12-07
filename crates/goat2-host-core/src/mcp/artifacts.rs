@@ -142,28 +142,53 @@ pub(crate) async fn handle_host(
         ));
     }
     let answer: Result<SurfaceResult, SurfaceResult> = match path {
-        "artifact.create" => create(&store, caller, args).await,
-        "artifact.update" => update(&store, caller, args).await,
+        "artifact.create" => create(host, &store, caller, args).await,
+        "artifact.update" => update(host, &store, caller, args).await,
         "artifact.read" => read(&store, args).await,
         "artifact.list" => list(&store, args).await,
-        "artifact.delete" => delete(&store, caller, args).await,
+        "artifact.delete" => delete(host, &store, caller, args).await,
         "artifact.promote" => promote(host, &store, caller, args).await,
         _ => return None,
     };
-    let answer = answer.unwrap_or_else(|refused| refused);
-    // A committed write (never a replay or a read) reaches subscribe_artifacts clients.
-    if let SurfaceResult::Ok { value, .. } = &answer
-        && path != "artifact.read"
-        && path != "artifact.list"
-        && value["replayed"] == false
-        && let Ok(artifact) = serde_json::from_value(value["artifact"].clone())
-    {
-        host.publish_artifact_update(artifact, path == "artifact.delete");
-    }
-    Some(answer)
+    Some(answer.unwrap_or_else(|refused| refused))
+}
+
+/// Runs one store write on a blocking thread and, when it committed (not a replay), publishes it
+/// to `subscribe_artifacts` clients in the same task under the host's artifact write order: the
+/// caller going away cannot drop the publication, and subscribers see changes in commit order.
+async fn committed<T: Send + 'static>(
+    host: &Host,
+    write: impl FnOnce() -> Result<T, ArtifactStoreError> + Send + 'static,
+    announce: fn(&T) -> Option<(goat2_contracts::ArtifactRecord, bool)>,
+) -> Result<T, SurfaceResult> {
+    let host = host.clone();
+    blocking(move || {
+        let _order = host
+            .inner
+            .artifact_write_order
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let out = write().map_err(store_refusal)?;
+        if let Some((artifact, deleted)) = announce(&out) {
+            host.publish_artifact_update(artifact, deleted);
+        }
+        Ok(out)
+    })
+    .await
+}
+
+fn announce_write(out: &WriteOutcome) -> Option<(goat2_contracts::ArtifactRecord, bool)> {
+    (!out.replayed).then(|| (out.artifact.clone(), false))
+}
+
+fn announce_delete(
+    out: &goat2_host_store::artifacts::DeleteOutcome,
+) -> Option<(goat2_contracts::ArtifactRecord, bool)> {
+    (!out.replayed).then(|| (out.artifact.clone(), true))
 }
 
 async fn create(
+    host: &Host,
     store: &ArtifactStore,
     caller: &Caller,
     args: Value,
@@ -179,12 +204,13 @@ async fn create(
         text: a.text,
     };
     let store = store.clone();
-    blocking(move || store.create(req).map_err(store_refusal))
+    committed(host, move || store.create(req), announce_write)
         .await
         .map(written)
 }
 
 async fn update(
+    host: &Host,
     store: &ArtifactStore,
     caller: &Caller,
     args: Value,
@@ -202,7 +228,7 @@ async fn update(
         edit,
     };
     let store = store.clone();
-    blocking(move || store.update(req).map_err(store_refusal))
+    committed(host, move || store.update(req), announce_write)
         .await
         .map(written)
 }
@@ -226,6 +252,7 @@ async fn list(store: &ArtifactStore, args: Value) -> Result<SurfaceResult, Surfa
 }
 
 async fn delete(
+    host: &Host,
     store: &ArtifactStore,
     caller: &Caller,
     args: Value,
@@ -237,7 +264,7 @@ async fn delete(
         expected_version: Some(a.expected_version),
     };
     let store = store.clone();
-    let outcome = blocking(move || store.delete(&req).map_err(store_refusal)).await?;
+    let outcome = committed(host, move || store.delete(&req), announce_delete).await?;
     Ok(SurfaceResult::ok(json!({
         "deleted": true,
         "artifact": outcome.artifact,
@@ -533,11 +560,11 @@ async fn promote(
         text,
     };
     let store = store.clone();
-    blocking(move || {
-        store
-            .create_promoted(req, &args_sha256)
-            .map_err(store_refusal)
-    })
+    committed(
+        host,
+        move || store.create_promoted(req, &args_sha256),
+        announce_write,
+    )
     .await
     .map(written)
 }

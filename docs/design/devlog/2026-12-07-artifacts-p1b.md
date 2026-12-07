@@ -56,5 +56,7 @@ slice 1: delete uses the existing writer transaction and GC).
 - Slice 3 light check (terra high, task thr_fb335fce2e74885d549f7830ca21a6e8): APPROVE `410cfa760a`; P2 (skill promised replay without the 24 h limit; promote re-lookup masked a conflict) and P3 (version retention wording) fixed forward in slice 4's first commit.
 - Owner rules 2026-12-07: land by squash merge with --match-head-commit, no rebases or force-pushes (merge goat2 into stacked branches once), review locally before a PR exists, open each PR once.
 
+- Slice 4 local review (terra xhigh, task thr_bbba35d7d6115ec066e0a5463bf2a525): APPROVE `63f247ef14`; P2 publish order/cancellation, unbounded subscription queue, silent lag skip: all fixed before the PR (ordered write+publish in one blocking task, capped sender, `artifacts_resync` error), with host-ws feed tests.
+
 ## Open Gaps
 1. Slices 2-4.

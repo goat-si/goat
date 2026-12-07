@@ -2691,7 +2691,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 subs.remove(&sub_id);
                                 match app.host.watch_artifacts() {
                                     Some(rx) => {
-                                        let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
+                                        let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone();
                                         let handle=tokio::spawn(async move { artifacts_feed(rx,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
                                     None => error(&tx,Some(sub_id),None,"not_available","artifacts are not turned on on this host"),
@@ -4043,9 +4043,14 @@ async fn host_status(
 /// then the latest run), so a run's end is never lost when the next run starts before this task woke.
 /// A run's end publishes its report first; before sending an ended run the report is checked again,
 /// so the report that run made goes out before the run's end.
-/// subscribe_artifacts (GOAT Artifacts P1-B): one `artifact_updated` per committed artifact change.
-/// A client that falls more than the channel behind skips ahead (the frames are metadata hints; it
-/// can re-list with `artifact.list`).
+/// The error code that ends a `subscribe_artifacts` feed which missed changes: the client lists
+/// artifacts again and subscribes again.
+const ARTIFACTS_RESYNC: &str = "artifacts_resync";
+
+/// subscribe_artifacts (GOAT Artifacts P1-B): one `artifact_updated` per committed artifact change,
+/// through the connection's capped sender. A client that falls behind (a frame dropped over the
+/// queue cap, or the host channel lagged) is never left silently stale: once it has read its queue
+/// down, it gets `error {subId, code: artifacts_resync}` and the feed ends.
 async fn artifacts_feed(
     mut rx: tokio::sync::broadcast::Receiver<goat2_host_ports::api::ArtifactUpdate>,
     tx: Tx,
@@ -4054,18 +4059,31 @@ async fn artifacts_feed(
     use tokio::sync::broadcast::error::RecvError;
     loop {
         match rx.recv().await {
-            Ok(update) => send(
-                &tx,
-                HostFrame::ArtifactUpdated {
-                    sub_id: sub_id.clone(),
-                    artifact: update.artifact,
-                    deleted: update.deleted,
-                },
-            ),
-            Err(RecvError::Lagged(_)) => continue,
+            Ok(update) => {
+                send(
+                    &tx,
+                    HostFrame::ArtifactUpdated {
+                        sub_id: sub_id.clone(),
+                        artifact: update.artifact,
+                        deleted: update.deleted,
+                    },
+                );
+                if tx.behind() {
+                    break;
+                }
+            }
+            Err(RecvError::Lagged(_)) => break,
             Err(RecvError::Closed) => return,
         }
     }
+    tx.wait_drained().await;
+    error(
+        &tx,
+        Some(sub_id),
+        None,
+        ARTIFACTS_RESYNC,
+        "artifact changes were missed; list artifacts again and subscribe again",
+    );
 }
 
 async fn storage_cleanup_feed(
@@ -16498,6 +16516,107 @@ mod tests {
                 reason: goat2_contracts::PreviewFrameNoPicture::Private,
             }
         );
+    }
+
+    fn artifact_update(n: u32) -> goat2_host_ports::api::ArtifactUpdate {
+        goat2_host_ports::api::ArtifactUpdate {
+            artifact: goat2_contracts::ArtifactRecord {
+                artifact_id: goat2_contracts::ArtifactId::new(format!("art_{n:032x}")),
+                title: format!("Artifact {n} {}", "t".repeat(120)),
+                kind: goat2_contracts::ArtifactKind::Html,
+                status: goat2_contracts::ArtifactStatus::Active,
+                project_id: None,
+                thread_id: None,
+                latest_version: 1,
+                latest_version_id: goat2_contracts::ArtifactVersionId::new(format!(
+                    "artv_{n:032x}"
+                )),
+                capabilities: Default::default(),
+                origin: Default::default(),
+                created_at_ms: u64::from(n),
+                updated_at_ms: u64::from(n),
+            },
+            deleted: false,
+        }
+    }
+
+    fn frames(rx: &mut mpsc::UnboundedReceiver<Outgoing>) -> Vec<serde_json::Value> {
+        let mut out = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            out.push(serde_json::from_str(&frame.into_text()).unwrap());
+        }
+        out
+    }
+
+    /// GOAT Artifacts P1-B: a stalled client's artifact frames stay under the queue cap, and once it
+    /// reads its queue down it is told to re-list (`artifacts_resync`) instead of staying stale.
+    #[tokio::test]
+    async fn artifacts_feed_bounds_a_stalled_client_and_asks_it_to_resync() {
+        let cap = 4_096usize;
+        let (raw_tx, mut rx) = mpsc::unbounded_channel::<Outgoing>();
+        let tx = Tx::new(raw_tx, cap).for_subscription();
+        let (updates, sub_rx) = tokio::sync::broadcast::channel(1_024);
+        let feed = tokio::spawn(artifacts_feed(sub_rx, tx.clone(), "a".into()));
+        for n in 0..200 {
+            updates.send(artifact_update(n)).unwrap();
+        }
+        // The feed stops sending once a frame was dropped over the cap (bounded wait, no sleep race).
+        let start = std::time::Instant::now();
+        while !tx.behind() {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "the feed never fell behind"
+            );
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            tx.queued.load(Ordering::SeqCst) <= cap,
+            "the queue stays bounded"
+        );
+        // The client reads its queue down: the feed asks it to resync and ends.
+        let mut seen = frames(&mut rx);
+        tx.queued.store(0, Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(10), feed)
+            .await
+            .expect("the feed ends after asking for a resync")
+            .unwrap();
+        seen.extend(frames(&mut rx));
+        let updated = seen
+            .iter()
+            .filter(|f| f["type"] == "artifact_updated")
+            .count();
+        assert!(updated > 0 && updated < 200, "{updated}");
+        let last = seen.last().unwrap();
+        assert_eq!(
+            (
+                last["type"].as_str(),
+                last["code"].as_str(),
+                last["subId"].as_str()
+            ),
+            (Some("error"), Some(ARTIFACTS_RESYNC), Some("a")),
+            "{last}"
+        );
+    }
+
+    /// A subscriber that lagged behind the host channel is told to resync, never skipped ahead silently.
+    #[tokio::test]
+    async fn artifacts_feed_asks_a_lagged_subscriber_to_resync() {
+        let (raw_tx, mut rx) = mpsc::unbounded_channel::<Outgoing>();
+        let tx = Tx::new(raw_tx, 8 * 1024 * 1024).for_subscription();
+        let (updates, sub_rx) = tokio::sync::broadcast::channel(4);
+        for n in 0..10 {
+            updates.send(artifact_update(n)).unwrap();
+        }
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            artifacts_feed(sub_rx, tx, "a".into()),
+        )
+        .await
+        .expect("the feed ends");
+        let seen = frames(&mut rx);
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_eq!(seen[0]["code"], ARTIFACTS_RESYNC);
+        assert_eq!(seen[0]["subId"], "a");
     }
 
     #[test]

@@ -156,8 +156,14 @@ proves end to end.
   now (`phone_frame_policy`, next to `subscribe_storage_cleanup`); P1-D decides a phone surface.
 - `artifact_updated {subId, artifact, deleted?}` (closed host frame): one per committed create,
   update, promote or delete, from the `artifact.*` handlers through a host broadcast channel
-  (`WsHost::watch_artifacts`, capacity 256; a client that falls behind skips ahead and can re-list).
-  Metadata only, never artifact text; never for a replayed write or a read.
+  (`WsHost::watch_artifacts`, capacity 256). Metadata only, never artifact text; never for a
+  replayed write or a read. Each write and its publication run in one blocking task under the
+  host's artifact write order, so the caller going away cannot drop a publication and subscribers
+  see changes in commit order (local review P2).
+- The feed sends through the connection's capped sender (`for_subscription`). A client that falls
+  behind (a frame dropped over the queue cap, or the channel lagged) is never left silently stale:
+  once it has read its queue down it gets `error {subId, code: artifacts_resync}` and the feed ends;
+  it lists artifacts again and subscribes again (local review P2).
 - A client that never subscribes (every client before P1-D) never receives `artifact_updated`, so no
   older client meets an unknown frame type (host test
   `subscribers_get_each_committed_change_and_older_clients_get_nothing_new`).

@@ -930,6 +930,9 @@ pub struct Inner {
     pub(crate) artifacts: Option<goat2_host_store::artifacts::ArtifactStore>,
     /// Committed artifact changes for `subscribe_artifacts` (GOAT Artifacts P1-B).
     pub(crate) artifact_updates: tokio::sync::broadcast::Sender<crate::api::ArtifactUpdate>,
+    /// Serializes each artifact write with its publication, so subscribers see changes in commit
+    /// order ([crate::mcp::artifacts]).
+    pub(crate) artifact_write_order: std::sync::Mutex<()>,
     /// The approval gates' per-thread view of the log (gate_log.rs): a gated call reads only the
     /// lines written since the previous one.
     pub gate_logs: crate::gate_log::GateLogs,
@@ -1936,6 +1939,7 @@ impl Host {
                     crate::artifacts::UPDATES_CAPACITY,
                 )
                 .0,
+                artifact_write_order: std::sync::Mutex::new(()),
                 inbox_feed: inbox_feed::InboxFeed::default(),
                 dedupe: Mutex::new(commands::DedupeCache::new()),
                 held_queues: Mutex::new(held_queues),
