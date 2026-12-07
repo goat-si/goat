@@ -1798,3 +1798,23 @@ mod tests {
         );
     }
 }
+
+/// npm (here cmd.exe) exits while a lifecycle script it started (`start /b ping`) still holds
+/// stdout: the install returns at once instead of waiting on the pipe, and the script ends with it
+/// (docs/design/windows-landmine-audit.md WA-3, review r1).
+#[cfg(all(test, windows))]
+mod windows_tree_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_install_returns_when_its_script_keeps_the_pipe() {
+        let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let cmd = format!(r"{system_root}\System32\cmd.exe");
+        let args: Vec<String> = ["/d", "/c", "start", "/b", "ping", "-n", "60", "127.0.0.1"]
+            .map(String::from)
+            .to_vec();
+        let run = run_command(&cmd, &args, RunOptions::default());
+        let finished = tokio::time::timeout(std::time::Duration::from_secs(30), run).await;
+        assert!(finished.is_ok(), "the install waited on its script's pipe");
+    }
+}

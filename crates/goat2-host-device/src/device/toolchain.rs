@@ -783,6 +783,20 @@ mod tests {
         assert!(!String::from_utf8_lossy(&out.stdout).trim().is_empty());
     }
 
+    /// npm (here cmd.exe) exits while a lifecycle script it started (`start /b ping`) still holds
+    /// stdout: the install returns at once instead of waiting on the pipe, and the script ends
+    /// with it (docs/design/windows-landmine-audit.md WA-3, review r1).
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_installer_returns_when_its_script_keeps_the_pipe() {
+        let run = run_installer_command(
+            "cmd",
+            &["/d", "/c", "start", "/b", "ping", "-n", "60", "127.0.0.1"],
+        );
+        let finished = tokio::time::timeout(Duration::from_secs(30), run).await;
+        assert!(finished.is_ok(), "the install waited on its script's pipe");
+    }
+
     fn files(paths: &[&str]) -> impl Fn(&Path) -> bool {
         let set: std::collections::HashSet<String> =
             paths.iter().map(|p| (*p).to_owned()).collect();
