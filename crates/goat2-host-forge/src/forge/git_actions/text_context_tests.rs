@@ -398,3 +398,38 @@ async fn pr_template_choices_come_from_the_base_tree() {
         |(path, body)| path == ".github/pull_request_template.md" && body == "default template"
     ));
 }
+
+#[tokio::test]
+async fn pr_template_choices_are_bounded() {
+    let (_dir, cwd) = repo();
+    let templates = cwd.join(".github/PULL_REQUEST_TEMPLATE");
+    std::fs::create_dir_all(&templates).unwrap();
+    for index in 0..65 {
+        std::fs::write(templates.join(format!("{index:03}.md")), "body").unwrap();
+    }
+    git(&cwd, &["add", "-A"]);
+    git(&cwd, &["commit", "-m", "templates"]);
+    assert!(
+        list_pr_templates(&Git::default(), &cwd, "HEAD")
+            .await
+            .is_err()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pr_template_choices_ignore_symlinks_and_nested_files() {
+    let (_dir, cwd) = repo();
+    let templates = cwd.join(".github/PULL_REQUEST_TEMPLATE");
+    std::fs::create_dir_all(templates.join("nested")).unwrap();
+    std::fs::write(templates.join("nested/hidden.md"), "nested").unwrap();
+    std::os::unix::fs::symlink("nested/hidden.md", templates.join("linked.md")).unwrap();
+    git(&cwd, &["add", "-A"]);
+    git(&cwd, &["commit", "-m", "templates"]);
+    assert!(
+        list_pr_templates(&Git::default(), &cwd, "HEAD")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
