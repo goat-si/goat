@@ -100,5 +100,34 @@ Baseline `origin/goat2` 356f01d5f9 (2026-12-07). Inferred from reading code at t
     mcp::remote_dispatch 39, remote_dispatch_pen2 88, remote_attachments_pen2 9.
 
 ## Open
-- PR 2 review and landing; PR 3 origin.report; PR 4 artifact transfer.
-- wp2-wp4 as planned.
+- PR 4 artifact transfer (wp4).
+
+## PR 2 landed
+- #4231 squash 7b874842ed. Fast CI on head 10000b5257: Fast Rust, Fast TypeScript, Windows check,
+  PR Fast Gate, Repo Hygiene pass.
+
+## PR 3 (wp3): origin.report attachments
+- `OriginReportArgs.attachments` (paths), catalog + bundled docs; `remote_dispatch.report_attachments/1`
+  (`MESH_CAP_REMOTE_REPORT_ATTACHMENTS`, separate because `DeliverOriginReport` is `deny_unknown_fields`);
+  `DeliverOriginReport` gains `grant` + `attachments` (omitted when empty).
+- Sender: every keyed report holds an in-flight guard and reserves a pending receipt (status, summary,
+  paths, sequence) in the same step as the sequence bump, before anything is delivered; a retry of the
+  same report reuses that sequence, another report under the key is `idempotency_mismatch`. A reserved
+  retry whose files can no longer be read still finishes: remotely the owner is asked with an empty
+  manifest (done when the wake is in the origin log), locally the launcher log is checked for the wake.
+  A remote origin without the capability is refused `remote_outdated` before the sequence moves.
+- Local: files upload into the launcher thread under `agent:<caller>:<wake key>` and go with the wake
+  (`Delivery::Wake`, marked like a send). Remote owner: `Prepare(Report)` authorizes against the
+  dispatch record (peer, correlation, remote thread pinned or unpinned), targets the origin thread, and
+  answers done when the wake key is in its log or the dispatch takes no wakes; delivery checks the grant
+  (exact key, target = origin thread) and keeps lane OW's `settle_awaited` after the wake.
+- Local review r1 (c62726ad08, gpt-6.1-terra) FAIL, 2 P1: guard only on file-bearing keyed reports;
+  no reservation before delivery (lost answer + changed or unreadable files). Both fixed as above;
+  P2 prefixed key length fixed (Prepare checks the key behind `key:`/`seq:`). P2 GOAT 1 parity: v1
+  keeps remote terminal `resultAttachments` on the task (origin/dev
+  apps/server/src/orchestration-v2/goat/RemoteDelegatedTasks.ts:302-317, OrchestratorMcpService.ts:1104);
+  this slice delivers files with the report wake only; task-result attachments stay a follow-up.
+- Tests: agent_attachments (pen2) A3 remote screenshot + local log with SHA-256, keyed replay, other
+  files / none under a key refused, origin without the capability refused with no frame and the next
+  report still sequence 1; agent_files_tests: key held -> busy without files, lost answer -> other or no
+  files refused, deleted source -> finished from the log under the same sequence, no second wake.
