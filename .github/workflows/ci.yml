@@ -119,6 +119,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ runner.environment == 'self-hosted' && 'lidge' || '' }}
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/ci/full-') }}
           cache-on-failure: true
 
       - name: Check formatting
@@ -179,6 +180,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.shard }}${{ runner.environment == 'self-hosted' && '-lidge' || '' }}
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/ci/full-') }}
           cache-on-failure: true
 
       # ort-sys records a link path under its separate download cache, which
@@ -202,7 +204,7 @@ jobs:
         if: ${{ matrix.shard == 'host-crates' || startsWith(matrix.shard, 'host-it-') }}
         with:
           node-version: "26.12.1"
-          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
+          cache: ${{ runner.environment == 'github-hosted' && !startsWith(github.ref, 'refs/heads/ci/full-') && 'pnpm' || '' }}
 
       - name: Install Node dependencies for host tests
         if: ${{ matrix.shard == 'host-crates' || startsWith(matrix.shard, 'host-it-') }}
@@ -269,7 +271,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: pen/go.mod
-          cache: ${{ runner.environment == 'github-hosted' }}
+          cache: ${{ runner.environment == 'github-hosted' && !startsWith(github.ref, 'refs/heads/ci/full-') }}
           cache-dependency-path: pen/go.sum
 
       - name: Check Go formatting
@@ -322,7 +324,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "26.12.1"
-          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
+          cache: ${{ runner.environment == 'github-hosted' && !startsWith(github.ref, 'refs/heads/ci/full-') && 'pnpm' || '' }}
 
       - name: Install dependencies
         id: install
@@ -408,7 +410,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "26.12.1"
-          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
+          cache: ${{ runner.environment == 'github-hosted' && !startsWith(github.ref, 'refs/heads/ci/full-') && 'pnpm' || '' }}
 
       - name: Install dependencies
         id: install
@@ -495,7 +497,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "26.12.1"
-          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
+          cache: ${{ runner.environment == 'github-hosted' && !startsWith(github.ref, 'refs/heads/ci/full-') && 'pnpm' || '' }}
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -824,7 +826,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "26.12.1"
-          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
+          cache: ${{ runner.environment == 'github-hosted' && !startsWith(github.ref, 'refs/heads/ci/full-') && 'pnpm' || '' }}
 
       - name: Install dependencies
         id: install
@@ -961,7 +963,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: fast-check
-          save-if: true
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/ci/full-') }}
           cache-on-failure: true
 
       - name: Warm hosted workspace dependency cache
@@ -1127,7 +1129,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "26.12.1"
-          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
+          cache: ${{ runner.environment == 'github-hosted' && !startsWith(github.ref, 'refs/heads/ci/full-') && 'pnpm' || '' }}
 
       - name: Install dependencies
         id: install
@@ -1183,7 +1185,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "26.12.1"
-          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
+          cache: ${{ runner.environment == 'github-hosted' && !startsWith(github.ref, 'refs/heads/ci/full-') && 'pnpm' || '' }}
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -1210,7 +1212,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: pen/go.mod
-          cache: true
+          cache: ${{ !startsWith(github.ref, 'refs/heads/ci/full-') }}
           cache-dependency-path: pen/go.sum
 
       - name: Check Go formatting, vet, and tests
@@ -1260,6 +1262,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ runner.environment == 'self-hosted' && 'login-lidge' || 'login' }}
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/ci/full-') }}
       - name: Test login and redaction
         run: |
           cargo test --locked -p goat2-secret-redaction -p goat2-host-secrets
@@ -1274,7 +1277,7 @@ jobs:
         if: ${{ env.FULL_LOGIN == 'true' || env.WEB_AUTH_CHANGED == 'true' }}
         with:
           node-version: "26.12.1"
-          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
+          cache: ${{ runner.environment == 'github-hosted' && !startsWith(github.ref, 'refs/heads/ci/full-') && 'pnpm' || '' }}
       - name: Install frontend dependencies
         if: ${{ env.FULL_LOGIN == 'true' || env.WEB_AUTH_CHANGED == 'true' }}
         run: pnpm install --frozen-lockfile
@@ -1310,6 +1313,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ runner.environment == 'self-hosted' && 'mesh-lidge' || 'mesh' }}
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/ci/full-') }}
       - name: Test mesh
         run: cargo test --locked -p goat2-mesh -p goat2-host-mesh -p goat2-control
 

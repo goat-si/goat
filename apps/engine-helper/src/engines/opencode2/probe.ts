@@ -41,7 +41,7 @@ const sleep = (milliseconds: number, signal: AbortSignal) => new Promise<void>((
 
 async function selectBinary(params: ProbeParams): Promise<ProbedOpenCode> {
   const result = await exec(params.launch?.binary || "opencode", [...(params.launch?.args ?? []), "--version"], {
-    cwd: params.cwd ?? undefined, env: { ...process.env, ...params.launch?.env }, timeout: 10_000, maxBuffer: 64 * 1024,
+    cwd: params.cwd ?? undefined, env: { ...process.env, ...params.launch?.env }, timeout: 10_000, maxBuffer: 64 * 1024, windowsHide: true,
   });
   const selected = classifyOpenCodeCliVersion(result.stdout) ?? classifyOpenCodeCliVersion(result.stderr);
   if (!selected) throw new Error("Invalid version");

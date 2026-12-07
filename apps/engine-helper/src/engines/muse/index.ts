@@ -777,7 +777,7 @@ async function probe(params: ProbeParams, host: EngineHost): Promise<ProbeResult
   const options = launchOptions(params);
   let version: string | null = null;
   try {
-    const result = await promisify(execFile)(options.binary, [...(options.args ?? []), "--version"], { cwd: options.cwd, env: museEnvironment(options.env), timeout: 8000, maxBuffer: 65536 });
+    const result = await promisify(execFile)(options.binary, [...(options.args ?? []), "--version"], { cwd: options.cwd, env: museEnvironment(options.env), timeout: 8000, maxBuffer: 65536, windowsHide: true });
     const parseVersion = (output: string | Buffer | undefined): string | null => {
       const text = typeof output === "string" ? output : output?.toString("utf8") ?? "";
       const found = text.match(/\d+\.\d+\.\d+(?:[-+][\w.-]+)?/)?.[0]?.trim();

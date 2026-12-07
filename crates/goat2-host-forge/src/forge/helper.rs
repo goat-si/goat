@@ -910,6 +910,8 @@ impl Inner {
 
     fn spawn(self: &Arc<Self>) -> Result<Spawned, ForgeError> {
         let mut command = Command::new(&self.config.program);
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        command.no_console_window();
         command
             .args(&self.config.args)
             .env_clear()

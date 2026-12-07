@@ -73,7 +73,9 @@ pub(crate) async fn probe_toolchain(name: &'static str) -> ToolchainInfo {
         };
     }
 
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
     let mut cmd = tokio::process::Command::new(name);
+    cmd.no_console_window();
     cmd.arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

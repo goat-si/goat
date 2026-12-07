@@ -97,13 +97,15 @@ describe("dark mode surface tokens", () => {
     const threadFrame = readSrc("threads/ThreadFrame.tsx");
     expect(threadFrame).toContain("var(--surface-shell)");
     expect(threadFrame).toContain("var(--surface-well)");
-    expect(threadFrame).toContain("var(--surface-sidebar)");
     expect(threadFrame).toContain("var(--well-rim)");
+    expect(threadFrame).not.toContain("data-workspace-bg");
+    expect(threadFrame).not.toContain("data-bottom-merge-fade");
 
     const parts = readSrc("paper/parts.tsx");
     expect(parts).toContain("var(--surface-shell)");
-    expect(parts).toContain("var(--surface-sidebar)");
     expect(parts).toContain("var(--surface-well)");
+    expect(parts).toContain("var(--well-rim)");
+    expect(parts).not.toContain("data-bottom-merge-fade");
     expect(parts).toContain("var(--goat2-composer, #FFFFFF)");
 
     const composer = readSrc("v1/seam/goat2/composer/V1ThreadComposer.tsx");

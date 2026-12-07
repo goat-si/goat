@@ -374,6 +374,8 @@ pub fn read_tailscale_from(programs: &[String], limit: Duration) -> TailscaleRea
             continue;
         }
         let mut cmd = Command::new(program);
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        cmd.no_console_window();
         cmd.args(["status", "--json"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

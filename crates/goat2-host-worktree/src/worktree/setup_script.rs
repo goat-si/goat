@@ -305,6 +305,8 @@ static PROBED_PNPM_STORE_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 fn probe_pnpm_store_path() -> Option<PathBuf> {
     let mut pnpm = std::process::Command::new("pnpm");
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    pnpm.no_console_window();
     pnpm.args(["store", "path"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

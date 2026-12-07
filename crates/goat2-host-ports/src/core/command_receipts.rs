@@ -453,7 +453,9 @@ mod tests {
             std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
         let git = |cwd: &std::path::Path, args: &[&str]| {
+            use goat2_engine_api::spawn_guard::NoConsoleWindow;
             let output = std::process::Command::new("git")
+                .no_console_window()
                 .current_dir(cwd)
                 .args(args)
                 .output()
@@ -556,7 +558,9 @@ mod tests {
             std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
         let git = |args: &[&str]| {
+            use goat2_engine_api::spawn_guard::NoConsoleWindow;
             let output = std::process::Command::new("git")
+                .no_console_window()
                 .current_dir(&repo)
                 .args(args)
                 .output()

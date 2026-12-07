@@ -139,6 +139,7 @@ impl HelperSpeechBackend {
         acceleration: &str,
     ) -> Result<(Session, bool), SpeechBackendError> {
         let mut command = std::process::Command::new(&self.node);
+        goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
         command
             .arg(&self.entry)
             .stdin(Stdio::piped())

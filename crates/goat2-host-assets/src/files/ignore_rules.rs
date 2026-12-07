@@ -93,6 +93,8 @@ pub(crate) fn run_git_without(
     use std::io::{Read, Write};
     use std::process::{Command, Stdio};
     let mut command = Command::new("git");
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    command.no_console_window();
     goat2_engine_api::node_inspector::remove_inspector_node_options(&mut command, true);
     for name in unset {
         command.env_remove(name);

@@ -487,7 +487,9 @@ mod tests {
         fs::write(source.join("goat2-host"), script).unwrap();
 
         let archive = dir.join(format!("goat2-host-{version}.tar.gz"));
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
         let status = std::process::Command::new("tar")
+            .no_console_window()
             .arg("-czf")
             .arg(&archive)
             .arg("-C")

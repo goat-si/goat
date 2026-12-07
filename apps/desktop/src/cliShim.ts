@@ -158,6 +158,7 @@ export function readCliBinaryVersion(binaryPath: string, _name?: CliShimName): s
       const out = execFileSync(binaryPath, args, {
         encoding: "utf8",
         timeout: 2_000,
+        windowsHide: true,
         stdio: ["ignore", "pipe", "ignore"],
       });
       const parsed = parseCliVersionOutput(out);

@@ -6,7 +6,6 @@
   --surface-shell: #F5F5F5;
   --surface-sidebar: #FAFAFA;
   --surface-well: #FFFFFF;
-  --bottom-merge: #FAFAFA;
   --surface-code-well: #F7F7F8;
   --surface-bevel-outer: #F4F4F5;
   --surface-bevel-inner: #FFFFFF;
@@ -111,7 +110,6 @@ html.dark {
   --surface-shell: #0B0B0C;
   --surface-sidebar: #070708;
   --surface-well: #020203;
-  --bottom-merge: #020203;
   --surface-code-well: #0A0A0B;
   --surface-bevel-outer: #0E0E10;
   --surface-bevel-inner: #0E0E10;
@@ -338,22 +336,7 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   [data-rail-hover-target] { transition: none; }
 }
 
-/* 3-pane 96px unified bottom merge fade (SCROLL-FADE-01) + z-30 bottom crisp controls. */
-[data-bottom-merge-fade=""] {
-  pointer-events: none;
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 96px;
-  z-index: 20;
-  background: linear-gradient(
-    to bottom,
-    transparent 0%,
-    color-mix(in srgb, var(--bottom-merge) 58%, transparent) 55%,
-    var(--bottom-merge) 100%
-  );
-}
+/* Keep bottom rail and composer controls crisp above scrolling content. */
 [data-rail-bottom=""],
 [data-goat2-composer=""] {
   position: relative;
@@ -384,7 +367,33 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   width: calc(var(--goat2-sidebar-width, 236px) - 59px) !important;
 }
 
+/* Live resize while typing: a sidebar drag rewrites --goat2-sidebar-width on the frame root every frame, and a right
+   panel drag rewrites --resizable-width on the panel host. Custom properties inherit, so every frame restyled the whole
+   app (timeline, PR diff, thread list) and, with the composer busy too, the split stopped following the pointer until
+   typing stopped. Subtrees that never read the property hold a constant value, so restyling stops at their root.
+   A new reader of either property must sit outside these subtrees or on the element that sets it. */
+[data-workspace-row] > *,
+[data-split-layout],
+[data-rail-nav-scroll],
+[data-top-right],
+[data-sidebar-col] > :not([data-sidebar-resize-handle]),
+[data-resizable-sidebar] > :not([data-sidebar-resize-handle]) {
+  --goat2-sidebar-width: initial;
+}
+[data-preview-panel-content] > * {
+  --resizable-width: initial;
+}
+
 /* Unified 55ms Resize Handles (PRD §2.2 YES 4 & §7.1): 8-10px hitzone, 55ms intent delay, 90ms ease-out scale rail, 0ms drag. */
+/* Keep the sidebar resize hitzone and hairline strictly bounded to the straight vertical edge of the 14px rounded well. */
+[data-resizable-sidebar=""] > [data-sidebar-resize-handle=""] {
+  --sidebar-resize-top: 14px;
+  --sidebar-resize-bottom: 22px;
+}
+[data-thread-frame] [data-sidebar-resize-handle=""] {
+  --sidebar-resize-top: 54px;
+  --sidebar-resize-bottom: 22px;
+}
 [data-sidebar-resize-handle=""] > [data-sidebar-resize-hairline=""],
 [data-resize-handle="vertical"] > [data-resize-rail=""] {
   background-color: var(--border-strong);

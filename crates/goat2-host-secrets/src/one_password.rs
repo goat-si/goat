@@ -95,6 +95,8 @@ pub struct Contained {
 impl Contained {
     pub fn spawn(program: &str, args: &[String]) -> Result<Self, ()> {
         let mut command = tokio::process::Command::new(program);
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        command.no_console_window();
         command
             .args(args)
             .stdin(Stdio::null())

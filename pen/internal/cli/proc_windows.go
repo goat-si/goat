@@ -48,7 +48,7 @@ func startDetachedCmd(mk func() *exec.Cmd, ready *os.File, start func(*exec.Cmd)
 		}
 		return start(cmd)
 	}
-	const detached = windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP
+	const detached = windows.CREATE_NO_WINDOW | windows.CREATE_NEW_PROCESS_GROUP
 	err := try(detached | windows.CREATE_BREAKAWAY_FROM_JOB)
 	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 		return try(detached)

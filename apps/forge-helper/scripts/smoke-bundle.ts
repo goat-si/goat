@@ -68,6 +68,7 @@ assert.ok(existsSync(path.join(scratch, "dist/main.js")));
 type Frame = { id: number; result?: unknown; error?: { code: string } };
 async function session(run: (request: (method: string, params?: unknown) => Promise<Frame>) => Promise<void>): Promise<void> {
   const child = spawn(runtime, [path.join(scratch, "dist/main.js")], {
+    windowsHide: true,
     cwd: scratch, env: { HOME: scratch, PATH: "", NODE_PATH: "", LANG: "C" }, stdio: ["pipe", "pipe", "pipe"],
   });
   await once(child, "spawn");
@@ -128,5 +129,5 @@ await session(async (request) => {
   assert.equal((await request("initialize", { protocol: 1, driver: "fake" })).error?.code, "unavailable");
   assert.deepEqual((await request("shutdown")).result, {});
 });
-const runtimeVersion = execFileSync(runtime, ["--version"], { encoding: "utf8" }).trim();
+const runtimeVersion = execFileSync(runtime, ["--version"], { windowsHide: true, encoding: "utf8" }).trim();
 console.log(`bundle smoke: OK on Node ${runtimeVersion}; seven provider statuses, credential refusal, fake refusal, clean shutdown; ${copied.size} runtime packages`);

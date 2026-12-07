@@ -157,7 +157,7 @@ const trimmed = (value: string | undefined): string | undefined => {
  */
 export const runCommandOutput: CommandRunner = (command, args, options) =>
   new Promise((resolve) => {
-    if (options.probes?.stopped === true) {
+    if (process.platform === "win32" || options.probes?.stopped === true) {
       resolve("");
       return;
     }
@@ -170,7 +170,7 @@ export const runCommandOutput: CommandRunner = (command, args, options) =>
     };
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(command, [...args], { env: options.env, detached: true, stdio: ["ignore", "pipe", "ignore"] });
+      child = spawn(command, [...args], { windowsHide: true, env: options.env, detached: true, stdio: ["ignore", "pipe", "ignore"] });
     } catch {
       resolve("");
       return;

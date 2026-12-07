@@ -17,7 +17,7 @@ const source = JSON.parse(
 
 rmSync(out, { recursive: true, force: true });
 const tsc = createRequire(import.meta.url).resolve("typescript/bin/tsc");
-execFileSync(process.execPath, [tsc, "-p", join(desktop, "tsconfig.redaction.json")], { stdio: "inherit" });
+execFileSync(process.execPath, [tsc, "-p", join(desktop, "tsconfig.redaction.json")], { windowsHide: true, stdio: "inherit" });
 writeFileSync(
   join(out, "package.json"),
   `${JSON.stringify(

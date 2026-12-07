@@ -548,7 +548,9 @@ impl ProjectScripts {
             // /dev/null on both (crate::sandbox::prepare_sandboxed_std_command).
             prepared.command_mut()
         } else {
+            use goat2_engine_api::spawn_guard::NoConsoleWindow;
             plain_cmd = tokio::process::Command::new(shell);
+            plain_cmd.no_console_window();
             plain_cmd
                 .arg("-c")
                 .arg(command)
@@ -1523,7 +1525,9 @@ async fn run_shell_script(
     use tokio::io::AsyncReadExt;
 
     let started = Instant::now();
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
     let mut cmd = tokio::process::Command::new(shell);
+    cmd.no_console_window();
     cmd.arg("-l").arg("-c").arg(command).current_dir(cwd);
     let home = std::env::var_os("HOME")
         .filter(|s| !s.is_empty())

@@ -1,0 +1,55 @@
+// @vitest-environment jsdom
+import { act, createElement, createRef, type ReactElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { ThreadId } from "@goat/contracts";
+import ko from "../../../i18n/translations/ko.json";
+import { setWebLocaleForTest } from "../../../i18n/index.ts";
+import { SidebarThreadHeader } from "../../components/sidebar/SidebarThreadHeader";
+import { SidebarPriorityHeader } from "../../components/sidebar/SidebarPriorityHeader";
+import { ComposerPrimaryActions } from "../../components/chat/ComposerPrimaryActions";
+import { backgroundWorkBannerItem } from "../../components/chat/ThreadActivityBanners";
+import { V1I18n } from "./i18n";
+import { formatSnoozePresetLabel } from "./generalSnoozePrefs";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+let root: Root;
+let element: HTMLDivElement;
+function mount(node: ReactElement) {
+  element = document.createElement("div"); document.body.append(element);
+  root = createRoot(element); act(() => root.render(<V1I18n>{node}</V1I18n>)); return element;
+}
+beforeEach(() => setWebLocaleForTest("ko"));
+afterEach(() => { if (root) act(() => root.unmount()); element?.remove(); setWebLocaleForTest(null); });
+
+it("shows Korean snooze previews", () => {
+  const format = formatSnoozePresetLabel("ko");
+  function Preview() { return <div>{format({kind:"at", day:"today", time:"19:00"}, 0, "This evening")} / {format({kind:"at", day:"tomorrow", time:"09:00"}, 1, "Tomorrow")} / {format({kind:"at", day:"monday", time:"09:00"}, 7, "Next week")}</div>; }
+  expect(mount(<Preview />).textContent).toBe(`${ko["ux.snooze.evening"]} / ${ko["settings.general.snooze.when.tomorrow"]} / ${ko["ux.snooze.nextWeek"]}`);
+});
+
+it("shows Korean new chat and priority with accessible names", () => {
+  const view = mount(<><SidebarThreadHeader hasProjects={false} projectScope={null} onNewThread={() => {}} newThreadDisabled={false} newThreadShortcutLabel={null} newThreadInProjectShortcutLabel={null} showNewThreadInProjectHint={false} searchInputRef={createRef()} searchQuery="" onSearchQueryChange={() => {}} onSearchKeyDown={() => {}} isSearching={false} searchResultCount={0} activeSearchResultIndex={0} onClearSearch={() => {}} /><SidebarPriorityHeader count={2} canMarkAllRead={false} onMarkAllRead={() => {}} canClearRead={false} onClearRead={() => {}} /></>);
+  expect(view.querySelector('[data-sidebar-new-chat]')?.textContent).toContain(ko["ux.sidebar.newChat"]);
+  expect(view.querySelector('[data-sidebar-new-chat]')?.getAttribute('aria-label')).toBe(ko["ux.sidebar.newChat"]);
+  expect(view.textContent).toContain(ko["ux.sidebar.priority"].replace('{count}', '2'));
+  expect(view.querySelector(`button[aria-label="${ko["ux.sidebar.priorityActions"]}"]`)).not.toBeNull();
+});
+
+it("shows Korean decision submission and next states", () => {
+ const props = {compact:false, canOperateThread:true, pendingAction:{questionIndex:0,isLastQuestion:true,canAdvance:true,isResponding:false,isComplete:true},isRunning:false,canInterrupt:false,showPlanFollowUpPrompt:false,promptHasText:false,isSendBusy:false,sendDisabledReason:null,isConnecting:false,isEnvironmentUnavailable:false,isPreparingWorktree:false,hasSendableContent:false,onPreviousPendingQuestion:()=>{},onInterrupt:()=>{},onImplementPlanInNewThread:()=>{}};
+ const view=mount(createElement(ComposerPrimaryActions,props));
+ expect(view.querySelector('button[type=submit]')?.textContent).toBe(ko['ux.decision.submitAnswer']);
+ act(()=>root.render(<V1I18n>{createElement(ComposerPrimaryActions,{...props,pendingAction:{...props.pendingAction,isLastQuestion:false}})}</V1I18n>));
+ expect(view.querySelector('button[type=submit]')?.textContent).toBe(ko['ux.decision.nextQuestion']);
+ act(()=>root.render(<V1I18n>{createElement(ComposerPrimaryActions,{...props,pendingAction:{...props.pendingAction,isResponding:true}})}</V1I18n>));
+ expect(view.querySelector('button[type=submit]')?.textContent).toBe(ko['ux.decision.submitting']);
+});
+
+it("shows Korean background work actions and accessible name", () => {
+ const item=backgroundWorkBannerItem({threadId:ThreadId.make('t'),tasks:[{taskId:'a',kind:'subagent',description:'worker',childThreadId:ThreadId.make('c'),startedAt:'2026-12-03T10:00:00.000Z'}],stopDisabled:false,stopping:false,onStop:async()=>{},onOpenThread:()=>{}})!;
+ const view=mount(<>{item.description}{item.actions}</>);
+ expect(view.textContent).toContain(ko['ux.background.show']);
+ expect(view.textContent).toContain(ko['ux.background.stop']);
+ expect(view.querySelector('button[aria-label]')?.getAttribute('aria-label')).toBe(ko['ux.background.showSubagent'].replace('{label}','worker'));
+});

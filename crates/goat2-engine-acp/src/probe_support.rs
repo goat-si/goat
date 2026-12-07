@@ -186,6 +186,7 @@ pub async fn spawn_and_collect(
         cwd,
     );
     let mut command = tokio::process::Command::new(resolved);
+    goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
     command
         .args(argv)
         .env_clear()

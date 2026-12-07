@@ -1,0 +1,91 @@
+# OS side effects: GOAT never surprises the person at the OS level
+
+Rule set of record for GOAT 2 (lane R, 2026-12-07). It lists every rule of the kind "GOAT must not cause an OS-level
+surprise", where each can be broken, its state at `48779df28a` (the lane's base on `goat2`), how it is enforced, and
+the owner exceptions. Enforcement lives in `scripts/lib/os-side-effects.ts` (the `os-side-effect-apis` ratchet) and its
+allowlist `scripts/lib/os-side-effect-allowlist.ts`; open violations are backlog items linked below.
+
+## Why
+
+On 2026-12-07 Windows Terminal windows popped on a Windows machine and a TCC prompt blocked a Mac after an update.
+A prompt, window, focus change, sound or dialog that the person did not cause right then is a bug: it interrupts work,
+it teaches people to click "Allow" without reading, and on an unattended machine (a lane Mac, a fleet node) it blocks
+work until someone walks over.
+
+## The rule
+
+GOAT (the app, the host, Pen, every helper, and every child GOAT starts for its own bookkeeping) causes an OS-level
+prompt, window, focus change, sound or system state change only as the direct result of something the person just did
+in GOAT (a click, a typed command, a setting they turned on), or of an agent tool call the person allowed (computer use,
+browser, device). Background work (startup, polling, updates, sync, discovery, health checks) reads state with
+non-prompting APIs and degrades quietly when access is missing; the UI then offers the action that asks.
+
+Other lanes own three instances: lane W (Windows console windows, `CREATE_NO_WINDOW` and spawn ratchets, branch
+`goat2_win_no_window_pc1`), lane M (macOS TCC identity across updates for host and helpers on external volumes, branch
+`goat2_mac_tcc_external_volume`) and lane P (Windows provider and runtime detection). They are listed here for
+completeness only.
+
+## Rules
+
+State: **OK** (holds in source), **FIXED** (fixed by this lane), **OPEN** (known violation, backlog item), **RISK** (can
+break; not shown to), **OWNED** (another lane). "Ratchet" means a pattern in `os-side-effect-apis`: a new call site
+fails `pnpm check:ratchets` until its allowlist entry names the rule and why it is person-initiated.
+
+| ID | Rule | Where it can break (`path:line` at `48779df28a`) | State | Enforcement |
+|---|---|---|---|---|
+| OS-TCC | No prompting TCC API (Screen Recording, Accessibility, Automation/AppleEvents, Microphone, Camera, Bluetooth, Speech) outside a person-initiated action; background code uses preflight reads (`CGPreflightScreenCaptureAccess`, `AXIsProcessTrusted`, `getMediaAccessStatus`, `AEDeterminePermissionToAutomateTarget(..., askUserIfNeeded=false)`). | CUA helper requests only with `prompt=true` from the Settings button (`apps/desktop/native/computer-use-helper/main.swift:454-459`); host readiness is preflight-only (`crates/goat2-host-core/src/cua/desktop_apps.rs:1558`); Automation preflight is non-prompting (`crates/goat2-host-cua/src/cua/permissions.rs:1183`); media asks follow the person's page-permission choice (`apps/desktop/src/preview/BrowserPermissions.ts:457`); SnapShot's JXA runs on the person's shortcut (`apps/desktop/src/snapShot/macContext.ts:442`). Identity across updates: lane M. | OK; OWNED (M) | Ratchet (prompting APIs, `osascript`, `getUserMedia`) |
+| OS-FOLDERS | No background enumeration, watch or read of TCC-protected folders (`~/Desktop`, `~/Documents`, `~/Downloads`, iCloud Drive, removable and network volumes) unless the person chose that path. | dev import (`crates/goat2-host-core/src/dev_import.rs:464`), memory watcher (`crates/goat2-host-memory/src/memory/service.rs:796`) read paths the person configured; the full provenance of every watched path is not traced. | RISK | Manual check: fresh macOS user, GOAT started with no projects, no Files and Folders prompt. |
+| OS-LOCALNET | Multicast, broadcast or LAN-address traffic only after the person enabled a LAN feature; the app bundle carries `NSLocalNetworkUsageDescription`. | Host mDNS on UDP `0.0.0.0:5353` (`crates/goat2-mesh/src/pen/discovery.rs:1024`, started at `crates/goat2-host/src/pen_service.rs:607`) and Pen's own mDNS (`pen/internal/mdns/discovery.go:610`) run only in a joined mesh; `scripts/build-dev-app.sh:946` writes the usage string. | OPEN ([P1](../backlog/P1.md)) | Ratchet (`join_multicast`, `ListenMulticastUDP`, `224.0.0.251`) |
+| OS-KEYCHAIN | No Keychain read of another app's item, and no `/usr/bin/security` call, outside a person-initiated action. | Cursor provider probes read Cursor's item (`apps/engine-helper/src/engines/cursor/keychain.ts:58`, `index.ts:165-171`). | OPEN ([P1](../backlog/P1.md)) | Ratchet (`/usr/bin/security`, `find-*-password`, `SecItemCopyMatching`, `keyring::Entry`, `safeStorage`, `keytar`) |
+| OS-LISTEN | Listeners bind loopback. A non-loopback TCP listen or wildcard UDP bind (macOS app firewall, Windows Defender Firewall prompt) needs a person-enabled feature; bound-only guard sockets never `listen()`. | Host listens on `127.0.0.1` behind bound-only guards (`crates/goat2-host-kit/src/net.rs:40-86`); helpers listen on loopback (`apps/browser-helper/src/egressPolicy.ts:578`, OpenCode `--hostname=127.0.0.1`); Pen's direct listener listens on every interface by default (`pen/internal/cli/common.go:183`, `pen/internal/daemon/direct.go:33`). | OPEN ([P1](../backlog/P1.md)) | Ratchet (`Ipv4Addr::UNSPECIFIED`, wildcard literals, every Go `net.Listen*`) |
+| OS-FOCUS | Helpers show no Dock or taskbar icon and never take focus: `LSUIElement` / accessory policy, `showInactive` for windows that open without a click, no `app.focus({steal:true})`, no `activateIgnoringOtherApps` from background code. | CUA helper is `LSUIElement` with non-activating panels (`apps/desktop/native/computer-use-helper/Info.plist:27`); the CUA HUD uses `showInactive` (`apps/desktop/src/cua/ComputerUseMiniHud.ts:757`); the passkey helper activates (`apps/desktop/native/passkey-helper/main.swift:185`). | OK; OPEN (passkey, [P2](../backlog/P2.md)) | Ratchet (`steal: true`, `activateIgnoringOtherApps`, `NSApp.activate`, `dock.show/bounce`, `moveTop`, `.regular` policy) |
+| OS-CONSOLE | No console window from a background spawn on Windows. | Every Windows spawn. | OWNED (W) | Lane W's spawn ratchets |
+| OS-LAUNCH | No browser, Finder/Explorer or other app opens without a person gesture or an allowed agent tool call; never hand the shell a file type that may have no handler. | Main window redirects opened the default browser (`apps/desktop/src/main.ts:928`); `window.open` and `will-navigate` still open it without a verified gesture, and a previewed document's frame may call `window.open` (`allow-popups`, `apps/web/src/v1/components/files/BrowserDocumentFrame.tsx:143`); `shell.openPath` for open-in-editor (`apps/desktop/src/shell/externalLauncher.ts:924`). | FIXED (redirects); OPEN (gesture, unknown types, [P2](../backlog/P2.md)) | Ratchet (`openExternal`, `openPath`, `open`/`xdg-open`/`explorer`, `ShellExecute`, Go `exec.Command("open"…)`); unit test `apps/desktop/src/window/rendererNavigation.test.ts` |
+| OS-ELEVATE | No UAC, `sudo`, `pkexec`, polkit or administrator-password prompt from GOAT; per-user installs; `systemctl --user` only. | Pen service operations use `--user` (`pen/internal/cli/service.go:233`); no elevation call in production source. Windows manifests and installer level are not checked here. | OK (source); manifests unverified | Ratchet (`runas`, `-Verb RunAs`, `requireAdministrator`, `pkexec`, `"sudo"`, `SMJobBless`) |
+| OS-QUARANTINE | Binaries GOAT downloads and runs never raise Gatekeeper or SmartScreen dialogs. | Browser download checks a pinned SHA-256 (`crates/goat2-host-assets/src/html_render/browser_install.rs:364-387`); the macOS update clears quarantine (`apps/desktop/src/updates/applyVerifiedUpdate.ts:105`). | RISK | Manual check on a clean macOS and Windows install. |
+| OS-DEVTOOLS | No background call to a macOS developer-tool shim (`/usr/bin/git`, `xcrun`, `python3`) when the Command Line Tools are missing. | `apps/forge-helper/v1/packages/shared/src/macosGit.ts:13`, `shell.ts:706`, Rust `Command::new("git")` at `crates/goat2-host-checkpoint/src/checkpoint/git.rs:253` and others. | OPEN ([P2](../backlog/P2.md)) | Ratchet (explicit shim paths and `xcrun`; bare `git` is left to the backlog fix) |
+| OS-CREDS | Background git and ssh never pop a credential window (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, empty `GIT_ASKPASS`/`SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE=never`, `BatchMode=yes`). | Clone, worktree and isolated fetch set all five (`crates/goat2-host-projects/src/projects/clone.rs:25`); fleet ssh sets `BatchMode` (`crates/goat2-host-service/src/service/fleet_updater.rs:2768`); forge-helper fetch sets none (`apps/forge-helper/src/host/process.ts:15`). | OPEN ([P2](../backlog/P2.md)) | Existing env test `clone.rs:2295`; backlog fix adds the forge-helper one. |
+| OS-NOTIFY | System notifications only for events the person turned on, never for the thread in front of them; no `notify-send` from helpers. | Thread and bot banners (`apps/web/src/notifications/coordinator.ts:262-336`); disk pressure (`apps/web/src/v1/components/DiskPressureNotificationCoordinator.tsx:106`); tray stop failure (`apps/desktop/src/main.ts:789`). Bot banners follow the bot alert setting even when the thread mode is off: a GOAT 1 rule kept on purpose (owner exception 1). | OK | Ratchet (`new Notification`, `notify-send`, `UNUserNotificationCenter`) |
+| OS-SOUND | Sounds come only from the person's sound setting, from the UI process; system banners are silent. | Bot banners played the OS default sound in every mode (`apps/web/src/notifications/coordinator.ts:329`); they are now silent and bot alerts play GOAT's own sound under the person's sound mode, like thread alerts. | FIXED | Tests in `apps/web/src/v1/seam/goat2/notifications.test.ts` ("bots alert with v1's bot rules", "bot alerts play GOAT's own sound ..."); ratchet (`new Audio`, `afplay`, `NSSound`, `shell.beep`) |
+| OS-SLEEP | Every sleep assertion has an owner and is released when its reason ends, on quit and on crash. | Host keep-awake: only with the person's setting, bound to the host pid, 60 s grace (`crates/goat2-host-kit/src/keep_awake.rs:214`); desktop CUA holds are ref-counted (`apps/desktop/src/app/DesktopPowerGuard.ts`). | OK | Ratchet (`powerSaveBlocker`, `caffeinate`, `IOPMAssertionCreate`, `SetThreadExecutionState`, `systemd-inhibit`); tests in `keep_awake.rs` |
+| OS-BACKGROUND | LaunchAgents, login items, scheduled tasks and systemd user units ("Background Items Added" on macOS 13+) are written only by an explicit install action. | Host service install is an explicit command (`crates/goat2-host-service/src/service/launchd.rs:653`); `goat2-pen up/login` install one by default (`pen/internal/cli/up.go:145-150`). | OPEN (CLI only, [P3](../backlog/P3.md)) | Ratchet (`LaunchAgents`, `SMAppService`, `setLoginItemSettings`) |
+| OS-CLIPBOARD | No clipboard write without a person's action or an allowed agent tool call. | Context menus and snapshot copy (`apps/desktop/src/window/guestContextMenu.ts:74`, `apps/desktop/src/main.ts:353`). Web copy buttons rely on the browser's user-activation rule. | OK | Ratchet outside `apps/web` (`clipboard.write*`, `NSPasteboard`, `pbcopy`, `arboard`) |
+
+## Observed on machines (2026-12-07, Nightly 20261207.2)
+
+- This Mac Studio: `goat2-pen` listens on `*:47021`, `goat2-host` holds UDP `*:5353`, every other GOAT listener is on
+  `127.0.0.1`. The application firewall is off here, so nothing prompted.
+- DESKTOP-7ITA50E (read-only PowerShell probe through a GOAT task): `goat2-host` listens on `127.0.0.1` only, `goat2-pen`
+  on `[::]:47021`; Windows Defender Firewall holds inbound Block rules for `goat2-pen.exe` (4 pairs) and `goat2-host.exe`
+  (5 pairs) plus one Allow pair each, NotifyOnListen on in all three profiles. Each Block pair is one dismissed prompt,
+  so the prompt came back repeatedly (most likely once per install path, since Windows keys these rules by program path).
+- NOT RUN: Linux desktop checks (polkit, keyring, notifications) on lidge or cc-*; clean-machine Gatekeeper and
+  SmartScreen checks; a fresh-user macOS TCC sweep.
+
+## Owner exceptions
+
+1. Bot alerts keep GOAT 1's rule (`apps/web/src/components/goatBot/GoatBotAttentionNotifier.tsx:35-41` at origin/dev):
+   a bot's needs-you banner shows under the bot alert setting even when thread notifications are off. The banner is
+   now silent; GOAT's own sound plays only when the sound mode is on (v1 let the OS play its default sound).
+2. Agent tool calls the person allowed (computer use, browser, device) may open apps, take focus and send AppleEvents:
+   that is the tool's purpose. The CUA denylist keeps credential and elevation prompts out of reach
+   (`crates/goat2-host-cua/src/cua/manifest.rs:319-362`).
+3. Explicit operator commands (`goat2-pen relay serve`, `goat2-host service install`, `goat2-pen dashboard`) may listen,
+   install or open what they say they do.
+
+## How to add a call site
+
+Run `pnpm check:ratchets`. If `os-side-effect-apis` fails, either move the call behind a person's action, or add (or
+raise) the file's entry in `scripts/lib/os-side-effect-allowlist.ts` with the rule and the action that leads to it. A
+known violation is written as `OPEN (<backlog item>)` so it stays visible. Caps only go down.
+
+The scan is text-based: a call through an alias (`import { shell as s }`) or a function passed by reference is not
+seen, string literals that name an API count, and the cap is per file, so swapping one allowed call for another in the
+same file passes. Reviews of listed files still read the call sites.
+
+## Research
+
+The owner asked for Aside research on how mature tools (VS Code, Docker Desktop, Tailscale, JetBrains, 1Password CLI,
+Raycast, Zed, Warp) avoid these prompts. On 2026-12-07 the Aside account on this Mac returned `402 Insufficient
+credits` for every session (one earlier session stopped on a prompt-injection flag before that), so this rule set rests
+on GOAT's source, the two machine probes and platform behavior known to the lane. NOT RUN: Aside research.

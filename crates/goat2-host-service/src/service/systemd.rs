@@ -160,6 +160,8 @@ impl ManagerRunner for ProcessRunner {
             .map_err(|e| RunError::Spawn(e.to_string()))?;
         rt.block_on(async {
             let mut cmd = tokio::process::Command::new(program);
+            use goat2_engine_api::spawn_guard::NoConsoleWindow;
+            cmd.no_console_window();
             cmd.args(args)
                 .kill_on_drop(true)
                 .stdin(std::process::Stdio::null())

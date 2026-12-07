@@ -73,7 +73,7 @@ async function launchOwned(
       : {}),
   };
   const child: ChildProcess = spawn(launch?.binary || "opencode", [...(launch?.args ?? []), "serve", "--hostname=127.0.0.1", `--port=${port}`], {
-    cwd, env, stdio: ["ignore", "pipe", "pipe"],
+    cwd, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
   });
   let exited = false;
   let closing = false;

@@ -20,6 +20,8 @@ func TestDaemonOptionsRunsTheDirectListenerByDefault(t *testing.T) {
 	}{
 		{"", ":47021", true},
 		{"  ", ":47021", true},
+		{"lan", ":47021", true},
+		{"ON", ":47021", true},
 		{"off", "", false},
 		{"OFF", "", false},
 		{"none", "", false},
@@ -30,6 +32,9 @@ func TestDaemonOptionsRunsTheDirectListenerByDefault(t *testing.T) {
 	} {
 		t.Setenv(state.Env("DIRECT"), tc.env)
 		opt := daemonOptions(st)
+		if opt.DirectLAN != ":47021" {
+			t.Errorf("GOAT2_PEN_DIRECT=%q: direct.set opens %q, want :47021", tc.env, opt.DirectLAN)
+		}
 		if opt.DirectListen != tc.listen || opt.DirectPrivatePeersOnly != tc.privateOnly {
 			t.Errorf("GOAT2_PEN_DIRECT=%q: listen %q privateOnly %v, want %q %v", tc.env, opt.DirectListen, opt.DirectPrivatePeersOnly, tc.listen, tc.privateOnly)
 		}

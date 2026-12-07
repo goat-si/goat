@@ -496,6 +496,19 @@ async fn start_inner(
     // host.json is read only afterwards (P5-S review): opening can wait for a lock a previous
     // host still held for a moment, and that host may have recorded engine groups meanwhile; the
     // record read after the lock is the one whose leftovers must be cleaned up.
+    // A held lock is first waited for here, on the runtime: Store::open's own wait sleeps the
+    // thread, and a previous host in this process (a restart) lets go of the lock when a task on
+    // this runtime drops its last `Host` clone, which a current-thread runtime then never ran.
+    // This wait holds nothing, so dropping the start in it leaves nothing behind. The open stays
+    // on this thread: it settles runs the previous host left active, and its report belongs to
+    // this start (an open detached from a dropped start would settle them unreported).
+    let lock_wait = tokio::time::Instant::now() + goat2_thread_store::LOCK_WAIT;
+    // A probe error is left to Store::open, which reports it.
+    while goat2_thread_store::Store::lock_held(&data_dir).unwrap_or(false)
+        && tokio::time::Instant::now() < lock_wait
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     let (store, report) = match LaneAStore::open(&data_dir) {
         Ok(opened) => opened,
         Err(crate::store::StoreError::Locked) => {
@@ -1742,6 +1755,95 @@ mod tests {
         running.shutdown().await;
     }
 
+    /// A host restarted in one process (as the host tests do): the previous host's last `Host`
+    /// clone is dropped by a task on this current-thread runtime after `shutdown` returned, which
+    /// releases the store lock. The new host waits for that lock without blocking the runtime, so
+    /// the task runs and the restart is not refused as `AlreadyRunning`.
+    #[tokio::test]
+    async fn a_restart_waits_for_a_runtime_task_that_drops_the_previous_host() {
+        let dir = super::test_support::private_tempdir();
+        let first = start(fake_cfg(dir.path(), 0)).await.unwrap();
+        let lingering = first.host.clone();
+        let (restarting, restart_began) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let _ = restart_began.await;
+            drop(lingering);
+        });
+        first.shutdown().await;
+        // The clone can drop only once the restart has begun, i.e. while it waits for the lock.
+        restarting.send(()).unwrap();
+        let again = start(fake_cfg(dir.path(), 0)).await;
+        assert!(again.is_ok(), "{:?}", again.as_ref().err());
+        again.unwrap().shutdown().await;
+    }
+
+    /// A start dropped while it waits for a held store lock leaves nothing behind: the run the
+    /// previous host left active is settled by the next open, which reports it (review r1 P1: an
+    /// open detached from the dropped start settled it and its report was lost).
+    #[tokio::test]
+    async fn a_start_dropped_while_it_waits_for_the_lock_leaves_the_settling_to_the_next_open() {
+        use crate::store::ThreadStore;
+        use goat2_contracts::{
+            EngineConfig, FollowUpMode, LogEvent, RunId, RunStarted, ThreadCreated, ThreadId,
+            ThreadKind,
+        };
+        let dir = super::test_support::private_tempdir();
+        let (held, _) = LaneAStore::open(dir.path()).unwrap();
+        let id = ThreadId::new("left-running");
+        let engine: EngineConfig = serde_json::from_value(serde_json::json!({
+            "providerInstanceId": "codex", "modelSelection": {"instanceId": "codex", "model": "m"},
+            "runtimeMode": "full-access", "cwd": dir.path()
+        }))
+        .unwrap();
+        held.create(
+            &id,
+            ThreadCreated {
+                capability_ceiling: None,
+                kind: ThreadKind::User,
+                title: "left running".into(),
+                project_id: None,
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine,
+                follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
+            },
+        )
+        .unwrap();
+        held.append(
+            &id,
+            vec![LogEvent::RunStarted(RunStarted {
+                run_id: RunId::new("run"),
+                input_ids: vec![],
+                generation: 1,
+                engine_ref: None,
+            })],
+        )
+        .unwrap();
+        let dropped = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            start(fake_cfg(dir.path(), 0)),
+        )
+        .await;
+        assert!(dropped.is_err(), "the start waits for the held lock");
+        drop(held);
+        // Within the dropped start's lock wait: an open it left behind would take the lock now.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let (_store, report) = LaneAStore::open(dir.path()).unwrap();
+        assert!(
+            report.settled.iter().any(|s| s.thread_id == id.as_str()),
+            "{}",
+            serde_json::to_value(&report).unwrap()
+        );
+    }
+
     #[test]
     fn leftover_groups_are_killed_only_when_the_leader_identity_matches() {
         let dir = super::test_support::private_tempdir();
@@ -2765,7 +2867,10 @@ mod stop_tests {
         #[cfg(unix)]
         let mut child = std::process::Command::new("true").spawn().unwrap();
         #[cfg(windows)]
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        #[cfg(windows)]
         let mut child = std::process::Command::new("cmd")
+            .no_console_window()
             .args(["/C", "exit", "0"])
             .spawn()
             .unwrap();

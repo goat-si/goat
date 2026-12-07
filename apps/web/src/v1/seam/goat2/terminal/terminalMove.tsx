@@ -128,11 +128,11 @@ export function useDrawerActionGroup(root: HTMLElement | null): HTMLElement | nu
  * floating group's divider and padded button. */
 export function drawerActionButton(sidebar: boolean, props: Omit<Parameters<typeof ActionButton>[0], "className">): ReactNode {
   return sidebar ? (
-    <ActionButton {...props} className="inline-flex h-full items-center border-l border-border/70 px-1 text-foreground/90 transition-colors hover:bg-accent/70" />
+    <ActionButton {...props} className="inline-flex h-full w-6 items-center justify-center border-l border-border/70 text-foreground/90 transition-colors hover:bg-accent/70" />
   ) : (
     <>
       <div className="h-4 w-px bg-border/80" />
-      <ActionButton {...props} className="p-1 text-foreground/90 transition-colors hover:bg-accent" />
+      <ActionButton {...props} className="inline-flex size-6 items-center justify-center text-foreground/90 transition-colors hover:bg-accent" />
     </>
   );
 }

@@ -5,12 +5,14 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import ts from "typescript";
+import { windowsSpawnFindings } from "./ratchet-windows-spawns.ts";
 
 import {
   CODE_FILE_PATTERN, DECLARATION_FILE_PATTERN, MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
   isBudgetedFile, isProductionApp, isProductionRust, isTestCode, isWebCode,
   normalizeRepoPath, scriptKindFor,
 } from "./ratchet-source.ts";
+import { analyzeOsSideEffects, isOsSideEffectSource } from "./os-side-effects.ts";
 export { MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
   isBudgetedFile, isTestCode, isWebCode, normalizeRepoPath } from "./ratchet-source.ts";
 
@@ -34,6 +36,8 @@ export const RATCHET_IDS = [
   "crate-layer-violations",
   "production-pre-exec",
   "unlocked-spawns-and-pipes",
+  "windows-visible-child",
+  "os-side-effect-apis",
 ] as const;
 
 export type RatchetId = (typeof RATCHET_IDS)[number];
@@ -88,6 +92,9 @@ export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
     "Command::pre_exec in production Rust outside PRE_EXEC_ALLOWLIST (forces fork on macOS; scripts/lib/ratchet-source.ts)",
   "unlocked-spawns-and-pipes":
     "Child spawns, pipes and socketpairs in production Rust outside goat2_engine_api::spawn_guard beyond SPAWN_GUARD_ALLOWLIST (macOS CLOEXEC leak)",
+  "windows-visible-child": "Production child process creation without Windows console hiding",
+  "os-side-effect-apis":
+    "OS prompt, window, focus, sound, sleep, background-item and non-loopback listen APIs beyond OS_SIDE_EFFECT_ALLOWLIST (docs/design/os-side-effects.md)",
 };
 
 const EFFECT_HOOKS = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
@@ -571,7 +578,7 @@ export function listBudgetedRepoFiles(repoRoot: string): string[] {
   );
   const unique = new Set<string>();
   for (const entry of raw.split("\0")) {
-    if (entry.length === 0 || !(isBudgetedFile(entry) || isProductionRust(entry) || isProductionApp(entry))) continue;
+    if (entry.length === 0 || !(isBudgetedFile(entry) || isProductionRust(entry) || isProductionApp(entry) || isOsSideEffectSource(entry) || /^pen\/.*\.go$/u.test(entry))) continue;
     try {
       if (NodeFS.statSync(NodePath.join(repoRoot, entry)).isFile()) {
         unique.add(entry);
@@ -608,15 +615,18 @@ export function measureRepoRatchets(
     "crate-layer-violations": [],
     "production-pre-exec": [],
     "unlocked-spawns-and-pipes": [],
+    "windows-visible-child": [],
+    "os-side-effect-apis": [],
   };
 
   for (const file of files) {
     const text = NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8");
-    const findings = file.endsWith(".rs") ? analyzeRustSource(file, text) : [
+    const findings = file.endsWith(".rs") ? analyzeRustSource(file, text) : file.endsWith(".go") ? [] : [
       ...(isBudgetedFile(file) ? analyzeSource(file, text) : []),
       ...analyzePlaceholderSource(file, text),
     ];
-    for (const finding of findings) {
+    findings.push(...windowsSpawnFindings(file, text));
+    for (const finding of [...findings, ...analyzeOsSideEffects(file, text)]) {
       byRatchet[finding.ratchet].push(finding);
     }
   }

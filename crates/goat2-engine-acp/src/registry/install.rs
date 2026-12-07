@@ -302,6 +302,7 @@ pub(crate) async fn run_command(
         )
         .map_err(|_| could_not_run())?;
         let mut cmd = tokio::process::Command::new(program);
+        goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut cmd);
         cmd.args(args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())

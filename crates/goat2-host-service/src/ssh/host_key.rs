@@ -127,7 +127,9 @@ impl SshRunner for ProcessSshRunner {
         timeout: Duration,
     ) -> Result<SshExecOutput, SshTransportError> {
         crate::ssh::pin::secure_all_in(self.home.as_deref()).map_err(SshTransportError::Io)?;
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
         let mut cmd = Command::new(self.client.program("ssh")?);
+        cmd.no_console_window();
         cmd.args(&args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())

@@ -424,6 +424,8 @@ async fn run_installer_command(
     args: &[&str],
 ) -> Result<std::process::Output, InstallerSpawnError> {
     let mut cmd = Command::new(program);
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    cmd.no_console_window();
     cmd.args(args)
         .env("FORCE_COLOR", "0")
         .env("NO_COLOR", "1")
