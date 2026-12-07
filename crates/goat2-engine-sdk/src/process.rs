@@ -18,6 +18,7 @@ use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use goat2_engine_api::spawn_guard::ProcessTree;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
@@ -230,6 +231,7 @@ const TERM_MIN: Duration = Duration::from_millis(100);
 pub struct ChildProcess {
     pid: u32,
     child: Child,
+    tree: ProcessTree,
     stdin: Option<ChildStdin>,
     stdout: Option<ChildStdout>,
     stderr_tail: Arc<Mutex<StderrTail>>,
@@ -294,7 +296,7 @@ impl ChildProcess {
         goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
         #[cfg(unix)]
         command.process_group(0);
-        let mut child = spawn_retrying_text_busy(&mut command)?;
+        let (mut child, tree) = ProcessTree::spawn(&mut command, spawn_retrying_text_busy)?;
         let pid = child
             .id()
             .ok_or_else(|| io::Error::other("child exited before its pid was read"))?;
@@ -328,6 +330,7 @@ impl ChildProcess {
         Ok(Self {
             pid,
             child,
+            tree,
             stdin,
             stdout,
             stderr_tail,
@@ -408,7 +411,7 @@ impl ChildProcess {
     pub fn kill_group(&mut self) {
         self.stdin.take();
         self.signal_group(Signal::Kill);
-        let _ = self.child.start_kill();
+        self.tree.kill(&mut self.child);
     }
 
     /// Same as [Self::kill_group].
@@ -440,7 +443,7 @@ impl ChildProcess {
         }
         #[cfg(not(unix))]
         {
-            self.reaped.is_none()
+            self.tree.alive().unwrap_or(self.reaped.is_none())
         }
     }
 
@@ -462,7 +465,7 @@ impl ChildProcess {
             }
         }
         if self.reaped.is_none() {
-            let _ = self.child.start_kill();
+            self.tree.kill(&mut self.child);
             if let Ok(Ok(status)) =
                 tokio::time::timeout(Duration::from_secs(1), self.child.wait()).await
             {
@@ -506,7 +509,7 @@ impl ChildProcess {
         #[cfg(not(unix))]
         {
             let _ = signal;
-            let _ = self.child.start_kill();
+            self.tree.kill(&mut self.child);
         }
     }
 }

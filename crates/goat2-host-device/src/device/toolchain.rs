@@ -437,7 +437,18 @@ async fn run_installer_command(
         .env("FORCE_COLOR", "0")
         .env("NO_COLOR", "1")
         .kill_on_drop(true);
-    let fut = goat2_engine_api::spawn_guard::tokio_output(&mut cmd);
+    // On Windows the job in `tree` holds npm and every lifecycle script it starts: it is closed
+    // when npm exits (a script holding the pipes cannot stall the read) and dropped with this
+    // future on a timeout, which ends them all (WA-3).
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let spawned = goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut cmd, |cmd| {
+        goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+    });
+    let fut = async move {
+        let (child, tree) = spawned?;
+        tree.wait_with_output(child).await
+    };
     match tokio::time::timeout(INSTALL_TIMEOUT, fut).await {
         Ok(Ok(out)) => Ok(out),
         Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -771,6 +782,111 @@ mod tests {
             out.status
         );
         assert!(!String::from_utf8_lossy(&out.stdout).trim().is_empty());
+    }
+
+    /// npm (here cmd.exe) exits while a lifecycle script it started still holds stdout: the
+    /// install returns instead of waiting on the pipe, and the script ends with it
+    /// (docs/design/windows-landmine-audit.md WA-3, reviews r1 and r2).
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_installer_returns_when_its_script_keeps_the_pipe() {
+        let dir = std::env::temp_dir().join(format!("goat2-wa3-install-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("script.pid");
+        // The script is a PowerShell started with `start /b`, so it inherits the installer's
+        // stdout; it writes its own pid, then sleeps holding the pipe. The installer (cmd.exe)
+        // waits for that pid file before it exits, so the script is running when it does.
+        let script = format!(
+            "Set-Content -LiteralPath '{}' -Value $PID; Start-Sleep -Seconds 60",
+            pid_file.display()
+        );
+        let wait = format!(
+            "while (-not (Test-Path -LiteralPath '{}')) {{ Start-Sleep -Milliseconds 50 }}",
+            pid_file.display()
+        );
+        let args: Vec<String> = [
+            "/d",
+            "/c",
+            "start",
+            "/b",
+            "powershell",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+        ]
+        .into_iter()
+        .map(String::from)
+        .chain([script, "&".into(), "powershell".into(), "-NoProfile".into()])
+        .chain(["-NonInteractive".into(), "-Command".into(), wait])
+        .collect();
+        let mut run = std::pin::pin!(async {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            run_installer_command("cmd", &args)
+                .await
+                .map_err(|e| match e {
+                    InstallerSpawnError::NotFound => "not found".to_owned(),
+                    InstallerSpawnError::Other(e) => e,
+                })
+        });
+        // The script proves it started before any deadline is armed (AGENTS.md); the install runs
+        // meanwhile (it may end right after the pid file appeared).
+        let started_by = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let ready = async {
+            loop {
+                let pid = std::fs::read_to_string(&pid_file)
+                    .ok()
+                    .and_then(|text| text.trim().parse::<u32>().ok());
+                if let Some(pid) = pid {
+                    break pid;
+                }
+                if std::time::Instant::now() >= started_by {
+                    panic!("the installer's script never started");
+                }
+                // discipline-allow: test-fixed-sleep bounded poll for the script's pid file, not a timing assumption
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        };
+        let mut ended = None;
+        let script_pid = tokio::select! {
+            pid = ready => pid,
+            result = run.as_mut() => {
+                let pid = std::fs::read_to_string(&pid_file)
+                    .ok()
+                    .and_then(|text| text.trim().parse::<u32>().ok());
+                ended = Some(result);
+                pid.expect("the install ended before its script started")
+            }
+        };
+        let finished = match ended {
+            Some(result) => Ok(result),
+            None => tokio::time::timeout(std::time::Duration::from_secs(20), run).await,
+        };
+        let alive = || {
+            let out = std::process::Command::new("tasklist")
+                .args(["/FI", &format!("PID eq {script_pid}"), "/FO", "CSV", "/NH"])
+                .output()
+                .expect("tasklist runs");
+            String::from_utf8_lossy(&out.stdout).contains(&format!("\"{script_pid}\""))
+        };
+        let gone_by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while alive() && std::time::Instant::now() < gone_by {
+            // discipline-allow: test-fixed-sleep bounded poll for the script's exit
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let survived = alive();
+        if survived {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/PID", &script_pid.to_string(), "/F"])
+                .status();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let result = finished.expect("the install waited on its script's pipe");
+        assert!(
+            result.as_ref().is_ok_and(|out| out.status.success()),
+            "the install failed"
+        );
+        assert!(!survived, "the script outlived the install");
     }
 
     fn files(paths: &[&str]) -> impl Fn(&Path) -> bool {
