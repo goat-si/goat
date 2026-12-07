@@ -30,9 +30,9 @@ no focus taken by a relaunch, no notification state the page cannot read. Plan a
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_mac_firstrun_update` | lane MF | S1 + design doc + backlog (#4154) | open (2026-12-07) |
-| `goat2_mac_firstrun_update_s2` | lane MF | S2 desktop updater (#4157) | `bc06a32c07` open (2026-12-07) |
-| `goat2_mac_firstrun_update_s3` | lane MF | S3 permissions page (#4160) | `f8a48cf897` open (2026-12-07) |
+| `goat2_mac_firstrun_update` | lane MF | S1 + design doc + backlog (#4154) | landed `63e705c130` from head `ceb486cda1` (2026-12-07; Fast Rust waived: goat2 base red on the private agent-iphone git dependency since `271364186cf`) |
+| `goat2_mac_firstrun_update_s2` | lane MF | S2 desktop updater (#4157) | landed `c6050454ad` from head `bc06a32c07` (2026-12-07) |
+| `goat2_mac_firstrun_update_s3` | lane MF | S3 permissions page (#4160) | landed `4c18f97c42` from head `f8a48cf897` (2026-12-07) |
 
 ## Verification Proofs
 - S1: `scripts/test-computer-use-helper.sh` 9/9 suites (HumanInputTests 19), red first; helper typecheck exit 0.
