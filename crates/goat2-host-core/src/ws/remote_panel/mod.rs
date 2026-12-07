@@ -45,7 +45,7 @@ pub(crate) use goat2_host_peer::remote_panel::{panel_machine, panel_thread_id};
 // `clear_panel_machine` and `is_mutating_panel_frame` live in goat2-host-ports (PART_HOT Wave 2 W2-ports): the MCP
 // remote dispatch and the host functions below both use them.
 pub(crate) use goat2_host_ports::ws::remote_panel::{
-    clear_panel_machine, is_forge_write_panel_frame, is_mutating_panel_frame,
+    clear_panel_machine, is_forge_write_panel_frame, is_mutating_panel_frame, requires_pr_templates,
 };
 
 fn frame_read_args(frame: &ClientFrame) -> Value {

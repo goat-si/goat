@@ -5,6 +5,7 @@ import { RemoteSurfaceNotice } from "../remote/RemoteSurfaceNotice";
 import { GitCommitTextFields, useGitTextGeneration } from "./GitCommitTextFields";
 import { PrBasePicker } from "./PrBasePicker";
 import { PrTemplatePicker, type PrTemplateChoice } from "./PrTemplatePicker";
+import { useMachinePrTemplates } from "./useMachinePrTemplates";
 import { buildGitDialogSubmission, type GitActionInput, type PendingDefaultBranchAction } from "./gitDialogSubmission";
 import { PublishRepositoryDialog } from "../../../components/PublishRepositoryDialog";
 import { useOpenLink } from "../../../browser/useOpenLink";
@@ -153,7 +154,10 @@ function LocalGitActionsControl({
   const draftWriteReason = t("forge.draftWriteReason");
   const resolvedThreadId = draftId ? null : threadId ?? activeThreadRef?.threadId ?? null;
   const scopeMachine = client && resolvedThreadId ? findThreadCard(client.getSnapshot().state.cards, resolvedThreadId)?.machine : undefined;
-  const isRemoteScope = Boolean(resolveScopeMachineNodeId(client, resolvedThreadId).machineNodeId);
+  const remoteNodeId = resolveScopeMachineNodeId(client, resolvedThreadId).machineNodeId;
+  const isRemoteScope = Boolean(remoteNodeId);
+  const remoteTemplates = useMachinePrTemplates(client, remoteNodeId);
+  const canUseTemplates = isRemoteScope ? remoteTemplates : port.supportsPrTemplates?.() === true;
   const remoteMachineName = scopeMachine ? scopeMachine.name.trim() || scopeMachine.nodeId : null;
   const workspaceMutationRevision = useWorkspaceMutationRevision(client, gitCwd, resolvedThreadId);
   const isPanel = displayMode === "panel";
@@ -449,7 +453,7 @@ function LocalGitActionsControl({
           ...(input.prTitle?.trim() ? { prTitle: input.prTitle.trim() } : {}),
           ...(input.prBody !== undefined ? { prBody: input.prBody } : {}),
           ...(input.prBaseBranch && !isRemoteScope && port.supportsPrBaseSelection?.() ? { prBaseBranch: input.prBaseBranch } : {}),
-          ...(input.prTemplatePath && !isRemoteScope && port.supportsPrTemplates?.() ? { prTemplatePath: input.prTemplatePath } : {}),
+          ...(input.prTemplatePath && canUseTemplates ? { prTemplatePath: input.prTemplatePath } : {}),
         },
         {
           onProgress: (event) => {
@@ -493,7 +497,7 @@ function LocalGitActionsControl({
     if (!gitCwd || quickAction.disabled || draftWriteBlocked) return;
     if (quickAction.kind === "run_pull") return handlePull();
     if (quickAction.kind === "run_action" && quickAction.action) {
-      const canChoosePr = !isRemoteScope && (port.supportsPrBaseSelection?.() === true || port.supportsPrTemplates?.() === true);
+      const canChoosePr = (!isRemoteScope && port.supportsPrBaseSelection?.() === true) || canUseTemplates;
       if (quickAction.action === "create_pr" && (!gitTextGeneration || canChoosePr)) { setActiveDialog("create_pr"); return; }
       if ((!gitTextGeneration && (quickAction.action === "commit" || quickAction.action === "commit_push" || quickAction.action === "commit_push_pr")) || (quickAction.action === "commit_push_pr" && canChoosePr)) {
         setDialogCommitAction(quickAction.action);
@@ -512,7 +516,7 @@ function LocalGitActionsControl({
     const submission = buildGitDialogSubmission({
       dialog: activeDialog, commitAction: dialogCommitAction, generation: gitTextGeneration,
       message: commitMessage, title: prTitle, body: prBody, bodyEdited: prBodyEdited,
-      base: prBaseBranch, template: !isRemoteScope && port.supportsPrTemplates?.() ? prTemplate : null,
+      base: prBaseBranch, template: canUseTemplates ? prTemplate : null,
       draft: isDraftPr, featureBranch, filePaths: !allSelected ? selectedFiles.map((file) => file.path) : undefined,
     });
     if (!submission) return;
@@ -886,14 +890,14 @@ function LocalGitActionsControl({
               <>
                 <GitCommitTextFields enabled={gitTextGeneration} message={commitMessage} onMessage={setCommitMessage} title={prTitle} onTitle={setPrTitle} needsTitle={!gitTextGeneration && dialogCommitAction === "commit_push_pr"} />
                 {dialogCommitAction === "commit_push_pr" && client && gitCwd && !isRemoteScope && port.supportsPrBaseSelection?.() ? <PrBasePicker client={client} cwd={gitCwd} threadId={resolvedThreadId} head={gitStatus?.refName ?? null} value={prBaseBranch} onChange={changeBase} /> : null}
-                {dialogCommitAction === "commit_push_pr" && gitCwd && !isRemoteScope && port.supportsPrTemplates?.() && port.getPrTemplates ? <PrTemplatePicker base={prBaseBranch} cwd={gitCwd} threadId={resolvedThreadId} load={port.getPrTemplates} value={prTemplate?.path ?? ""} onChange={changeTemplate} /> : null}
+                {dialogCommitAction === "commit_push_pr" && gitCwd && canUseTemplates && port.getPrTemplates ? <PrTemplatePicker base={prBaseBranch} cwd={gitCwd} threadId={resolvedThreadId} load={port.getPrTemplates} value={prTemplate?.path ?? ""} onChange={changeTemplate} /> : null}
                 {dialogCommitAction === "commit_push_pr" && prTemplate ? <Textarea aria-label={t("forge.prDescription")} value={prBody} onChange={(event) => { setPrBody(event.target.value); setPrBodyEdited(true); }} placeholder={t("forge.summarizeChanges")} size="sm" /> : null}
               </>
             ) : null}
             {activeDialog === "create_pr" ? (
               <div className="mt-3 space-y-3">
                 {client && gitCwd && !isRemoteScope && port.supportsPrBaseSelection?.() ? <PrBasePicker client={client} cwd={gitCwd} threadId={resolvedThreadId} head={gitStatus?.refName ?? null} value={prBaseBranch} onChange={changeBase} /> : null}
-                {gitCwd && !isRemoteScope && port.supportsPrTemplates?.() && port.getPrTemplates ? <PrTemplatePicker base={prBaseBranch} cwd={gitCwd} threadId={resolvedThreadId} load={port.getPrTemplates} value={prTemplate?.path ?? ""} onChange={changeTemplate} /> : null}
+                {gitCwd && canUseTemplates && port.getPrTemplates ? <PrTemplatePicker base={prBaseBranch} cwd={gitCwd} threadId={resolvedThreadId} load={port.getPrTemplates} value={prTemplate?.path ?? ""} onChange={changeTemplate} /> : null}
                 <div className="space-y-1">
                   <p className="text-sm font-medium">{gitTextGeneration ? t("forge.titleOptional") : t("forge.title")}</p>
                   <Textarea aria-label={t("forge.pullRequestTitle")} value={prTitle} onChange={(event) => setPrTitle(event.target.value)} placeholder={gitTextGeneration ? t("forge.autoFromCommits") : t("forge.describeChanges")} rows={1} size="sm" />

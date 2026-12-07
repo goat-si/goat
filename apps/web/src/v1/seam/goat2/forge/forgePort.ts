@@ -578,7 +578,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     supportsPrBaseSelection: () => prWriteMethods.has("git_create_pr_base"),
     supportsPrTemplates: () => prWriteMethods.has("git_create_pr_templates"),
     async getPrTemplates(input) {
-      if (!enabled || !prWriteMethods.has("git_create_pr_templates")) throw unavailableError();
+      if (!enabled || (!resolveScopeMachineNodeId(client, input).machineNodeId && !prWriteMethods.has("git_create_pr_templates"))) throw unavailableError();
       const request = { cwd: input.cwd, ...(input.threadId ? { threadId: input.threadId } : {}), prTemplatesBase: input.baseBranch ?? "" };
       const result = await client.gitStatus(request);
       if (!result.ok) throw new Error(result.error?.message ?? webT("forge.templatesUnavailable"));

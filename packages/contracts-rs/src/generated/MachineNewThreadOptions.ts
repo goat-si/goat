@@ -21,4 +21,8 @@ addProject?: boolean,
  * The machine prepares a pull request checkout in a new worktree of its own for a person on
  * another machine. Set by the host that asked, from the machine's own capability; omitted when false.
  */
-prWorktreeCheckout?: boolean, };
+prWorktreeCheckout?: boolean,
+/**
+ * The target peer accepts PR template reads and creation fields.
+ */
+prTemplates?: boolean, };

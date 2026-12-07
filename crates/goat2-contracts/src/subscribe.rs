@@ -586,6 +586,10 @@ pub struct MachineNewThreadOptions {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub pr_worktree_checkout: bool,
+    /// The target peer accepts PR template reads and creation fields.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub pr_templates: bool,
 }
 
 /// Outcome of `stop_held_turn` (GOAT 1 `OrchestrationV2StopHeldTurnResult.outcome`).

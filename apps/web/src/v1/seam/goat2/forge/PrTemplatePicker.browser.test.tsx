@@ -95,6 +95,23 @@ it("does not use local template capability for an unresolved remote thread", asy
   expect(getPrTemplates).not.toHaveBeenCalled();
 });
 
+it("offers templates when the remote machine advertises support", async () => {
+  const getPrTemplates = vi.fn(async () => [{ path: ".github/pull_request_template.md", body: "Remote body" }]);
+  const base = createTestForgePort({ enabled: true });
+  installForgePort({ ...base, supportsPrTemplates: () => true, getPrTemplates });
+  const command = vi.fn(async () => ({ ok: true, value: { machineNewThreadOptions: { prTemplates: true } } }));
+  const client = { setDocumentHidden: () => {}, subscribe: () => () => {}, getSnapshot: () => ({ connection: "open", state: { cards: {} } }), command,
+    watchHostStatus: (callback: (status: { gitTextGeneration: boolean }) => void) => { callback({ gitTextGeneration: true }); return () => {}; },
+  } as unknown as HostClient;
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+  cleanup = () => { root.unmount(); el.remove(); };
+  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl threadId={threadKey("t1", { nodeId: "peer" })} gitCwd="/repo" displayMode="toolbar" /></V1Boundary></HostProvider>);
+  await page.getByRole("button", { name: "Git action options" }).click();
+  await page.getByRole("menuitem", { name: "Create PR" }).click();
+  await expect.element(page.getByRole("option", { name: ".github/pull_request_template.md" })).toBeInTheDocument();
+  expect(getPrTemplates).toHaveBeenCalled();
+});
+
 it("keeps a manually edited body when the user switches templates", async () => {
   const sent: ForgeGitActionInput[] = [];
   const base = createTestForgePort({ enabled: true, onGitAction: (action) => sent.push(action) });

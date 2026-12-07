@@ -1726,6 +1726,7 @@ pub(crate) struct PeerRpcClient {
     supports_ui_remote_pr_worktree: bool,
     /// Peer accepts deployment reads and review actions.
     supports_ui_remote_pr_deployments: bool,
+    supports_ui_remote_pr_templates: bool,
     supports_ui_remote_settings: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_ADD_PROJECT] (lane RP).
     supports_ui_remote_add_project: bool,
@@ -2123,6 +2124,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PR_DEPLOYMENTS),
+        supports_ui_remote_pr_templates: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PR_TEMPLATES),
         supports_ui_remote_settings,
         supports_ui_remote_add_project: hello
             .hello
