@@ -504,6 +504,21 @@ export class FakeHost implements Transport {
     this.fleetOverride = snapshot;
     for (const subId of this.fleetSubs) this.emit({ type: "fleet", subId, snapshot });
   }
+  /** E2E (usage fleet): each machine's own provider list by node id, as goat2-host relays a remote machine's
+   * subscribe_providers; `local` replaces this host's own list. Serves host_status.remoteSettings so the client opens
+   * per-machine provider feeds. Off until serveFleetProviders(). */
+  private fleetProviders: { readonly local: ServerProviderEntry[] | null; readonly byNode: Readonly<Record<string, ServerProviderEntry[]>> } | null = null;
+  serveFleetProviders(byNode: Readonly<Record<string, ServerProviderEntry[]>>, local: ServerProviderEntry[] | null = null) {
+    this.fleetProviders = { local, byNode: { ...byNode } };
+    if (local !== null) {
+      for (const [subId, emitList] of this.providerSubEmitters) {
+        this.providerSubs.get(subId)?.();
+        this.providerSubs.delete(subId);
+        emitList(local);
+      }
+    }
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
 
   /** R-D phones as goat2-host serves them (e2e/fleet.spec.ts): host_status.phones, the list, one live invite, waiting
    * pairings. Off until servePhones(), as on a host without Pen. */
@@ -634,6 +649,7 @@ export class FakeHost implements Transport {
       ...(this.managedSecrets !== null ? { secrets: true } : {}),
       ...(this.devImportStatus !== null ? { devImport: this.devImportStatus } : {}),
       ...(this.lanScene !== null ? { lanConnections: this.lanStatus() } : {}),
+      ...(this.fleetProviders !== null ? { remoteSettings: true } : {}),
       remoteThreadContext: true } as HostFrame);
   }
   /** Connections on this network as goat2-host reports them (host_status.lanConnections, docs/design/pen-lan-off.md):
@@ -1416,12 +1432,17 @@ export class FakeHost implements Transport {
       case "subscribe_providers": {
         // Provider scenes serve fakeProviders.ts; a world without one has no provider instances (empty state).
         const subId = frame.subId;
+        if (frame.machine !== undefined && frame.machine !== null && this.fleetProviders !== null) {
+          this.emit({ type: "providers", subId, providers: this.fleetProviders.byNode[frame.machine.nodeId] ?? [] });
+          return;
+        }
         const emitList = (providers: ServerProviderEntry[]) => {
           this.lastProviders = providers;
           this.emit({ type: "providers", subId, providers: providers.filter((e) => !this.deletedProviders.has(e.instanceId)) });
         };
         this.providerSubEmitters.set(subId, emitList);
-        if (this.world.providers) this.providerSubs.set(subId, this.world.providers.onList(emitList));
+        if (this.fleetProviders?.local) emitList(this.fleetProviders.local);
+        else if (this.world.providers) this.providerSubs.set(subId, this.world.providers.onList(emitList));
         else emitList([]);
         return;
       }

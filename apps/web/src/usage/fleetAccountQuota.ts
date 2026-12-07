@@ -31,7 +31,12 @@ export interface FleetMachineProviderSource {
   readonly entries: ReadonlyArray<ServerProviderEntry> | null;
 }
 
-export type FleetAccountAttribution = "keyed" | "email" | "local" | "unattributed";
+/**
+ * How a card's readings were tied to one account: the host's account key, the signed-in email, nothing (one machine's
+ * own reading, "local" here or "unattributed" remote), or "inferred": unattributed readings from several machines whose
+ * windows reset at the same second (see {@link likelySameAccountSignature}).
+ */
+export type FleetAccountAttribution = "keyed" | "email" | "local" | "unattributed" | "inferred";
 
 export interface FleetAccountMachineMember {
   readonly nodeId: string;
@@ -102,6 +107,12 @@ export interface FleetProviderSidebarItem {
   readonly label: string;
   readonly accountCount: number;
   readonly machineCount: number;
+  /**
+   * True when at least one machine reports a reading for this provider, or has it installed and usable (not signed
+   * out, not in an error state). False for a provider that is only listed: not installed, signed out or failing
+   * everywhere.
+   */
+  readonly setUp: boolean;
 }
 
 export interface FleetReportingSummary {
@@ -164,8 +175,8 @@ interface ResolvedAccountIdentity {
  * Priority:
  * 1. Host-computed `usage.accountKey` (`acct1_<32hex>` from `goat2_p6_fleet_usage` identity rule) — byte-equal merge.
  * 2. Sanctioned `probe.auth.email` (+ optional `workspaceId`) when authenticated without a custom endpoint.
- * 3. Never merges unattributed entries across machines — keeps them scoped to `(machine.nodeId, instanceId)` with
- *    honest `"local"` or `"unattributed"` attribution.
+ * 3. Otherwise scoped to `(machine.nodeId, instanceId)` with honest `"local"` or `"unattributed"` attribution; only
+ *    {@link mergeLikelySameAccounts} may later fold such entries from several machines into one `"inferred"` card.
  */
 export function resolveEntryAccountIdentity(
   entry: ServerProviderEntry,
@@ -246,6 +257,105 @@ function isReadingFresher(candidate: CandidateReading, current: CandidateReading
   return candidate.source.machine.nodeId.localeCompare(current.source.machine.nodeId) < 0;
 }
 
+/**
+ * The no-telemetry fallback for readings no account key or email ties to an account (Codex through OpenCodex or another
+ * custom endpoint: the limits are the upstream account's, which the host cannot name). Two such readings are likely
+ * the same account when they come from the same driver over the same kind of route (custom endpoint or native login,
+ * never mixed), name the same plan, and every window has the same id, kind and length and resets at the same second.
+ * At least one of those resets must fall off the whole minute: a rolling window (Codex's 5-hour and weekly windows)
+ * resets a fixed length after the account's own first request, at an arbitrary second, while a calendar reset
+ * (billing month, midnight) is shared by many accounts and lands on a whole minute, so it never counts as evidence on
+ * its own. Two accounts then match only when their rolling windows started in the same second. Null when the reading
+ * is attributed or has no such reset. The data never leaves the client: it is the readings each machine already reports.
+ */
+function likelySameAccountSignature(bucket: AccountBucket): string | null {
+  const { winner } = bucket;
+  const { attribution } = winner.identity;
+  if (attribution !== "unattributed" && attribution !== "local") return null;
+  const auth = winner.entry.probe.auth;
+  const route = trimmedNonEmpty(auth.endpoint) !== null ? "custom" : "native";
+  const plan = trimmedNonEmpty(auth.label)?.toLowerCase() ?? "";
+  const windows: string[] = [];
+  let rollingResets = 0;
+  for (const item of winner.section.windows) {
+    const resetMs = item.resetsAt === null ? Number.NaN : Date.parse(item.resetsAt);
+    const resetSecond = Number.isFinite(resetMs) ? Math.floor(resetMs / 1000) : null;
+    if (resetSecond !== null && resetSecond % 60 !== 0) rollingResets += 1;
+    windows.push([item.id, item.kind, item.window.windowDurationMins ?? "-", resetSecond ?? "-"].join(":"));
+  }
+  if (rollingResets === 0) return null;
+  windows.sort();
+  return JSON.stringify([winner.section.driver, route, plan, windows]);
+}
+
+/** A short stable id for an inferred card: FNV-1a of its signature (reset times, no identity). */
+function signatureId(signature: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < signature.length; i += 1) {
+    hash ^= signature.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
+/**
+ * Folds unattributed buckets from two or more machines with the same {@link likelySameAccountSignature} into one
+ * "inferred" bucket: the freshest reading wins and every machine is listed. Keyed and email buckets never take part,
+ * and a group with two instances on one machine is left alone (which of them would the machine's row show?). The
+ * card id comes from the signature, so it stays put while machines join or leave the group.
+ */
+function mergeLikelySameAccounts(target: Map<string, AccountBucket>): void {
+  const keysBySignature = new Map<string, string[]>();
+  for (const [key, bucket] of target) {
+    const signature = likelySameAccountSignature(bucket);
+    if (signature === null) continue;
+    const keys = keysBySignature.get(signature);
+    if (keys) keys.push(key);
+    else keysBySignature.set(signature, [key]);
+  }
+  for (const [signature, keys] of keysBySignature) {
+    const buckets = keys.map((key) => target.get(key)).filter((b): b is AccountBucket => b !== undefined);
+    const first = buckets[0];
+    const memberIds = buckets.flatMap((bucket) => [...bucket.membersByNode.keys()]);
+    const machineIds = new Set(memberIds);
+    if (first === undefined || machineIds.size < 2 || machineIds.size !== memberIds.length) continue;
+    let winner = first.winner;
+    const membersByNode = new Map<string, FleetAccountMachineMember>();
+    const alsoVia = new Set<string>();
+    for (const bucket of buckets) {
+      if (isReadingFresher(bucket.winner, winner)) winner = bucket.winner;
+      for (const [nodeId, member] of bucket.membersByNode) {
+        const previous = membersByNode.get(nodeId);
+        if (!previous || parseTimestamp(member.checkedAt) > parseTimestamp(previous.checkedAt)) {
+          membersByNode.set(nodeId, member);
+        }
+      }
+      for (const via of bucket.alsoVia) alsoVia.add(via);
+    }
+    for (const key of keys) target.delete(key);
+    // Two signatures whose 32-bit ids collide keep both cards: the later one takes a suffix.
+    const baseKey = `${winner.section.driver}:likely:${signatureId(signature)}`;
+    let mergedKey = baseKey;
+    for (let n = 2; target.has(mergedKey); n += 1) mergedKey = `${baseKey}-${n}`;
+    target.set(mergedKey, {
+      winner: { ...winner, identity: { ...winner.identity, dedupeKey: mergedKey, attribution: "inferred" } },
+      membersByNode,
+      alsoVia,
+    });
+  }
+}
+
+/** {@link FleetProviderSidebarItem.setUp} for one entry without a reading. */
+function entryIsSetUp(entry: ServerProviderEntry): boolean {
+  return (
+    entry.enabled &&
+    entry.probe.installed &&
+    entry.probe.auth.status !== "unauthenticated" &&
+    entry.probe.status !== "error" &&
+    entry.probe.status !== "disabled"
+  );
+}
+
 function compareMembers(left: FleetAccountMachineMember, right: FleetAccountMachineMember): number {
   if (left.isLocal !== right.isLocal) return left.isLocal ? -1 : 1;
   if (left.online !== right.online) return left.online ? -1 : 1;
@@ -294,7 +404,8 @@ interface AccountBucket {
  * - Groups readings by `(driver, normalizedAccountKey)` so e.g. 4 Antigravity accounts shared across
  *   20 machines render as 4 account cards (never 20 duplicate quota cards).
  * - Picks the freshest reading per account while tracking every machine signed into that account.
- * - Keeps unattributed entries separate per machine and reports offline/loading/refused counts honestly.
+ * - Keeps unattributed entries separate per machine unless their windows reset at the same second (one
+ *   "Likely the same account" card), and reports offline/loading/refused counts honestly.
  */
 export function buildFleetAccountQuotaView(input: {
   readonly sources: ReadonlyArray<FleetMachineProviderSource>;
@@ -515,6 +626,10 @@ export function buildFleetAccountQuotaView(input: {
     }
 
     if (!isVisible) continue;
+    // A CLI that is not installed on the machine has no reading to wait for, whatever its sign-in or availability
+    // state; the sidebar's "Not set up" row and Providers cover it. Listing it per machine would name every missing
+    // CLI on every machine of the fleet.
+    if (!item.installed) continue;
 
     const filteredMatch = findBucket(filteredBuckets, filteredByEmailKey, identity);
     if (filteredMatch) {
@@ -538,6 +653,9 @@ export function buildFleetAccountQuotaView(input: {
       });
     }
   }
+
+  mergeLikelySameAccounts(allBuckets);
+  mergeLikelySameAccounts(filteredBuckets);
 
   const bucketToCard = (key: string, bucket: AccountBucket): FleetAccountQuotaCard => {
     const { winner } = bucket;
@@ -606,7 +724,7 @@ export function buildFleetAccountQuotaView(input: {
   // Build unfiltered sidebar provider counts so filtering by one provider never hides the other sidebar rows.
   const sidebarProviderMap = new Map<
     UsageProviderKind,
-    { driver: string; label: string; accountKeys: Set<string>; machineIds: Set<string> }
+    { driver: string; label: string; accountKeys: Set<string>; machineIds: Set<string>; setUp: boolean }
   >();
   for (const [key, bucket] of allBuckets.entries()) {
     const kind = bucket.winner.section.providerKind;
@@ -618,6 +736,7 @@ export function buildFleetAccountQuotaView(input: {
         label: bucket.winner.section.driverLabel,
         accountKeys: new Set(),
         machineIds: new Set(),
+        setUp: true,
       };
       sidebarProviderMap.set(kind, item);
     }
@@ -630,12 +749,16 @@ export function buildFleetAccountQuotaView(input: {
       if (!entry.enabled) continue;
       const kind = driverToUsageProviderKind(entry.driver);
       if (kind === null) continue;
-      if (!sidebarProviderMap.has(kind)) {
+      const existing = sidebarProviderMap.get(kind);
+      if (existing) {
+        if (!existing.setUp && entryIsSetUp(entry)) existing.setUp = true;
+      } else {
         sidebarProviderMap.set(kind, {
           driver: entry.driver,
           label: driverDisplayLabel(entry.driver),
           accountKeys: new Set(),
           machineIds: new Set(),
+          setUp: entryIsSetUp(entry),
         });
       }
     }
@@ -648,6 +771,7 @@ export function buildFleetAccountQuotaView(input: {
       label: info.label,
       accountCount: info.accountKeys.size,
       machineCount: info.machineIds.size,
+      setUp: info.setUp,
     }))
     .sort((left, right) => providerOrderRank(left.driver) - providerOrderRank(right.driver));
 
