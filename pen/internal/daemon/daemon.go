@@ -128,6 +128,9 @@ type Options struct {
 	DirectAddrs []string
 	// DirectLAN is the address op direct.set opens when DirectListen names none (":<port>", private peers only).
 	DirectLAN string
+	// LANAdviceWindow bounds how long the node waits for a relay uplink before it advises keeping connections on this
+	// network on (docs/design/pen-lan-off.md rule 5); 0 means defaultLANAdviceWindow.
+	LANAdviceWindow time.Duration
 	// InterfaceAddrs, when set, replaces this machine's interface addresses where the addrs record looks for Tailscale
 	// ones (tests).
 	InterfaceAddrs func() []IfaceAddr
@@ -206,6 +209,10 @@ type Daemon struct {
 
 	mdnsMu sync.Mutex
 	mdns   *mdnsState
+	// relayReachedUp is set when any relay uplink reaches "up" during this run (lanadvice.go).
+	relayReachedUp atomic.Bool
+	// lanAdvice is this run's migration advice ("off" or "lan"; "" while undecided), under mu (lanadvice.go).
+	lanAdvice string
 
 	// addrsMu orders addrs checks; addrsSigned is the list last signed and its mesh (addrs.go).
 	addrsMu     sync.Mutex
@@ -557,6 +564,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.spawn(func() { d.acceptLoop(ctx) })
 	d.startDirect(ctx)
 	d.startupMDNS(ctx)
+	d.spawn(func() { d.lanAdviceLoop(ctx) })
 	d.spawn(func() { d.addrsLoop(ctx) })
 	if d.opt.SyncEvery > 0 {
 		d.spawn(func() { d.everyJittered(ctx, d.opt.SyncEvery, func() { d.pushPeriodic(ctx) }) })
@@ -759,7 +767,19 @@ func (d *Daemon) setUplinkState(sl *uplinkSlot, state string) {
 	d.relaysMu.Lock()
 	defer d.relaysMu.Unlock()
 	sl.set(state)
+	if state == "up" && d.slotConfigured(sl) {
+		// Latched at the transition, so a relay that comes up and drops between two looks still counts (lanadvice.go).
+		// A slot no longer configured (a late callback) never counts; relaysMu orders this with slot changes.
+		d.relayReachedUp.Store(true)
+	}
 	d.publishRelaysLocked()
+}
+
+// slotConfigured reports whether sl is still one of the configured uplinks.
+func (d *Daemon) slotConfigured(sl *uplinkSlot) bool {
+	d.upMu.Lock()
+	defer d.upMu.Unlock()
+	return slices.Contains(d.slots, sl)
 }
 
 // publishRelaysLocked publishes a snapshot when the configured relays or their uplink states differ from the last
