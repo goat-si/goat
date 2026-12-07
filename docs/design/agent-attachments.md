@@ -171,6 +171,15 @@ thread's conversation; a later `thread.send` can name the path.
   `.agent-put-*` parts older than an hour. A dropped push starts over (bounded, not resumable); a
   pull from the other side is the resumable path for large files.
 
+As built (PR 4): both tools require `clientRequestId` (the catalog rule for new writes) and keep a
+receipt on the calling machine like a keyed remote launch: a retry with the same arguments answers
+the first result, other arguments under the key are `idempotency_mismatch`, and a pull that did
+not finish continues from its part. A read session also ends once its last bytes were read, so a
+peer's next pulls never wait for its idle expiry. Leftover parts are swept when their folder is next
+used (a put session's part is removed when it ends). The free-space check is skipped where the
+platform cannot measure it (Windows today). On Windows the `artifacts/` folder and its files are
+checked, then opened by name (the documented residual of `files::anchored`).
+
 ### Boundary (shared by both features)
 
 A thread's roots are:

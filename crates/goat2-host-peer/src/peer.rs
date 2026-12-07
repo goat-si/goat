@@ -172,7 +172,12 @@ pub const MESH_CAP_REMOTE_ATTACHMENTS: &str = "remote_dispatch.attachments/1";
 /// [MESH_CAP_REMOTE_ATTACHMENTS]: `DeliverOriginReport` is `deny_unknown_fields`, so a peer that
 /// takes files only for sends and launches is never sent the fields.
 pub const MESH_CAP_REMOTE_REPORT_ATTACHMENTS: &str = "remote_dispatch.report_attachments/1";
-pub const MESH_CAPABILITIES: [&str; 52 + cfg!(unix) as usize] = [
+/// The peer serves and takes an agent's artifacts (lane AT PR 4, docs/design/agent-attachments.md
+/// section 2): [crate::rpc::PeerRpcBody::ArtifactOpen] / `ArtifactRead` (a file of a thread the
+/// caller may read, from a pinned handle) and `ArtifactPutBegin` / `ArtifactPutChunk` (a file into
+/// a thread's `artifacts/` folder).
+pub const MESH_CAP_REMOTE_ARTIFACTS: &str = "remote_dispatch.artifacts/1";
+pub const MESH_CAPABILITIES: [&str; 54 + cfg!(unix) as usize] = [
     "cards",
     "host_status",
     "usage",
@@ -229,6 +234,7 @@ pub const MESH_CAPABILITIES: [&str; 52 + cfg!(unix) as usize] = [
     MESH_CAP_FLEET_UPDATE_REPORT,
     MESH_CAP_REMOTE_ATTACHMENTS,
     MESH_CAP_REMOTE_REPORT_ATTACHMENTS,
+    MESH_CAP_REMOTE_ARTIFACTS,
 ];
 
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).

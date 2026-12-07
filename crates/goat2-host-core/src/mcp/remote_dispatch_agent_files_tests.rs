@@ -844,7 +844,7 @@ async fn local_child(host: &Host, dir: &std::path::Path, name: &str) -> (ThreadI
 }
 
 /// Lane AT PR 3 review r2: a keyed report's wake and an unkeyed one never share a key, so a
-/// clientRequestId spelled like a sequence (\`seq:2\`) is not mistaken for sequence 2, whichever
+/// clientRequestId spelled like a sequence (`seq:2`) is not mistaken for sequence 2, whichever
 /// comes first.
 #[tokio::test]
 async fn keyed_and_unkeyed_report_wakes_never_share_a_key() {
@@ -870,7 +870,7 @@ async fn keyed_and_unkeyed_report_wakes_never_share_a_key() {
         client_request_id: key.map(str::to_owned),
         attachments: files,
     };
-    // A keyed report \`seq:2\` reserved sequence 1 and failed before its wake.
+    // A keyed report `seq:2` reserved sequence 1 and failed before its wake.
     {
         let mut state = host.inner.remote_dispatch.state.lock().unwrap();
         let binding = state
@@ -906,7 +906,7 @@ async fn keyed_and_unkeyed_report_wakes_never_share_a_key() {
             report(Some("seq:2"), "keyed with a file", paths.clone()),
         )
         .await);
-    // The other order: a keyed \`seq:4\` delivered first, then unkeyed sequence 4.
+    // The other order: a keyed `seq:4` delivered first, then unkeyed sequence 4.
     ok(host
         .origin_report(&caller, report(Some("seq:4"), "keyed first", None))
         .await);
@@ -1076,4 +1076,69 @@ async fn a_keyed_report_is_reserved_before_delivery_and_recovers_after_a_lost_an
         host.origin_report(&child_caller, fresh).await,
         SurfaceResult::Error { .. }
     ));
+}
+
+/// Lane AT PR 4 review r2: the owner keeps the file each push key published; a retry of the key
+/// (its first answer lost) answers that file, never a new copy found by scanning names.
+#[tokio::test]
+async fn a_push_key_answers_the_file_it_published_even_when_names_changed() {
+    let (host, dir) = make_host().await;
+    host.set_peer_dialer(Arc::new(BoundPeer));
+    let launched = rpc(
+        &host,
+        "l",
+        launch(
+            dir.path(),
+            "thr_origin",
+            "corr-art",
+            "k-art",
+            AgentFiles::default(),
+        ),
+    )
+    .await;
+    assert!(launched.ok, "{launched:?}");
+    let thread = ThreadId::new(launched.value.unwrap()["threadId"].as_str().unwrap());
+    let artifacts = dir
+        .path()
+        .join("threads")
+        .join(thread.as_str())
+        .join("artifacts");
+    std::fs::create_dir_all(&artifacts).unwrap();
+    std::fs::write(artifacts.join("out.log"), b"other bytes").unwrap();
+    let begin = |sha: String| PeerRpcBody::ArtifactPutBegin {
+        caller_thread_id: ThreadId::new("thr_origin"),
+        caller_runtime_mode: RuntimeMode::FullAccess,
+        thread_id: thread.clone(),
+        name: "out.log".into(),
+        size_bytes: BYTES.len() as u64,
+        sha256: sha,
+        key: "push-1".into(),
+    };
+    let started = rpc(&host, "b1", begin(sha(BYTES))).await;
+    let session = started.value.unwrap()["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let done = rpc(
+        &host,
+        "c1",
+        PeerRpcBody::ArtifactPutChunk {
+            session,
+            offset: 0,
+            data: base64::engine::general_purpose::STANDARD.encode(BYTES),
+            last: true,
+        },
+    )
+    .await;
+    let path = done.value.unwrap()["path"].as_str().unwrap().to_owned();
+    assert!(path.ends_with("out-2.log"), "{path}");
+    // The answer was lost and out.log went away: the retry answers out-2.log, sends nothing.
+    std::fs::remove_file(artifacts.join("out.log")).unwrap();
+    let again = rpc(&host, "b2", begin(sha(BYTES))).await.value.unwrap();
+    assert_eq!(again["path"], json!(path));
+    assert!(again.get("session").is_none(), "nothing to send");
+    assert!(!artifacts.join("out.log").exists(), "no second copy");
+    // Other bytes under the key are refused.
+    let other = rpc(&host, "b3", begin(sha(b"changed"))).await;
+    assert_eq!(other.error.unwrap().reason, "idempotency_conflict");
 }
