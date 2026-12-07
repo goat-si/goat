@@ -182,3 +182,17 @@ Proof (Mac mini, kache, base `b8d59b7c54`):
   title for a run that failed mid-way) and 3 (`aria-describedby`) fix forward.
 - Unrelated flake seen once under parallel load: `carried_checkout_retries_failed_setup_without_reusing_consumed_ref`
   ("Git exited while something it started still held its output open" in snapshot capture); 5/5 alone.
+
+### S1 code review R2 (terra, BLOCK) and fixes; narrow recheck requested
+
+- P1 eviction: `StorageCleanupRun.number` (1, 2, ... per host start; runs never overlap). The client keeps the highest
+  number it saw (reset whenever the feed closes, is refused or is dropped) and settles a waiter `unknown_outcome` once a
+  higher-numbered run arrives without its run's end. RED on the R1 client
+  (`answers unknown_outcome when a later run shows up without this run's end` timed out at 5 s), GREEN now; explicit
+  refusal before the first report is tested too.
+- P2 report pairing: `StorageCleanupReport.runId` (optional, additive); the client attaches a report to a run's answer
+  only when it names that run (the accepted-time report is dropped from a background answer). The ws test now also
+  covers two runs that both ended before a late subscriber (latest report, then every kept end in order).
+- Proof: `cargo test -p goat2-host-worktree storage` 4, `-p goat2-host-ws storage_cleanup_feed` 1,
+  `-p goat2-host-core removal_tests::` 32, `-p goat2-contracts` all, clippy (6 crates) clean; web unit 40,
+  browser worktreeCleanup 7, `tsc -p apps/web` clean, ratchets pass, discipline 0.
