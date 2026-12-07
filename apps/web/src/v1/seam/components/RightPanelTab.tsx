@@ -479,8 +479,19 @@ export function RightPanelTab(
       data-right-panel-tab=""
       ref={setNodeRef}
       style={{ width: props.width, transform: CSS.Translate.toString(transform), transition }}
+      // Pointer handling stays on the whole visual tab (its padding included), as before the split; the buttons stop
+      // their own events.
+      onClick={() => onActivate(surface)}
+      onDoubleClick={() => {
+        if (surface.kind === "device" && props.canRename) onStartRename(surface.id);
+      }}
+      onMouseDown={preventTabMiddleButtonDefault}
+      onMouseUp={preventTabMiddleButtonDefault}
+      onAuxClick={(event) => onAuxClick(event, surface)}
+      onContextMenu={(event) => onContextMenu(event, surface)}
+      {...listeners}
       className={cn(
-        "group/tab flex h-8 shrink-0 items-center rounded-(--control-radius) text-sm transition-colors",
+        "cursor-pointer group/tab flex h-8 shrink-0 select-none items-center rounded-(--control-radius) text-sm transition-colors",
         narrow ? "gap-1 px-1.5" : "gap-1.5 pr-2.5 pl-1.5",
         props.ownsDesktopTitleBar && "[-webkit-app-region:no-drag]",
         props.active
@@ -498,18 +509,9 @@ export function RightPanelTab(
         aria-controls={props.active ? props.panelId : undefined}
         tabIndex={props.active ? 0 : -1}
         data-active-tab={props.active}
-        onClick={() => onActivate(surface)}
-        onDoubleClick={() => {
-          if (surface.kind === "device" && props.canRename) onStartRename(surface.id);
-        }}
-        onMouseDown={preventTabMiddleButtonDefault}
-        onMouseUp={preventTabMiddleButtonDefault}
-        onAuxClick={(event) => onAuxClick(event, surface)}
-        onContextMenu={(event) => onContextMenu(event, surface)}
-        {...listeners}
         aria-keyshortcuts="Delete"
         className={cn(
-          "cursor-pointer flex h-8 min-w-0 flex-1 select-none items-center rounded-(--control-radius) outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          "flex h-8 min-w-0 flex-1 items-center rounded-(--control-radius) outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
           narrow ? "gap-1" : "gap-1.5",
         )}
       >
