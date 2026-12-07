@@ -487,6 +487,7 @@ mod tests {
             .create(
                 &id,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     bot_work_kind: None,
                     title: "Ship with SUPER_LIVE_SECRET_9999".into(),

@@ -622,6 +622,7 @@ fn setup_script_host_with_engine(
             .create(
                 &thread_id,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind,
                     title: thread_id.as_str().to_owned(),
                     project_id: Some(ProjectId::new("p1")),
@@ -1344,6 +1345,7 @@ async fn force_delete_does_not_deadlock_with_concurrent_project_update_on_runnin
         .create(
             &thread_id,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::Bot,
                 title: "bot".into(),
                 project_id: Some(project_id.clone()),

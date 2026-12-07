@@ -92,6 +92,7 @@ async fn remote_failed_start(
             .thread_launch(
                 coord,
                 ThreadLaunchArgs {
+                    capabilities: None,
                     title: format!("Remote {key}"),
                     host: Some("peer-b".into()),
                     project_id: None,
@@ -520,6 +521,7 @@ async fn a_local_coordinator_resends_and_archives_the_thread_it_launched() {
     )
     .await;
     let launch = |key: &str| ThreadLaunchArgs {
+        capabilities: None,
         title: format!("Local {key}"),
         host: None,
         project_id: None,

@@ -261,6 +261,12 @@ pub struct SessionRecord {
     /// rotates the session so the frozen L1 `<goat_memory>` system block is recomputed.
     #[serde(default, skip_serializing_if = "is_false")]
     pub exclude_shared_memory: bool,
+    /// Effective capability ceiling at the time the session was briefed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<goat2_contracts::bot::BotSessionCapabilities>,
+    /// Whether the session was briefed with an explicit capability selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities_explicit: Option<bool>,
     /// The bot's tools when this session was briefed. Any change replaces the session (v1 retires
     /// the bot's sessions on a tools change, `channelBotToolRevocation.ts:43-47` @ 916b5ccc1b2).
     /// Absent in older records and for a bot with every tool.
@@ -763,8 +769,15 @@ pub fn rotation_reason_at(
     {
         return Some(why);
     }
+    let recorded_caps = record.capabilities.unwrap_or_else(|| {
+        let mut caps = goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES;
+        caps.personal_memory = !record.exclude_shared_memory;
+        caps
+    });
     if record.identity != identity_section(bot)
         || record.exclude_shared_memory != bot.exclude_shared_memory
+        || recorded_caps != super::capabilities::effective_bot_capabilities(bot)
+        || record.capabilities_explicit.unwrap_or(false) != bot.capabilities.is_some()
         || record.tools != bot.tools
     {
         return Some("profile");
@@ -1135,6 +1148,8 @@ fn build_with_handoff_options_and_range(
         rules: Some(rules_fingerprint()),
         standing_notes: snap.standing,
         exclude_shared_memory: bot.exclude_shared_memory,
+        capabilities: Some(super::capabilities::effective_bot_capabilities(bot)),
+        capabilities_explicit: Some(bot.capabilities.is_some()),
         tools: bot.tools.clone(),
         bot_memory_revision,
         delivered_notes: Some(delivered_notes),
@@ -1224,6 +1239,27 @@ pub fn worker_prefix_with_notes(
     } else {
         notes::NotesSnapshot::default()
     };
+    worker_prefix_from_snapshot(bot, task, worker, &snap)
+}
+
+/// The worker brief for a thread without personal context: identity and worker rules, never the
+/// bot's notes.
+pub fn restricted_worker_prefix(
+    bot: &BotProfile,
+    task: &str,
+    worker: &ThreadId,
+) -> (String, std::ops::Range<usize>) {
+    let (prefix, _, range) =
+        worker_prefix_from_snapshot(bot, task, worker, &notes::NotesSnapshot::default());
+    (prefix, range)
+}
+
+fn worker_prefix_from_snapshot(
+    bot: &BotProfile,
+    task: &str,
+    worker: &ThreadId,
+    snap: &notes::NotesSnapshot,
+) -> (String, Option<String>, std::ops::Range<usize>) {
     let notes_rule = if snap.section().is_empty() {
         String::new()
     } else {
@@ -1709,6 +1745,10 @@ mod tests {
         freeze_now(&host, &bot, &engine_ref);
         write_record(&host, &bot, &record).unwrap();
         assert_eq!(rotation_reason(&host, &bot, Some(&engine_ref)), None);
+        record.capabilities = None;
+        record.capabilities_explicit = None;
+        write_record(&host, &bot, &record).unwrap();
+        assert_eq!(rotation_reason(&host, &bot, Some(&engine_ref)), None);
 
         // A memory line and a standing note only added: the live session stays.
         std::fs::write(
@@ -1748,6 +1788,14 @@ mod tests {
         isolated.exclude_shared_memory = true;
         assert_eq!(
             rotation_reason(&host, &isolated, Some(&engine_ref)),
+            Some("profile")
+        );
+        let mut narrowed = bot.clone();
+        let mut caps = goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES;
+        caps.history = false;
+        narrowed.capabilities = Some(caps);
+        assert_eq!(
+            rotation_reason(&host, &narrowed, Some(&engine_ref)),
             Some("profile")
         );
 
@@ -1879,6 +1927,34 @@ mod tests {
             Some("notes_withdrawn")
         );
 
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn explicit_memory_denial_rotates_legacy_isolated_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let mut legacy = host.bots_snapshot()[0].clone();
+        legacy.exclude_shared_memory = true;
+        let engine_ref = EngineRef {
+            driver: goat2_contracts::EngineDriver::Codex,
+            id: "legacy-memory-session".into(),
+        };
+        let (_, mut record) = build(&host, &legacy, "hello", &[]);
+        record.engine_ref = Some(engine_ref.clone());
+        record.capabilities = None;
+        record.capabilities_explicit = None;
+        freeze_now(&host, &legacy, &engine_ref);
+        write_record(&host, &legacy, &record).unwrap();
+        assert_eq!(rotation_reason(&host, &legacy, Some(&engine_ref)), None);
+        let mut explicit = legacy.clone();
+        let mut caps = goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES;
+        caps.personal_memory = false;
+        explicit.capabilities = Some(caps);
+        assert_eq!(
+            rotation_reason(&host, &explicit, Some(&engine_ref)),
+            Some("profile")
+        );
         host.shutdown().await;
     }
 

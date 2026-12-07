@@ -161,6 +161,103 @@ pub(crate) async fn stop_running(host: &Host, bot: &BotProfile) -> Vec<goat2_con
     stopped
 }
 
+/// Retire active and idle provider sessions when the owning bot's capabilities narrow.
+pub(crate) async fn stop_for_capabilities(host: &Host, bot: &BotProfile) -> Result<(), String> {
+    let reason = format!("Stopped: {}'s capabilities changed", bot.name);
+    let mut owned: Vec<(usize, ThreadCard)> = host
+        .inner
+        .store
+        .cards()
+        .into_iter()
+        .filter_map(|card| capability_depth(host, &card, bot).map(|depth| (depth, card)))
+        .collect();
+    // Children first: a parent's normal cancellation cascade must not obscure their
+    // capability-specific stop reason.
+    owned.sort_by_key(|(depth, _)| std::cmp::Reverse(*depth));
+    let mut failed = false;
+    for (_, card) in &owned {
+        let live = host
+            .runtime_of(&card.id)
+            .is_some_and(|runtime| runtime.session_alive || runtime.active_run.is_some())
+            || matches!(
+                card.status,
+                ThreadStatus::Queued | ThreadStatus::Running | ThreadStatus::NeedsYou
+            );
+        if !live {
+            continue;
+        }
+        if let Err(refusal) = crate::core::commands::ask(host, &card.id, |reply| {
+            Msg::StopForCapabilityChange(reason.clone(), reply)
+        })
+        .await
+        {
+            failed = true;
+            tracing::warn!(thread = %card.id, bot = %bot.bot_id, reason = %refusal.message, "could not stop a thread after capabilities narrowed");
+        }
+    }
+    let origins: HashSet<_> = owned.into_iter().map(|(_, card)| card.id).collect();
+    let (queued, _) = host.inner.remote_dispatch.queue_cancels_from(
+        &origins,
+        &reason,
+        Some(StoppedBy::CapabilitiesChanged),
+    );
+    if queued > 0 {
+        let host = host.clone();
+        tokio::spawn(async move {
+            crate::mcp::remote_dispatch::run_pending_cancels(
+                &host,
+                chrono::Utc::now().timestamp_millis(),
+                true,
+            )
+            .await;
+        });
+    }
+    if failed {
+        Err("capabilities were saved but at least one session could not be stopped".into())
+    } else {
+        Ok(())
+    }
+}
+
+fn capability_depth(host: &Host, card: &ThreadCard, bot: &BotProfile) -> Option<usize> {
+    let mut pending = std::collections::VecDeque::from([(card.clone(), 0usize)]);
+    let mut visited = HashSet::new();
+    let mut direct_bot_id = false;
+    while let Some((card, depth)) = pending.pop_front() {
+        if !visited.insert(card.id.clone()) {
+            continue;
+        }
+        if card.id == bot.session_thread_id {
+            return Some(depth);
+        }
+        direct_bot_id |= card.bot_id.as_ref() == Some(&bot.bot_id);
+        if visited.len() > 1024 {
+            return None;
+        }
+        let mut parents = Vec::new();
+        if let Some(parent) = card.parent {
+            parents.push(parent.thread_id);
+        }
+        if let Some(launch) = card.launched_by
+            && launch.environment_id.is_none()
+        {
+            parents.push(goat2_contracts::ThreadId::new(launch.thread_id.as_str()));
+        }
+        if let Some(side) = card.side_chat_of {
+            parents.push(side);
+        }
+        if let Some(fork) = card.forked_from {
+            parents.push(fork.thread_id);
+        }
+        pending.extend(
+            parents
+                .into_iter()
+                .filter_map(|id| host.inner.store.card(&id).map(|card| (card, depth + 1))),
+        );
+    }
+    direct_bot_id.then_some(0)
+}
+
 /// Try every queued remote cancel of narrowed bots now, whatever its backoff (tests, and a
 /// person's retry); a failure still backs off from now.
 pub async fn retry_remote_cancels(host: &Host) {

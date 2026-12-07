@@ -206,6 +206,15 @@ pub struct GoalUpdated {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadCreated {
+    /// Immutable ceiling captured when this thread was spawned; absent in legacy records.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::bot::BotSessionCapabilities")]
+    pub capability_ceiling: Option<crate::bot::BotSessionCapabilities>,
     pub kind: ThreadKind,
     pub title: String,
     pub project_id: Option<ProjectId>,
@@ -1152,6 +1161,8 @@ crate::open_enum! {
         /// The host stopped the run because its bot's tools were narrowed (v1 `task.cancelled`
         /// "Stopped: <name>'s tools changed", `channelBotToolRevocation.ts:7-48` @ 916b5ccc1b2).
         ToolsChanged => "tools_changed",
+        /// The host stopped the run because its bot's effective capabilities narrowed.
+        CapabilitiesChanged => "capabilities_changed",
     }
 }
 

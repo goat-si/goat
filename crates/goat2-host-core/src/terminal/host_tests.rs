@@ -469,6 +469,7 @@ async fn host_startup_reaps_orphan_terminals_and_preserves_active_and_foreign_te
             .create(
                 &ThreadId::from(tid),
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: tid.into(),
                     project_id: None,

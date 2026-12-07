@@ -364,9 +364,13 @@ async fn workspace_unlinked_input_is_framed_and_headers_neutralized() {
     })
     .await;
     assert_eq!(answer["ok"], true);
+    // An unlinked sender gets its own conversation (SOTA-7A), keyed by its Slack user.
     let conversation = rt
         .conversations()
-        .by_key(DEFAULT_CONNECTION_ID, "T0123:C0123456789:1700000100.000100")
+        .by_key(
+            DEFAULT_CONNECTION_ID,
+            "T0123:C0123456789:1700000100.000100:unlinked:U0STRANGER",
+        )
         .unwrap()
         .unwrap();
     let thread = goat2_contracts::ThreadId::new(conversation.thread_id);
@@ -501,6 +505,211 @@ async fn a_linked_mention_becomes_one_bot_thread_input_committed_before_the_ack(
     .await;
     assert_eq!(answer["ok"], true);
     assert_eq!(inputs(&h.host).len(), 1);
+    h.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sota7a_r2_unlinked_slack_preserves_instructions_without_personal_context() {
+    let h = harness_with(crate::engine::fake::FakeScript {
+        auto_finish: false,
+        ..Default::default()
+    })
+    .await;
+    let main = h
+        .host
+        .bots_snapshot()
+        .into_iter()
+        .find(|b| b.bot_id.as_str() == "goat")
+        .unwrap();
+    crate::bot::registry::update_bot(&h.host, &main.bot_id, |bot| {
+        bot.instructions = Some("SLACK_CONFIGURED_BOT_INSTRUCTION".into());
+    })
+    .unwrap();
+    let path = crate::bot::notes::v2_notes_path(h._dir.path(), main.bot_id.as_str());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "## Current\n- SLACK_PRIVATE_NOTE_SENTINEL\n").unwrap();
+    let private_input: goat2_contracts::InputAccepted = serde_json::from_value(json!({
+        "inputId":"private-main-input", "from":{"kind":"user"}, "mode":"followup",
+        "text":"SLACK_PRIVATE_CONVERSATION_SENTINEL", "clientRequestId":"private-main-input"
+    }))
+    .unwrap();
+    h.host
+        .append(
+            &main.session_thread_id,
+            vec![LogEvent::InputAccepted(private_input)],
+        )
+        .unwrap();
+    h.host.inner.memory.rebuild_index().await.unwrap();
+    h.host
+        .inner
+        .mcp_servers
+        .as_ref()
+        .unwrap()
+        .upsert(
+            &h.host.inner.settings,
+            "private-server",
+            goat2_contracts::McpServerInput::Stdio {
+                enabled: true,
+                command: "private-server".into(),
+                args: vec![],
+                env: std::collections::BTreeMap::from([(
+                    "API_KEY".into(),
+                    goat2_contracts::McpSecretInput::Value {
+                        value: "SLACK_PRIVATE_MCP_SENTINEL".into(),
+                    },
+                )]),
+            },
+        )
+        .unwrap();
+    let mut config = configure(true);
+    if let SlackChannelOp::Configure { auth_mode, .. } = &mut config {
+        *auth_mode = SlackAuthMode::Workspace;
+    }
+    handle_command(&h.host, config).await.unwrap();
+    let rt = runtime(&h.host).unwrap();
+    let lease_seq = rt.running_lease(DEFAULT_CONNECTION_ID).unwrap();
+    let ts = "1700000200.000900";
+    h.emit(SlackBridgeEvent::Inbound {
+        connection_id: DEFAULT_CONNECTION_ID.into(),
+        handoff_id: "h-private".into(),
+        envelope: mention("EvPrivate", ts, "U0STRANGER", lease_seq),
+    });
+    let ack = wait_for(|| {
+        h.calls("slack/inbound_result")
+            .into_iter()
+            .find(|p| p["handoffId"] == "h-private")
+    })
+    .await;
+    assert_eq!(ack["ok"], true, "{ack}");
+    let conversation = rt
+        .conversations()
+        .by_key(
+            DEFAULT_CONNECTION_ID,
+            &format!("T0123:C0123456789:{ts}:unlinked:U0STRANGER"),
+        )
+        .unwrap()
+        .unwrap();
+    let thread = goat2_contracts::ThreadId::new(conversation.thread_id);
+    wait_for(|| h.engine.active_turn(&thread)).await;
+    let instructions = h.engine.start_instructions();
+    let sent = h.engine.turn_inputs(&thread);
+    let text = format!("{instructions:?} {sent:?}");
+    assert!(
+        !text.contains("SLACK_PRIVATE_NOTE_SENTINEL"),
+        "unlinked Slack received bot-local notes"
+    );
+    assert!(
+        text.contains("SLACK_CONFIGURED_BOT_INSTRUCTION"),
+        "unlinked Slack lost configured bot instructions"
+    );
+    assert!(
+        !text.contains("SLACK_PRIVATE_CONVERSATION_SENTINEL"),
+        "unlinked Slack received main-bot conversation history"
+    );
+    assert!(
+        h.engine
+            .start_external_mcp_servers()
+            .iter()
+            .all(|servers| servers.is_empty()),
+        "unlinked Slack received the owner's configured external MCP servers"
+    );
+    assert!(h.engine.finish_turn(&thread, "done"));
+    wait_for(|| h.engine.active_turn(&thread).is_none().then_some(())).await;
+    let parent_card = h.host.inner.store.card(&thread).unwrap();
+    let worker = crate::core::commands::create_thread(
+        &h.host,
+        None,
+        crate::core::commands::NewThread {
+            project_id: None,
+            kind: ThreadKind::Worker,
+            side_chat_of: None,
+            title: "restricted worker".into(),
+            bot_id: None,
+            parent: Some(goat2_contracts::ParentRef {
+                thread_id: thread.clone(),
+                by_item_id: goat2_contracts::ItemId::new("restricted-worker"),
+            }),
+            launched_by: None,
+            engine: parent_card.engine,
+            bot_work_kind: None,
+        },
+    )
+    .unwrap()
+    .id;
+    let frame = serde_json::from_value(json!({"type":"send_input", "reqId":"restricted-worker", "clientRequestId":"restricted-worker", "threadId":worker, "text":"worker task", "mode":"followup"})).unwrap();
+    h.host.command(frame).await.unwrap();
+    wait_for(|| h.engine.active_turn(&worker)).await;
+    let worker_text = format!("{:?}", h.engine.turn_inputs(&worker));
+    assert!(
+        worker_text.contains("SLACK_CONFIGURED_BOT_INSTRUCTION"),
+        "restricted worker lost configured bot instructions"
+    );
+    assert!(
+        worker_text.contains("as worker thread")
+            && worker_text.contains("Leave the bot's notes unchanged"),
+        "restricted worker lost its worker rules"
+    );
+    assert!(!worker_text.contains("SLACK_PRIVATE_NOTE_SENTINEL"));
+    assert!(!worker_text.contains("SLACK_PRIVATE_CONVERSATION_SENTINEL"));
+    assert!(h.engine.finish_turn(&worker, "done"));
+    wait_for(|| h.engine.active_turn(&worker).is_none().then_some(())).await;
+    // A linked local-owner surface still receives its bot-local context and configured tools.
+    rt.manager()
+        .auth()
+        .link_user(DEFAULT_CONNECTION_ID, "T0123", "U0ALICE", "owner", 1)
+        .unwrap();
+    let linked_ts = "1700000200.001000";
+    h.emit(SlackBridgeEvent::Inbound {
+        connection_id: DEFAULT_CONNECTION_ID.into(),
+        handoff_id: "h-linked-control".into(),
+        envelope: mention("EvLinkedControl", linked_ts, "U0ALICE", lease_seq),
+    });
+    wait_for(|| {
+        h.calls("slack/inbound_result")
+            .into_iter()
+            .find(|p| p["handoffId"] == "h-linked-control")
+    })
+    .await;
+    let linked = rt
+        .conversations()
+        .by_key(
+            DEFAULT_CONNECTION_ID,
+            &format!("T0123:C0123456789:{linked_ts}"),
+        )
+        .unwrap()
+        .unwrap();
+    let linked_thread = goat2_contracts::ThreadId::new(linked.thread_id);
+    wait_for(|| h.engine.active_turn(&linked_thread)).await;
+    assert!(crate::bot::capabilities::personal_memory_access(
+        &h.host,
+        &linked_thread
+    ));
+    let start_index = h
+        .engine
+        .calls()
+        .iter()
+        .filter_map(|call| match call {
+            crate::engine::fake::FakeCall::Start { thread_id, .. } => {
+                Some(thread_id == &linked_thread)
+            }
+            _ => None,
+        })
+        .position(|matches| matches)
+        .unwrap();
+    let instructions = h.engine.start_instructions();
+    let linked_text = format!(
+        "{:?} {:?}",
+        instructions[start_index],
+        h.engine.turn_inputs(&linked_thread)
+    );
+    assert!(
+        linked_text.contains("SLACK_PRIVATE_NOTE_SENTINEL"),
+        "linked bot-local notes should remain available"
+    );
+    assert!(
+        !h.engine.start_external_mcp_servers()[start_index].is_empty(),
+        "linked owner tools should remain available"
+    );
     h.host.shutdown().await;
 }
 

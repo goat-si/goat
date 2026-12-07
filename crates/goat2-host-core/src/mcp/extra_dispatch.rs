@@ -561,6 +561,7 @@ async fn enforce_extra_write_approval(
             Err(SurfaceResult::NeedsHuman {
                 handoff: Handoff {
                     handoff_id: id.to_string(),
+                    approval: None,
                     kind: "approval".to_owned(),
                     title: policy.handoff_title,
                     state: "pending".to_owned(),
@@ -3472,6 +3473,7 @@ async fn handle_computer_use_request(host: &Host, caller: &Caller, args: Value) 
         }) => SurfaceResult::NeedsHuman {
             handoff: Handoff {
                 handoff_id: first_request_id.to_string(),
+                approval: None,
                 kind: "approval".to_owned(),
                 title,
                 state: "open".to_owned(),
@@ -3655,6 +3657,7 @@ async fn handle_computer_use_foreground_request(
             SurfaceResult::NeedsHuman {
                 handoff: Handoff {
                     handoff_id: id.to_string(),
+                    approval: None,
                     kind: "approval".to_owned(),
                     title,
                     state: "open".to_owned(),
@@ -3668,6 +3671,7 @@ async fn handle_computer_use_foreground_request(
         CuaRequestState::Open(existing_id) => SurfaceResult::NeedsHuman {
             handoff: Handoff {
                 handoff_id: existing_id.to_string(),
+                approval: None,
                 kind: "approval".to_owned(),
                 title: "Allow GOAT foreground computer use?".to_owned(),
                 state: "open".to_owned(),
@@ -3698,6 +3702,7 @@ async fn handle_computer_use_foreground_request(
             SurfaceResult::NeedsHuman {
                 handoff: Handoff {
                     handoff_id: id.to_string(),
+                    approval: None,
                     kind: "approval".to_owned(),
                     title,
                     state: "open".to_owned(),
@@ -3729,6 +3734,7 @@ async fn handle_computer_use_foreground_request(
             SurfaceResult::NeedsHuman {
                 handoff: Handoff {
                     handoff_id: id.to_string(),
+                    approval: None,
                     kind: "approval".to_owned(),
                     title,
                     state: "open".to_owned(),
@@ -3957,6 +3963,7 @@ async fn handle_computer_use_update(host: &Host, caller: &Caller, args: Value) -
             }) => SurfaceResult::NeedsHuman {
                 handoff: Handoff {
                     handoff_id: first_request_id.to_string(),
+                    approval: None,
                     kind: "approval".to_owned(),
                     title,
                     state: "open".to_owned(),
@@ -4262,6 +4269,7 @@ async fn handle_ssh_thread_launch(host: &Host, caller: &Caller, args: Value) -> 
         return invalid_params("title must not be empty.");
     }
     let launch_args = ThreadLaunchArgs {
+        capabilities: None,
         interaction_mode: None,
         title: args.title,
         host: Some(args.host),

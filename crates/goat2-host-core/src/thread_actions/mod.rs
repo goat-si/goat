@@ -1161,6 +1161,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
 
 fn fallback_thread_created_from_card(card: &ThreadCard) -> ThreadCreated {
     ThreadCreated {
+        capability_ceiling: None,
         kind: card.kind.clone(),
         title: card.title.clone(),
         project_id: card.project_id.clone(),
