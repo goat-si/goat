@@ -141,12 +141,23 @@ Capability gate: the adapter exposes `getPullRequest`, `getPullRequestDetail` (w
 `listPullRequests`, `getPullRequestTimeline`, `getPullRequestDiff`, `getPullRequestDiffFileContents`;
 `writePullRequest` and checkout stay absent until slice 2, so the host reports them unavailable.
 
-### 5. Writes (slice 2, if time allows)
+### 5. Writes (slice 2, branch goat2_forge_azure_devops_writes)
 
-Same set the GitHub driver offers where Azure has it: comment (`POST .../threads`), approve / request
-changes (`PUT .../reviewers/<viewer id>` vote 10 / -5), complete with the exact source commit
-(`PATCH .../pullrequests/<n>` `{status: "completed", lastMergeSourceCommit: {commitId: <head shown>}}`, which
-Azure refuses when the source moved), abandon/reactivate, draft/ready. Redirects never replayed; no retry.
+`writePullRequest` in the Azure adapter, on the same snapshot-bound transport (PATCH/POST/PUT, redirects never
+followed, no API version retry for a mutation, no retry at all). The host's write path (pr_writes.rs) reads
+`pr.capabilities`, the detail (head), `pr.merge_hold` and checks the head before it dispatches.
+
+| Method | Azure REST (repository-scoped) |
+|---|---|
+| pr.capabilities | static: comment, verdicts approve / request-changes, actions merge, close, reopen, ready, draft; merge methods merge, squash, both head-bound (`expectedHeadMergeMethods`); title/body edit. Azure states no per-user permission cheaply (T3 note), so the forge's 403 is the final word. |
+| pr.routing_identity | connectionData: account id and sign-in name |
+| pr.merge_hold | pinned provider detail + v1 hold rule (runProviderWrite) |
+| pr.comment | `POST .../pullRequests/<n>/threads` one comment, status active |
+| pr.submit_review | body (if any) as a thread, then `PUT .../pullRequests/<n>/reviewers/<viewer id>` vote 10 (approve) or -5 (wait for author, Azure's request-changes); a verdict "comment" only posts the body; inline comments refused (capability says none); `expectedHeadSha` re-checked against the PR's source commit right before the vote |
+| pr.run_action merge | needs `headSha` and merge/squash: GET the PR, its `lastMergeSourceCommit` must start with `headSha` and the PR must be active, then `PATCH {status: completed, lastMergeSourceCommit: {commitId: <that full id>}, completionOptions: {mergeStrategy: noFastForward or squash}}`; Azure itself refuses completion when the source moved past that commit |
+| pr.run_action close / reopen / ready / draft | `PATCH` status abandoned / active, isDraft false / true |
+| pr.update | `PATCH {title, description}` |
+| anything else | `unavailable` before any request |
 
 ## Not in this lane
 
