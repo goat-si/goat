@@ -1,6 +1,7 @@
 //! Closed deserializers for PR read frames.
 use super::*;
 
+// discipline-allow: suppression-reason The closed frame deserializer returns the variant fields as a tuple.
 #[allow(clippy::type_complexity)]
 pub(super) fn closed_pr_check_log<'de, D: serde::Deserializer<'de>>(
     d: D,
