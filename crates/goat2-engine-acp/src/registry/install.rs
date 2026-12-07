@@ -1757,7 +1757,7 @@ mod tests {
             held.display(),
             ready.display()
         );
-        let mut run = std::pin::pin!(async {
+        let run = tokio::spawn(async move {
             run_command(
                 "/bin/sh",
                 &["-c".to_string(), script],
@@ -1856,7 +1856,7 @@ mod windows_tree_tests {
         .chain([script, "&".into(), "powershell".into(), "-NoProfile".into()])
         .chain(["-NonInteractive".into(), "-Command".into(), wait])
         .collect();
-        let run = tokio::spawn(async move {
+        let mut run = std::pin::pin!(async {
             run_command(&cmd, &args, RunOptions::default())
                 .await
                 .map_err(|e| e.detail)
