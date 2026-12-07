@@ -125,6 +125,10 @@ impl MockForgeBackend {
                 version: Some("2.65.0".into()),
                 install_hint: "Install gh".into(),
                 detail: None,
+                token_diagnostics: Some(goat2_contracts::ForgeTokenDiagnostics {
+                    kind: "classic".into(),
+                    missing_scopes: Some(vec!["workflow".into()]),
+                }),
                 auth: ProtoProviderAuth {
                     status: "authenticated".into(),
                     account: Some("octocat".into()),
@@ -2647,6 +2651,10 @@ async fn forge_providers_and_pull_request_get_reads_and_conflicts() {
     assert_eq!(fp["ok"], true, "{fp}");
     assert_eq!(fp["value"]["forgeProviders"][0]["kind"], "github");
     assert_eq!(
+        fp["value"]["forgeProviders"][0]["tokenDiagnostics"],
+        json!({"kind":"classic", "missingScopes":["workflow"]})
+    );
+    assert_eq!(
         fp["value"]["forgeProviders"][0]["publishAuth"]["status"],
         "authenticated"
     );
@@ -3955,6 +3963,7 @@ impl ScopedForgeBackend for MockScopedBackend {
                         version: Some("2.65.0".into()),
                         install_hint: "Install gh".into(),
                         detail: None,
+                        token_diagnostics: None,
                         auth: ProtoProviderAuth {
                             status: "authenticated".into(),
                             account: Some("octocat".into()),
