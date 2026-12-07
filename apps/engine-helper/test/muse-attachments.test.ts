@@ -10,6 +10,7 @@ import {
   MAX_TOTAL_IMAGE_BYTES,
   buildMuseInputParts,
   readRegularImageFile,
+  sameFileIdentity,
 } from "../src/engines/muse/attachments.ts";
 import { museEngine } from "../src/engines/muse/index.ts";
 import type { EngineEvent, EngineInput, InitializeParams } from "../src/protocol.ts";
@@ -351,17 +352,28 @@ test("readRegularImageFile refuses symlinks even when O_NOFOLLOW is unavailable 
     const linkPath = join(dir, "link.png");
     const payload = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     await writeFile(target, payload);
-    await symlink(target, linkPath);
 
-    // Regular file succeeds when noFollowFlag is undefined (Windows simulation).
+    // Regular file succeeds when noFollowFlag is undefined (Windows simulation & real Windows NTFS).
     const read = await readRegularImageFile(target, MAX_IMAGE_BYTES, { noFollowFlag: undefined });
     assert.deepEqual(Buffer.from(read), payload);
 
-    // Symlink MUST still be refused when O_NOFOLLOW is undefined.
-    await assert.rejects(
-      readRegularImageFile(linkPath, MAX_IMAGE_BYTES, { noFollowFlag: undefined }),
-      (err: unknown) => err instanceof ImageReadError && err.code === "unreadable",
-    );
+    // Symlink MUST still be refused when O_NOFOLLOW is undefined (skip symlink creation on
+    // non-Developer-Mode Windows where creating a file symlink returns EPERM).
+    let symlinkCreated = false;
+    try {
+      await symlink(target, linkPath);
+      symlinkCreated = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EPERM") {
+        throw error;
+      }
+    }
+    if (symlinkCreated) {
+      await assert.rejects(
+        readRegularImageFile(linkPath, MAX_IMAGE_BYTES, { noFollowFlag: undefined }),
+        (err: unknown) => err instanceof ImageReadError && err.code === "unreadable",
+      );
+    }
 
     // Deterministic TOCTOU race: swapping a verified regular file to a different file (via symlink
     // or hardlink) between pre-open lstat and open MUST fail closed because handle identity differs
@@ -383,4 +395,34 @@ test("readRegularImageFile refuses symlinks even when O_NOFOLLOW is unavailable 
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("sameFileIdentity handles Windows NTFS lstat dev=0n vs fstat volume serial and rejects mismatches", () => {
+  // Real Windows NTFS observed on DESKTOP-7ITA50E: lstat() yields dev=0n while fstat() yields
+  // the NTFS volume serial number, with identical 64-bit FileId ino.
+  assert.equal(
+    sameFileIdentity(
+      { dev: 0n, ino: 5629499537766426n },
+      { dev: 4030177466n, ino: 5629499537766426n },
+    ),
+    true,
+  );
+  // Different non-zero devices with colliding inode MUST fail closed.
+  assert.equal(
+    sameFileIdentity(
+      { dev: 100n, ino: 5629499537766426n },
+      { dev: 200n, ino: 5629499537766426n },
+    ),
+    false,
+  );
+  // Different inodes MUST fail closed even when dev=0n.
+  assert.equal(
+    sameFileIdentity(
+      { dev: 0n, ino: 5629499537766426n },
+      { dev: 4030177466n, ino: 5629499537766427n },
+    ),
+    false,
+  );
+  // Missing/zero inode MUST fail closed.
+  assert.equal(sameFileIdentity({ dev: 4030177466n, ino: 0n }, { dev: 4030177466n, ino: 0n }), false);
 });

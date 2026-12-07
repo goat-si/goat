@@ -1,5 +1,5 @@
 import { constants as fsConstants } from "node:fs";
-import { lstat, open, realpath } from "node:fs/promises";
+import { lstat, open, realpath, stat as fsStat } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import type { SendUserTurnOptions } from "@muse-code/sdk";
 import type { EngineInput } from "../../protocol.ts";
@@ -29,6 +29,27 @@ export class ImageReadError extends Error {
   }
 }
 
+export interface FileIdentity {
+  readonly dev: bigint;
+  readonly ino: bigint;
+}
+
+/**
+ * Compares two `bigint` file identities across `lstat`, `stat`, and `fstat`.
+ * Always requires a non-zero matching `ino`. On Windows NTFS, Node.js/libuv `lstat()` reports
+ * `dev === 0n` while `fstat()` reports the NTFS volume serial number (`dev > 0n`), so `dev`
+ * equality is enforced whenever both sides populate a non-zero `dev`.
+ */
+export function sameFileIdentity(a: FileIdentity, b: FileIdentity): boolean {
+  if (a.ino === 0n || b.ino === 0n || a.ino !== b.ino) {
+    return false;
+  }
+  if (a.dev !== 0n && b.dev !== 0n && a.dev !== b.dev) {
+    return false;
+  }
+  return true;
+}
+
 export async function readRegularImageFile(
   path: string,
   maxBytes: number,
@@ -42,15 +63,17 @@ export async function readRegularImageFile(
   }
   const noFollowFlag =
     options !== undefined && "noFollowFlag" in options ? options.noFollowFlag : fsConstants.O_NOFOLLOW;
-  let pre: { readonly dev: bigint; readonly ino: bigint } | undefined;
+  let pre: { readonly dev: bigint; readonly ino: bigint; readonly realPath: string } | undefined;
   if (noFollowFlag === undefined) {
-    // Windows omits O_NOFOLLOW; capture pre-open lstat identity and enforce equality with both
-    // the opened handle (fstat) and post-open lstat/realpath so a symlink->hardlink swap fails closed.
+    // Windows omits O_NOFOLLOW; capture pre-open lstat identity + canonical realpath and enforce
+    // equality with both the opened handle (fstat) and post-open lstat/stat/realpath so a
+    // symlink->hardlink swap fails closed while tolerating libuv's Windows lstat dev=0n.
     const preStat = await lstat(path, { bigint: true });
-    if (preStat.isSymbolicLink() || !preStat.isFile()) {
+    if (preStat.isSymbolicLink() || !preStat.isFile() || preStat.ino === 0n) {
       throw new ImageReadError("Cannot read Muse image", "unreadable");
     }
-    pre = { dev: preStat.dev, ino: preStat.ino };
+    const preRealPath = await realpath(path);
+    pre = { dev: preStat.dev, ino: preStat.ino, realPath: preRealPath };
   }
   if (options?.onBeforeOpenForTest) {
     await options.onBeforeOpenForTest();
@@ -66,19 +89,25 @@ export async function readRegularImageFile(
       throw new ImageReadError("Cannot read Muse image", "unreadable");
     }
     if (pre !== undefined) {
-      const [post, resolved] = await Promise.all([
-        lstat(path, { bigint: true }),
-        realpath(path).then((realPath) => lstat(realPath, { bigint: true })),
+      const post = await lstat(path, { bigint: true });
+      if (post.isSymbolicLink() || !post.isFile()) {
+        throw new ImageReadError("Cannot read Muse image", "unreadable");
+      }
+      const postRealPath = await realpath(path);
+      const [resolvedLstat, resolvedStat] = await Promise.all([
+        lstat(postRealPath, { bigint: true }),
+        fsStat(postRealPath, { bigint: true }),
       ]);
       if (
-        post.isSymbolicLink() ||
-        !post.isFile() ||
-        stat.dev !== pre.dev ||
-        stat.ino !== pre.ino ||
+        resolvedLstat.isSymbolicLink() ||
+        !resolvedLstat.isFile() ||
+        postRealPath !== pre.realPath ||
         post.dev !== pre.dev ||
-        post.ino !== pre.ino ||
-        resolved.dev !== pre.dev ||
-        resolved.ino !== pre.ino
+        resolvedLstat.dev !== pre.dev ||
+        !sameFileIdentity(pre, stat) ||
+        !sameFileIdentity(pre, post) ||
+        !sameFileIdentity(pre, resolvedLstat) ||
+        !sameFileIdentity(stat, resolvedStat)
       ) {
         throw new ImageReadError("Cannot read Muse image", "unreadable");
       }
