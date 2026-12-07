@@ -178,3 +178,19 @@ This is the same on this machine and over Pen 2.
   - With only the `origin.report` settle change reverted, the two
     `undelivered_terminal_report` tests fail.
 - Branch: the same commands pass (see the PR for counts).
+- Review round 1 (terra xhigh, [Review r1](goat-thread://v1/thr_480768dbb9760ec2cae27b28a92d4629))
+  at `be9b9ee97c`: CHANGES, 2 P1. Both rebutted with evidence:
+  - Mixed versions: a new remote with an old origin still loses a failure for a
+    `reportDelivery: none` launch (the old origin suppresses it and answers ok), and an old
+    remote never watches an opted-out launch. Neither is a regression: both setups sent nothing
+    before this change. `notifyOnCompletion: false` with `wake` delivery, the common case, works
+    against an old origin. Recorded under Open Gaps; a capability handshake is a separate slice.
+  - A successful `thread.report_result` followed by a failed run reaching an opted-out origin as
+    completed: cannot happen. `thread.report_result` refuses a thread that is not a worker
+    (`not_a_worker`, shown by a test written for it and then dropped), and the only remote work
+    with workers, `task.create`, has no opt-out (always `notifyOnCompletion: true`, `wake`).
+- Open gaps from Defect C:
+  - Mixed-version peers, as above: both sides must run this change for a
+    `reportDelivery: none` launch on another machine.
+  - The preparation failure text says "its run end is reported then"; with completion wakes off a
+    completed run end after a Retry is not reported.
