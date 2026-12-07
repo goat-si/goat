@@ -399,9 +399,12 @@ mod tests {
             .dispatched = true;
         assert!(receive_frame(
             &generation,
-            &serde_json::to_vec(&json!({"id":frame.id,"result":{"log":"tail","detail":null}}))
+            &serde_json::to_vec(&json!({"id":frame.id,"result":{"log":"GitHub returned no log for this job; it concluded failure.\nBuild failed\nsrc/a:4 failure: broken","detail":null}}))
                 .unwrap()
         ));
-        assert!(matches!(read.await.unwrap(), ForgeRead::CheckLog(_)));
+        let ForgeRead::CheckLog(value) = read.await.unwrap() else {
+            panic!("wrong read result")
+        };
+        assert!(value.log.unwrap().contains("src/a:4 failure: broken"));
     }
 }

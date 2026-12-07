@@ -43,63 +43,53 @@ interface LogReadInput {
   checkUrl: string;
   headSha: string;
   rest: (path: string) => Promise<{ status: number; body: string; headers: Readonly<Record<string, string | undefined>> }>;
-  metadata?: (path: string) => Promise<{ status: number; body: string; headers: Readonly<Record<string, string | undefined>> }>;
   location?: (path: string) => Promise<{ status: number; location?: string }>;
   storage: (url: string, init: RequestInit) => Promise<Response>;
   signal?: AbortSignal;
 }
 
-export interface CheckLogResult {
-  log: string | null; detail: string | null;
-  conclusion?: string; title?: string; summary?: string;
-  annotations?: Array<{ level: string; message: string; path?: string; startLine?: number }>;
+function redactStorageUrls(text: string, host: string, location?: string): string {
+  const withoutLocation = location ? text.split(location).join("[redacted]") : text;
+  return withoutLocation.replace(/https?:\/\/[^\s<>"']+/giu, (url) => {
+    try {
+      const parsed = new URL(url), name = parsed.hostname.toLowerCase();
+      const storage = name.endsWith(".actions.githubusercontent.com") || name.endsWith(".blob.core.windows.net") || (host.toLowerCase() !== "github.com" && name === host.toLowerCase().split(":")[0]);
+      return parsed.search && storage ? "[redacted]" : url;
+    } catch { return "[redacted]"; }
+  });
 }
 
-async function missingLog(input: LogReadInput, id: string, detail: string): Promise<CheckLogResult> {
-  const fallback = { log: null, detail };
+async function missingLog(input: LogReadInput, id: string, detail: string, location?: string): Promise<{ log: string | null; detail: string | null }> {
   const repo = input.repository.split("/").map(encodeURIComponent).join("/");
   const path = `repos/${repo}/check-runs/${id}`;
-  try {
-    const get = input.metadata ?? input.rest;
-    const [run, annotations] = await Promise.all([get(path), get(`${path}/annotations?per_page=50`)]);
-    if (run.status !== 200 || annotations.status !== 200) return fallback;
-    const check = JSON.parse(run.body);
-    const items = JSON.parse(annotations.body);
-    if (!check || typeof check !== "object" || !Array.isArray(items)) return fallback;
-    const bounded = (value: unknown, max: number) => typeof value === "string" ? value.slice(0, max) : undefined;
-    const conclusion = bounded(check.conclusion, 128), title = bounded(check.output?.title, 4096), summary = bounded(check.output?.summary, 32768);
-    const mapped = items.slice(0, 50).flatMap((item: unknown) => {
-      if (!item || typeof item !== "object") return [];
-      const a = item as Record<string, unknown>;
-      const level = bounded(a.annotation_level, 128), message = bounded(a.message, 1024), path = bounded(a.path, 1024);
-      if (level === undefined || message === undefined) return [];
-      const startLine = typeof a.start_line === "number" && Number.isSafeInteger(a.start_line) && a.start_line > 0 && a.start_line <= 0xffffffff ? a.start_line : undefined;
-      return [{ level, message, ...(path === undefined ? {} : { path }), ...(startLine === undefined ? {} : { startLine }) }];
-    });
-    return { ...fallback, ...(conclusion === undefined ? {} : { conclusion }), ...(title === undefined ? {} : { title }), ...(summary === undefined ? {} : { summary }), annotations: mapped };
-  } catch { return fallback; }
-}
-
-/** Authenticated API-only read; redirects never receive the credential. */
-export async function fetchCheckMetadata(apiBase: string, path: string, token: string, signal: AbortSignal, request: typeof fetch = fetch): Promise<{ status: number; body: string; headers: Record<string, string> }> {
-  const response = await request(`${apiBase}/${path}`, { method: "GET", redirect: "error", credentials: "omit", headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" }, signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
-  if (!response.ok || !response.body) return { status: response.status, body: "", headers: {} };
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const part = await reader.read();
-    if (part.done) break;
-    size += part.value.byteLength;
-    if (size > 1024 * 1024) { await reader.cancel(); return { status: 413, body: "", headers: {} }; }
-    chunks.push(part.value);
+  const read = async (url: string): Promise<unknown> => {
+    try { const response = await input.rest(url); return response.status === 200 ? JSON.parse(response.body) : null; }
+    catch (error) {
+      if (input.signal?.aborted || (error && typeof error === "object" && "code" in error && (error.code === "rate_limited" || error.code === "cancelled"))) throw error;
+      return null;
+    }
+  };
+  const [raw, items] = await Promise.all([read(path), read(`${path}/annotations?per_page=50`)]);
+  const check = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as { conclusion?: unknown; output?: { title?: unknown; summary?: unknown } } : null;
+  if ((!check || (typeof check.conclusion !== "string" && !check.output)) && !Array.isArray(items)) return { log: null, detail };
+  const clean = (value: unknown, max: number): string => {
+    if (typeof value !== "string") return "";
+    return redactStorageUrls(value, input.host, location).slice(0, max);
+  };
+  const conclusion = clean(check?.conclusion, 128);
+  const lines = [`GitHub returned no log for this job${conclusion ? `; it concluded ${conclusion}` : ""}.`, clean(check?.output?.title, 4096), clean(check?.output?.summary, 32768)];
+  if (Array.isArray(items)) for (const item of items.slice(0, 50)) {
+    if (!item || typeof item !== "object") continue;
+    const a = item as Record<string, unknown>;
+    const message = clean(a.message, 1024), level = clean(a.annotation_level, 128), file = clean(a.path, 1024);
+    const line = typeof a.start_line === "number" && Number.isSafeInteger(a.start_line) && a.start_line > 0 && a.start_line <= 0xffffffff ? `:${a.start_line}` : "";
+    if (message) lines.push(`${file ? `${file}${line} ` : ""}${level ? `${level}: ` : ""}${message}`);
   }
-  const decoder = new TextDecoder();
-  return { status: response.status, body: chunks.map((part) => decoder.decode(part, { stream: true })).join("") + decoder.decode(), headers: {} };
+  return { log: lines.filter(Boolean).join("\n").slice(0, TAIL_MAX_CHARS), detail: null };
 }
 
 /** Read a job after checking its head. The caller supplies an authenticated, no-redirect location reader. */
-export async function readCheckLog(input: LogReadInput): Promise<CheckLogResult> {
+export async function readCheckLog(input: LogReadInput): Promise<{ log: string | null; detail: string | null }> {
   const admitted = actionJob(input.checkUrl, input.host, input.repository);
   if (admitted === null) return { log: null, detail: "not a GitHub Actions job" };
   const id = admitted.job;
@@ -115,7 +105,7 @@ export async function readCheckLog(input: LogReadInput): Promise<CheckLogResult>
   if (!allowedLogHost(redirect.location, input.host)) return { log: null, detail: "log storage refused" };
   try {
     const response = await input.storage(redirect.location, { method: "GET", redirect: "error", credentials: "omit", signal: input.signal ? AbortSignal.any([input.signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000) });
-    if (!response.ok || !response.body) return missingLog(input, id, "log unavailable or expired");
+    if (!response.ok || !response.body) return missingLog(input, id, "log unavailable or expired", redirect.location);
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
     let size = 0;
@@ -123,14 +113,14 @@ export async function readCheckLog(input: LogReadInput): Promise<CheckLogResult>
       const part = await reader.read();
       if (part.done) break;
       size += part.value.byteLength;
-      if (size > 4 * 1024 * 1024) { await reader.cancel(); return missingLog(input, id, "log exceeds size limit"); }
+      if (size > 4 * 1024 * 1024) { await reader.cancel(); return missingLog(input, id, "log exceeds size limit", redirect.location); }
       chunks.push(part.value);
     }
     const decoder = new TextDecoder();
     const body = chunks.map((chunk) => decoder.decode(chunk, { stream: true })).join("") + decoder.decode();
     if (body.includes(redirect.location)) return { log: null, detail: "log unavailable" };
-    return { log: tailLog(body), detail: null };
-  } catch { return missingLog(input, id, "log unavailable or expired"); }
+    return { log: tailLog(redactStorageUrls(body, input.host, redirect.location)), detail: null };
+  } catch { return missingLog(input, id, "log unavailable or expired", redirect.location); }
 }
 
 /** One authenticated API request; neither errors nor results expose the credential. */

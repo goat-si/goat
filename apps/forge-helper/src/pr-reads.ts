@@ -3,7 +3,6 @@ import type { PullRequestActivity, PullRequestDiffResult, PullRequestDiffFileCon
 import { ForgeError, hasOnlyKeys, isObject, type PullRequestKey } from "./protocol.ts";
 import { parsePullRequestRequest } from "./validation.ts";
 import { resumeCursor } from "./diff-frame.ts";
-import type { CheckLogResult } from "./drivers/github-check-log.ts";
 
 type RecordValue = Record<string, unknown>;
 const str = (v: unknown): v is string => typeof v === "string";
@@ -27,9 +26,7 @@ const revision = (v: unknown): boolean => object(v, ["baseSha", "headSha"]) && i
 export const isDiff = (v: unknown): v is PullRequestDiffResult => object(v, ["patch", "truncated", "nextCursor", "omittedFileStats", "revision", "withheldFilesReadable"]) && str(v.patch) && bool(v.truncated) && nullable(v.nextCursor, id) && optional(v, "revision", revision) && optional(v, "withheldFilesReadable", bool) && optional(v, "omittedFileStats", (x) => array(x, (y) => object(y, ["path", "additions", "deletions"]) && id(y.path) && typeof y.additions === "number" && Number.isFinite(y.additions) && typeof y.deletions === "number" && Number.isFinite(y.deletions)));
 export const isContents = (v: unknown): v is PullRequestDiffFileContentsResult => object(v, ["oldContents", "newContents"]) && str(v.oldContents) && str(v.newContents);
 export interface CheckLogKey extends PullRequestKey { checkUrl: string }
-const bounded = (max: number) => (v: unknown) => str(v) && v.length <= max;
-const annotation = (v: unknown) => object(v, ["level", "message", "path", "startLine"]) && bounded(128)(v.level) && bounded(1024)(v.message) && optional(v, "path", bounded(1024)) && optional(v, "startLine", (x) => count(x) && x > 0);
-export const isCheckLog = (v: unknown): v is CheckLogResult => object(v, ["log", "detail", "conclusion", "title", "summary", "annotations"]) && nullable(v.log, str) && nullable(v.detail, str) && optional(v, "conclusion", bounded(128)) && optional(v, "title", bounded(4096)) && optional(v, "summary", bounded(32768)) && optional(v, "annotations", (x) => Array.isArray(x) && x.length <= 50 && array(x, annotation));
+export const isCheckLog = (v: unknown): v is { log: string | null; detail: string | null } => object(v, ["log", "detail"]) && nullable(v.log, str) && nullable(v.detail, str);
 export interface DiffKey extends PullRequestKey { cursor?: string; commit?: string; path?: string; revision?: { baseSha: string; headSha: string } }
 export interface ContentsKey extends PullRequestKey { commit?: string; changeType: "change" | "rename-pure" | "rename-changed" | "new" | "deleted"; oldPath: string; newPath: string }
 export function parseRead(value: unknown, method: "pr.timeline" | "pr.diff" | "pr.diff_file_contents" | "pr.check_log") {

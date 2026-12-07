@@ -301,15 +301,6 @@ impl ScopedForgeBackend for AllowedWrites {
                     goat2_contracts::PullRequestCheckLog {
                         log: Some(log),
                         detail: None,
-                        conclusion: Some("failure".into()),
-                        title: Some("Build failed".into()),
-                        summary: Some("compile error".into()),
-                        annotations: Some(vec![goat2_contracts::PullRequestCheckAnnotation {
-                            level: "failure".into(),
-                            message: "broken".into(),
-                            path: Some("src/main.rs".into()),
-                            start_line: Some(4),
-                        }]),
                     },
                 ))
             }
@@ -1153,7 +1144,5 @@ async fn check_log_travels_through_scoped_service() {
         .await
         .unwrap();
     assert_eq!(result.log.as_deref(), Some(url));
-    assert_eq!(result.title.as_deref(), Some("Build failed"));
-    assert_eq!(result.annotations.unwrap()[0].start_line, Some(4));
     assert_eq!(backend.reads.load(Ordering::SeqCst), 1);
 }

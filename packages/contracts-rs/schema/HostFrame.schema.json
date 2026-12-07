@@ -14860,55 +14860,9 @@
       ],
       "type": "object"
     },
-    "PullRequestCheckAnnotation": {
-      "additionalProperties": false,
-      "properties": {
-        "level": {
-          "type": "string"
-        },
-        "message": {
-          "type": "string"
-        },
-        "path": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "startLine": {
-          "format": "uint32",
-          "maximum": 4294967295,
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "level",
-        "message"
-      ],
-      "type": "object"
-    },
     "PullRequestCheckLog": {
       "additionalProperties": false,
       "properties": {
-        "annotations": {
-          "items": {
-            "$ref": "#/$defs/PullRequestCheckAnnotation"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "conclusion": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "detail": {
           "type": [
             "string",
@@ -14916,18 +14870,6 @@
           ]
         },
         "log": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "summary": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "title": {
           "type": [
             "string",
             "null"

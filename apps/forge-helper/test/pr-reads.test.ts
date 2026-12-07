@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createServer } from "../src/server.ts";
 import type { ForgeDriver } from "../src/protocol.ts";
+import { readCheckLog } from "../src/drivers/github-check-log.ts";
 
 const key = { cwd: "/repo", host: "example.test", repository: "org/repo", number: 7 };
 const activity = { comments: [], commentCount: 0, commentsTruncated: false, reviewThreads: [], commits: [] };
@@ -103,5 +104,23 @@ test("check log wire validates results, input, credentials and frame size", asyn
   assert.equal(((await send(4, "pr.check_log", { ...request, credential }))?.error as { code: string }).code, "transport");
   log = "x".repeat(1_048_576);
   assert.equal(((await send(5, "pr.check_log", request))?.error as { code: string }).code, "payload_too_large");
+  await server.close();
+});
+
+test("check output wire never exposes signed storage URLs", async () => {
+  const replies: Array<Record<string, unknown>> = [];
+  const signed = "https://logs.actions.githubusercontent.com/file?sig=private";
+  const input = { host: "github.com", repository: "org/repo", checkUrl: "https://github.com/org/repo/actions/runs/1/job/2", headSha: "head" };
+  const driver = { getPullRequest: async () => { throw Error("unexpected"); }, getPullRequestCheckLog: async () => readCheckLog({ ...input,
+    rest: async (path) => ({ status: 200, body: JSON.stringify(path.endsWith("actions/jobs/2") ? { head_sha: "head", run_id: 1 } : path.includes("annotations?") ? [{ annotation_level: "failure", message: signed }] : { output: { title: signed } }), headers: {} }),
+    location: async () => ({ status: 302, location: signed }), storage: async () => new Response(null, { status: 404 }) }) } as ForgeDriver;
+  const server = createServer({ makeDriver: () => driver, write: (line, done) => { replies.push(JSON.parse(line)); done(); }, diagnostic: () => {}, exit: () => {} });
+  server.handleLine(JSON.stringify({ id: 1, method: "initialize", params: { protocol: 1, driver: "fake" } })); await tick();
+  server.handleLine(JSON.stringify({ id: 2, method: "pr.check_log", params: { ...key, host: input.host, repository: input.repository, checkUrl: input.checkUrl } }));
+  for (let i = 0; i < 10 && !replies.some((reply) => reply.id === 2); i++) await tick();
+  const result = replies.find((reply) => reply.id === 2)?.result as { log: string; detail: null };
+  assert.equal(result.detail, null);
+  assert.match(result.log, /redacted/);
+  assert.doesNotMatch(JSON.stringify(result), /private/);
   await server.close();
 });

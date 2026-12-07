@@ -156,7 +156,7 @@ impl ForgeBackend for MockForgeBackend {
         }
         Ok(match params {
             PrReadParams::CheckoutInfo => ForgeRead::CheckoutInfo(goat2_host::forge::checkout_info::CheckoutInfo { number: request.number, title: "Test PR".into(), url: format!("https://github.com/{}/pull/{}", request.repository, request.number), base_branch: "main".into(), head_branch: "feature".into(), head_sha: None, head_repository_name_with_owner: None, is_cross_repository: false, head_ref: format!("refs/pull/{}/head", request.number), head_repository_clone_url: None }),
-            PrReadParams::CheckLog { .. } => ForgeRead::CheckLog(goat2_contracts::PullRequestCheckLog { log: None, detail: Some("unavailable".into()), conclusion: Some("failure".into()), title: Some("fixture failure".into()), summary: Some("fixture summary".into()), annotations: Some(vec![goat2_contracts::PullRequestCheckAnnotation { level: "failure".into(), message: "broken".into(), path: Some("src/a.ts".into()), start_line: Some(4) }]) }),
+            PrReadParams::CheckLog { .. } => ForgeRead::CheckLog(goat2_contracts::PullRequestCheckLog { log: Some("fixture log".into()), detail: None }),
             PrReadParams::Timeline => ForgeRead::Timeline(serde_json::from_value(json!({"comments":[],"commentCount":0,"commentsTruncated":false,"reviewThreads":[],"commits":[]})).unwrap()),
             PrReadParams::Diff { .. } => ForgeRead::Diff(goat2_contracts::PullRequestDiffResult { patch: "test patch".into(), truncated: false, next_cursor: None, omitted_file_stats: None, revision: None, withheld_files_readable: None }),
             PrReadParams::Contents { .. } => ForgeRead::DiffFileContents(goat2_contracts::PullRequestDiffFileContentsResult { old_contents: "old".into(), new_contents: "new".into() }),
@@ -2632,10 +2632,6 @@ async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
         let response = recv_until(&mut ws, |v| v["reqId"] == kind).await;
         assert_eq!(response["ok"], true, "{response}");
         assert!(response["value"].get(field).is_some(), "{response}");
-        if kind == "pull_request_check_log" {
-            assert_eq!(response["value"][field]["title"], "fixture failure");
-            assert_eq!(response["value"][field]["annotations"][0]["startLine"], 4);
-        }
         frame["reqId"] = format!("{kind}-replay").into();
         send_json(&mut ws, frame.clone()).await;
         let replay = recv_until(&mut ws, |v| v["reqId"] == format!("{kind}-replay")).await;

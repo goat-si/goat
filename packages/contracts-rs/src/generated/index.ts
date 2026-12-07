@@ -643,7 +643,6 @@ export type * from "./PullRequestActor.ts";
 export type * from "./PullRequestCapabilities.ts";
 export type * from "./PullRequestChangeType.ts";
 export type * from "./PullRequestCheck.ts";
-export type * from "./PullRequestCheckAnnotation.ts";
 export type * from "./PullRequestCheckLog.ts";
 export type * from "./PullRequestCheckStatus.ts";
 export type * from "./PullRequestChecksState.ts";
