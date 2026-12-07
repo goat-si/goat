@@ -218,18 +218,17 @@ impl NativeRustIosBackend {
     /// Curtain epoch to compare after a capture, or `None` when pixels must not be taken now
     /// (curtain active or shutting down).
     fn pixel_epoch(&self, dev_id: &str) -> Option<u64> {
-        let curtain = self.adapter.privacy_curtain();
-        let epoch = curtain.security_epoch();
-        (!self.shutting_down.load(Ordering::Acquire) && !curtain.is_active(dev_id)).then_some(epoch)
+        let snap = self.adapter.privacy_curtain().snapshot(dev_id);
+        (!self.shutting_down.load(Ordering::Acquire) && !snap.active).then_some(snap.epoch)
     }
 
     /// `true` when no curtain transition (raise, clear, or both) and no shutdown happened since
     /// [`Self::pixel_epoch`] returned `epoch`, so pixels captured meanwhile may be released.
+    /// The snapshot is atomic with every curtain transition and is the release's linearization
+    /// point; shutdown also raises the global curtain (`seal_shutdown`), so it moves the epoch.
     fn pixels_still_allowed(&self, dev_id: &str, epoch: u64) -> bool {
-        let curtain = self.adapter.privacy_curtain();
-        !self.shutting_down.load(Ordering::Acquire)
-            && !curtain.is_active(dev_id)
-            && curtain.security_epoch() == epoch
+        let snap = self.adapter.privacy_curtain().snapshot(dev_id);
+        !self.shutting_down.load(Ordering::Acquire) && !snap.active && snap.epoch == epoch
     }
 
     async fn capture_observe_png(&self, dev_id: &str) -> Option<Vec<u8>> {

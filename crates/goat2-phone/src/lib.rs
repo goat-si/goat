@@ -24,7 +24,7 @@ pub use adapter::{
 };
 pub use engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
 pub use guards::{
-    ControlLockDenied, ControlLockLease, ControlLockState, ControlLockTable,
+    ControlLockDenied, ControlLockLease, ControlLockState, ControlLockTable, CurtainSnapshot,
     EmergencyStopDeviceError, EmergencyStopReport, InMemorySecretProvider, InMemoryVault,
     NeutralPolicyGuard, PixelGuard, PixelGuardConfig, PrivacyCurtainGate, PrivacyCurtainHold,
     ResumeToken, SecretScopePolicy, TaintState, TaintTracker, WaitAuthChallenge,

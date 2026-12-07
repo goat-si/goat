@@ -560,7 +560,19 @@ struct FakeObserve {
     curtain: Option<bool>,
     /// List a secure password field carrying a typed value.
     secure_field: bool,
+    /// Replace the element list with a malformed shape.
+    malformed_elements: Option<MalformedElements>,
     verdict: CommandVerdict,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum MalformedElements {
+    /// `elements` is a single secure element object instead of an array.
+    SecureObject,
+    /// `elements` is null.
+    Null,
+    /// `elements` is an array holding an entry that is not a valid element.
+    BadEntry,
 }
 
 const CLEAN_OBSERVE: FakeObserve = FakeObserve {
@@ -568,6 +580,7 @@ const CLEAN_OBSERVE: FakeObserve = FakeObserve {
     secure: Some(false),
     curtain: Some(false),
     secure_field: false,
+    malformed_elements: None,
     verdict: CommandVerdict::Confirmed,
 };
 
@@ -614,6 +627,21 @@ async fn spawn_fake_observe_daemon(
                 "enabled": true,
                 "isSecure": false
             }));
+            let elements = match fake.malformed_elements {
+                None => Value::Array(elements),
+                Some(MalformedElements::SecureObject) => json!({
+                    "role": "secure_text_field",
+                    "label": "Password",
+                    "value": "hunter2-typed-secret",
+                    "isSecure": true
+                }),
+                Some(MalformedElements::Null) => Value::Null,
+                Some(MalformedElements::BadEntry) => {
+                    let mut items = elements;
+                    items.push(json!({ "isSecure": "yes", "label": "Password" }));
+                    Value::Array(items)
+                }
+            };
             let mut detail = json!({
                 "method": "phone.observe",
                 "deviceId": "ios-obs-01",
@@ -744,6 +772,24 @@ async fn observe_capture_withholds_screenshot_unless_every_flag_is_explicitly_cl
             cap.screenshot_png, None,
             "{label}: screenshot must be withheld"
         );
+    }
+
+    // Malformed element lists with otherwise clear flags: never read as "no secure field".
+    for malformed in [
+        MalformedElements::SecureObject,
+        MalformedElements::Null,
+        MalformedElements::BadEntry,
+    ] {
+        let fake = FakeObserve {
+            malformed_elements: Some(malformed),
+            ..CLEAN_OBSERVE
+        };
+        if let Ok(cap) = capture_with(fake, true).await {
+            assert_eq!(
+                cap.screenshot_png, None,
+                "{malformed:?}: screenshot must be withheld"
+            );
+        }
     }
 
     let refused = capture_with(

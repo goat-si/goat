@@ -669,6 +669,17 @@ pub(crate) fn observe_capture_from_receipt(
         |detail: &Value, key: &str| detail.get(key).and_then(Value::as_bool) == Some(false);
     let explicitly_clear =
         flag_false(&detail, "secureScreenDetected") && flag_false(&detail, "privacyCurtainActive");
+    // Judge the raw element list before redaction rewrites anything: pixels need an array whose
+    // every entry is a well-formed element, none of them secure.
+    let elements_clear = detail
+        .get("elements")
+        .and_then(Value::as_array)
+        .is_some_and(|items| {
+            items.iter().all(|item| {
+                serde_json::from_value::<crate::protocol::ObservedElement>(item.clone())
+                    .is_ok_and(|el| !el.is_secure)
+            })
+        });
     crate::protocol::redact_secure_element_values(&mut detail);
     let lock_state = match detail.get("locked").and_then(Value::as_bool) {
         Some(true) => LockStateReport::Locked,
@@ -682,8 +693,8 @@ pub(crate) fn observe_capture_from_receipt(
     let screenshot_png = if include_screenshot
         && lock_state == LockStateReport::Unlocked
         && explicitly_clear
+        && elements_clear
         && !observation.secure_screen_detected
-        && !observation.elements.iter().any(|el| el.is_secure)
     {
         screenshot_b64
             .as_ref()

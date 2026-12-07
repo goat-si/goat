@@ -502,15 +502,26 @@ impl ControlLockTable {
 // ---------------------------------------------------------------------------
 
 /// Shared Privacy Curtain Gate blocking outbound frames and mutations globally or per device.
+///
+/// Every transition (global, observation or hold; raise or clear) runs under one transition
+/// lock and bumps `security_epoch` inside it, and [`PrivacyCurtainGate::snapshot`] reads state
+/// and epoch under the same lock. Two snapshots with the same epoch therefore prove that no
+/// transition happened in between, even one that raised and cleared again (ABA).
 #[derive(Debug, Default)]
 pub struct PrivacyCurtainGate {
     global: AtomicBool,
     observation_devices: Mutex<BTreeSet<String>>,
     manual_holds: Mutex<BTreeMap<String, usize>>,
-    /// Bumped on every curtain transition (global, observation or hold, raise or clear), so a
-    /// caller that read it before an await can tell that the curtain moved meanwhile, even if a
-    /// raise was cleared again (ABA).
     security_epoch: AtomicU64,
+    transitions: Mutex<()>,
+}
+
+/// Curtain state and transition epoch for one device, read atomically with respect to every
+/// transition (see [`PrivacyCurtainGate::snapshot`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CurtainSnapshot {
+    pub active: bool,
+    pub epoch: u64,
 }
 
 /// Ref-counted RAII hold keeping a device's privacy curtain active until dropped.
@@ -522,6 +533,7 @@ pub struct PrivacyCurtainHold {
 
 impl Drop for PrivacyCurtainHold {
     fn drop(&mut self) {
+        let _transition = self.gate.lock_transitions();
         let mut holds = self
             .gate
             .manual_holds
@@ -543,14 +555,33 @@ impl PrivacyCurtainGate {
         Self::default()
     }
 
+    /// Serializes transitions and snapshots (lock order: `transitions`, then the state locks).
+    pub(crate) fn lock_transitions(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.transitions.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn set_global_curtain(&self, active: bool) {
+        let _transition = self.lock_transitions();
         self.global.store(active, Ordering::SeqCst);
         self.security_epoch.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Monotonic counter of curtain transitions; see the field docs.
+    /// Monotonic counter of curtain transitions. Compare epochs from [`Self::snapshot`]; a bare
+    /// read here is not atomic with the curtain state.
     pub fn security_epoch(&self) -> u64 {
         self.security_epoch.load(Ordering::SeqCst)
+    }
+
+    /// Reads whether the curtain is active for `device_id` together with the transition epoch,
+    /// atomically with respect to every transition. A caller that releases pixels captured
+    /// between two snapshots must require both to be inactive with equal epochs; the second
+    /// snapshot is the linearization point of that release.
+    pub fn snapshot(&self, device_id: &str) -> CurtainSnapshot {
+        let _transition = self.lock_transitions();
+        CurtainSnapshot {
+            active: self.is_active(device_id),
+            epoch: self.security_epoch.load(Ordering::SeqCst),
+        }
     }
 
     pub fn is_global_curtain(&self) -> bool {
@@ -558,6 +589,7 @@ impl PrivacyCurtainGate {
     }
 
     pub fn set_observation_curtain(&self, device_id: &str, active: bool) {
+        let _transition = self.lock_transitions();
         let mut devices = self
             .observation_devices
             .lock()
@@ -567,6 +599,7 @@ impl PrivacyCurtainGate {
         } else {
             devices.remove(device_id);
         }
+        drop(devices);
         self.security_epoch.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -575,9 +608,11 @@ impl PrivacyCurtainGate {
     }
 
     pub fn acquire_device_hold(self: &Arc<Self>, device_id: &str) -> PrivacyCurtainHold {
+        let _transition = self.lock_transitions();
         let mut holds = self.manual_holds.lock().unwrap_or_else(|e| e.into_inner());
         let count = holds.entry(device_id.to_owned()).or_insert(0);
         *count = count.saturating_add(1);
+        drop(holds);
         self.security_epoch.fetch_add(1, Ordering::SeqCst);
         PrivacyCurtainHold {
             gate: Arc::clone(self),
