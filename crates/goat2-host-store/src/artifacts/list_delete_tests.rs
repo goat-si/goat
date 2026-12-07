@@ -393,7 +393,7 @@ fn a_delete_waits_for_an_in_flight_storage_write_and_leaves_no_file() {
                     &id,
                     &version_id,
                     || true,
-                    |kv| {
+                    |kv, _| {
                         entered_tx.send(()).unwrap();
                         release_rx.recv().unwrap();
                         kv.set(&id, "k", "v")
@@ -420,9 +420,21 @@ fn a_delete_waits_for_an_in_flight_storage_write_and_leaves_no_file() {
             deleted.store(true, Ordering::SeqCst);
         })
     };
-    // The delete cannot finish while the write holds the gate.
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    assert!(!deleted.load(Ordering::SeqCst));
+    // The delete is queued on the gate (proved, not assumed) and cannot finish while the write
+    // holds it.
+    let queued = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while store.inner.kv_gate_waiters.load(Ordering::SeqCst) == 0 {
+        assert!(
+            std::time::Instant::now() < queued,
+            "the delete never asked for the gate"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(
+        !deleted.load(Ordering::SeqCst),
+        "the delete waited for the write"
+    );
     release_tx.send(()).unwrap();
     writer.join().unwrap();
     deleter.join().unwrap();
@@ -430,9 +442,75 @@ fn a_delete_waits_for_an_in_flight_storage_write_and_leaves_no_file() {
     // A later call is refused before it touches anything.
     assert_eq!(
         store
-            .with_kv(&id, &version_id, || true, |kv| kv.set(&id, "k", "v"))
+            .with_kv(&id, &version_id, || true, |kv, _| kv.set(&id, "k", "v"))
             .unwrap_err(),
         KvRefusal::NotFound
     );
     assert!(!file.exists());
+}
+
+/// P1-C review r2: an update that prunes the version a frame shows waits for that frame's storage
+/// call in flight; after it, the frame's calls are stale.
+#[test]
+fn an_update_that_prunes_a_frame_s_version_waits_for_its_storage_call() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    cfg.limits.max_rolling_versions = 1;
+    let store = ArtifactStore::open(cfg).unwrap().0;
+    let mut req = create_req("kv", "<p>v1</p>");
+    req.capabilities.storage = true;
+    let written = store.create(req).unwrap();
+    let id = written.artifact.artifact_id.clone();
+    let v1 = written.version.version_id.clone();
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let writer = {
+        let store = store.clone();
+        let id = id.clone();
+        let v1 = v1.clone();
+        std::thread::spawn(move || {
+            store
+                .with_kv(
+                    &id,
+                    &v1,
+                    || true,
+                    |kv, _| {
+                        entered_tx.send(()).unwrap();
+                        release_rx.recv().unwrap();
+                        kv.set(&id, "k", "v")
+                    },
+                )
+                .unwrap()
+                .unwrap();
+        })
+    };
+    entered_rx.recv().unwrap();
+    let updated = Arc::new(AtomicBool::new(false));
+    let updater = {
+        let store = store.clone();
+        let id = id.clone();
+        let updated = updated.clone();
+        std::thread::spawn(move || {
+            store.update(replace(&id, 1, "<p>v2</p>")).unwrap();
+            updated.store(true, Ordering::SeqCst);
+        })
+    };
+    // The update cannot commit (and prune v1) while v1's storage call runs. A negative check:
+    // under any load a correct gate keeps it false.
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(!updated.load(Ordering::SeqCst));
+    release_tx.send(()).unwrap();
+    writer.join().unwrap();
+    updater.join().unwrap();
+    assert!(updated.load(Ordering::SeqCst));
+    assert_eq!(
+        store
+            .with_kv(&id, &v1, || true, |kv, _| kv.set(&id, "k", "w"))
+            .unwrap_err(),
+        KvRefusal::Stale
+    );
+    assert_eq!(store.kv().get(&id, "k").unwrap().as_deref(), Some("v"));
 }

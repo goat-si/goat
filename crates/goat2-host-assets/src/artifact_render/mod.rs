@@ -655,14 +655,23 @@ impl ArtifactRenderService {
         }
         let answered = self
             .store
-            .with_kv(id, &handle.version_id, still_valid, |kv| {
+            .with_kv(id, &handle.version_id, still_valid, |kv, guard| {
                 Ok(match op {
                     "get" => json!({ "value": kv.get(id, key.unwrap_or_default())? }),
+                    // Writes ask again once the KV writer lock is held: a frame replaced or
+                    // closed while this call waited writes nothing.
                     "set" => {
-                        kv.set(id, key.unwrap_or_default(), value_in.unwrap_or_default())?;
+                        kv.set_guarded(
+                            id,
+                            key.unwrap_or_default(),
+                            value_in.unwrap_or_default(),
+                            guard,
+                        )?;
                         json!({ "ok": true })
                     }
-                    "delete" => json!({ "deleted": kv.delete(id, key.unwrap_or_default())? }),
+                    "delete" => json!({
+                        "deleted": kv.delete_guarded(id, key.unwrap_or_default(), guard)?
+                    }),
                     _ => json!({ "keys": kv.keys(id)? }),
                 })
             });
@@ -697,6 +706,8 @@ fn kv_refusal(e: KvError) -> StorageRefusal {
             status: 429,
             code: "rate_limited",
         },
+        // The frame was replaced or closed while the write waited for the KV lock.
+        KvErrorCode::Refused => StorageRefusal::STALE,
         _ => StorageRefusal::INTERNAL,
     }
 }
