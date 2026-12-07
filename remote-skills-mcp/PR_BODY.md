@@ -1,6 +1,6 @@
 ## Summary
 
-Stacked on #4352 (base: `goat2_remote_provider_flows`; retarget to `goat2` once #4352 lands).
+Follows #4352 (provider flows), which landed as 2d0f6db8ae.
 
 Before this PR, Settings > Skills & MCP showed two notices when scoped to another machine: "External MCP servers and their secrets are configured directly on {host}." and "Global skills folder management runs directly on {host}." The page now manages that machine's own MCP servers and global skills from the home window.
 
@@ -18,7 +18,9 @@ Before this PR, Settings > Skills & MCP showed two notices when scoped to anothe
   - `remoteGlobalSkills.ts` reads that machine's skills apart from this machine's composer skills feed. A generation counter makes sure only the newest answer is shown.
   - The two notices and their i18n keys are removed. The settings scope test fixtures moved to `settingsScope.test-utils.ts` to stay within the 1000-line limit.
 
-Screenshot: `goat2_remote_provider_flows_evidence`, `remote-skills-mcp/5-skills-mcp-on-mac-b.png` (Skills & MCP scoped to Mac B, listing Mac B's MCP server and skill).
+Screenshot (Skills & MCP scoped to Mac B, listing Mac B's MCP server and skill):
+
+![Skills & MCP on Mac B](https://raw.githubusercontent.com/goat-si/goat/b259ebb7d858d7f22be3a14aeb74d3e5d429c8db/remote-skills-mcp/5-skills-mcp-on-mac-b.png)
 
 ## Verification
 
