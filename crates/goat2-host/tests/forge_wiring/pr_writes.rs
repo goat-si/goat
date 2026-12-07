@@ -40,7 +40,7 @@ impl ScopedForgeBackend for WriteBackend {
         let value = match method {
             "pr.routing_identity" => json!({"viewer":"octocat","accountId":"42"}),
             "pr.capabilities" => {
-                json!({"capabilities":{"diff":true,"comment":self.permission,"actions":["close"],"mergeMethods":[],"search":false,"reactions":true,"labels":true,"edit":{"changeRequest":true,"comment":true},"review":{"inlineComment":true,"reply":true,"resolve":true,"verdicts":["comment"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close"],"comment":self.permission,"resolve":true,"verdicts":["comment"],"requestReviewers":true,"labels":true,"editChangeRequest":true},"accountId":"42","autoMergeEnabled":false,"autoMergeMethod":"squash","workflowApprovalsRequired":0})
+                json!({"capabilities":{"diff":true,"comment":self.permission,"actions":["close"],"mergeMethods":[],"search":false,"reactions":true,"viewedFiles":"host","labels":true,"edit":{"changeRequest":true,"comment":true},"review":{"inlineComment":true,"reply":true,"resolve":true,"verdicts":["comment"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close"],"comment":self.permission,"resolve":true,"verdicts":["comment"],"requestReviewers":true,"labels":true,"editChangeRequest":true},"accountId":"42","autoMergeEnabled":false,"autoMergeMethod":"squash","workflowApprovalsRequired":0})
             }
             "pr.reviewer_candidates" | "pr.label_candidates" => {
                 json!({"candidates":[],"truncated":false})
@@ -116,6 +116,25 @@ async fn setup(
     )
     .await;
     (repo, data, work, backend, host, ws, server)
+}
+
+#[tokio::test]
+async fn viewed_file_write_is_dispatched_once_for_a_reader() {
+    let (_repo, _data, work, backend, host, mut ws, server) = setup(false).await;
+    let thread = start_thread(&host, &work).await;
+    let frame = json!({"type":"pull_request_set_file_viewed","reqId":"viewed","clientRequestId":"viewed","cwd":work,"threadId":thread,"pullRequest":{"host":"github.com","repository":"owner/repo","number":1},"input":{"path":"src/a.ts","viewed":true}});
+    send_json(&mut ws, frame.clone()).await;
+    let reply = recv_until(&mut ws, |v| v["reqId"] == "viewed").await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    send_json(&mut ws, frame).await;
+    let replay = recv_until(&mut ws, |v| v["reqId"] == "viewed").await;
+    assert_eq!(replay["ok"], true, "{replay}");
+    assert_eq!(
+        backend.calls.lock().unwrap().as_slice(),
+        ["pr.set_file_viewed"]
+    );
+    host.shutdown().await;
+    server.abort();
 }
 
 #[tokio::test]

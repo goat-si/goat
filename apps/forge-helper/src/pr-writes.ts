@@ -30,6 +30,7 @@ const fields = {
   "pr.reply_thread": ["threadId", "body"],
   "pr.set_thread_resolution": ["threadId", "resolved"],
   "pr.set_reaction": ["subjectId", "content", "reacted"],
+  "pr.set_file_viewed": ["path", "viewed"],
   "pr.reviewer_candidates": ["query"],
   "pr.request_reviewers": ["reviewers", "requested"],
   "pr.label_candidates": [],
@@ -126,6 +127,7 @@ export function parseWriteRequest(method: WriteMethod, value: unknown) {
     case "pr.reply_thread": valid = nonempty(input.threadId) && comment(input.body); break;
     case "pr.set_thread_resolution": valid = nonempty(input.threadId) && bool(input.resolved); break;
     case "pr.set_reaction": valid = optional(input, "subjectId", nonempty) && oneOf(input.content, ["thumbs-up", "thumbs-down", "laugh", "hooray", "confused", "heart", "rocket", "eyes"]) && bool(input.reacted); break;
+    case "pr.set_file_viewed": valid = text(input.path, 4096) && input.path.length > 0 && bool(input.viewed); break;
     case "pr.reviewer_candidates": valid = optional(input, "query", (v) => nonempty(v, 100)); break;
     case "pr.request_reviewers": valid = Array.isArray(input.reviewers) && input.reviewers.length >= 1 && input.reviewers.length <= 25 && input.reviewers.every((v) => isObject(v) && hasOnlyKeys(v, ["id", "kind"]) && nonempty(v.id) && oneOf(v.kind, ["user", "team"])) && bool(input.requested); break;
     case "pr.set_labels": valid = Array.isArray(input.labels) && input.labels.length >= 1 && input.labels.length <= 25 && input.labels.every((v) => nonempty(v)) && bool(input.applied); break;

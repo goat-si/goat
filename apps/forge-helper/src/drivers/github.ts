@@ -250,6 +250,14 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
         case "pr.reply_thread": await invoke(pr.replyToThread(args as Parameters<typeof pr.replyToThread>[0])); break;
         case "pr.set_thread_resolution": await invoke(pr.setThreadResolution(args as Parameters<typeof pr.setThreadResolution>[0])); break;
         case "pr.set_reaction": await invoke(pr.setReaction(args as Parameters<typeof pr.setReaction>[0])); break;
+        case "pr.set_file_viewed": {
+          if (!pr.getFilesViewed || !pr.setFilesViewed || typeof input.path !== "string" || typeof input.viewed !== "boolean") throw new WritePreconditionError();
+          let files;
+          try { files = await read(pr.getFilesViewed(key), key, credential, signal); } catch { throw new WritePreconditionError(); }
+          if (!files.files.some((file) => file.path === input.path)) throw new WritePreconditionError();
+          await invoke(pr.setFilesViewed({ ...key, files: [{ path: input.path, viewed: input.viewed }] }));
+          break;
+        }
         case "pr.reviewer_candidates": return await invoke(pr.listReviewerCandidates(args as Parameters<typeof pr.listReviewerCandidates>[0]));
         case "pr.request_reviewers": await invoke(pr.setReviewerRequest(args as Parameters<typeof pr.setReviewerRequest>[0])); break;
         case "pr.label_candidates": if (!pr.listLabelCandidates) throw new ForgeError("unavailable"); return await invoke(pr.listLabelCandidates(args as Parameters<NonNullable<typeof pr.listLabelCandidates>>[0]));
