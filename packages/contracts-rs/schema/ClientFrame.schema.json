@@ -2314,7 +2314,9 @@
       "description": "v1 `packages/contracts/src/pullRequest.ts:873`: comment-update kinds exclude reviews.",
       "enum": [
         "issue-comment",
-        "review-comment"
+        "review-comment",
+        "delete-issue-comment",
+        "delete-review-comment"
       ],
       "type": "string"
     },

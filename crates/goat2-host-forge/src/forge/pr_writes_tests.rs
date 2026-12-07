@@ -373,6 +373,21 @@ fn every_non_action_write_requires_its_provider_and_viewer_flags() {
     }
 }
 
+#[test]
+fn delete_comment_requires_capability_and_fresh_viewer_permission() {
+    let capability = json!({"diff":true,"comment":true,"actions":[],"mergeMethods":[],"search":false,"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}});
+    let permission =
+        json!({"actions":[],"comment":true,"resolve":false,"verdicts":[],"requestReviewers":false});
+    let mut caps: PullRequestCapabilities = serde_json::from_value(capability).unwrap();
+    let mut viewer: PullRequestViewerPermissions = serde_json::from_value(permission).unwrap();
+    let input = json!({"commentId":"c","kind":"delete-issue-comment","body":""});
+    assert!(authorize("pr.update_comment", &input, &caps, &viewer, None).is_err());
+    caps.delete_comment = Some(true);
+    assert!(authorize("pr.update_comment", &input, &caps, &viewer, None).is_ok());
+    viewer.comment = false;
+    assert!(authorize("pr.update_comment", &input, &caps, &viewer, None).is_err());
+}
+
 struct FakeWrites(AtomicUsize);
 impl ScopedForgeBackend for FakeWrites {
     fn dispatch(
@@ -1026,7 +1041,7 @@ impl ScopedForgeBackend for AllWrites {
         _: DispatchFence,
     ) -> Result<BoxFuture<'static, Result<Value, ForgeBackendError>>, ForgeBackendError> {
         if method == "pr.capabilities" {
-            return Ok(async { Ok(json!({"capabilities":{"diff":true,"comment":true,"actions":["close"],"mergeMethods":[],"search":false,"reactions":true,"labels":true,"edit":{"changeRequest":true,"comment":true,"maintainerEdits":true},"review":{"inlineComment":true,"rangeComment":true,"reply":true,"resolve":true,"verdicts":["approve"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close"],"comment":true,"resolve":true,"verdicts":["approve"],"requestReviewers":true,"labels":true,"editChangeRequest":true,"maintainerEdits":true},"accountId":"42","autoMergeEnabled":false,"autoMergeMethod":"squash","workflowApprovalsRequired":0})) }.boxed());
+            return Ok(async { Ok(json!({"capabilities":{"diff":true,"comment":true,"deleteComment":true,"actions":["close"],"mergeMethods":[],"search":false,"reactions":true,"labels":true,"edit":{"changeRequest":true,"comment":true,"maintainerEdits":true},"review":{"inlineComment":true,"rangeComment":true,"reply":true,"resolve":true,"verdicts":["approve"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close"],"comment":true,"resolve":true,"verdicts":["approve"],"requestReviewers":true,"labels":true,"editChangeRequest":true,"maintainerEdits":true},"accountId":"42","autoMergeEnabled":false,"autoMergeMethod":"squash","workflowApprovalsRequired":0})) }.boxed());
         }
         if method == "pr.routing_identity" {
             return Ok(async { Ok(json!({"accountId":"42","viewer":"fixture"})) }.boxed());
@@ -1102,6 +1117,13 @@ async fn each_host_write_method_dispatches_the_matching_operation() {
     )
     .await
     .unwrap();
+    host.pull_request_update_comment(
+        cwd.clone(),
+        pr.clone(),
+        json!({"commentId":"c","kind":"delete-issue-comment","body":""}),
+    )
+    .await
+    .unwrap();
     host.pull_request_submit_review(
         cwd.clone(),
         pr.clone(),
@@ -1152,6 +1174,7 @@ async fn each_host_write_method_dispatches_the_matching_operation() {
             "pr.run_action",
             "pr.update",
             "pr.comment",
+            "pr.update_comment",
             "pr.update_comment",
             "pr.submit_review",
             "pr.reply_thread",

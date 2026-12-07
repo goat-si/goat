@@ -604,12 +604,12 @@ export class FakeHost implements Transport {
       ...(this.world.forgePullRequests
         ? {
             forge: true,
-            ...(this.world.forgePullRequests.timelines || this.world.forgePullRequests.labels
+            ...(this.world.forgePullRequests.timelines || this.world.forgePullRequests.labels || this.world.forgePullRequests.viewedFiles
               ? {
                   pullRequestMethods: [
                     "pull_request_capabilities", "pull_request_workflow_runs", "pull_request_run_action",
-                    ...(this.world.forgePullRequests.timelines ? ["pull_request_timeline"] : []),
-                    ...(this.world.forgePullRequests.viewedFiles ? ["pull_request_capabilities", "pull_request_viewed_files", "pull_request_set_file_viewed", "pull_request_diff"] : []),
+                    ...(this.world.forgePullRequests.timelines ? ["pull_request_timeline", "pull_request_update_comment"] : []),
+                    ...(this.world.forgePullRequests.viewedFiles ? ["pull_request_viewed_files", "pull_request_set_file_viewed", "pull_request_diff"] : []),
                     ...(this.world.forgePullRequests.labels ? ["pull_request_label_candidates"] : []),
                   ],
                 }
@@ -2156,6 +2156,27 @@ export class FakeHost implements Transport {
         if (!timeline) return this.fail("not_available", "Forge and Git actions are not available in this demo.");
         return this.ok({ pullRequestTimeline: timeline });
       }
+      case "forge_providers":
+        if (this.world.forgePullRequests) return this.ok({ forgeProviders: [] });
+        return this.fail("not_available", "Forge and Git actions are not available in this demo.");
+      case "pull_request_capabilities": {
+        const scene = this.world.forgePullRequests;
+        if (!scene) return this.fail("not_available", "Capabilities are unavailable in this demo.");
+        const timeline = !!scene.timelines?.[frame.pullRequest.number];
+        const viewed = !!scene.viewedFiles?.[frame.pullRequest.number];
+        return this.ok({ pullRequestCapabilities: { capabilities: { diff: !!scene.diffs?.[frame.pullRequest.number] || viewed, comment: timeline, ...(timeline ? { deleteComment: true } : {}), actions: ["cancel-workflow-run"], mergeMethods: [], search: false, ...(viewed ? { viewedFiles: "host" as const } : {}), workflowRuns: true, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: ["cancel-workflow-run"], comment: timeline, resolve: false, verdicts: [], requestReviewers: false } } });
+      }
+      case "pull_request_update_comment": {
+        const timelines = this.world.forgePullRequests?.timelines;
+        const timeline = timelines?.[frame.pullRequest.number];
+        const { commentId, kind } = frame.input;
+        if (!timelines || !timeline || (kind !== "delete-issue-comment" && kind !== "delete-review-comment")) return this.fail("not_available", "This operation is not available in this demo.");
+        const comment = timeline.comments.find((item) => item.id === commentId && item.canEdit === true && item.kind === (kind === "delete-issue-comment" ? "issue-comment" : "review-comment")) ?? (kind === "delete-review-comment" ? timeline.reviewThreads.flatMap((thread) => thread.comments).find((item) => item.id === commentId && item.canEdit === true) : undefined);
+        if (!comment) return this.fail("not_available", "Comment is not available in this demo.");
+        const reviewThreads = timeline.reviewThreads.map((thread) => ({ ...thread, comments: thread.comments.filter((item) => item.id !== commentId) })).filter((thread) => thread.comments.length > 0);
+        timelines[frame.pullRequest.number] = { ...timeline, reviewThreads, comments: timeline.comments.filter((item) => item.id !== commentId), commentCount: Math.max(0, timeline.commentCount - 1) };
+        return this.ok({});
+      }
       case "pull_request_check_log": {
         if (this.world.forgePullRequests && frame.pullRequest.number === 7704 && frame.checkUrl === "https://github.com/goat-si/goat/actions/runs/91021/job/42") {
           return this.ok({ pullRequestCheckLog: { log: "GitHub returned no log for this job; it concluded failure.\nTest failed\nA snapshot needs updating.\nsrc/PullsScreen.test.tsx:42 failure: Snapshot does not match", detail: null } });
@@ -2187,10 +2208,6 @@ export class FakeHost implements Transport {
         if (!diff) return this.fail("not_available", "Diff is unavailable in this demo.");
         return this.ok({ pullRequestDiff: diff });
       }
-      case "pull_request_capabilities": {
-        if (!this.world.forgePullRequests) return this.fail("not_available", "Capabilities are unavailable in this demo.");
-        return this.ok({ pullRequestCapabilities: { capabilities: { diff: !!this.world.forgePullRequests.diffs?.[frame.pullRequest.number], comment: false, actions: ["cancel-workflow-run"], mergeMethods: [], search: false, ...(this.world.forgePullRequests.viewedFiles?.[frame.pullRequest.number] ? { viewedFiles: "host" as const } : {}), workflowRuns: true, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: ["cancel-workflow-run"], comment: false, resolve: false, verdicts: [], requestReviewers: false } } });
-      }
       case "forge_github_app":
         return this.ok({
           forgeGithubApp: {
@@ -2199,13 +2216,9 @@ export class FakeHost implements Transport {
             hosts: [],
           },
         });
-      case "forge_providers":
-        if (this.world.forgePullRequests) return this.ok({ forgeProviders: [] });
-        return this.fail("not_available", "Forge and Git actions are not available in this demo.");
       case "thread_pull_request":
       case "pull_request_update":
       case "pull_request_comment":
-      case "pull_request_update_comment":
       case "pull_request_submit_review":
       case "pull_request_reply_thread":
       case "pull_request_set_thread_resolution":

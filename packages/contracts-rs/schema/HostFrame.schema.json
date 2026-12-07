@@ -14937,6 +14937,9 @@
         "deleteBranch": {
           "type": "boolean"
         },
+        "deleteComment": {
+          "type": "boolean"
+        },
         "diff": {
           "type": "boolean"
         },
