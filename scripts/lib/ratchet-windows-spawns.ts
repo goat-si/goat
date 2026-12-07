@@ -20,9 +20,9 @@ function maskUnixRustItems(text: string, code: string): string {
   const out = code.split("");
   const attrs = /#(!?)\s*\[\s*cfg\s*\(([^\]]*)\)\s*\]/gu;
   for (const m of text.matchAll(attrs)) {
-    if (!unixOnlyCfg(m[2]) || code.slice(m.index!, m.index! + 1) !== "#") continue;
+    if (!unixOnlyCfg(m[2]) || code.slice((m.index ?? 0), (m.index ?? 0) + 1) !== "#") continue;
     if (m[1]) return code.replace(/[^\n]/gu, " ");
-    const after = m.index! + m[0].length;
+    const after = (m.index ?? 0) + m[0].length;
     const next = /^(?:\s|#\s*\[[^\]]*\])*\s*(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const)\s+)*(?:mod|fn|impl)\b/u.exec(code.slice(after));
     if (!next) continue;
     const open = code.indexOf("{", after + next[0].length);
@@ -31,7 +31,7 @@ function maskUnixRustItems(text: string, code: string): string {
     let end = open + 1, depth = 1;
     while (end < code.length && depth) { if (code[end] === "{") depth++; else if (code[end] === "}") depth--; end++; }
     if (depth) continue;
-    for (let i = m.index!; i < end; i++) if (out[i] !== "\n") out[i] = " ";
+    for (let i = (m.index ?? 0); i < end; i++) if (out[i] !== "\n") out[i] = " ";
   }
   return out.join("");
 }
@@ -39,7 +39,7 @@ function maskUnixRustItems(text: string, code: string): string {
 function functionRanges(code: string, pattern: RegExp): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
   for (const match of code.matchAll(pattern)) {
-    const start = match.index!;
+    const start = (match.index ?? 0);
     const open = code.indexOf("{", start + match[0].length);
     if (open < 0) continue;
     const semi = code.indexOf(";", start + match[0].length);
@@ -61,16 +61,16 @@ export function windowsSpawnFindings(file: string, text: string): RatchetFinding
     if (!/\bCommand\s*::\s*new\s*\(/u.test(code)) return findings;
     const ranges = functionRanges(code, /\bfn\s+\w+/gu);
     for (const m of code.matchAll(/\bCommand\s*::\s*new\s*\(/gu)) {
-      const range = ranges.filter(([a, b]) => a < m.index! && m.index! < b).sort((a, b) => b[0] - a[0])[0];
+      const range = ranges.filter(([a, b]) => a < (m.index ?? 0) && (m.index ?? 0) < b).sort((a, b) => b[0] - a[0])[0];
       const body = range ? code.slice(...range) : "";
-      if (!/\bno_console_window\s*\(|\bcreation_flags\s*\(\s*(?:CREATE_NO_WINDOW|0x08000000|0x0800_0000)\b/u.test(body)) add(m.index!, "Command::new without console hiding in function");
+      if (!/\bno_console_window\s*\(|\bcreation_flags\s*\(\s*(?:CREATE_NO_WINDOW|0x08000000|0x0800_0000)\b/u.test(body)) add((m.index ?? 0), "Command::new without console hiding in function");
     }
   } else if (/^pen\/.*\.go$/u.test(file) && !/_test\.go$/u.test(file) && !/_(?:darwin|linux|unix|freebsd|openbsd|netbsd|solaris|aix)\.go$/u.test(file) && !/^\s*\/\/go:build\s+(?:!windows|(?:!?windows\s*&&\s*)?(?:darwin|linux|unix))\b(?![^\n]*\|\|)/mu.test(text)) {
     const code = text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\])*"|`[^`]*`|'(?:\\.|[^'\\])*'/gu, m => m.replace(/[^\n]/gu, " "));
     const ranges = functionRanges(code, /\bfunc(?:\s+(?:\([^)]*\)\s*)?\w+|\s*\()/gu);
     for (const m of code.matchAll(/\bexec\s*\.\s*Command(?:Context)?\s*\(/gu)) {
-      const range = ranges.filter(([a, b]) => a < m.index! && m.index! < b).sort((a, b) => b[0] - a[0])[0];
-      if (!range || !/\bhideWindow\s*\(/u.test(code.slice(...range))) add(m.index!, "exec.Command without hideWindow in function");
+      const range = ranges.filter(([a, b]) => a < (m.index ?? 0) && (m.index ?? 0) < b).sort((a, b) => b[0] - a[0])[0];
+      if (!range || !/\bhideWindow\s*\(/u.test(code.slice(...range))) add((m.index ?? 0), "exec.Command without hideWindow in function");
     }
   } else if (/^apps\/.*\.[cm]?[jt]sx?$/u.test(file) && !isTestCode(file) && !/\/(?:node_modules|dist|build|generated|v1|test-fixtures)\//u.test(file)) {
     const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
