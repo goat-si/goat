@@ -298,6 +298,9 @@ import { readPullRequestListPreferences } from "~/components/pullRequest/pullReq
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { threadRecentUse } from "@goat/shared/paletteSearch";
 
+/** GOAT 2 (lane RP): a palette view that only says, in place (role="alert"), why its action cannot run. */
+type NoticePaletteView = CommandPaletteView & { readonly notice?: string };
+
 export function CommandPalette({ children }: { children: ReactNode }) {
   const [templateHost, setTemplateHost] = useState<EnvironmentId | null>(null);
   const navigate = useNavigate();
@@ -566,6 +569,8 @@ function OpenCommandPaletteDialog(props: {
   const { changeThemeItem, changeAppearanceItem, changeStyleItem, themeEditorItem } =
     useCommandPaletteThemeItems();
   const currentView = viewStack.at(-1)?.view ?? null;
+  // GOAT 2 (lane RP): a view that only explains, in place, why its action cannot run.
+  const paletteNotice = (currentView as NoticePaletteView | null)?.notice ?? null;
   const threadSearchQuery = currentView === null && !isActionsOnly ? deferredQuery : "";
   const [browseGeneration, setBrowseGeneration] = useState(0);
   const [browseNavigation] = useState(createBrowseNavigationCoordinator);
@@ -1181,11 +1186,12 @@ function OpenCommandPaletteDialog(props: {
     // can take it from here, say so in place; never fall back to this machine's sources.
     const remoteTarget = addProjectTargetMachine();
     if (remoteTarget !== null) {
-      pushPaletteView({
+      const noticeView: NoticePaletteView = {
         addonIcon: <FolderPlusIcon className={ADDON_ICON_CLASS} />,
         groups: [],
         notice: remoteAddProjectRefusal(remoteTarget),
-      });
+      };
+      pushPaletteView(noticeView);
       return;
     }
     if (addProjectEnvironmentOptions.length === 0) {
@@ -3001,9 +3007,9 @@ function OpenCommandPaletteDialog(props: {
         environmentLabel={newProjectEnvironmentLabel}
         cloneFlow={addProjectCloneFlow}
       />
-      {currentView?.notice ? (
+      {paletteNotice ? (
         <div role="alert" data-palette-notice="" className="px-4 py-3 text-sm text-muted-foreground">
-          {currentView.notice}
+          {paletteNotice}
         </div>
       ) : browseAccessError ? (
         <div role="alert" className="px-4 py-3 text-sm text-muted-foreground">
@@ -3025,7 +3031,7 @@ function OpenCommandPaletteDialog(props: {
           isActionsOnly={isActionsOnly}
           keybindings={keybindings}
           onExecuteItem={executeItem}
-          {...(currentView?.notice
+          {...(paletteNotice
             ? { emptyStateMessage: "" }
             : addProjectCloneFlow?.step === "repository"
             ? {
