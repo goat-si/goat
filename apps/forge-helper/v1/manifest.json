@@ -3541,14 +3541,14 @@
       "upstreamSha256": "5e8e47c9415666ef05d6e95734acbe341feb36ca4efafd3fbd646a48153f643d",
       "target": "apps/web/src/v1/packages/contracts/src/ipc.ts",
       "targetSha256": "4c712f2cb449e963e332131fc0c706fd6f41575451db4385421ef424d20fb901",
-      "adaptation": "Web lift adaptation recorded in scripts/v1-lift.d/contracts.txt (browser spaces, perf and C-BR lanes): additive browser guest fields (downloading, unresponsive, slowLoading) and idle tab close / human takeover bridge methods. The forge helper reaches this file only through the @goat/contracts barrel and uses none of these symbols."
+      "adaptation": "Web lift adaptation recorded in scripts/v1-lift.d/contracts.txt (browser spaces, perf and C-BR lanes): optional browser guest fields (downloading, unresponsive, slowLoading) and idle tab close / human takeover bridge methods. All are TypeScript interface members, erased at runtime; the forge helper reaches this file only through the @goat/contracts barrel."
     },
     {
       "upstream": "packages/contracts/src/keybindings.ts",
       "upstreamSha256": "d6af2e5574c5bc654553c3b8b022c896d67c3cdac7f194834dba545d1aade9cc",
       "target": "apps/web/src/v1/packages/contracts/src/keybindings.ts",
       "targetSha256": "24419e2b2a781e47684d388d5c31544046fb1737feb4696a07b6de6e364880c3",
-      "adaptation": "Web lift adaptation recorded in scripts/v1-lift.d/contracts.txt: two GOAT 2 shortcut commands (inbox.open, workspace.nextNeedsAnswer). The forge helper reaches this file only through the @goat/contracts barrel and uses none of these symbols."
+      "adaptation": "Web lift adaptation recorded in scripts/v1-lift.d/contracts.txt: two GOAT 2 shortcut commands (inbox.open, workspace.nextNeedsAnswer) added to KeybindingCommand. Through the @goat/contracts barrel, server.ts builds the keybinding upsert schemas from KeybindingCommand at module load; no forge helper code decodes or sends them."
     },
     {
       "upstream": "packages/contracts/src/legacyT3Names.ts",
@@ -4048,7 +4048,7 @@
       "upstreamSha256": "caffce84e3cf697c785be534ea74b16cf29a631d3e3a0a8b0bea86a82b8c9d00",
       "target": "apps/web/src/v1/packages/contracts/src/project.ts",
       "targetSha256": "85e10ca449ddb69f2f5d3d296c5f771ce1bad710e0d8e891c836cd46f60a948e",
-      "adaptation": "Web lift adaptation recorded in scripts/v1-lift.d/contracts.txt (DF3 P0): ProjectWriteFileInput requires threadId and carries an optional machine. The forge helper reaches this file only through the @goat/contracts barrel and does not use ProjectWriteFileInput."
+      "adaptation": "Web lift adaptation recorded in scripts/v1-lift.d/contracts.txt (DF3 P0): ProjectWriteFileInput requires threadId and carries an optional machine. Through the @goat/contracts barrel, rpc.ts builds the projects.writeFile RPC from it at module load; no forge helper code sends or decodes that RPC."
     },
     {
       "upstream": "packages/contracts/src/projectClone.ts",

@@ -28,10 +28,20 @@ Introducing commits (observed: blob hash per commit with `git log` on each path)
 Inferred from reading the workflows and gates: no CI job, `scripts/lane-merge.sh` or `scripts/train-precheck.sh`
 runs the forge helper's `check:v1`, so web lanes that adapt a contract file or add a web alias never see it.
 
-The three adaptations are additive (browser guest fields and idle tab close bridge methods; two shortcut commands;
-`ProjectWriteFileInput.threadId` and optional `machine`). The forge helper reaches these files only through the
-`@goat/contracts` barrel and uses none of the changed symbols (observed: `rg` over `apps/forge-helper/src` and
-`apps/forge-helper/v1`).
+What the three adaptations change, and how the forge helper reaches them (observed: `diff` against GOAT 1 at
+`25cd07b7ba54`, `rg` over `apps/forge-helper/src` and `apps/forge-helper/v1`). The forge helper imports only error
+classes, provider kinds and types from the `@goat/contracts` barrel, but loading the barrel loads every contract module:
+- `ipc.ts`: optional browser guest fields and idle tab close / human takeover bridge methods, all TypeScript
+  interface members, erased at runtime.
+- `project.ts`: `ProjectWriteFileInput` requires `threadId` and carries an optional `machine`. `rpc.ts` builds the
+  `projects.writeFile` RPC from it at module load; no forge helper code sends or decodes that RPC.
+- `keybindings.ts`: `KeybindingCommand` gains `inbox.open` and `workspace.nextNeedsAnswer`. `server.ts` builds the
+  keybinding upsert schemas from it at module load; no forge helper code decodes or sends them.
+
+Light check round 1 (codex gpt-6.1-terra xhigh, on `492fb89d8a`): REQUEST_CHANGES because the first notes said the
+forge helper uses none of the changed symbols, which missed the module-load use through `rpc.ts` and `server.ts`.
+Hashes, adaptation contents and the introducing commits were confirmed. The notes above and in the manifest now state the
+module-load reach.
 
 ## Decisions
 - Record the three web adaptations in the forge manifest (`targetSha256` plus an `adaptation` note pointing at the
