@@ -158,6 +158,7 @@ impl ForgeBackend for MockForgeBackend {
             PrReadParams::CheckoutInfo => ForgeRead::CheckoutInfo(goat2_host::forge::checkout_info::CheckoutInfo { number: request.number, title: "Test PR".into(), url: format!("https://github.com/{}/pull/{}", request.repository, request.number), base_branch: "main".into(), head_branch: "feature".into(), head_sha: None, head_repository_name_with_owner: None, is_cross_repository: false, head_ref: format!("refs/pull/{}/head", request.number), head_repository_clone_url: None }),
             PrReadParams::CheckLog { .. } => ForgeRead::CheckLog(goat2_contracts::PullRequestCheckLog { log: Some("fixture log".into()), detail: None }),
             PrReadParams::Timeline => ForgeRead::Timeline(serde_json::from_value(json!({"comments":[],"commentCount":0,"commentsTruncated":false,"reviewThreads":[],"commits":[]})).unwrap()),
+            PrReadParams::ViewedFiles => ForgeRead::ViewedFiles(serde_json::from_value(json!({"files":[{"path":"a","state":"dismissed"}],"truncated":true})).unwrap()),
             PrReadParams::Diff { .. } => ForgeRead::Diff(goat2_contracts::PullRequestDiffResult { patch: "test patch".into(), truncated: false, next_cursor: None, omitted_file_stats: None, revision: None, withheld_files_readable: None }),
             PrReadParams::Contents { .. } => ForgeRead::DiffFileContents(goat2_contracts::PullRequestDiffFileContentsResult { old_contents: "old".into(), new_contents: "new".into() }),
         })
@@ -2614,6 +2615,7 @@ async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
     for (kind, field) in [
         ("pull_request_check_log", "pullRequestCheckLog"),
         ("pull_request_timeline", "pullRequestTimeline"),
+        ("pull_request_viewed_files", "pullRequestViewedFiles"),
         ("pull_request_diff", "pullRequestDiff"),
         (
             "pull_request_diff_file_contents",
@@ -2634,6 +2636,10 @@ async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
         let response = recv_until(&mut ws, |v| v["reqId"] == kind).await;
         assert_eq!(response["ok"], true, "{response}");
         assert!(response["value"].get(field).is_some(), "{response}");
+        if kind == "pull_request_viewed_files" {
+            assert_eq!(response["value"][field]["files"][0]["state"], "dismissed");
+            assert_eq!(response["value"][field]["truncated"], true);
+        }
         frame["reqId"] = format!("{kind}-replay").into();
         send_json(&mut ws, frame.clone()).await;
         let replay = recv_until(&mut ws, |v| v["reqId"] == format!("{kind}-replay")).await;
@@ -3609,6 +3615,7 @@ impl ScopedForgeBackend for MockScopedBackend {
                 ForgeOperation::PullRequestActivity
                 | ForgeOperation::PullRequestCheckoutInfo
                 | ForgeOperation::PullRequestTimeline
+                | ForgeOperation::PullRequestViewedFiles
                 | ForgeOperation::PullRequestCheckLog
                 | ForgeOperation::PullRequestDiff
                 | ForgeOperation::PullRequestDiffFileContents => {
@@ -3842,6 +3849,7 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
         "pull_request_label_candidates",
         "pull_request_set_labels",
         "pull_request_timeline",
+        "pull_request_viewed_files",
         "pull_request_diff",
         "pull_request_diff_file_contents",
         "pull_request_linked_threads",
