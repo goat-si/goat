@@ -1,4 +1,7 @@
 {
+  "pullRequestPanel.dismissReview": "撤销审查",
+  "pullRequestPanel.dismissalReason": "撤销原因",
+  "pullRequestPanel.confirmDismissal": "确认撤销",
   "pullRequestPanel.deleteComment": "删除评论",
   "pullRequestPanel.confirmDeleteComment": "确认删除评论",
   "pullRequestPanel.cancelDeleteComment": "取消",

@@ -34,6 +34,8 @@ payload!(PullRequestActionWireInput {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "std::num::NonZeroU32")] #[ts(optional)] stack_number: Option<std::num::NonZeroU32>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "Vec<PullRequestStackHead>")] #[ts(optional)] expected_stack_heads: Option<Vec<PullRequestStackHead>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional_true")] #[schemars(schema_with = "true_schema")] #[ts(optional, type = "true")] reply_with_summary: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] review_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] message: Option<String>,
 });
 payload!(PullRequestUpdateWireInput {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] title: Option<String>,

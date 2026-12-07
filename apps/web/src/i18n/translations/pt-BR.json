@@ -1,4 +1,7 @@
 {
+  "pullRequestPanel.dismissReview": "Dispensar revisão",
+  "pullRequestPanel.dismissalReason": "Motivo da dispensa",
+  "pullRequestPanel.confirmDismissal": "Confirmar dispensa",
   "pullRequestPanel.deleteComment": "Excluir comentário",
   "pullRequestPanel.confirmDeleteComment": "Confirmar exclusão do comentário",
   "pullRequestPanel.cancelDeleteComment": "Cancelar",

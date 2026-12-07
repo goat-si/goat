@@ -1,4 +1,7 @@
 {
+  "pullRequestPanel.dismissReview": "Review zurückweisen",
+  "pullRequestPanel.dismissalReason": "Grund für die Zurückweisung",
+  "pullRequestPanel.confirmDismissal": "Zurückweisung bestätigen",
   "pullRequestPanel.deleteComment": "Kommentar löschen",
   "pullRequestPanel.confirmDeleteComment": "Kommentar endgültig löschen",
   "pullRequestPanel.cancelDeleteComment": "Abbrechen",

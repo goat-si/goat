@@ -1,4 +1,7 @@
 {
+  "pullRequestPanel.dismissReview": "Отклонить ревью",
+  "pullRequestPanel.dismissalReason": "Причина отклонения",
+  "pullRequestPanel.confirmDismissal": "Подтвердить отклонение",
   "pullRequestPanel.deleteComment": "Удалить комментарий",
   "pullRequestPanel.confirmDeleteComment": "Подтвердить удаление комментария",
   "pullRequestPanel.cancelDeleteComment": "Отмена",

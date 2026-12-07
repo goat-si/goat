@@ -14,7 +14,8 @@
             "enable-auto-merge",
             "disable-auto-merge",
             "revert",
-            "approve-workflows"
+            "approve-workflows",
+            "dismiss-review"
           ],
           "type": "string"
         },
@@ -88,6 +89,9 @@
     "mergeMethod": {
       "$ref": "#/$defs/PullRequestMergeMethod"
     },
+    "message": {
+      "type": "string"
+    },
     "number": {
       "format": "uint32",
       "maximum": 4294967295,
@@ -101,6 +105,9 @@
       "const": true
     },
     "repository": {
+      "type": "string"
+    },
+    "reviewId": {
       "type": "string"
     },
     "stackNumber": {

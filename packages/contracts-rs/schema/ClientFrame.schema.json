@@ -2233,7 +2233,8 @@
             "enable-auto-merge",
             "disable-auto-merge",
             "revert",
-            "approve-workflows"
+            "approve-workflows",
+            "dismiss-review"
           ],
           "type": "string"
         },
@@ -2265,8 +2266,14 @@
         "mergeMethod": {
           "$ref": "#/$defs/PullRequestMergeMethod"
         },
+        "message": {
+          "type": "string"
+        },
         "replyWithSummary": {
           "const": true
+        },
+        "reviewId": {
+          "type": "string"
         },
         "stackNumber": {
           "format": "uint32",

@@ -22,7 +22,7 @@ const fields = {
   "pr.capabilities": [],
   "pr.routing_identity": [],
   "pr.merge_hold": [],
-  "pr.run_action": ["action", "headSha", "mergeMethod", "updateMethod", "stackNumber", "expectedStackHeads", "replyWithSummary"],
+  "pr.run_action": ["action", "headSha", "mergeMethod", "updateMethod", "stackNumber", "expectedStackHeads", "replyWithSummary", "reviewId", "message"],
   "pr.update": ["title", "body", "maintainerCanModify"],
   "pr.comment": ["body"],
   "pr.update_comment": ["commentId", "kind", "body"],
@@ -114,11 +114,12 @@ export function parseWriteRequest(method: WriteMethod, value: unknown) {
   let valid = true;
   switch (method) {
     case "pr.run_action":
-      valid = oneOf(input.action, ["merge", "ready", "draft", "close", "reopen", "delete-branch", "update-branch", "enable-auto-merge", "disable-auto-merge", "revert", "approve-workflows", "rerun-failed-checks"]) &&
+      valid = oneOf(input.action, ["merge", "ready", "draft", "close", "reopen", "delete-branch", "update-branch", "enable-auto-merge", "disable-auto-merge", "revert", "approve-workflows", "rerun-failed-checks", "dismiss-review"]) &&
         optional(input, "headSha", nonempty) && optional(input, "mergeMethod", (v) => oneOf(v, ["merge", "squash", "rebase", "fast-forward"])) &&
         optional(input, "updateMethod", (v) => oneOf(v, ["merge", "rebase"])) && optional(input, "stackNumber", positive) &&
         optional(input, "expectedStackHeads", (v) => Array.isArray(v) && v.every((item) => isObject(item) && hasOnlyKeys(item, ["number", "headSha"]) && positive(item.number) && nonempty(item.headSha))) &&
-        optional(input, "replyWithSummary", (v) => v === true); break;
+        optional(input, "replyWithSummary", (v) => v === true) &&
+        (input.action === "dismiss-review" ? parsed.context.credential.provider === "github" && nonempty(input.reviewId) && text(input.message, 1024) && input.message.trim().length > 0 && Object.keys(input).every((key) => ["action", "reviewId", "message"].includes(key)) : !Object.hasOwn(input, "reviewId") && !Object.hasOwn(input, "message")); break;
     case "pr.update": valid = optional(input, "title", (v) => nonempty(v, 1024)) && optional(input, "body", (v) => text(v, 65_536)) && optional(input, "maintainerCanModify", bool) && Object.keys(input).length > 0; break;
     case "pr.comment": valid = comment(input.body); break;
     case "pr.update_comment": valid = nonempty(input.commentId) && ((oneOf(input.kind, ["issue-comment", "review-comment"]) && comment(input.body)) || (oneOf(input.kind, ["delete-issue-comment", "delete-review-comment"]) && input.body === "" && parsed.context.credential.provider === "github")); break;

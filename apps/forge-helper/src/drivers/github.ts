@@ -28,6 +28,7 @@ import { actionJobId, fetchLogLocation, readCheckLog } from "./github-check-log.
 import { failedCheckRunIds, rerunFailedChecks } from "./github-rerun.ts";
 import { makeCommentWriteClient } from "./github-comment-graphql.ts";
 import { commentDeleteScope, deleteGitHubComment } from "./github-comment-writes.ts";
+import { dismissGitHubReview, reviewDismissScope } from "./github-review-writes.ts";
 import * as GitHubGraphQlClient from "../../v1/packages/source-control-github/src/server/gitHubGraphQlClient.ts";
 import { isSubjectOfPullRequest } from "../../v1/packages/source-control-github/src/server/gitHubReviewThreadScope.ts";
 import type { ProviderRuntime } from "./runtime.ts";
@@ -199,8 +200,8 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
         // v1's gitHubViewerPermissions grants ready/draft exactly when viewerAccess.canUpdate.
         // Re-running failed jobs needs write access, the same grant as approving workflow runs.
         const actions = viewerPermissions.actions.includes("approve-workflows")
-          ? [...viewerPermissions.actions, "rerun-failed-checks" as const] : viewerPermissions.actions;
-        return { capabilities: { ...pr.capabilities, deleteComment: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const] },
+          ? [...viewerPermissions.actions, "rerun-failed-checks" as const, "dismiss-review" as const] : viewerPermissions.actions;
+        return { capabilities: { ...pr.capabilities, deleteComment: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const, "dismiss-review" as const] },
           viewerPermissions: { ...failClosedPermissions({ ...viewerPermissions,
           editChangeRequest: viewerPermissions.actions.includes("ready"),
           maintainerEdits: detail.viewerPermissions.maintainerEdits === true }), actions }, ...capabilityMetadata(detail, identity) };
@@ -237,6 +238,22 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       switch (method) {
         case "pr.run_action": {
           if ((args as { action?: unknown }).action === "rerun-failed-checks") return rerunChecks(args as { headSha?: unknown });
+          if (input.action === "dismiss-review") {
+            const [owner, name, ...extra] = key.repository.split("/");
+            if (!owner || !name || extra.length || typeof input.reviewId !== "string" || typeof input.message !== "string") throw new WritePreconditionError();
+            const id = input.reviewId, message = input.message;
+            const target = { host: key.host, operation: "dismissReview" };
+            await dismissGitHubReview(id, message, async () => {
+              const subject = await read(instance.commentClient.PullRequestSubject({ owner, name, number: key.number, subjectId: id }).pipe(GitHubGraphQlClient.call(target)), key, credential, signal);
+              if (!isSubjectOfPullRequest(subject)) return false;
+              const scope = await read(instance.commentClient.ReviewDismissScope({ owner, name, number: key.number, id }).pipe(GitHubGraphQlClient.call(target)), key, credential, signal);
+              return reviewDismissScope(scope);
+            }, async () => {
+              const result = await invoke(instance.commentClient.DismissReview({ id, message }).pipe(GitHubGraphQlClient.call(target)));
+              if (result.dismissPullRequestReview === null) throw new ForgeError("result_unknown");
+            });
+            return {};
+          }
           const result = await invoke(pr.runAction(args as Parameters<typeof pr.runAction>[0]));
           if (result === undefined) return {};
           verifyUrl(key, result.url);

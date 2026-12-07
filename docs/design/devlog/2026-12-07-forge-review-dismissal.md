@@ -1,0 +1,18 @@
+# GitHub review dismissal
+
+## Goal
+Let repository writers dismiss a submitted approval or request for changes from the timeline with a required reason.
+
+## Baseline and decisions
+Stacked on `0ac432a79b` (comment deletion), itself based on `dea308cda07115228b662e6b3319f64496c2c32a`. Dismissal is a new appended PR action with optional, closed wire fields. GitHub capability and fresh writer permissions gate admission. The helper reuses the v1 PR subject check, verifies the review state and PR again, and sends one pinned GraphQL mutation. Reasons contain 1–1024 UTF-16 code units and must not be whitespace only.
+
+## Verification
+The helper request test failed first because `dismiss-review` was unsupported; the host handler test failed first with invalid input; the browser test failed first because the dismissal control did not exist. The new helper tests cover scope, state, reason limits, and no replay on a lost response; the fake HTTP GraphQL transport test covers the dismissal mutation. The browser verifies that confirmation stays disabled until a reason is entered.
+
+Observed: `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated` passed 6 tests; `cargo clippy -p goat2-host-forge -p goat2-contracts --all-targets -- -D warnings`, `cargo fmt --check`, `pnpm -r typecheck`, and `pnpm check:ratchets` passed. The touched helper tests passed 19 tests plus one fake transport test; the browser suite passed 12 tests, including exact dispatch assertions for both comment types. Demo Playwright screenshot `gh10-dismiss-review.png` was captured with ResizeObserver warnings in the browser log. The dev target has zero `.dSYM` bundles.
+
+`cargo test -p goat2-host-forge -p goat2-contracts` passed, including 323 host-forge tests and the contracts suites.
+
+No external code was copied, so no provenance row was added.
+
+NOT RUN: a mutation against a live GitHub repository; independent review (the lead handles review).

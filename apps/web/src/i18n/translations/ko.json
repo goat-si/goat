@@ -1,4 +1,7 @@
 {
+  "pullRequestPanel.dismissReview": "리뷰 해제",
+  "pullRequestPanel.dismissalReason": "해제 사유",
+  "pullRequestPanel.confirmDismissal": "해제 확인",
   "pullRequestPanel.deleteComment": "댓글 삭제",
   "pullRequestPanel.confirmDeleteComment": "댓글 삭제 확인",
   "pullRequestPanel.cancelDeleteComment": "취소",

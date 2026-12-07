@@ -1,4 +1,7 @@
 {
+  "pullRequestPanel.dismissReview": "レビューを取り消す",
+  "pullRequestPanel.dismissalReason": "取り消し理由",
+  "pullRequestPanel.confirmDismissal": "取り消しを確認",
   "pullRequestPanel.deleteComment": "コメントを削除",
   "pullRequestPanel.confirmDeleteComment": "コメントの削除を確認",
   "pullRequestPanel.cancelDeleteComment": "キャンセル",

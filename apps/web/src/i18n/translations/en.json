@@ -1,4 +1,7 @@
 {
+  "pullRequestPanel.dismissReview": "Dismiss review",
+  "pullRequestPanel.dismissalReason": "Dismissal reason",
+  "pullRequestPanel.confirmDismissal": "Confirm dismissal",
   "pullRequestPanel.deleteComment": "Delete comment",
   "pullRequestPanel.confirmDeleteComment": "Confirm delete comment",
   "pullRequestPanel.cancelDeleteComment": "Cancel",

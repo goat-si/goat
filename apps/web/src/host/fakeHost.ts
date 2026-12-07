@@ -602,7 +602,7 @@ export class FakeHost implements Transport {
             ...(this.world.forgePullRequests.timelines || this.world.forgePullRequests.labels
               ? {
                   pullRequestMethods: [
-                    ...(this.world.forgePullRequests.timelines ? ["pull_request_timeline", "pull_request_capabilities", "pull_request_update_comment"] : []),
+                    ...(this.world.forgePullRequests.timelines ? ["pull_request_timeline", "pull_request_capabilities", "pull_request_update_comment", "pull_request_run_action"] : []),
                     ...(this.world.forgePullRequests.labels ? ["pull_request_label_candidates"] : []),
                   ],
                 }
@@ -2121,7 +2121,16 @@ export class FakeHost implements Transport {
       }
       case "pull_request_capabilities": {
         if (!this.world.forgePullRequests?.timelines?.[frame.pullRequest.number]) return this.fail("not_available", "Pull request is not available in this demo.");
-        return this.ok({ pullRequestCapabilities: { capabilities: { diff: false, comment: true, deleteComment: true, actions: [], mergeMethods: [], search: false, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: [], comment: true, resolve: false, verdicts: [], requestReviewers: false } } });
+        return this.ok({ pullRequestCapabilities: { capabilities: { diff: false, comment: true, deleteComment: true, actions: ["dismiss-review"], mergeMethods: [], search: false, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: true, listCandidates: false } }, viewerPermissions: { actions: ["dismiss-review"], comment: true, resolve: false, verdicts: [], requestReviewers: true } } });
+      }
+      case "pull_request_run_action": {
+        const timelines = this.world.forgePullRequests?.timelines;
+        const timeline = timelines?.[frame.pullRequest.number];
+        if (!timelines || !timeline || frame.input.action !== "dismiss-review" || !frame.input.reviewId || !frame.input.message?.trim() || frame.input.message.length > 1024) return this.fail("not_available", "This operation is not available in this demo.");
+        const review = timeline.comments.find((item) => item.id === frame.input.reviewId && item.kind === "review" && (item.reviewState === "APPROVED" || item.reviewState === "CHANGES_REQUESTED"));
+        if (!review) return this.fail("not_available", "Review is not available in this demo.");
+        timelines[frame.pullRequest.number] = { ...timeline, comments: timeline.comments.map((item) => item.id === review.id ? { ...item, reviewState: "DISMISSED" } : item) };
+        return this.ok({});
       }
       case "pull_request_update_comment": {
         const timelines = this.world.forgePullRequests?.timelines;
@@ -2135,7 +2144,6 @@ export class FakeHost implements Transport {
         return this.ok({});
       }
       case "thread_pull_request":
-      case "pull_request_run_action":
       case "pull_request_update":
       case "pull_request_comment":
       case "pull_request_submit_review":
