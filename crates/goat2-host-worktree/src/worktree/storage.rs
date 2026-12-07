@@ -13,14 +13,60 @@
 //! is decided in one section under the flight lock, so a late request either lands before that
 //! decision or finds no run and starts one.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use goat2_contracts::storage_cleanup::{StorageCleanupReport, StorageCleanupRun};
+use goat2_contracts::storage_cleanup::{
+    StorageCleanupReport, StorageCleanupRun, StorageCleanupRunState,
+};
 use tokio::sync::{Notify, watch};
 
 /// How a run ended: its report, or why it has none.
 pub type RunOutcome = Result<Arc<StorageCleanupReport>, String>;
+
+/// How many ended runs the run feed keeps for subscribers that have not seen their end yet.
+pub const RECENT_RUNS: usize = 8;
+
+/// The run feed (lane WC): the latest run state and the last [RECENT_RUNS] runs that ended, each with
+/// the sequence number it was published at. A watch keeps only its latest value, so a run that ends
+/// right before the next one starts would otherwise lose its end for a subscriber that woke late; a
+/// subscriber sends every state after the last sequence number it sent ([RunFeed::since]).
+#[derive(Debug, Clone, Default)]
+pub struct RunFeed {
+    pub seq: u64,
+    pub latest: Option<(u64, Arc<StorageCleanupRun>)>,
+    pub ended: VecDeque<(u64, Arc<StorageCleanupRun>)>,
+}
+
+impl RunFeed {
+    /// Run states published after `after`, in publish order: ended runs, then the latest one
+    /// unless it is the last ended one.
+    pub fn since(&self, after: u64) -> Vec<(u64, Arc<StorageCleanupRun>)> {
+        let mut out: Vec<(u64, Arc<StorageCleanupRun>)> = self
+            .ended
+            .iter()
+            .filter(|(seq, _)| *seq > after)
+            .cloned()
+            .collect();
+        if let Some((seq, run)) = &self.latest
+            && *seq > after
+            && !out.iter().any(|(s, _)| s == seq)
+        {
+            out.push((*seq, run.clone()));
+        }
+        out
+    }
+
+    /// The ended run `id`, while the feed still keeps it.
+    pub fn ended_run(&self, id: &str) -> Option<Arc<StorageCleanupRun>> {
+        self.ended
+            .iter()
+            .rev()
+            .find(|(_, r)| r.run_id.0 == id)
+            .map(|(_, r)| r.clone())
+    }
+}
 
 /// A request for one more pass of the active run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -79,8 +125,8 @@ struct Flight {
 /// The latest report (`None` until a run finishes), shared by every subscriber.
 pub struct StorageCleanup {
     report: watch::Sender<Option<Arc<StorageCleanupReport>>>,
-    /// The latest run and its progress (`None` until a run starts on this host).
-    run: watch::Sender<Option<Arc<StorageCleanupRun>>>,
+    /// The latest run and its progress, and the runs that ended last ([RunFeed]).
+    run: watch::Sender<RunFeed>,
     /// One cleanup pass at a time on this host: no duplicate scans, no folder removed twice.
     run_lock: Arc<tokio::sync::Mutex<()>>,
     /// Every read-modify-write of the preview file (the pass's gate and a response) holds it, and
@@ -98,7 +144,7 @@ impl Default for StorageCleanup {
     fn default() -> Self {
         Self {
             report: watch::channel(None).0,
-            run: watch::channel(None).0,
+            run: watch::channel(RunFeed::default()).0,
             run_lock: Arc::default(),
             preview_lock: Arc::default(),
             preview_generation: Arc::default(),
@@ -156,7 +202,7 @@ impl StorageCleanup {
         }
         let id = self.next_run_id(super::snapshot::now_ms());
         let (done_tx, done) = watch::channel(None);
-        self.run.send_replace(Some(Arc::new(first(&id))));
+        self.publish_run(first(&id));
         *slot = Some(Flight {
             id: id.clone(),
             follow_up: None,
@@ -219,18 +265,33 @@ impl StorageCleanup {
             .is_some_and(|f| f.follow_up.is_some())
     }
 
-    /// Publishes run state (progress or the end).
+    /// Publishes run state (progress or the end); an end also joins the feed's ended runs.
     pub fn publish_run(&self, run: StorageCleanupRun) {
-        self.run.send_replace(Some(Arc::new(run)));
+        let run = Arc::new(run);
+        self.run.send_modify(|feed| {
+            feed.seq += 1;
+            if run.state != StorageCleanupRunState::Running {
+                feed.ended.push_back((feed.seq, run.clone()));
+                while feed.ended.len() > RECENT_RUNS {
+                    feed.ended.pop_front();
+                }
+            }
+            feed.latest = Some((feed.seq, run));
+        });
     }
 
-    /// The latest run now and on every change.
-    pub fn watch_run(&self) -> watch::Receiver<Option<Arc<StorageCleanupRun>>> {
+    /// The run feed now and on every change.
+    pub fn watch_run(&self) -> watch::Receiver<RunFeed> {
         self.run.subscribe()
     }
 
     pub fn latest_run(&self) -> Option<Arc<StorageCleanupRun>> {
-        self.run.borrow().clone()
+        self.run.borrow().latest.as_ref().map(|(_, r)| r.clone())
+    }
+
+    /// The ended run `id`, while the feed still keeps it.
+    pub fn ended_run(&self, id: &str) -> Option<Arc<StorageCleanupRun>> {
+        self.run.borrow().ended_run(id)
     }
 
     /// Ask the automatic cleanup schedule for a sweep (coalesced: at most one queued wake).
@@ -292,6 +353,50 @@ mod tests {
         }
         assert_eq!(c.runs_started(), 1);
         assert!(!c.follow_up_pending());
+    }
+
+    // Code review R1 P1: a run's end stays in the feed after the next run starts, so a subscriber
+    // that woke late still sends it, in publish order; the feed keeps the last RECENT_RUNS ends.
+    #[test]
+    fn a_run_end_survives_the_next_run_starting() {
+        let c = StorageCleanup::default();
+        let mut rx = c.watch_run();
+        let finished = |id: &str| {
+            let mut r = running(id);
+            r.state = StorageCleanupRunState::Finished;
+            r
+        };
+        c.publish_run(running("a"));
+        let after_a = rx.borrow_and_update().seq;
+        c.publish_run(finished("a"));
+        c.publish_run(running("b"));
+        let pending: Vec<(String, StorageCleanupRunState)> = rx
+            .borrow_and_update()
+            .since(after_a)
+            .into_iter()
+            .map(|(_, r)| (r.run_id.0.clone(), r.state.clone()))
+            .collect();
+        assert_eq!(
+            pending,
+            [
+                ("a".to_string(), StorageCleanupRunState::Finished),
+                ("b".to_string(), StorageCleanupRunState::Running)
+            ]
+        );
+        assert_eq!(
+            c.ended_run("a").unwrap().state,
+            StorageCleanupRunState::Finished
+        );
+        assert_eq!(c.latest_run().unwrap().run_id.0, "b");
+        // The last ended run is also the latest: sent once.
+        c.publish_run(finished("b"));
+        let feed = rx.borrow_and_update().clone();
+        assert_eq!(feed.since(feed.seq - 1).len(), 1);
+        for i in 0..2 * RECENT_RUNS {
+            c.publish_run(finished(&format!("r{i}")));
+        }
+        assert_eq!(c.watch_run().borrow().ended.len(), RECENT_RUNS);
+        assert!(c.ended_run("a").is_none());
     }
 
     // Plan review P1/P2: a follow-up runs only when its generation is newer than the one the pass

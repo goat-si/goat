@@ -1123,6 +1123,7 @@ pub(crate) fn accept(
                 .storage_cleanup
                 .latest_run()
                 .filter(|r| r.run_id.0 == id)
+                .or_else(|| host.inner.storage_cleanup.ended_run(&id))
                 .map(|r| (*r).clone())
                 .unwrap_or_else(|| first_run(&id, trigger, started));
             Some((run, done))
@@ -1130,9 +1131,17 @@ pub(crate) fn accept(
         Begin::Started { id, done, done_tx } => {
             let run = first.unwrap_or_else(|| first_run(&id, trigger.clone(), started));
             let progress = Arc::new(Progress::new(host.clone(), run.clone()));
+            // The guard exists before the task: an abort before its first poll (host shutdown right
+            // after this) drops it with the unpolled future and still ends the run.
+            let guard = FlightGuard {
+                host: host.clone(),
+                id,
+                progress: progress.clone(),
+                armed: true,
+            };
             let task = tokio::spawn(Box::pin(drive(
                 host.clone(),
-                id,
+                guard,
                 trigger,
                 started,
                 progress,
@@ -1201,18 +1210,13 @@ impl Drop for AbortOnDrop {
 /// published together under the flight lock.
 async fn drive(
     host: crate::core::Host,
-    id: String,
+    mut guard: FlightGuard,
     mut trigger: StorageCleanupTrigger,
     started: i64,
     progress: Arc<Progress>,
     done_tx: tokio::sync::watch::Sender<Option<RunOutcome>>,
 ) {
-    let mut guard = FlightGuard {
-        host: host.clone(),
-        id: id.clone(),
-        progress: progress.clone(),
-        armed: true,
-    };
+    let id = guard.id.clone();
     let ticker = {
         let progress = Arc::downgrade(&progress);
         tokio::spawn(async move {

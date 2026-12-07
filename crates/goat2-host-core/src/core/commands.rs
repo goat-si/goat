@@ -11614,11 +11614,7 @@ impl WsHost for Host {
 
     fn watch_storage_cleanup_run(
         &self,
-    ) -> Option<
-        tokio::sync::watch::Receiver<
-            Option<Arc<goat2_contracts::storage_cleanup::StorageCleanupRun>>,
-        >,
-    > {
+    ) -> Option<tokio::sync::watch::Receiver<crate::worktree::storage::RunFeed>> {
         Some(self.inner.storage_cleanup.watch_run())
     }
 

@@ -91,6 +91,56 @@ describe("C5-37 storage cleanup feed", () => {
     } finally { stop(); client.close(); vi.useRealTimers(); }
   });
 
+  it("answers unknown_outcome when the connection drops while a confirmed background run goes", async () => {
+    vi.useFakeTimers();
+    const { fake, client, feeds, stop } = setup(cleanupWorld());
+    fake.serveCleanupRuns({ hold: true });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const confirmed = client.respondWorktreeCleanupPreview({ previewId: "preview-demo", response: "confirm" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(feeds.at(-1)?.run).toMatchObject({ state: "running" });
+      fake.drop();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await confirmed).toMatchObject({ ok: false, error: { code: "unknown_outcome" } });
+    } finally { stop(); client.close(); vi.useRealTimers(); }
+  });
+
+  it("keeps a run's end, so a later wait for it settles at once", async () => {
+    vi.useFakeTimers();
+    const { fake, client, stop } = setup(cleanupWorld());
+    fake.serveCleanupRuns({ hold: true });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const first = client.respondWorktreeCleanupPreview({ previewId: "preview-demo", response: "confirm" });
+      await vi.advanceTimersByTimeAsync(0);
+      fake.finishCleanupRun();
+      await vi.advanceTimersByTimeAsync(0);
+      expect((await first).ok).toBe(true);
+      // The client keeps the ended run: a later wait for it settles at once, even with no run going.
+      const ended = await (client as unknown as { waitForStorageCleanupRun(id: string): Promise<{ state: string } | null> })
+        .waitForStorageCleanupRun("run-demo-1");
+      expect(ended).toMatchObject({ state: "finished" });
+    } finally { stop(); client.close(); vi.useRealTimers(); }
+  });
+
+  it("settles when the connection drops before the cleanup feed's first report", async () => {
+    vi.useFakeTimers();
+    const fake = new FakeHost(cleanupWorld(), { now: () => "2026-11-30T12:00:00.000Z" });
+    fake.serveCleanupRuns({ hold: true });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      // No cleanup watcher yet: the waiter is the first, and the socket closes before the feed's first report.
+      const confirmed = client.respondWorktreeCleanupPreview({ previewId: "preview-demo", response: "confirm" });
+      for (let i = 0; i < 20 && !fake.received.some((f) => f.type === "subscribe_storage_cleanup"); i++) await Promise.resolve();
+      expect(fake.received).toContainEqual(expect.objectContaining({ type: "subscribe_storage_cleanup" }));
+      fake.drop();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await confirmed).toMatchObject({ ok: false, error: { code: "unknown_outcome" } });
+    } finally { client.close(); vi.useRealTimers(); }
+  });
+
   it("sends no background field to an older host", async () => {
     vi.useFakeTimers();
     const { fake, client, stop } = setup(cleanupWorld());

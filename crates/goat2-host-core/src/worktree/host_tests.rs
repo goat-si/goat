@@ -2912,14 +2912,17 @@ mod removal_tests {
         );
         drop(held);
         let mut states = Vec::new();
-        loop {
-            let latest = feed.borrow_and_update().clone();
-            if let Some(run) = latest.filter(|r| r.run_id.0 == id) {
-                if states.last() != Some(&*run) {
-                    states.push((*run).clone());
+        let mut seen = 0;
+        'feed: loop {
+            let pending = feed.borrow_and_update().since(seen);
+            for (seq, run) in pending {
+                seen = seq;
+                if run.run_id.0 != id {
+                    continue;
                 }
+                states.push((*run).clone());
                 if run.state == StorageCleanupRunState::Finished {
-                    break;
+                    break 'feed;
                 }
             }
             tokio::time::timeout(std::time::Duration::from_secs(60), feed.changed())
@@ -2985,6 +2988,51 @@ mod removal_tests {
             3,
             "the preview run, the gated pass and its follow-up"
         );
+        host.shutdown().await;
+    }
+
+    // Code review R1 P1: a run whose task is aborted before it first ran (host shutdown right after
+    // the start) still ends: the slot is free, its state says it stopped, a waiter gets an error, and
+    // the next run starts.
+    #[tokio::test]
+    async fn a_run_aborted_before_it_ran_still_ends_and_frees_the_slot() {
+        use crate::worktree::cleanup_run::{accept, run};
+        use crate::worktree::storage::WhenActive;
+        use goat2_contracts::storage_cleanup::{StorageCleanupRunState, StorageCleanupTrigger};
+
+        let f = fixture().await;
+        let host = project_host(&f).await;
+        cleanup_rules(&host, false);
+        let from = host.tracked_tasks();
+        let (started, done) =
+            accept(&host, StorageCleanupTrigger::Manual, WhenActive::Join(None)).expect("a run");
+        host.abort_tracked_since(from);
+        let mut done = done;
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                if let Some(outcome) = done.borrow_and_update().clone() {
+                    return Some(outcome);
+                }
+                if done.changed().await.is_err() {
+                    return done.borrow().clone();
+                }
+            }
+        })
+        .await
+        .expect("the waiter hears the end");
+        assert!(!matches!(outcome, Some(Ok(_))), "{outcome:?}");
+        assert!(host.inner.storage_cleanup.active_run().is_none());
+        let ended = host
+            .inner
+            .storage_cleanup
+            .ended_run(&started.run_id.0)
+            .expect("its end is published");
+        assert_eq!(ended.state, StorageCleanupRunState::Finished, "{ended:?}");
+        assert!(ended.error.is_some(), "{ended:?}");
+        let next = run(&host, StorageCleanupTrigger::Manual)
+            .await
+            .expect("the next run");
+        assert_eq!(next.trigger, StorageCleanupTrigger::Manual);
         host.shutdown().await;
     }
 

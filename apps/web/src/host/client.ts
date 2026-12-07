@@ -628,6 +628,8 @@ export class HostClient {
   private cleanupWatchers = new Set<(feed: StorageCleanupFeed) => void>();
   private cleanupSubId: string | null = null;
   private cleanupFeed: StorageCleanupFeed = NO_STORAGE_CLEANUP;
+  /** Cleanup runs that ended, by id (the last 32): a waiter finds its run's end even after the next run started. */
+  private cleanupRunEnds = new Map<string, StorageCleanupRun>();
   /** Host settings feed (subscribe_settings): watchers, the live subscription, and its last answer or refusal. */
   private settingsWatchers = new Set<(settings: HostSettings | null) => void>();
   private settingsSubId: string | null = null;
@@ -1274,7 +1276,16 @@ export class HostClient {
       return;
     }
     if (frame.type === "storage_cleanup_run") {
-      if (frame.subId === this.cleanupSubId) this.setCleanupFeed({ ready: true, report: this.cleanupFeed.report, run: frame.run });
+      if (frame.subId !== this.cleanupSubId) return;
+      if (frame.run.state !== "running") {
+        this.cleanupRunEnds.delete(frame.run.runId);
+        this.cleanupRunEnds.set(frame.run.runId, frame.run);
+        for (const id of this.cleanupRunEnds.keys()) {
+          if (this.cleanupRunEnds.size <= 32) break;
+          this.cleanupRunEnds.delete(id);
+        }
+      }
+      this.setCleanupFeed({ ready: true, report: this.cleanupFeed.report, run: frame.run });
       return;
     }
     if (frame.type === "error" && frame.subId && frame.subId === this.cleanupSubId) {
@@ -3162,8 +3173,9 @@ export class HostClient {
    * run's error. A feed that closes first (connection lost) answers unknown_outcome, as a lost request would. */
   private async untilCleanupRunEnds(result: CommandResult): Promise<CommandResult> {
     const run = result.ok ? result.value?.storageCleanupRun : undefined;
-    if (!result.ok || !run || run.state !== "running") return result;
-    const ended = await this.waitForStorageCleanupRun(run.runId);
+    if (!result.ok || !run) return result;
+    // A joined run may already have ended (its end is in the answer): that end is the outcome.
+    const ended = run.state !== "running" ? run : await this.waitForStorageCleanupRun(run.runId);
     if (ended === null) {
       return { type: "command_result", reqId: result.reqId, ok: false, error: { code: "unknown_outcome", reason: "no_answer", message: "Lost the connection while cleanup ran; it may still finish. Check before trying again.", retryable: false } };
     }
@@ -3172,12 +3184,15 @@ export class HostClient {
     }
     return { ...result, value: { ...result.value, storageCleanupRun: ended, ...(this.cleanupFeed.report ? { storageCleanupReport: this.cleanupFeed.report } : {}) } };
   }
-  /** Resolves with run `runId` once the cleanup feed shows it ended, or null when the feed closes first. */
+  /** Resolves with run `runId` once the cleanup feed shows it ended (also after the next run started: the host resends
+   * ends a subscriber missed), or null when the feed is refused or closes first. */
   private waitForStorageCleanupRun(runId: string): Promise<StorageCleanupRun | null> {
     if (this.snapshot.connection !== "open") return Promise.resolve(null);
+    const known = this.cleanupRunEnds.get(runId);
+    if (known) return Promise.resolve(known);
     return new Promise((resolve) => {
       let settled = false;
-      let wasReady = false;
+      let registering = true;
       let stop: (() => void) | null = null;
       const settle = (value: StorageCleanupRun | null) => {
         if (settled) return;
@@ -3185,14 +3200,19 @@ export class HostClient {
         resolve(value);
         if (stop) queueMicrotask(stop);
       };
+      const check = (feed: StorageCleanupFeed) => {
+        const ended = this.cleanupRunEnds.get(runId);
+        if (ended) return settle(ended);
+        if (feed.run?.runId === runId && feed.run.state !== "running") return settle(feed.run);
+        // Not ready with no subscription: refused, or the connection closed (both reset the feed).
+        if (!feed.ready && this.cleanupSubId === null) settle(null);
+      };
       stop = this.watchStorageCleanup((feed) => {
-        if (!feed.ready) {
-          if (wasReady) settle(null);
-          return;
-        }
-        wasReady = true;
-        if (feed.run?.runId === runId && feed.run.state !== "running") settle(feed.run);
+        // The replay during registration comes before this watch subscribed; judge the state after it.
+        if (!registering) check(feed);
       });
+      registering = false;
+      check(this.cleanupFeed);
       if (settled) queueMicrotask(stop);
     });
   }

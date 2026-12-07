@@ -4027,20 +4027,19 @@ async fn host_status(
 
 /// C5-37 storage cleanup (v1 `server.getStorageCleanupReport`, a stream of the latest report or
 /// null): the report on subscribe (absent until a run finishes) and again on every change. Lane WC:
-/// then the latest run (once one started on this host) and every change of it, each frame type
-/// only when its own value changed, so progress ticks never resend a report.
+/// then every run state this subscriber has not sent yet, in publish order (the runs that ended last,
+/// then the latest run), so a run's end is never lost when the next run starts before this task woke.
+/// A run's end publishes its report first; before sending an ended run the report is checked again,
+/// so the report that run made goes out before the run's end.
 async fn storage_cleanup_feed(
     mut rx: tokio::sync::watch::Receiver<
         Option<std::sync::Arc<goat2_contracts::storage_cleanup::StorageCleanupReport>>,
     >,
-    mut runs: Option<
-        tokio::sync::watch::Receiver<
-            Option<std::sync::Arc<goat2_contracts::storage_cleanup::StorageCleanupRun>>,
-        >,
-    >,
+    mut runs: Option<goat2_host_ports::api::StorageCleanupRunWatch>,
     tx: Tx,
     sub_id: String,
 ) {
+    use goat2_contracts::storage_cleanup::StorageCleanupRunState;
     let send_report = |rx: &mut tokio::sync::watch::Receiver<
         Option<std::sync::Arc<goat2_contracts::storage_cleanup::StorageCleanupReport>>,
     >| {
@@ -4053,10 +4052,14 @@ async fn storage_cleanup_feed(
             },
         );
     };
-    let send_run = |runs: &mut tokio::sync::watch::Receiver<
-        Option<std::sync::Arc<goat2_contracts::storage_cleanup::StorageCleanupRun>>,
-    >| {
-        if let Some(run) = runs.borrow_and_update().clone() {
+    let mut sent = 0u64;
+    let mut send_runs = |runs: &mut goat2_host_ports::api::StorageCleanupRunWatch,
+                         rx: &mut tokio::sync::watch::Receiver<_>| {
+        let pending = runs.borrow_and_update().since(sent);
+        for (seq, run) in pending {
+            if run.state != StorageCleanupRunState::Running && rx.has_changed().unwrap_or(false) {
+                send_report(rx);
+            }
             send(
                 &tx,
                 HostFrame::StorageCleanupRun {
@@ -4064,11 +4067,12 @@ async fn storage_cleanup_feed(
                     run: (*run).clone(),
                 },
             );
+            sent = seq;
         }
     };
     send_report(&mut rx);
     if let Some(runs) = runs.as_mut() {
-        send_run(runs);
+        send_runs(runs, &mut rx);
     }
     loop {
         // `changed()` marks what it waited for as seen, so remember which one woke.
@@ -4082,15 +4086,13 @@ async fn storage_cleanup_feed(
                 Err(_) => return,
             },
         };
-        // A run's end publishes its report before its end state, so whichever wake came first,
-        // the report goes out before the run that produced it.
         if report_woke || rx.has_changed().unwrap_or(false) {
             send_report(&mut rx);
         }
         if let Some(runs) = runs.as_mut()
             && (run_woke || runs.has_changed().unwrap_or(false))
         {
-            send_run(runs);
+            send_runs(runs, &mut rx);
         }
     }
 }
