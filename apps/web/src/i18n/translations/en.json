@@ -928,6 +928,8 @@
   "settings.deviceSettings.remoteNotice": "Device support on {machine} is set in GOAT on that machine. Changing it from here isn't available yet.",
   "settings.sourceControl.title": "Source Control",
   "settings.sourceControl.subtitle": "Inspect detected Git services and configure host-level worktree defaults.",
+  "settings.sourceControl.githubAccount": "GitHub account",
+  "settings.sourceControl.githubActiveAccount": "Use active gh account",
   "settings.sourceControl.forgeTitle": "Git services",
   "settings.sourceControl.forgeSubtitle": "Live CLI and authentication status reported by the connected host.",
   "settings.sourceControl.refresh": "Refresh",

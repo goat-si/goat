@@ -242,6 +242,7 @@ export function defaultFakeHostSettings(overrides?: Partial<HostSettings>): Host
     newWorktreesStartFromOrigin: true,
     textGenerationModelSelection: { instanceId: "codex", model: "gpt-6-luna", options: [{ id: "reasoningEffort", value: "low" }] },
     sourceControlWritingStyle: "repo_conventions",
+    githubAccountChoices: {},
     sourceControlCustomInstructions: "",
     followChangeRequestTemplates: true,
     threadTitleInstructions: "",
@@ -2919,6 +2920,14 @@ export class FakeHost implements Transport {
         if (frame.newWorktreesStartFromOrigin !== undefined) this.settings = { ...this.settings, newWorktreesStartFromOrigin: frame.newWorktreesStartFromOrigin };
         if (frame.textGenerationModelSelection !== undefined) this.settings = { ...this.settings, textGenerationModelSelection: frame.textGenerationModelSelection };
         if (frame.sourceControlWritingStyle !== undefined) this.settings = { ...this.settings, sourceControlWritingStyle: frame.sourceControlWritingStyle };
+        if (frame.githubAccountChoices !== undefined) this.settings = { ...this.settings, githubAccountChoices: frame.githubAccountChoices };
+        if (frame.githubAccountChoicePatch !== undefined) {
+          const choices = { ...this.settings.githubAccountChoices };
+          for (const [host, login] of Object.entries(frame.githubAccountChoicePatch)) {
+            if (login === null) delete choices[host]; else choices[host] = login;
+          }
+          this.settings = { ...this.settings, githubAccountChoices: choices };
+        }
         if (frame.sourceControlCustomInstructions !== undefined) this.settings = { ...this.settings, sourceControlCustomInstructions: frame.sourceControlCustomInstructions.trim() };
         if (frame.followChangeRequestTemplates !== undefined) this.settings = { ...this.settings, followChangeRequestTemplates: frame.followChangeRequestTemplates };
         if (frame.lanConnections !== undefined) {

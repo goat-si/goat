@@ -928,6 +928,8 @@
   "settings.deviceSettings.remoteNotice": "Поддержка устройств на {machine} задаётся в GOAT на этой машине. Изменить её отсюда пока нельзя.",
   "settings.sourceControl.title": "Система контроля версий",
   "settings.sourceControl.subtitle": "Просматривайте найденные сервисы Git и настраивайте параметры рабочих деревьев по умолчанию на уровне хоста.",
+  "settings.sourceControl.githubAccount": "Учётная запись GitHub",
+  "settings.sourceControl.githubActiveAccount": "Использовать активную учётную запись gh",
   "settings.sourceControl.forgeTitle": "Сервисы Git",
   "settings.sourceControl.forgeSubtitle": "Актуальное состояние CLI и аутентификации, о котором сообщает подключённый хост.",
   "settings.sourceControl.refresh": "Обновить",

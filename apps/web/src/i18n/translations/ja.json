@@ -928,6 +928,8 @@
   "settings.deviceSettings.remoteNotice": "{machine} のデバイスサポートは、そのマシンの GOAT で設定します。ここからの変更はまだできません。",
   "settings.sourceControl.title": "ソース管理",
   "settings.sourceControl.subtitle": "検出された Git サービスを確認し、ホストレベルのワークツリーのデフォルト値を設定します。",
+  "settings.sourceControl.githubAccount": "GitHub アカウント",
+  "settings.sourceControl.githubActiveAccount": "gh のアクティブなアカウントを使用",
   "settings.sourceControl.forgeTitle": "Git サービス",
   "settings.sourceControl.forgeSubtitle": "接続中のホストから報告される、CLI と認証のリアルタイムの状態です。",
   "settings.sourceControl.refresh": "更新",

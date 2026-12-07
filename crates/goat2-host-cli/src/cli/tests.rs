@@ -2419,7 +2419,8 @@ async fn config_keys_lists_all_31_settings_offline() {
     let parsed: Value = serde_json::from_str(&json_out.stdout).unwrap();
     assert_eq!(parsed["status"], "ok");
     let keys = parsed["keys"].as_array().unwrap();
-    assert_eq!(keys.len(), 38);
+    // + githubAccountChoices (#4224, person only).
+    assert_eq!(keys.len(), 39);
 
     let agent_count = keys
         .iter()
@@ -2431,8 +2432,8 @@ async fn config_keys_lists_all_31_settings_offline() {
         .count();
     assert_eq!(agent_count, 18);
     // Memory v2 adds four person-only keys; automatic updates add two; proxy routing adds three;
-    // lanConnections and cuaStrictInputGuards add two.
-    assert_eq!(person_only_count, 20);
+    // lanConnections and cuaStrictInputGuards add two; githubAccountChoices (#4224) adds one.
+    assert_eq!(person_only_count, 21);
     assert!(
         keys.iter()
             .any(|entry| entry["key"] == "automaticGitFetchInterval" && entry["scope"] == "agent"),

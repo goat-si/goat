@@ -5905,6 +5905,23 @@
         "followChangeRequestTemplates": {
           "type": "boolean"
         },
+        "githubAccountChoicePatch": {
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": "Atomically set or clear one host's GitHub account choice.",
+          "type": "object"
+        },
+        "githubAccountChoices": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Replaces the host-to-login GitHub account choices; an empty map clears them.",
+          "type": "object"
+        },
         "goatBotAlerts": {
           "anyOf": [
             {

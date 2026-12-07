@@ -7442,6 +7442,14 @@
           "default": true,
           "type": "boolean"
         },
+        "githubAccountChoices": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Preferred signed-in GitHub CLI account for each forge host; empty uses gh's active account.",
+          "type": "object"
+        },
         "goatBotAlerts": {
           "$ref": "#/$defs/GoatBotAlerts",
           "default": "needs_you",
