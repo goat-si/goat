@@ -103,6 +103,35 @@ afterEach(() => {
 });
 
 describe("PullsScreen (Chromium browser)", () => {
+  it.each(["old GitHub host", "non-GitHub provider"])("shows unavailable label filtering for %s when summaries omit labels", async (kind) => {
+    await page.viewport(1440, 900);
+    const { labels: _labels, ...bare } = PR_BROWSER;
+    const item = kind === "old GitHub host" ? bare : { ...bare, host: "codeberg.org", url: "https://codeberg.org/goat-si/goat/pulls/901" };
+    const base = makeBrowserForgePort();
+    installForgePort({ ...base, supportsPullRequestAdvancedListFilters: () => kind !== "old GitHub host", listPullRequests: async () => ({
+      scopeId: "browser:scope", host: item.host, repository: item.repository, items: [item], truncated: false, continues: false,
+    }) });
+    window.localStorage.setItem("goat2.pullRequests.preferences", JSON.stringify({ label: "bug" }));
+    const world = demoWorld();
+    world.projects = [PROJECT_GOAT];
+    const fakeHost = new FakeHost(world);
+    const client = new HostClient(fakeHost, { outbox: memoryStorage(), cache: null, demo: null });
+    const store = new UiStore({ mode: "bots", botId: "main", threadId: null, sidebarOpen: true }, null);
+    const mount = document.createElement("div");
+    document.body.append(mount);
+    const root = createRoot(mount);
+    try {
+      flushSync(() => root.render(<HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-03T12:05:00Z") }}><App ui={store} scene={null} /></HostProvider>));
+      await expect.poll(() => mount.querySelector('[data-rail-dest="pullRequests"] [role="button"]')).not.toBeNull();
+      mount.querySelector<HTMLElement>('[data-rail-dest="pullRequests"] [role="button"]')!.click();
+      await expect.poll(() => mount.querySelector('[data-pulls-label-unavailable]')?.textContent ?? "").toContain("Label filtering is unavailable");
+      expect(mount.querySelector('[data-pulls-empty]')).toBeNull();
+    } finally {
+      root.unmount(); client.close(); fakeHost.close(); mount.remove();
+      window.localStorage.removeItem("goat2.pullRequests.preferences");
+    }
+  });
+
   it("opens Pulls in the full main area from the rail, opens inline PR detail on row click, and leaves cleanly via Escape/Back", async () => {
     await page.viewport(1440, 900);
     let labelReads = 0;
