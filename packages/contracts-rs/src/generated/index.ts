@@ -30,6 +30,7 @@ export type * from "./ArtifactChange.ts";
 export type * from "./ArtifactErrorCode.ts";
 export type * from "./ArtifactId.ts";
 export type * from "./ArtifactKind.ts";
+export type * from "./ArtifactOrigin.ts";
 export type * from "./ArtifactRecord.ts";
 export type * from "./ArtifactReference.ts";
 export type * from "./ArtifactStatus.ts";
