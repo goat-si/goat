@@ -11,7 +11,8 @@ a person sees nothing new and an agent gets `unavailable`.
 | Slice | What | Crates |
 |---|---|---|
 | 1 store | `list`, `delete`, `ArtifactOrigin` + schema 2 | goat2-contracts, goat2-host-store |
-| 2 tools | `artifact.{create,update,read,list,delete,promote}`, paged framed read, read-only parity | goat2-host-mcp-catalog, goat2-host-ports, goat2-host-mcp, goat2-host-core, goat2-engine-{claude,sdk,acp} |
+| 2 tools | `artifact.{create,update,read,list,delete}`, paged framed read, read-only parity |
+| 2b promote | `artifact.promote` with a promote request ledger checked before the file is read | goat2-host-store, the slice 2 crates | goat2-host-mcp-catalog, goat2-host-ports, goat2-host-mcp, goat2-host-core, goat2-engine-{claude,sdk,acp} |
 | 3 prompt | resident `<artifacts>` section, lazy `builtin-skills/artifacts/SKILL.md` | goat2-host-core, goat2-host-skills |
 | 4 socket | capability `artifacts/1`, `subscribe_artifacts`, `HostFrame::ArtifactUpdated` | goat2-contracts, goat2-host-ws, goat2-host-core |
 
@@ -47,7 +48,7 @@ gates only the six paths of this page.
 
 ## 3. Tools (slice 2)
 
-All six are `requires: thread`, `hostRoutable: false` (this machine's store only), refused for outside
+All six (promote from slice 2b) are `requires: thread`, `hostRoutable: false` (this machine's store only), refused for outside
 and remote MCP clients (fail closed: not in the outside-client allow list). The four writes are
 `idempotency: domain` with a required `clientRequestId` (1..=128 of `[A-Za-z0-9._:-]`): the store's
 request ledger (P1-A section 7; caller scope = the calling thread, `opKind` create/update/delete) is

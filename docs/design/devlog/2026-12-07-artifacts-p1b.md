@@ -45,5 +45,7 @@ slice 1: delete uses the existing writer transaction and GC).
 ## Reviews
 - Round 1 (terra xhigh, task thr_582fc4b07722c74de9d854ede838c548) on `72855ed618`: REQUEST_CHANGES, P1 router-key stranding, P1 long-line paging, P2 switch bypass by router replay. All three fixed in the round-1 fix commit (domain idempotency + keyed delete, startByte paging, on->off test).
 
+- Round 2 (same reviewer, continueFrom): APPROVE `5e80e0643c` (#4225); REQUEST_CHANGES `a94f7f2e66` (#4233) with one new P1: `artifact.promote` admitted and read the file before its key lookup and hashed derived content, so a lost answer plus a changed or removed file could not replay. Per the two-round rule promote was split out of #4233 (which keeps only approved content) into slice 2b with a promote request ledger, reviewed fresh.
+
 ## Open Gaps
 1. Slices 2-4.
