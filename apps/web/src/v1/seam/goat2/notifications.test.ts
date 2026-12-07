@@ -521,7 +521,8 @@ describe("thread notifications (P5-N)", () => {
     h.push(worker({ ...ask("approval", "Push?") }));
     h.push(botCard({ ...ask("signin", "Sign in to GitHub") }));
     h.push(worker({ latestRunCompletedAt: at(3) }));
-    expect(h.shown.map((n) => [n.title, n.silent])).toEqual([["Builder needs approval", undefined], ["Builder needs you to sign in", undefined]]);
+    // OS-SOUND (docs/design/os-side-effects.md): a banner never plays the OS sound; GOAT's own sound setting decides.
+    expect(h.shown.map((n) => [n.title, n.silent])).toEqual([["Builder needs approval", true], ["Builder needs you to sign in", true]]);
     h.prefs.botAlerts = "needs_you_and_results";
     h.push(worker({ status: "running", latestRunCompletedAt: at(3) }));
     h.push(worker({ latestRunCompletedAt: at(4) }));
@@ -532,6 +533,20 @@ describe("thread notifications (P5-N)", () => {
     h.prefs.botAlerts = "off";
     h.push(worker({ ...ask("question", "Which repo?") }));
     expect(h.shown).toHaveLength(3);
+    // Mode off: no GOAT sound either (OS-SOUND).
+    expect(h.sounds).toEqual([]);
+  });
+
+  it("bot alerts play GOAT's own sound when the sound mode is on, and never the OS sound", () => {
+    const bots = { builder: { botId: "builder", name: "Builder", sessionThreadId: "bot" } as BotProfile };
+    const worker = (patch: Partial<ThreadCard> = {}) => card("w", { kind: "worker", parent: { threadId: "bot" } as ThreadCard["parent"], ...patch });
+    for (const [mode, sounds] of [["notifications-and-sound", ["input"]], ["sound", ["input"]], ["notifications", []], ["off", []]] as const) {
+      const h = harness({ bots, mode });
+      h.push(card("bot", { kind: "bot", botId: "builder" }), worker({ status: "running" }));
+      h.push(worker({ ...ask("approval", "Push?") }));
+      expect([mode, h.sounds]).toEqual([mode, [...sounds]]);
+      expect(h.shown.every((n) => n.silent === true)).toBe(true);
+    }
   });
 
   it("work first seen before its bot's thread arrives still alerts as bot work once the bot's card lands", () => {

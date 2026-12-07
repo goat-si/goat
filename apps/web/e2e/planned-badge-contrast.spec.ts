@@ -1,0 +1,53 @@
+// UX audit: the shared "Planned" badge (apps/web/src/planned/Planned.tsx) marks controls that are not built yet. It
+// rendered 10.5px text at 4.48:1 in Light, under WCAG 2.2 AA's 4.5:1 and DESIGN.md's 12px floor. A person must be
+// able to read why a control does nothing, so the badge text meets both in Light and Dark, wide and at 768px.
+import { expect, test, type Locator } from "@playwright/test";
+
+// Painted contrast: text color composited over the first opaque ancestor background (CSS colors normalized by canvas).
+async function badgeText(badge: Locator) {
+  return badge.evaluate((el) => {
+    const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+    const rgba = (css: string) => {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = "#000";
+      ctx.fillStyle = css;
+      ctx.fillRect(0, 0, 1, 1);
+      const d = ctx.getImageData(0, 0, 1, 1).data;
+      return [d[0]!, d[1]!, d[2]!, d[3]! / 255] as const;
+    };
+    const over = (top: readonly number[], under: readonly number[]) => [0, 1, 2].map((i) => top[i]! * top[3]! + under[i]! * (1 - top[3]!));
+    const chain: Element[] = [];
+    for (let node: Element | null = el; node; node = node.parentElement) chain.push(node);
+    let bg = [255, 255, 255];
+    for (const node of chain.reverse()) {
+      const c = rgba(getComputedStyle(node).backgroundColor);
+      if (c[3] > 0) bg = over(c, bg);
+    }
+    const style = getComputedStyle(el);
+    const fg = over(rgba(style.color), bg);
+    const lum = (c: readonly number[]) => {
+      const lin = c.map((v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; });
+      return 0.2126 * lin[0]! + 0.7152 * lin[1]! + 0.0722 * lin[2]!;
+    };
+    const [a, b] = [lum(fg), lum(bg)].sort((x, y) => y - x);
+    return { contrast: (a! + 0.05) / (b! + 0.05), fontSize: parseFloat(style.fontSize), clipped: (el as HTMLElement).scrollWidth > (el as HTMLElement).clientWidth + 1 };
+  });
+}
+
+for (const theme of ["light", "dark"] as const) {
+  for (const width of [1440, 768]) {
+    test(`Planned badge is readable in ${theme} at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+      await page.goto("/?fake=1");
+      await page.getByRole("button", { name: /Computers,.*Open Machines settings/ }).click();
+      const badge = page.locator('[data-settings-page="machines"] [data-planned-tag="machines-connect"]');
+      await expect(badge).toBeVisible();
+      await expect(badge).toHaveText(/\S/);
+      const text = await badgeText(badge);
+      expect(text.contrast, "contrast").toBeGreaterThanOrEqual(4.5);
+      expect(text.fontSize, "font size").toBeGreaterThanOrEqual(12);
+      expect(text.clipped, "text fits the badge").toBe(false);
+    });
+  }
+}

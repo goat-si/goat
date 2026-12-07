@@ -13,6 +13,23 @@ struct Identity {
     device: u64,
     inode: u64,
     admin_dir: PathBuf,
+    /// The folder's birth time (ns since the epoch) where the file system keeps one. A folder
+    /// removed and created again at the same path can get the freed inode back (ext4 hands it out
+    /// again while other folders come and go) and git gives its admin dir the same name, so only
+    /// this tells the new folder from the recorded one. Records written before it have none and
+    /// match on the other fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    born_ns: Option<u64>,
+}
+
+impl Identity {
+    /// `self` is the recorded identity, `actual` the folder's now.
+    fn same_folder(&self, actual: &Identity) -> bool {
+        self.device == actual.device
+            && self.inode == actual.inode
+            && self.admin_dir == actual.admin_dir
+            && (self.born_ns.is_none() || self.born_ns == actual.born_ns)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -68,6 +85,11 @@ fn identity(path: &Path) -> io::Result<Identity> {
         device: metadata.dev(),
         inode: metadata.ino(),
         admin_dir,
+        born_ns: metadata
+            .created()
+            .ok()
+            .and_then(|born| born.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|since| u64::try_from(since.as_nanos()).ok()),
     })
 }
 
@@ -87,7 +109,7 @@ pub(crate) fn matches_path(record: &ManagedRecord, path: &Path) -> bool {
 pub fn owns(record: &ManagedRecord, path: &Path) -> bool {
     matches_path(record, path)
         && record.identity.as_ref().is_some_and(
-            |expected| matches!(identity(&record.worktree_path), Ok(actual) if &actual == expected),
+            |expected| matches!(identity(&record.worktree_path), Ok(actual) if expected.same_folder(&actual)),
         )
 }
 
@@ -295,4 +317,55 @@ pub fn retire(data: &Path, path: &Path) -> io::Result<()> {
         write_unlocked(data, &file)?;
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::{ManagedRecord, identity, owns};
+
+    /// A folder made again at a recorded path can come back with the recorded device, inode
+    /// (ext4 hands a freed inode out again) and admin dir name; only its birth time differs, and
+    /// GOAT must not treat it as its own. A record from before birth times were kept still owns
+    /// its folder.
+    #[test]
+    fn a_folder_with_the_recorded_inode_but_another_birth_time_is_not_owned() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let (worktree, admin) = (root.join("wt"), root.join("admin"));
+        std::fs::create_dir(&worktree).unwrap();
+        std::fs::create_dir(&admin).unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", admin.display()),
+        )
+        .unwrap();
+        std::fs::write(
+            admin.join("gitdir"),
+            format!("{}\n", worktree.join(".git").display()),
+        )
+        .unwrap();
+        let recorded = identity(&worktree).unwrap();
+        let record = |born_ns| ManagedRecord {
+            worktree_path: worktree.clone(),
+            main_checkout: root.clone(),
+            thread_id: "thread".into(),
+            created_at: 0,
+            identity: Some(super::Identity {
+                born_ns,
+                ..recorded.clone()
+            }),
+        };
+        assert!(owns(&record(recorded.born_ns), &worktree));
+        // Another birth time; on a file system that keeps none, a recorded one fails closed too.
+        let other = recorded.born_ns.map_or(1, |born| born + 1);
+        assert!(!owns(&record(Some(other)), &worktree));
+        // Written before birth times were recorded: no bornNs on disk.
+        let legacy: ManagedRecord =
+            serde_json::from_value(serde_json::to_value(record(None)).unwrap()).unwrap();
+        assert!(
+            !serde_json::to_string(&legacy).unwrap().contains("bornNs"),
+            "an old record stays without a birth time"
+        );
+        assert!(owns(&legacy, &worktree));
+    }
 }

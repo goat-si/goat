@@ -1284,3 +1284,69 @@ async fn a_close_whose_kill_landed_before_the_brain_deadline_reports_a_late_writ
     assert!(log.contains(&format!("kill {}", info.address)), "{log:?}");
     assert!(!log.contains(&format!("rm {}", info.address)), "{log:?}");
 }
+
+/// macOS TCC judges a running program by the path its executable has now
+/// (docs/design/macos-tcc-external-volumes.md): a core started from the bundled hc would move
+/// (or vanish) with the next update, so the host starts it from `<data_dir>/bin/hc`.
+#[tokio::test]
+async fn a_bundled_hc_starts_the_core_from_the_stable_copy_in_the_data_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let ran = dir.path().join("ran-from");
+    let bundled = dir.path().join("hc");
+    write_test_script(
+        &bundled,
+        &format!(
+            "#!/bin/sh\nprintf '%s' \"$0\" > '{}'\nexit 1\n",
+            ran.display()
+        ),
+    );
+    let mut terminals = TerminalService::new(TerminalConfig {
+        data_dir: data.clone(),
+        socket: dir.path().join("missing.sock"),
+        hc_program: Some(bundled.clone()),
+        history_lines: 100,
+        history_bytes: 1024,
+    });
+    terminals.set_stable_hc(true);
+    let err = terminals.list("thr_x").await.unwrap_err();
+    let stable = std::fs::canonicalize(&data).unwrap().join("bin").join("hc");
+    assert_eq!(
+        std::fs::read_to_string(&ran).unwrap(),
+        stable.display().to_string(),
+        "{err}"
+    );
+    assert!(
+        err.to_string().contains(&stable.display().to_string()),
+        "{err}"
+    );
+}
+
+/// A host whose hc is not the bundled one (`GOAT2_HC_BIN`, PATH) runs it where it is.
+#[tokio::test]
+async fn a_chosen_hc_starts_the_core_where_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let ran = dir.path().join("ran-from");
+    let chosen = dir.path().join("hc");
+    write_test_script(
+        &chosen,
+        &format!(
+            "#!/bin/sh\nprintf '%s' \"$0\" > '{}'\nexit 1\n",
+            ran.display()
+        ),
+    );
+    let terminals = TerminalService::new(TerminalConfig {
+        data_dir: dir.path().to_path_buf(),
+        socket: dir.path().join("missing.sock"),
+        hc_program: Some(chosen.clone()),
+        history_lines: 100,
+        history_bytes: 1024,
+    });
+    terminals.list("thr_x").await.unwrap_err();
+    assert_eq!(
+        std::fs::read_to_string(&ran).unwrap(),
+        chosen.display().to_string()
+    );
+    assert!(!dir.path().join("bin").exists());
+}

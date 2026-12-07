@@ -384,6 +384,23 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   width: calc(var(--goat2-sidebar-width, 236px) - 59px) !important;
 }
 
+/* Live resize while typing: a sidebar drag rewrites --goat2-sidebar-width on the frame root every frame, and a right
+   panel drag rewrites --resizable-width on the panel host. Custom properties inherit, so every frame restyled the whole
+   app (timeline, PR diff, thread list) and, with the composer busy too, the split stopped following the pointer until
+   typing stopped. Subtrees that never read the property hold a constant value, so restyling stops at their root.
+   A new reader of either property must sit outside these subtrees or on the element that sets it. */
+[data-workspace-row] > *,
+[data-split-layout],
+[data-rail-nav-scroll],
+[data-top-right],
+[data-sidebar-col] > :not([data-sidebar-resize-handle]),
+[data-resizable-sidebar] > :not([data-sidebar-resize-handle]) {
+  --goat2-sidebar-width: initial;
+}
+[data-preview-panel-content] > * {
+  --resizable-width: initial;
+}
+
 /* Unified 55ms Resize Handles (PRD §2.2 YES 4 & §7.1): 8-10px hitzone, 55ms intent delay, 90ms ease-out scale rail, 0ms drag. */
 [data-sidebar-resize-handle=""] > [data-sidebar-resize-hairline=""],
 [data-resize-handle="vertical"] > [data-resize-rail=""] {

@@ -189,6 +189,7 @@ function PreviewPanelShellFrame(
       {isInline && !maximized ? <RightPanelResizeHandle handlers={handlers} /> : null}
       <div className={cn("h-full min-h-0 w-full", collapsible && "overflow-clip")}>
         <div
+          data-preview-panel-content=""
           className="flex h-full min-h-0 min-w-0 flex-col"
           style={
             collapsible && !maximized

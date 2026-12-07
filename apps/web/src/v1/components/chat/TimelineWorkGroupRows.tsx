@@ -16,6 +16,7 @@ import { resolveWorkGroupScrollAnchor } from "@goat/client-runtime/work-log/scro
 import { useAssetUrls } from "~/assets/assetUrls";
 import { observeResize } from "~/lib/observeResize";
 import { tickTextContent } from "~/lib/tickTextContent";
+import { useWebT } from "~/seam/goat2/timeline/webI18n";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation";
 import { memo, use, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
@@ -341,25 +342,37 @@ function ExpandedWorkGroupEntries({
 
 const workEntryKey = (entry: TimelineWorkEntry) => entry.id;
 
+/** A catalog template with its {duration} filled by a live element, in the language's own word order. */
+function withDuration(template: string, duration: ReactNode): ReactNode {
+  const at = template.indexOf("{duration}");
+  if (at < 0) return template;
+  return (
+    <>
+      {template.slice(0, at)}
+      {duration}
+      {template.slice(at + "{duration}".length)}
+    </>
+  );
+}
+
 export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "working" }> }) {
   const { isCompacting, isPreparingWorktree, backgroundWorktreeSetup } =
     use(TimelineRowActivityCtx);
+  const webT = useWebT();
   const compacting = row.compacting === true || isCompacting;
   const shimmer = isPreparingWorktree || compacting;
   const label = isPreparingWorktree ? (
-    "Setting up worktree…"
+    webT("timeline.settingUpWorktree")
   ) : compacting ? (
     <CompactingLabel createdAt={row.createdAt} />
   ) : row.createdAt ? (
-    <>
-      Working for <WorkingTimer createdAt={row.createdAt} />
-    </>
+    withDuration(webT("timeline.workingFor"), <WorkingTimer createdAt={row.createdAt} />)
   ) : (
-    "Working..."
+    webT("timeline.working")
   );
   return (
     <div className="border-b border-border/60 pb-2 pt-1">
-      <div className="flex h-6 min-w-0 items-baseline gap-2 px-1 text-work-log text-secondary-label/85 tabular-nums">
+      <div className="flex h-6 min-w-0 items-baseline gap-2 px-1 text-work-log text-secondary-label tabular-nums">
         <span
           ref={shimmer ? observeVisibleAnimation : undefined}
           className="relative shrink-0 overflow-hidden whitespace-nowrap"
@@ -413,15 +426,14 @@ function BackgroundWorktreeSetupChip({ snapshot }: { snapshot: WorktreeSetupSnap
 }
 
 function CompactingLabel({ createdAt }: { createdAt: string | null }) {
+  const webT = useWebT();
   return (
     <span className="inline-flex items-center gap-1.5">
       <Minimize2Icon aria-hidden="true" className="size-3" />
       {createdAt ? (
-        <span>
-          Compacting for <WorkingTimer createdAt={createdAt} />
-        </span>
+        <span>{withDuration(webT("timeline.compactingFor"), <WorkingTimer createdAt={createdAt} />)}</span>
       ) : (
-        "Compacting…"
+        webT("context.compacting")
       )}
     </span>
   );
