@@ -109,3 +109,20 @@ it("shows the authoritative fork parent when the host reports one", async () => 
   await expect.element(page.getByText("Forked from upstream/project")).toBeInTheDocument();
   expect(loadParent).toHaveBeenCalledWith({ cwd: "/repo", threadId: "t1" });
 });
+
+it("loads fork metadata from a capable host when opening create PR", async () => {
+  const loadParent = vi.fn(async () => ({ repository: "fork/project", parent: "upstream/project" }));
+  const base = createTestForgePort({ enabled: true });
+  installForgePort({ ...base, supportsPrBaseSelection: () => true, supportsRepositoryParent: () => true, getRepositoryParent: loadParent });
+  const client = { setDocumentHidden: () => {}, getSnapshot: () => ({ state: { cards: {} } }),
+    watchHostStatus: (callback: (status: { gitTextGeneration: boolean }) => void) => { callback({ gitTextGeneration: true }); return () => {}; },
+    listRefs: async () => ({ ok: true, value: { isRepo: true, hasPrimaryRemote: true, primaryRemote: "origin", nextCursor: null, totalCount: 0, refs: [] } }),
+  } as unknown as HostClient;
+  const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+  cleanup = () => { root.unmount(); el.remove(); };
+  root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/repo" displayMode="toolbar" /></V1Boundary></HostProvider>);
+  await page.getByRole("button", { name: "Git action options" }).click();
+  await page.getByRole("menuitem", { name: "Create PR" }).click();
+  await expect.element(page.getByText("Forked from upstream/project")).toBeInTheDocument();
+  expect(loadParent).toHaveBeenCalledWith({ cwd: "/repo", threadId: "t1" });
+});

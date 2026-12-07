@@ -148,6 +148,8 @@ export interface ForgePort extends PrActionsPort {
   supportsPrBaseSelection?(): boolean;
   supportsPrTemplates?(): boolean;
   getPrTemplates?(input: { cwd: string; baseBranch?: string; threadId?: string }): Promise<ReadonlyArray<PrTemplateChoice>>;
+  supportsRepositoryParent?(): boolean;
+  getRepositoryParent?: import("./ForkParentNotice").ForkParentReader;
   /** Subscribe to capability changes or cache invalidations (git action / `pull_request_changed`). */
   subscribe(listener: () => void): () => void;
   /** Monotonic version counter bumped on capability changes and PR updates. */

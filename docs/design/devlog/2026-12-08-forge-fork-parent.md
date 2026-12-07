@@ -20,3 +20,6 @@ wiring remain outstanding.
 The base picker can display a reported fork parent or a lookup failure, with strings in nine
 locales. Its focused browser test failed before the indicator and passed afterward. The picker
 callback is not yet connected to a host command; it is not advertised by the app yet.
+The create dialog now passes the reader only when the host advertises support. A dialog-level
+browser test failed before that connection and passed after it. The production host port and
+host read are still outstanding.

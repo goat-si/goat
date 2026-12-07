@@ -889,14 +889,14 @@ function LocalGitActionsControl({
             {activeDialog === "commit" ? (
               <>
                 <GitCommitTextFields enabled={gitTextGeneration} message={commitMessage} onMessage={setCommitMessage} title={prTitle} onTitle={setPrTitle} needsTitle={!gitTextGeneration && dialogCommitAction === "commit_push_pr"} />
-                {dialogCommitAction === "commit_push_pr" && client && gitCwd && !isRemoteScope && port.supportsPrBaseSelection?.() ? <PrBasePicker client={client} cwd={gitCwd} threadId={resolvedThreadId} head={gitStatus?.refName ?? null} value={prBaseBranch} onChange={changeBase} /> : null}
+                {dialogCommitAction === "commit_push_pr" && client && gitCwd && !isRemoteScope && port.supportsPrBaseSelection?.() ? <PrBasePicker client={client} cwd={gitCwd} threadId={resolvedThreadId} head={gitStatus?.refName ?? null} value={prBaseBranch} onChange={changeBase} loadParent={port.supportsRepositoryParent?.() ? port.getRepositoryParent : undefined} /> : null}
                 {dialogCommitAction === "commit_push_pr" && gitCwd && canUseTemplates && port.getPrTemplates ? <PrTemplatePicker base={prBaseBranch} cwd={gitCwd} threadId={resolvedThreadId} load={port.getPrTemplates} value={prTemplate?.path ?? ""} onChange={changeTemplate} /> : null}
                 {dialogCommitAction === "commit_push_pr" && prTemplate ? <Textarea aria-label={t("forge.prDescription")} value={prBody} onChange={(event) => { setPrBody(event.target.value); setPrBodyEdited(true); }} placeholder={t("forge.summarizeChanges")} size="sm" /> : null}
               </>
             ) : null}
             {activeDialog === "create_pr" ? (
               <div className="mt-3 space-y-3">
-                {client && gitCwd && !isRemoteScope && port.supportsPrBaseSelection?.() ? <PrBasePicker client={client} cwd={gitCwd} threadId={resolvedThreadId} head={gitStatus?.refName ?? null} value={prBaseBranch} onChange={changeBase} /> : null}
+                {client && gitCwd && !isRemoteScope && port.supportsPrBaseSelection?.() ? <PrBasePicker client={client} cwd={gitCwd} threadId={resolvedThreadId} head={gitStatus?.refName ?? null} value={prBaseBranch} onChange={changeBase} loadParent={port.supportsRepositoryParent?.() ? port.getRepositoryParent : undefined} /> : null}
                 {gitCwd && canUseTemplates && port.getPrTemplates ? <PrTemplatePicker base={prBaseBranch} cwd={gitCwd} threadId={resolvedThreadId} load={port.getPrTemplates} value={prTemplate?.path ?? ""} onChange={changeTemplate} /> : null}
                 <div className="space-y-1">
                   <p className="text-sm font-medium">{gitTextGeneration ? t("forge.titleOptional") : t("forge.title")}</p>
