@@ -44,38 +44,51 @@ On the lane Mac the live core was still the one a nightly.20261205.6 host starte
 
 ## Decisions
 
-1. **hc runs from a stable copy in the data dir** (macOS): `<data_dir>/bin/hc`. The host copies its bundled `hc` there
-   when the content differs (APFS clone), checks the digest and moves it over the old one with one rename (R3 keeps a
-   running core and holder allowed; R1 keeps the grant). A folder swap is never used for it (R2). The data dir is used
-   because the hc core is per user and outlives any one host version, app bundle or service prefix; it must be on
-   the internal disk (a disclaimed binary on an external volume hangs in dyld, 2026-12-05), so a data dir under
-   `/Volumes` keeps the bundled `hc`. Only the bundled candidate is copied: `GOAT2_HC_BIN` and an `hc` from PATH
+1. **hc runs from a stable copy in the data dir** (macOS): `<data_dir>/bin/hc`. Each release re-signs `hc`, so its
+   bytes change with almost every update while its designated requirement (`dev.herdr.core`, team U9ATA49N28) stays.
+   When the host is about to start a core (none answers on the socket), it copies its bundled `hc` there if the
+   bytes differ, checks the copy and moves it over the old file with one rename, then starts the core from it
+   (`TerminalService::program_to_start`, `paths::stable_hc`). R1 keeps the grant across the refresh. Refreshing only
+   while no core runs means nothing executes the file being replaced (R6); a core that runs keeps its file. One host
+   owns a data dir, and each channel has its own data dir, so two hosts never write the same copy; two channels may
+   start the shared default core from their own copies, and hc's own core lock lets one of them win. The data dir must
+   be on the startup disk (same device as `/System/Volumes/Data`, whatever symlinks lead there): a program that is
+   its own responsible process waits in dyld when it sits on an external volume (2026-12-05), so elsewhere the host
+   keeps the bundled `hc` and logs why. Only the bundled candidate is copied: `GOAT2_HC_BIN` and an `hc` from PATH
    are used as they are. Linux and Windows keep the bundled path (no TCC).
-2. **An idle core on another path is moved.** When the host connects to a core whose executable is not the stable copy
-   and the core has no live terminals, the host stops it (`server.stop`) and starts it again from the stable copy. A
-   core with live terminals is left alone (a stop would end them) and moved at a later idle connect.
-3. **hc's own grant is asked for while someone can see it.** After it starts or adopts a core, the host runs one bounded
-   probe under the core's identity (`machine.exec` of `/bin/test -d` on the worktrees folder, only when that folder
-   resolves onto `/Volumes`). A probe that does not finish in 5 s is shown in host status as a folder not responding,
-   with a hint that names `hc` and its path; it clears when a later probe finishes.
-4. **The hint names the right setting.** "Full Disk Access" alone sent people to a setting the prompt does not ask
+2. **A running core is adopted, never stopped.** hc has no stop-if-idle: `server.stop` ends the core and its programs,
+   `server.restart` keeps programs but takes only an environment (`rpc.discover` on hc 0.1.22), and a check of
+   `live` before a stop races any other client of the shared default session (terra plan review, P1). So the host
+   keeps whatever core answers, and the core moves to the stable copy the next time it starts (logout, restart, a
+   crash, or `hc server stop` by the person). GOAT never prunes `versions/`, so a core on `versions/<v>/hc` keeps a
+   path that is already granted. A core started from `current/<label>/hc` (hosts between the stable-copy release and
+   this change) meets R2 at the next update; stopping it once while no terminal runs moves it.
+3. **The hint names the right setting.** "Full Disk Access" alone sent people to a setting the prompt does not ask
    for; the hint names Files & Folders > Removable Volumes (or Network Volumes) and Full Disk Access as the alternative.
-5. Two identities per machine (host and hc) cannot be one: the core must outlive the host to keep terminals across
-   host restarts, and once the host is gone R5 makes the core its own responsible process anyway.
+4. Two identities per machine (host and hc) cannot be one: the core must outlive the host to keep terminals across
+   host restarts, and once the host is gone R5 makes the core its own responsible process anyway. Each needs one grant,
+   once.
 
 ## Slices
 
-- S1 (this change): decisions 1, 2 and 4, `crates/goat2-host-terminal` (paths, service) and the host-core hint.
-- S2: decision 3 (probe and host-status entry).
+- S1 (this change): decisions 1-3, `crates/goat2-host-terminal` (paths, service) and the host-core hint.
+- S2: hc's pending prompt shown in GOAT. The host's own prompts already are: `fs_gate` (2026-12-05) lists folders whose
+  checks time out in `host_status.foldersNotResponding` (907 entries logged during the 2026-12-07 hang). Nothing
+  probes under hc's identity, so a terminal shell blocked on hc's prompt is silent. S2 runs one bounded probe through
+  the core (`machine.exec`, whose own timeout ends the program and everything it started, measured) after the host
+  starts or adopts a core and the worktrees folder is not on the startup disk; requirements from the plan review: a
+  status entry that says which identity waits (a host entry means requests fail fast, an hc entry does not), one
+  probe at a time with backoff, an error or refusal never counted as granted, and no claim that a headless Mac shows
+  the prompt to anyone.
 
 ## C: checks
 
-- Unit, red first: the stable copy is made, refreshed by rename only when the digest differs, never for `GOAT2_HC_BIN`
-  or a PATH hc, refused for a data dir on `/Volumes`; an idle core on another path is stopped and restarted from the
-  stable copy, a busy one is kept (fake core answering `server.status` / `server.stop`).
-- On the lane Mac: a scratch hc session started from the stable copy, then an update simulated by refreshing the
-  copy with another release build while a terminal in that session reads the external volume (expect: Allowed, no
-  prompt), and the same with the old layout (expect R2).
+- Unit, red first: a bundled hc starts the core from `<data_dir>/bin/hc` (failed before the change: the core started
+  from the bundled path); a chosen hc starts where it is; the copy is made, kept as the same file when the bytes
+  match, replaced by one rename when they differ, and leaves no staged files.
+- On the lane Mac: a separate hc session (`HC_SESSION`, sockets and state in `/tmp`) whose core runs from the
+  production stable path, first grant once, then the copy refreshed with another release build while the core is
+  stopped and again in place while a terminal reads the external volume (expect: Allowed, no prompt).
 
 ## Open
 

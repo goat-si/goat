@@ -93,8 +93,9 @@ pub(crate) fn folders_not_responding() -> Vec<goat2_contracts::HostFolderNotResp
 }
 
 /// What a person can do about a folder that does not answer. On macOS the usual cause is a privacy
-/// (TCC) prompt nobody answered, for example after an update moved this binary so its Full Disk
-/// Access grant no longer applies (macmini 2026-12-05).
+/// (TCC) prompt nobody answered, for example after an update moved this binary so its grant no
+/// longer applies (macmini 2026-12-05). For a folder on an external disk macOS asks for Removable
+/// Volumes; Full Disk Access also covers it (docs/design/macos-tcc-external-volumes.md R7).
 fn folder_hint(macos: bool) -> &'static str {
     static HINT: OnceLock<String> = OnceLock::new();
     HINT.get_or_init(|| {
@@ -104,7 +105,7 @@ fn folder_hint(macos: bool) -> &'static str {
                 .map(|path| path.display().to_string())
                 .unwrap_or_else(|_| "goat2-host".to_owned());
             format!(
-                "macOS is probably waiting for permission to open this folder. Answer the prompt on this Mac, or allow {exe} in System Settings > Privacy & Security > Full Disk Access, then try again."
+                "macOS is probably waiting for permission to open this folder. Answer the prompt on this Mac, or allow {exe} in System Settings > Privacy & Security > Files & Folders (Removable Volumes, or Network Volumes, for a folder on another disk) or Full Disk Access, then try again."
             )
         } else {
             "The disk or network share this folder is on is not answering. Requests for it fail until it answers again."

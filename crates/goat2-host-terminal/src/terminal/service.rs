@@ -515,6 +515,9 @@ pub struct TerminalService {
     finished: Arc<tokio::sync::watch::Sender<u64>>,
     /// The `--terminal-tui` launcher; None = this goat2-host executable.
     launcher: Option<PathBuf>,
+    /// Start a stopped core from the data dir's stable copy of `hc_program` (paths::stable_hc):
+    /// macOS with the bundled hc, so the core's privacy grants survive updates.
+    stable_hc: bool,
     /// Taken around every terminal open (see [OpenGuard]); unset in unit tests.
     open_guard: std::sync::OnceLock<OpenGuard>,
     /// The thread store's write gate for the TUI marker in a thread's folder (see
@@ -556,6 +559,11 @@ impl TerminalService {
     pub fn new(config: TerminalConfig) -> Self {
         super::tui::sweep_stale_relays();
         let data_label: Arc<str> = config.data_dir.display().to_string().into();
+        let stable_hc = cfg!(target_os = "macos")
+            && config.hc_program.as_deref().is_some_and(|program| {
+                let exe = std::env::current_exe().ok();
+                paths::is_bundled_hc(&paths::ProcessEnv, exe.as_deref(), program)
+            });
         // Epochs differ across host starts, so a cursor from before a restart reads as a reset.
         let base = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -572,9 +580,17 @@ impl TerminalService {
             sessions_file_lock: Mutex::new(()),
             finished: Arc::new(tokio::sync::watch::channel(0).0),
             launcher: None,
+            stable_hc,
             open_guard: std::sync::OnceLock::new(),
             thread_gate: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Starts a stopped core from the data dir's stable copy of `hc_program` (tests; a host
+    /// decides this itself: macOS with the bundled hc).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_stable_hc(&mut self, on: bool) {
+        self.stable_hc = on;
     }
 
     /// Sets the hold every terminal open takes (once, at host start).
@@ -638,7 +654,8 @@ impl TerminalService {
                         "{first}; no hc program to start it"
                     )));
                 };
-                start_core(program).await?;
+                let program = self.program_to_start(program).await;
+                start_core(&program).await?;
                 connect_after_start(&self.config.socket).await?
             }
             Err(e) => return Err(e),
@@ -667,6 +684,27 @@ impl TerminalService {
         ));
         *connection = Some(client.clone());
         Ok(Some(client))
+    }
+
+    /// The `hc` that starts a stopped core: the data dir's stable copy when [Self::stable_hc]
+    /// (refreshed now, while no core runs, so nothing executes the file it replaces), else
+    /// `program`. A copy that cannot be made leaves `program`, as before.
+    async fn program_to_start(&self, program: &Path) -> PathBuf {
+        if !self.stable_hc {
+            return program.to_path_buf();
+        }
+        let (bundled, data_dir) = (program.to_path_buf(), self.config.data_dir.clone());
+        match tokio::task::spawn_blocking(move || paths::stable_hc(&bundled, &data_dir)).await {
+            Ok(Ok(stable)) => stable,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "herdr-core starts from the bundled hc");
+                program.to_path_buf()
+            }
+            Err(error) => {
+                tracing::warn!(%error, "herdr-core starts from the bundled hc");
+                program.to_path_buf()
+            }
+        }
     }
 
     async fn client(&self) -> Result<HcClient, HcError> {
