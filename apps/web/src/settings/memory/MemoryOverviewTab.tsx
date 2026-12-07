@@ -132,9 +132,11 @@ export function MemoryOverviewTab({
   const webT = useWebT();
   // Drill-down (narrow card): the file list shows first; picking a file opens it; Back shows the list again.
   const [listShown, setListShown] = useState(true);
+  // Picking the file that is already open only shows it again: re-selecting it would reset the page's file state and
+  // drop an edit in progress.
   const openFile = (path: string) => {
     setListShown(false);
-    onSelectFile(path);
+    if (path !== selectedPath) onSelectFile(path);
   };
   const isBudgetFull =
     status.budget.overHardCap ||

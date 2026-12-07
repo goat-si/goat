@@ -184,3 +184,35 @@ for (const scheme of ["light", "dark"] as const) test(`${scheme}: the Memory bro
   await expect(list.getByRole("button", { name: /^MEMORY\.md/ })).toHaveAttribute("aria-current", "true");
   await expect(list.getByRole("button", { name: /^MEMORY\.md/ })).toBeFocused();
 });
+
+test("Memory at 768 px: an edit in progress survives Back and picking the same file again", async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 900 });
+  await page.goto("/?fake=memory");
+  await expect(page.locator("[data-bot-row]").first()).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+,");
+  await page.getByText("Memory & Storage", { exact: true }).first().click();
+  const browser = page.locator("[data-memory-browser]");
+  const list = browser.locator("[data-settings-ld-list]");
+  await list.getByRole("button", { name: /^MEMORY\.md/ }).click();
+  await browser.getByRole("button", { name: "Edit", exact: true }).click();
+  const editor = browser.locator('[contenteditable="true"]').first();
+  await expect(editor).toBeVisible();
+  await editor.click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.type(" Draft line kept.");
+  await page.getByRole("button", { name: "Back to Memory files" }).click();
+  await list.getByRole("button", { name: /^MEMORY\.md/ }).click();
+  await expect(browser.locator('[contenteditable="true"]').first()).toContainText("Draft line kept.");
+});
+
+test("Machines at 768 px with no machine to list: Back shows the list and its Add a machine control", async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 900 });
+  await openMachines(page);
+  await page.evaluate(() => {
+    (window as unknown as { __goat2FakeHost: { showFleetSnapshot(s: unknown): void } }).__goat2FakeHost.showFleetSnapshot({ machines: [], alerts: [] });
+  });
+  await page.getByRole("button", { name: "Back to Machines" }).click();
+  const list = page.getByRole("navigation", { name: "Machines", exact: true });
+  await expect(list).toBeVisible();
+  await expect(list.getByRole("button", { name: /Add a machine/ })).toBeVisible();
+});

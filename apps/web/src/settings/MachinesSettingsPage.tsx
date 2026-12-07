@@ -766,8 +766,9 @@ export function MachinesSettingsMain({
       data-settings-page="machines"
       style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", minHeight: 0, minWidth: 0 }}
     >
-      {/* With no machine to show, the detail holds the status (reading, not connected, unavailable): keep it in view. */}
-      <SettingsListDetail open={(picked === null && pickedAlert === null) || (!listShown && (machineId !== null || activeSubpage !== null))}>
+      {/* With nothing to list, the detail holds the status (reading, not connected, unavailable): it opens first, and Back
+          still shows the list with its Add a machine control. */}
+      <SettingsListDetail open={!listShown && ((machines.length === 0 && alerts.length === 0) || machineId !== null || activeSubpage !== null)}>
       <MachineList
         snapshot={feed.snapshot}
         live={live}
