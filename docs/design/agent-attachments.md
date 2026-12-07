@@ -57,10 +57,16 @@ handle, and every byte hashed or sent is read from it.
 3. Under the guard, look up the operation's key where each path already keeps it (`input_with_key`
    for a send, `launch_receipts` / the start key for launch and `thread.start`, the report receipt for
    `origin.report`). A hit moves no bytes and answers as that path answers today: a send returns the
-   first input (`deduplicated`); a launch keeps its fingerprint check (`remote_dispatch.rs`
-   `launch_receipts`), whose fingerprint now includes the ordered `(name, sizeBytes, sha256)` list, so a
-   changed retry is refused as today; the report receipt also stores that list and a different list is
-   `idempotency_mismatch`. Remote targets repeat this check on the owner (`AgentAttachmentPrepare`).
+   first input (`deduplicated`); a launch answers its receipt (`remote_dispatch.rs` `launch_receipts`;
+   a local keyed launch has one too, key `local:<caller>:<clientRequestId>`), whose fingerprint covers
+   every argument but the key, attachment paths included (paths, not digests, so a retry after a file
+   moved still gets its first answer), and a changed retry is `idempotency_mismatch`. A keyed local
+   launch reserves its receipt on disk before anything is made (`not_available` when that write
+   fails) and makes its thread under an id derived from the key, so a retry after a crash, a lost
+   answer or a refused first input finds that thread and finishes what is missing (its launcher
+   binding, its first input) instead of making another. The report receipt also stores the ordered
+   `(name, sizeBytes, sha256)` list and a different list is `idempotency_mismatch`. Remote targets
+   repeat this check on the owner (`AgentAttachmentPrepare`).
 4. Move the bytes (local upload or remote transfer, below), then send the input. Upload keys are
    `<scope>.<index>.<n>`, where `scope` digests the caller thread (and, remote, the Pen-proved peer),
    the operation and its key, `index` is the file's position, and `n` moves on only when an earlier

@@ -883,7 +883,7 @@ impl Host {
     }
 
     /// An earlier input to `thread` with this clientRequestId, from its whole log.
-    async fn input_with_key(
+    pub(crate) async fn input_with_key(
         &self,
         thread: &ThreadId,
         key: &str,
