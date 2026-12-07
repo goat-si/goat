@@ -2494,7 +2494,7 @@ async fn forge_providers_and_pull_request_get_reads_and_conflicts() {
     let workspace = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
     let mut detail = sample_detail(PullRequestChecksState::Passing, "success");
-    detail.merge_state_status = Some("BLOCKED".into());
+    detail.merge_state_status = Some(goat2_host::forge::protocol::MergeStateStatus::Blocked);
     detail.behind_by = Some(3);
     let backend = MockForgeBackend::with_detail(detail);
     let pr_driver = MockPrDriver::new();

@@ -14,7 +14,7 @@ use super::{ForgeError, PullRequestRef, helper::validate_summary};
 pub struct PullRequestDetail {
     pub summary: PullRequestSummary,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub merge_state_status: Option<String>,
+    pub merge_state_status: Option<MergeStateStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub behind_by: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -30,6 +30,60 @@ pub struct PullRequestDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub merge_capabilities: Option<MergeCapabilities>,
 }
+/// GitHub's mergeStateStatus. One byte, so the cached ForgeRead::Detail stays near the other
+/// variants; a value GitHub adds later reads as Unknown, which the panel never treats as mergeable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergeStateStatus {
+    Behind,
+    Blocked,
+    Clean,
+    Dirty,
+    Draft,
+    HasHooks,
+    Unknown,
+    Unstable,
+}
+
+impl MergeStateStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Behind => "BEHIND",
+            Self::Blocked => "BLOCKED",
+            Self::Clean => "CLEAN",
+            Self::Dirty => "DIRTY",
+            Self::Draft => "DRAFT",
+            Self::HasHooks => "HAS_HOOKS",
+            Self::Unknown => "UNKNOWN",
+            Self::Unstable => "UNSTABLE",
+        }
+    }
+
+    fn parse(value: &str) -> Self {
+        match value.to_ascii_uppercase().as_str() {
+            "BEHIND" => Self::Behind,
+            "BLOCKED" => Self::Blocked,
+            "CLEAN" => Self::Clean,
+            "DIRTY" => Self::Dirty,
+            "DRAFT" => Self::Draft,
+            "HAS_HOOKS" => Self::HasHooks,
+            "UNSTABLE" => Self::Unstable,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+impl Serialize for MergeStateStatus {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for MergeStateStatus {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self::parse(&String::deserialize(deserializer)?))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PullRequestCheck {
@@ -413,7 +467,9 @@ impl From<PullRequestDetail> for goat2_contracts::PullRequestDetail {
     fn from(value: PullRequestDetail) -> Self {
         Self {
             summary: value.summary,
-            merge_state_status: value.merge_state_status,
+            merge_state_status: value
+                .merge_state_status
+                .map(|status| status.as_str().to_owned()),
             behind_by: value.behind_by,
             merge_queue_removal: value.merge_queue_removal,
             body: value.body,
@@ -506,7 +562,12 @@ mod public_conversion_tests {
         };
         let private = validate_detail(detail.clone(), &request).unwrap();
         let public: goat2_contracts::PullRequestDetail = private.into();
+        // A state GitHub adds later is never shown as mergeable: it reaches the panel as UNKNOWN.
+        detail["mergeStateStatus"] = serde_json::json!("UNKNOWN");
         assert_eq!(serde_json::to_value(public).unwrap(), detail);
+        detail["mergeStateStatus"] = serde_json::json!("blocked");
+        let private = validate_detail(detail.clone(), &request).unwrap();
+        assert_eq!(private.merge_state_status, Some(MergeStateStatus::Blocked));
         for invalid in [
             serde_json::json!(null),
             serde_json::json!(-1),
