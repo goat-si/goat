@@ -64,7 +64,7 @@ Baseline: origin/goat2 `102a48ff14` (2026-12-07).
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
 | `goat2_p0_remote_add_project` | lane RP | slice 1 | landed #4208 `2fa25e783e`, fix-forward #4211 `766c8ed7d4` (2026-12-07) |
-| `goat2_p0_remote_add_project_s2` | lane RP | slice 2: host peer path + web routing | (pending) |
+| `goat2_p0_remote_add_project_s2` | lane RP | slice 2: host peer path + web routing | PR #4228, READY for lane F's train (owner stop on merging, 2026-12-07); terra xhigh r1 REQUEST_CHANGES (P1 fixed red-first), r2 APPROVE @ `e0adc8d037`, r2 P2s fixed |
 
 ## Verification Proofs
 
@@ -87,6 +87,14 @@ Slice 2 (on the branch, 2026-12-07):
   `remote_outdated` and receives nothing.
 - `playwright test e2e/add-project-remote-machine.spec.ts`: 4/4. `vitest --project browser .../remoteAddProject.browser.test.tsx`:
   3/3, and 2 of them red with the web change stashed (base behaviour).
+
+Review fixes (2026-12-07): P1 remote project's latest thread opened by its card key (`useHandleNewThread.test.ts`, red on
+the earlier head); P2 an add with an unknown outcome keeps and replays its request key, an uncertain Create & Add first
+(`openPaletteProject.test.ts`). After merging origin/goat2 `2f5a80f6e1`: workspace check, clippy on the touched crates,
+contracts / host-peer / host-core / host-ws phone / `remote_ui_thread_start` tests, typecheck, ratchets, v1-lift, e2e and
+screen tests green.
+
+NOT RUN: `cargo test --workspace`; the post-merge Linux run on lidge (after landing); a real two-machine desktop run.
 
 ## Open Gaps
 
