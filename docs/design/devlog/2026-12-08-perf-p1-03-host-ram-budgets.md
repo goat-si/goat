@@ -30,9 +30,17 @@ each thread is deleted.
   (default `LIVE_IDLE_BUDGET_BYTES` = 8 MiB, about 85 rings).
 - **cold**: evicted, least recently watched first. The next watch or run event makes a fresh entry.
 
-The budget is enforced while the live lock is held, at every `watch` (after the new receiver subscribes) and at every run's end
-(`stream_clear`): those are the moments an entry is made or turns idle. The idle set can therefore exceed the budget by
-the threads whose viewers left since the last watch or run end. The next watch or run end trims it.
+The budget is enforced while the live lock is held at three points. A `watch` enforces it after the new receiver
+subscribes, and a run's end (`stream_clear`) enforces it too: those are the moments an entry is made or turns idle.
+tokio gives no hook when a receiver drops, so `Host::spawn_live_sweep` (started in `Host::start` and tracked, so
+shutdown aborts it) also runs `Host::sweep_live` every `LIVE_SWEEP_INTERVAL` (30 s). The idle set can therefore
+exceed the budget by the threads whose viewers left since the last trim, for about one interval. That is a scheduling
+bound, not a hard wall-clock guarantee: the tick waits for the runtime and the live lock.
+
+A run's end installs fresh `running_items` / `ended` tables in place of `clear()`, so an idle entry keeps no table
+allocation. `entry_bytes` counts the ring plus table capacity and stream text. It is an estimate: hash table control
+bytes and nested values (the `Arc`'d items) are not counted. For an idle entry it is exact up to tokio's
+allocation header, because only the ring remains.
 
 Why eviction loses nothing: an idle entry equals a fresh `new_live()` apart from its ring, and a ring without receivers
 holds no values (tokio returns a value sent with no receiver). Eviction takes the same lock as `watch` and every send,
@@ -50,14 +58,32 @@ Tests in `crates/goat2-host-core/src/core/live_residency_tests.rs`. They use no 
 | `watched_and_running_threads_are_never_evicted` | zero budget: a watched thread, a streaming thread with no viewer and a thread with a running tool all stay; the streaming text is in the next snapshot; the watcher still receives |
 | `run_end_evicts_an_unwatched_thread_and_it_reloads_on_the_next_watch` | the run's end evicts an unwatched thread; the cold reload's receiver gets the next run's frames |
 | `enforce_drops_idle_entries_least_recently_used_first` | order and the hot exemption on the bare map |
+| `viewers_leaving_together_are_swept_back_within_the_budget` | review R1 P1: 30 held receivers dropped together after the last watch, 30 idle entries; the sweep evicts 27, the 3 most recent stay |
+| `the_sweep_task_trims_idle_rings_within_one_interval` | the sweep task on a paused tokio clock: no sweep at half an interval, within budget after the next tick (the test starts the task directly; `Host::start` wiring is one line next to `spawn_secret_sweep`) |
+| `a_finished_run_leaves_no_table_capacity_in_its_idle_entry` | review R1 P2: after 200 streamed items and a running tool, the idle entry costs exactly one ring; fails with `clear()` (`live_residency_tests.rs:342`) |
 | `watches_racing_sweeps_and_run_events_never_orphan_a_receiver` | 50 rounds of 3 threads racing cold reload watches of one thread, other threads' sweeps and run start, stream end and run end on the same thread: every held receiver gets the next frame |
 
 Red first: with `enforce` made a no-op (the old behaviour) the five eviction and race tests fail
 (`live_residency_tests.rs:93,142,178,202,273`) and the ring size test passes; with the fix all six pass.
 
-Before/after on a host that has shown or run N finished threads: rings held = N x 96 KiB before; after,
-at most 8 MiB of idle rings plus 96 KiB per watched or running thread. On this machine's 328 threads:
-30.8 MiB -> at most 8 MiB + hot.
+Before/after on a host that has shown or run N finished threads: rings held = N x 96 KiB before. After, within one sweep
+interval, at most 8 MiB of idle rings plus 96 KiB per watched or running thread. On this machine's 328 threads:
+30.8 MiB -> 8 MiB + hot.
+
+## Next candidate: store fold history (not changed here)
+
+Every thread's slot stays in the store for the process lifetime (`store.rs:609`). Two parts can grow on busy hosts,
+though neither does on this machine today:
+
+- Native agent history: up to `NATIVE_AGENTS_MAX` = 256 summaries per thread (`fold.rs:161`). Each has bounded
+  strings: ids up to 256 UTF-16 units, title and task up to 200, model up to 64. Worst case is about 1.5 KB per entry,
+  roughly 400 KB per thread. Startup leaves it unloaded (`store.rs:2347`) and `restore_native` brings it back on
+  first use (`store.rs:3175`), but it then stays. Dropping it again for idle threads would reuse that path (slot back
+  to `native_loaded = false`, `Health::Unverified`).
+- Read hints: one (seq, offset) per 64 lines seen (`store.rs:366`), about 16 KB per 64,000 lines before BTreeMap
+  overhead.
+
+Measure on a host with heavy subagent use before changing `goat2-thread-store`.
 
 ## Deferred: idle thread actors
 
@@ -68,7 +94,18 @@ and `send` would report the thread as missing. A safe version needs retry on a c
 site, plus a list of the in-memory actor state that must survive (`settle_after`, `last_run_end`, `fork_holds`,
 `deferred_bot_switch`, `restore_failure`). That is a separate C3 slice.
 
+Local checks at the reviewed head: the 9 `live_residency` tests pass; the `goat2-host-core` lib suite gives
+1262 passed and 12 failed. Eleven are `terminal::tui_tests`, which fail the same way at base `30c5532dcf7`
+(`tui_tests.rs:161`, `Arc::get_mut` on the host). That file is outside this lane. The twelfth,
+`verify_restore_setup_script_handles_distinct_project_root_and_worktree_path_fail_closed`, fails only under the full
+parallel run and passes alone at base and at the head. `pnpm check:ratchets` reports `rust-file-lines-over-1000`
+at 251/250 at base already; this slice adds no file over 1000 lines (new files are under 400).
+
+Review: gpt-6.1-terra xhigh, round 1 REQUEST_CHANGES (P1 viewers leaving together, fixed with the sweep; P2 table
+capacity, fixed), round 2 APPROVE at `69164f0a4f8`. GOAT 1 unloads idle Codex threads and clears per-thread runtime
+state (`apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts:7364-7386` at `origin/dev`). It has no
+per-thread broadcast ring.
+
 NOT RUN: whole-host RSS before and after on one machine (a second `goat2-host` next to the live one breaks the
 one-server-per-machine rule); size of an idle actor (task + mailbox + `Actor`); macOS / Windows runs (the change is
 platform-neutral Rust).
-
