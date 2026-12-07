@@ -318,6 +318,8 @@ pub(super) async fn host_status(
                         remote_provider_flows: true,
                         // R2 remote parity S2: Settings > Skills & MCP for another machine.
                         remote_skills_mcp: true,
+                        // R2 remote parity S4: Settings > Storage cleanup feed and Delete now for another machine.
+                        remote_storage: true,
                         // P6-K: keybindings_get / keybindings_save / keybindings_updated (Settings > Shortcuts).
                         keybindings: host.watch_keybindings().is_some(),
                         storage_measure: local

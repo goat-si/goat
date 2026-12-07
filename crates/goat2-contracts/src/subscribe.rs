@@ -666,6 +666,16 @@ pub enum ClientFrame {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
+        /// Another Pen-linked machine's cleanup feed (only sent when `host_status.remoteStorage`
+        /// is true: an older host drops the unknown field and would answer with its own feed).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Run a cleanup now. One run at a time: a request while a run is active joins it. Without
     /// `background` the answer waits for that run and carries its report (or its error); with
@@ -684,6 +694,18 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         background: bool,
+        /// Run the cleanup on another Pen-linked machine (only sent when
+        /// `host_status.remoteStorage` is true: an older host drops the unknown field and would
+        /// clean itself). Clients send `background` with it; the run is followed on that
+        /// machine's cleanup feed.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Seen records that the notice was shown; confirm starts removal. A stale preview answers conflict / preview_changed.
     /// `background` as on `run_storage_cleanup`: answer once the run is accepted instead of after it.
@@ -9631,6 +9653,13 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_provider_flows: bool,
+        /// This host also routes machine-targeted `subscribe_storage_cleanup` and
+        /// `run_storage_cleanup` to the named Pen peer (Settings > Storage for another machine).
+        /// Clients send those frames with `machine` only when this is true: an older host drops
+        /// the unknown `machine` and would clean itself. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_storage: bool,
         /// This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`
         /// without `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to
         /// the named Pen peer. Clients send those frames with `machine` only
@@ -11226,14 +11255,18 @@ closed_frame!(closed_phone_pairing_ended, (String, String, crate::PhonePairingOu
 }, |r: Raw| (r.sub_id, r.pairing_id, r.outcome));
 closed_frame!(closed_subscribe_artifacts, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_artifact_updated, (String, crate::ArtifactRecord, bool), { sub_id: String, artifact: crate::ArtifactRecord, #[serde(default)] deleted: bool }, |r: Raw| (r.sub_id, r.artifact, r.deleted));
-closed_frame!(closed_subscribe_storage_cleanup, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_subscribe_storage_cleanup, (String, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] sub_id: String,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.sub_id, r.machine));
 closed_frame!(closed_storage_cleanup_report, (String, Option<crate::storage_cleanup::StorageCleanupReport>), { sub_id: String, #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] report: Option<crate::storage_cleanup::StorageCleanupReport> }, |r: Raw| (r.sub_id, r.report));
 closed_frame!(closed_storage_cleanup_run, (String, crate::storage_cleanup::StorageCleanupRun), { sub_id: String, run: crate::storage_cleanup::StorageCleanupRun }, |r: Raw| (r.sub_id, r.run));
-closed_frame!(closed_run_storage_cleanup, (String, String, bool), {
+closed_frame!(closed_run_storage_cleanup, (String, String, bool, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
-    #[serde(default)] background: bool
-}, |r: Raw| (r.req_id, r.client_request_id, r.background));
+    #[serde(default)] background: bool,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.background, r.machine));
 closed_frame!(closed_respond_worktree_cleanup_preview, (String, String, crate::storage_cleanup::CleanupPreviewId, crate::storage_cleanup::CleanupPreviewResponse, bool), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,

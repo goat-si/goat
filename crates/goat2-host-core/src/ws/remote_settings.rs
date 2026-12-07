@@ -29,7 +29,7 @@ pub(crate) use goat2_host_peer::remote_settings::{
 /// replies cross the `/mesh/rpc` peer boundary. Redacts with the target host's OWN stored
 /// provider secrets, live approval values, and shared redaction ruleset so remote-only
 /// secrets cannot escape to an originating host that does not know them.
-struct PeerSecretFilter<'a> {
+pub(super) struct PeerSecretFilter<'a> {
     host: &'a Host,
     long_secrets: Vec<String>,
     short_secrets: Vec<String>,
@@ -535,6 +535,24 @@ pub(crate) async fn execute_peer_settings_frame(
                 filter.redact_value_strings(&mut value_json);
                 Ok(value_json)
             }
+            // A cleanup run on this machine, as the person's own command: the same request-key
+            // dedupe and one-run-at-a-time join as a local Delete now. Its run and report cross
+            // only with their protocol fields unchanged by the filter.
+            ClientFrame::RunStorageCleanup { .. } => {
+                Box::pin(super::remote_storage::peer_run_storage_cleanup(host, &filter, *frame))
+                    .await
+            }
+            ClientFrame::SubscribeStorageCleanup { .. } => match storage_cleanup_snapshot(host, &filter) {
+                Some(Some(snapshot)) => Ok(snapshot),
+                Some(None) => Err(command_error(
+                    Reason::Internal,
+                    "this machine's cleanup feed could not be sent without changing it; check Settings > Storage on this machine",
+                )),
+                None => Err(command_error(
+                    Reason::NotAvailable,
+                    "storage cleanup is not available on this host yet",
+                )),
+            },
             // Settings > Skills & MCP (MESH_CAP_UI_REMOTE_SKILLS_MCP) as the person's own commands on
             // this machine: its own global skills only (no thread or folder of the sender).
             ClientFrame::RescanGlobalSkills {
@@ -728,6 +746,123 @@ pub(crate) async fn execute_peer_provider_flow_frame(
     }
     .await;
     result.map_err(|err| filter.redact_error(err))
+}
+
+/// One filtered read of this machine's cleanup feed for a peer's Settings > Storage: the latest
+/// report and every run state the feed keeps (the runs that ended last, then the latest run), so
+/// the asking host never misses a run's end between two reads. Every string passes this
+/// machine's secret filter. `None` when this host has no cleanup feed; `Some(None)` when the filter
+/// would change a protocol field of any report or run: the whole read is refused (fail closed),
+/// so the asking host never shows a feed with a run silently missing.
+pub(super) fn storage_cleanup_snapshot(
+    host: &Host,
+    filter: &PeerSecretFilter<'_>,
+) -> Option<Option<Value>> {
+    let report = WsHost::watch_storage_cleanup(host)?.borrow().clone();
+    let runs = WsHost::watch_storage_cleanup_run(host)
+        .map(|feed| feed.borrow().since(0))
+        .unwrap_or_default();
+    let snapshot = (|| {
+        let report = match report {
+            Some(report) => Some(filtered(
+                filter,
+                serde_json::to_value(report.as_ref()).ok()?,
+                REPORT_TEXT,
+            )?),
+            None => None,
+        };
+        let runs = runs
+            .iter()
+            .map(|(_, run)| filtered(filter, serde_json::to_value(run.as_ref()).ok()?, RUN_TEXT))
+            .collect::<Option<Vec<Value>>>()?;
+        Some(json!({ "report": report, "runs": runs }))
+    })();
+    Some(snapshot)
+}
+
+/// Free-text fields the secret filter may change: a run's error; a report entry's reason, paths,
+/// thread title and snapshot ref. Everything else (ids, numbers, states, outcomes, times) is
+/// protocol and must cross unchanged or not at all.
+pub(super) const RUN_TEXT: &[&str] = &["error"];
+const REPORT_TEXT: &[&str] = &["entries"];
+const REPORT_ENTRY_TEXT: &[&str] = &[
+    "reason",
+    "path",
+    "projectPath",
+    "threadTitle",
+    "snapshotRef",
+];
+
+/// `item` with every string filtered, or `None` when the filter changed anything but its
+/// free-text fields (`text`; report entries keep only [REPORT_ENTRY_TEXT] free).
+pub(super) fn filtered(
+    filter: &PeerSecretFilter<'_>,
+    original: Value,
+    text: &[&str],
+) -> Option<Value> {
+    let mut value = original.clone();
+    crate::control::redact_host_value(filter.host, &mut value);
+    filter.redact_value_strings(&mut value);
+    let (Value::Object(before), Value::Object(after)) = (&original, &value) else {
+        return None;
+    };
+    if before.len() != after.len() {
+        return None;
+    }
+    for (key, old) in before {
+        let new = after.get(key)?;
+        if key == "entries" {
+            let (Value::Array(old), Value::Array(new)) = (old, new) else {
+                return None;
+            };
+            if old.len() != new.len() {
+                return None;
+            }
+            for (old, new) in old.iter().zip(new) {
+                filtered_entry_unchanged(old, new)?;
+            }
+        } else if !text.contains(&key.as_str()) && old != new {
+            return None;
+        }
+    }
+    Some(value)
+}
+
+fn filtered_entry_unchanged(old: &Value, new: &Value) -> Option<()> {
+    let (Value::Object(old), Value::Object(new)) = (old, new) else {
+        return None;
+    };
+    (old.len() == new.len()
+        && old
+            .iter()
+            .all(|(k, v)| REPORT_ENTRY_TEXT.contains(&k.as_str()) || new.get(k) == Some(v)))
+    .then_some(())
+}
+
+/// The answer to a peer's `run_storage_cleanup`: its run and report filtered as in a snapshot, or
+/// `None` when either could not be sent unchanged in its protocol fields.
+pub(super) fn filtered_cleanup_answer(
+    filter: &PeerSecretFilter<'_>,
+    value: Value,
+) -> Option<Value> {
+    let Value::Object(map) = value else {
+        return None;
+    };
+    let mut out = serde_json::Map::new();
+    for (key, item) in map {
+        let item = match key.as_str() {
+            "storageCleanupRun" => filtered(filter, item, RUN_TEXT)?,
+            "storageCleanupReport" => filtered(filter, item, REPORT_TEXT)?,
+            _ => {
+                let mut item = item;
+                crate::control::redact_host_value(filter.host, &mut item);
+                filter.redact_value_strings(&mut item);
+                item
+            }
+        };
+        out.insert(key, item);
+    }
+    Some(Value::Object(out))
 }
 
 /// Runs a frame as this host's own command and passes every string of the reply through the

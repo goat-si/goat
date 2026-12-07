@@ -4948,6 +4948,10 @@
       "additionalProperties": false,
       "description": "Subscribe to the latest whole cleanup report; absent report means none yet.",
       "properties": {
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Another Pen-linked machine's cleanup feed (only sent when `host_status.remoteStorage`\nis true: an older host drops the unknown field and would answer with its own feed)."
+        },
         "subId": {
           "maxLength": 256,
           "minLength": 1,
@@ -4975,6 +4979,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Run the cleanup on another Pen-linked machine (only sent when\n`host_status.remoteStorage` is true: an older host drops the unknown field and would\nclean itself). Clients send `background` with it; the run is followed on that\nmachine's cleanup feed."
         },
         "reqId": {
           "maxLength": 256,

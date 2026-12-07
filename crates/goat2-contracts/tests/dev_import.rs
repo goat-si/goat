@@ -94,6 +94,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         remote_settings: false,
         remote_provider_setup: false,
         remote_provider_flows: false,
+        remote_storage: false,
         remote_skills_mcp: false,
         keybindings: false,
         storage_measure: false,
