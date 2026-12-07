@@ -33,9 +33,9 @@ Adding a tool now: catalog JSON, a `MCP_CATALOG_GROUPS` line (and a `SOURCES` li
 
 ## Verification
 
-- `node --test scripts/lib/mcp-catalog-codegen.test.ts`: 12/12 (fixture red cases: hand-deleted/added name, new tool without
+- `node --test scripts/lib/mcp-catalog-codegen.test.ts`: 15/15 (fixture red cases: hand-deleted/added name, new tool without
   regeneration or group, removed tool, read turned write, SOURCES drift, frozen-name collisions, invalid entries, alias collisions,
-  missing/doubled markers, deny list; plus the real repo in sync).
+  missing/doubled markers, deny list, names outside the markers, CRLF, commented-out SOURCES/groups; plus the real repo in sync).
 - Real repo red→green: deleting `"mailbox.read"` from items.rs made `--check` exit 1 naming it; `--write` restored the file byte for byte.
 - `pnpm check:ratchets` exit 0; strict `tsc --noEmit` on the new scripts clean.
 - Cargo results and the PR head are recorded in the PR description.
