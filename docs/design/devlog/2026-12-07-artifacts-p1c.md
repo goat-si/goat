@@ -42,7 +42,7 @@ a surface. Design: [artifacts-p1c.md](../artifacts-p1c.md).
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_artifacts_p1c` | ART-C | C1 + C2 + C3 (stacked on #4270) | local (2026-12-07) |
+| `goat2_artifacts_p1c` | ART-C | C1 + C2 + C3 (stacked on #4270); review APPROVE `4a1abd1392` | pushed (2026-12-07) |
 
 ## Verification Proofs
 - C1 red-first: with the P1-A GC predicate restored, 5 of 7 `artifacts::gc_tests` fail; with the change
@@ -75,3 +75,10 @@ predicate change inside the existing two-step GC).
   `ArtifactStore::with_kv`, which, under a KV gate the delete holds exclusively, rechecks the artifact,
   its declared storage, the frame's version and the handle (alive, current generation) right before the
   operation.
+
+- Round 2 (same reviewer, continueFrom) on `4a1abd1392`: APPROVE. The delete/recreate race is closed; no
+  lock-order deadlock. P2 fix-forward: (a) a `set` that passed `still_valid` can still commit after a newer
+  open or a disconnect while it waits for the KV mutex; (b) update/prune does not take the KV gate, so an
+  in-flight operation of a frame whose version is being pruned can finish; (c)
+  `a_delete_waits_for_an_in_flight_storage_write_and_leaves_no_file` proves the delete waited with a fixed
+  sleep, not that it was attempted.
