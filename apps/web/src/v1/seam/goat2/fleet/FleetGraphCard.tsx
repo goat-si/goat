@@ -185,6 +185,9 @@ export interface FleetGraphCardProps {
   readonly onNewThread?: ((machineId: string) => void) | undefined;
 }
 
+const BLOCKING_OVERLAY_SELECTOR =
+  '[role="dialog"][aria-modal="true"]:not([hidden]):not([data-closed]), [role="menu"]:not([hidden]):not([data-closed])';
+
 export function FleetGraphCard(props: FleetGraphCardProps) {
   const webT = useWebT();
   const { view } = props;
@@ -218,10 +221,7 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
         }
         if (selected !== null) {
           if (isEditableTarget(event.target)) return;
-          if (
-            document.querySelector('[role="dialog"][aria-modal="true"], [role="menu"], [role="listbox"]') !==
-            null
-          ) {
+          if (document.querySelector(BLOCKING_OVERLAY_SELECTOR) !== null) {
             return;
           }
           event.preventDefault();
@@ -245,10 +245,7 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
         setFullscreen(false);
         return;
       }
-      if (
-        document.querySelector('[role="dialog"][aria-modal="true"], [role="menu"], [role="listbox"]') !==
-        null
-      ) {
+      if (document.querySelector(BLOCKING_OVERLAY_SELECTOR) !== null) {
         return;
       }
       event.preventDefault();

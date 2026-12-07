@@ -64,8 +64,9 @@ export function UsageMode(props: {
   readonly rail: ReactNode;
   readonly cards: Readonly<Record<string, ThreadCard>>;
   readonly bots: ReadonlyArray<BotRowData>;
+  readonly wrapSidebar?: ((content: ReactNode) => ReactNode) | undefined;
 }) {
-  const { setUi, top, rail, cards, bots } = props;
+  const { setUi, top, rail, cards, bots, wrapSidebar } = props;
   const t = useWebT();
   const client = useClient();
   const fleet = useFleetFeed();
@@ -282,33 +283,41 @@ export function UsageMode(props: {
     selectedMachineIsRemote,
   };
 
+  const sidebarContent = (
+    <UsageSidebar
+      tab={tab}
+      onTabChange={handleTabChange}
+      providers={fleetView.sidebarProviders}
+      selectedProvider={selectedProvider}
+      onSelectProvider={setSelectedProvider}
+      machines={fleetView.machines}
+      selectedMachineId={effectiveMachineId}
+      onSelectMachine={setSelectedMachineId}
+      onOpenProviderSettings={() => openProviderSettings()}
+    />
+  );
+
+  const sidebar = wrapSidebar ? (
+    wrapSidebar(sidebarContent)
+  ) : (
+    <div data-resizable-sidebar="">
+      {sidebarContent}
+      <SidebarResizeHandle
+        width={sidebarWidth.width}
+        minWidth={sidebarWidth.minWidth}
+        maxWidth={sidebarWidth.maxWidth}
+        onCommitWidth={sidebarWidth.setWidth}
+        onReset={sidebarWidth.resetWidth}
+      />
+    </div>
+  );
+
   return (
     <UsageScopeContext.Provider value={scopeValue}>
       <P.Frame
         top={top}
         rail={rail}
-        sidebar={
-          <div data-resizable-sidebar="">
-            <UsageSidebar
-              tab={tab}
-              onTabChange={handleTabChange}
-              providers={fleetView.sidebarProviders}
-              selectedProvider={selectedProvider}
-              onSelectProvider={setSelectedProvider}
-              machines={fleetView.machines}
-              selectedMachineId={effectiveMachineId}
-              onSelectMachine={setSelectedMachineId}
-              onOpenProviderSettings={() => openProviderSettings()}
-            />
-            <SidebarResizeHandle
-              width={sidebarWidth.width}
-              minWidth={sidebarWidth.minWidth}
-              maxWidth={sidebarWidth.maxWidth}
-              onCommitWidth={sidebarWidth.setWidth}
-              onReset={sidebarWidth.resetWidth}
-            />
-          </div>
-        }
+        sidebar={sidebar}
         main={
           <V1Boundary
             data-usage-main=""
