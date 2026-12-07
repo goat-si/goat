@@ -28,9 +28,11 @@ superscript COM/LPT forms, CONIN$ and CONOUT$, any case, with an extension, afte
 
 - Thread store: `create_thread` and `restore_thread_dir` refuse such an id on every platform (`validate_new_thread_id`;
   thread folders move between hosts). Startup's `validate_thread_id` is unchanged, so an existing folder still loads.
-- Host assets: attachment ids (`valid_attachment_id`, names `blobs/<id>.<ext>`), refused on every platform. Workspace
-  write/create (`resolve_write_target`), workspace read (`resolve_read_target`) and agent file admission (`admit`)
-  refuse a device-name segment on Windows only (`PathNotFile` / `NotAFile`); elsewhere these are ordinary names.
+- Host assets: a new attachment id (`valid_new_attachment_id`: thread blob, tool-output image, adopted upload; names
+  `blobs/<id>.<ext>`) is refused on every platform; looking one up (`valid_attachment_id`) refuses it on Windows only, so a
+  blob already stored under such an id on Linux or macOS stays readable. Workspace write/create (`resolve_write_target`),
+  workspace read (`resolve_read_target`) and agent file admission (`admit`) refuse a device-name segment on Windows only
+  (`PathNotFile` / `NotAFile`); elsewhere these are ordinary names.
 - `goat2-thread-store` moved from a dev-dependency to a dependency of `goat2-host-assets` (layer 2 -> 0, no lockfile change).
 
 ## Proof
@@ -44,3 +46,10 @@ superscript COM/LPT forms, CONIN$ and CONOUT$, any case, with an extension, afte
   --tests -- -D warnings`, `pnpm check:ratchets`, `scripts/check-layers.py --manifests`. Linux (cloud VM, ext4).
 - NOT RUN: native Windows run of the device-name refusals (Windows CI cross-check on the PR), macOS (APFS birth time),
   a filesystem without birth time or generation.
+
+## Review
+
+Terra (gpt-6.1-terra xhigh): plan audit REQUEST_CHANGES (tool-image ids, both-None fallback) handled above; C review of
+`ad882f9958` APPROVE with P2s. Fixed forward: lookups of existing attachment ids. Left as P2: the inode-reuse tests still
+pass (and print `inode reused = false`) on a file system that never reuses the number; the Windows path tests run the
+Windows rule through Linux path parsing, so backslash and drive-prefix splitting needs the native Windows run.

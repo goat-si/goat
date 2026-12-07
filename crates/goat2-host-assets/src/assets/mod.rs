@@ -476,8 +476,9 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// v1 ChatAttachmentId: 1-128 characters; GOAT 2 keeps them to one plain name, never a Windows
-/// device name (the id names `blobs/<id>.<ext>`, and thread folders move between hosts).
+/// v1 ChatAttachmentId: 1-128 characters; GOAT 2 keeps them to one plain name. On Windows never a
+/// device name: the id names `blobs/<id>.<ext>`, and `CON.png` opens the console there. Elsewhere
+/// an attachment already stored under such an id stays readable (see [valid_new_attachment_id]).
 fn valid_attachment_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
@@ -485,7 +486,13 @@ fn valid_attachment_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-        && !goat2_thread_store::is_windows_reserved_device_name(id)
+        && !(cfg!(windows) && goat2_thread_store::is_windows_reserved_device_name(id))
+}
+
+/// [valid_attachment_id] for an id about to name a NEW blob: never a Windows device name on any
+/// platform, since thread folders move between hosts.
+fn valid_new_attachment_id(id: &str) -> bool {
+    valid_attachment_id(id) && !goat2_thread_store::is_windows_reserved_device_name(id)
 }
 
 /// The thread folder name, only when it is one plain name (the store's own rule).
@@ -1027,7 +1034,7 @@ impl AssetService {
         mime: &str,
         bytes: &[u8],
     ) -> Result<BlobRef, AssetError> {
-        if !valid_attachment_id(attachment_id) {
+        if !valid_new_attachment_id(attachment_id) {
             return Err(AssetError::InvalidId);
         }
         let mime = normalize_thread_blob_mime(mime)
@@ -1102,7 +1109,7 @@ impl AssetService {
         attachment_id: &str,
         bytes: &[u8],
     ) -> Result<(&'static str, BlobRef), AssetError> {
-        if !valid_attachment_id(attachment_id) {
+        if !valid_new_attachment_id(attachment_id) {
             return Err(AssetError::InvalidId);
         }
         if bytes.is_empty() {
@@ -1200,7 +1207,7 @@ impl AssetService {
         blob: &BlobRef,
         sha256: &str,
     ) -> Result<(), AssetError> {
-        if !valid_attachment_id(attachment_id) {
+        if !valid_new_attachment_id(attachment_id) {
             return Err(AssetError::InvalidId);
         }
         self.gated(thread_id, || {
@@ -1994,7 +2001,9 @@ mod tests {
     #[test]
     fn attachment_ids_naming_a_dos_device_are_refused() {
         for bad in ["CON", "con", "Nul", "aux.png", "COM1", "lpt9.webp", "PRN."] {
-            assert!(!valid_attachment_id(bad), "{bad}");
+            assert!(!valid_new_attachment_id(bad), "{bad}");
+            // A blob already stored under such an id stays readable where it is a real file.
+            assert_eq!(valid_attachment_id(bad), !cfg!(windows), "{bad}");
         }
         for ok in [
             "console",
@@ -2004,7 +2013,10 @@ mod tests {
             "att-1",
             "bound-shot",
         ] {
-            assert!(valid_attachment_id(ok), "{ok}");
+            assert!(
+                valid_new_attachment_id(ok) && valid_attachment_id(ok),
+                "{ok}"
+            );
         }
     }
 
