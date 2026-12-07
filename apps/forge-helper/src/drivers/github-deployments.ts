@@ -61,7 +61,7 @@ export function readDeployments(rest: RestCall, input: Context) {
     for (const run of result.workflow_runs.slice(0, LIMIT)) {
       if (!belongs(run, input) || !object(run) || !id(run.id)) { truncated = true; continue; }
       const reviews = pending(body(yield* rest({ host: input.host, operation: "readPendingDeployments", method: "GET", path: `${prefix}/actions/runs/${run.id}/pending_deployments`, maxResponseBytes: 256_000 })), true);
-      if (reviews.truncated) truncated = true;
+      if (reviews.truncated) { truncated = true; continue; }
       for (const review of reviews.reviews) {
         if (pendingReviews.length === LIMIT) { truncated = true; break; }
         pendingReviews.push({ runId: run.id, environments: [{ id: review.id, name: review.name }], canApprove: review.canApprove });

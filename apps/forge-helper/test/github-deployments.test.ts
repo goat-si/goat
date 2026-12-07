@@ -108,7 +108,7 @@ test("reports truncation when a waiting run has more than 30 pending environment
   const environments = Array.from({ length: 31 }, (_, index) => ({ environment: { id: index + 1, name: `env-${index}` }, current_user_can_approve: true }));
   const rest = (input: { path: string }) => Effect.succeed(response(input.path.includes("/deployments?") ? [] : input.path.endsWith("pending_deployments") ? environments : { total_count: 1, workflow_runs: [run] }));
   const result = await Effect.runPromise(readDeployments(rest, base));
-  assert.equal(result.pendingReviews.length, 30);
+  assert.equal(result.pendingReviews.length, 0);
   assert.equal(result.truncated, true);
 });
 
@@ -136,6 +136,8 @@ test("review action requires a head, unique environment ids, and bounded comment
   const params = { cwd: "/repo", host: "github.com", repository: "owner/repo", number: 42, credential: { provider: "github", origin: "https://github.com", account: null, sourceFingerprint: "fixture", value: "fixture-token" } };
   assert.equal(parseWriteRequest("pr.run_action", { ...params, action: "approve-deployment", headSha, runId: 7, environmentIds: [4], message: "" }).input.runId, 7);
   for (const bad of [{ runId: 7, environmentIds: [4] }, { headSha, runId: 7, environmentIds: [] }, { headSha, runId: 7, environmentIds: [4, 4] }, { headSha, runId: 7, environmentIds: [4], message: "x".repeat(1025) }, { headSha, runId: 7, environmentIds: [4], mergeMethod: "merge" }]) assert.throws(() => parseWriteRequest("pr.run_action", { ...params, action: "approve-deployment", ...bad }));
+  assert.throws(() => parseWriteRequest("pr.run_action", { ...params, action: "approve-deployment", headSha, runId: 7, environmentIds: [4], workflowId: 2, workflowInputs: {} }));
+  assert.throws(() => parseWriteRequest("pr.run_action", { ...params, action: "dispatch-workflow", headSha, workflowId: 2, workflowInputs: {}, environmentIds: [4] }));
 });
 
 test("helper deployment read exposes only validated bounded data", async () => {

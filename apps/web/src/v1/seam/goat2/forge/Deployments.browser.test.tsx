@@ -64,3 +64,11 @@ it("shows an unknown outcome and prevents a second submission", async () => {
   await userEvent.keyboard("{Enter}");
   expect(review).toHaveBeenCalledOnce();
 });
+
+it("renders an unfamiliar provider status as text", async () => {
+  const load = async () => ({ deployments: [{ id: 1, environment: "preview", state: "constructor", environmentUrl: null }], pendingReviews: [], truncated: false });
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  root.render(<Deployments load={load} />);
+  await page.getByText("Deployments", { exact: true }).click();
+  await expect.element(page.getByText("preview · constructor")).toBeVisible();
+});

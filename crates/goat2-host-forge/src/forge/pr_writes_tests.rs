@@ -174,7 +174,9 @@ fn deployment_review_requires_fresh_capability_and_guarded_input() {
             )
             .is_err()
         );
+        assert!(validate_input("pr.run_action", &json!({"action":action,"headSha":"abcdef123","runId":7,"environmentIds":[4],"workflowId":1,"workflowInputs":{}})).is_err());
     }
+    assert!(validate_input("pr.run_action", &json!({"action":"dispatch-workflow","headSha":"abcdef123","workflowId":1,"workflowInputs":{},"environmentIds":[4]})).is_err());
 }
 
 #[test]
@@ -416,7 +418,12 @@ async fn dispatch_workflow_handler_refreshes_permissions_and_checks_head() {
 
 #[tokio::test]
 async fn deployment_review_handler_refreshes_permissions_and_checks_head() {
-    for (action, allowed) in [("approve-deployment", false), ("approve-deployment", true), ("reject-deployment", false), ("reject-deployment", true)] {
+    for (action, allowed) in [
+        ("approve-deployment", false),
+        ("approve-deployment", true),
+        ("reject-deployment", false),
+        ("reject-deployment", true),
+    ] {
         let dir = scratch();
         let backend = Arc::new(CancelBackend {
             action,
