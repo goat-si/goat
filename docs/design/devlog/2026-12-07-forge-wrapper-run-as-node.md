@@ -54,6 +54,14 @@ Full audit tables (GOAT 2 and GOAT 1) are in the pull request description.
 - Nightly `.4` engine, browser and speech helpers started as the host does (main binary as Node,
   scratch data dir), each answering a protocol request (speech loads its native library): 0 new apps.
 - Repo Electron 45.5.0 after the fix: 3/3 succeed, 0 new apps (before: 3/3 timeouts, 3 new apps).
+- Fix commit abcf87fcad on base 2d7cd84b0a: `pnpm typecheck` exit 0; `node scripts/check-ratchets.ts` exit 0;
+  `node scripts/check-discipline.ts` 0 findings.
+- forge-helper tests: `test/*.test.ts` 124/124 pass. Each `test/host` and `test/v1` file run alone: all
+  pass except the GitLab CLI files (`gitlab.test.ts` 14 fail, `gitlab-cli-wire.test.ts` 1 fail,
+  `gitlab-rate-limit.test.ts` 1 fail, `gitlab-token-rotation.test.ts` hangs past 240 s). Each fails the
+  same way with the fix stashed (base 2d7cd84b0a) on the test Mac, so they are pre-existing there and
+  unrelated to this change.
+- Local review: Terra xhigh light review of abcf87fcad APPROVE, no P0/P1 (P3: add a packaged smoke, gap 2).
 - NOT RUN: real-binary "before" run of the forge wrapper (it would start a Nightly GUI instance against
   the live default data folder on the test Mac); a full packaged app build with this fix.
 
