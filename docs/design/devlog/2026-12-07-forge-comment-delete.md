@@ -40,5 +40,7 @@ identified unsorted catalogs; canonical sorting fixed it.
 While the integration checks ran, `origin/goat2` advanced to
 `c97010b68d1e561be9e1d0d6269843cf23f4da40`; that tip was merged as a second merge without
 rewriting history. Focused GitHub and Azure DevOps helper checks cover the combined base.
+The integration line advanced again to `a0578f259286a0fbae35e77e1156ae8d457e6805`;
+that tip was merged as well before the final checks.
 
 NOT RUN: a mutation against a live GitHub repository. GH-10 is a separate stacked change.
