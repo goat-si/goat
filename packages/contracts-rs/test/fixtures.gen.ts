@@ -2130,6 +2130,33 @@ export const client_frame__pull_request_run_action = {
   "type": "pull_request_run_action"
 } satisfies ClientFrame;
 
+export const client_frame__pull_request_search = {
+  "clientRequestId": "c",
+  "cursor": {
+    "scopeHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "seenAt": [
+      {
+        "number": 7,
+        "repository": "owner/repo"
+      }
+    ],
+    "updatedBefore": "2026-12-07T09:00:00Z"
+  },
+  "cwd": "/work/repo",
+  "limit": 20,
+  "organizations": [
+    "acme"
+  ],
+  "query": "fix login",
+  "relation": "involved",
+  "repositories": [
+    "owner/repo"
+  ],
+  "reqId": "r",
+  "state": "open",
+  "type": "pull_request_search"
+} satisfies ClientFrame;
+
 export const client_frame__pull_request_set_assignees = {
   "clientRequestId": "c",
   "cwd": "/work/repo",

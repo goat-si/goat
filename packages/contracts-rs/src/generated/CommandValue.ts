@@ -86,6 +86,7 @@ import type { PullRequestLinkedThreads } from "./PullRequestLinkedThreads.ts";
 import type { PullRequestListResult } from "./PullRequestListResult.ts";
 import type { PullRequestPermissionsResult } from "./PullRequestPermissionsResult.ts";
 import type { PullRequestReviewerCandidateList } from "./PullRequestReviewerCandidateList.ts";
+import type { PullRequestSearchResult } from "./PullRequestSearchResult.ts";
 import type { PullRequestSummary } from "./PullRequestSummary.ts";
 import type { PullRequestViewedFiles } from "./PullRequestViewedFiles.ts";
 import type { PullRequestWorkflowRuns } from "./PullRequestWorkflowRuns.ts";
@@ -231,7 +232,7 @@ forgeProviders?: Array<ForgeProviderStatus>,
 /**
  * Result of `forge_github_app` (forge lane L2). Absent-only; null is invalid.
  */
-forgeGithubApp?: ForgeGithubAppStatus, pullRequestList?: PullRequestListResult,
+forgeGithubApp?: ForgeGithubAppStatus, pullRequestList?: PullRequestListResult, pullRequestSearch?: PullRequestSearchResult,
 /**
  * Result of `pull_request_get` (P3-G). Absent-only; null is invalid.
  */

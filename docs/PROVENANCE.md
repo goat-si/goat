@@ -4679,6 +4679,11 @@ T3 Code (github.com/pingdotgg/t3code, MIT, Copyright (c) 2026 T3 Tools Inc.) @ `
 | `crates/goat2-contracts/src/forge_github_app.rs`, `apps/web/src/settings/GithubAppSignInCard.tsx` | `GitHubAppSignIn.ts:92-110` (service shape) @ `1516df5c74d` | Adapted: one Settings frame with status/start/cancel/signOut and a status answer in place of T3's start/wait/cancel service; the card is new GOAT 2 UI. |
 | `apps/forge-helper/src/drivers/azure-devops-writes.ts` | T3 `packages/source-control-azure-devops/src/server/AzureDevOpsPullRequestCli.ts:780-929` (`az repos pr update` actions and fields) @ `1516df5c74da` | Ported (lane L3 slice 2): each action as one repository-scoped REST write on the snapshot-bound transport, never retried or redirected; completion carries the exact source commit; comment and approve/request-changes votes added (T3 had none). |
 
+## Issue #4245 bot UI and background text (`goat2_fix_4245_bot_ui`, 2026-12-07)
+
+| GOAT 2 path | v1 source | Treatment |
+|---|---|---|
+| `apps/web/src/bot-home/BotPanelDock.tsx` | `apps/web/src/components/goatBot/GoatBotTaskPane.tsx:69-74,198` @ `916b5ccc1b2` | Adapted: v1's resizable bot task pane (useResizableWidth, 320-900 px, left-edge handle). GOAT 2 opens at the paper board's 320 px, keeps the chat at least 480 px wide, and uses the keyboard-capable handle of `SplitThreadLayout.tsx`. |
 ## Forge L1 `pull_request.action` (`goat2_forge_pr_action_mcp`, 2026-12-07)
 
 T3 Code and Orca have no agent-facing pull request write tool (Orca's bot guide uses `gh pr merge`), so nothing is copied from them here.
@@ -4692,3 +4697,11 @@ T3 Code and Orca have no agent-facing pull request write tool (Orca's bot guide 
 | GOAT 2 path | v1 path:lines @ pin | Treatment |
 |---|---|---|
 | `apps/web/src/v1/seam/goat2/composerAttachmentDrafts.ts`, `apps/web/src/v1/seam/goat2/useComposerAttachmentUploads.ts` | `apps/web/src/composerDraftStore.ts:153-162,331-349` (`ComposerThreadDraftState.images` in the module-level draft store, per thread) @ `916b5ccc1b2` | Adapted idea: as in v1, a draft's staged images and files belong to a module store keyed by draft (host client, composer draft key, thread), so unmounting the composer keeps them, their previews and their uploads; only remove and send release them. v1 also wrote image data URLs to localStorage to survive a reload (`composerDraftStore.ts:2095-2125`); GOAT 2 keeps them for the app session only (open gap in the devlog). The store code is new. |
+## Forge cross-repository pull request search (lane L5, 2026-12-07)
+
+| GOAT 2 path | Source path:lines @ pinned SHA | Treatment |
+|---|---|---|
+| `apps/forge-helper/src/search-request.ts` | T3 Code `packages/source-control-github/src/server/GitHubPullRequestApi.ts:1007-1036` (`searchQuery`, `searchPhrase`) @ `1516df5c74d` (MIT, Copyright (c) 2026 T3 Tools Inc.); same code in GOAT 1 `packages/source-control-github/src/server/gitHubPullRequestSearch.ts:10-121` @ `25cd07b7` | Adapted: state, phrase, `updated:<=` cursor and sort qualifiers kept; the viewer relation widens to involves/assignee, `org:` added, repository-qualified `seenAt` cursor bound to a scope hash, closed request and answer checks are new. |
+| `apps/forge-helper/src/drivers/github-search.ts` | T3 Code `GitHubPullRequestApi.ts:2134-2185` (`searchPullRequests`) and `GitHubPullRequestProvider.ts:246-336` (`SearchCoverage`, `unresolvedBySearch`) and `gitHubProviderFailure` @ `1516df5c74d` (MIT, Copyright (c) 2026 T3 Tools Inc.) | Adapted: same paging past seen rows, short-page stop and coverage probes (1 h, 4,096 entries, failures not kept), now keyed by credential scope; runs through the vendored GOAT 1 GraphQL client and row decoder unchanged. |
+| `apps/web/src/v1/seam/goat2/forge/pullRequestSearch.logic.ts`, `V1PullRequestsScreen.tsx` (GitHub scope), `V1PullRequestsToolbar.tsx` (scope switch) | T3 Code `apps/server/src/pullRequest/PullRequestService.ts:1859-1950` (`readTogether`) @ `1516df5c74d` for the search-backed list; toolbar tabs reuse GOAT 2's existing state/involvement tab style | Written new for GOAT 2 over the ported search; T3 searches only the workspace's repositories. |
+| `crates/goat2-host-forge/src/forge/{pr_search.rs,helper_pr_search.rs}`, `crates/goat2-host-core/src/mcp/extra_dispatch_pr_search.rs`, `crates/goat2-contracts` search types | GOAT 2 `pull_request_list` path (`host.rs` `pull_request_list`, `helper.rs` `dispatch_list`) | Written new following the existing list read; cache reuses `ForgeService` flights with a 30 s TTL. |

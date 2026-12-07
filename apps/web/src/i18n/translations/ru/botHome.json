@@ -71,6 +71,7 @@
   "botHome.reply": "Ответить",
   "botHome.replyLabel": "Ответить на это сообщение",
   "botHome.replyingTo": "Ответ на сообщение",
+  "botHome.resizePanel": "Изменить размер панели бота",
   "botHome.routineFailed": "Последний запуск завершился ошибкой",
   "botHome.routineNeverRun": "Ещё не запускалась",
   "botHome.routinePaused": "Приостановлено",

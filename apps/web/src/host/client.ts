@@ -4695,6 +4695,12 @@ export class HostClient {
     return this.command({ type: "pull_request_list", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
   }
 
+  /** One page of a cross-repository pull request search (lane L5). */
+  pullRequestSearch(input: Omit<CommandBody<"pull_request_search">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_search", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
   pullRequestGet(
     input: Omit<CommandBody<"pull_request_get">, "type">,
     clientRequestId = newId(),

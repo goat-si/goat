@@ -343,6 +343,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn nested_thread_paths_never_reach_another_threads_memory() {
+        // Page families (part/history pages) exist for every scoped folder except threads/; a
+        // nested threads/ path is refused for other threads here and by the store's classifier.
+        let tid = ThreadId::new("thr-1");
+        let scope = BotMemoryScope::default();
+        for path in [
+            "threads/thr-2/part-2.md",
+            "threads/thr-2/history.md",
+            "threads/thr-2.md/part-2.md",
+            "./threads/thr-2/part-2.md",
+        ] {
+            assert!(authorize_thread_path(&tid, path).is_err(), "{path}");
+            assert!(authorize_bot_path(&tid, &scope, path).is_err(), "{path}");
+        }
+        for path in ["threads/thr-1/part-2.md", "threads/thr-1/history.md"] {
+            assert!(goat2_memory::paths::classify_path(path).is_err(), "{path}");
+        }
+        // Shared pages' members stay reachable like their parent page.
+        assert!(authorize_bot_path(&tid, &scope, "projects/goat2/part-2.md").is_ok());
+        let isolated = BotMemoryScope::for_bot("bot-alpha", true);
+        assert!(authorize_bot_path(&tid, &isolated, "projects/goat2/part-2.md").is_err());
+    }
+
+    #[test]
     fn bot_path_isolation_blocks_cross_bot_and_shared_when_excluded() {
         let tid = ThreadId::new("thr-1");
         let user_scope = BotMemoryScope::default();

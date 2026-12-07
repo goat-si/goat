@@ -5,9 +5,10 @@ use std::sync::{Arc, RwLock};
 use async_trait::async_trait;
 use goat2_contracts::ThreadId;
 use goat2_phone::{
-    ActionEffect, CommandReceipt, CommandTarget, CommandVerdict, ControlLockDenied, DigitizerEdge,
-    FillSecretMode, Goat2PhoneAdapter, LiveInputEvent, PhoneCommand, PhoneError as AdapterError,
-    SecretHandle, SnapshotId, SwipeMotion, SwipeRequest,
+    ActionEffect, CommandReceipt, CommandTarget, CommandVerdict, ControlLockDenied,
+    DeviceDescriptor, DigitizerEdge, FillSecretMode, Goat2PhoneAdapter, LiveInputEvent,
+    PhoneCommand, PhoneError as AdapterError, SecretHandle, SnapshotId, SwipeMotion, SwipeRequest,
+    select_preferred_device_id,
 };
 use serde_json::{Value, json};
 
@@ -37,6 +38,15 @@ impl Goat2PhoneEngine {
     /// [`PhoneAccessPolicy`] via [`Self::attach_access_policy`].
     pub fn new_default() -> Self {
         Self::new(Arc::new(Goat2PhoneAdapter::default()))
+    }
+
+    /// Constructs a production engine rooted at the host's `data_dir` so SHA-256-verified
+    /// `agent-iphone` sidecar provisioning and auto-install work out of the box.
+    ///
+    /// Initializes fail-closed with [`DenyAllPhonePolicy`] until the host attaches its live
+    /// [`PhoneAccessPolicy`] via [`Self::attach_access_policy`].
+    pub fn for_host(data_dir: impl Into<std::path::PathBuf>) -> Self {
+        Self::new(Arc::new(Goat2PhoneAdapter::for_host(data_dir)))
     }
 
     /// Constructs a phone engine wrapping an explicit [`Goat2PhoneAdapter`], fail-closed until
@@ -69,13 +79,27 @@ impl Goat2PhoneEngine {
     }
 
     /// Propagates a host-side device pause by revoking control and pausing `device_id`.
+    ///
+    /// Never triggers unsolicited sidecar provisioning or spawning when no sidecar is active.
     pub async fn sync_device_paused(&self, device_id: &str) {
+        if !self.adapter.has_local_device(device_id).await
+            && !self.adapter.has_active_sidecar().await
+        {
+            return;
+        }
         let _ = self.adapter.revoke_control(device_id).await;
         let _ = self.adapter.pause(device_id).await;
     }
 
     /// Propagates a host-side read-only / control-disabled toggle by revoking control.
+    ///
+    /// Never triggers unsolicited sidecar provisioning or spawning when no sidecar is active.
     pub async fn sync_device_control_disabled(&self, device_id: &str) {
+        if !self.adapter.has_local_device(device_id).await
+            && !self.adapter.has_active_sidecar().await
+        {
+            return;
+        }
         let _ = self.adapter.revoke_control(device_id).await;
     }
 
@@ -149,52 +173,69 @@ impl Goat2PhoneEngine {
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
-        let device_id = match requested {
+        let (device_id, discovered) = match requested {
             None | Some("auto") => match self.adapter.default_device_id().await {
-                Ok(id) => id,
-                Err(_) => {
-                    let _ = self.adapter.discover_devices().await;
-                    self.adapter
-                        .default_device_id()
-                        .await
-                        .map_err(|err| map_adapter_error(&err, Effect::NotSent))?
+                Ok(id) => (id, None),
+                Err(AdapterError::DeviceNotFound(_)) => {
+                    let report = self.adapter.discover_devices().await;
+                    if let Some(id) = select_preferred_device_id(&report.devices) {
+                        (id, Some(report.devices))
+                    } else if let Some(first_err) = report.errors.first() {
+                        return Err(map_discovery_error(&first_err.error));
+                    } else {
+                        return Err(PhoneError::new(
+                            "device_not_found",
+                            "No phone devices are currently connected or booted.",
+                            Effect::NotSent,
+                        )
+                        .with_next_step(
+                            "Connect a phone or boot an iOS Simulator and retry screen.phone().",
+                        )
+                        .with_raw_code(SafeRefusalCode::parse_or_unknown("device_not_found")));
+                    }
                 }
+                Err(err) => return Err(map_adapter_error(&err, Effect::NotSent)),
             },
             Some(explicit) => {
-                let mut found = self
+                let current = self
                     .adapter
-                    .list_devices()
+                    .try_list_devices()
                     .await
-                    .into_iter()
-                    .any(|d| d.device_id == explicit);
-                if !found {
-                    let _ = self.adapter.discover_devices().await;
-                    found = self
-                        .adapter
-                        .list_devices()
-                        .await
-                        .into_iter()
-                        .any(|d| d.device_id == explicit);
+                    .map_err(|err| map_adapter_error(&err, Effect::NotSent))?;
+                if let Some(matched) = find_device_match(&current, explicit) {
+                    (matched.device_id.clone(), Some(current))
+                } else {
+                    let report = self.adapter.discover_devices().await;
+                    if let Some(matched) = find_device_match(&report.devices, explicit) {
+                        (matched.device_id.clone(), Some(report.devices))
+                    } else if report.devices.is_empty()
+                        && let Some(first_err) = report.errors.first()
+                    {
+                        return Err(map_discovery_error(&first_err.error));
+                    } else {
+                        return Err(PhoneError::new(
+                            "device_not_found",
+                            "Requested phone device is not connected.",
+                            Effect::NotSent,
+                        )
+                        .with_next_step(
+                            "Connect or boot the phone device and retry screen.phone().",
+                        )
+                        .with_raw_code(SafeRefusalCode::parse_or_unknown("device_not_found")));
+                    }
                 }
-                if !found {
-                    return Err(PhoneError::new(
-                        "device_not_found",
-                        "Requested phone device is not connected.",
-                        Effect::NotSent,
-                    )
-                    .with_next_step("Connect or boot the phone device and retry screen.phone().")
-                    .with_raw_code(SafeRefusalCode::parse_or_unknown("device_not_found")));
-                }
-                explicit.to_owned()
             }
         };
 
-        let descriptor = self
-            .adapter
-            .list_devices()
-            .await
-            .into_iter()
-            .find(|d| d.device_id == device_id);
+        let descriptor = match discovered {
+            Some(devices) => devices.into_iter().find(|d| d.device_id == device_id),
+            None => self
+                .adapter
+                .list_devices()
+                .await
+                .into_iter()
+                .find(|d| d.device_id == device_id),
+        };
         let control = self.adapter.lock_state(&device_id).await;
         let binding = PhoneBinding {
             device_id: device_id.clone(),
@@ -811,6 +852,11 @@ fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str, &'static 
             "No secure field or keypad detected for secret fill.",
             "Observe a secure field or lockscreen keypad first.",
         ),
+        "phone_unavailable" => (
+            "phone_unavailable",
+            "Phone automation sidecar is not provisioned or unavailable on this host.",
+            "Install or bundle the agent-iphone sidecar (or enable GOAT2_PHONE_AUTO_INSTALL=1) and retry screen.phone().",
+        ),
         "device_not_found" => (
             "device_not_found",
             "Phone device was not found.",
@@ -844,6 +890,29 @@ fn map_lock_denied(denied: ControlLockDenied) -> PhoneError {
         .with_detail(token)
 }
 
+fn find_device_match<'a>(
+    devices: &'a [DeviceDescriptor],
+    requested: &str,
+) -> Option<&'a DeviceDescriptor> {
+    devices
+        .iter()
+        .find(|d| d.device_id == requested)
+        .or_else(|| {
+            devices
+                .iter()
+                .find(|d| d.device_id.eq_ignore_ascii_case(requested))
+        })
+}
+
+fn map_discovery_error(_err: &str) -> PhoneError {
+    let (code, message, next_step) = static_refusal_info("phone_unavailable");
+    let token = SafeRefusalCode::parse_or_unknown("phone_unavailable");
+    PhoneError::new(code, message, Effect::NotSent)
+        .with_next_step(next_step)
+        .with_raw_code(token.clone())
+        .with_detail(token)
+}
+
 fn map_adapter_error(err: &AdapterError, default_effect: Effect) -> PhoneError {
     let raw = match err {
         AdapterError::StaleControlEpoch { .. } => "stale_control_epoch",
@@ -853,6 +922,7 @@ fn map_adapter_error(err: &AdapterError, default_effect: Effect) -> PhoneError {
         AdapterError::PolicyDenied { .. } => "policy_denied",
         AdapterError::DeviceNotFound(_) => "device_not_found",
         AdapterError::InvalidArgument(_) => "invalid_argument",
+        AdapterError::Unimplemented(_) => "phone_unavailable",
         AdapterError::Transport(_) => return unknown_phone_error("transport_error"),
         _ => "phone_refused",
     };

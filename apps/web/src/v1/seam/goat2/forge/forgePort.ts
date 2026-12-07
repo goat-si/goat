@@ -34,6 +34,7 @@ import type {
   PullRequestRef,
   PullRequestSummary,
   PullRequestListResult,
+  PullRequestSearchResult,
   ThreadId,
   ThreadPullRequestStatus,
 } from "@goat2/contracts-rs";
@@ -177,6 +178,8 @@ export interface ForgePort extends PrActionsPort {
   getPullRequestDiff?(input: Omit<CommandBody<"pull_request_diff">, "type"> & { refresh?: boolean }): Promise<PullRequestDiffResult>;
   getPullRequestDiffFileContents?(input: Omit<CommandBody<"pull_request_diff_file_contents">, "type"> & { refresh?: boolean; cacheRevision?: PullRequestDiffRevision }): Promise<PullRequestDiffFileContentsResult>;
   listPullRequests?(input: Omit<CommandBody<"pull_request_list">, "type">): Promise<PullRequestListResult>;
+  /** Cross-repository search (GitHub); the host caches each page for 30 s per credential. */
+  searchPullRequests?(input: Omit<CommandBody<"pull_request_search">, "type">): Promise<PullRequestSearchResult>;
   subscribePullRequest(
     input: ForgePullRequestSubscribeInput,
     cb: (detail: PullRequestDetail) => void,
@@ -625,6 +628,17 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         if (!result.ok) throw Object.assign(new Error(result.error?.message ?? webT("pullRequest.loadFailed")), result.error);
         if (!result.value?.pullRequestList) throw new Error(webT("forge.invalidResponse", { operation: "pull_request_list" }));
         return result.value.pullRequestList;
+      });
+    },
+    async searchPullRequests(input) {
+      if (!enabled) throw unavailableError();
+      const { machineNodeId } = resolveScopeMachineNodeId(client, input);
+      const key = JSON.stringify([machineNodeId ?? null, input]);
+      return coalesced(`pull_request_search:${key}`, async () => {
+        const result = await client.pullRequestSearch(input);
+        if (!result.ok) throw Object.assign(new Error(result.error?.message ?? webT("pullRequest.loadFailed")), result.error);
+        if (!result.value?.pullRequestSearch) throw new Error(webT("forge.invalidResponse", { operation: "pull_request_search" }));
+        return result.value.pullRequestSearch;
       });
     },
     supportsPullRequestDiff: () => enabled && diffSupported,

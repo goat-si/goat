@@ -116,9 +116,12 @@ fn binary_key(
     env: &BTreeMap<String, String>,
     cwd: Option<&Path>,
 ) -> Option<BinaryKey> {
-    let resolved =
-        crate::process::resolve_program(program, env.get("PATH").map(std::ffi::OsStr::new), cwd)
-            .ok()?;
+    let resolved = crate::process::resolve_program(
+        program,
+        crate::probe::support::env_get(env, "PATH").map(std::ffi::OsStr::new),
+        cwd,
+    )
+    .ok()?;
     let meta = std::fs::metadata(&resolved).ok()?;
     Some((resolved, meta.modified().ok()?, meta.len()))
 }

@@ -82,6 +82,10 @@ mod tests {
                 "artifact.delete",
                 json!({"artifactId":"a","expectedVersion":1,"clientRequestId":""}),
             ),
+            (
+                "artifact.promote",
+                json!({"path":"/x","clientRequestId":"x".repeat(129)}),
+            ),
             ("artifact.list", json!({"bogus":1})),
         ] {
             assert!(

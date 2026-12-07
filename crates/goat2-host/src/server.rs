@@ -8,7 +8,9 @@
 #[cfg(test)]
 use std::net::Ipv4Addr;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Router;
@@ -34,23 +36,10 @@ pub use goat2_host_service::host_process::{
 };
 #[cfg(test)]
 use goat2_host_service::host_process::{local_request, private_staging_dir};
-
-/// `<dataDir>/server-owner.log`: one JSON line per host start, appended once that host holds the
-/// store lock, so the last line names the current lock holder. Lifted from GOAT v1's owner
-/// generation log (`server-owner.lock`, apps/server/src/serverOwnerLockFile.ts: every lock
-/// acquisition records its owner) and owner tags (serverOwnerLock.ts `serverOwnerTag`). The app
-/// reads it to prove that the running host is one it started (see docs/structure/10_processes.md).
-pub const OWNER_LOG: &str = "server-owner.log";
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct OwnerGeneration {
-    pub generation: u64,
-    /// `app:<ownerId>`, `app` (no owner id) or `service`.
-    pub owner: String,
-    pub instance: String,
-    pub pid: u32,
-    pub started_at_ms: u64,
-}
+// The owner log and the data dir moved to goat2-host-kit (R-FP-5); re-exported at their old path.
+use goat2_host_kit::data_dir::prepare_data_dir;
+use goat2_host_kit::owner_log::append_owner_generation;
+pub use goat2_host_kit::owner_log::{OWNER_LOG, OwnerGeneration, last_owner_generation};
 
 /// The owner tag recorded in the owner log (v1 `serverOwnerTag`).
 pub fn owner_tag(owner: HostOwner, owner_id: Option<&str>) -> String {
@@ -59,59 +48,6 @@ pub fn owner_tag(owner: HostOwner, owner_id: Option<&str>) -> String {
         (HostOwner::App, None) => "app".to_owned(),
         (HostOwner::Service, _) => "service".to_owned(),
     }
-}
-
-/// Appends this start's line; only called while holding the store lock. Keeps the newest 200
-/// lines once the file passes 64 KiB.
-fn append_owner_generation(data_dir: &Path, entry: &OwnerGeneration) -> std::io::Result<()> {
-    use std::io::Write;
-    let path = data_dir.join(OWNER_LOG);
-    let line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
-    if std::fs::metadata(&path)
-        .map(|m| m.len() > 64 * 1024)
-        .unwrap_or(false)
-    {
-        let old = std::fs::read_to_string(&path).unwrap_or_default();
-        let lines: Vec<&str> = old.lines().collect();
-        let kept = lines[lines.len().saturating_sub(200)..].join("\n");
-        let tmp = data_dir.join(format!("{OWNER_LOG}.tmp"));
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).write(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        // A leftover temp file keeps its old mode: set it again before writing.
-        let mut file = options.open(&tmp)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        }
-        file.write_all(format!("{kept}\n").as_bytes())?;
-        file.sync_data()?;
-        drop(file);
-        std::fs::rename(&tmp, &path)?;
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&path)?;
-    file.write_all(format!("{line}\n").as_bytes())?;
-    file.sync_data()
-}
-
-/// The newest readable line of the owner log.
-pub fn last_owner_generation(data_dir: &Path) -> Option<OwnerGeneration> {
-    let text = std::fs::read_to_string(data_dir.join(OWNER_LOG)).ok()?;
-    text.lines()
-        .rev()
-        .find_map(|line| serde_json::from_str(line).ok())
 }
 
 /// The ready line printed to stdout once.
@@ -422,39 +358,6 @@ fn kill_leftovers(_previous: &HostJson) -> serde_json::Value {
     serde_json::Value::Null
 }
 
-/// Create the data dir private to this user, or make an existing one of this user's safe to
-/// hold host.json (P5-N on lidge: under Ubuntu's default umask 0002, create_dir_all gave 0775 and
-/// the host.json check refused a first start).
-///
-/// Unix: a missing data dir is created with mode 0700, and so is every missing folder above it
-/// (DirBuilder applies the mode to each folder it creates). An existing data dir owned by this
-/// user loses only its group/other write bits; read bits stay as the person set them. Nothing
-/// is changed on a data dir owned by another account, nor on any folder above the data dir:
-/// the host.json check then refuses as before.
-fn prepare_data_dir(data_dir: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(data_dir)?;
-        let meta = std::fs::metadata(data_dir)?;
-        // SAFETY: geteuid has no preconditions.
-        let me = unsafe { libc::geteuid() };
-        if meta.uid() == me && meta.mode() & 0o022 != 0 {
-            tracing::warn!("the data dir was writable by other users; that access was removed");
-            std::fs::set_permissions(
-                data_dir,
-                std::fs::Permissions::from_mode(meta.mode() & 0o7777 & !0o022),
-            )?;
-        }
-    }
-    #[cfg(not(unix))]
-    std::fs::create_dir_all(data_dir)?;
-    Ok(())
-}
-
 /// Start the host: settle, serve, write `host.json`. The caller prints [Running::ready].
 pub async fn start(cfg: HostConfig) -> Result<Running, StartError> {
     start_with_engine(cfg, None).await
@@ -636,7 +539,7 @@ async fn start_inner(
     }
     if real_engine {
         opts.phone_engine = Some(std::sync::Arc::new(
-            crate::screen::phone_port::Goat2PhoneEngine::new_default(),
+            crate::screen::phone_port::Goat2PhoneEngine::for_host(&data_dir),
         ));
     }
     let host = Host::open_with_factories(opts, store, factories, stall)
@@ -2041,37 +1944,6 @@ mod tests {
         assert_eq!(health["instance"], first.instance.as_str());
         let _ = engine.kill();
         first.shutdown().await;
-    }
-
-    // Final review 72d03cd886 finding 5: the owner log stays 0600 and bounded when it is trimmed,
-    // also over a leftover temp file with a wider mode.
-    #[test]
-    fn a_trimmed_owner_log_stays_private_and_bounded() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = super::test_support::private_tempdir();
-        let entry = |generation| OwnerGeneration {
-            generation,
-            owner: "app:install-a".into(),
-            instance: "i".repeat(32),
-            pid: 1,
-            started_at_ms: 0,
-        };
-        let mut big = String::new();
-        for generation in 0..1_000 {
-            big.push_str(&serde_json::to_string(&entry(generation)).unwrap());
-            big.push('\n');
-        }
-        std::fs::write(dir.path().join(OWNER_LOG), big).unwrap();
-        let tmp = dir.path().join(format!("{OWNER_LOG}.tmp"));
-        std::fs::write(&tmp, "").unwrap();
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
-        append_owner_generation(dir.path(), &entry(1_000)).unwrap();
-        let path = dir.path().join(OWNER_LOG);
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-        let lines = std::fs::read_to_string(&path).unwrap().lines().count();
-        assert_eq!(lines, 201, "the newest 200 lines plus this start");
-        assert_eq!(last_owner_generation(dir.path()).unwrap().generation, 1_000);
     }
 
     // Lane R-L slice 1b: the ownership proof the app checks before replacing a host (v1 owner

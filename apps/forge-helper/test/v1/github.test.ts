@@ -840,8 +840,10 @@ test("GitHub capabilities carry admitted account and fresh auto-merge metadata",
     assert.equal((result.capabilities as { deleteComment: boolean }).deleteComment, true);
     assert.equal((result.viewerPermissions as { assignees: boolean }).assignees, true);
     assert.ok((result.capabilities as { actions: string[] }).actions.includes("cancel-workflow-run"));
+    assert.ok((result.capabilities as { actions: string[] }).actions.includes("dismiss-review"));
     const actions = (result.viewerPermissions as { actions: string[] }).actions;
     assert.equal(actions.includes("cancel-workflow-run"), actions.includes("approve-workflows"));
+    assert.equal(actions.includes("dismiss-review"), actions.includes("approve-workflows"));
     assert.ok(h.requests.every((request) => request.authorization === "Bearer synthetic-write"));
   } finally { await h.runtime.dispose(); }
 });

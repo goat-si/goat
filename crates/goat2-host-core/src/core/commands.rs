@@ -5072,6 +5072,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::ForgeProviders { .. }
         | Command::ForgeGithubApp { .. }
         | Command::PullRequestList { .. }
+        | Command::PullRequestSearch { .. }
         | Command::PullRequestGet { .. }
         | Command::PullRequestCapabilities { .. }
         | Command::PullRequestReviewerCandidates { .. }

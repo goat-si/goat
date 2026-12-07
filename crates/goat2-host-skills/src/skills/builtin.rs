@@ -2238,6 +2238,8 @@ mod tests {
             "waitAuth",
             "INJECT_EVENTS",
             "semclipboard",
+            "agent-device orientation <portrait|landscape>",
+            "gesture rotate",
         ] {
             assert!(
                 combined.contains(required),

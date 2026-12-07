@@ -20,6 +20,7 @@ import {
 } from "./BotSvgChips.tsx";
 import { useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
 import { useWebLocale } from "../i18n/index.ts";
+import { useFoldLongBotAnswers } from "../ui-state/botAnswerFold.ts";
 import type { BotChatPolish } from "./BotChatPolish.tsx";
 
 type SlotKind = "actions" | "meta-actions" | "fold" | "table" | "divider" | "read-receipt";
@@ -224,6 +225,8 @@ function placeSlots(
   latestReadId: string | null,
   foldOverrides: ReadonlyMap<string, FoldOverride>,
   findQuery: string,
+  /** Settings > Appearance "Fold long bot answers" (#4245): off shows every answer in full, with no Show more. */
+  foldLong: boolean,
 ): SlotEntry[] {
   const out: SlotEntry[] = [];
   const push = (kind: SlotKind, el: HTMLElement, answerKey: string | null) => out.push({ id: slotId(el), kind, el, answerKey, table: null });
@@ -250,7 +253,7 @@ function placeSlots(
     if (markdown && visual) markdown.dataset.botVisual = "true";
     else markdown?.removeAttribute("data-bot-visual");
     let fold = childSlot(body, "fold");
-    if (markdown && !visual && isLongBotBubble(answer.text)) {
+    if (markdown && !visual && foldLong && isLongBotBubble(answer.text)) {
       const expanded = isExpandedFold(`${threadId ?? ""}:${answer.key}`, answer.text, foldOverrides, findQuery);
       markdown.dataset.botFoldable = "true";
       markdown.dataset.botFolded = expanded ? "false" : "true";
@@ -370,6 +373,7 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
   const [foldOverrides, setFoldOverrides] = useState<ReadonlyMap<string, FoldOverride>>(() => new Map());
   const { threadId, answers, latestReadUserMessageId, dispatchUnread } = polish;
   const findQuery = useThreadFindQueryForId(threadId);
+  const foldLong = useFoldLongBotAnswers();
   const dividerKey = polish.unread.dividerKey;
 
   const toggleFold = (answerKey: string, nextExpanded: boolean) => {
@@ -392,7 +396,7 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
     const scan = () => {
       queued = false;
       if (disposed) return;
-      const next = placeSlots(root, threadId, answers, dividerKey, latestReadUserMessageId, foldOverrides, findQuery);
+      const next = placeSlots(root, threadId, answers, dividerKey, latestReadUserMessageId, foldOverrides, findQuery, foldLong);
       setSlots((prev) => (sameSlots(prev, next) ? prev : next));
       setScroller(root.querySelector<HTMLElement>(SCROLLER));
     };
@@ -425,7 +429,7 @@ export function BotTimelineOverlay({ root, polish }: { readonly root: HTMLElemen
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [root, threadId, answers, dividerKey, latestReadUserMessageId, foldOverrides, findQuery]);
+  }, [root, threadId, answers, dividerKey, latestReadUserMessageId, foldOverrides, findQuery, foldLong]);
 
   // ratchet-allow react-effect-hooks -- removes the slots and attributes this layer added to v1's DOM when the bot chat goes away
   useEffect(() => {

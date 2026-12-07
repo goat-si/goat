@@ -982,3 +982,277 @@ fn sidecar_socket_dir_fits_unix_sun_path_limit_and_binds_real_listener() {
         fallback_bind.err()
     );
 }
+
+/// Real published `agent-iphone-v0.1.0-alpha.1` Cargo binaries print `agent-iphone 0.1.0`
+/// (base semver without `-alpha.1`). The provisioner must accept that base semver after
+/// archive/file SHA-256 verification while still rejecting mismatched semver versions.
+#[tokio::test]
+async fn provisioner_accepts_base_semver_version_for_prerelease_pin_and_rejects_mismatched_semver()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let host_dir = dir.path().join("bin");
+    std::fs::create_dir_all(&host_dir).unwrap();
+    let host_exe = host_dir.join("goat2-host");
+    let platform = TargetPlatform::DarwinArm64;
+    let bundled = host_dir.join(platform.binary_file_name());
+    std::fs::write(&bundled, b"bundled-binary").unwrap();
+
+    let base_ver = SIDECAR_VERSION.split('-').next().expect("semver has base");
+    let base_ops = CountingMockOps::new(format!("agent-iphone {base_ver}"));
+    let req = ProvisionRequest {
+        data_dir: dir.path(),
+        host_exe: Some(&host_exe),
+        platform,
+        auto_install: false,
+        dev_bin_override: None,
+        dev_dex_override: None,
+        archive_override: None,
+    };
+    let resolved = provision_sidecar_with_ops(&req, &base_ops)
+        .await
+        .expect("bundled binary printing base Cargo semver must be accepted");
+    assert_eq!(resolved.source, ProvisionSource::Bundled);
+    assert_eq!(resolved.executable, bundled);
+
+    let wrong_ops = CountingMockOps::new("agent-iphone 9.9.9");
+    let err = provision_sidecar_with_ops(&req, &wrong_ops)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ProvisionError::VersionMismatch { .. }),
+        "mismatched semver must still fail closed: {err:?}"
+    );
+}
+
+/// When `agent-iphone` lists shutdown simulators (`locked: null`) ahead of a booted simulator
+/// (`locked: false`), `default_device_id` must prefer the booted simulator instead of returning
+/// the first shutdown entry.
+#[cfg(unix)]
+#[tokio::test]
+async fn default_device_id_prefers_booted_simulator_over_shutdown_entries() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let sock_path = dir.path().join("booted-pref.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+
+    let server = tokio::spawn(async move {
+        let devices = json!({
+            "devices": [
+                {
+                    "deviceId": "30C23765-8343-4876-AD49-DF62F02084A4",
+                    "hostId": "local",
+                    "platform": "ios_simulator",
+                    "name": "iPad Air 13-inch (M4)",
+                    "osVersion": "iOS 27.0",
+                    "transport": "simctl",
+                    "locked": null,
+                    "orientation": "landscape_left",
+                    "scaleFactor": 2.0
+                },
+                {
+                    "deviceId": "7F48C86F-2ED9-4006-9172-0D77F2046F44",
+                    "hostId": "local",
+                    "platform": "ios_simulator",
+                    "name": "iPhone 17e",
+                    "osVersion": "iOS 27.0",
+                    "transport": "simctl",
+                    "locked": false,
+                    "orientation": "portrait",
+                    "scaleFactor": 3.0
+                }
+            ]
+        });
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                continue;
+            }
+            let req: Value = serde_json::from_str(&line).unwrap();
+            let resp = json!({ "id": req["id"], "ok": true, "result": devices });
+            let mut out = serde_json::to_string(&resp).unwrap();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+    let default_id = adapter
+        .default_device_id()
+        .await
+        .expect("default_device_id should succeed");
+    assert_eq!(default_id, "7F48C86F-2ED9-4006-9172-0D77F2046F44");
+    server.abort();
+}
+
+#[test]
+fn sidecar_config_for_data_dir_and_auto_install_override_parsing() {
+    assert_eq!(
+        crate::provision::parse_auto_install_override("1"),
+        Some(true)
+    );
+    assert_eq!(
+        crate::provision::parse_auto_install_override("true"),
+        Some(true)
+    );
+    assert_eq!(
+        crate::provision::parse_auto_install_override("0"),
+        Some(false)
+    );
+    assert_eq!(
+        crate::provision::parse_auto_install_override("false"),
+        Some(false)
+    );
+    assert_eq!(
+        crate::provision::parse_auto_install_override("off"),
+        Some(false)
+    );
+    assert_eq!(crate::provision::parse_auto_install_override("maybe"), None);
+
+    let cfg = crate::SidecarConfig::for_data_dir("/tmp/goat2-phone-test-data");
+    assert_eq!(
+        cfg.data_dir.as_deref(),
+        Some(Path::new("/tmp/goat2-phone-test-data"))
+    );
+    if std::env::var_os(crate::AUTO_INSTALL_ENV).is_none() {
+        assert!(
+            cfg.auto_install,
+            "host-rooted SidecarConfig must enable SHA-256 auto-install by default"
+        );
+    }
+}
+
+/// Proves that a lazily spawned `agent-iphone` sidecar (`attach_existing_socket: false`)
+/// works end-to-end across `list_devices`, `default_device_id`, `describe_summary`, and
+/// `emergency_stop_all` (and accepts base Cargo semver output from `--version`).
+#[cfg(unix)]
+#[tokio::test]
+async fn lazily_spawned_sidecar_supports_list_describe_default_and_estop() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(platform) = TargetPlatform::current() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let bin_dir = dir.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let host_exe = bin_dir.join("goat2-host");
+    std::fs::write(&host_exe, b"stub-host").unwrap();
+    let base_ver = SIDECAR_VERSION.split('-').next().expect("semver has base");
+
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, os, socket, sys
+
+if len(sys.argv) >= 2 and sys.argv[1] == "--version":
+    print("agent-iphone {base_ver}", flush=True)
+    sys.exit(0)
+
+sock_path = None
+for i, arg in enumerate(sys.argv):
+    if arg == "--socket" and i + 1 < len(sys.argv):
+        sock_path = sys.argv[i + 1]
+if not sock_path:
+    sys.exit(2)
+if os.path.exists(sock_path):
+    os.unlink(sock_path)
+
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(sock_path)
+srv.listen(8)
+print(json.dumps({{"ready": True, "socket": sock_path}}), flush=True)
+
+devices = [
+    {{
+        "deviceId": "30C23765-8343-4876-AD49-DF62F02084A4",
+        "hostId": "local",
+        "platform": "ios_simulator",
+        "name": "iPad Air 13-inch (M4)",
+        "osVersion": "iOS 27.0",
+        "transport": "simctl",
+        "locked": None,
+        "orientation": "landscape_left",
+        "scaleFactor": 2.0,
+    }},
+    {{
+        "deviceId": "7F48C86F-2ED9-4006-9172-0D77F2046F44",
+        "hostId": "local",
+        "platform": "ios_simulator",
+        "name": "iPhone 17e",
+        "osVersion": "iOS 27.0",
+        "transport": "simctl",
+        "locked": False,
+        "orientation": "portrait",
+        "scaleFactor": 3.0,
+    }},
+]
+
+while True:
+    conn, _ = srv.accept()
+    with conn:
+        data = b""
+        while b"\n" not in data:
+            chunk = conn.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+        if not data:
+            continue
+        req = json.loads(data.decode("utf-8"))
+        method = req.get("method")
+        if method in ("list_devices", "refresh_devices"):
+            resp = {{"id": req["id"], "ok": True, "result": {{"devices": devices}}}}
+        elif method == "status":
+            resp = {{"id": req["id"], "ok": False, "error": {{"code": "method_not_found", "message": "use describe"}}}}
+        elif method == "describe":
+            resp = {{"id": req["id"], "ok": True, "result": {{"source": "lazy-sidecar", "devices": devices}}}}
+        elif method == "emergency_stop_all":
+            resp = {{"id": req["id"], "ok": True, "result": {{"stoppedDevices": 1, "privacyCurtainActive": True, "errors": []}}}}
+        else:
+            resp = {{"id": req["id"], "ok": False, "error": {{"code": "method_not_found", "message": method}}}}
+        conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+"#
+    );
+    let sidecar_path = bin_dir.join(platform.binary_file_name());
+    std::fs::write(&sidecar_path, script).unwrap();
+    let mut perms = std::fs::metadata(&sidecar_path).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&sidecar_path, perms).unwrap();
+
+    let sock_path = dir.path().join("lazy.sock");
+    let adapter = Goat2PhoneAdapter::new(crate::Goat2PhoneConfig {
+        sidecar: crate::SidecarConfig {
+            socket_path: Some(sock_path),
+            attach_existing_socket: false,
+            data_dir: Some(dir.path().to_path_buf()),
+            host_exe: Some(host_exe),
+            dex_path: None,
+            auto_install: false,
+            request_timeout: Duration::from_secs(10),
+        },
+        ..crate::Goat2PhoneConfig::default()
+    });
+
+    let listed = adapter.list_devices().await;
+    assert_eq!(
+        listed.len(),
+        2,
+        "lazy sidecar must return discovered devices"
+    );
+    assert_eq!(
+        adapter.default_device_id().await.unwrap(),
+        "7F48C86F-2ED9-4006-9172-0D77F2046F44",
+        "default_device_id must pick booted simulator over shutdown entry"
+    );
+    let summary = adapter.describe_summary(None).await;
+    assert_eq!(summary["source"], json!("lazy-sidecar"));
+
+    let estop = adapter.emergency_stop_all().await;
+    assert_eq!(estop.stopped_devices, 1);
+    assert!(estop.privacy_curtain_active);
+
+    adapter.shutdown().await;
+}

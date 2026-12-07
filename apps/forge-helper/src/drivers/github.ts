@@ -29,8 +29,10 @@ import { readWorkflowJobs, readWorkflowRuns } from "./github-workflow-runs.ts";
 import { cancelWorkflowRun } from "./github-cancel-run.ts";
 import { failedCheckRunIds, rerunFailedChecks } from "./github-rerun.ts";
 import { listAssigneeCandidates, makeAssigneeGraphql, readAssigneePermission, readAssignees, setAssignees } from "./github-assignees.ts";
+import { makeSearchClient, SearchCoverageCache, searchFailure, searchPullRequestsAcross } from "./github-search.ts";
 import { makeCommentWriteClient } from "./github-comment-graphql.ts";
 import { commentDeleteScope, deleteGitHubComment } from "./github-comment-writes.ts";
+import { dismissGitHubReview, reviewDismissScope } from "./github-review-writes.ts";
 import { isSubjectOfPullRequest } from "../../v1/packages/source-control-github/src/server/gitHubReviewThreadScope.ts";
 import type { ProviderRuntime } from "./runtime.ts";
 import type { ProviderChangeRequestActivity } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
@@ -194,6 +196,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
     assigneeGraphql: makeAssigneeGraphql,
     commentClient: makeCommentWriteClient,
     viewed: GraphQLClient.make(GraphQLGroup.make(PullRequestFilesViewed).middleware(GitHubGraphQlClient.GitHubGraphQlAuth)).pipe(Effect.provide(GitHubGraphQlClient.layer)),
+    search: makeSearchClient,
   }), services));
   const pr = instance.pullRequests;
   if (!pr || !pr.getChangeRequestSummary) throw new ForgeError("unavailable");
@@ -240,6 +243,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
   }
 
   const reads = prReaders(pr, read);
+  const searchCoverage = new SearchCoverageCache();
 
   async function quotaState(snapshot: CredentialSnapshot, signal: AbortSignal) {
     const host = normalizeDestination(snapshot.origin);
@@ -271,8 +275,8 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         // v1's gitHubViewerPermissions grants ready/draft exactly when viewerAccess.canUpdate.
         // Re-running or cancelling jobs needs write access, the same grant as approving workflow runs.
         const actions = viewerPermissions.actions.includes("approve-workflows")
-          ? [...viewerPermissions.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const] : viewerPermissions.actions;
-        return { capabilities: { ...pr.capabilities, assignees: true, deleteComment: true, workflowRuns: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const] },
+          ? [...viewerPermissions.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const] : viewerPermissions.actions;
+        return { capabilities: { ...pr.capabilities, assignees: true, deleteComment: true, workflowRuns: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const] },
           viewerPermissions: { ...failClosedPermissions({ ...viewerPermissions,
           editChangeRequest: viewerPermissions.actions.includes("ready"),
           maintainerEdits: detail.viewerPermissions.maintainerEdits === true }), assignees: canAssign === true, actions }, ...capabilityMetadata(detail, identity) };
@@ -320,6 +324,22 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
             return {};
           }
           if ((args as { action?: unknown }).action === "rerun-failed-checks") return rerunChecks(args as { headSha?: unknown });
+          if (input.action === "dismiss-review") {
+            const [owner, name, ...extra] = key.repository.split("/");
+            if (!owner || !name || extra.length || typeof input.reviewId !== "string" || typeof input.message !== "string") throw new WritePreconditionError();
+            const id = input.reviewId, message = input.message;
+            const target = { host: key.host, operation: "dismissReview" };
+            await dismissGitHubReview(id, message, async () => {
+              const subject = await read(instance.commentClient.PullRequestSubject({ owner, name, number: key.number, subjectId: id }).pipe(GitHubGraphQlClient.call(target)), key, credential, signal);
+              if (!isSubjectOfPullRequest(subject)) return false;
+              const scope = await read(instance.commentClient.ReviewDismissScope({ owner, name, number: key.number, id }).pipe(GitHubGraphQlClient.call(target)), key, credential, signal);
+              return reviewDismissScope(scope);
+            }, async () => {
+              const result = await invoke(instance.commentClient.DismissReview({ id, message }).pipe(GitHubGraphQlClient.call(target)));
+              if (result.dismissPullRequestReview === null) throw new ForgeError("result_unknown");
+            });
+            return {};
+          }
           const result = await invoke(pr.runAction(args as Parameters<typeof pr.runAction>[0]));
           if (result === undefined) return {};
           verifyUrl(key, result.url);
@@ -520,6 +540,13 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
       return { scopeId: key.scopeId, host: key.host, repository: key.repository, items,
         truncated: page.truncated, continues: page.continues,
         ...(page.continues && page.truncated && fetched.length ? { nextCursor: listCursorAt(key, fetched, page.cursorAdvance ?? items.length, page.resumeAfter) } : {}) };
+    },
+    searchPullRequests(key, credential, signal) {
+      return searchPullRequestsAcross({
+        client: instance.search, coverage: searchCoverage,
+        run: (effect, snapshot, abort) => read(effect, key, snapshot, abort, searchFailure),
+        viewer: (input) => instance.raw.getRoutingIdentity(input).pipe(Effect.map((identity) => identity.viewer)),
+      }, key, credential, signal);
     },
     async getPullRequestDetail(key, credential, signal) {
       const [detail, assignees] = await withOptionalAssigneeRead(async () => {

@@ -19,6 +19,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use goat2_engine_api::private_fs;
 use rand::RngCore;
 
 /// v1 `emptySecretRepair` (:224): one repair of an empty value at a time.
@@ -123,11 +124,13 @@ pub struct FileSecretStore {
 }
 
 impl FileSecretStore {
-    /// Creates the directory if needed and makes it owner-only (v1 :185-194).
+    /// Creates the directory if needed and makes it owner-only (v1 :185-194). On Windows the
+    /// values already in it (written before owner-only ACLs, R-FP-5) are made owner-only too;
+    /// any of these steps failing fails the open.
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self, StoreError> {
         let dir = dir.into();
-        fs::create_dir_all(&dir).map_err(StoreError::Secure)?;
-        set_mode(&dir, 0o700).map_err(StoreError::Secure)?;
+        private_fs::create_private_dir_all(&dir).map_err(StoreError::Secure)?;
+        private_fs::secure_existing_tree(&dir).map_err(StoreError::Secure)?;
         let lock = lock_for_dir(&dir);
         Ok(Self { dir, lock })
     }
@@ -251,34 +254,42 @@ impl SecretStore for FileSecretStore {
     }
 }
 
-/// Opens `path` exclusively with mode 0600 (v1 `flag: "wx", mode: 0o600`), never following or
-/// replacing an existing path, writes `value`, and syncs it when `sync` is set.
+/// Opens `path` exclusively and owner-only (v1 `flag: "wx", mode: 0o600`; on Windows the
+/// owner-only DACL, [private_fs::create_private_file]), never following or replacing an existing
+/// path, writes `value`, and syncs it when `sync` is set.
 pub fn write_exclusive(path: &Path, value: &[u8], sync: bool) -> io::Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
+    let mut file = private_fs::create_private_file(path)?;
     file.write_all(value)?;
     if sync {
         file.sync_all()?;
     }
-    drop(file);
-    set_mode(path, 0o600)
-}
-
-#[cfg(unix)]
-pub fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))
-}
-
-#[cfg(not(unix))]
-pub fn set_mode(_path: &Path, _mode: u32) -> io::Result<()> {
     Ok(())
+}
+
+/// Make `path` owner-only for a POSIX `mode` (callers outside this crate still pass one).
+/// Unix: the mode. Windows, where a mode secures nothing (R-FP-5): an owner-only mode (no group or
+/// other bits) sets the owner-only ACL ([private_fs::restrict_dir] / [private_fs::restrict_file]);
+/// any other mode is refused, never silently ignored.
+pub fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))
+    }
+    #[cfg(not(unix))]
+    {
+        if mode & 0o077 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "only owner-only modes map to an ACL here",
+            ));
+        }
+        if fs::symlink_metadata(path)?.is_dir() {
+            private_fs::restrict_dir(path)
+        } else {
+            private_fs::restrict_file(path)
+        }
+    }
 }
 
 /// v1 `lockedRenameRetry` (`ServerSecretStore.ts` :19-22) and `isWindowsRenameLock`

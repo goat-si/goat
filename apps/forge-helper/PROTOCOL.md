@@ -39,7 +39,7 @@ At most 64 helper calls (including canceled work still settling) are admitted. A
 `busy` before driver dispatch. The response writer retains at most 64 frames and 64 MiB including
 LFs; overflow or a write failure ends the helper with a fixed diagnostic. The bounded writer owns
 complete frames and serializes output. A `cancel` uses its own id and targets an outstanding
-`pr.get`, `pr.detail`, `pr.activity`, `pr.list`, `pr.timeline`, `pr.check_log`, `pr.workflow_runs`, `pr.viewed_files`, `pr.diff`, `pr.diff_file_contents`,
+`pr.get`, `pr.detail`, `pr.activity`, `pr.list`, `pr.search`, `pr.timeline`, `pr.check_log`, `pr.workflow_runs`, `pr.viewed_files`, `pr.diff`, `pr.diff_file_contents`,
 `forge.providers` or `credential.gitlab_cli`; the helper aborts its driver and, after cleanup settles, sends the original `cancelled` once, followed by `{}` for
 the cancel. An already settled or unknown target is acknowledged without changing its outcome.
 Each target holds at most one waiting acknowledgement; a further `cancel` for that target while it
@@ -87,6 +87,7 @@ GitHub detail may include `closingIssues`: a bounded list (at most ten) and its 
 | `pr.request_reviewers`, `pr.set_labels` | PR identity, credential and the v1 input fields | `{}` |
 | `pr.assignee_candidates` | PR identity, credential, optional `query` | `{candidates: [{id, login, name, avatarUrl, isAssigned}], truncated}` |
 | `pr.set_assignees` | PR identity, credential, `{assignees: string[], assigned: boolean}` | `{}` |
+| `pr.search` | `{cwd, host, scopeId, relation, state, repositories?, organizations?, query?, limit, cursor?, credential?, pauses?}` | `{scopeId, host, query, items, truncated, unresolved?, nextCursor?}`; GitHub only, cross-repository search bounded to one page (docs/design/forge-cross-repo-search.md) |
 | `pr.check_log` | `{cwd, host, repository, number, credential?, pauses?, checkUrl}` | `{log: string | null, detail: string | null}`; GitHub Actions job on the PR head only, log bounded to 4 MiB and 200 lines. Missing logs may contain bounded plain-text check output and up to 50 annotations. |
 | `pr.workflow_runs` | `{cwd, host, repository, number, credential?, pauses?, runId?}` | `{runs, jobs, truncated}`; GitHub Actions runs for the current PR head (at most 30), or jobs for an admitted run (at most 50); `truncated` says more results exist |
 | `pr.timeline` | `{cwd, host, repository, number, credential?, pauses?}` | v1 `PullRequestActivity` |
@@ -98,6 +99,12 @@ GitHub detail may include `closingIssues`: a bounded list (at most ten) and its 
 | `shutdown` | `{}` or omitted | `{}`, then exit |
 
 GitHub assignee candidate IDs are opaque GraphQL user node IDs; submit those IDs unchanged when assigning or removing users.
+
+GitHub comment deletion uses `pr.update_comment` with kind `delete-issue-comment` or
+`delete-review-comment`, the comment node ID, and an empty body. GitHub review dismissal uses
+`pr.run_action` with action `dismiss-review`, `reviewId`, and a nonblank `message` of at most
+1024 UTF-16 code units. Both are capability-gated, verify the subject belongs to the requested
+pull request, and never replay a mutation.
 
 `pr.checkout_info` returns `checkout_unsupported` for providers whose pinned definition has no
 PR head ref (Bitbucket, GitCafe and Cursor Origin). This is distinct from missing credentials or

@@ -9,6 +9,8 @@
   "settings.appearance.agentThemes.saveError": "无法更新主机设置：{reason}",
   "settings.appearance.agentThemes.saving": "正在保存…",
   "settings.appearance.agentThemes.title": "允许智能体更改主题",
+  "settings.appearance.botFold.description": "较长的机器人回答会缩短显示，点“展开更多”查看全文。关闭后，每条回答都完整显示。",
+  "settings.appearance.botFold.title": "折叠较长的机器人回答",
   "settings.appearance.chatWidth.comfortable": "适中",
   "settings.appearance.chatWidth.description": "线程记录和消息的最大栏宽。",
   "settings.appearance.chatWidth.full": "全宽",

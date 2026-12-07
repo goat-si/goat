@@ -11,9 +11,10 @@ use ts_rs::TS;
 
 #[path = "subscribe_pr.rs"]
 mod subscribe_pr;
+pub use subscribe_pr::valid_pull_request_search_cursor;
 use subscribe_pr::{
     closed_pr_check_log, closed_pr_diff, closed_pr_diff_file_contents, closed_pr_linked_threads,
-    closed_pr_timeline, closed_pr_workflow_runs,
+    closed_pr_search, closed_pr_timeline, closed_pr_workflow_runs,
 };
 
 #[path = "subscribe_pr_write.rs"]
@@ -3358,6 +3359,70 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "crate::PullRequestListCursor")]
         cursor: Option<crate::PullRequestListCursor>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        refresh: Option<bool>,
+    },
+    /// Search pull requests across repositories on one forge host (GitHub search, lane L5).
+    /// Answer: `command_result` with `pullRequestSearch`. Read outside the command lock.
+    #[serde(deserialize_with = "closed_pr_search")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestSearch {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 512))]
+        host: Option<String>,
+        relation: crate::PullRequestSearchRelation,
+        state: crate::PullRequestListState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "Vec<String>", length(min = 1, max = 25))]
+        repositories: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "Vec<String>", length(min = 1, max = 10))]
+        organizations: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(
+            with = "String",
+            regex(pattern = r"^\s*(?:\S(?:[\s\S]{0,198}\S)?)?\s*$")
+        )]
+        query: Option<String>,
+        #[schemars(range(min = 1, max = 50))]
+        limit: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::PullRequestSearchCursor")]
+        cursor: Option<crate::PullRequestSearchCursor>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -7552,6 +7617,9 @@ impl ClientFrame {
             | Self::PullRequestList {
                 client_request_id, ..
             }
+            | Self::PullRequestSearch {
+                client_request_id, ..
+            }
             | Self::PullRequestGet {
                 client_request_id, ..
             }
@@ -8245,6 +8313,14 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::PullRequestListResult")]
     pub pull_request_list: Option<crate::PullRequestListResult>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::PullRequestSearchResult")]
+    pub pull_request_search: Option<Box<crate::PullRequestSearchResult>>,
     /// Result of `pull_request_get` (P3-G). Absent-only; null is invalid.
     #[serde(
         default,

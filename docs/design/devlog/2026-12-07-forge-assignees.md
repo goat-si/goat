@@ -60,3 +60,7 @@ Integrated `origin/goat2` at `69b758f1c23f52710b575054d3fd01e4dbb3bbd5`, preserv
 Merged `origin/goat2` at `9dcf43445848201ef7d66aaeab68b451f123865a` into the open assignee PR branch, retaining upstream delete-comment and maintainer-edit support along with assignee behavior. Post-merge verification is in progress.
 
 Observed after merging `9dcf43445848201ef7d66aaeab68b451f123865a`: `cargo check -p goat2-host --tests`, two-crate Clippy with warnings denied, contracts round-trip (43 tests), `cargo fmt --check`, `pnpm -r typecheck`, `pnpm check:ratchets`, 65 focused GitHub helper tests, 19 write tests and 16 browser tests passed. The upstream merge preserved `deleteComment`, `maintainerCanModify` and assignees together.
+
+## Dismiss-review integration
+
+Merged upstream `80fddd10c978145a4c195483fa505d32c2a922fd` into the open PR branch, retaining assignees alongside review dismissal. Verification follows the subsequent upstream integration.
