@@ -426,6 +426,7 @@ async fn undelivered_report_then_failure_case(remote: bool, key: &str) {
                     status: OriginReportStatus::Completed,
                     summary: "Nearly done".into(),
                     client_request_id: Some(format!("{key}-report")),
+                    attachments: None,
                 },
             )
             .await,
