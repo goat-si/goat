@@ -11,6 +11,7 @@ import { isContents, isDiff, isTimeline, isCheckLog, isWorkflowRuns, isViewedFil
 import { isCheckoutInfo } from "./checkout-info.ts";
 import { isSearchResultFor, parsePullRequestSearchRequest, searchCursorAt } from "./search-request.ts";
 import { frameDiff, resumeCursor } from "./diff-frame.ts";
+import { boundReviewHunks } from "./review-hunks.ts";
 
 export interface ServerOptions {
   /** Writes a protocol line without LF; done runs after it is flushed or fails. */
@@ -250,6 +251,10 @@ export function createServer(options: ServerOptions) {
           const resume = resumeCursor(params);
           if (credentialFence.contains(resume ? resume.source : params.cursor)) throw new ForgeError("transport");
           complete({ id, result: frameDiff(params, result, id, extra), ...extra });
+        } else if (cause === undefined && method === "pr.timeline" && result !== undefined && !credentialFence.contains(result) && Buffer.byteLength(JSON.stringify({ id, result, ...extra }), "utf8") > MAX_FRAME_LENGTH) {
+          boundReviewHunks(result, 0);
+          if (Buffer.byteLength(JSON.stringify({ id, result, ...extra }), "utf8") > MAX_FRAME_LENGTH) complete({ id, error: errorFrame("payload_too_large"), ...extra });
+          else complete({ id, result, ...extra });
         } else if (cause === undefined && ["pr.timeline", "pr.diff", "pr.diff_file_contents", "pr.checkout_info", "pr.check_log", "pr.workflow_runs"].includes(method) && result !== undefined && Buffer.byteLength(JSON.stringify({ id, result, ...extra }), "utf8") > MAX_FRAME_LENGTH) {
           complete({ id, error: errorFrame("payload_too_large"), ...extra });
         } else complete(cause !== undefined ? { id, error: errorFrame(code, retry), ...extra }
@@ -413,7 +418,9 @@ export function createServer(options: ServerOptions) {
         };
         return (isObject(params) && Object.hasOwn(params, "pauses") ? restore(params, context.credential, signal).then(run) : run()).then((value) => {
           const result: unknown = structuredClone(value);
-          if (containsCredential(result, context.credential) || !(method === "pr.viewed_files" ? isViewedFiles(result) : method === "pr.workflow_runs" ? isWorkflowRuns(result) : method === "pr.check_log" ? isCheckLog(result) : method === "pr.timeline" ? isTimeline(result) : method === "pr.diff" ? isDiff(result) : isContents(result))) throw new ForgeError("transport");
+          if (containsCredential(result, context.credential)) throw new ForgeError("transport");
+          if (method === "pr.timeline") boundReviewHunks(result);
+          if (!(method === "pr.viewed_files" ? isViewedFiles(result) : method === "pr.workflow_runs" ? isWorkflowRuns(result) : method === "pr.check_log" ? isCheckLog(result) : method === "pr.timeline" ? isTimeline(result) : method === "pr.diff" ? isDiff(result) : isContents(result))) throw new ForgeError("transport");
           return result;
         });
       }

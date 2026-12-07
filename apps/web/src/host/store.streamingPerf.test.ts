@@ -463,7 +463,7 @@ describe("WeakMap card indexing for workerThreads & botRows across 30 machines /
 });
 
 describe("scale structural invariants and review regression guards", () => {
-  it("deduplicates repeated input IDs in checkpoint queues so queue and queueById stay in sync", () => {
+  it("folds a checkpoint queue with a repeated input ID as the host's fold.rs does: a cancel takes one entry", () => {
     const dupInput = { inputId: "dup-1", text: "hello", mode: "followup" as const, source: { kind: "user" as const } };
     const fold: Fold = {
       activeRunId: null,
@@ -481,8 +481,9 @@ describe("scale structural invariants and review regression guards", () => {
       line(1, AT, { type: "checkpoint", card: makeCard("t-dup", 1), fold }),
       line(2, AT, { type: "input.changed", inputId: "dup-1", cancelled: true }),
     ];
+    // The host never writes a repeated id (input.accepted skips known ids); the shared fold follows fold.rs take_queued.
     const derived = deriveThread(view);
-    expect(derived.queued).toEqual([]);
+    expect(derived.queued).toEqual([dupInput]);
   });
 
   it("clears live streaming state when a fenced card arrives with running status in store.apply", () => {

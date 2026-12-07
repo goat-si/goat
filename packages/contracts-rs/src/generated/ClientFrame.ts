@@ -379,7 +379,23 @@ providerOrder?: Array<string>,
 /**
  * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
  */
-machine?: MachineRef, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput, } | { "type": "remove_mcp_server", reqId: string, clientRequestId: string, name: string, } | { "type": "rescan_global_skills", reqId: string, clientRequestId: string,
+machine?: MachineRef, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput, } | { "type": "patch_mcp_server", reqId: string, clientRequestId: string, name: string,
+/**
+ * New `enabled` value. Absent leaves it as it is; null is invalid.
+ */
+enabled?: boolean,
+/**
+ * Stored keys to delete with their secrets. A name the server does not have is ignored.
+ */
+removeKeys?: Array<string>,
+/**
+ * Target another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is true).
+ */
+machine?: MachineRef, } | { "type": "remove_mcp_server", reqId: string, clientRequestId: string, name: string,
+/**
+ * Target another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is true).
+ */
+machine?: MachineRef, } | { "type": "rescan_global_skills", reqId: string, clientRequestId: string,
 /**
  * Optional active thread whose workspace (`cwd`) skill roots are included ahead of global
  * skill roots. Absent-only.
@@ -388,7 +404,8 @@ threadId?: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host asks that machine for the
  * thread's skills (its global and workspace skill roots; `cwd` is not sent) (host status
- * `remoteSkills`). A host before it refuses the field.
+ * `remoteSkills`). A host before it refuses the field. Without `threadId`: that machine's
+ * own global skill inventory (Settings > Skills & MCP, host status `remoteSkillsMcp`).
  */
 machine?: MachineRef,
 /**
@@ -400,7 +417,11 @@ cwd?: string,
  * When `true`, also append named built-in skills (`goat-discipline`, `goat-docs`) at
  * lowest precedence after disk roots. Absent-only.
  */
-includeBuiltIn?: boolean, } | { "type": "remove_global_skill", reqId: string, clientRequestId: string, name: string, } | { "type": "answer_secret_request", reqId: string, clientRequestId: string, threadId: ThreadId,
+includeBuiltIn?: boolean, } | { "type": "remove_global_skill", reqId: string, clientRequestId: string, name: string,
+/**
+ * Target another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is true).
+ */
+machine?: MachineRef, } | { "type": "answer_secret_request", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host sends the answer to that
  * machine only, over the direct peer link, before any cache (host status

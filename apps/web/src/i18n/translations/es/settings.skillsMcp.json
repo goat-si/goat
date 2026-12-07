@@ -33,6 +33,7 @@
   "settings.skillsMcp.dialog.headersLabel": "Cabeceras",
   "settings.skillsMcp.dialog.keyAria": "Clave {index}",
   "settings.skillsMcp.dialog.nameLabel": "Nombre",
+  "settings.skillsMcp.dialog.remoteSecretsNote": "El comando, los argumentos, la URL y los valores secretos se quedan en {host}; cámbialos en GOAT en {host}. Aquí puedes activar o desactivar este servidor y quitar claves guardadas.",
   "settings.skillsMcp.dialog.secretPlaceholder": "Valor secreto",
   "settings.skillsMcp.dialog.transportHttp": "HTTP",
   "settings.skillsMcp.dialog.transportLabel": "Transporte",

@@ -87,6 +87,38 @@ impl<'a> PeerSecretFilter<'a> {
         !self.is_short_exact(value) && self.redact_str(value) == value
     }
 
+    /// One MCP server as another machine sees it: keys named like a secret dropped, every string
+    /// redacted. Used for the settings feed and every MCP reply that crosses Pen 2.
+    fn sanitize_mcp_config(&self, mut cfg: McpServerConfig) -> McpServerConfig {
+        let sanitize_slots = |slots: &mut std::collections::BTreeMap<String, McpSecretSlot>| {
+            let mut next = std::collections::BTreeMap::new();
+            for (slot_key, mut slot) in std::mem::take(slots) {
+                if !self.is_identifier_safe(&slot_key) {
+                    continue;
+                }
+                self.redact_opt(&mut slot.reference_provider);
+                next.insert(slot_key, slot);
+            }
+            *slots = next;
+        };
+        match &mut cfg {
+            McpServerConfig::Stdio {
+                command, args, env, ..
+            } => {
+                *command = self.redact_str(command);
+                for arg in args {
+                    *arg = self.redact_str(arg);
+                }
+                sanitize_slots(env);
+            }
+            McpServerConfig::Http { url, headers, .. } => {
+                *url = self.redact_str(url);
+                sanitize_slots(headers);
+            }
+        }
+        cfg
+    }
+
     fn sanitize_settings(&self, settings: &mut HostSettings) {
         if let GoatBotAlerts::Unknown(raw) = &mut settings.goat_bot_alerts {
             *raw = self.redact_str(raw);
@@ -119,37 +151,10 @@ impl<'a> PeerSecretFilter<'a> {
             });
         }
         let mut sanitized_mcp = std::collections::BTreeMap::new();
-        for (key, mut cfg) in std::mem::take(&mut settings.mcp_servers) {
-            if !self.is_identifier_safe(&key) {
-                continue;
+        for (key, cfg) in std::mem::take(&mut settings.mcp_servers) {
+            if self.is_identifier_safe(&key) {
+                sanitized_mcp.insert(key, self.sanitize_mcp_config(cfg));
             }
-            let sanitize_slots = |slots: &mut std::collections::BTreeMap<String, McpSecretSlot>| {
-                let mut next = std::collections::BTreeMap::new();
-                for (slot_key, mut slot) in std::mem::take(slots) {
-                    if !self.is_identifier_safe(&slot_key) {
-                        continue;
-                    }
-                    self.redact_opt(&mut slot.reference_provider);
-                    next.insert(slot_key, slot);
-                }
-                *slots = next;
-            };
-            match &mut cfg {
-                McpServerConfig::Stdio {
-                    command, args, env, ..
-                } => {
-                    *command = self.redact_str(command);
-                    for arg in args {
-                        *arg = self.redact_str(arg);
-                    }
-                    sanitize_slots(env);
-                }
-                McpServerConfig::Http { url, headers, .. } => {
-                    *url = self.redact_str(url);
-                    sanitize_slots(headers);
-                }
-            }
-            sanitized_mcp.insert(key, cfg);
         }
         settings.mcp_servers = sanitized_mcp;
         if let WorktreeKeepWhen::Unknown(raw) = &mut settings.storage_cleanup.worktree_keep_when {
@@ -548,6 +553,30 @@ pub(crate) async fn execute_peer_settings_frame(
                     "storage cleanup is not available on this host yet",
                 )),
             },
+            // Settings > Skills & MCP (MESH_CAP_UI_REMOTE_SKILLS_MCP) as the person's own commands on
+            // this machine: its own global skills only (no thread or folder of the sender).
+            ClientFrame::RescanGlobalSkills {
+                req_id,
+                client_request_id,
+                include_built_in,
+                ..
+            } => {
+                let own = ClientFrame::RescanGlobalSkills {
+                    req_id,
+                    client_request_id,
+                    thread_id: None,
+                    machine: None,
+                    cwd: None,
+                    include_built_in,
+                };
+                run_filtered(host, &filter, own).await
+            }
+            // On/off, dropped keys and removal of an MCP server: no command, argument, URL or secret
+            // text in either direction (the answer is empty; the settings feed shows the result,
+            // sanitized). Deduped by request key like any command here.
+            own @ (ClientFrame::RemoveGlobalSkill { .. }
+            | ClientFrame::PatchMcpServer { .. }
+            | ClientFrame::RemoveMcpServer { .. }) => run_filtered(host, &filter, own).await,
             _ => Err(command_error(
                 Reason::InvalidRequest,
                 "unsupported remote settings frame",
@@ -834,6 +863,21 @@ pub(super) fn filtered_cleanup_answer(
         out.insert(key, item);
     }
     Some(Value::Object(out))
+}
+
+/// Runs a frame as this host's own command and passes every string of the reply through the
+/// host-wide redaction and the peer short-secret filter.
+async fn run_filtered(
+    host: &Host,
+    filter: &PeerSecretFilter<'_>,
+    frame: ClientFrame,
+) -> Result<Value, CommandError> {
+    let value = Box::pin(WsHost::command(host, frame)).await?;
+    let mut value_json =
+        serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+    crate::control::redact_host_value(host, &mut value_json);
+    filter.redact_value_strings(&mut value_json);
+    Ok(value_json)
 }
 
 /// Target-side atomic partial patch of an existing provider instance (`enabled` and/or

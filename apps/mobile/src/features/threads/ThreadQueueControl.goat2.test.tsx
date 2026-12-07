@@ -520,9 +520,11 @@ describe("ThreadQueueControl GOAT 2 queued input projection", () => {
         seq: 3,
         at: AT1,
       }),
-      firing(4, 1, AT2),
-      firing(5, 2, AT3),
-      firing(6, 3, AT3),
+      // The engine took the running turn (fold.rs drops a finished run's inputs only once it reached the engine).
+      makeLine(4, { type: "run.accepted", runId: "run-active", engineTurnRef: { driver: "codex", id: "turn-active" }, v: 1, seq: 4, at: AT1 }),
+      firing(5, 1, AT2),
+      firing(6, 2, AT3),
+      firing(7, 3, AT3),
     ];
 
     let state = applyThreadEvents(emptyThreadState(THREAD), THREAD, lines);
@@ -546,15 +548,15 @@ describe("ThreadQueueControl GOAT 2 queued input projection", () => {
       for (const n of [1, 2, 3]) expect(view.container.textContent).toContain(`Inbox check ${n}`);
 
       state = applyThreadEvents(state, THREAD, [
-        makeLine(7, { type: "run.finished", runId: "run-active", outcome: "completed", v: 1, seq: 7, at: AT4 }),
-        makeLine(8, {
+        makeLine(8, { type: "run.finished", runId: "run-active", outcome: "completed", v: 1, seq: 8, at: AT4 }),
+        makeLine(9, {
           type: "run.started",
           runId: "run-fire-1",
           generation: 1,
           engineRef: null,
           inputIds: ["in-fire-1"],
           v: 1,
-          seq: 8,
+          seq: 9,
           at: AT4,
         }),
       ]);
@@ -578,9 +580,10 @@ describe("ThreadQueueControl GOAT 2 queued input projection", () => {
   });
 
 
-  // Review P1: an interrupt sent during a run is admitted (startsRun) at once, but its run starts only
-  // after the running turn stops (actor.rs admits_start). Until then it is waiting, not sent.
-  it("keeps an interrupt sent during a running turn in the queue control until its own run starts", async () => {
+  // An interrupt sent during a run is admitted (startsRun) at once and heads the next run (actor.rs admits_start); its
+  // run starts after the running turn stops. Web and phone draw an admitted start as that run's start, never a queue
+  // row (owner decision 2026-12-07, devlog 2026-12-08-goat2-client-s4-queue-unify; the phone used to keep it queued).
+  it("shows an interrupt sent during a running turn as the next run's start, never in the queue control", async () => {
     const registry = AtomRegistry.make();
     let state = applyThreadEvents(emptyThreadState(THREAD), THREAD, [
       makeLine(1, { type: "input.accepted", inputId: "in-a", clientRequestId: "cr-a", from: { kind: "user" }, mode: "followup", startsRun: true, text: "Long running task", v: 1, seq: 1, at: AT1 }),
@@ -594,13 +597,12 @@ describe("ThreadQueueControl GOAT 2 queued input projection", () => {
       );
     const stopping = projectGoat2Thread(state, { environmentId: ENV });
     registry.set(projectionAtom, stopping);
-    expect(userTexts(stopping)).toEqual(["Long running task"]);
+    expect(userTexts(stopping)).toEqual(["Long running task", "Stop and do this instead"]);
 
     const view = renderQueueScreen(registry);
     try {
       await view.render();
-      expect(view.container.querySelector('[data-testid="queue-pill-count"]')?.textContent).toBe("1 queued");
-      expect(view.container.textContent).toContain("Stop and do this instead");
+      expect(view.container.querySelector('[data-testid="queue-pill-count"]')?.textContent).toBe("0 queued");
 
       // The old run has ended; the interrupt's own run has not started yet (permit, process start).
       state = applyThreadEvents(state, THREAD, [
@@ -611,9 +613,8 @@ describe("ThreadQueueControl GOAT 2 queued input projection", () => {
         registry.set(projectionAtom, between);
       });
       await view.render();
-      expect(userTexts(between)).toEqual(["Long running task"]);
-      expect(view.container.querySelector('[data-testid="queue-pill-count"]')?.textContent).toBe("1 queued");
-      expect(view.container.textContent).toContain("Stop and do this instead");
+      expect(userTexts(between)).toEqual(["Long running task", "Stop and do this instead"]);
+      expect(view.container.querySelector('[data-testid="queue-pill-count"]')?.textContent).toBe("0 queued");
 
       state = applyThreadEvents(state, THREAD, [
         makeLine(6, { type: "run.started", runId: "run-int", generation: 1, engineRef: null, inputIds: ["in-int"], v: 1, seq: 6, at: AT3 }),

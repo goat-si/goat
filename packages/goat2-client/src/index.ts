@@ -30,7 +30,16 @@ export {
 } from "./machineInterest.ts";
 export type { HostTransportPort, StoragePort } from "./ports.ts";
 export { PLAN_MODE_ENABLED } from "./planMode.ts";
-export { applyQueueFoldLine, emptyFold, resolveCaughtUpFoldSeq } from "./queueFold.ts";
+export {
+  applyQueueFoldLine,
+  createQueueReplay,
+  emptyFold,
+  pendingQueuedInputs,
+  queueRows,
+  resolveCaughtUpFoldSeq,
+  type QueueReplay,
+  type QueueReplayState,
+} from "./queueFold.ts";
 export {
   applyQueueTrackerLine,
   collectPendingQueuedInputIds,

@@ -50,7 +50,7 @@ pub fn latest_version_source(runtime: &str) -> LatestVersionSource {
         "codex" => LatestVersionSource::Npm("@openai/codex"),
         "claude" => LatestVersionSource::Npm("@anthropic-ai/claude-code"),
         "opencode" => LatestVersionSource::Npm("opencode-ai"),
-        "pi" => LatestVersionSource::Npm("@mariozechner/pi-coding-agent"),
+        "pi" => LatestVersionSource::Npm("@earendil-works/pi-coding-agent"),
         "opencodex" => LatestVersionSource::OpenCodexRelease,
         "agy" => LatestVersionSource::AgyManifest,
         _ => LatestVersionSource::None,

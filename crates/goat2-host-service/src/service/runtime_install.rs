@@ -67,11 +67,16 @@ pub(crate) fn npm_package(runtime: &str) -> Option<&'static str> {
         "codex" => Some("@openai/codex"),
         "claude" => Some("@anthropic-ai/claude-code"),
         "opencode" => Some("opencode-ai"),
-        "pi" => Some("@mariozechner/pi-coding-agent"),
+        // GOAT 1 provider-pi profile.ts; GOAT 2's Pi extension imports it from the person's install.
+        "pi" => Some("@earendil-works/pi-coding-agent"),
         OPENCODEX => Some(OPENCODEX_PACKAGE),
         _ => None,
     }
 }
+
+/// Pi's earlier npm package: deprecated on npm in favour of `@earendil-works/pi-coding-agent` and no
+/// longer released. Both install a `pi` command, so npm will not put the new one over it.
+pub(crate) const DEPRECATED_PI_PACKAGE: &str = "@mariozechner/pi-coding-agent";
 
 // ---------------------------------------------------------------------------------------------
 // The record a serving host keeps
@@ -679,6 +684,12 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
         return InstallKind::Refused(
             "agy is not installed as a CLI here: Antigravity runs GOAT's own managed ACP runtime. Install the standalone agy CLI to update it directly.".into(),
         );
+    }
+    if runtime == "pi" && npm_global_prefix(real, DEPRECATED_PI_PACKAGE).is_some() {
+        return InstallKind::Refused(format!(
+            "pi at {} comes from {DEPRECATED_PI_PACKAGE}, which is deprecated and gets no updates. Remove it (npm uninstall -g {DEPRECATED_PI_PACKAGE}), then install Pi again from Settings > Providers.",
+            cand.command
+        ));
     }
     if let Some(package) = npm_package(runtime)
         && let Some(kind) = npm_kind(name, cand, package)

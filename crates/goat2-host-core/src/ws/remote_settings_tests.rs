@@ -595,6 +595,139 @@ fn provider_step_keys_are_scoped_per_sending_machine_and_keyed_by_this_hosts_sal
 }
 
 #[tokio::test]
+async fn peer_mcp_patch_keeps_hidden_keys_sends_no_text_and_replays_by_request_key() {
+    let (host, _codex, _dir) = open_test_host().await;
+    const LONG_SECRET: &str = "targetOnlyLongSecret887766";
+    WsHost::command(
+        &host,
+        ClientFrame::SetProviderInstance {
+            req_id: "s1".into(),
+            client_request_id: "s1".into(),
+            machine: None,
+            instance_id: ProviderInstanceId::new("codex-sec"),
+            driver: "codex".into(),
+            acp_agent_id: None,
+            enabled: true,
+            display_name: Some("Sec".into()),
+            config: Default::default(),
+            environment: vec![ProviderEnvironmentPatch {
+                name: "LONG_KEY".into(),
+                value: Some(LONG_SECRET.into()),
+                sensitive: Some(true),
+            }],
+        },
+    )
+    .await
+    .unwrap();
+    let secret = |value: &str| McpSecretInput::Value {
+        value: value.into(),
+    };
+    let upsert = |key: &str, env: BTreeMap<String, McpSecretInput>| ClientFrame::UpsertMcpServer {
+        req_id: key.into(),
+        client_request_id: key.into(),
+        name: "db".into(),
+        server: McpServerInput::Stdio {
+            enabled: true,
+            command: format!("/opt/{LONG_SECRET}/bin"),
+            args: vec!["--ro".into(), format!("--key={LONG_SECRET}")],
+            env,
+        },
+    };
+    WsHost::command(
+        &host,
+        upsert(
+            "m1",
+            BTreeMap::from([
+                // A key named like a secret: the person on the other machine never sees it.
+                (LONG_SECRET.to_owned(), secret("hidden-value-1")),
+                ("API_TOKEN".to_owned(), secret("visible-value-2")),
+            ]),
+        ),
+    )
+    .await
+    .unwrap();
+    let patch = |key: &str| ClientFrame::PatchMcpServer {
+        req_id: key.into(),
+        client_request_id: key.into(),
+        name: "db".into(),
+        enabled: Some(false),
+        remove_keys: vec!["API_TOKEN".into()],
+        machine: None,
+    };
+
+    let reply = execute_peer_settings_frame(&host, Box::new(patch("p1")))
+        .await
+        .unwrap();
+    assert!(!reply.to_string().contains(LONG_SECRET), "{reply}");
+    let McpServerConfig::Stdio {
+        enabled,
+        command,
+        args,
+        env,
+    } = host.inner.settings.get().mcp_servers["db"].clone()
+    else {
+        panic!("stdio")
+    };
+    assert!(!enabled);
+    assert_eq!(
+        command,
+        format!("/opt/{LONG_SECRET}/bin"),
+        "command stays as stored"
+    );
+    assert_eq!(
+        args,
+        vec!["--ro".to_owned(), format!("--key={LONG_SECRET}")]
+    );
+    assert!(env.contains_key(LONG_SECRET), "hidden key kept: {env:?}");
+    assert!(!env.contains_key("API_TOKEN"), "the dropped key is removed");
+
+    // The answer was lost; meanwhile the server is turned on and API_TOKEN set again here. The same
+    // request again replays what it did instead of undoing that.
+    WsHost::command(
+        &host,
+        upsert(
+            "m2",
+            BTreeMap::from([
+                (LONG_SECRET.to_owned(), McpSecretInput::Keep),
+                ("API_TOKEN".to_owned(), secret("visible-value-3")),
+            ]),
+        ),
+    )
+    .await
+    .unwrap();
+    execute_peer_settings_frame(&host, Box::new(patch("p1")))
+        .await
+        .unwrap();
+    let McpServerConfig::Stdio { enabled, env, .. } =
+        host.inner.settings.get().mcp_servers["db"].clone()
+    else {
+        panic!("stdio")
+    };
+    assert!(enabled, "a replay does not turn it off again");
+    assert!(
+        env.contains_key("API_TOKEN"),
+        "a replay does not drop the new secret"
+    );
+
+    // A server this machine does not have is not made from another one.
+    let missing = execute_peer_settings_frame(
+        &host,
+        Box::new(ClientFrame::PatchMcpServer {
+            req_id: "p2".into(),
+            client_request_id: "p2".into(),
+            name: "fresh".into(),
+            enabled: Some(true),
+            remove_keys: vec![],
+            machine: None,
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing.reason, "mcp_server_not_found", "{missing:?}");
+    assert!(!host.inner.settings.get().mcp_servers.contains_key("fresh"));
+}
+
+#[tokio::test]
 async fn peer_storage_cleanup_snapshot_filters_target_secrets_and_fails_closed_on_ids() {
     let (host, _codex, _dir) = open_test_host().await;
     const LONG_SECRET: &str = "targetOnlyCleanupSecret445566";
@@ -725,13 +858,15 @@ async fn peer_cleanup_run_key_is_durable_across_a_restart_and_never_runs_twice()
         .as_str()
         .unwrap()
         .to_owned();
-    // Let the run end so a second run could start.
-    for _ in 0..200 {
-        if host.inner.storage_cleanup.active_run().is_none() {
-            break;
+    // Let the run end so a second run could start: wait on the run feed, bounded.
+    let mut runs = host.inner.storage_cleanup.watch_run();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while host.inner.storage_cleanup.active_run().is_some() {
+            runs.changed().await.expect("run feed open");
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    })
+    .await
+    .expect("the cleanup run ends");
     let started = host.inner.storage_cleanup.runs_started();
     // Same key again: the same run, now in its current state; nothing new starts.
     let again = execute_peer_settings_frame(&host, run_frame("k1"))

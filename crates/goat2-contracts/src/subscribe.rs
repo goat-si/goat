@@ -1818,7 +1818,9 @@ pub enum ClientFrame {
     },
     /// Create or update an external MCP server (W4-3). Secret `env`/`headers` values are write-only,
     /// persisted in `FileSecretStore` only, digested in the command dedupe cache, and never stored in
-    /// `settings.json` or echoed on `HostFrame::Settings`.
+    /// `settings.json` or echoed on `HostFrame::Settings`. This host only: its command, arguments,
+    /// URL and secret values can hold credentials, which never cross Pen 2 (another machine's
+    /// servers change through `patch_mcp_server`).
     UpsertMcpServer {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -1829,6 +1831,42 @@ pub enum ClientFrame {
         name: String,
         server: crate::skills_mcp::McpServerInput,
     },
+    /// Turn an existing external MCP server on or off and drop stored keys (`env` names or header
+    /// names), keeping everything else as stored. Carries no command, argument, URL or secret text,
+    /// so it is the one MCP server edit that may target another machine (`machine`, host status
+    /// `remoteSkillsMcp`). Answered with an empty value; the settings feed shows the result.
+    PatchMcpServer {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        name: String,
+        /// New `enabled` value. Absent leaves it as it is; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        enabled: Option<bool>,
+        /// Stored keys to delete with their secrets. A name the server does not have is ignored.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<String>>", optional)]
+        #[schemars(length(max = 64))]
+        remove_keys: Vec<String>,
+        /// Target another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is true).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
     /// Remove an external MCP server and delete all of its stored secrets from `FileSecretStore`.
     RemoveMcpServer {
         #[serde(deserialize_with = "client_frame_id")]
@@ -1838,6 +1876,15 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         name: String,
+        /// Target another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is true).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Rescan skills across workspace (when `threadId` or `cwd` is provided), `<dataDir>/skills`,
     /// and user-global skill roots (`~/.gemini/config/skills`, `~/.codex/skills`, `~/.claude/skills`,
@@ -1861,7 +1908,8 @@ pub enum ClientFrame {
         thread_id: Option<ThreadId>,
         /// The thread's machine when it runs on another one: this host asks that machine for the
         /// thread's skills (its global and workspace skill roots; `cwd` is not sent) (host status
-        /// `remoteSkills`). A host before it refuses the field.
+        /// `remoteSkills`). A host before it refuses the field. Without `threadId`: that machine's
+        /// own global skill inventory (Settings > Skills & MCP, host status `remoteSkillsMcp`).
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -1901,6 +1949,15 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         name: String,
+        /// Target another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is true).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// The person's answer to a `secret` request (docs/structure/71 I-3). The value is never logged,
     /// stored in goat.jsonl, kept in the dedupe cache or echoed; the host hands it to the asking
@@ -7532,6 +7589,9 @@ impl ClientFrame {
             | Self::RemoveMcpServer {
                 client_request_id, ..
             }
+            | Self::PatchMcpServer {
+                client_request_id, ..
+            }
             | Self::RescanGlobalSkills {
                 client_request_id, ..
             }
@@ -9556,6 +9616,14 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_storage: bool,
+        /// This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`
+        /// without `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to
+        /// the named Pen peer. Clients send those frames with `machine` only
+        /// when this is true: an older host drops the unknown `machine` and would act on itself.
+        /// Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_skills_mcp: bool,
         /// This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,
         /// `keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to
         /// `<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted

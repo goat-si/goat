@@ -240,6 +240,7 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
                 "req-ui-panel",
                 PeerRpcBody::UiThreadPanel {
                     frame: Box::new(ui_panel_frame),
+                    include_review_hunks: false,
                 },
             ),
         ),

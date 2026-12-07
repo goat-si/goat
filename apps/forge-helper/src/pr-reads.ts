@@ -3,6 +3,7 @@ import type { PullRequestActivity, PullRequestDiffResult, PullRequestDiffFileCon
 import { ForgeError, hasOnlyKeys, isObject, type PullRequestKey } from "./protocol.ts";
 import { parsePullRequestRequest } from "./validation.ts";
 import { resumeCursor } from "./diff-frame.ts";
+import { MAX_REVIEW_HUNK_BYTES } from "./review-hunks.ts";
 
 type RecordValue = Record<string, unknown>;
 const str = (v: unknown): v is string => typeof v === "string";
@@ -17,8 +18,8 @@ const object = (v: unknown, keys: string[]): v is RecordValue => isObject(v) && 
 const actor = (v: unknown): boolean => object(v, ["login", "name", "avatarUrl", "isBot"]) && id(v.login) && nullable(v.name, str) && nullable(v.avatarUrl, str) && optional(v, "isBot", bool);
 const reaction = (v: unknown): boolean => object(v, ["content", "count", "actors", "viewerHasReacted"]) && ["thumbs-up", "thumbs-down", "laugh", "hooray", "confused", "heart", "rocket", "eyes"].includes(v.content as string) && count(v.count) && v.count > 0 && array(v.actors, id) && bool(v.viewerHasReacted);
 const comment = (v: unknown, thread: boolean): boolean => {
-  if (!object(v, thread ? ["id", "author", "body", "createdAt", "editedAt", "url", "reviewUrl", "reactions", "canEdit"] : ["id", "kind", "author", "body", "createdAt", "editedAt", "url", "path", "reviewState", "reactions", "canEdit"])) return false;
-  return id(v.id) && nullable(v.author, actor) && str(v.body) && str(v.createdAt) && optional(v, "editedAt", (x) => nullable(x, str)) && nullable(v.url, str) && optional(v, "reactions", (x) => array(x, reaction)) && optional(v, "canEdit", bool) && (thread ? optional(v, "reviewUrl", (x) => nullable(x, str)) : ["issue-comment", "review-comment", "review"].includes(v.kind as string) && nullable(v.path, str) && nullable(v.reviewState, str));
+  if (!object(v, thread ? ["id", "author", "body", "createdAt", "editedAt", "url", "reviewUrl", "reactions", "canEdit", "diffHunk", "originalStartLine", "originalLine"] : ["id", "kind", "author", "body", "createdAt", "editedAt", "url", "path", "reviewState", "reactions", "canEdit"])) return false;
+  return id(v.id) && nullable(v.author, actor) && str(v.body) && str(v.createdAt) && optional(v, "editedAt", (x) => nullable(x, str)) && nullable(v.url, str) && optional(v, "reactions", (x) => array(x, reaction)) && optional(v, "canEdit", bool) && (thread ? optional(v, "diffHunk", (x) => str(x) && Buffer.byteLength(x, "utf8") <= MAX_REVIEW_HUNK_BYTES) && optional(v, "originalStartLine", (x) => count(x) && x > 0) && optional(v, "originalLine", (x) => count(x) && x > 0) && optional(v, "reviewUrl", (x) => nullable(x, str)) : ["issue-comment", "review-comment", "review"].includes(v.kind as string) && nullable(v.path, str) && nullable(v.reviewState, str));
 };
 const thread = (v: unknown, overview: boolean): boolean => object(v, ["id", "path", "line", "side", "isResolved", "isOutdated", "comments", "commentCount", "nextCommentsCursor", "canResolve"]) && id(v.id) && (overview ? v.path === null && v.line === null : id(v.path) && nullable(v.line, (x) => count(x) && x > 0)) && ["left", "right"].includes(v.side as string) && bool(v.isResolved) && bool(v.isOutdated) && array(v.comments, (x) => comment(x, true)) && optional(v, "commentCount", count) && optional(v, "nextCommentsCursor", id) && optional(v, "canResolve", bool);
 const commit = (v: unknown): boolean => object(v, ["oid", "messageHeadline", "committedDate", "additions", "deletions", "authors"]) && id(v.oid) && str(v.messageHeadline) && str(v.committedDate) && optional(v, "additions", count) && optional(v, "deletions", count) && optional(v, "authors", (x) => array(x, actor));

@@ -2301,6 +2301,7 @@ fn human_mcp_servers_validation_and_dedicated_frames_emission() {
             client_request_id,
             name,
             server,
+            ..
         } => {
             assert_eq!(req_id, "req-p-mcp-upsert-0");
             assert_eq!(client_request_id, "crid-p-mcp-upsert-0");
@@ -2329,6 +2330,7 @@ fn human_mcp_servers_validation_and_dedicated_frames_emission() {
             client_request_id,
             name,
             server,
+            ..
         } => {
             assert_eq!(req_id, "req-p-mcp-upsert-1");
             assert_eq!(client_request_id, "crid-p-mcp-upsert-1");
@@ -2350,6 +2352,7 @@ fn human_mcp_servers_validation_and_dedicated_frames_emission() {
             req_id,
             client_request_id,
             name,
+            ..
         } => {
             assert_eq!(req_id, "req-p-mcp-remove-0");
             assert_eq!(client_request_id, "crid-p-mcp-remove-0");

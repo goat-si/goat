@@ -194,6 +194,13 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::ProviderAuthLogout { .. }
             | ClientFrame::SubscribeStorageCleanup { .. }
             | ClientFrame::RunStorageCleanup { .. }
+            | ClientFrame::RescanGlobalSkills {
+                thread_id: None,
+                ..
+            }
+            | ClientFrame::RemoveGlobalSkill { .. }
+            | ClientFrame::PatchMcpServer { .. }
+            | ClientFrame::RemoveMcpServer { .. }
     ) || is_provider_flow_frame(frame)
 }
 
@@ -386,7 +393,11 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::ProviderAuthLogout { req_id, .. }
                 | ClientFrame::AcceptAcpRegistryUrlAuth { req_id, .. }
                 | ClientFrame::SearchAcpRegistry { req_id, .. }
-                | ClientFrame::PrepareAcpRegistryAgent { req_id, .. } => req_id.clone(),
+                | ClientFrame::PrepareAcpRegistryAgent { req_id, .. }
+                | ClientFrame::RescanGlobalSkills { req_id, .. }
+                | ClientFrame::RemoveGlobalSkill { req_id, .. }
+                | ClientFrame::PatchMcpServer { req_id, .. }
+                | ClientFrame::RemoveMcpServer { req_id, .. } => req_id.clone(),
                 _ => return Some(other),
             };
             let refresh_subs = matches!(other, ClientFrame::RefreshProviders { .. })

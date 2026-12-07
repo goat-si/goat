@@ -33,6 +33,7 @@
   "settings.skillsMcp.dialog.headersLabel": "Заголовки",
   "settings.skillsMcp.dialog.keyAria": "Ключ {index}",
   "settings.skillsMcp.dialog.nameLabel": "Имя",
+  "settings.skillsMcp.dialog.remoteSecretsNote": "Команда, аргументы, URL и секретные значения остаются на {host}; меняйте их в GOAT на {host}. Здесь можно включить или выключить этот сервер и удалить сохранённые ключи.",
   "settings.skillsMcp.dialog.secretPlaceholder": "Секретное значение",
   "settings.skillsMcp.dialog.transportHttp": "HTTP",
   "settings.skillsMcp.dialog.transportLabel": "Транспорт",

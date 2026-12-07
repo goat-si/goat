@@ -1697,16 +1697,23 @@ impl Providers {
         }
         let (tx, rx) = mpsc::unbounded_channel();
         let state = match self.install_recipe(&instance, factory.as_ref()) {
-            Some(recipe) => self
-                .recipe_installs
-                .start(
-                    recipe,
-                    std::path::PathBuf::from("/bin/sh"),
-                    vec!["-c".into(), install_recipes::script(recipe)],
-                    tx,
-                    install_recipes::INSTALL_TIMEOUT,
-                )
-                .map_err(ProviderRefusal::Internal)?,
+            Some(recipe) => {
+                // A repair goes into the npm install the check found, when it is provably one.
+                let found = (self.state.lock().expect("providers").probes)
+                    .get(instance_id)
+                    .filter(|p| install_known(p) == Some(true))
+                    .and_then(|p| p.binary_path.clone());
+                self.recipe_installs
+                    .start(
+                        recipe,
+                        std::path::PathBuf::from("/bin/sh"),
+                        vec!["-c".into(), install_recipes::script(recipe)],
+                        install_recipes::repair_prefix(recipe, found.as_deref()),
+                        tx,
+                        install_recipes::INSTALL_TIMEOUT,
+                    )
+                    .map_err(ProviderRefusal::Internal)?
+            }
             None => bounded(factory.install_start(None, tx)).await?,
         };
         self.record_install(host, &instance.driver, state.clone())?;
@@ -1740,6 +1747,14 @@ impl Providers {
             {
                 return Ok(current);
             }
+        }
+        // A cancel after the end (a late click, a Pen 2 retry) answers how it ended.
+        if let Some(done) = self
+            .recipe_installs
+            .finished(operation_id)
+            .filter(|done| done.driver == instance.driver)
+        {
+            return Ok(done);
         }
         let state = bounded(factory.install_cancel(operation_id)).await?;
         // Cancelling an older operation never replaces the running one's state.

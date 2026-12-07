@@ -149,3 +149,32 @@ test("check output wire never exposes signed storage URLs", async () => {
   assert.doesNotMatch(JSON.stringify(result), /private/);
   await server.close();
 });
+
+test("timeline bounds optional review hunks without dropping comments", async () => {
+  const replies: Array<Record<string, unknown>> = [];
+  const comment = (i: number, size: number) => ({ id: `c${i}`, author: null, body: "comment", createdAt: "2026-01-01T00:00:00Z", url: null, diffHunk: "x".repeat(size), originalStartLine: 1, originalLine: 1 });
+  const comments = [comment(0, 9000), ...Array.from({ length: 200 }, (_, i) => comment(i + 1, 8000))];
+  let timeline = { ...activity, reviewThreads: [{ id: "t", path: "a", line: 1, side: "right", isResolved: false, isOutdated: false, comments }] };
+  const driver = { getPullRequest: async () => { throw Error("unexpected"); }, getPullRequestTimeline: async () => timeline } as unknown as ForgeDriver;
+  const server = createServer({ makeDriver: () => driver, write: (line, done) => { replies.push(JSON.parse(line)); done(); }, diagnostic: () => {}, exit: () => {} });
+  const send = async (id: number, method: string, params: unknown) => { server.handleLine(JSON.stringify({ id, method, params })); await tick(); return replies.find((r) => r.id === id); };
+  await send(1, "initialize", { protocol: 1, driver: "fake" });
+  const reply = await send(2, "pr.timeline", key);
+  assert.ok(reply?.result, JSON.stringify(reply));
+  const result = reply.result as typeof timeline;
+  assert.equal(result.reviewThreads[0]?.comments.length, comments.length);
+  assert.equal(result.reviewThreads[0]?.comments[0]?.diffHunk, undefined);
+  assert.ok(result.reviewThreads[0]!.comments.some((item) => item.diffHunk === undefined));
+  assert.ok(result.reviewThreads[0]!.comments.some((item) => item.diffHunk !== undefined));
+  assert.ok(Buffer.byteLength(JSON.stringify(reply), "utf8") < 1_048_576);
+  timeline = { ...timeline, comments: [{ id: "flat", kind: "issue-comment", author: null, body: "x".repeat(1_043_000), createdAt: "2026-01-01T00:00:00Z", url: null, path: null, reviewState: null }], reviewThreads: [{ ...timeline.reviewThreads[0]!, comments: [comment(1, 8000)] }] } as unknown as typeof timeline;
+  const nearLimit = await send(3, "pr.timeline", key);
+  assert.ok(nearLimit?.result, JSON.stringify(nearLimit?.error));
+  const nearResult = nearLimit.result as { comments: { body: string }[]; reviewThreads: { comments: { diffHunk?: string }[] }[] };
+  assert.equal(nearResult.comments[0]?.body.length, 1_043_000);
+  assert.equal(nearResult.reviewThreads[0]?.comments[0]?.diffHunk, undefined);
+  const credential = { provider: "github", origin: "https://example.test", account: null, sourceFingerprint: "fixture", value: "fixture-secret" };
+  timeline = { ...activity, reviewThreads: [{ ...timeline.reviewThreads[0]!, comments: [{ ...comment(1, 9000), diffHunk: "fixture-secret" + "x".repeat(9000) }] }] };
+  assert.equal(((await send(4, "pr.timeline", { ...key, credential }))?.error as { code: string }).code, "transport");
+  await server.close();
+});
