@@ -280,9 +280,11 @@ fn parse_origin(remote: &str) -> Option<(String, String)> {
             return None;
         }
         let name = url.host_str()?;
+        // A web remote's explicit port is part of the forge host (GitHub Enterprise on :8443); an SSH
+        // remote's port is only the SSH port (ssh://git@gitlab.example.com:2222/...), so it is dropped.
         let authority = match url.port() {
-            Some(port) => format!("{name}:{port}"),
-            None => name.to_owned(),
+            Some(port) if matches!(url.scheme(), "https" | "http") => format!("{name}:{port}"),
+            _ => name.to_owned(),
         };
         (
             authority.to_ascii_lowercase(),
@@ -3748,6 +3750,31 @@ exit 1
     #[tokio::test]
     async fn port_origin_uses_selected_account() {
         assert_eq!(port_origin_action("bob").await.unwrap().trim(), "chosen");
+    }
+
+    #[test]
+    fn origin_host_keeps_a_web_port_and_drops_an_ssh_port() {
+        let host = |remote: &str| parse_origin(remote).map(|(host, _)| host);
+        assert_eq!(
+            host("https://Enterprise.Example:8443/org/repo.git").as_deref(),
+            Some("enterprise.example:8443")
+        );
+        assert_eq!(
+            host("https://github.com:443/org/repo.git").as_deref(),
+            Some("github.com")
+        );
+        assert_eq!(
+            host("ssh://git@gitlab.example.com:2222/group/repo.git").as_deref(),
+            Some("gitlab.example.com")
+        );
+        assert_eq!(
+            host("ssh://git@ssh.github.com:443/org/repo.git").as_deref(),
+            Some("ssh.github.com")
+        );
+        assert_eq!(
+            host("git@github.com:org/repo.git").as_deref(),
+            Some("github.com")
+        );
     }
 
     #[cfg(unix)]
