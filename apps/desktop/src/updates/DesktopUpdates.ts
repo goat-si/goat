@@ -9,6 +9,7 @@ import { normalizeDesktopUpdateReleaseNotes, releaseNotesOfOfferedVersion } from
 import { isNightlyDesktopVersion, resolveDefaultDesktopUpdateChannel, type DesktopUpdateChannel } from "./updateChannels.ts";
 import { available, checkFailure, checkStart, downloadFailure, initialState, noUpdate, type DesktopUpdateState } from "./updateMachine.ts";
 import type { UpdateInfo, UpdaterEvent, UpdaterListener, UpdaterPort } from "./UpdaterPort.ts";
+import { isPersonAway, type PresencePort } from "./updatePresence.ts";
 
 export interface RunningWorkPort {
   count(): number;
@@ -32,6 +33,10 @@ export interface DesktopUpdatesOptions {
   now?: () => Date;
   checkTimeoutMs?: number;
   idleInstallDelayMs?: number;
+  /** How long the person has been away; an automatic restart waits for AUTO_RESTART_AWAY_SECONDS (updatePresence.ts). */
+  presence?: PresencePort;
+  /** Delay before an automatic restart that found the person present tries again (default 60 s). */
+  awayRecheckMs?: number;
   autoDownload?: boolean;
   log?: (line: string) => void;
 }
@@ -40,6 +45,7 @@ class UpdateCheckTimeout extends UpdateDiagnostic { constructor() { super("updat
 const STARTUP_DELAY = 15_000;
 const POLL_INTERVAL = 4 * 60 * 60_000;
 const DEFAULT_IDLE_INSTALL_DELAY_MS = 60_000;
+const DEFAULT_AWAY_RECHECK_MS = 60_000;
 
 function updateInfo(value: unknown): UpdateInfo | null {
   if (!value || typeof value !== "object") return null;
@@ -58,6 +64,7 @@ export class DesktopUpdates {
   private handlers: Array<[UpdaterEvent, UpdaterListener]> = [];
   private timers: ReturnType<typeof setTimeout>[] = [];
   private idleInstallTimer: ReturnType<typeof setTimeout> | undefined;
+  private waitingForAway = false;
   private stopWork: (() => void) | undefined;
   private deferredVersion: string | null = null;
   private deferredOrigin: "policy" | "explicit" | null = null;
@@ -126,7 +133,11 @@ export class DesktopUpdates {
     this.stopWork?.();
     this.stopWork = undefined;
   }
-  private scheduleRestartWhenIdle(): void {
+  /** Delay before an automatic restart that found the person present, or a deferred handoff, tries again. */
+  private awayRecheckDelay(): number {
+    return Math.max(1, this.options.awayRecheckMs ?? DEFAULT_AWAY_RECHECK_MS);
+  }
+  private scheduleRestartWhenIdle(delayOverrideMs?: number): void {
     if (
       this.disposed ||
       this.state.installPolicy !== "restart-when-idle" ||
@@ -145,7 +156,7 @@ export class DesktopUpdates {
       this.idleInstallTimer = undefined;
     }
     const version = this.state.downloadedVersion;
-    const delayMs = Math.max(0, this.options.idleInstallDelayMs ?? DEFAULT_IDLE_INSTALL_DELAY_MS);
+    const delayMs = Math.max(1, delayOverrideMs ?? this.options.idleInstallDelayMs ?? DEFAULT_IDLE_INSTALL_DELAY_MS);
     const timer = setTimeout(() => {
       this.idleInstallTimer = undefined;
       if (
@@ -472,6 +483,16 @@ export class DesktopUpdates {
     try { await this.ready; } catch { return this.result(false); }
     if (!this.configured || this.disposed || this.action || this.state.status !== "downloaded" || !this.state.downloadedVersion) return this.result(false);
     if (!interactive && deferOrigin === "policy" && this.state.installPolicy !== "restart-when-idle") return this.result(false);
+    // An install the app starts on its own never quits under a person using the computer
+    // (docs/design/macos-first-run-update.md S2); the backend checks again right before its handoff.
+    const automatic = !interactive && deferOrigin === "policy";
+    if (automatic && !isPersonAway(this.options.presence)) {
+      if (!this.waitingForAway) this.options.log?.("updates: the automatic restart waits until this computer has been idle for a while");
+      this.waitingForAway = true;
+      this.scheduleRestartWhenIdle(this.awayRecheckDelay());
+      return this.result(false);
+    }
+    this.waitingForAway = false;
     const version = this.state.downloadedVersion;
     if (!this.isVersionTransitionAllowed(version)) return this.result(false);
     this.clearIdleInstallSchedule();
@@ -576,7 +597,13 @@ export class DesktopUpdates {
         });
         return this.result(true);
       }
-      await this.options.updater.quitAndInstall();
+      const outcome = await this.options.updater.quitAndInstall(automatic ? { automatic: true } : undefined);
+      if (outcome === "deferred") {
+        // The person came back while the update was staged: nothing quit, so try again later.
+        await this.options.storage.removeInstallRecord();
+        this.scheduleRestartWhenIdle(this.awayRecheckDelay());
+        return this.result(true);
+      }
       return this.result(true, true);
     } catch (error) {
       try { await this.options.storage.removeInstallRecord(); } catch (cleanupError) { this.set({ ...this.state, message: this.failureMessage(cleanupError, () => describeUpdateErrorCause(cleanupError)), errorContext: "install", canRetry: true }); return this.result(true); }

@@ -127,23 +127,23 @@ describe("V1ThreadTerminal live keybindings (terminal.toggle)", () => {
     ).toBe(false);
   });
 
-  it("suppresses terminal.toggle during IME composition, repeat, defaultPrevented, confirm dialog, and keybinding capture", () => {
+  it("allows Mod+J terminal.toggle during IME composition while suppressing repeat, defaultPrevented, confirm dialog, and keybinding capture", () => {
     expect(
-      shouldToggleThreadTerminalOnKeyDown(keyEvent("j", { metaKey: true, isComposing: true }), {
+      shouldToggleThreadTerminalOnKeyDown(keyEvent("j", { metaKey: true, code: "KeyJ", isComposing: true }), {
         threadId: "t1",
         terminalOpen: false,
         terminalFocus: false,
         platform: "MacIntel",
       }),
-    ).toBe(false);
+    ).toBe(true);
     expect(
-      shouldToggleThreadTerminalOnKeyDown(keyEvent("j", { metaKey: true, keyCode: 229 }), {
+      shouldToggleThreadTerminalOnKeyDown(keyEvent("Process", { metaKey: true, code: "KeyJ", keyCode: 229 }), {
         threadId: "t1",
         terminalOpen: false,
         terminalFocus: false,
         platform: "MacIntel",
       }),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       shouldToggleThreadTerminalOnKeyDown(keyEvent("j", { metaKey: true, repeat: true }), {
         threadId: "t1",
@@ -266,9 +266,11 @@ describe("sideChatKey live keybindings", () => {
     expect(sideChatKey(newEvt)).toBe("toggle");
     expect(getSideChatShortcutLabel()).toMatch(/⇧|Shift/);
 
-    // IME isComposing suppresses sideChatKey.
-    const composingEvt = new KeyboardEvent("keydown", { key: "?", code: "Slash", shiftKey: true, isComposing: true, ...mod });
-    expect(sideChatKey(composingEvt)).toBeNull();
+    // Mod chords survive IME isComposing; plain Shift+Escape stays suppressed during IME composition.
+    const composingModEvt = new KeyboardEvent("keydown", { key: "?", code: "Slash", shiftKey: true, isComposing: true, ...mod });
+    expect(sideChatKey(composingModEvt)).toBe("toggle");
+    const composingEscEvt = new KeyboardEvent("keydown", { key: "Escape", shiftKey: true, isComposing: true });
+    expect(sideChatKey(composingEscEvt)).toBeNull();
 
     // Command Palette and dialog overlays suppress sideChatKey.
     document.body.innerHTML = '<div data-command-palette="true"></div>';

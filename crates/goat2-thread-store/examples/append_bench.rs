@@ -32,6 +32,7 @@ fn item(run: &str, id: &str, body: serde_json::Value) -> LogEvent {
 
 fn created() -> ThreadCreated {
     ThreadCreated {
+        capability_ceiling: None,
         kind: ThreadKind::User,
         title: "append bench".into(),
         project_id: None,

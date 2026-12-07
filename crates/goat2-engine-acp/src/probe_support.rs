@@ -395,6 +395,20 @@ fn path_separator() -> char {
     if cfg!(windows) { ';' } else { ':' }
 }
 
+/// `env[name]`; on Windows, where variable names have no case (PC1's block holds `Path`), the
+/// first key equal to it ignoring ASCII case.
+fn env_get<'a>(env: &'a BTreeMap<String, String>, name: &str) -> Option<&'a String> {
+    env.get(name).or_else(|| {
+        cfg!(windows)
+            .then(|| {
+                env.iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .map(|(_, v)| v)
+            })
+            .flatten()
+    })
+}
+
 /// v1 `executableExists` (spawnFailure.ts:92-128): Some(true) found, Some(false) proven absent,
 /// None when it cannot tell.
 pub fn executable_exists(
@@ -405,14 +419,14 @@ pub fn executable_exists(
     let paths: Vec<PathBuf> = if binary.contains('/') || binary.contains('\\') {
         vec![PathBuf::from(binary)]
     } else {
-        env.get("PATH")
+        env_get(env, "PATH")
             .map(String::as_str)
             .unwrap_or("/usr/bin:/bin")
             .split(path_separator())
             .map(|dir| Path::new(if dir.is_empty() { "." } else { dir }).join(binary))
             .collect()
     };
-    let extensions: Vec<String> = match env.get("PATHEXT") {
+    let extensions: Vec<String> = match env_get(env, "PATHEXT") {
         Some(ext) if Path::new(binary).extension().is_none() => std::iter::once(String::new())
             .chain(ext.split(';').map(str::to_owned))
             .collect(),

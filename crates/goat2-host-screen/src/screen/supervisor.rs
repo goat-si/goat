@@ -1633,6 +1633,13 @@ impl Drop for Ticket {
     }
 }
 
+pub enum VaultAccess {
+    Granted(tokio::sync::OwnedRwLockReadGuard<()>),
+    Denied,
+    Busy,
+}
+pub type VaultPolicy = Arc<dyn Fn(&str) -> VaultAccess + Send + Sync>;
+
 pub struct Supervisor {
     app_engine: Option<Arc<dyn super::app_port::AppEngine>>,
     phone_engine: Option<Arc<dyn super::phone_port::PhoneEngine>>,
@@ -1640,6 +1647,7 @@ pub struct Supervisor {
     cursor_phases: Option<crate::cursor::ScreenCursorPhases>,
     site_notes: Option<Arc<super::site_notes::SiteNotesStore>>,
     secret_requests: Mutex<Option<Arc<crate::secrets::SecretRequests>>>,
+    vault_policy: Mutex<Option<VaultPolicy>>,
     threads: Arc<Mutex<HashMap<String, Arc<Thread>>>>,
     slots: Arc<Semaphore>,
     live_slots: Arc<Semaphore>,
@@ -1716,6 +1724,10 @@ impl Supervisor {
     pub fn set_secret_requests(&self, secret_requests: Arc<crate::secrets::SecretRequests>) {
         *self.secret_requests.lock().unwrap() = Some(secret_requests);
     }
+    /// Installs the host's per-thread vault authorization check.
+    pub fn set_vault_policy(&self, policy: VaultPolicy) {
+        *self.vault_policy.lock().unwrap() = Some(policy);
+    }
     /// Returns the cursor phase tracker used by screen cells in this supervisor, when attached.
     pub fn cursor_phases(&self) -> Option<&crate::cursor::ScreenCursorPhases> {
         self.cursor_phases.as_ref()
@@ -1732,6 +1744,7 @@ impl Supervisor {
             cursor_phases: None,
             site_notes: None,
             secret_requests: Mutex::new(None),
+            vault_policy: Mutex::new(None),
             threads: Arc::new(Mutex::new(HashMap::new())),
             slots: Arc::new(Semaphore::new(CAPACITY)),
             live_slots: Arc::new(Semaphore::new(CAPACITY)),
@@ -1954,9 +1967,10 @@ impl Supervisor {
             SecretVaultPolicy::Allowed => self.secret_requests.lock().unwrap().clone(),
             SecretVaultPolicy::Disabled { .. } => None,
         };
+        let vault_policy = self.vault_policy.lock().unwrap().clone();
         let result = tokio::select! { biased;
             _ = ticket.cancel.changed() => { child.kill().await; return Err(SupervisorError::Stopped); },
-            result = child.child().run_with_engine_and_secret_policy(request, &ticket.thread_id, self.app_engine.clone(), self.tab_port.clone(), self.cursor_phases.clone(), secret_requests, secret_policy, ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone()) => result,
+            result = child.child().run_with_engine_and_secret_policy(request, &ticket.thread_id, self.app_engine.clone(), self.tab_port.clone(), self.cursor_phases.clone(), secret_requests, secret_policy, vault_policy, ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone()) => result,
         };
         let (frame, needs_human, unknown_outcome, poisoned) = match result {
             Ok(outcome) => {

@@ -52,6 +52,15 @@ export function PrAutoMergeStatus({ detail, state, port }: { detail: PullRequest
   const method = state.permissions.autoMergeMethod;
   return <span className="text-xs text-muted-foreground">{method ? t("pullRequestPanel.autoWithMethod", { method: t(MERGE_LABEL[method]).toLocaleLowerCase() }) : t("pullRequestPanel.autoMerge")}</span>;
 }
+/** Re-run the failed jobs of failed checks on the head shown (T3 Code and Orca parity); two clicks, like approving workflows. */
+export function PrRerunFailedChecks({ detail, state, port }: { detail: PullRequestDetail; state: State; port: ForgePort }) {
+  const t = useWebT();
+  const [armed, setArmed] = useState(false);
+  const failed = detail.checks?.some((check) => check.status === "failure" || check.status === "cancelled") === true;
+  const headSha = detail.headSha;
+  if (detail.summary.state !== "open" || !failed || !headSha || !actionPolicy(detail, state, port).action("rerun-failed-checks")) return null;
+  return <div className="flex items-center justify-end text-xs"><Button size="xs" variant="outline" data-pr-rerun-failed-checks="" disabled={state.pending} onClick={() => { if (!armed) { setArmed(true); return; } setArmed(false); void state.perform("action", { action: "rerun-failed-checks", headSha }); }}>{armed ? t("pullRequestPanel.confirmRerun") : t("pullRequestPanel.rerunFailedChecks")}</Button></div>;
+}
 export function PrApproveWorkflows({ detail, state, port }: { detail: PullRequestDetail; state: State; port: ForgePort }) {
   const t = useWebT();
   const [armed, setArmed] = useState(false);

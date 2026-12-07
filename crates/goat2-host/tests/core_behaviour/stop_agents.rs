@@ -50,6 +50,7 @@ async fn async_child(t: &T, me: &Caller, task: &str) -> ThreadId {
             .thread_start(
                 me,
                 ThreadStartMcpInput {
+                    capabilities: None,
                     interaction_mode: None,
                     task: task.into(),
                     ..thread_start_input("")
@@ -287,6 +288,7 @@ async fn an_interrupt_never_stops_wait_mode_children() {
         host.thread_start(
             &me,
             ThreadStartMcpInput {
+                capabilities: None,
                 interaction_mode: None,
                 task: "wait".into(),
                 mode: Some(StartMode::Wait),
@@ -442,6 +444,7 @@ fn create_child_with_parent(
         .create(
             &tid,
             goat2_contracts::ThreadCreated {
+                capability_ceiling: None,
                 kind,
                 title: id.into(),
                 project_id: template.project_id.clone(),
@@ -494,6 +497,7 @@ async fn stop_agents_on_child_stops_wait_mode_and_async_grandchildren_and_holds_
         host.thread_start(
             &me_child_wait,
             ThreadStartMcpInput {
+                capabilities: None,
                 task: "gc-wait".into(),
                 mode: Some(StartMode::Wait),
                 ..thread_start_input("")
@@ -597,6 +601,7 @@ async fn stop_agents_mismatched_run_id_leaves_child_and_grandchildren_running() 
         host.thread_start(
             &me_child_wait,
             ThreadStartMcpInput {
+                capabilities: None,
                 task: "gc-wait".into(),
                 mode: Some(StartMode::Wait),
                 ..thread_start_input("")
@@ -823,6 +828,7 @@ async fn stop_agents_propagates_hold_atomically_through_nested_wait_descendants(
             .thread_start(
                 &child_caller,
                 ThreadStartMcpInput {
+                    capabilities: None,
                     task: "wait-grandchild".into(),
                     mode: Some(StartMode::Wait),
                     role: Some(goat2_contracts::ThreadStartMcpRole::Review),
@@ -847,6 +853,7 @@ async fn stop_agents_propagates_hold_atomically_through_nested_wait_descendants(
             .thread_start(
                 &gc_caller,
                 ThreadStartMcpInput {
+                    capabilities: None,
                     task: "wait-great-grandchild".into(),
                     mode: Some(StartMode::Wait),
                     ..thread_start_input("")

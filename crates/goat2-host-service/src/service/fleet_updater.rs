@@ -2509,6 +2509,11 @@ pub struct LiveFleetBackend {
     runtime_home: Option<PathBuf>,
     /// Folders searched for OpenCodex.app; None: /Applications and ~/Applications (tests only).
     runtime_app_dirs: Option<Vec<PathBuf>>,
+    /// This machine's runtimes are found and updated the Windows way (runtime_install_windows):
+    /// on Windows, and in tests that run that path with fake binaries on any machine.
+    windows_runtimes: bool,
+    /// PATH and PATHEXT the Windows probe uses instead of the host's (tests only).
+    windows_path: Option<(std::ffi::OsString, Option<std::ffi::OsString>)>,
     /// Each checked runtime row's install identity and version, by (target id, row): an update
     /// runs only against the install that was checked (NEVER locked across `.await`).
     checked_installs: Mutex<HashMap<RowKey, (Option<String>, String)>>,
@@ -2548,6 +2553,8 @@ impl LiveFleetBackend {
             data_dir: None,
             runtime_home: None,
             runtime_app_dirs: None,
+            windows_runtimes: cfg!(windows),
+            windows_path: None,
             checked_installs: Mutex::new(HashMap::new()),
             running_updates: Arc::new(Mutex::new(HashSet::new())),
             update_wait: Duration::from_secs(240),
@@ -2603,6 +2610,25 @@ impl LiveFleetBackend {
     pub fn with_update_wait(mut self, wait: Duration) -> Self {
         self.update_wait = wait;
         self
+    }
+
+    /// Runs this machine's runtime probe and updates the Windows way with `path` and `pathext`
+    /// (fake binaries in tests, on any machine).
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_windows_runtimes(
+        mut self,
+        path: std::ffi::OsString,
+        pathext: Option<std::ffi::OsString>,
+    ) -> Self {
+        self.windows_runtimes = true;
+        self.windows_path = Some((path, pathext));
+        self
+    }
+
+    /// Whether `target`'s runtimes are this machine's, found and updated the Windows way.
+    fn windows_local(&self, target: &FleetTarget) -> bool {
+        target.is_local && self.windows_runtimes
     }
 
     /// Overrides the timeout used for individual local and SSH subprocess commands.
@@ -2805,8 +2831,8 @@ impl LiveFleetBackend {
     /// through the remote login shell.
     fn runtime_command(&self, target: &FleetTarget, script: &str) -> Result<Command, String> {
         let mut cmd = if target.is_local {
-            if cfg!(windows) {
-                return Err(WINDOWS_RUNTIMES.to_owned());
+            if self.windows_runtimes {
+                return Err(WINDOWS_SH.to_owned());
             }
             use goat2_engine_api::spawn_guard::NoConsoleWindow;
             let mut cmd = Command::new("sh");
@@ -2817,6 +2843,9 @@ impl LiveFleetBackend {
             }
             cmd
         } else {
+            if target.platform.starts_with("windows") {
+                return Err(REMOTE_WINDOWS.to_owned());
+            }
             if !is_valid_ssh_host_alias(&target.host) {
                 return Err(format!("invalid SSH host alias: {}", target.host));
             }
@@ -2878,6 +2907,18 @@ impl LiveFleetBackend {
         script: &str,
         wait: Duration,
     ) -> Result<ScriptOutput, String> {
+        let command = self.runtime_command(target, script);
+        self.run_update_child(target, row, command, wait).await
+    }
+
+    /// [Self::run_update_script] for a command already built (a Windows native update).
+    async fn run_update_child(
+        &self,
+        target: &FleetTarget,
+        row: &str,
+        command: Result<Command, String>,
+        wait: Duration,
+    ) -> Result<ScriptOutput, String> {
         let key = (target.id.clone(), row.to_owned());
         {
             let mut running = self
@@ -2901,7 +2942,7 @@ impl LiveFleetBackend {
                     .remove(&key);
             }
         };
-        let child = match self.runtime_command(target, script).and_then(|mut cmd| {
+        let child = match command.and_then(|mut cmd| {
             cmd.kill_on_drop(false);
             goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
                 .map_err(|e| format!("could not start the command: {e}"))
@@ -2965,6 +3006,9 @@ impl LiveFleetBackend {
         &self,
         target: &FleetTarget,
     ) -> Result<(ProbeFacts, Option<String>), String> {
+        if self.windows_local(target) {
+            return Ok(self.windows_runtime_facts().await);
+        }
         let record = self
             .data_dir
             .as_ref()
@@ -2997,6 +3041,39 @@ impl LiveFleetBackend {
 
     /// The OpenCodex Home/Child role, read from the machine's OpenCodex command.
     async fn opencodex_role(
+        &self,
+        target: &FleetTarget,
+        install: &RuntimeInstall,
+        login_path: Option<&str>,
+    ) -> RoleRead {
+        self.opencodex_role_sh(target, install, login_path).await
+    }
+
+    /// This Windows machine's runtimes, found in-process (runtime_install_windows), and the PATH
+    /// updates run under: the serving host's recorded PATH, else this process's own.
+    async fn windows_runtime_facts(&self) -> (ProbeFacts, Option<String>) {
+        let record = self
+            .data_dir
+            .as_ref()
+            .and_then(|dir| std::fs::read_to_string(dir.join(runtime_install::RECORD_FILE)).ok())
+            .and_then(|text| runtime_install::parse_record(&text));
+        let (path, pathext) = match &self.windows_path {
+            Some((path, pathext)) => (path.clone(), pathext.clone()),
+            None => (
+                record
+                    .as_ref()
+                    .map(|r| std::ffi::OsString::from(&r.login_path))
+                    .or_else(|| std::env::var_os("PATH"))
+                    .unwrap_or_default(),
+                std::env::var_os("PATHEXT"),
+            ),
+        };
+        let facts = super::runtime_install_windows::probe(&path, pathext.as_deref(), record).await;
+        let login_path = (!path.is_empty()).then(|| path.to_string_lossy().into_owned());
+        (facts, login_path)
+    }
+
+    async fn opencodex_role_sh(
         &self,
         target: &FleetTarget,
         install: &RuntimeInstall,
@@ -3055,7 +3132,12 @@ impl ScriptOutput {
     }
 }
 
-const WINDOWS_RUNTIMES: &str = "GOAT cannot tell how runtimes are installed on Windows yet, so it does not update them there; update them on that machine.";
+/// A step only a POSIX shell runs (OpenCodex's role, sync and plan) asked of this Windows machine.
+const WINDOWS_SH: &str =
+    "This step runs through sh, which Windows does not have; run it on that machine.";
+/// A Windows machine reached over SSH: its runtimes are checked by its own GOAT (this check runs
+/// POSIX shell commands there).
+const REMOTE_WINDOWS: &str = "GOAT checks a Windows machine's runtimes on that machine (its own GOAT does it); over SSH there is no sh to run the check.";
 
 /// What OpenCodex's plan allows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3655,14 +3737,16 @@ impl FleetBackend for LiveFleetBackend {
         let Some(login_path) = login_path else {
             return Err(NO_LOGIN_PATH.to_owned());
         };
+        let windows = self.windows_local(target);
         // OpenCodex decides from its own install-local state whether an update may start: its
         // plan reads its on-disk update mutex, lease and marker (updateInFlight), and the update
         // is bound to that plan (--expect-plan), so a second controller, a restarted GOAT or an
         // earlier unverified update (exit 12) never starts another one.
-        let plan_token = if matches!(
-            install.kind,
-            runtime_install::InstallKind::OpenCodexPackage { .. }
-        ) {
+        let plan_token = if !windows
+            && matches!(
+                install.kind,
+                runtime_install::InstallKind::OpenCodexPackage { .. }
+            ) {
             match self
                 .opencodex_plan(target, &install, &login_path, version)
                 .await?
@@ -3679,12 +3763,34 @@ impl FleetBackend for LiveFleetBackend {
         } else {
             None
         };
-        let command =
-            runtime_install::update_command(&install, &login_path, version, plan_token.as_deref())?;
-        let out = self
-            .run_update_script(target, &entry.runtime, &command.script, self.update_wait)
-            .await
-            .map_err(|e| format!("{} on {} {e}", command.label, where_label(target)))?;
+        let (label, out) = if windows {
+            // Windows: a native program (node.exe with npm-cli.js, or the CLI's own updater),
+            // never a shell (runtime_install_windows).
+            let native =
+                super::runtime_install_windows::update_command(&install, &login_path, version)?;
+            let out = self
+                .run_update_child(
+                    target,
+                    &entry.runtime,
+                    Ok(native.command()),
+                    self.update_wait,
+                )
+                .await
+                .map_err(|e| format!("{} on {} {e}", native.label, where_label(target)))?;
+            (native.label, out)
+        } else {
+            let command = runtime_install::update_command(
+                &install,
+                &login_path,
+                version,
+                plan_token.as_deref(),
+            )?;
+            let out = self
+                .run_update_script(target, &entry.runtime, &command.script, self.update_wait)
+                .await
+                .map_err(|e| format!("{} on {} {e}", command.label, where_label(target)))?;
+            (command.label, out)
+        };
         if out.code != Some(0) {
             if matches!(
                 install.kind,
@@ -3692,40 +3798,48 @@ impl FleetBackend for LiveFleetBackend {
             ) {
                 return Err(format!(
                     "{} on {} {}",
-                    command.label,
+                    label,
                     where_label(target),
                     ocx_update_failure(&out)
                 ));
             }
             return Err(format!(
                 "{} on {} {}",
-                command.label,
+                label,
                 where_label(target),
                 out.failure()
             ));
         }
-        let check = runtime_install::version_command(&install, &login_path);
-        let after = match self
-            .run_runtime_script(target, &check, self.command_timeout)
-            .await
-        {
-            Ok(out) if out.code == Some(0) => extract_version_token(&out.stdout)
-                .filter(|_| !out.stdout.trim().is_empty())
-                .ok_or_else(|| "it printed no version".to_owned()),
-            Ok(out) => Err(out.failure()),
-            Err(e) => Err(e),
+        let after = if windows {
+            super::runtime_install_windows::current_version(&install, &login_path)
+                .await
+                .and_then(|text| {
+                    extract_version_token(&text).ok_or_else(|| "it printed no version".to_owned())
+                })
+        } else {
+            let check = runtime_install::version_command(&install, &login_path);
+            match self
+                .run_runtime_script(target, &check, self.command_timeout)
+                .await
+            {
+                Ok(out) if out.code == Some(0) => extract_version_token(&out.stdout)
+                    .filter(|_| !out.stdout.trim().is_empty())
+                    .ok_or_else(|| "it printed no version".to_owned()),
+                Ok(out) => Err(out.failure()),
+                Err(e) => Err(e),
+            }
         };
         let after = after.map_err(|why| {
             format!(
                 "{} finished, but GOAT could not read the version of {} afterwards ({why}); check again",
-                command.label, install.command
+                label, install.command
             )
         })?;
         let from = current.unwrap_or_default();
         if same_version(&after, &from) {
             return Err(format!(
                 "{} finished, but {} still reports {after}{}",
-                command.label,
+                label,
                 install.command,
                 if install.shadowed.is_empty() {
                     String::new()

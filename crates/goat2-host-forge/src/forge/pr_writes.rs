@@ -247,7 +247,7 @@ impl ForgeHost {
             repository: pr.repository,
             number: pr.number,
         };
-        let (source, _) = self.resolve_credential_source(Some(&request.host))?;
+        let (source, _) = self.resolve_credential_source(Some(&request.host)).await?;
         let snapshot = source
             .snapshot()
             .await

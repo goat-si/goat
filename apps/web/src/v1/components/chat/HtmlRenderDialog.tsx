@@ -9,7 +9,11 @@ import {
   type HtmlRenderReference,
   type WidgetDisplayMode,
 } from "@goat/shared/htmlRender";
-import { buildLiveVisualShellHtml } from "../../seam/components/chat/liveVisualShell";
+import {
+  buildLiveVisualShellHtml,
+  buildLiveVisualShellUrl,
+  canLoadLiveVisualShellRoute,
+} from "../../seam/components/chat/liveVisualShell";
 import { MinusIcon, PlusIcon, XIcon } from "~/components/solar";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
@@ -32,10 +36,20 @@ function LiveDialogDocument(props: {
   readonly onContentHeight: (height: number) => void;
 }) {
   const theme = useHtmlRenderTheme();
-  const [shellHtml] = useState(() =>
-    buildLiveVisualShellHtml(theme, {
-      compact: props.liveHtml.compact === true,
-    }),
+  const [shellSource] = useState<{ readonly url: string | null; readonly html: string | null }>(() =>
+    canLoadLiveVisualShellRoute()
+      ? {
+          url: buildLiveVisualShellUrl(theme, {
+            compact: props.liveHtml.compact === true,
+          }),
+          html: null,
+        }
+      : {
+          url: null,
+          html: buildLiveVisualShellHtml(theme, {
+            compact: props.liveHtml.compact === true,
+          }),
+        },
   );
   const frameRef = useRef<HTMLIFrameElement>(null);
   const portRef = useRef<MessagePort | null>(null);
@@ -73,7 +87,7 @@ function LiveDialogDocument(props: {
   return (
     <iframe
       ref={frameRef}
-      srcDoc={shellHtml}
+      {...(shellSource.url !== null ? { src: shellSource.url } : { srcDoc: shellSource.html ?? undefined })}
       title={props.title}
       // Strictly opaque origin: never grant allow-same-origin.
       sandbox="allow-scripts allow-forms"

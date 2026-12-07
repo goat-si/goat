@@ -104,6 +104,7 @@ fn needs_person_review(target: &str, user: Option<&str>, port: Option<u16>) -> S
     SurfaceResult::NeedsHuman {
         handoff: Handoff {
             handoff_id: format!("ssh_host_trust:{target}"),
+            approval: None,
             kind: "host_trust".to_owned(),
             title: format!(
                 "{target} offers an SSH host key nobody approved yet, and only a person can check it. Ask them to open Fleet > Add a machine (or run `{}` in a terminal on this machine), compare the fingerprint with the host's own and trust it. Then call goat_ssh_host_add again with a new clientRequestId.",

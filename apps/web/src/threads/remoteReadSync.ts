@@ -5,6 +5,7 @@
 import type { CommandBody, CommandResult } from "../host/wire.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { changedCardKeys, isPublishedReplacement } from "../host/cardRevisions.ts";
+import { thisMachineEn } from "../i18n/machine.ts";
 
 export type RemoteReadFailure = "pending" | "local_only" | "failed";
 
@@ -114,7 +115,7 @@ interface RemoteReadClient {
 
 /** Shown once when this device's own host is too old to forward remote read marks. */
 export const HOST_WITHOUT_REMOTE_READS_NOTICE =
-  "Read marks for threads on other machines stay on this device until this Mac's GOAT host is updated.";
+  `Read marks for threads on other machines stay on this device until ${thisMachineEn()}'s GOAT host is updated.`;
 
 /** Sends one remote read mark (the position this device read) to the machine that owns the thread. */
 export function sendRemoteRead(

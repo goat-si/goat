@@ -1,0 +1,548 @@
+// Main floating detail well for the selected Inbox item: watches the selected thread for full
+// live request data, renders header with thread/machine/project context + Open thread button,
+// delegates to DecisionCardBody / ApprovalCardBody / QuestionCardBody, and auto-advances on resolve.
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useAtomValue } from "@effect/atom-react";
+import {
+  orderDecisionQueue,
+  type DecisionItem,
+} from "../../../packages/client-runtime/src/state/decisionInbox";
+import { Button } from "../../../components/ui/button";
+import { CheckIcon, ChevronRightIcon } from "../../../components/solar";
+import {
+  deriveThreadCached,
+  useOptionalHostClient,
+  useOptionalHostNow,
+} from "../../../../host/HostProvider.tsx";
+import type { HostClient } from "../../../../host/client.ts";
+import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
+import type { ThreadCard } from "../../../../host/wire.ts";
+import { useWebT } from "../../../../i18n/index.ts";
+import { decisionInbox } from "../../state/decisionInbox";
+import { useThreadShell } from "../../state/entities";
+import { dockRequests } from "../dock/requests.ts";
+import { inboxCardRows, type InboxCardRow } from "./feed";
+import { DecisionCardBody } from "./InboxDecisionCard";
+import { ApprovalCardBody, HandoffCardBody, QuestionCardBody } from "./InboxRequestCards";
+import {
+  buildInboxEntries,
+  cwdLabel,
+  decisionAge,
+  extractDecisionView,
+  itemKindLabel,
+  nextSelectionAfterResolve,
+  resolveInboxItemMeta,
+  resolveInboxSubmission,
+  type InboxFilter,
+} from "./inboxModel";
+import { inboxSourceAtom } from "./source";
+import "./inbox.css";
+
+const NOOP_SUBSCRIBE = () => () => {};
+
+function useLiveHostThread(hostClient: HostClient | null, threadId: string | null) {
+  const subRef = useRef<{
+    client: HostClient | null;
+    subscribe: (cb: () => void) => () => void;
+    subscribeStatus: (cb: () => void) => () => void;
+  } | null>(null);
+  if (!subRef.current || subRef.current.client !== hostClient) {
+    subRef.current = {
+      client: hostClient,
+      subscribe: hostClient ? (cb) => hostClient.subscribe(cb) : NOOP_SUBSCRIBE,
+      subscribeStatus:
+        hostClient && typeof hostClient.watchHostStatus === "function"
+          ? (cb) => hostClient.watchHostStatus(() => cb())
+          : NOOP_SUBSCRIBE,
+    };
+  }
+
+  // ratchet-allow react-effect-hooks -- subscribes to the selected inbox thread to load full request options and approval context
+  useEffect(() => {
+    if (!hostClient || !threadId || typeof hostClient.watchThread !== "function") return;
+    return hostClient.watchThread(threadId);
+  }, [hostClient, threadId]);
+
+  const threadView = useSyncExternalStore(
+    subRef.current.subscribe,
+    () => (hostClient && threadId ? hostClient.getSnapshot().state.threads[threadId] : undefined),
+    () => undefined,
+  );
+  const card = useSyncExternalStore(
+    subRef.current.subscribe,
+    () => (hostClient && threadId ? hostClient.getSnapshot().state.cards[threadId] : undefined),
+    () => undefined,
+  );
+  const decisionFreeText = useSyncExternalStore(
+    subRef.current.subscribeStatus,
+    () =>
+      hostClient && typeof hostClient.decisionFreeText === "function"
+        ? hostClient.decisionFreeText()
+        : null,
+    () => null,
+  );
+  const derived = deriveThreadCached(threadView);
+  const hasOlder = threadView?.hasOlder === true;
+  const itemCount = threadView?.lines.length ?? 0;
+  const openDock =
+    derived.openRequests.length > 0
+      ? dockRequests(
+          derived.openRequests.filter((r) => r.kind !== "usage_limit"),
+          derived.requestItems,
+          { decisionFreeText: decisionFreeText !== false },
+        )
+      : null;
+  const unloadedKey =
+    openDock && openDock.unloaded.size > 0 ? [...openDock.unloaded].sort().join(",") : "";
+  const lastReadOlderRef = useRef<string | null>(null);
+
+  // ratchet-allow react-effect-hooks -- pages older lines once per unloaded request set if an open request's waiting item is outside the tail window
+  useEffect(() => {
+    if (!unloadedKey || !hasOlder || !hostClient || !threadId) return;
+    const requestKey = `${threadId}\0${unloadedKey}\0${itemCount}`;
+    if (lastReadOlderRef.current === requestKey) return;
+    lastReadOlderRef.current = requestKey;
+    hostClient.readOlder(threadId);
+  }, [hasOlder, hostClient, itemCount, threadId, unloadedKey]);
+
+  return { derived, card, decisionFreeText, openDock };
+}
+
+function SelectedItemDetail({
+  item,
+  onOpenThread,
+  onSkip,
+  onResolved,
+  onOpenComputerUseSettings,
+}: {
+  readonly item: DecisionItem;
+  readonly onOpenThread: (threadId: string) => void;
+  readonly onSkip: (id: string) => void;
+  readonly onResolved: (id: string) => void;
+  readonly onOpenComputerUseSettings?: (() => void) | undefined;
+}) {
+  const t = useWebT();
+  const hostClient = useOptionalHostClient();
+  const now = useOptionalHostNow();
+  const nowMs = now().getTime();
+  const source = useAtomValue(inboxSourceAtom);
+  const meta = resolveInboxItemMeta(item, source);
+  const shell = useThreadShell(item.ref);
+  const parentShell = useThreadShell(item.routing.parentRef ?? null);
+  const live = useLiveHostThread(hostClient, meta.threadId);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  // ratchet-allow react-effect-hooks -- guards async submission state updates if the user switches away mid-request
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const card: ThreadCard | undefined = live.card ?? source.cards[meta.threadId];
+  const title = shell?.title || card?.title || item.routing.threadTitle || t("inbox.untitledThread");
+  const parentTitle = parentShell?.title || item.routing.parentTitle;
+  const machineName = meta.machine ? meta.machine.name || meta.machine.nodeId : null;
+  const threadCwd = effectiveThreadCwd(card) ?? undefined;
+  const projectLabel = cwdLabel(threadCwd);
+  const kindLabel = itemKindLabel(item, t);
+
+  const sourceThread = source.threads[meta.threadId];
+  const liveOpen =
+    live.derived.openRequests.find((r) => r.requestId === meta.requestId) ??
+    sourceThread?.open.find((r) => r.requestId === meta.requestId) ??
+    null;
+
+  const effectiveDock =
+    live.openDock ??
+    (sourceThread
+      ? dockRequests(
+          sourceThread.open.filter((r) => r.kind !== "usage_limit"),
+          sourceThread.items,
+          { decisionFreeText: live.decisionFreeText !== false },
+        )
+      : null);
+
+  const decisionView = extractDecisionView({
+    item,
+    meta,
+    liveOpen,
+    decisionFreeText: live.decisionFreeText !== false,
+  });
+
+  const submitToHost = async (
+    body:
+      | { readonly outcome: string }
+      | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]> }
+      | { readonly outcome: "answered"; readonly text: string }
+      | { readonly outcome: "decided"; readonly optionId: string },
+  ) => {
+    if (submitting) return;
+    setSubmitting(true);
+    setError(null);
+    const result = await resolveInboxSubmission({
+      threadId: meta.threadId,
+      requestId: decisionView?.requestId ?? meta.requestId,
+      machine: meta.machine,
+      body,
+      hostClient,
+      t,
+    });
+    if (mountedRef.current) {
+      setSubmitting(false);
+      if (!result.ok) {
+        setError(result.message);
+        return;
+      }
+    } else if (!result.ok) {
+      return;
+    }
+    onResolved(item.id);
+  };
+
+  const disabled = !source.connected && hostClient?.getSnapshot().connection !== "open";
+
+  return (
+    <div data-inbox-detail={item.id} className="goat2-inbox-detail">
+      <header className="goat2-inbox-detail-header">
+        <div className="goat2-inbox-detail-header-meta">
+          <h1 className="goat2-inbox-detail-title">{title}</h1>
+          <div className="goat2-inbox-detail-subline">
+            <span>{kindLabel}</span>
+            {machineName ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{t("inbox.onMachine", { machine: machineName })}</span>
+              </>
+            ) : null}
+            {projectLabel ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{projectLabel}</span>
+              </>
+            ) : null}
+            {parentTitle ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{t("inbox.askedByAgentIn", { parent: parentTitle })}</span>
+              </>
+            ) : null}
+          </div>
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-inbox-open-thread=""
+          onClick={() => onOpenThread(meta.threadId)}
+          className="shrink-0"
+        >
+          <span>{t("inbox.openThread")}</span>
+          <ChevronRightIcon className="size-3.5" aria-hidden />
+        </Button>
+      </header>
+
+      <div className="goat2-inbox-detail-scroll">
+        <div className="goat2-inbox-detail-inner">
+          {item.routing.escalation ? (
+            <div
+              data-inbox-escalation=""
+              className="rounded-xl border border-border bg-muted/35 px-3.5 py-2.5 text-xs text-foreground/85"
+            >
+              {t("inbox.escalatedBy", {
+                by: item.routing.escalation.by,
+                reason: item.routing.escalation.reason,
+              })}
+            </div>
+          ) : null}
+
+          {item.routing.routedTo === "parent" ? (
+            <div
+              data-inbox-parent-handling=""
+              className="rounded-xl border border-border/80 bg-muted/25 px-3.5 py-2.5 text-xs text-muted-foreground"
+            >
+              {t("inbox.parentHandling", {
+                parent: parentTitle || t("inbox.parentFallback"),
+              })}
+            </div>
+          ) : null}
+
+          {error ? (
+            <div
+              role="alert"
+              data-inbox-error=""
+              className="rounded-xl border border-destructive/30 bg-destructive/8 px-3.5 py-2.5 text-xs text-destructive"
+            >
+              {error}
+            </div>
+          ) : null}
+
+          {decisionView ? (
+            <DecisionCardBody
+              key={item.id}
+              decision={decisionView}
+              threadId={meta.threadId}
+              cwd={threadCwd}
+              createdAt={item.createdAt}
+              nowMs={nowMs}
+              disabled={disabled}
+              submitting={submitting}
+              onSubmit={(body) => submitToHost(body)}
+              onSkip={() => onSkip(item.id)}
+              onOpenThread={() => onOpenThread(meta.threadId)}
+            />
+          ) : item.kind === "approval" ? (
+            <ApprovalCardBody
+              key={item.id}
+              item={item}
+              threadId={meta.threadId}
+              liveDock={effectiveDock}
+              createdAt={item.createdAt}
+              nowMs={nowMs}
+              disabled={disabled}
+              submitting={submitting}
+              onRespond={(decision) => submitToHost({ outcome: decision })}
+              onSkip={() => onSkip(item.id)}
+              onOpenComputerUseSettings={onOpenComputerUseSettings}
+            />
+          ) : item.kind === "user_input" ? (
+            <QuestionCardBody
+              key={item.id}
+              item={item}
+              threadId={meta.threadId}
+              machine={meta.machine}
+              cwd={threadCwd}
+              liveDock={effectiveDock}
+              hostClient={hostClient}
+              createdAt={item.createdAt}
+              nowMs={nowMs}
+              disabled={disabled}
+              submitting={submitting}
+              onSubmitBody={(body) => submitToHost(body)}
+              onResolved={() => onResolved(item.id)}
+              onSkip={() => onSkip(item.id)}
+              onOpenThread={() => onOpenThread(meta.threadId)}
+            />
+          ) : item.kind === "handoff" ? (
+            <HandoffCardBody
+              key={item.id}
+              requestId={meta.requestId}
+              threadId={meta.threadId}
+              machine={meta.machine}
+              liveDock={effectiveDock}
+              hostClient={hostClient}
+              disabled={disabled}
+              submitting={submitting}
+              onResolve={(outcome) => submitToHost({ outcome })}
+              onOpenThread={() => onOpenThread(meta.threadId)}
+            />
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SelectedCardRowDetail({
+  row,
+  onOpenThread,
+}: {
+  readonly row: InboxCardRow;
+  readonly onOpenThread: (threadId: string) => void;
+}) {
+  const t = useWebT();
+  const now = useOptionalHostNow();
+  const title = row.title || t("inbox.untitledThread");
+  const summary = row.summary || t("inbox.needsYouFallback");
+
+  return (
+    <div data-inbox-detail={`card:${row.key}`} className="goat2-inbox-detail">
+      <header className="goat2-inbox-detail-header">
+        <div className="goat2-inbox-detail-header-meta">
+          <h1 className="goat2-inbox-detail-title">{title}</h1>
+          <div className="goat2-inbox-detail-subline">
+            <span>{t("inbox.kind.needsYou")}</span>
+            {row.machineName ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{t("inbox.onMachine", { machine: row.machineName })}</span>
+              </>
+            ) : null}
+            <span aria-hidden="true">·</span>
+            <time dateTime={row.at}>{decisionAge(row.at, t, now().getTime())}</time>
+          </div>
+        </div>
+        {!row.outdated ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-inbox-open-thread=""
+            onClick={() => onOpenThread(row.key)}
+            className="shrink-0"
+          >
+            <span>{t("inbox.openThread")}</span>
+            <ChevronRightIcon className="size-3.5" aria-hidden />
+          </Button>
+        ) : null}
+      </header>
+      <div className="goat2-inbox-detail-scroll">
+        <div className="goat2-inbox-detail-inner">
+          <section className="goat2-inbox-card">
+            <p className="m-0 text-sm font-medium text-foreground">{summary}</p>
+            <p className="m-0 text-xs text-muted-foreground">
+              {row.outdated
+                ? t("inbox.updateRemote", { machine: row.machineName ?? "" })
+                : t("inbox.unwatchedNotice")}
+            </p>
+            {!row.outdated ? (
+              <div>
+                <Button size="sm" variant="default" onClick={() => onOpenThread(row.key)}>
+                  {t("inbox.openThread")}
+                  <ChevronRightIcon className="size-3.5" aria-hidden />
+                </Button>
+              </div>
+            ) : null}
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export interface InboxDetailProps {
+  readonly selectedKey: string | null;
+  readonly onSelectKey: (key: string | null) => void;
+  readonly query: string;
+  readonly filter: InboxFilter;
+  readonly onClearFilters?: () => void;
+  readonly skipOrder?: ReadonlyArray<string>;
+  readonly onSkipItem?: (id: string, activeIds?: ReadonlyArray<string>) => void;
+  readonly onOpenThread: (threadId: string) => void;
+  readonly onOpenComputerUseSettings?: () => void;
+}
+
+export function InboxDetail({
+  selectedKey,
+  onSelectKey,
+  query,
+  filter,
+  onClearFilters,
+  skipOrder = [],
+  onSkipItem,
+  onOpenThread,
+  onOpenComputerUseSettings,
+}: InboxDetailProps) {
+  const t = useWebT();
+  const snapshot = useAtomValue(decisionInbox.itemsAtom);
+  const source = useAtomValue(inboxSourceAtom);
+  const items = orderDecisionQueue(snapshot.items, skipOrder);
+  const cardRows = inboxCardRows(source);
+  const { entries } = buildInboxEntries(items, cardRows, source, filter, query, t);
+
+  const selectedEntry =
+    (selectedKey ? entries.find((entry) => entry.key === selectedKey) : undefined) ??
+    entries.find((entry) => entry.kind === "item" || !entry.row.outdated) ??
+    null;
+  const activeSelectedKeyRef = useRef<string | null>(null);
+  activeSelectedKeyRef.current = selectedEntry?.key ?? null;
+
+  const hasUnfilteredItems = items.length + cardRows.length > 0;
+  const hasActiveFilter = filter !== "all" || query.trim().length > 0;
+
+  if (selectedEntry === null) {
+    if (snapshot.isLoading) {
+      return (
+        <main aria-label={t("inbox.detailAria")} className="goat2-inbox-detail">
+          <div className="goat2-inbox-empty-well">
+            <div role="status" className="text-xs text-muted-foreground">
+              {t("inbox.loadingSr")}
+            </div>
+          </div>
+        </main>
+      );
+    }
+
+    if (hasUnfilteredItems && hasActiveFilter) {
+      return (
+        <main aria-label={t("inbox.detailAria")} className="goat2-inbox-detail">
+          <div className="goat2-inbox-empty-well">
+            <div
+              role="status"
+              data-inbox-filtered-empty=""
+              className="flex max-w-sm flex-col items-center gap-2 text-center"
+            >
+              <p className="m-0 text-sm font-medium text-foreground">{t("inbox.filteredEmptyTitle")}</p>
+              <p className="m-0 text-xs text-muted-foreground">{t("inbox.filteredEmptyDescription")}</p>
+              {onClearFilters ? (
+                <Button size="sm" variant="outline" onClick={onClearFilters} className="mt-2">
+                  {t("inbox.clearFilters")}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        </main>
+      );
+    }
+
+    if (hasUnfilteredItems) {
+      return (
+        <main aria-label={t("inbox.detailAria")} className="goat2-inbox-detail">
+          <div className="goat2-inbox-empty-well">
+            <p className="m-0 text-xs text-muted-foreground">{t("inbox.selectPrompt")}</p>
+          </div>
+        </main>
+      );
+    }
+
+    return (
+      <main aria-label={t("inbox.detailAria")} className="goat2-inbox-detail">
+        <div className="goat2-inbox-empty-well">
+          <div
+            role="status"
+            data-inbox-empty=""
+            className="flex max-w-md flex-col items-center gap-2.5 text-center"
+          >
+            <span className="inline-flex size-9 items-center justify-center rounded-full border border-border bg-muted/30 text-muted-foreground">
+              <CheckIcon className="size-4" aria-hidden />
+            </span>
+            <h1 className="m-0 text-sm font-semibold text-foreground">{t("inbox.emptyTitle")}</h1>
+            <p className="m-0 text-xs leading-relaxed text-muted-foreground">
+              {t("inbox.emptyDescription")}
+            </p>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  return (
+    <main aria-label={t("inbox.detailAria")} className="goat2-inbox-detail">
+      {selectedEntry.kind === "item" ? (
+        <SelectedItemDetail
+          key={selectedEntry.item.id}
+          item={selectedEntry.item}
+          onOpenThread={onOpenThread}
+          onSkip={(id) => {
+            onSkipItem?.(
+              id,
+              snapshot.items.map((entry) => entry.id),
+            );
+            const nextKey = nextSelectionAfterResolve(entries, id);
+            onSelectKey(nextKey);
+          }}
+          onResolved={(id) => {
+            if (activeSelectedKeyRef.current !== id) return;
+            const nextKey = nextSelectionAfterResolve(entries, id);
+            onSelectKey(nextKey);
+          }}
+          onOpenComputerUseSettings={onOpenComputerUseSettings}
+        />
+      ) : (
+        <SelectedCardRowDetail row={selectedEntry.row} onOpenThread={onOpenThread} />
+      )}
+    </main>
+  );
+}

@@ -171,3 +171,61 @@ it("shows a GOAT 1 scrollbar-on-hover list's bar while it scrolls with the point
   expect(color(list)).toBe("rgb(217, 217, 217) rgba(0, 0, 0, 0)");
   await expect.poll(() => color(list), { timeout: 3000 }).toBe(HIDDEN);
 });
+
+it("clears stuck scroll-hover on window blur, document pointerleave, pointercancel, and missed pointerover", async () => {
+  install();
+  const el = scroller();
+  const away = awayButton();
+
+  // Window blur clears hover without needing pointerout.
+  await userEvent.hover(el);
+  expect(el.hasAttribute(SCROLL_HOVER_ATTRIBUTE)).toBe(true);
+  window.dispatchEvent(new Event("blur"));
+  expect(el.hasAttribute(SCROLL_HOVER_ATTRIBUTE)).toBe(false);
+
+  // documentElement pointerleave clears hover (e.g. exiting via Electron drag titlebar / window edge).
+  await userEvent.hover(el);
+  expect(el.hasAttribute(SCROLL_HOVER_ATTRIBUTE)).toBe(true);
+  document.documentElement.dispatchEvent(new PointerEvent("pointerleave", { bubbles: false }));
+  expect(el.hasAttribute(SCROLL_HOVER_ATTRIBUTE)).toBe(false);
+
+  // pointercancel clears hover (e.g. cancelled native drag / gesture).
+  await userEvent.hover(el);
+  expect(el.hasAttribute(SCROLL_HOVER_ATTRIBUTE)).toBe(true);
+  el.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true }));
+  expect(el.hasAttribute(SCROLL_HOVER_ATTRIBUTE)).toBe(false);
+
+  // Missed pointerover (e.g. releasing a native scrollbar thumb drag over another pane) heals on pointerup/pointermove.
+  await userEvent.hover(el);
+  expect(el.hasAttribute(SCROLL_HOVER_ATTRIBUTE)).toBe(true);
+  away.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+  expect(el.hasAttribute(SCROLL_HOVER_ATTRIBUTE)).toBe(false);
+
+  await userEvent.hover(el);
+  expect(el.hasAttribute(SCROLL_HOVER_ATTRIBUTE)).toBe(true);
+  away.dispatchEvent(new PointerEvent("pointermove", { bubbles: true }));
+  expect(el.hasAttribute(SCROLL_HOVER_ATTRIBUTE)).toBe(false);
+
+  // Disconnecting a hovered scroll container clears its attribute on the next pointer activity.
+  const transient = scroller();
+  await userEvent.hover(transient);
+  expect(transient.hasAttribute(SCROLL_HOVER_ATTRIBUTE)).toBe(true);
+  transient.remove();
+  away.dispatchEvent(new PointerEvent("pointermove", { bubbles: true }));
+  expect(transient.hasAttribute(SCROLL_HOVER_ATTRIBUTE)).toBe(false);
+});
+
+it("applies v1 6px webkit scrollbar styling (not classic platform bar) when a [data-v1] boundary scrolls directly", async () => {
+  install();
+  const boundary = scroller();
+  boundary.setAttribute("data-v1", "");
+  const away = awayButton();
+  await userEvent.hover(away);
+  // scrollbar-color stays auto on [data-v1] itself so ::-webkit-scrollbar rules stay active (6px gutter max).
+  expect(color(boundary)).toBe("auto");
+  expect(boundary.offsetWidth - boundary.clientWidth).toBeLessThanOrEqual(6);
+  await userEvent.hover(boundary);
+  expect(boundary.hasAttribute(SCROLL_HOVER_ATTRIBUTE)).toBe(true);
+  await userEvent.hover(away);
+  expect(boundary.hasAttribute(SCROLL_HOVER_ATTRIBUTE)).toBe(false);
+});

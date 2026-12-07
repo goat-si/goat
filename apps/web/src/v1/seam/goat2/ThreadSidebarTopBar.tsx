@@ -22,6 +22,7 @@ import { GoatWordmark } from "../../components/GoatWordmark.tsx";
 import { observeResize } from "../../lib/observeResize.ts";
 import { cn } from "../../lib/utils.ts";
 import { useWebT } from "../../../i18n/index.ts";
+import { modShortcutLabel } from "../../../ui-state/shortcuts.ts";
 import {
   clampThreadSidebarWidth,
   resolveInitialThreadSidebarWidth,
@@ -123,7 +124,7 @@ export function ThreadTitlebarControls(props: {
             />
           }
         />
-        <TooltipPopup side="bottom">{t("sidebar.topBar.toggleMainSidebarTooltip")}</TooltipPopup>
+        <TooltipPopup side="bottom">{t("sidebar.topBar.toggleMainSidebarTooltip", { shortcut: modShortcutLabel("B") })}</TooltipPopup>
       </Tooltip>
       {/* The lifted navigationHistory reads the Navigation API (Electron's Chromium has it); without it there is no
           back / forward (v1: "Only for Electron"). */}

@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 use goat2_contracts::TailscaleState;
 use goat2_fleet::naming::{TailnetDevice, TailscaleRead};
 use serde_json::json;
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+#[cfg(unix)]
+use tokio::io::{AsyncBufReadExt as _, BufReader};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::*;
 use crate::identity::IdentityProbes;
@@ -18,6 +20,7 @@ fn device(name: &str, ips: &[&str], online: bool) -> TailnetDevice {
         host_name: name.into(),
         ips: ips.iter().map(|ip| ip.parse().unwrap()).collect(),
         online,
+        os: String::new(),
     }
 }
 
@@ -120,6 +123,7 @@ fn running(peers: Vec<TailnetDevice>) -> TailscaleRead {
 }
 
 /// A release Pen node whose `ls` names one other member with the given addrs record.
+#[cfg(unix)]
 fn pen_with_member(addrs: &[&str]) -> tempfile::TempDir {
     // A Unix socket path is short (SUN_LEN): this socket's folder is under /tmp (the AGENTS.md exception for sockets).
     let dir = tempfile::Builder::new()
@@ -157,6 +161,7 @@ fn pen_with_member(addrs: &[&str]) -> tempfile::TempDir {
     dir
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn the_list_offers_non_members_goat_first_and_probes_each_on_the_channels_port() {
     let pen = pen_with_member(&["100.64.0.7:47021"]);

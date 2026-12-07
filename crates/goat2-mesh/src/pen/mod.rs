@@ -3,7 +3,6 @@
 
 mod control;
 mod dial;
-pub mod discovery;
 mod home;
 mod invite;
 mod key;
@@ -14,16 +13,11 @@ mod snapshot;
 
 pub use control::{
     ControlError, InviteWas, OpError, Registration, RegistrationEvent, ReportError, TrafficReport,
-    connect, register, register_on, relay_bytes_24h, report_traffic, taken_list_answer,
+    connect, register, register_on, relay_bytes_24h, report_traffic, set_direct, taken_list_answer,
 };
 pub use dial::{
     DirectClass, OpenError, PATH_LINE_CAP, PathWatch, PenPath, READY_DEADLINE, ServiceStream,
     ServiceTarget, open_service, parse_path_line,
-};
-pub use discovery::{
-    DEFAULT_TTL_SECS, DiscoveredPeer, DiscoveryCache, MDNS_MULTICAST_V4, MDNS_PORT,
-    MDNS_SERVICE_TYPE, MdnsError, MdnsTransport, UdpMdnsTransport, decode_response, discover_peers,
-    discover_peers_into_cache, encode_announcement, encode_ptr_query,
 };
 pub use home::{NodeError, PenChannel, PenNode};
 pub use invite::{

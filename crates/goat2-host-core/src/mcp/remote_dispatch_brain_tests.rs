@@ -570,6 +570,7 @@ async fn pair(fence_cap: bool) -> Pair {
         MESH_CAP_REMOTE_DISPATCH.to_owned(),
         MESH_CAP_REMOTE_DISPATCH_INTERACTION.to_owned(),
         MESH_CAP_REMOTE_DISPATCH_LINEAGE.to_owned(),
+        goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_SESSION_CAPS.to_owned(),
         goat2_host_peer::peer::MESH_CAP_REMOTE_RESEND.to_owned(),
     ];
     if fence_cap {
@@ -624,6 +625,7 @@ fn active(host: &Host, thread: &ThreadId, kind: ThreadKind) -> Caller {
 
 fn launch(title: &str) -> crate::api::ThreadLaunchArgs {
     crate::api::ThreadLaunchArgs {
+        capabilities: None,
         title: title.into(),
         host: Some(RECEIVER.into()),
         project_id: None,

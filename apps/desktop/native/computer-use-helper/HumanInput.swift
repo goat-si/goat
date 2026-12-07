@@ -58,11 +58,26 @@ struct PolledKind {
 }
 
 /// Reports activity as kind and time, and emits an immediate high-priority signal on physical Esc.
+/// What the human-input watcher listens with, kept free of the system so it can be tested.
+struct InputListening: Equatable {
+  /// Make the listen-only event tap (pointer events, plus keyDown for physical Esc).
+  let tap: Bool
+
+  /// Only with Input Monitoring: without it, creating the tap (whatever its mask) makes macOS ask.
+  static func plan(listenAccess: Bool) -> InputListening { InputListening(tap: listenAccess) }
+
+  /// The kinds polled every PolledKind.interval once the tap was, or was not, made.
+  static func polled(tapped: Bool) -> [String] { tapped ? ["keyboard"] : ["keyboard", "pointer"] }
+}
+
+/// Reports activity as kind and time, and emits an immediate high-priority signal on physical Esc.
 ///
-/// Pointer events come one by one from a listen-only event tap, which needs no grant. Keyboard
-/// events are polled every PolledKind.interval. With Input Monitoring, physical Esc is captured
-/// directly by the tap and dispatched immediately without waiting behind queued pointer events.
-/// If no tap can be made, the pointer is polled the same way. Nothing listens once stopped.
+/// With Input Monitoring, pointer events come one by one from a listen-only event tap, and
+/// physical Esc is captured by the same tap and dispatched immediately without waiting behind
+/// queued pointer events. Without it no tap is made: a listen-only tap makes macOS ask for Input
+/// Monitoring even when it watches only the pointer, and GOAT's setup never asks for that grant.
+/// Keyboard events are always polled every PolledKind.interval, and the pointer too when there is
+/// no tap; polling asks for nothing. Nothing listens once stopped.
 final class InputActivity {
   private static let keyboard: [CGEventType] = [.keyDown, .flagsChanged]
   private let report: (String, Double) -> Void
@@ -122,17 +137,20 @@ final class InputActivity {
   }
 
   func start() {
-    let tapped = startTap()
-    startPolling(
-      [("keyboard", Self.keyboard)] + (tapped ? [] : [("pointer", PointerTap.types)]))
+    let plan = InputListening.plan(listenAccess: CGPreflightListenEventAccess())
+    let tapped = plan.tap && startTap()
+    let kinds: [String: [CGEventType]] = ["keyboard": Self.keyboard, "pointer": PointerTap.types]
+    startPolling(InputListening.polled(tapped: tapped).compactMap { source in
+      kinds[source].map { (source, $0) }
+    })
   }
 
   // MARK: Pointer & Escape tap
 
+  /// Called only with Input Monitoring (InputListening.plan), so Esc is always in the mask.
   private func startTap() -> Bool {
     let pointerMask = PointerTap.types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
-    let keyboardAllowed = CGPreflightListenEventAccess()
-    let mask = pointerMask | (keyboardAllowed ? (CGEventMask(1) << CGEventType.keyDown.rawValue) : 0)
+    let mask = pointerMask | (CGEventMask(1) << CGEventType.keyDown.rawValue)
     guard
       let tap = CGEvent.tapCreate(
         tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,
@@ -150,7 +168,7 @@ final class InputActivity {
         userInfo: Unmanaged.passUnretained(self).toOpaque())
     else { return false }
     queue.sync { self.tap = tap }
-    escapeAvailable = keyboardAllowed
+    escapeAvailable = true
     let thread = Thread {
       let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
       let loop = CFRunLoopGetCurrent()

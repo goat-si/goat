@@ -845,6 +845,10 @@ async fn start_inner(
                 current: host.inner.pen_links.clone(),
                 phones,
                 on_change: Some(Arc::new(move || sched_touch.touch())),
+                lan: crate::pen_lan::LIVE.then(|| crate::pen_lan::LanParts {
+                    switch: host.inner.lan.clone(),
+                    settings: host.inner.settings.clone(),
+                }),
                 control_plane: Some(control_plane.clone()),
                 drain_registry: Some(drain_registry),
                 local_device_id: Some(control_machine_id),
@@ -1803,6 +1807,7 @@ mod tests {
         held.create(
             &id,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "left running".into(),
                 project_id: None,

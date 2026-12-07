@@ -344,6 +344,7 @@ fn searches_do_not_wait_for_an_indexer_that_stopped() {
 
 fn created(title: &str, project: Option<&str>) -> ThreadCreated {
     ThreadCreated {
+        capability_ceiling: None,
         kind: ThreadKind::User,
         title: title.into(),
         project_id: project.map(ProjectId::new),

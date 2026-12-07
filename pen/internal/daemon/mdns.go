@@ -466,8 +466,11 @@ func (d *Daemon) refreshMDNS() {
 	}
 }
 
-// startMDNSOnce starts mDNS unless it runs already.
+// startMDNSOnce starts mDNS unless it runs already. Never on Windows (rule 3, docs/design/pen-lan-off.md).
 func (d *Daemon) startMDNSOnce(ctx context.Context) {
+	if goos == "windows" {
+		return
+	}
 	d.mdnsMu.Lock()
 	running := d.mdns != nil
 	d.mdnsMu.Unlock()
@@ -476,12 +479,13 @@ func (d *Daemon) startMDNSOnce(ctx context.Context) {
 	}
 }
 
-// startupMDNS starts mDNS at the start of a run as before, unless a direct.set already took it over: then it runs only
-// with the listener (docs/design/pen-lan-off.md).
+// startupMDNS starts mDNS at the start of a run only when the direct listener runs: mDNS advertises that listener, and
+// without it LAN discovery is traffic the person never turned on (docs/design/pen-lan-off.md; slice 2b review r1: a
+// node started off, which the host never sends direct.set because nothing differs, must not hold UDP 5353).
 func (d *Daemon) startupMDNS(ctx context.Context) {
 	d.direct.op.Lock()
 	defer d.direct.op.Unlock()
-	if d.directControlled() && d.DirectAddr() == "" {
+	if d.DirectAddr() == "" || goos == "windows" {
 		return
 	}
 	d.startMDNSOnce(ctx)

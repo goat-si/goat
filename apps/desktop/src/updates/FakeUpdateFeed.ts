@@ -1,5 +1,5 @@
 // Adapted test feed from apps/desktop/src/updates/updatesTestHarness.ts @ 916b5ccc1b2.
-import type { UpdaterEvent, UpdaterListener, UpdaterPort } from "./UpdaterPort.ts";
+import type { QuitAndInstallOutcome, QuitAndInstallRequest, UpdaterEvent, UpdaterListener, UpdaterPort } from "./UpdaterPort.ts";
 export class FakeUpdateFeed implements UpdaterPort {
   channel = "latest";
   allowPrerelease = false;
@@ -10,7 +10,8 @@ export class FakeUpdateFeed implements UpdaterPort {
   readonly listeners = new Map<UpdaterEvent, Set<UpdaterListener>>();
   check: () => Promise<unknown> = async () => undefined;
   download: () => Promise<unknown> = async () => undefined;
-  install: () => void | Promise<void> = () => {};
+  install: () => QuitAndInstallOutcome | Promise<QuitAndInstallOutcome> = () => {};
+  readonly installRequests: Array<QuitAndInstallRequest | undefined> = [];
   async checkForUpdates() { this.calls.push("check"); return this.check(); }
   async downloadUpdate(): Promise<readonly string[]> {
     this.calls.push("download");
@@ -22,7 +23,7 @@ export class FakeUpdateFeed implements UpdaterPort {
     try { const result = await this.download(); return Array.isArray(result) ? result : file ? [file] : []; }
     finally { this.off("update-downloaded", capture); }
   }
-  async quitAndInstall() { this.calls.push("install"); await this.install(); }
+  async quitAndInstall(request?: QuitAndInstallRequest) { this.calls.push("install"); this.installRequests.push(request); return this.install(); }
   on(event: UpdaterEvent, listener: UpdaterListener) {
     this.calls.push(`on:${event}`);
     const set = this.listeners.get(event) ?? new Set(); set.add(listener); this.listeners.set(event, set);

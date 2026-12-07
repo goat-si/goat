@@ -39,7 +39,7 @@ export function archivedGroups(
     const key = c.projectId !== null ? "project:" + c.projectId : "folder:" + c.engine.cwd;
     const label = c.projectId !== null
       ? projectTitles.get(c.projectId) ?? c.projectId
-      : c.engine.cwd.split("/").filter(Boolean).at(-1) ?? c.engine.cwd;
+      : c.engine.cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? c.engine.cwd;
     const group = groups.get(key) ?? { key, label, threads: [] };
     group.threads.push(c);
     groups.set(key, group);

@@ -11,8 +11,8 @@ apps/web/src/components/chat/ShellCommandBlock.tsx
 apps/web/src/components/chat/HighlightedTokens.tsx
 pkg:@goat/client-runtime/state/item-support
 # P3-R / Part 12 Visualize html-render rows: Clean-Slate opaque-origin sandbox, MessageChannel bridge, viewport LRU & streaming patcher
-adapted:apps/web/src/components/chat/HtmlRenderFrame.tsx f6d1026ab3154f5d2180985dfd12ae61ab8723e9a6a5d61dbaa61ff6f0be7270
-adapted:apps/web/src/components/chat/HtmlRenderDialog.tsx 213b07aa7380b0a66c57bb97f9d619e52585e99efa30b9e0c58752969c69c979
+adapted:apps/web/src/components/chat/HtmlRenderFrame.tsx dbea1d60c65dcb8280a6d2ec8f7cfdd6b775b18ed3a06832dda18f9b86c69715
+adapted:apps/web/src/components/chat/HtmlRenderDialog.tsx 1039d2feafb6b4c9e00b13ac82aa63c69a74719d2554abaec45758f50d053da5
 adapted:apps/web/src/components/files/BrowserDocumentFrame.tsx 110f8c973617e1570e3a349e5569c3efd96641d2b996fec2a546028b9617b70e
 adapted:packages/shared/src/htmlRender.ts 04183d47a3c4b830590a2548069a13ed45da1cc1010a951bf0fa946c85d472cc
 apps/web/src/components/files/fileSurfaceChrome.tsx

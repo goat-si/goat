@@ -172,7 +172,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
             type="button"
             className={cn(
               composerRoundActionClassName,
-              "cursor-pointer bg-composer-stop text-white shadow-xs shadow-destructive/24 inset-shadow-control-highlight transition-colors duration-150 hover:bg-destructive active:inset-shadow-control-pressed active:shadow-none",
+              "cursor-pointer bg-(--fg-primary) text-(--fg-on-primary) transition-colors hover:opacity-90 active:shadow-none",
             )}
             {...pointerFocusProps}
             disabled={!canOperateThread || stop.disabled}

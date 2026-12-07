@@ -1,0 +1,515 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde_json::{Value, json};
+
+use crate::pin::{
+    self, ArchiveDescriptor, DARWIN_ARM64, LINUX_ARM64, LINUX_X86_64, RELEASE_DOWNLOAD_BASE_URL,
+    RELEASES_REPO, SIDECAR_VERSION, WINDOWS_ARM64, WINDOWS_X86_64,
+};
+use crate::provision::{
+    ANDROID_DEX_FILE, ProvisionError, ProvisionOps, ProvisionRequest, ProvisionSource,
+    TargetPlatform, VERIFIED_MANIFEST_FILE, cache_dir_for, is_packaged_host,
+    provision_sidecar_with_ops, sha256_file_sync, validate_archive_entry_path, validate_https_url,
+};
+use crate::{
+    ActionEffect, BatchActionRequest, CommandReceipt, CommandTarget, CommandVerdict,
+    DeviceDescriptor, Goat2PhoneAdapter, LiveInputEvent, Orientation, PhoneCommand, PhoneError,
+    Platform, SnapshotId,
+};
+
+struct CountingMockOps {
+    downloads: AtomicUsize,
+    version_output: String,
+}
+
+impl CountingMockOps {
+    fn new(version_output: impl Into<String>) -> Self {
+        Self {
+            downloads: AtomicUsize::new(0),
+            version_output: version_output.into(),
+        }
+    }
+}
+
+#[async_trait]
+impl ProvisionOps for CountingMockOps {
+    async fn download_to_file(
+        &self,
+        _url: &str,
+        _dest_file: &Path,
+        _max_bytes: u64,
+        _timeout: Duration,
+    ) -> Result<String, ProvisionError> {
+        self.downloads.fetch_add(1, Ordering::SeqCst);
+        Err(ProvisionError::DownloadFailed(
+            "mock should never be called when unpinned".into(),
+        ))
+    }
+
+    async fn read_sidecar_version(&self, _sidecar_exe: &Path) -> Result<String, ProvisionError> {
+        Ok(self.version_output.clone())
+    }
+}
+
+#[test]
+fn pin_metadata_matches_public_releases_repo_and_fails_closed_when_unpinned() {
+    assert_eq!(RELEASES_REPO, "goat-si/agent-iphone-releases");
+    assert_eq!(
+        RELEASE_DOWNLOAD_BASE_URL,
+        "https://github.com/goat-si/agent-iphone-releases/releases/download"
+    );
+    assert_eq!(pin::archive_for("macos", "aarch64"), Some(DARWIN_ARM64));
+    assert_eq!(pin::archive_for("linux", "x86_64"), Some(LINUX_X86_64));
+    assert_eq!(pin::archive_for("linux", "aarch64"), Some(LINUX_ARM64));
+    assert_eq!(pin::archive_for("windows", "x86_64"), Some(WINDOWS_X86_64));
+    assert_eq!(pin::archive_for("windows", "aarch64"), Some(WINDOWS_ARM64));
+    assert_eq!(pin::archive_for("linux", "riscv64"), None);
+    for archive in [
+        DARWIN_ARM64,
+        LINUX_X86_64,
+        LINUX_ARM64,
+        WINDOWS_X86_64,
+        WINDOWS_ARM64,
+        pin::ANDROID_DEX,
+    ] {
+        assert_eq!(
+            archive.sha256, None,
+            "unreleased asset {} must stay unpinned (None)",
+            archive.name
+        );
+        let url = pin::archive_download_url(archive);
+        assert!(url.starts_with("https://github.com/goat-si/agent-iphone-releases/"));
+        validate_https_url(&url).unwrap();
+    }
+}
+
+#[test]
+fn provisioner_url_and_archive_path_validation_rejects_unsafe_inputs() {
+    assert!(validate_https_url("http://example.com/a.tar.gz").is_err());
+    assert!(validate_https_url("https://example.com/a b.tar.gz").is_err());
+    assert!(
+        validate_https_url("https://github.com/goat-si/agent-iphone-releases/a.tar.gz").is_ok()
+    );
+
+    assert!(validate_archive_entry_path("../escape").is_err());
+    assert!(validate_archive_entry_path("/etc/passwd").is_err());
+    assert!(validate_archive_entry_path("C:\\Windows\\cmd.exe").is_err());
+    assert!(validate_archive_entry_path("foo\\bar").is_err());
+    assert!(validate_archive_entry_path("agent-iphone").is_ok());
+    assert!(validate_archive_entry_path("bin/agent-iphone").is_ok());
+}
+
+#[tokio::test]
+async fn provisioner_fails_closed_when_unpinned_and_blocks_dev_override_on_packaged_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let ops = CountingMockOps::new(format!("agent-iphone {SIDECAR_VERSION}"));
+
+    // 1. Unpinned release + auto_install=true MUST fail closed without calling download_to_file.
+    let req = ProvisionRequest {
+        data_dir: dir.path(),
+        host_exe: None,
+        platform: TargetPlatform::DarwinArm64,
+        auto_install: true,
+        dev_bin_override: None,
+        dev_dex_override: None,
+        archive_override: None,
+    };
+    let err = provision_sidecar_with_ops(&req, &ops).await.unwrap_err();
+    assert!(matches!(err, ProvisionError::UnpinnedRelease { .. }));
+    assert_eq!(ops.downloads.load(Ordering::SeqCst), 0);
+
+    // 2. Packaged host (.app bundle) MUST refuse dev_bin_override fail-closed.
+    let fake_dev_bin = dir.path().join("dev-agent-iphone");
+    std::fs::write(&fake_dev_bin, b"#!/bin/sh\n").unwrap();
+    let fake_dex = dir.path().join("custom.dex");
+    std::fs::write(&fake_dex, b"dex-bytes").unwrap();
+
+    let packaged_host = dir
+        .path()
+        .join("GOAT.app")
+        .join("Contents")
+        .join("MacOS")
+        .join("goat2-host");
+    assert!(is_packaged_host(&packaged_host));
+    let packaged_req = ProvisionRequest {
+        data_dir: dir.path(),
+        host_exe: Some(&packaged_host),
+        platform: TargetPlatform::DarwinArm64,
+        auto_install: true,
+        dev_bin_override: Some(fake_dev_bin.clone()),
+        dev_dex_override: Some(fake_dex.clone()),
+        archive_override: None,
+    };
+    let err = provision_sidecar_with_ops(&packaged_req, &ops)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ProvisionError::UnpinnedRelease { .. }));
+
+    // 3. Unpackaged host resolves dev_bin_override + companion dev_dex_override.
+    let unpackaged_host = dir.path().join("target").join("debug").join("goat2-host");
+    assert!(!is_packaged_host(&unpackaged_host));
+    let dev_req = ProvisionRequest {
+        data_dir: dir.path(),
+        host_exe: Some(&unpackaged_host),
+        platform: TargetPlatform::DarwinArm64,
+        auto_install: false,
+        dev_bin_override: Some(fake_dev_bin.clone()),
+        dev_dex_override: Some(fake_dex.clone()),
+        archive_override: None,
+    };
+    let resolved = provision_sidecar_with_ops(&dev_req, &ops).await.unwrap();
+    assert_eq!(resolved.source, ProvisionSource::DevOverride);
+    assert_eq!(resolved.executable, fake_dev_bin);
+    assert_eq!(resolved.dex_path.as_deref(), Some(fake_dex.as_path()));
+
+    // 4. Verified cache hit succeeds when manifest & binary SHA-256 match, and fails if tampered.
+    let platform = TargetPlatform::LinuxX86_64;
+    let cache_dir = cache_dir_for(dir.path(), platform);
+    std::fs::create_dir_all(&cache_dir).unwrap();
+    let cached_bin = cache_dir.join(platform.binary_file_name());
+    std::fs::write(&cached_bin, b"verified-sidecar-binary").unwrap();
+    let cached_dex = cache_dir.join(ANDROID_DEX_FILE);
+    std::fs::write(&cached_dex, b"dex-payload").unwrap();
+    let bin_sha = sha256_file_sync(&cached_bin).unwrap();
+    let mut files = BTreeMap::new();
+    files.insert(platform.binary_file_name().to_owned(), bin_sha);
+    let archive_sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let manifest = json!({
+        "sidecar_version": SIDECAR_VERSION,
+        "platform": platform.key(),
+        "archive_name": platform.archive().name,
+        "archive_sha256": archive_sha,
+        "files": files,
+    });
+    std::fs::write(
+        cache_dir.join(VERIFIED_MANIFEST_FILE),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let pinned_override = ArchiveDescriptor {
+        name: platform.archive().name,
+        sha256: Some(archive_sha),
+    };
+    let cache_req = ProvisionRequest {
+        data_dir: dir.path(),
+        host_exe: None,
+        platform,
+        auto_install: false,
+        dev_bin_override: None,
+        dev_dex_override: None,
+        archive_override: Some(pinned_override),
+    };
+    let hit = provision_sidecar_with_ops(&cache_req, &ops).await.unwrap();
+    assert_eq!(hit.source, ProvisionSource::VerifiedCache);
+    assert_eq!(hit.executable, cached_bin);
+    assert_eq!(hit.dex_path.as_deref(), Some(cached_dex.as_path()));
+
+    // Tampering with the cached binary MUST fail verification.
+    std::fs::write(&cached_bin, b"tampered-binary").unwrap();
+    let tampered = provision_sidecar_with_ops(&cache_req, &ops)
+        .await
+        .unwrap_err();
+    assert!(matches!(tampered, ProvisionError::NotProvisioned(_)));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn uds_sidecar_end_to_end_drives_devices_observe_act_control_estop_and_fail_closed() {
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let sock_path = dir.path().join("agent-iphone.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+
+    let seen_methods: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_clone = Arc::clone(&seen_methods);
+    let control_epoch: Arc<AtomicUsize> = Arc::new(AtomicUsize::new(1));
+    let epoch_clone = Arc::clone(&control_epoch);
+
+    let server_task = tokio::spawn(async move {
+        let dev = DeviceDescriptor {
+            device_id: "ios-uds-01".to_owned(),
+            host_id: "local".to_owned(),
+            platform: Platform::PhysicalIos,
+            name: "UDS Mock iPhone".to_owned(),
+            os_version: "27.3".to_owned(),
+            transport: "usb".to_owned(),
+            locked: Some(false),
+            orientation: Orientation::Portrait,
+            scale_factor: 3.0,
+        };
+
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                continue;
+            }
+            let req: Value = serde_json::from_str(&line).unwrap();
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or("").to_owned();
+            let params = req["params"].clone();
+            seen_clone.lock().unwrap().push(method.clone());
+
+            let resp = match method.as_str() {
+                "list_devices" | "refresh_devices" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": [dev],
+                }),
+                "status" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": {
+                        "status": "ready",
+                        "version": SIDECAR_VERSION,
+                        "devices": [dev],
+                    },
+                }),
+                "claim_control" => {
+                    let next = epoch_clone.fetch_add(1, Ordering::SeqCst) + 1;
+                    json!({
+                        "id": id,
+                        "ok": true,
+                        "result": {
+                            "deviceId": params["deviceId"],
+                            "owner": params["owner"],
+                            "controlEpoch": next,
+                        },
+                    })
+                }
+                "revoke_control" => {
+                    let next = epoch_clone.fetch_add(1, Ordering::SeqCst) + 1;
+                    json!({
+                        "id": id,
+                        "ok": true,
+                        "result": {
+                            "deviceId": params["deviceId"],
+                            "controlEpoch": next,
+                        },
+                    })
+                }
+                "observe" => {
+                    let receipt = CommandReceipt {
+                        verdict: CommandVerdict::Confirmed,
+                        effect: ActionEffect::Done,
+                        snapshot_id: Some(SnapshotId::new("snap_uds_0001").unwrap()),
+                        error_code: None,
+                        nothing_sent: false,
+                        detail: json!({
+                            "method": "phone.observe",
+                            "deviceId": "ios-uds-01",
+                            "locked": false,
+                            "secureScreenDetected": false,
+                            "elements": [],
+                        }),
+                    };
+                    json!({ "id": id, "ok": true, "result": receipt })
+                }
+                "act" => {
+                    if params.get("controlEpoch").is_none() {
+                        json!({
+                            "id": id,
+                            "ok": false,
+                            "error": {
+                                "code": "control_locked",
+                                "message": "explicit controlEpoch required",
+                            }
+                        })
+                    } else {
+                        let receipt = CommandReceipt {
+                            verdict: CommandVerdict::Confirmed,
+                            effect: ActionEffect::Done,
+                            snapshot_id: Some(SnapshotId::new("snap_uds_0001").unwrap()),
+                            error_code: None,
+                            nothing_sent: false,
+                            detail: json!({
+                                "method": "phone.button",
+                                "button": "home",
+                            }),
+                        };
+                        json!({ "id": id, "ok": true, "result": receipt })
+                    }
+                }
+                "batch" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": {
+                        "completedSteps": 1,
+                        "totalSteps": 1,
+                        "halted": false,
+                        "finalVerdict": "confirmed",
+                        "receipts": [{
+                            "verdict": "confirmed",
+                            "effect": "done",
+                            "snapshotId": "snap_uds_0001",
+                            "errorCode": null,
+                            "nothingSent": false,
+                            "detail": { "method": "phone.observe" }
+                        }]
+                    }
+                }),
+                "live_input" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": { "effect": "done" }
+                }),
+                "list_displays" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": { "displays": [{ "id": 0, "primary": true }] }
+                }),
+                "set_display_id" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": { "displayId": params["displayId"] }
+                }),
+                "emergency_stop_all" => json!({
+                    "id": id,
+                    "ok": true,
+                    "result": {
+                        "stoppedDevices": 1,
+                        "elapsedMs": 4,
+                        "privacyCurtainActive": true,
+                        "errors": []
+                    }
+                }),
+                _ => json!({
+                    "id": id,
+                    "ok": false,
+                    "error": { "code": "method_not_found", "message": "unknown method" }
+                }),
+            };
+
+            let mut out = serde_json::to_vec(&resp).unwrap();
+            out.push(b'\n');
+            let _ = write_half.write_all(&out).await;
+            let _ = write_half.flush().await;
+        }
+    });
+
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+
+    // 1. list_devices & discover_devices (refresh_devices)
+    let devices = adapter.list_devices().await;
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].device_id, "ios-uds-01");
+
+    let discovered = adapter.discover_devices().await;
+    assert_eq!(discovered.devices.len(), 1);
+    assert!(discovered.errors.is_empty());
+
+    // 2. status, list_displays, set_display_id
+    let status = adapter.sidecar_status().await.unwrap();
+    assert_eq!(status["status"], "ready");
+    let displays = adapter.list_displays("ios-uds-01").await.unwrap();
+    assert_eq!(displays["displays"][0]["id"], 0);
+    let set_disp = adapter.set_display_id("ios-uds-01", 0).await.unwrap();
+    assert_eq!(set_disp["displayId"], 0);
+
+    // 3. Fail-closed act without controlEpoch propagates Refused + nothing_sent = true
+    let refused = adapter
+        .act(
+            CommandTarget::new("ios-uds-01"),
+            PhoneCommand::Button {
+                button: "home".to_owned(),
+            },
+        )
+        .await;
+    assert_eq!(refused.verdict, CommandVerdict::Refused);
+    assert_eq!(refused.effect, ActionEffect::NotSent);
+    assert!(refused.nothing_sent);
+    assert_eq!(refused.error_code.as_deref(), Some("control_locked"));
+
+    // 4. claim_control -> observe -> act -> batch -> live_input -> revoke_control
+    let lease = adapter
+        .claim_control("ios-uds-01", "uds-test-op")
+        .await
+        .unwrap();
+    assert_eq!(lease.control_epoch, 2);
+
+    let obs = adapter
+        .observe(CommandTarget::with_epoch("ios-uds-01", lease.control_epoch))
+        .await;
+    assert_eq!(obs.verdict, CommandVerdict::Confirmed);
+    assert_eq!(
+        obs.snapshot_id.as_ref().map(SnapshotId::as_str),
+        Some("snap_uds_0001")
+    );
+
+    let acted = adapter
+        .act(
+            CommandTarget::with_epoch("ios-uds-01", lease.control_epoch),
+            PhoneCommand::Button {
+                button: "home".to_owned(),
+            },
+        )
+        .await;
+    assert_eq!(acted.verdict, CommandVerdict::Confirmed);
+
+    let batched = adapter
+        .act_batch(
+            CommandTarget::with_epoch("ios-uds-01", lease.control_epoch),
+            BatchActionRequest::new(vec![PhoneCommand::Observe]),
+        )
+        .await;
+    assert_eq!(batched.final_verdict, CommandVerdict::Confirmed);
+    assert_eq!(batched.completed_steps, 1);
+
+    let eff = adapter
+        .send_live_input(
+            "ios-uds-01",
+            lease.control_epoch,
+            LiveInputEvent::TouchCancel { contact_id: 0 },
+        )
+        .await
+        .unwrap();
+    assert_eq!(eff, ActionEffect::Done);
+
+    let revoked_epoch = adapter.revoke_control("ios-uds-01").await.unwrap();
+    assert!(revoked_epoch > lease.control_epoch);
+
+    // 5. emergency_stop_all activates global curtain and reports sidecar stopped count
+    let estop = adapter.emergency_stop_all().await;
+    assert_eq!(estop.stopped_devices, 1);
+    assert!(estop.privacy_curtain_active);
+    assert!(adapter.privacy_curtain().is_global_curtain());
+
+    // 6. Symlink socket path MUST be refused fail-closed.
+    let sym_sock = dir.path().join("symlink.sock");
+    std::os::unix::fs::symlink(&sock_path, &sym_sock).unwrap();
+    let sym_adapter = Goat2PhoneAdapter::with_sidecar_socket(&sym_sock);
+    let sym_err = sym_adapter.sidecar_status().await.unwrap_err();
+    assert!(matches!(sym_err, PhoneError::ControlLocked(_)));
+
+    let methods = seen_methods.lock().unwrap().clone();
+    for expected in [
+        "list_devices",
+        "refresh_devices",
+        "status",
+        "list_displays",
+        "set_display_id",
+        "claim_control",
+        "observe",
+        "act",
+        "batch",
+        "live_input",
+        "revoke_control",
+        "emergency_stop_all",
+    ] {
+        assert!(
+            methods.iter().any(|m| m == expected),
+            "expected UDS method '{expected}' to be sent, got {methods:?}"
+        );
+    }
+
+    server_task.abort();
+}

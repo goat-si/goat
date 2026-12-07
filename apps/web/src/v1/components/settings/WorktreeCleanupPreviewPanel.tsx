@@ -13,6 +13,7 @@ import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { SettingsGroup } from "./SettingsGroup";
 import { SettingsRow } from "./settingsLayout";
+import { useWebT } from "~/seam/goat2/settings/webI18n";
 
 export function WorktreeCleanupPreviewPanel({
   environmentId,
@@ -29,6 +30,11 @@ export function WorktreeCleanupPreviewPanel({
   const canUpdate = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
   const respond = useAtomCommand(serverEnvironment.respondWorktreeCleanupPreview);
   const update = useAtomCommand(serverEnvironment.updateSettings);
+  // GOAT 2: the host answers a confirm when the whole run is done; until then the run shows here and cannot start twice.
+  const webT = useWebT();
+  const running = useAtomValue(
+    serverEnvironment.worktreeCleanupConfirming({ environmentId, input: { previewId: preview.id } }),
+  );
   return (
     <SettingsGroup>
       <SettingsRow
@@ -43,16 +49,19 @@ export function WorktreeCleanupPreviewPanel({
             {gt(
               "A snapshot of any uncommitted changes is saved first, and you can restore a worktree from its thread.",
             )}{" "}
-            {preview.activatesAt
-              ? gt("Cleanup starts {time}.", { time: relativeStart(preview.activatesAt, locale) })
-              : gt("Cleanup starts when you confirm.")}
+            {running
+              ? webT("settings.storage.cleanupRunningDetail")
+              : preview.activatesAt
+                ? gt("Cleanup starts {time}.", { time: relativeStart(preview.activatesAt, locale) })
+                : gt("Cleanup starts when you confirm.")}
           </span>
         }
         control={
           <div className="flex gap-2">
             <Button
               size="sm"
-              disabled={!canRespond}
+              disabled={!canRespond || running}
+              aria-busy={running || undefined}
               onClick={() =>
                 void respond({
                   environmentId,
@@ -60,7 +69,7 @@ export function WorktreeCleanupPreviewPanel({
                 }).then(showFailure(gt("Could not start worktree cleanup")))
               }
             >
-              {gt("Clean up now")}
+              {running ? webT("settings.storage.cleanupRunning") : gt("Clean up now")}
             </Button>
             <Button
               size="sm"

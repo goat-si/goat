@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { goat2InboxFeed, inboxCardRows, inboxDockRequests } from "./feed.ts";
+import {
+  goat2InboxFeed,
+  hostInboxItemForDecision,
+  hostInboxItemForPending,
+  inboxCardRows,
+  inboxDockRequests,
+  inboxPendingRequestsForThread,
+} from "./feed.ts";
 import type { Goat2InboxSource } from "./source.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
 
@@ -356,5 +363,65 @@ describe("GOAT 2 inbox feed", () => {
       routedTo: "person",
     });
     expect(inboxCardRows(source)).toEqual([]);
+  });
+
+  it("preserves decision options, recommended badge, and context when projecting pending decision items from SubscribeInbox", () => {
+    const decisionPending = {
+      id: "pending:t-arch:req-dec-1",
+      source: "pending_request",
+      kind: "decision",
+      counted: true,
+      dock: { threadId: "t-arch", requestId: "req-dec-1" },
+      from: { threadId: "t-arch", threadTitle: "Archive Strategy" },
+      title: "Select archive storage backend",
+      context: "Choose where GOAT 2 server archives are stored.",
+      options: [
+        { id: "opt-a", label: "Option A", consequence: "Local SQLite with WAL snapshots" },
+        { id: "opt-b", label: "Option B", consequence: "Object storage with cold tier" },
+      ],
+      recommended: "opt-a",
+      expiresAt: null,
+      status: "open",
+      answer: null,
+      answeredBy: null,
+      createdAt: "2026-12-06T03:00:00Z",
+      updatedAt: "2026-12-06T03:00:00Z",
+      humanRequired: true,
+      routedTo: "person",
+      pending: {
+        threadId: "t-arch",
+        requestId: "req-dec-1",
+        questions: [],
+      },
+    };
+    const durableDecision = {
+      ...decisionPending,
+      id: "decision:t-dur:req-dur-1",
+      source: "decision",
+      dock: { threadId: "t-dur", requestId: "req-dur-1" },
+      from: { threadId: "t-dur", threadTitle: "Durable Decision" },
+      pending: undefined,
+    };
+    const source = {
+      connected: true,
+      waiting: [],
+      cards: {},
+      threads: {},
+      inbox: { loaded: true, items: [decisionPending, durableDecision], unavailable: null },
+    } as unknown as Goat2InboxSource;
+
+    const pending = inboxPendingRequestsForThread(source, "t-arch");
+    expect(pending?.userInputs).toHaveLength(1);
+    const q = pending?.userInputs[0]?.questions[0];
+    expect(q?.id).toBe("decision");
+    expect(q?.allowCustomAnswer).toBe(true);
+    expect(q?.question).toContain("Select archive storage backend");
+    expect(q?.question).toContain("Choose where GOAT 2 server archives are stored.");
+    expect(q?.options.map((o) => o.value)).toEqual(["opt-a", "opt-b"]);
+    expect(q?.options[0]?.description).toContain("Recommended");
+    expect(q?.options[1]?.description).toBe("Object storage with cold tier");
+
+    expect(hostInboxItemForPending(source, "t-arch", "req-dec-1")?.id).toBe("pending:t-arch:req-dec-1");
+    expect(hostInboxItemForDecision(source, "decision:t-dur:req-dur-1")?.dock?.requestId).toBe("req-dur-1");
   });
 });

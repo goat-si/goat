@@ -7,6 +7,7 @@ pub mod build_info;
 pub mod heap;
 pub mod http_guard;
 pub mod keep_awake;
+pub mod lan_switch;
 pub mod net;
 #[cfg(windows)]
 pub mod owner_acl;

@@ -282,7 +282,7 @@ function isLiveHtmlPreNode(node: LiveHtmlHastNode): boolean {
   const code = node.children?.find((child) => child.type === "element" && child.tagName === "code");
   const className = code?.properties?.className;
   const classes = Array.isArray(className) ? className : typeof className === "string" ? [className] : [];
-  return classes.some((cls) => typeof cls === "string" && extractFenceLanguage(cls) === "live-html");
+  return classes.some((cls) => typeof cls === "string" && extractFenceLanguage(cls).toLowerCase() === "live-html");
 }
 
 // GOAT 2: a live-html visual's id keys its height slot in the shared WidgetViewportLru. Timeline rows key it by their
@@ -1519,6 +1519,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
     } = use(ChatMarkdownRendererContext);
     const text = use(ChatMarkdownTextContext);
     const blockIndex = use(ChatMarkdownBlockIndexContext);
+    const visualScopeFromContext = use(ChatMarkdownVisualScopeContext);
     const codeBlock = extractCodeBlock(children);
     if (!codeBlock) {
       return <pre {...props}>{children}</pre>;
@@ -1556,7 +1557,8 @@ const CHAT_MARKDOWN_COMPONENTS = {
         </Suspense>
       </RenderErrorBoundary>
     );
-    if (language === "chart-json" && !inline) {
+    const languageLower = language.toLowerCase();
+    if (languageLower === "chart-json" && !inline) {
       const isFinal = !isStreaming || isClosedCodeFence(node, text, codeBlock.code);
       return (
         <RenderErrorBoundary resetKeys={[codeBlock.code, isFinal]} fallback={highlightedCode}>
@@ -1569,13 +1571,13 @@ const CHAT_MARKDOWN_COMPONENTS = {
         </RenderErrorBoundary>
       );
     }
-    if (language === "live-html" && !inline) {
+    if (languageLower === "live-html" && !inline) {
       const { mode, title, compact } = parseLiveHtmlFenceMeta(fenceMeta);
       const isFinal = !isStreaming || isClosedCodeFence(node, text, codeBlock.code);
       const offset = node?.position?.start.offset ?? 0;
       const parsedOrdinal = node?.properties?.["data-live-html-ordinal"];
       const visualOrdinal = typeof parsedOrdinal === "string" ? parsedOrdinal : String(offset);
-      const visualScope = streamingId === undefined ? use(ChatMarkdownVisualScopeContext) : undefined;
+      const visualScope = streamingId === undefined ? visualScopeFromContext : undefined;
       const visualId =
         streamingId !== undefined
           ? `live-html:${streamingId}:${blockIndex}:${offset}`

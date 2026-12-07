@@ -19,8 +19,14 @@ import { clearPalettePortStateForTests, installPalettePort } from "../palette/pa
 import {
   clearThreadSidebarScope,
   clearThreadSidebarSearch,
+  resolveNewChatShortcutLabel,
   ThreadSidebarHeader,
 } from "./ThreadSidebarHeader.tsx";
+import {
+  __resetKeybindingsForTests,
+  getResolvedKeybindings,
+  upsertLocalKeybindingRule,
+} from "../keybindingsStore.ts";
 import { ThreadSidebarList } from "./ThreadSidebarList.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -904,6 +910,80 @@ describe("DECISIONS 2143e084920: ThreadSidebarHeader + ThreadSidebarList inline 
       expect(useThreadFindStore.getState().start).toEqual({ entryId: "msg-peer-42", occurrence: 0 });
     } finally {
       vi.useRealTimers();
+    }
+  });
+});
+
+describe("ThreadSidebarHeader + New chat shortcut badge (chat.new)", () => {
+  afterEach(() => {
+    __resetKeybindingsForTests();
+  });
+
+  it("displays ⌘N (not ⇧⌘O) by default on macOS and Ctrl+N on non-Mac, while honoring custom overrides", () => {
+    __resetKeybindingsForTests();
+    const originalPlatform = Object.getOwnPropertyDescriptor(navigator, "platform");
+    Object.defineProperty(navigator, "platform", { value: "MacIntel", configurable: true });
+    try {
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      act(() => {
+        root.render(
+          createElement(
+            V1I18n,
+            null,
+            createElement(ThreadSidebarHeader, {
+              projects: [],
+              onNewThread: () => {},
+              onOpenThread: () => {},
+            }),
+          ),
+        );
+      });
+      cleanup = () => {
+        act(() => root.unmount());
+        container.remove();
+      };
+
+      const badge = () => container.querySelector<HTMLElement>("[data-sidebar-new-chat] kbd")?.textContent ?? null;
+      // Default multi-binding (mod+n + legacy mod+shift+o) shows ⌘N, never ⇧⌘O.
+      expect(badge()).toBe("⌘N");
+      expect(badge()).not.toBe("⇧⌘O");
+
+      // Non-Mac platforms show Ctrl+N for the same default config.
+      expect(resolveNewChatShortcutLabel(getResolvedKeybindings(), "Win32")).toBe("Ctrl+N");
+
+      // Custom override replacing mod+n updates the badge immediately to the user's binding.
+      act(() => {
+        const res = upsertLocalKeybindingRule({
+          command: "chat.new",
+          key: "mod+alt+n",
+          when: "!terminalFocus",
+          replace: { command: "chat.new", key: "mod+n", when: "!terminalFocus" },
+        });
+        expect(res.ok).toBe(true);
+      });
+      expect(badge()).toBe("⌥⌘N");
+
+      // Resetting back to defaults restores ⌘N; shadowing mod+n with another command falls back to ⇧⌘O.
+      act(() => {
+        __resetKeybindingsForTests();
+      });
+      expect(badge()).toBe("⌘N");
+
+      act(() => {
+        const shadow = upsertLocalKeybindingRule({
+          command: "sidebar.toggle",
+          key: "mod+n",
+          replace: { command: "sidebar.toggle", key: "mod+b" },
+        });
+        expect(shadow.ok).toBe(true);
+      });
+      expect(badge()).toBe("⇧⌘O");
+    } finally {
+      if (originalPlatform) {
+        Object.defineProperty(navigator, "platform", originalPlatform);
+      }
     }
   });
 });

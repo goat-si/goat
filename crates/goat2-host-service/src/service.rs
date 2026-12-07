@@ -12,6 +12,7 @@ pub mod fleet_updater;
 pub mod launchd;
 pub mod opencodex_child_sync;
 pub mod runtime_install;
+pub mod runtime_install_windows;
 #[cfg(unix)]
 pub mod stable_install;
 pub mod systemd;

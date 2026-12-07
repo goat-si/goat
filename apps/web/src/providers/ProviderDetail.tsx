@@ -12,7 +12,7 @@ import { Button, Chevron, DotMark, ErrorLine, FAINT, INK, LinkButton, Logo, MUTE
 import { CodeModeSection } from "./CodeModeSection.tsx";
 import { GrokAuthSection } from "./GrokAuthSection.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
-import { getWebLocale, useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
+import { getWebLocale, useWebLocale, useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 import { safeHttpUrl } from "../lib/safeHttpUrl.ts";
 
 const INSTALLING = new Set(["downloading", "extracting", "verifying"]);
@@ -39,6 +39,7 @@ const wireInstance = (e: ServerProviderEntry, patch: Partial<{ enabled: boolean;
 
 export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted, onSelect }: DetailProps) {
   const tr = useWebT();
+  const locale = useWebLocale();
   const call = useProviderCall();
   const entries = useProviderEntries() ?? [];
   const act = useAction();
@@ -81,17 +82,17 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
   const cancelInstall = () => act.run("install-cancel", () => call("providerInstall.cancel", { instanceId: e.instanceId, operationId: e.install?.operationId ?? "" }));
 
   return (
-    <div data-provider-detail={e.instanceId} style={{ display: "flex", flexDirection: "column", maxWidth: 720, paddingBlock: 28, paddingInline: 32, width: "100%", boxSizing: "border-box" }}>
+    <div data-provider-detail={e.instanceId} data-settings-ld-pad="" style={{ display: "flex", flexDirection: "column", maxWidth: 720, paddingBlock: 28, paddingInline: 32, width: "100%", boxSizing: "border-box" }}>
       <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 12, paddingBottom: 6 }}>
         <Logo icon={iconOf(e)} tile={36} />
         <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
           <h1 style={{ margin: 0, ...text(18, INK, 600) }}>{t.name}{t.account ? <span style={{ color: FAINT }}> · {t.account}</span> : null}</h1>
           <div style={{ alignItems: "center", display: "flex", gap: 6 }}>
             <DotMark dot={state.dot} />
-            <span data-provider-state="" style={text(12, MUTED)}>{headerLine(e, now)}</span>
+            <span data-provider-state="" style={text(12, MUTED)}>{headerLine(e, now, locale)}</span>
           </div>
         </div>
-        <div style={{ alignItems: "center", display: "flex", flexShrink: 0, gap: 8 }}>
+        <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8 }}>
           <span style={text(12, MUTED)}>{e.enabled ? tr("providers.detail.on") : tr("providers.state.off")}</span>
           <Toggle on={e.enabled} label={tr("providers.detail.toggleAria", { name: t.name })} disabled={act.busy === "toggle" || removing} onChange={(on) => void setEnabled(on)} />
           <Button actionId="check" disabled={act.busy !== null} onClick={() => void refresh()}>
@@ -388,7 +389,7 @@ function AccountSection({ e, onAddAccount }: { e: ServerProviderEntry; onAddAcco
       {body}
       <ErrorLine error={act.error} />
       {onAddAccount ? (
-        <div style={{ alignItems: "center", display: "flex", gap: 8, paddingTop: 4 }}>
+        <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8, paddingTop: 4 }}>
           {SEPARATE_ACCOUNT_DRIVERS.has(e.driver) ? (
             <>
               <LinkButton onClick={onAddAccount}><Plus /><span style={text(13, INK, 500)}>{tr("providers.auth.addAccount")}</span></LinkButton>

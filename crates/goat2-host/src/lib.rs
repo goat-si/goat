@@ -43,6 +43,7 @@ pub mod logging;
 pub mod mcp;
 pub use goat2_host_core::mcp_servers;
 pub use goat2_host_core::memory;
+pub mod pen_lan;
 pub mod pen_links;
 pub mod pen_service;
 pub mod pen_supervisor;

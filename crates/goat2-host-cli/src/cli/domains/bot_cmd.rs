@@ -273,6 +273,7 @@ async fn execute_create(
             default_model_selection: None,
             instructions: Some(text.to_owned()),
             exclude_shared_memory: None,
+            capabilities: None,
             approved_fallbacks: None,
         };
         match client
@@ -470,6 +471,7 @@ async fn execute_update(
         default_model_selection,
         instructions: instructions.map(str::to_owned),
         exclude_shared_memory: None,
+        capabilities: None,
         approved_fallbacks: None,
     };
 

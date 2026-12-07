@@ -15,6 +15,7 @@ use crate::store::{LaneAStore, ThreadStore};
 
 fn created(title: &str, project: Option<&str>) -> ThreadCreated {
     ThreadCreated {
+        capability_ceiling: None,
         kind: ThreadKind::User,
         title: title.into(),
         project_id: project.map(ProjectId::new),

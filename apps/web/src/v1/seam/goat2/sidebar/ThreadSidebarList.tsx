@@ -801,19 +801,10 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         isUnread: (key) => cardByKey.get(key)?.unread === true,
       })
     : null;
-  return (
-    <InThreadSidebar value={true}>
-    <DndContext
-      sensors={dndSensors}
-      collisionDetection={pinnedCollision}
-      modifiers={DND_MODIFIERS}
-      autoScroll={SidebarPointerSensor.autoScrollOptions}
-      onDragStart={(event) => setDraggingPinKey(String(event.active.id))}
-      onDragCancel={() => setDraggingPinKey(null)}
-      onDragEnd={handlePinnedDragEnd}
-    >
-      {unreadRules ? <style data-goat2-unread-rows="">{unreadRules}</style> : null}
-      {isSearching ? (
+  const usesOwnScroller = isSearching
+    ? searchResults.length >= SIDEBAR_VIRTUALIZE_THRESHOLD
+    : !archivedOnly && !isGroupedNonActivity && virtualModel !== null;
+  const listContent = isSearching ? (
         <SidebarSearchResults
           searchResults={searchResults}
           keyOf={keyOf}
@@ -959,6 +950,28 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         </ul>
         )}
       </SortableContext>
+      );
+  return (
+    <InThreadSidebar value={true}>
+    <DndContext
+      sensors={dndSensors}
+      collisionDetection={pinnedCollision}
+      modifiers={DND_MODIFIERS}
+      autoScroll={SidebarPointerSensor.autoScrollOptions}
+      onDragStart={(event) => setDraggingPinKey(String(event.active.id))}
+      onDragCancel={() => setDraggingPinKey(null)}
+      onDragEnd={handlePinnedDragEnd}
+    >
+      {unreadRules ? <style data-goat2-unread-rows="">{unreadRules}</style> : null}
+      {usesOwnScroller ? (
+        listContent
+      ) : (
+        <div
+          data-thread-sidebar-scroll=""
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto"
+        >
+          {listContent}
+        </div>
       )}
     </DndContext>
     {isSearching || isGroupedNonActivity || archivedOnly ? <SidebarThreadUndoNotice className="mx-0.5 mt-1 shrink-0 bg-sidebar surface-grain" /> : null}

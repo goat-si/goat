@@ -75,6 +75,19 @@ struct HumanInputTests {
     check("Esc without an active session does not stop", !EscapeTap.shouldStop(type: .keyDown, keyCode: 53, userData: 0, active: false))
     check("Esc key up does not stop", !EscapeTap.shouldStop(type: .keyUp, keyCode: 53, userData: 0, active: true))
 
+    // A listen-only tap makes macOS ask for Input Monitoring even when it watches only the pointer
+    // (measured on macOS 27, docs/design/macos-first-run-update.md finding 6); polling never asks.
+    check(
+      "without Input Monitoring no event tap is made",
+      InputListening.plan(listenAccess: false) == InputListening(tap: false))
+    check(
+      "with Input Monitoring the tap watches the pointer and Esc",
+      InputListening.plan(listenAccess: true) == InputListening(tap: true))
+    check(
+      "without a tap both kinds are polled, so a person's input still pauses the agent",
+      InputListening.polled(tapped: false) == ["keyboard", "pointer"])
+    check("with a tap only the keyboard is polled", InputListening.polled(tapped: true) == ["keyboard"])
+
     exit(failures == 0 ? 0 : 1)
   }
 }

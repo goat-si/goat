@@ -1,7 +1,7 @@
 # lane F: v1 message markdown (owner 2026-11-29: Part 1 requirement). Assistant answers render with v1's ChatMarkdown.
 # GOAT 2 adaptation (Part 12 Visualize): render streaming ```live-html fences via LiveVisualFrame and ```chart-json fences via ChartJsonCard inside RenderErrorBoundary
 # GOAT 2 adaptation (2026-12-06): a live-html visual without a streamingId is keyed by its document's visual scope (visualScopeKey prop or ChatMarkdownVisualScopeContext) and fence ordinal, so two previews keep separate WidgetViewportLru height slots and edits keep the frame mounted
-adapted:apps/web/src/components/ChatMarkdown.tsx fd012e8c754524e5403548654c5a14a039bce404d52c8556c67089f62f446591
+adapted:apps/web/src/components/ChatMarkdown.tsx 797bc75341e3ffe235bc2f467d35abc168d2fbcb76299fcd4f6dd420c9b01d47
 apps/web/src/components/chat/markdownRenderer.ts
 apps/web/src/components/chat/markdownStreamBlocks.ts
 # GOAT 2 adaptation (Perf #10): cap Shiki syntax-highlight LRU cache at 16 MB instead of 50 MB

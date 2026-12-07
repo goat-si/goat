@@ -17,6 +17,7 @@ pub mod skills;
 pub mod text_generation;
 pub mod usage;
 pub mod util;
+pub mod windows_program;
 
 pub use capabilities::claude_capabilities;
 pub use engine::{

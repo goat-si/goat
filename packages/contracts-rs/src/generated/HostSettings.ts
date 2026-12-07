@@ -107,6 +107,12 @@ autoResumeLimitedThreads: boolean,
  */
 keepAwakeWhileAgentsWork: boolean,
 /**
+ * Connections on this network (docs/design/pen-lan-off.md, owner decision 2026-12-07): Pen's direct LAN listener
+ * and LAN discovery. Absent until the first start after the update decides it once from Pen's advice (rule 5);
+ * a person's setting from then on, changed only by the local UI's `update_settings`. Never on on Windows.
+ */
+lanConnections?: boolean,
+/**
  * Provider CLIs and OpenCodex update on their own while this machine is idle (S2; GOAT 1
  * updated runtimes for a person through `automaticServerUpdates`, settings.ts:1219, default
  * on). An OpenCodex Child follows its Home's switch. Default true, so a settings.json written

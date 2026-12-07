@@ -14,7 +14,12 @@
 // project pre-selected. The scope persists in localStorage across reloads.
 import { useRef, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { Project as WireProject } from "@goat2/contracts-rs";
-import { EnvironmentId, ThreadId } from "@goat/contracts";
+import {
+  EnvironmentId,
+  ThreadId,
+  type KeybindingShortcut,
+  type ResolvedKeybindingsConfig,
+} from "@goat/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import { useOptionalHostClient } from "../../../../host/HostProvider";
 import { threadKeyParts } from "../../../../host/threadIdentity.ts";
@@ -27,7 +32,7 @@ import type { SidebarRouteReveal } from "../../../components/sidebar/routeReveal
 import { SidebarProvider } from "../../../components/ui/sidebar";
 import { SidebarMenuButton } from "../../../components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
-import { shortcutLabelForCommand } from "../../../keybindings";
+import { effectiveShortcutsForCommand, formatShortcutLabel } from "../../../keybindings";
 import { selectProjectGroupingSettings } from "../../../logicalProject";
 import { useClientSettings } from "../../hooks/useSettings";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
@@ -185,6 +190,50 @@ export function hydrateThreadSidebarScopeFromStorage(): ReadonlyArray<string> {
 /** v1 writes a widened scope back (Sidebar.tsx:944-955). */
 export function clearThreadSidebarScope() { setThreadSidebarScopeKeys([]); }
 export const activeResultIndex = (s: SidebarSearchState) => Math.max(0, s.highlight === null ? 0 : s.results.indexOf(s.highlight));
+function isModNShortcut(shortcut: KeybindingShortcut): boolean {
+  return (
+    shortcut.key === "n" &&
+    shortcut.modKey &&
+    !shortcut.metaKey &&
+    !shortcut.ctrlKey &&
+    !shortcut.altKey &&
+    !shortcut.shiftKey
+  );
+}
+
+function isLegacyNewChatAlias(shortcut: KeybindingShortcut): boolean {
+  return (
+    shortcut.key === "o" &&
+    shortcut.modKey &&
+    shortcut.shiftKey &&
+    !shortcut.metaKey &&
+    !shortcut.ctrlKey &&
+    !shortcut.altKey
+  );
+}
+
+/**
+ * Resolves the displayed shortcut badge for `+ New chat` (`chat.new`).
+ *
+ * `DEFAULT_KEYBINDINGS` binds both `mod+n` and legacy alias `mod+shift+o` to `chat.new`.
+ * Because `effectiveShortcutsForCommand` walks backwards, `mod+shift+o` (`⇧⌘O`) lands
+ * first by default. When `mod+shift+o` is first while `mod+n` is still actively bound to
+ * `chat.new`, prefer `mod+n` (`⌘N` / `Ctrl+N`) while still honoring custom overrides.
+ */
+export function resolveNewChatShortcutLabel(
+  keybindings: ResolvedKeybindingsConfig,
+  platform = typeof navigator !== "undefined" ? navigator.platform : "",
+): string | null {
+  const effective = effectiveShortcutsForCommand(keybindings, "chat.new", { platform });
+  const primary = effective[0];
+  if (!primary) return null;
+  if (isLegacyNewChatAlias(primary)) {
+    const modN = effective.find(isModNShortcut);
+    if (modN) return formatShortcutLabel(modN, platform);
+  }
+  return formatShortcutLabel(primary, platform);
+}
+
 /** v1 SidebarRouteReveal: only a route change may widen the chosen scope to list the open thread. */
 export const threadSidebarRouteReveal: SidebarRouteReveal = { observedKey: null, pendingKey: null };
 
@@ -226,7 +275,7 @@ export function ThreadSidebarHeader(props: {
     sortOrder: projectSortOrder,
   });
   const scoped = groups.filter((g) => search.scopeKeys.includes(g.projectKey));
-  const newThreadShortcutLabel = shortcutLabelForCommand(keybindings, "chat.new");
+  const newThreadShortcutLabel = resolveNewChatShortcutLabel(keybindings);
   const isSearching = search.query.trim().length > 0;
   const active = activeResultIndex(search);
   const unavailable = props.projectsUnavailable ?? null;

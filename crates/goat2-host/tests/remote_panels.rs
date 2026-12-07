@@ -1553,6 +1553,7 @@ async fn remote_preparing_worktree_refuses_writes_git_and_terminal() {
         .create(
             &preparing_tid,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "Preparing worktree".into(),
                 project_id: None,
@@ -1916,6 +1917,7 @@ async fn workspaceless_bot_thread_refuses_remote_read_terminal_and_git() {
         .create(
             &bot_tid,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::Bot,
                 title: "bot without workspace".into(),
                 project_id: None,
@@ -3618,6 +3620,7 @@ async fn remote_watch_thread_pull_request_forwards_to_owner() {
         pr_driver: None,
         text_generator: None,
         credential_source: None,
+        cli_credentials: None,
         poll: ForgePollCadence {
             open_interval: Duration::from_secs(600),
             checks_pending_interval: Duration::from_secs(600),

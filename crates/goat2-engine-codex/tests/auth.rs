@@ -1344,3 +1344,91 @@ async fn ensure_fresh_account_refreshes_proactively_before_expiry_and_falls_back
         .unwrap_err();
     assert!(err.to_string().contains("renew"), "{err}");
 }
+
+/// The probe handshake plus a ChatGPT sign-in Codex reads back (the PC1 shape, 2026-12-07).
+#[cfg(unix)]
+fn probe_chatgpt_ready() -> Vec<Entry> {
+    let mut e = probe_api_key_ready();
+    for entry in &mut e {
+        if let Entry::EmitInbound { frame, .. } = entry
+            && frame["id"] == json!(2)
+        {
+            frame["result"] = json!({"account": {"type": "chatgpt", "email": "person@example.com",
+                "planType": "pro"}, "requiresOpenaiAuth": true});
+        }
+        // No config: the probe reads no rate limits (they need a native OpenAI config).
+        if let Entry::EmitInbound { frame, .. } = entry
+            && frame["id"] == json!(3)
+        {
+            *frame = json!({"id": 3, "error": {"code": -32603, "message": "no config"}});
+        }
+    }
+    e
+}
+
+/// Codex refreshing a ChatGPT sign-in on `account/read {refreshToken: true}`, with `reply`.
+#[cfg(unix)]
+fn refresh_answers(reply: Value) -> Vec<Entry> {
+    let mut reply = reply;
+    reply["id"] = json!(2);
+    session(vec![
+        expect(json!({"id": 2, "method": "account/read", "params": {"refreshToken": true}})),
+        emit(reply),
+    ])
+}
+
+/// PC1 2026-12-07: one refused turn marked a signed-in ChatGPT Codex as not signed in, and every
+/// probe kept saying so until a later turn completed. A probe that reads a ChatGPT sign-in now
+/// confirms it by asking Codex to refresh it; a confirmed refresh clears the mark.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refused_turn_on_a_chatgpt_sign_in_clears_once_the_probe_confirms_the_sign_in() {
+    use goat2_contracts::{ServerProviderAuthStatus, ServerProviderState};
+    let (_multi, options) = Multi::new(
+        "refused-chatgpt",
+        vec![
+            session_with_refused_key(None),
+            probe_chatgpt_ready(),
+            refresh_answers(json!({"result": {"account": {"type": "chatgpt",
+                "email": "person@example.com", "planType": "pro"}, "requiresOpenaiAuth": true}})),
+            probe_chatgpt_ready(),
+        ],
+    );
+    let f = CodexEngineFactory::new(options);
+    let mut h = start_turn_on(&f).await;
+    until_finished(&mut h).await;
+    h.session.shutdown().await;
+
+    let target = default_target();
+    let p = f.probe_instance(&target).await.unwrap();
+    assert_eq!(p.status, ServerProviderState::Ready, "{:?}", p.message);
+    assert_eq!(p.auth.status, ServerProviderAuthStatus::Authenticated);
+    assert_eq!(p.auth.auth_type.as_deref(), Some("chatgpt"));
+    // The mark is gone: the next probe asks Codex for no refresh (its transcript has none).
+    let p = f.probe_instance(&target).await.unwrap();
+    assert_eq!(p.status, ServerProviderState::Ready, "{:?}", p.message);
+}
+
+/// A refresh Codex refuses keeps the sign-in rejected.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refused_turn_on_a_chatgpt_sign_in_stays_rejected_when_the_refresh_fails() {
+    use goat2_contracts::{ServerProviderAuthStatus, ServerProviderState};
+    let (_multi, options) = Multi::new(
+        "refused-chatgpt-refresh-fails",
+        vec![
+            session_with_refused_key(None),
+            probe_chatgpt_ready(),
+            refresh_answers(json!({"error": {"code": 401, "message": "invalid_grant"}})),
+        ],
+    );
+    let f = CodexEngineFactory::new(options);
+    let mut h = start_turn_on(&f).await;
+    until_finished(&mut h).await;
+    h.session.shutdown().await;
+
+    let p = f.probe_instance(&default_target()).await.unwrap();
+    assert_eq!(p.status, ServerProviderState::Error, "{:?}", p.message);
+    assert_eq!(p.auth.status, ServerProviderAuthStatus::Unauthenticated);
+    assert_eq!(p.auth.label.as_deref(), Some("Sign-in rejected"));
+}

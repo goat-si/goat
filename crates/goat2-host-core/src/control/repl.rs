@@ -693,6 +693,7 @@ mod tests {
                 ThreadCreated {
                     kind,
                     title: format!("test-{id}"),
+                    capability_ceiling: None,
                     project_id: None,
                     bot_id: None,
                     parent: None,

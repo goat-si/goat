@@ -19,6 +19,7 @@ fn fork_read_source_lines_pages_real_store_in_order() {
         .create(
             &id,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: card.title,
                 project_id: None,
@@ -70,6 +71,7 @@ fn fork_reused_session_resolves_effective_ref_from_real_store() {
         .create(
             &id,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: template.title.clone(),
                 project_id: None,

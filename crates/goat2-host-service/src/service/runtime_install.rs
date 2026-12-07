@@ -55,14 +55,14 @@ pub fn runtime_for_driver(driver: &str) -> Option<&'static str> {
     }
 }
 
-fn program_of(runtime: &str) -> Option<&'static str> {
+pub(crate) fn program_of(runtime: &str) -> Option<&'static str> {
     RUNTIME_PROGRAMS
         .iter()
         .find(|(r, _)| *r == runtime)
         .map(|(_, p)| *p)
 }
 
-fn npm_package(runtime: &str) -> Option<&'static str> {
+pub(crate) fn npm_package(runtime: &str) -> Option<&'static str> {
     match runtime {
         "codex" => Some("@openai/codex"),
         "claude" => Some("@anthropic-ai/claude-code"),
@@ -89,6 +89,12 @@ fn plain_field(value: &str) -> bool {
     !value.is_empty() && !value.chars().any(char::is_control)
 }
 
+/// An absolute path as a record keeps it: POSIX, or Windows (a Windows host records its
+/// provider binaries as `C:\...`).
+fn absolute_field(value: &str) -> bool {
+    value.starts_with('/') || super::runtime_install_windows::is_windows_absolute(value)
+}
+
 /// The record's text; refuses a value a line format cannot hold.
 pub fn render_record(record: &RuntimeLocations) -> Result<String, String> {
     if !plain_field(&record.login_path) {
@@ -96,7 +102,7 @@ pub fn render_record(record: &RuntimeLocations) -> Result<String, String> {
     }
     let mut out = format!("{RECORD_HEADER}\nPATH\t{}\n", record.login_path);
     for (runtime, path) in &record.binaries {
-        if program_of(runtime).is_none() || !plain_field(path) || !path.starts_with('/') {
+        if program_of(runtime).is_none() || !plain_field(path) || !absolute_field(path) {
             continue;
         }
         out.push_str(&format!("BIN\t{runtime}\t{path}\n"));
@@ -116,7 +122,7 @@ pub fn parse_record(text: &str) -> Option<RuntimeLocations> {
                 record.login_path = path.to_owned();
             }
             (Some("BIN"), Some(runtime), Some(path))
-                if program_of(runtime).is_some() && plain_field(path) && path.starts_with('/') =>
+                if program_of(runtime).is_some() && plain_field(path) && absolute_field(path) =>
             {
                 record.binaries.push((runtime.to_owned(), path.to_owned()));
             }
@@ -316,6 +322,10 @@ pub struct NpmFacts {
     pub npm_present: bool,
     /// What `<prefix>/bin/npm prefix -g` printed (real path), empty when it did not answer.
     pub reported_prefix: String,
+    /// Windows: the node.exe and npm-cli.js whose `prefix -g` was asked (GOAT starts no
+    /// `npm.cmd`); None on POSIX, where `<prefix>/bin/npm` is the npm.
+    pub node: Option<String>,
+    pub npm_cli: Option<String>,
 }
 
 /// One binary the probe found, with what is known about it.
@@ -330,6 +340,8 @@ pub struct Candidate {
     pub npm: Option<NpmFacts>,
     /// The bundled CLI an OpenCodex Desktop shim runs.
     pub desktop_cli: Option<String>,
+    /// Found by the Windows probe (runtime_install_windows), classified by its rules.
+    pub windows: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -384,6 +396,7 @@ pub fn parse_probe(stdout: &str) -> ProbeFacts {
                     version_text: version.trim().to_owned(),
                     npm: None,
                     desktop_cli: None,
+                    windows: false,
                 });
             }
             ["NPM", command, prefix, npm_ok, reported] => {
@@ -396,6 +409,8 @@ pub fn parse_probe(stdout: &str) -> ProbeFacts {
                         prefix: (*prefix).to_owned(),
                         npm_present: *npm_ok == "1",
                         reported_prefix: (*reported).trim().to_owned(),
+                        node: None,
+                        npm_cli: None,
                     });
                 }
             }
@@ -463,6 +478,14 @@ pub enum InstallKind {
     NpmGlobal {
         prefix: String,
         package: &'static str,
+    },
+    /// A global npm package on Windows: updated by running `node` with `npm_cli` (the npm whose
+    /// `prefix -g` is `prefix`), no shell (runtime_install_windows).
+    WindowsNpm {
+        prefix: String,
+        package: &'static str,
+        node: String,
+        npm_cli: String,
     },
     /// The CLI updates itself in place, like GOAT 1's native updaters.
     /// A standalone Codex updates the install its `CODEX_HOME` names, so `codex_home` is the home
@@ -638,6 +661,9 @@ fn npm_kind(name: &str, cand: &Candidate, package: &'static str) -> Option<Insta
 /// The install kind of one candidate binary, decided from its resolved real path.
 #[must_use]
 pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
+    if cand.windows {
+        return super::runtime_install_windows::classify(runtime, cand);
+    }
     let name = program_of(runtime).unwrap_or(runtime);
     if !cand.real.starts_with('/') {
         return InstallKind::Refused(format!(

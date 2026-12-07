@@ -18,6 +18,7 @@ pub(crate) fn created() -> ThreadCreated {
     ))
     .unwrap();
     ThreadCreated {
+        capability_ceiling: None,
         kind: ThreadKind::User,
         bot_work_kind: None,
         title: "long thread".into(),

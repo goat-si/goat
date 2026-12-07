@@ -134,6 +134,40 @@ describe("code join without an account (Part 10 #2b)", () => {
     expect(localStorage.getItem(CODE_JOIN_DISMISSED_KEY)).toBe("1");
   });
 
+  // docs/design/pen-lan-off.md rule 4: with connections on this network off by default the other computer answers only
+  // while its person has Add a machine open, so the gate lists computers that do not answer yet with what to do, says
+  // Windows never takes a code join, and never comes up for a phone.
+  it("lists computers that do not answer yet with what to do, Windows with why not, and rescans", async () => {
+    const fake = newMac("joined");
+    fake.serveTailnetPeers({
+      tailscale: "running",
+      peers: [
+        { name: "mini", address: "100.64.0.21", goat: false, os: "macos" },
+        { name: "pc1", address: "100.64.0.22", goat: false, os: "windows" },
+        { name: "phone", address: "100.64.0.23", goat: false, os: "other" },
+      ],
+    });
+    const container = await mount(fake);
+    expect(container.querySelector("[data-code-join-overlay]")).not.toBeNull();
+    expect(container.querySelector("[data-peer-connect]")).toBeNull();
+    expect(container.querySelector('[data-peer-unreachable="100.64.0.21"]')?.textContent).toContain("Open Add a machine on that computer");
+    expect(container.querySelector('[data-peer-unreachable="100.64.0.22"]')?.textContent).toContain("can't be joined with a code");
+    expect(container.querySelector('[data-peer-unreachable="100.64.0.23"]')).toBeNull();
+    fake.serveTailnetPeers({ tailscale: "running", peers: [{ name: "mini", address: "100.64.0.21", goat: true, os: "macos" }] });
+    click(container, '[data-onboarding-action="rescan"]');
+    await settle();
+    expect(container.querySelector('[data-peer-connect="100.64.0.21"]')).not.toBeNull();
+    expect(container.querySelector("[data-peer-unreachable]")).toBeNull();
+  });
+
+  it("a tailnet with only phones brings nothing up", async () => {
+    const fake = newMac("joined");
+    fake.serveTailnetPeers({ tailscale: "running", peers: [{ name: "phone", address: "100.64.0.23", goat: false, os: "other" }] });
+    const container = await mount(fake);
+    expect(container.querySelector("[data-code-join-overlay]")).toBeNull();
+  });
+
+
   it("the Home shows the waiting machine with its code and allows it", async () => {
     const fake = new FakeHost(demoWorld(), { now: () => NOW });
     fake.serveMachineIdentity({ ...officeMac, machineName: "studio", machines: 1 });

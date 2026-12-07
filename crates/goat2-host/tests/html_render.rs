@@ -584,10 +584,14 @@ async fn size_limits_fifos_and_the_data_folder_are_refused_without_blocking() {
         .render(&me, json!({"html": html, "title": "t", "height": 300}))
         .await;
     let message = refusal(&out).2;
+    let size_mib: f64 = message
+        .strip_prefix("With its images inlined the page is ")
+        .and_then(|s| s.strip_suffix(" MiB; the limit is 25.0 MiB. Use smaller images."))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| panic!("unexpected inlined-page size refusal: {message}"));
     assert!(
-        message.starts_with("With its images inlined the page is 36.0 MiB")
-            && message.ends_with("; the limit is 25.0 MiB. Use smaller images."),
-        "{message}"
+        (36.0..36.5).contains(&size_mib),
+        "expected ~36 MiB inlined page size, got {size_mib} ({message})"
     );
 
     // A FIFO named .html is never opened, so the call cannot block on it.

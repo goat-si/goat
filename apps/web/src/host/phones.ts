@@ -5,6 +5,7 @@
 import type { HostFrame, PhoneCapacity, PhonePairingOutcome, PhoneRow } from "@goat2/contracts-rs";
 import type { HostStatus, HostStatusEvent } from "./hostStatus.ts";
 import type { ClientFrame, CommandResult } from "./wire.ts";
+import { machineNounEn } from "../i18n/machine.ts";
 
 type HostStatusSource = {
   watch(cb: (status: HostStatus | null, event: HostStatusEvent) => void): () => void;
@@ -14,7 +15,9 @@ type HostStatusSource = {
 export const PAIRING_OUTCOME: Readonly<Record<string, string>> = {
   declined: "Declined. The phone was not paired.",
   expired: "The pairing expired before it was answered.",
-  full: "This Mac already has the most devices it can pair. Remove one first.",
+  get full() {
+    return `This ${machineNounEn()} already has the most devices it can pair. Remove one first.`;
+  },
 };
 
 /** What a phone command's refusal says to the person; null when it went through. */

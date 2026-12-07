@@ -26,6 +26,15 @@ test("a catalog missing a key, with an empty value, other placeholders or an ext
   assert.match(compareCatalog("ja", en, null)[0] ?? "", /^no catalog for ja/);
 });
 
+test("a language's grammatical form of the machine word counts as the machine word, nothing else does", () => {
+  const en = { "m.one": "Not found on this {machineNoun}", "m.two": "Run this {machineNoun} on {machine}" };
+  assert.deepEqual(compareCatalog("ko", en, { "m.one": "이 {machineSubj} 없어요", "m.two": "{machine}에서 이 {machineObj} 실행" }), []);
+  assert.deepEqual(compareCatalog("ko", en, { "m.one": "없어요", "m.two": "이 {machineObj} 실행" }), [
+    "placeholders ko m.one: {machineNoun} in en, {} here",
+    "placeholders ko m.two: {machine,machineNoun} in en, {machineNoun} here",
+  ]);
+});
+
 test("runtime locales and referenced keys are read from source", () => {
   assert.deepEqual(
     runtimeLocales('export const SUPPORTED_WEB_LOCALES: readonly WebLocale[] = ["en", "de", "pt-BR"];'),

@@ -283,29 +283,155 @@ fn entry<'a>(rows: &'a [FleetRuntimeUpdateEntry], runtime: &str) -> &'a FleetRun
         .unwrap_or_else(|| panic!("no {runtime} row in {rows:#?}"))
 }
 
-/// This machine on Windows: GOAT cannot tell how runtimes are installed there, so the runtime
-/// check and an update both refuse with that reason and start no command (`runtime_command`).
-/// The fixture tests above need `sh`, symlinks and Unix modes, so they run on Unix only.
-#[cfg(windows)]
+/// This machine on Windows (its rules run here with fake binaries; Windows starts them by
+/// PATHEXT): PC1's npm Codex is checked and updated through the npm that owns its prefix
+/// (node.exe running npm-cli.js, no shell), and Claude Code's native claude.exe updates itself.
+#[cfg(unix)]
 #[tokio::test]
-async fn this_windows_machine_refuses_runtime_checks_and_updates_with_the_reason() {
-    let data = tempfile::tempdir().unwrap();
+async fn this_windows_machine_checks_and_updates_npm_and_native_runtimes_without_a_shell() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let (npm_prefix, nodejs, local_bin, data) = (
+        root.join("AppData/Roaming/npm"),
+        root.join("Program Files/nodejs"),
+        root.join(".local/bin"),
+        root.join("data"),
+    );
+    std::fs::create_dir_all(&data).unwrap();
+    let log = root.join("log");
+    std::fs::write(&log, "").unwrap();
+    let pkg = npm_prefix.join("node_modules/@openai/codex/package.json");
+    std::fs::create_dir_all(pkg.parent().unwrap()).unwrap();
+    std::fs::write(&pkg, r#"{"name":"@openai/codex","version":"0.170.0"}"#).unwrap();
+    // npm's cmd-shim (what PC1's %APPDATA%\npm\codex.cmd runs).
+    std::fs::write(
+        npm_prefix.join("codex.cmd"),
+        "@ECHO off\r\nSETLOCAL\r\n\"%_prog%\" \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(nodejs.join("node_modules/npm/bin")).unwrap();
+    std::fs::write(nodejs.join("node_modules/npm/bin/npm-cli.js"), "").unwrap();
+    exe(
+        &nodejs.join("node.exe"),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"node.exe $*\" >> '{log}'\nshift\ncase \"$1\" in\n  prefix) printf '%s\\n' '{prefix}' ;;\n  install) for a; do spec=$a; done; v=$(printf %s \"$spec\" | sed 's/.*@//'); printf '{{\"name\":\"@openai/codex\",\"version\":\"%s\"}}' \"$v\" > '{pkg}' ;;\nesac\n",
+            log = log.display(),
+            prefix = npm_prefix.display(),
+            pkg = pkg.display(),
+        ),
+    );
+    let claude_version = root.join("claude-version");
+    std::fs::write(&claude_version, "2.1.337").unwrap();
+    exe(
+        &local_bin.join("claude.exe"),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"claude.exe $*\" >> '{log}'\ncase \"$1\" in\n  --version) printf '%s (Claude Code)\\n' \"$(cat '{v}')\" ;;\n  update) printf 2.1.340 > '{v}' ;;\nesac\n",
+            log = log.display(),
+            v = claude_version.display(),
+        ),
+    );
+    // Loopback npm registry: Codex 0.174.0, Claude Code 2.1.340.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]);
+                let path = request.split_whitespace().nth(1).unwrap_or("").to_owned();
+                let body = match path.as_str() {
+                    "/npm/@openai%2fcodex/latest" => r#"{"version":"0.174.0"}"#,
+                    "/npm/@anthropic-ai%2fclaude-code/latest" => r#"{"version":"2.1.340"}"#,
+                    _ => "",
+                };
+                let status = if body.is_empty() {
+                    "404 Not Found"
+                } else {
+                    "200 OK"
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+    // The fakes are sh scripts that use cat and sed.
+    let path = std::env::join_paths([
+        npm_prefix.as_path(),
+        nodejs.as_path(),
+        local_bin.as_path(),
+        Path::new("/bin"),
+        Path::new("/usr/bin"),
+    ])
+    .unwrap();
     let live = LiveFleetBackend::new("This machine", "0.0.0", None, Arc::new(Vec::new))
         .with_ssh_config_path(None)
-        .with_data_dir(Some(data.path().to_path_buf()));
+        .with_npm_registry_base_url(format!("http://{addr}/npm"))
+        .with_data_dir(Some(data))
+        .with_windows_runtimes(path, Some(".COM;.EXE;.BAT;.CMD".into()));
     let target = local();
+    let rows: Vec<_> = live
+        .probe_runtimes(&target)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|snap| build_runtime_entry(&target, snap))
+        .collect();
+    let row = |runtime: &str| {
+        rows.iter()
+            .find(|r| r.runtime == runtime)
+            .unwrap_or_else(|| panic!("no {runtime} row in {rows:#?}"))
+            .clone()
+    };
+    let codex = row("codex");
+    assert_eq!(
+        codex.current_version.as_deref(),
+        Some("0.170.0"),
+        "{codex:?}"
+    );
+    assert_eq!(codex.available_version.as_deref(), Some("0.174.0"));
+    assert!(codex.selectable && codex.update_available, "{codex:?}");
+    let claude = row("claude");
+    assert_eq!(
+        claude.current_version.as_deref(),
+        Some("2.1.337"),
+        "{claude:?}"
+    );
+    assert!(claude.selectable, "{claude:?}");
+
+    let done = live.apply_runtime_update(&target, &codex).await.unwrap();
+    assert_eq!(done.status, FleetApplyItemStatus::Updated);
+    assert_eq!(done.to_version.as_deref(), Some("0.174.0"));
+    let done = live.apply_runtime_update(&target, &claude).await.unwrap();
+    assert_eq!(done.to_version.as_deref(), Some("2.1.340"));
+
+    let runs = std::fs::read_to_string(&log).unwrap();
+    let cli = nodejs.join("node_modules/npm/bin/npm-cli.js");
+    assert!(
+        runs.contains(&format!(
+            "node.exe {} install -g --prefix {} --allow-scripts=@openai/codex @openai/codex@0.174.0",
+            cli.display(),
+            npm_prefix.display()
+        )),
+        "{runs}"
+    );
+    assert!(runs.lines().any(|l| l == "claude.exe update"), "{runs}");
+}
+
+/// A Windows machine reached over SSH is never sent POSIX shell commands.
+#[tokio::test]
+async fn a_windows_machine_over_ssh_is_not_sent_sh() {
+    let live = LiveFleetBackend::new("This machine", "0.0.0", None, Arc::new(Vec::new))
+        .with_ssh_config_path(None);
+    let mut target = mk_target("pc1", "desktop-7ita50e", "PC1", false, &[]);
+    target.platform = "windows-x64".into();
     assert_eq!(
         live.probe_runtimes(&target).await.err().as_deref(),
-        Some(WINDOWS_RUNTIMES)
-    );
-    let row = build_runtime_entry(&target, mk_cli("agy", "1.5.22", "1.5.24"));
-    assert!(row.update_available, "{row:?}");
-    assert_eq!(
-        live.apply_runtime_update(&target, &row)
-            .await
-            .err()
-            .as_deref(),
-        Some(WINDOWS_RUNTIMES)
+        Some(REMOTE_WINDOWS)
     );
 }
 

@@ -295,6 +295,7 @@ impl Rejections {
             instance: instance.to_string(),
             open: true,
             group: None,
+            confirmed_since: None,
         }
     }
 
@@ -313,6 +314,8 @@ pub struct CredentialChange {
     /// it is gone, also when the flow is aborted or its future dropped (review: a killed Codex
     /// may still be running when its handle is dropped).
     group: Option<u32>,
+    /// A check that began at this ticket confirmed the sign-in (see [Self::finish_confirmed_since]).
+    confirmed_since: Option<u64>,
 }
 
 impl CredentialChange {
@@ -327,14 +330,24 @@ impl CredentialChange {
         self.close(confirmed);
     }
 
+    /// Close the change after a check that began at `since` (a [Rejections::ticket] taken before
+    /// the change opened) confirmed the sign-in works: an earlier refusal is cleared only if
+    /// nothing newer happened, decided at the close under the lock: no other change open, none
+    /// closed since `since`, and no turn result counted since `since`.
+    pub fn finish_confirmed_since(mut self, since: u64) {
+        self.confirmed_since = Some(since);
+        self.close(false);
+    }
+
     fn close(&mut self, confirmed: bool) {
         if !std::mem::take(&mut self.open) {
             return;
         }
         let rejections = Arc::clone(&self.rejections);
         let instance = std::mem::take(&mut self.instance);
+        let since = self.confirmed_since;
         let Some(pgid) = self.group.filter(|g| crate::process::group_exists(*g)) else {
-            return close_change(&rejections, &instance, confirmed);
+            return close_change(&rejections, &instance, confirmed, since);
         };
         // Its Codex may still be writing: close once the group is gone. A group that outlives
         // the wait (or no runtime to wait on) leaves the change open, so no turn counts and the
@@ -344,7 +357,7 @@ impl CredentialChange {
                 let until = tokio::time::Instant::now() + GROUP_GONE_WAIT;
                 while tokio::time::Instant::now() < until {
                     if !crate::process::group_exists(pgid) {
-                        return close_change(&rejections, &instance, confirmed);
+                        return close_change(&rejections, &instance, confirmed, since);
                     }
                     tokio::time::sleep(Duration::from_millis(25)).await;
                 }
@@ -356,12 +369,15 @@ impl CredentialChange {
 /// How long a credential change (and a slot after an abort) waits for a killed Codex's group.
 const GROUP_GONE_WAIT: Duration = Duration::from_secs(10);
 
-fn close_change(rejections: &Rejections, instance: &str, confirmed: bool) {
+fn close_change(rejections: &Rejections, instance: &str, confirmed: bool, since: Option<u64>) {
     let mut state = lock(&rejections.state);
     let entry = state.entry(instance.to_string()).or_default();
     entry.changing = entry.changing.saturating_sub(1);
+    // CredentialChange::finish_confirmed_since: nothing newer than the check that confirmed.
+    let unchanged_since =
+        since.is_some_and(|s| entry.changing == 0 && entry.changed_at < s && entry.last < s);
     entry.changed_at = rejections.ticket();
-    if confirmed {
+    if confirmed || unchanged_since {
         entry.rejected = false;
     }
 }
@@ -385,6 +401,47 @@ mod rejection_tests {
     use std::sync::Arc;
 
     use super::Rejections;
+
+    /// Lane P review r2 P1: a probe's confirmed sign-in clears a refusal only when nothing newer
+    /// happened between the check's start and its close: no turn result, no other change.
+    #[test]
+    fn a_confirmed_check_clears_a_refusal_only_when_nothing_newer_happened() {
+        let refused = |r: &Arc<Rejections>| {
+            let t = r.ticket();
+            assert!(r.report("codex", t, true));
+        };
+        // Nothing newer: cleared.
+        let r = Arc::new(Rejections::default());
+        refused(&r);
+        let since = r.ticket();
+        r.begin_change("codex").finish_confirmed_since(since);
+        assert!(!r.contains("codex"));
+        // A turn refused after the check began (before its change opened) wins.
+        let r = Arc::new(Rejections::default());
+        refused(&r);
+        let since = r.ticket();
+        refused(&r);
+        r.begin_change("codex").finish_confirmed_since(since);
+        assert!(r.contains("codex"));
+        // Another credential change that closed unconfirmed after the check began wins.
+        let r = Arc::new(Rejections::default());
+        refused(&r);
+        let since = r.ticket();
+        let other = r.begin_change("codex");
+        let mine = r.begin_change("codex");
+        other.finish(false);
+        mine.finish_confirmed_since(since);
+        assert!(r.contains("codex"));
+        // Another change still open at the close wins too.
+        let r = Arc::new(Rejections::default());
+        refused(&r);
+        let since = r.ticket();
+        let other = r.begin_change("codex");
+        r.begin_change("codex").finish_confirmed_since(since);
+        assert!(r.contains("codex"));
+        other.finish(false);
+        assert!(r.contains("codex"));
+    }
 
     /// API-key final review P1: a change dropped while its Codex group still runs (an aborted
     /// flow, a dropped factory, a timed-out logout) stays open until the group is gone.
@@ -1286,6 +1343,35 @@ impl AuthFlows {
         options: &CodexEngineOptions,
         target: &ProviderTarget,
     ) -> Result<RefreshOutcome, (RefreshErrorKind, String)> {
+        self.refresh_account_with(options, target, None).await
+    }
+
+    /// The provider probe's check of a sign-in a refused turn marked: Codex refreshes it
+    /// ([Self::refresh_account]); a confirmed refresh clears the mark only through
+    /// [CredentialChange::finish_confirmed_since], so a turn result or another credential change
+    /// after the check began wins. Returns whether the instance is clear now.
+    pub async fn confirm_sign_in(
+        &self,
+        options: &CodexEngineOptions,
+        target: &ProviderTarget,
+    ) -> bool {
+        let since = self.rejected.ticket();
+        let refreshed = matches!(
+            self.refresh_account_with(options, target, Some(since))
+                .await,
+            Ok(RefreshOutcome::Refreshed { .. })
+        );
+        refreshed && !self.rejected.contains(target.instance_id.as_str())
+    }
+
+    /// `confirm_since`: None for a proactive refresh (a confirmed refresh clears the mark at
+    /// once), Some(ticket) for [Self::confirm_sign_in].
+    async fn refresh_account_with(
+        &self,
+        options: &CodexEngineOptions,
+        target: &ProviderTarget,
+        confirm_since: Option<u64>,
+    ) -> Result<RefreshOutcome, (RefreshErrorKind, String)> {
         let instance = target.instance_id.clone();
         let slot = self.slot(&instance);
         let _op = slot.op.lock().await;
@@ -1337,7 +1423,11 @@ impl AuthFlows {
         };
         codex.close().await;
         let confirmed = matches!(result, Ok(RefreshOutcome::Refreshed { .. }));
-        change.finish(confirmed);
+        match confirm_since {
+            Some(since) if confirmed => change.finish_confirmed_since(since),
+            Some(_) => change.finish(false),
+            None => change.finish(confirmed),
+        }
         result
     }
 

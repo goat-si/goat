@@ -49,11 +49,13 @@ fn the_result_roundtrips_in_command_value_and_matches_its_schema() {
                     name: "studio".into(),
                     address: "100.64.0.20".into(),
                     goat: true,
+                    os: None,
                 },
                 TailnetPeer {
                     name: "nas".into(),
                     address: "fd7a:115c:a1e0::30".into(),
                     goat: false,
+                    os: None,
                 },
             ],
         })),

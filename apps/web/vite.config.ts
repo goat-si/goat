@@ -73,12 +73,37 @@ function devCspInlineScriptHashesPlugin(): Plugin {
   };
 }
 
+const LIVE_VISUAL_SHELL_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src blob: data:; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms";
+
+/**
+ * Dev-only middleware: serves `/live-visual-shell.html` with its own zero-egress CSP header so
+ * sandboxed live-visual iframes never inherit the parent document's `script-src 'self'`.
+ */
+function liveVisualShellHeadersPlugin(): Plugin {
+  return {
+    name: "goat2-live-visual-shell-headers",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const pathname = (req.url ?? "").split(/[?#]/, 1)[0];
+        if (pathname === "/live-visual-shell.html") {
+          res.setHeader("Content-Security-Policy", LIVE_VISUAL_SHELL_CSP);
+          res.setHeader("Cache-Control", "no-store");
+        }
+        next();
+      });
+    },
+  };
+}
+
 export default defineConfig({
   plugins: [
     v1Aliases(webRoot),
     chunkCycleGuardPlugin(),
     react({ compiler: true }),
     devCspInlineScriptHashesPlugin(),
+    liveVisualShellHeadersPlugin(),
     thirdPartyLicenses(),
   ],
   worker: { format: "es", plugins: () => [v1Aliases(webRoot)] },

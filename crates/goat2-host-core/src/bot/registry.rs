@@ -441,6 +441,8 @@ fn create_bot_with_id_chosen_by(
         instructions,
         archived_at: None,
         exclude_shared_memory: false,
+        capabilities: None,
+        trust_origin: Default::default(),
         approved_fallbacks: Vec::new(),
     };
     save_bot_record(
@@ -907,6 +909,8 @@ mod tests {
             instructions: Some("Keep replies concise.".into()),
             archived_at: None,
             exclude_shared_memory: false,
+            capabilities: None,
+            trust_origin: Default::default(),
             approved_fallbacks: Vec::new(),
         };
 
@@ -1065,6 +1069,7 @@ mod tests {
                 default_model_selection: Some(target.clone()),
                 instructions: None,
                 exclude_shared_memory: None,
+                capabilities: None,
                 approved_fallbacks: None,
             })
             .await
@@ -1204,6 +1209,7 @@ mod tests {
                 }),
                 instructions: None,
                 exclude_shared_memory: None,
+                capabilities: None,
                 approved_fallbacks: None,
             })
             .await

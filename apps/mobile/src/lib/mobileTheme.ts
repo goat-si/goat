@@ -542,3 +542,15 @@ export function getMobileThemePreviewColors(
     messageAction: themeColorToNativeColor(colors.messageAction),
   };
 }
+
+/** WCAG AA (>= 4.5:1) fallback text tokens for sandboxed Live Visual WebViews. */
+export const LIVE_VISUAL_CONTRAST_FALLBACKS = {
+  light: {
+    mutedForeground: "#525258",
+    foreground: "#0d0d0d",
+  },
+  dark: {
+    mutedForeground: "#b4b4bc",
+    foreground: "#ececec",
+  },
+} as const;

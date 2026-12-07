@@ -359,8 +359,9 @@ func mdnsRunning(d *Daemon) bool {
 	return d.mdns != nil
 }
 
-// Without direct.set mDNS runs as before, even with no listener; once direct.set is used it follows the listener.
-func TestMDNSFollowsTheListenerOnlyAfterDirectSet(t *testing.T) {
+// mDNS runs only with the listener, from startup on and through direct.set (slice 2b review r1: a node started without
+// a listener runs no mDNS even though nobody sends it direct.set).
+func TestMDNSFollowsTheListener(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rs := relaytest.New()
@@ -368,13 +369,13 @@ func TestMDNSFollowsTheListenerOnlyAfterDirectSet(t *testing.T) {
 	bus := mdns.NewMemoryBus()
 	addrs := []netip.Addr{netip.MustParseAddr("192.168.50.20")}
 
-	legacy := shortDir(t)
-	if _, err := mesh.Found(legacy, identity(t, legacy, rs.URL, "l"), "l", 1); err != nil {
+	off := shortDir(t)
+	if _, err := mesh.Found(off, identity(t, off, rs.URL, "l"), "l", 1); err != nil {
 		t.Fatal(err)
 	}
-	l := startMDNSNode(t, ctx, rs, legacy, bus, "node-l", addrs, "")
-	if !mdnsRunning(l.d) {
-		t.Fatal("a node with no listener and no direct.set stopped running mDNS")
+	l := startMDNSNode(t, ctx, rs, off, bus, "node-l", addrs, "")
+	if mdnsRunning(l.d) {
+		t.Fatal("a node started without a listener runs mDNS")
 	}
 
 	st := shortDir(t)
@@ -399,7 +400,7 @@ func TestMDNSFollowsTheListenerOnlyAfterDirectSet(t *testing.T) {
 	}
 }
 
-// A failed direct.set lan leaves no mDNS running, even mDNS that ran before the switch took over (review r1 P2).
+// A failed direct.set lan leaves no mDNS running (review r1 P2).
 func TestDirectSetBindFailureStopsMDNS(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -415,8 +416,8 @@ func TestDirectSetBindFailureStopsMDNS(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := startMDNSNode(t, ctx, rs, st, mdns.NewMemoryBus(), "node-a", []netip.Addr{netip.MustParseAddr("192.168.50.20")}, "")
-	if !mdnsRunning(a.d) {
-		t.Fatal("legacy mDNS did not run")
+	if mdnsRunning(a.d) {
+		t.Fatal("mDNS runs without a listener")
 	}
 	a.d.opt.DirectLAN = taken.Addr().String()
 	res, err := a.d.do(ctx, Request{Op: "direct.set", LAN: true})
@@ -426,4 +427,60 @@ func TestDirectSetBindFailureStopsMDNS(t *testing.T) {
 	if r := res.(DirectSetResult); r.Direct != "failed" || mdnsRunning(a.d) {
 		t.Fatalf("bind failure: reply %+v mdns %v, want failed and no mDNS", r, mdnsRunning(a.d))
 	}
+}
+
+// Windows is relay only (docs/design/pen-lan-off.md rule 3): no listener beyond loopback, from startup or direct.set,
+// and no mDNS at all; loopback still listens.
+func TestWindowsNeverListensBeyondLoopbackNorRunsMDNS(t *testing.T) {
+	old := goos
+	goos = "windows"
+	t.Cleanup(func() { goos = old })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	st := shortDir(t)
+	if _, err := mesh.Found(st, identity(t, st, rs.URL, "a"), "a", 1); err != nil {
+		t.Fatal(err)
+	}
+	a := startMDNSNode(t, ctx, rs, st, mdns.NewMemoryBus(), "node-a", []netip.Addr{netip.MustParseAddr("192.168.50.20")}, "[::]:0")
+	if a.d.DirectAddr() != "" || mdnsRunning(a.d) {
+		t.Fatalf("Windows startup: listener %q mDNS %v, want neither", a.d.DirectAddr(), mdnsRunning(a.d))
+	}
+	res, err := a.d.do(ctx, Request{Op: "direct.set", LAN: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := res.(DirectSetResult); r.Direct != "failed" || r.DirectError != errRelayOnly || a.d.DirectAddr() != "" || mdnsRunning(a.d) {
+		t.Fatalf("Windows direct.set lan: reply %+v listener %q mDNS %v", r, a.d.DirectAddr(), mdnsRunning(a.d))
+	}
+	if !relayOnly("0.0.0.0:47021") || !relayOnly(":47021") || relayOnly("127.0.0.1:0") || relayOnly("[::1]:0") {
+		t.Fatal("relayOnly must refuse wildcard and LAN addresses and allow loopback on Windows")
+	}
+}
+
+// The Windows rule's one exception: a configured loopback address still listens (a real socket), and still without
+// mDNS (slice 2a review r1 P2).
+func TestWindowsStillListensOnAConfiguredLoopbackAddress(t *testing.T) {
+	old := goos
+	goos = "windows"
+	t.Cleanup(func() { goos = old })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	st := shortDir(t)
+	if _, err := mesh.Found(st, identity(t, st, rs.URL, "a"), "a", 1); err != nil {
+		t.Fatal(err)
+	}
+	a := startMDNSNode(t, ctx, rs, st, mdns.NewMemoryBus(), "node-a", []netip.Addr{netip.MustParseAddr("192.168.50.20")}, "127.0.0.1:0")
+	addr := a.d.DirectAddr()
+	if addr == "" || mdnsRunning(a.d) {
+		t.Fatalf("Windows loopback: listener %q mDNS %v, want a listener and no mDNS", addr, mdnsRunning(a.d))
+	}
+	c, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial the loopback listener %s: %v", addr, err)
+	}
+	_ = c.Close()
 }

@@ -44,7 +44,7 @@ impl ForgeHost {
         };
         let operation = params.operation();
         let result = if service.is_scoped() {
-            let (source, _) = self.resolve_credential_source(Some(&request.host))?;
+            let (source, _) = self.resolve_credential_source(Some(&request.host)).await?;
             service
                 .read_pr_scoped(
                     request,
@@ -70,6 +70,22 @@ impl ForgeHost {
             ForgeRead::Timeline(value) => Ok(value),
             _ => Err(ForgeHostError::Failed(
                 "unexpected forge timeline response".into(),
+            )),
+        }
+    }
+    pub async fn pull_request_check_log(
+        &self,
+        cwd: PathBuf,
+        reference: goat2_contracts::PullRequestRef,
+        check_url: String,
+    ) -> Result<goat2_contracts::PullRequestCheckLog, ForgeHostError> {
+        match self
+            .pr_read(cwd, reference, PrReadParams::CheckLog { check_url })
+            .await?
+        {
+            ForgeRead::CheckLog(value) => Ok(value),
+            _ => Err(ForgeHostError::Failed(
+                "unexpected forge check log response".into(),
             )),
         }
     }

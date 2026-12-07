@@ -142,6 +142,8 @@ fn launch_arg_settings(args: &[String], cwd: &Path) -> Result<Map<String, Value>
 fn resolve_path(cwd: &Path, path: &str) -> PathBuf {
     let expanded = match path.strip_prefix("~/") {
         Some(rest) => std::env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .or_else(|| std::env::var_os("USERPROFILE").filter(|home| !home.is_empty()))
             .map(|home| Path::new(&home).join(rest))
             .unwrap_or_else(|| PathBuf::from(path)),
         None => PathBuf::from(path),

@@ -64,13 +64,12 @@ describe("daily keyboard shortcuts", () => {
     expect(resolveDailyShortcut(keyEvent("n", { ctrlKey: true }), macCtx({ platform: "Win32" }))).toEqual({ type: "new_thread" });
   });
 
-  it("blocks all shortcuts during IME composition, repeat, defaultPrevented, or keybinding capture", () => {
-    expect(resolveDailyShortcut(keyEvent("n", { metaKey: true, isComposing: true }), macCtx())).toBeNull();
-    expect(resolveDailyShortcut(keyEvent("n", { metaKey: true, keyCode: 229 }), macCtx())).toBeNull();
+  it("blocks plain IME composition, repeat, defaultPrevented, or keybinding capture", () => {
+    expect(resolveDailyShortcut(keyEvent("Escape", { isComposing: true }), macCtx({ canStopTurn: true }))).toBeNull();
+    expect(resolveDailyShortcut(keyEvent("Escape", { keyCode: 229 }), macCtx({ canStopTurn: true }))).toBeNull();
     expect(resolveDailyShortcut(keyEvent("b", { metaKey: true, repeat: true }), macCtx())).toBeNull();
     expect(resolveDailyShortcut(keyEvent("b", { metaKey: true, defaultPrevented: true }), macCtx())).toBeNull();
     expect(resolveDailyShortcut(keyEvent("b", { metaKey: true }), macCtx({ inKeybindingCapture: true }))).toBeNull();
-    expect(resolveDailyShortcut(keyEvent("Escape", { isComposing: true }), macCtx({ canStopTurn: true }))).toBeNull();
   });
 
   it("guards Escape stop_turn when no turn is running, a modal/popover is open, or focus is in terminal/search input", () => {
@@ -138,8 +137,8 @@ describe("daily keyboard shortcuts", () => {
     expect(resolveDailyShortcut(keyEvent("k", { metaKey: true, shiftKey: true }), macCtx())).toBeNull();
     expect(resolveDailyShortcut(keyEvent("k", { metaKey: true, altKey: true }), macCtx())).toBeNull();
 
-    // IME / repeat / keybinding capture still block Cmd+K.
-    expect(resolveDailyShortcut(keyEvent("k", { metaKey: true, isComposing: true }), macCtx())).toBeNull();
+    // Repeat / keybinding capture still block Cmd+K; Cmd/Ctrl chords pass through IME composition.
+    expect(resolveDailyShortcut(keyEvent("k", { metaKey: true, isComposing: true }), macCtx())).toEqual({ type: "open_command_palette" });
     expect(resolveDailyShortcut(keyEvent("k", { metaKey: true, repeat: true }), macCtx())).toBeNull();
     expect(
       resolveDailyShortcut(keyEvent("k", { metaKey: true }), macCtx({ inKeybindingCapture: true })),
@@ -367,18 +366,10 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
   });
 
   it("suppresses newly wired chords during IME composition, modals, terminal focus (!terminalFocus), and expanded comboboxes", () => {
-    // IME composition (isComposing and keyCode 229) blocks every newly wired shortcut.
-    for (const evt of [
-      keyEvent("M", { metaKey: true, shiftKey: true, code: "KeyM", isComposing: true }),
-      keyEvent("{", { metaKey: true, shiftKey: true, code: "BracketLeft", keyCode: 229 }),
-      keyEvent("}", { metaKey: true, shiftKey: true, code: "BracketRight", isComposing: true }),
-      keyEvent("P", { metaKey: true, shiftKey: true, code: "KeyP", keyCode: 229 }),
-      keyEvent("S", { metaKey: true, shiftKey: true, code: "KeyS", isComposing: true }),
-      keyEvent("C", { metaKey: true, shiftKey: true, code: "KeyC", keyCode: 229 }),
-      keyEvent("o", { metaKey: true, code: "KeyO", isComposing: true }),
-    ]) {
-      expect(resolveDailyShortcut(evt, macCtx(), liveDailyShortcutLookup)).toBeNull();
-    }
+    // Cmd/Ctrl chords survive CJK IME composition (isComposing / keyCode 229) on both macOS and Linux/Windows.
+    const linuxImeCtx = macCtx({ platform: "Linux x86_64" });
+    expect(resolveDailyShortcut(keyEvent("M", { ctrlKey: true, shiftKey: true, code: "KeyM", isComposing: true }), linuxImeCtx, liveDailyShortcutLookup)).toEqual({ type: "toggle_model_picker" });
+    expect(resolveDailyShortcut(keyEvent("o", { metaKey: true, code: "KeyO", keyCode: 229 }), macCtx(), liveDailyShortcutLookup)).toEqual({ type: "open_favorite_editor" });
 
     // Modal/overlay blocks all 7 when a non-model overlay is open.
     const overlayCtx = macCtx({ hasOverlay: true, hasOtherOverlay: true });
@@ -828,11 +819,11 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
     ).toBeNull();
     expect(
       resolveDailyShortcut(
-        keyEvent(",", { metaKey: true, code: "Comma", isComposing: true }),
-        macContext,
+        keyEvent(",", { ctrlKey: true, code: "Comma", isComposing: true }),
+        macCtx({ platform: "Linux x86_64" }),
         liveDailyShortcutLookup,
       ),
-    ).toBeNull();
+    ).toEqual({ type: "open_settings" });
 
     // Dispatch opens /settings/general by default and preserves last settingsPath when present.
     const patches: Array<Partial<UiState>> = [];
@@ -962,11 +953,38 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
       expect(resolveDailyShortcut(keyEvent("u", { ctrlKey: true, altKey: true, code: "KeyU" }), linux, lookup)).toEqual({ type: "toggle_sidebar_activity" });
       expect(resolveDailyShortcut(keyEvent("u", { metaKey: true, altKey: true, code: "KeyU" }), macCtx({ hasOverlay: true }), lookup)).toBeNull();
       expect(resolveDailyShortcut(keyEvent("u", { metaKey: true, altKey: true, code: "KeyU" }), macCtx({ inTerminal: true }), lookup)).toBeNull();
-      expect(resolveDailyShortcut(keyEvent("u", { metaKey: true, altKey: true, code: "KeyU", isComposing: true }), macCtx(), lookup)).toBeNull();
-      expect(resolveDailyShortcut(keyEvent("u", { metaKey: true, altKey: true, code: "KeyU", keyCode: 229 }), macCtx(), lookup)).toBeNull();
+      expect(resolveDailyShortcut(keyEvent("u", { ctrlKey: true, altKey: true, code: "KeyU", isComposing: true }), linux, lookup)).toEqual({ type: "toggle_sidebar_activity" });
+      expect(resolveDailyShortcut(keyEvent("u", { metaKey: true, altKey: true, code: "KeyU", keyCode: 229 }), macCtx(), lookup)).toEqual({ type: "toggle_sidebar_activity" });
     }
     setStoredCustomKeybindings([{ command: "sidebar.toggleActivity", key: "mod+shift+u" }]);
     expect(resolveDailyShortcut(keyEvent("u", { metaKey: true, altKey: true, code: "KeyU" }), macCtx(), liveDailyShortcutLookup)).toBeNull();
     expect(resolveDailyShortcut(keyEvent("U", { metaKey: true, shiftKey: true, code: "KeyU" }), macCtx(), liveDailyShortcutLookup)).toEqual({ type: "toggle_sidebar_activity" });
+  });
+
+  it("ignores inline [data-thread-details-panel='inline'] while [data-thread-details-panel='popover'] blocks Cmd+N", () => {
+    const readWithPanel = (mode: "inline" | "popover") => {
+      const el = document.createElement("div");
+      el.setAttribute("data-thread-details-panel", mode);
+      document.body.appendChild(el);
+      const ctx = readDomShortcutContext({ target: document.body }, { confirmDialogActive: false, canStopTurn: true, platform: "MacIntel", doc: document });
+      el.remove();
+      return ctx;
+    };
+    const inlineCtx = readWithPanel("inline");
+    expect(inlineCtx.hasOverlay).toBe(false);
+    expect(resolveDailyShortcut(keyEvent("n", { metaKey: true, code: "KeyN" }), inlineCtx, liveDailyShortcutLookup)).toEqual({ type: "new_thread" });
+    expect(resolveDailyShortcut(keyEvent("n", { metaKey: true, code: "KeyN" }), inlineCtx)).toEqual({ type: "new_thread" });
+    const popoverCtx = readWithPanel("popover");
+    expect(popoverCtx.hasOverlay).toBe(true);
+    expect(resolveDailyShortcut(keyEvent("n", { metaKey: true, code: "KeyN" }), popoverCtx, liveDailyShortcutLookup)).toBeNull();
+  });
+
+  it("resolves Cmd+N / Ctrl+N during Korean/CJK IME composition while blocking plain Escape", () => {
+    for (const lookup of [undefined, liveDailyShortcutLookup]) {
+      expect(resolveDailyShortcut(keyEvent("Process", { metaKey: true, code: "KeyN", isComposing: true, keyCode: 229 }), macCtx(), lookup)).toEqual({ type: "new_thread" });
+      expect(resolveDailyShortcut(keyEvent("ㅜ", { metaKey: true, code: "KeyN", isComposing: true, keyCode: 229 }), macCtx(), lookup)).toEqual({ type: "new_thread" });
+      expect(resolveDailyShortcut(keyEvent("Process", { ctrlKey: true, code: "KeyN", isComposing: true, keyCode: 229 }), macCtx({ platform: "Win32" }), lookup)).toEqual({ type: "new_thread" });
+      expect(resolveDailyShortcut(keyEvent("Escape", { isComposing: true, keyCode: 229 }), macCtx({ canStopTurn: true }), lookup)).toBeNull();
+    }
   });
 });

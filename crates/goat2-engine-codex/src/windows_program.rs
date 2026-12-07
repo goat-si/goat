@@ -190,6 +190,71 @@ pub fn resolve_bare_windows(
     Err(not_found())
 }
 
+/// The native binary npm's Codex shim starts, when the first PATH hit for `codex` is that shim:
+/// `npm i -g @openai/codex` leaves only scripts on PATH (`codex`, `codex.cmd`, `codex.ps1`), so a
+/// fresh Windows machine's Codex was never found (lane P, 2026-12-07: PC1 worked only because its
+/// binary path had been set by hand). Taken only for that exact install: the shim is `codex.cmd`
+/// or `codex.ps1` and itself names `node_modules\@openai\codex\`, the folder beside it holds
+/// `node_modules\@openai\codex\package.json` naming `@openai/codex`, and the package's own platform
+/// package holds the binary ([NPM_NATIVE_CODEX_HINT] on x64). Anything else stays refused.
+pub fn npm_native_codex(
+    shim: &Path,
+    arch: &str,
+    read: &dyn Fn(&Path) -> Option<String>,
+    is_file: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let text = shim.to_string_lossy();
+    let (dir, file) = text.rsplit_once(is_separator)?;
+    if !file.eq_ignore_ascii_case("codex.cmd") {
+        return None;
+    }
+    let (platform, triple) = match arch {
+        "x86_64" => ("codex-win32-x64", "x86_64-pc-windows-msvc"),
+        "aarch64" => ("codex-win32-arm64", "aarch64-pc-windows-msvc"),
+        _ => return None,
+    };
+    let starts_codex = read(shim)
+        .and_then(|body| npm_cmd_shim_target(&body))
+        .is_some_and(|target| target == "node_modules/@openai/codex/bin/codex.js");
+    if !starts_codex {
+        return None;
+    }
+    let package = join(dir, r"node_modules\@openai\codex");
+    let manifest: serde_json::Value =
+        serde_json::from_str(&read(Path::new(&join(&package, "package.json")))?).ok()?;
+    if manifest.get("name").and_then(serde_json::Value::as_str) != Some("@openai/codex") {
+        return None;
+    }
+    // codex.js finds its platform package the way Node resolves it: nested in the package
+    // first, then hoisted beside it (require.resolve("@openai/codex-win32-x64/package.json")).
+    let binary = format!(r"node_modules\@openai\{platform}\vendor\{triple}\bin\codex.exe");
+    [join(&package, &binary), join(dir, &binary)]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|exe| is_file(exe))
+}
+
+/// The file npm's cmd-shim starts, relative to the shim's folder, as a lower-case `/`-separated
+/// path (`node_modules/@openai/codex/bin/codex.js`), read from the shim's last command line, which
+/// cmd-shim writes as `... "%dp0%\<target>" %*` (older versions: `"%~dp0\<target>"`). None for
+/// anything else, so a same-named script that only mentions a package is not taken for npm's.
+fn npm_cmd_shim_target(body: &str) -> Option<String> {
+    let line = body.lines().map(str::trim).rfind(|l| !l.is_empty())?;
+    let lower = line.to_ascii_lowercase();
+    if lower.starts_with("rem") || lower.starts_with("@rem") || lower.starts_with("::") {
+        return None;
+    }
+    let quoted = lower.strip_suffix("%*")?.trim_end().strip_suffix('"')?;
+    let target = &quoted[quoted.rfind('"')? + 1..];
+    let rest = target
+        .strip_prefix("%dp0%\\")
+        .or_else(|| target.strip_prefix("%~dp0\\"))?;
+    if rest.is_empty() || rest.contains("..") || rest.contains('%') || rest.contains(':') {
+        return None;
+    }
+    Some(rest.replace('\\', "/"))
+}
+
 /// The program std is handed on Windows (process::resolve_program): an absolute path as given;
 /// a folder-relative one joined to the child's working folder (as on Unix); a bare name looked up
 /// by [resolve_bare_windows] with the child's PATH and this host's PATHEXT; anything else refused.
@@ -218,14 +283,28 @@ pub fn resolve_on_host(
         }
         ProgramKind::Bare => {
             let pathext = std::env::var_os("PATHEXT");
-            Ok(resolve_bare_windows(
-                &text,
-                child_path,
-                pathext.as_deref(),
-                &|candidate: &Path| candidate.is_file(),
-            )?)
+            let is_file = |candidate: &Path| candidate.is_file();
+            match resolve_bare_windows(&text, child_path, pathext.as_deref(), &is_file) {
+                Err(WindowsLookupError::Script { path }) => {
+                    npm_native_codex(&path, std::env::consts::ARCH, &read_head, &is_file)
+                        .ok_or_else(|| WindowsLookupError::Script { path }.into())
+                }
+                other => Ok(other?),
+            }
         }
     }
+}
+
+/// The first 64 KiB of a file as text (a shim or a package.json), None when unreadable.
+fn read_head(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(64 * 1024)
+        .read_to_end(&mut head)
+        .ok()?;
+    Some(String::from_utf8_lossy(&head).into_owned())
 }
 
 #[cfg(test)]

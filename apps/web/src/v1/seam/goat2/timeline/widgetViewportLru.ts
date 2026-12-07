@@ -206,7 +206,17 @@ export function createWidgetViewportLru(
     }
 
     const hasObservers = input.element ? ensureObservers() : false;
-    const initialVisible = input.pinned || !hasObservers;
+    const isElementAlreadyInMountZone = (): boolean => {
+      if (!input.element || !input.element.isConnected || typeof window === "undefined") {
+        return false;
+      }
+      const rect = input.element.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return false;
+      const vh = window.innerHeight || 0;
+      const vw = window.innerWidth || 0;
+      return rect.bottom >= -250 && rect.top <= vh + 250 && rect.right >= 0 && rect.left <= vw;
+    };
+    const initialVisible = input.pinned || !hasObservers || isElementAlreadyInMountZone();
     const slot: WidgetSlot = {
       id: input.id,
       element: input.element,

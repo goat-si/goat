@@ -935,6 +935,7 @@ async fn writes_landing_between_a_decision_and_its_commit() {
     let store = t.host.store();
     store.delete(&id).unwrap();
     let created = ThreadCreated {
+        capability_ceiling: None,
         kind: ThreadKind::User,
         title: "remade".into(),
         project_id: None,
@@ -3584,6 +3585,7 @@ async fn restore_preserves_original_epoch_so_fork_inherited_history_stays_intact
     let fork_id = t
         .host
         .command(ClientFrame::ForkThread {
+            capabilities: None,
             req_id: "r-fork".into(),
             client_request_id: "fork-undo-test".into(),
             thread_id: source_id.clone(),

@@ -36,6 +36,7 @@ import { isHelperUnreachable } from "../../../../host/computerUseViewModel.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { threadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import { useWebT, webT } from "../../../../i18n/index.ts";
+import { dockPlaceholder } from "./dockPlaceholder.ts";
 import { useNavigate } from "../../npm/tanstack-react-router";
 import { derivePendingUserInputProgress } from "../../../pendingUserInput.ts";
 import { composerPlaceholder } from "../../../composerPlaceholder.ts";
@@ -886,7 +887,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
         : isSignin
           ? t("dock.signin.placeholder")
           : approval || activeQuestion
-            ? decodeMsg(
+            ? dockPlaceholder(t, decodeMsg(
                 composerPlaceholder({
                   approval: approval ? { supportsFeedback: approval.supportsFeedback ?? false } : null,
                   question: activeQuestion,
@@ -894,7 +895,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
                   projectSelectionRequired: false,
                   showProviderUnavailable: false,
                 }),
-              )
+              ))
             : null;
 
   // v1's primary button is type="submit": v1 ChatComposer's <form onSubmit> runs onSubmitMessage. GOAT 2's composer has no

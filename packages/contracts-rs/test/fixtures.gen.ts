@@ -1326,6 +1326,14 @@ export const client_frame__keybindings_save = {
   "type": "keybindings_save"
 } satisfies ClientFrame;
 
+export const client_frame__lan_lease = {
+  "clientRequestId": "cli-lan-lease-1",
+  "leaseId": "dialog-3f2a",
+  "release": false,
+  "reqId": "req-lan-lease-1",
+  "type": "lan_lease"
+} satisfies ClientFrame;
+
 export const client_frame__link_thread_pull_request = {
   "clientRequestId": "c",
   "pullRequest": {
@@ -1930,6 +1938,19 @@ export const client_frame__pull_request_capabilities = {
   },
   "reqId": "r",
   "type": "pull_request_capabilities"
+} satisfies ClientFrame;
+
+export const client_frame__pull_request_check_log = {
+  "checkUrl": "https://github.com/owner/repo/actions/runs/1/job/2",
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "type": "pull_request_check_log"
 } satisfies ClientFrame;
 
 export const client_frame__pull_request_comment = {
