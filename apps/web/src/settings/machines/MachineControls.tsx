@@ -302,11 +302,11 @@ export function OnThisMachineSection() {
           planned="machines-connect"
           control={<PlannedToggle id="machines-connect" on={false} />}
           extra={
-            <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6, opacity: 0.6 }}>
-              <div style={mText(12, 16, FAINT)}>{webT("settings.machines.reachableFrom")}</div>
+            <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6 }}>
+              <div style={mText(12, 16, MUTED)}>{webT("settings.machines.reachableFrom")}</div>
               <Chip>{webT("settings.machines.sameNetwork")}</Chip>
               <Chip>{webT("settings.machines.yourTailnet")}</Chip>
-              <Chip faint>{webT("settings.machines.directRoute")}</Chip>
+              <Chip>{webT("settings.machines.directRoute")}</Chip>
             </div>
           }
         />
