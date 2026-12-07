@@ -7,6 +7,10 @@
     ".": {
       "types": "./src/index.ts",
       "import": "./src/index.ts"
+    },
+    "./testing": {
+      "types": "./src/testing/queueTraces.ts",
+      "import": "./src/testing/queueTraces.ts"
     }
   },
   "scripts": {
