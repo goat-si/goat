@@ -37,7 +37,7 @@ artifacts were regenerated successfully. Template path discovery now propagates 
 failed Git reads instead of returning a partial list. After those fixes the focused template suite
 passed nine tests and the focused public-contract suite passed six.
 
-NOT RUN: full host-ports, host-ws and host-core test suites. The full host-mesh suite was started
+NOT RUN: complete host-core and host-mesh test suites. The full host-mesh suite was started
 but interrupted after its unrelated `pen_dial::tests::a_short_write_can_be_followed_by_shutdown_at_once`
 test remained stuck for more than two minutes; the focused `vcs_refs` suite passed 15 tests.
 The helper test is not applicable because this slice reads local Git and does not change the forge helper.
@@ -58,3 +58,15 @@ the combined base and template picker browser files passed 11 tests.
 On the `0dd3076ca0` integration base, the complete host WebSocket suite passed 70 tests, the
 required fake-host unit gate passed 29 tests, both picker browser files passed, typechecking and
 ratchets passed, and clippy passed across the touched Rust crates.
+
+On code commit `1897eb0d47`, based on integration commit `d2b4ac46cf`, the full forge suite passed
+406 tests, the full contracts suite passed (including 44 round-trip tests), host wiring passed 70,
+host-ports passed 107, and host-ws passed 248. Host `--tests` check, all-target clippy for the
+touched crates, formatting, workspace typecheck, ratchets, both picker browser files (11 tests),
+and the required fake-host unit gate (29 tests) passed. No `.dSYM` bundles were found.
+
+The full host-core suite was interrupted after its build and initial tests because the worktree
+target exceeded its 15 GiB budget (about 15.2 GiB). `kache clean --units --dry-run .` reported no
+liveness receipt and kept everything; no target files or shared caches were deleted. Host-core
+remains covered by the 70-test host wiring suite and all-target clippy, but its full suite is not
+claimed as passed.
