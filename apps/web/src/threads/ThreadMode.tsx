@@ -14,7 +14,7 @@ import { useV1ProviderCommands } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { hasCompactableConversation, isPlainCompactCommand, trimComposerMessage } from "./compactAvailability.ts";
-import { setupSkipCommand } from "./setupRetry.ts";
+import { setupApproveCommand, setupSkipCommand } from "./setupRetry.ts";
 import { TimelineReplaySkeleton, useSettledLines } from "./settledLines.tsx";
 import { QueuedMessages } from "./QueuedMessages.tsx";
 import { PressureHoldBanner } from "./PressureHoldBanner.tsx";
@@ -1239,6 +1239,13 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
     const retry = await run({ ...setupSkipCommand(card.id, expectedRunId), ...threadMachine });
     if (!retry.ok) throw new Error((retry.error?.message ? localizeHostError(retry.error.message) : null) ?? webT("worktree.setupRefusal.failed"));
   };
+  // Approve & Run: this computer's host records the shown digest only if the script or hook still hashes to it, then
+  // retries. Local threads only: the frame has no machine and the person reviews the file on this computer.
+  const approveSetup = async (expectedRunId: string, expectedDigest: string) => {
+    if (!card || card.machine || remoteLocked) throw new Error(webT("worktree.setupRefusal.unavailable"));
+    const approved = await run(setupApproveCommand(card.id, expectedRunId, expectedDigest));
+    if (!approved.ok) throw new Error((approved.error?.message ? localizeHostError(approved.error.message) : null) ?? webT("worktree.setupRefusal.failed"));
+  };
   const modelChange = useThreadModelChange(card?.id ?? null, card?.engine.modelSelection, card?.machine);
   // Gap G9 / G16: once the thread has started, its provider is locked unless the host advertises `providerHandoff: true`
   // and both providers support context handoff; a new thread picks freely.
@@ -1989,7 +1996,7 @@ export function ThreadColumn({ card, cards, onStarted, onDeleteThread, onOpenCom
             // A thread on another machine retries there when this host forwards its commands (remoteThreadCommands;
             // goat2-host-peer thread_commands.rs forwards retry_thread with skipSetup/expectedRunId), as GOAT 1 offers
             // Retry on every environment it is connected to (TimelineWorkEntryRow.tsx:329-340 @ 916b5ccc1b2).
-            onRetryWorkspacePreparation={remoteLocked ? undefined : retryPreparation} onSkipSetup={remoteLocked ? null : skipSetup} onCancelSetup={!card.machine && onDeleteThread ? async () => onDeleteThread() : null} setupWorkspace={card.workspace ?? undefined}
+            onRetryWorkspacePreparation={remoteLocked ? undefined : retryPreparation} onSkipSetup={remoteLocked ? null : skipSetup} onApproveSetup={remoteLocked || card.machine ? null : approveSetup} onCancelSetup={!card.machine && onDeleteThread ? async () => onDeleteThread() : null} setupWorkspace={card.workspace ?? undefined}
             composerArea={composerAreaNode} />
           </div>
         </V1Boundary>

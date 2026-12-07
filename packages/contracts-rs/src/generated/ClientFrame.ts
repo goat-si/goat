@@ -742,7 +742,15 @@ skipSetup?: boolean,
 /**
  * Run ID of the observed setup refusal; required by the host when skipping.
  */
-expectedRunId?: RunId, } | { "type": "settle_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+expectedRunId?: RunId, } | { "type": "approve_worktree_script", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * Run ID of the refusal item the person saw.
+ */
+expectedRunId: RunId,
+/**
+ * Lowercase SHA-256 hex the refusal showed.
+ */
+expectedDigest: string, } | { "type": "settle_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).

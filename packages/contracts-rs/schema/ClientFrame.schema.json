@@ -10622,6 +10622,49 @@
     },
     {
       "additionalProperties": false,
+      "description": "A person approves the setup script or `post-checkout` hook a refused workspace preparation\nshowed (its `workspace_preparation` item's `setupScriptApproval`, reason `setup_script` or\n`worktree_hook`), then the preparation is retried (Approve & Run). The host records the\napproval only when `expectedRunId` is that refusal's run, `expectedDigest` is the digest\nit showed, and the script or hook still hashes to it; anything else is refused and nothing\nis approved. Local threads only (no `machine`): never forwarded to a peer, offered to a\nphone, or reachable from an agent's MCP tools.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "expectedDigest": {
+          "description": "Lowercase SHA-256 hex the refusal showed.",
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "expectedRunId": {
+          "$ref": "#/$defs/RunId",
+          "description": "Run ID of the refusal item the person saw."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "approve_worktree_script",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "expectedRunId",
+        "expectedDigest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Thread actions are answered by command_result; their effects arrive as thread.changed.",
       "properties": {
         "clientRequestId": {

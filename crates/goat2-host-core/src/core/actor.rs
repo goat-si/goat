@@ -629,6 +629,12 @@ pub struct CancelTaskOutcome {
     pub stopped_run_id: Option<RunId>,
 }
 
+/// The reason and approval details of the workspace refusal a person saw.
+type ObservedRefusal = (
+    Option<goat2_contracts::PreparationFailureReason>,
+    Option<goat2_contracts::SetupScriptApproval>,
+);
+
 pub enum Msg {
     /// A message sent inside an MCP call of the Pool's main bot (GOAT2_POOL=1, [crate::core::commands::ask]
     /// wraps it): handled inside that call's brain deadline, and dropped unanswered (the asker then
@@ -859,6 +865,8 @@ pub enum Msg {
     InspectPreparation(Box<dyn FnOnce(&mut Actor) + Send>),
     /// `retry_thread`: prepare a failed workspace again, without a new message.
     RetryPreparation(bool, Option<RunId>, Reply<()>),
+    /// `approve_worktree_script`: approve the shown setup script or hook (run, digest), then retry.
+    ApproveWorktreeScript(RunId, String, Reply<()>),
     IdleCheck(u64),
     /// The run's wait on its model is due a look ([super::provider_wait]).
     ProviderWaitCheck,
@@ -930,6 +938,7 @@ impl std::fmt::Debug for Msg {
             #[cfg(test)]
             Msg::InspectPreparation(_) => "inspect_preparation",
             Msg::RetryPreparation(_, _, _) => "retry_preparation",
+            Msg::ApproveWorktreeScript(..) => "approve_worktree_script",
             Msg::IdleCheck(_) => "idle_check",
             Msg::ProviderWaitCheck => "provider_wait_check",
             Msg::RestartIfStale(_) => "restart_if_stale",
@@ -1724,6 +1733,7 @@ fn msg_part(msg: &Msg) -> u8 {
         | Msg::Prepared(..)
         | Msg::PreparationCreated(..)
         | Msg::RetryPreparation(..)
+        | Msg::ApproveWorktreeScript(..)
         | Msg::ProviderWaitCheck
         | Msg::IdleCheck(..) => 4,
         #[cfg(test)]
