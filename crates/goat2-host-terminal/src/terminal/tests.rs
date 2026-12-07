@@ -376,7 +376,11 @@ async fn clear_drops_the_buffer_under_a_new_epoch_and_sends_nothing_to_the_progr
     shown_until(&mut sub, "PAINT").await;
     let before = sub.attach.read(None, 1 << 20);
     terminals.clear(&info.address).await.unwrap();
-    assert_eq!(next_event(&mut sub.events).await, TerminalEvent::Cleared);
+    let TerminalEvent::Cleared { at: cleared } = next_event(&mut sub.events).await else {
+        panic!("expected Cleared")
+    };
+    assert_eq!(cleared.position, 0);
+    assert_ne!(cleared.epoch, before.epoch);
     let old = TerminalCursor {
         epoch: before.epoch,
         position: before.read.position,

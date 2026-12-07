@@ -46,6 +46,13 @@ Baseline `goat2` at `4351cfd5463` (2026-12-07). Observed by reading code at that
 - Clients map the frame to the v1 `activity` event with `cols`/`rows` (web seam and
   client-runtime). The view does not send a resize back because of it.
 - Sizing policy stays last-writer-wins, the GOAT 2 behaviour before this change. v1 used the smallest
+- Terra C review round 2 (P1, superseding the round 1 items above where they differ): `Cleared`
+  carries the new epoch's cursor, and the stream sends only the reset for it, so a clear, a resize
+  and new output queued behind a slow client arrive in that order. A bounded read that lands in an
+  epoch other than its target's sends nothing (those bytes follow with later events). Guarded and
+  unguarded writes are both counted while queued, and a request is skipped only when nothing is
+  queued and the core has the grid, or when the last queued write is unguarded with this grid. A
+  guarded write can be dropped silently, so it never settles a later request.
   grid of all viewers per axis (Terra audit, P2). Changing the policy is left as an open gap.
 
 ## Active Branches/SHAs
@@ -64,6 +71,10 @@ Baseline `goat2` at `4351cfd5463` (2026-12-07). Observed by reading code at that
   The service test now also covers another core client changing the grid and the earlier grid
   being written again.
 - `cargo test -p goat2-contracts --test roundtrip` fails `canonical_and_derived_round_trip_and_validate`
+- Round 2 fixes: `a_clear_then_a_resize_keep_their_order_for_a_slow_viewer` failed with the old
+  unbounded drain on `Cleared` (order `reset, AFTER`) and passes now; the service unit test
+  `only_a_queued_unguarded_write_settles_a_repeat` covers mixed guarded/unguarded queues.
+  `cargo test -p goat2-host-terminal -p goat2-host-ports` -> 58 (+1 ignored) + 99 passed.
   (256 vs 258 roots) on `origin/goat2` `91f148c7bcc` without this change too; not caused here.
 - `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated` regenerated
   `packages/contracts-rs`; fixtures `host_frame/terminal_resized.json` and

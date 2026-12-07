@@ -757,10 +757,20 @@ impl Out {
                         .unwrap_or(REPLAY_CHUNK)
                         .min(REPLAY_CHUNK)
                 }
+                // A clear this stream has not read yet (epochs only grow): a reset read from the
+                // new buffer's start (position 0 after a clear), no further than `until`.
+                Some(u) if u.epoch > at.epoch => usize::try_from(u.position)
+                    .unwrap_or(REPLAY_CHUNK)
+                    .min(REPLAY_CHUNK),
                 Some(_) => return true,
                 None => REPLAY_CHUNK,
             };
             let r = attach.read(Some(*at), max);
+            // The buffer moved on to a later clear than `until`'s: those bytes belong after
+            // events this stream has not handled yet (its `Cleared`, a resize), which send them.
+            if until.is_some_and(|u| r.epoch != u.epoch) {
+                return true;
+            }
             if (!r.read.data.is_empty() || r.read.gap || r.reset)
                 && !self.output(r.epoch, &r.read, r.reset).await
             {
@@ -934,8 +944,9 @@ async fn stream(
                                 return;
                             }
                         }
-                        Ok(TerminalEvent::Cleared) => {
-                            if !out.drain(&attach, &mut at).await {
+                        // Only the reset itself: output after the clear follows with its events.
+                        Ok(TerminalEvent::Cleared { at: cleared }) => {
+                            if !out.drain_to(&attach, &mut at, Some(cleared)).await {
                                 return;
                             }
                         }
@@ -1413,6 +1424,68 @@ mod tests {
         let before = shown_at_resize.expect("the 132x50 frame came before AFTER");
         assert!(before.contains("BEFORE"), "{before:?}");
         assert!(!before.contains("AFTER"), "{before:?}");
+    }
+
+    /// Terra C review round 2: a clear, a resize and new output queued behind a slow client arrive
+    /// as the reset, then the resize, then the new output.
+    #[tokio::test]
+    async fn a_clear_then_a_resize_keep_their_order_for_a_slow_viewer() {
+        let core = FakeCore::start(vec![]).await;
+        let service = resize_test_service(&core);
+        let info = service
+            .open("thr_1", "/work", vec![], 80, 24)
+            .await
+            .unwrap();
+        let (frames, mut rx) = mpsc::channel::<crate::ws::Tagged>(1);
+        tokio::spawn(stream(
+            service.clone(),
+            Out {
+                frames,
+                live: Arc::new(AtomicBool::new(true)),
+                sub_id: "slow".into(),
+                terminal_id: info.address.clone(),
+                resizes: true,
+            },
+            None,
+            80,
+            24,
+        ));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        core.emit(&info.address, b"OLD");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        service.clear(&info.address).await.unwrap();
+        core.resized_elsewhere(&info.address, 132, 50);
+        core.emit(&info.address, b"AFTER");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let mut order = Vec::new();
+        loop {
+            let f = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .expect("the stream goes on")
+                .unwrap()
+                .0;
+            let data = f["data"].as_str().unwrap_or_default().to_owned();
+            if f["reset"] == true {
+                order.push("reset".to_owned());
+            }
+            if f["type"] == "terminal_resized" && f["cols"] == 132 {
+                order.push("resize".to_owned());
+            }
+            if data.contains("OLD") {
+                order.push("OLD".to_owned());
+            }
+            if data.contains("AFTER") {
+                order.push("AFTER".to_owned());
+                break;
+            }
+        }
+        let tail: Vec<_> = order
+            .iter()
+            .skip_while(|e| *e != "reset")
+            .map(String::as_str)
+            .collect();
+        assert_eq!(tail, ["reset", "resize", "AFTER"], "{order:?}");
     }
 
     /// A clear reaches every open view as an empty reset under the new epoch (v1's `cleared` event,
