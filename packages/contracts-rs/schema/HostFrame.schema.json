@@ -2703,6 +2703,16 @@
         "pullRequestTimeline": {
           "$ref": "#/$defs/PullRequestActivity"
         },
+        "pullRequestViewedFiles": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestViewedFiles"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "purgedDeleteReceiptId": {
           "description": "Result of `purge_delete_receipt`: id of the permanently removed recovery receipt.",
           "type": "string"
@@ -15945,6 +15955,49 @@
         "url"
       ],
       "type": "object"
+    },
+    "PullRequestViewedFile": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/PullRequestViewedState"
+        }
+      },
+      "required": [
+        "path",
+        "state"
+      ],
+      "type": "object"
+    },
+    "PullRequestViewedFiles": {
+      "additionalProperties": false,
+      "properties": {
+        "files": {
+          "items": {
+            "$ref": "#/$defs/PullRequestViewedFile"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "files",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "PullRequestViewedState": {
+      "enum": [
+        "viewed",
+        "unviewed",
+        "dismissed"
+      ],
+      "type": "string"
     },
     "PullRequestViewerPermissions": {
       "properties": {

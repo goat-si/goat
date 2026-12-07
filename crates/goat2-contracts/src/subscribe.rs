@@ -6843,6 +6843,34 @@ pub enum ClientFrame {
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
     },
+    #[serde(deserialize_with = "closed_pr_timeline")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestViewedFiles {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
     #[serde(deserialize_with = "closed_pr_diff")]
     #[schemars(extend("additionalProperties" = false))]
     PullRequestDiff {
@@ -7391,6 +7419,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::PullRequestTimeline {
+                client_request_id, ..
+            }
+            | Self::PullRequestViewedFiles {
                 client_request_id, ..
             }
             | Self::PullRequestDiff {
@@ -8528,6 +8559,13 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::PullRequestActivity")]
     pub pull_request_timeline: Option<Box<crate::PullRequestActivity>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    pub pull_request_viewed_files: Option<Box<PullRequestViewedFiles>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -13066,4 +13104,24 @@ mod link_pr_url_tests {
 pub struct PullRequestCheckLog {
     pub log: Option<String>,
     pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
+pub struct PullRequestViewedFiles {
+    pub files: Vec<PullRequestViewedFile>,
+    pub truncated: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
+pub struct PullRequestViewedFile {
+    pub path: String,
+    pub state: PullRequestViewedState,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum PullRequestViewedState {
+    Viewed,
+    Unviewed,
+    Dismissed,
 }

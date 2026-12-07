@@ -134,21 +134,24 @@ pub async fn prepare(
     let Ok(real_path) = std::fs::canonicalize(path) else {
         return keep("its folder could not be read");
     };
-    let (Some(common), Some(admin), Some(top)) = (
-        read(
-            git,
-            path,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )
-        .await
-        .filter(|s| !s.is_empty()),
-        read(git, path, &["rev-parse", "--absolute-git-dir"])
-            .await
-            .filter(|s| !s.is_empty()),
-        read(git, path, &["rev-parse", "--show-toplevel"])
-            .await
-            .filter(|s| !s.is_empty()),
-    ) else {
+    // One git call answers all three (lane WC: it prints one line per option, in order); a
+    // missing or empty line fails closed as the three separate calls did.
+    let identity = read(
+        git,
+        path,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+            "--absolute-git-dir",
+            "--show-toplevel",
+        ],
+    )
+    .await
+    .unwrap_or_default();
+    let mut lines = identity.lines().map(|l| l.trim_end_matches('\r'));
+    let mut next = || lines.next().filter(|s| !s.is_empty()).map(str::to_string);
+    let (Some(common), Some(admin), Some(top)) = (next(), next(), next()) else {
         return keep("couldn't identify the owning repository");
     };
     let (Ok(common_dir), Ok(admin_dir), Ok(top)) = (

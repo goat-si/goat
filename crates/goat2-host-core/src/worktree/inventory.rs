@@ -515,7 +515,14 @@ pub async fn scan_with(
     }
     // A recorded repository may contain hand-made siblings. Expose only the exact paths
     // recorded by GOAT unless the repository is already covered by a registered project.
+    // Lane WC R4: one `worktree list` per main checkout, not per record (a repository with 100
+    // managed worktrees has 100 records naming the same checkout).
+    let mut listed_checkouts = HashSet::new();
     for record in &ctx.managed_records {
+        let checkout = real(&record.main_checkout);
+        if seen.contains(&checkout) || !listed_checkouts.insert(checkout) {
+            continue;
+        }
         let Some(scanned) = scan_repository_with(git, &record.main_checkout, ctx, probe).await
         else {
             continue;
@@ -577,6 +584,81 @@ pub async fn scan_one(
             &managed_roots,
             &project_roots,
             true,
+        )
+        .await,
+    ))
+}
+/// [scan_one] for the check right before a cleanup removal (lane WC R4, R7), unprobed: the target's
+/// own `worktree list` also names its repository (the registration check read it a second time),
+/// the status and commit probe no caller reads are skipped, and the registered project root that
+/// is that repository's main checkout (`hint`, when the fresh context still has it) is re-read
+/// first instead of every project root. Any other case, or a mismatch, takes the full
+/// registration check of [scan_one].
+pub async fn still_listed(
+    git: &Git,
+    ctx: &InventoryContext,
+    target: &Path,
+    hint: Option<&Path>,
+) -> Result<Option<WorktreeFacts>, InventoryError> {
+    if !target.is_absolute()
+        || ctx.managed_records.iter().any(|r| {
+            super::managed_record::matches_path(r, target)
+                && !super::managed_record::owns(r, target)
+        })
+    {
+        // The full check names the refusal.
+        registered(git, ctx, target).await?;
+    }
+    if !target.exists() {
+        registered(git, ctx, target).await?;
+        return Ok(None);
+    }
+    let Some(listed) = read(git, target, &["worktree", "list", "--porcelain", "-z"]).await else {
+        registered(git, ctx, target).await?;
+        return Ok(None);
+    };
+    let records = parse_worktree_list_z(&listed);
+    let Some(first) = records.first().map(|r| r.path.clone()) else {
+        registered(git, ctx, target).await?;
+        return Ok(None);
+    };
+    let repository = target.join(&first);
+    let canonical = real(&repository);
+    let fast = match hint {
+        Some(root)
+            if ctx
+                .project_roots
+                .iter()
+                .any(|r| real(r) == real(root) && real(r) == canonical) =>
+        {
+            repository_of(git, root).await.as_ref() == Some(&canonical)
+        }
+        _ => false,
+    };
+    if !fast {
+        registered(git, ctx, target).await?;
+    }
+    let key = real(target);
+    let Some(record) = records
+        .iter()
+        .filter(|r| !r.bare)
+        .find(|r| real(&target.join(&r.path)) == key)
+    else {
+        return Ok(None);
+    };
+    let managed_roots: Vec<PathBuf> = ctx.managed_roots.iter().map(|r| real(r)).collect();
+    let project_roots: Vec<PathBuf> = ctx.project_roots.iter().map(|r| real(r)).collect();
+    Ok(Some(
+        facts_of(
+            git,
+            ctx,
+            target,
+            &repository,
+            record.path == first,
+            record,
+            &managed_roots,
+            &project_roots,
+            false,
         )
         .await,
     ))
