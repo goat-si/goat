@@ -18,8 +18,10 @@ pub mod labels;
 pub mod lww;
 #[cfg(feature = "semantic-onnx")]
 pub mod onnx_backend;
+pub mod parts;
 pub mod paths;
 pub mod search;
+pub mod search_meta;
 pub mod secrets;
 pub mod semantic;
 pub mod sync_db;
@@ -460,6 +462,11 @@ impl MemoryStore {
             names.sort();
             for name in names {
                 let rel = format!("{dir_name}/{name}");
+                if let Some(entry) = self.build_regular_entry(&rel, &conflicts_by_slug)? {
+                    entries.push(entry);
+                }
+            }
+            for rel in parts::list_member_pages(&self.root, dir_name)? {
                 if let Some(entry) = self.build_regular_entry(&rel, &conflicts_by_slug)? {
                     entries.push(entry);
                 }
@@ -3743,6 +3750,11 @@ impl MemoryStore {
                 if let Ok(info) = classify_path(&rel)
                     && info.synced
                 {
+                    out.push(rel);
+                }
+            }
+            for rel in parts::list_member_pages(&self.root, dir_name)? {
+                if classify_path(&rel).is_ok_and(|info| info.synced) {
                     out.push(rel);
                 }
             }
