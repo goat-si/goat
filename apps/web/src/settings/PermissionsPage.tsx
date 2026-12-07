@@ -88,16 +88,14 @@ export function grantLabel(value: ComputerUsePermissions["accessibility"] | unde
         : "settings.permissions.grant.unknown",
   );
 }
-export function notificationLabel(value: NotificationPermission | undefined): string {
-  return webT(
-    value === "granted"
-      ? "settings.permissions.notification.granted"
-      : value === "denied"
-        ? "settings.permissions.notification.denied"
-        : value === "default"
-          ? "settings.permissions.notification.default"
-          : "settings.permissions.notification.unavailable",
-  );
+/**
+ * This page runs only in the desktop app, where the renderer's Notification.permission comes from Electron's session
+ * permission handler and never from the OS (macOS answers through UNUserNotificationCenter, which Electron 45 does not
+ * expose). The row points at the system's settings instead of repeating an answer it cannot read
+ * (docs/design/macos-first-run-update.md finding 5; backlog P2 "Notification permission state on macOS").
+ */
+export function notificationLabel(): string {
+  return webT("settings.permissions.notification.system");
 }
 
 /** Timer and event listeners live only while the page is mounted. */
@@ -135,7 +133,6 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
   const client = useClient();
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [grants, setGrants] = useState<ComputerUsePermissions | null>(null);
-  const [notification, setNotification] = useState<NotificationPermission | undefined>();
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
@@ -164,7 +161,6 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
       if (enabled === false) activeGuideRef.current = null;
     }
     const refresh = () => {
-      setNotification(typeof Notification === "undefined" ? undefined : Notification.permission);
       if (!enabled || checking) return;
       checking = true;
       void readComputerUsePermissions(true, (body) => client.command(body))
@@ -286,7 +282,7 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
       id: "notifications",
       title: t("settings.permissions.row.notifications.title"),
       description: t("settings.permissions.windows.notifications.description"),
-      status: notificationLabel(notification),
+      status: notificationLabel(),
       uri: WINDOWS_DEFAULT_URIS.notifications,
     },
     {
@@ -322,7 +318,7 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
       id: "notifications",
       title: t("settings.permissions.row.notifications.title"),
       description: t("settings.permissions.linux.notifications.description"),
-      status: notificationLabel(notification),
+      status: notificationLabel(),
       command: "gnome-control-center notifications",
     },
     {
@@ -348,7 +344,7 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
       {platform === "macos" ? rows.map(({ pane, titleKey, descriptionKey }) => {
         const title = t(titleKey);
         const description = descriptionKey ? t(descriptionKey) : null;
-        const status = pane === "accessibility" ? grantLabel(grants?.accessibility) : pane === "screen-recording" ? grantLabel(grants?.screenRecording) : pane === "notifications" ? notificationLabel(notification) : null;
+        const status = pane === "accessibility" ? grantLabel(grants?.accessibility) : pane === "screen-recording" ? grantLabel(grants?.screenRecording) : pane === "notifications" ? notificationLabel() : null;
         const grantee = grants?.grantee?.name && (pane === "accessibility" || pane === "screen-recording") ? grants.grantee.name : null;
         return <div key={pane} style={{ display: "flex", alignItems: "center", gap: 16, padding: "12px 0", borderBottom: "1px solid var(--goat2-line, #eee)" }}>
           <div style={{ flex: 1, minWidth: 0 }}><div style={text(13, INK, 500)}>{title}</div>{description && <div style={text(12, MUTED)}>{description}</div>}{status && <div style={text(12, MUTED)}>{grantee ? t("settings.permissions.statusWithApp", { status, app: grantee }) : status}</div>}</div>
