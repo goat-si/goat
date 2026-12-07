@@ -41,3 +41,11 @@ Base `fb6fe139a9`.
   folders (program folder, system folders, host PATH); regression test `an_exe_std_would_start_is_left_to_std` (red
   with the guard removed); grok login scrubs inspector options; `registry/install.rs` `run_command` uses
   `resolve_launch`. Tests and clippy re-run green.
+- r2 (af4c664304): REQUEST_CHANGES. P1: an absolute `agent.cmd`/`agent.ps1` was followed even when std would start
+  `agent.cmd.exe`/`agent.ps1.exe` (Rust's Windows `resolve_exe` tries `<path>.exe` first). P2: npm's own `npm.cmd`
+  picks its script through `%NPM_CLI_JS%` after running Node, so registry manager runs still use `cmd.exe`.
+- Fixed in 3e805f8af1: an absolute path whose `<path>.exe` exists stays std's (test red with the guard removed); the
+  `install.rs` comment now says `npm.cmd` still runs through `cmd.exe` (P2 fixed forward by documenting it; following
+  npm's own launcher would mean running Node to pick the script).
+- Owner rule (2026-12-07): at most two Terra rounds, all local; real-Windows proof on `DESKTOP-7ITA50E` replaces a third
+  round.
