@@ -5449,6 +5449,7 @@
   "newThread.machine.noProjects": "Нет проектов",
   "newThread.machine.moreProjects": "ещё {count}",
   "newThread.machine.startsWithoutProject": "Запуск без {project}",
+  "newThread.addProject.remoteUnavailable": "Добавить проект на {name} отсюда пока нельзя. Откройте GOAT на {name}, чтобы добавить его там, или выберите «Запуск на» → «Эта машина», чтобы добавить его здесь.",
   "sidebar.topBar.toggleSidebar": "Показать или скрыть боковую панель",
   "sidebar.topBar.toggleMainSidebar": "Показать или скрыть основную боковую панель",
   "sidebar.topBar.toggleMainSidebarTooltip": "Показать или скрыть основную боковую панель ({shortcut})",

@@ -201,6 +201,8 @@ export declare const V1CommandPalette: ComponentType<{
   readonly cwd?: string | null;
   readonly activeThreadId?: string | null;
   readonly onToggleRightPanel?: () => void;
+  /** New chat is the screen behind the palette: Add project works on its Run on machine (lane RP). */
+  readonly isNewChatOpen?: () => boolean;
 }>;
 export declare const V1ProjectCloneToastCoordinator: ComponentType;
 export declare function setHostProjectClones(clones: ReadonlyArray<import("@goat2/contracts-rs").ProjectCloneSnapshot>): void;

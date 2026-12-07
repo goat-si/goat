@@ -122,6 +122,8 @@ function NewTaskHeader(props: {
   readonly title: string;
   readonly subtitle: string | null;
   readonly canAddProject: boolean;
+  /** Add project opens on the machine the new task runs on (owner P0 2026-12-07). */
+  readonly addProjectParams: { readonly environmentId: string } | undefined;
   readonly searchText: string;
   readonly onSearchTextChange: (text: string) => void;
 }) {
@@ -146,7 +148,7 @@ function NewTaskHeader(props: {
                 {
                   accessibilityLabel: gt("Add project"),
                   icon: "plus",
-                  onPress: () => navigation.dispatch(StackActions.push("AddProject")),
+                  onPress: () => navigation.dispatch(StackActions.push("AddProject", props.addProjectParams)),
                 },
               ]
             : []
@@ -174,6 +176,11 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   const [searchText, setSearchText] = useState("");
   const searchInputRef = useRef<TextInputInstance | null>(null);
   const { projectScopes, selectedEnvironmentId, setProject } = useNewTaskFlow();
+  // Owner P0 2026-12-07: Add project opened on whichever connected machine sorted first, so a
+  // project meant for the machine the new task runs on landed elsewhere. Its route names that
+  // machine, which also makes the 1-hop policy dial it (connection-surface.ts).
+  const addProjectParams =
+    selectedEnvironmentId === null ? undefined : { environmentId: String(selectedEnvironmentId) };
   const { state: catalogState } = useWorkspaceState();
   const navigation = useNavigation();
   const connectHubLabel = useConnectHubEntryLabel();
@@ -377,6 +384,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
         title={screenTitle}
         subtitle={incomingShareSubtitle}
         canAddProject={catalogState.hasReadyEnvironment}
+        addProjectParams={addProjectParams}
         searchText={searchText}
         onSearchTextChange={setSearchText}
       />
@@ -489,7 +497,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                     tone="primary"
                     onPress={() =>
                       catalogState.hasReadyEnvironment
-                        ? navigation.dispatch(StackActions.push("AddProject"))
+                        ? navigation.dispatch(StackActions.push("AddProject", addProjectParams))
                         : navigation.navigate("ConnectionsNew")
                     }
                   />
@@ -515,7 +523,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                     <Button
                       label={gt("Add new project")}
                       tone="primary"
-                      onPress={() => navigation.dispatch(StackActions.push("AddProject"))}
+                      onPress={() => navigation.dispatch(StackActions.push("AddProject", addProjectParams))}
                     />
                   </View>
                   {canStartScratch ? (

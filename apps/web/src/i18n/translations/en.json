@@ -5449,6 +5449,7 @@
   "newThread.machine.noProjects": "No projects",
   "newThread.machine.moreProjects": "+{count} more",
   "newThread.machine.startsWithoutProject": "Starts without {project}",
+  "newThread.addProject.remoteUnavailable": "Adding a project on {name} from here is not available yet. Open GOAT on {name} to add it there, or set Run on to This machine to add it here.",
   "sidebar.topBar.toggleSidebar": "Toggle Sidebar",
   "sidebar.topBar.toggleMainSidebar": "Toggle main sidebar",
   "sidebar.topBar.toggleMainSidebarTooltip": "Toggle main sidebar ({shortcut})",

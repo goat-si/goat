@@ -32,6 +32,7 @@ const harness = vi.hoisted(() => ({
   scopes: [] as ReadonlyArray<unknown>,
   environments: [] as ReadonlyArray<unknown>,
   selectedEnvironmentId: "env-mac",
+  dispatched: [] as unknown[],
 }));
 
 vi.mock("react-native", () => ({
@@ -78,12 +79,14 @@ vi.mock("@react-navigation/native", () => {
     canGoBack: () => true,
     goBack: () => {},
     navigate: () => {},
-    dispatch: () => {},
+    dispatch: (action: unknown) => harness.dispatched.push(action),
     getParent: () => undefined,
     getState: () => ({ routeNames: ["NewTaskProject"], routes: [], index: 0 }),
   };
   return {
-    StackActions: { push: (name: string) => ({ type: "push", name }) },
+    StackActions: {
+      push: (name: string, params?: object) => ({ type: "push", name, params }),
+    },
     useIsFocused: () => true,
     useNavigation: () => navigation,
   };
@@ -130,7 +133,11 @@ vi.mock("../../components/ui/NavigationRow", () => ({
   ),
 }));
 vi.mock("../../components/ui/Button", () => ({
-  Button: (props: { label: string }) => <button type="button">{props.label}</button>,
+  Button: (props: { label: string; onPress?: () => void }) => (
+    <button type="button" onClick={props.onPress}>
+      {props.label}
+    </button>
+  ),
 }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: () => {} }));
@@ -291,6 +298,7 @@ beforeEach(() => {
     projectGroupingMode: "repository",
   });
   selected = [];
+  harness.dispatched = [];
   harness.selectDetail = (route) => selected.push(route);
   container = document.createElement("div");
   document.body.append(container);
@@ -414,5 +422,30 @@ describe("Choose project (phone new-thread flow)", () => {
     expect(harness.appBarProps!.search).toMatchObject({ placeholder: "Search projects" });
     expect(container.querySelector('input[aria-label="Search projects"]')).toBeNull();
     expect(rows()).toEqual(["goat2", "goat2_review", "cpa"]);
+  });
+
+  // Owner P0 2026-12-07: with another machine chosen for the new task, Add project opened on
+  // whichever connected machine sorted first. It must open on the chosen machine, whose route
+  // param also makes the 1-hop policy dial that machine (connection-surface.ts).
+  it("opens Add project on the machine the new task runs on, from the header and the empty list", async () => {
+    harness.selectedEnvironmentId = "env-lidge";
+    await render();
+    const actions = harness.appBarProps!.actions as ReadonlyArray<{ onPress: () => void }>;
+    await act(async () => actions[0]!.onPress());
+    expect(harness.dispatched).toEqual([
+      { type: "push", name: "AddProject", params: { environmentId: "env-lidge" } },
+    ]);
+
+    harness.dispatched = [];
+    harness.projects = [];
+    harness.scopes = [];
+    await render();
+    const add = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Add new project",
+    )!;
+    await act(async () => add.click());
+    expect(harness.dispatched).toEqual([
+      { type: "push", name: "AddProject", params: { environmentId: "env-lidge" } },
+    ]);
   });
 });
