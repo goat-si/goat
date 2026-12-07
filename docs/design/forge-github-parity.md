@@ -180,7 +180,7 @@ and nothing renders it (`apps/web/src/v1/seam/goat2/forge/pullRequestPresentatio
 | Bot remark classification and event policy | apps/server/src/orchestration-v2/pullRequestWatch.ts:45,245 | - | apps/server/src/orchestration-v2/pullRequestWatch.ts:87,289; packages/contracts/src/settings.ts:924 | crates/goat2-host-core/src/core/pr_watch.rs:805 | medium | M | GOAT 2 ignores all bots unconditionally; v1 permits bot allowlist and react/keep-as-context/ignore by kind, and filters acknowledgement noise. Settings/contracts, host evaluator and UI needed. |
 | Wake on new conflicts and rebase requirement | apps/server/src/orchestration-v2/pullRequestWatch.ts:256 | - | apps/server/src/orchestration-v2/pullRequestWatch.ts:305,317 | apps/forge-helper/src/validation.ts:43; crates/goat2-host-core/src/core/pr_watch.rs:842 | small | S | Conflict wakes wired; rebaseRequired is read but not evaluated; v1 also suppresses conflict/rebase for long-idle threads by policy. |
 | Merge-queue removal wake | apps/server/src/orchestration-v2/pullRequestWatch.ts:272 | - | apps/server/src/orchestration-v2/pullRequestWatch.ts:335; packages/source-control-github/src/server/pullRequestReads.graphql.ts:492 | apps/forge-helper/src/validation.ts:83; crates/goat2-host-core/src/core/pr_watch.rs:750 | small | M | OTHER LANE: add removal event ID/time/reason helper -> contracts -> host, baseline and suppress merged removal; avoid duplicate wakes and stale events. |
-| Terminal merged/closed wake and stop | apps/server/src/orchestration-v2/pullRequestWatch.ts:511 | src/main/github/pull-requests/refresh/pr-refresh-watch-jobs.ts:52 | apps/server/src/orchestration-v2/PullRequestWatchReactor.ts:274 | crates/goat2-host-core/src/core/pr_watch.rs:902,963,1037 | small | S | Terminal state triggers wake and removes watch; unlike v1, GOAT 2 drops any activity in same terminal read (apply skips changes). Preserve concurrent news with completion. |
+| Terminal merged/closed wake and stop | apps/server/src/orchestration-v2/pullRequestWatch.ts:511 | src/main/github/pull-requests/refresh/pr-refresh-watch-jobs.ts:52 | apps/server/src/orchestration-v2/PullRequestWatchReactor.ts:274 | crates/goat2-host-core/src/core/pr_watch.rs:902,963,1037 | none | - | Corrected 2026-12-07 (lane GH, OBSERVED): GOAT 1 PullRequestWatchReactor.ts:728-737 and T3 PullRequestWatchReactor.ts:709 also end the watch on merge/close before reading news, so GOAT 2 matches both; GH-03 dropped. |
 | Automatic cleanup: stop, archive, settle, unlink | apps/server/src/orchestration-v2/PullRequestWatchReactor.ts:783 | src/main/github/pr-watch/pr-watch-service.ts:199 | apps/server/src/orchestration-v2/Orchestrator.ts:3071,3351 | crates/goat2-host-core/src/core/pr_watch.rs:170,633,1126; crates/goat2-host-core/src/core/actor.rs:3171 | none | S | Watch cleanup serialized with link/state changes; confirm exact stop behavior on changes. |
 | Comment-loop limit and read failure cleanup | apps/server/src/orchestration-v2/pullRequestWatch.ts:10,286; apps/server/src/orchestration-v2/PullRequestWatchReactor.ts:372 | src/main/github/pr-watch/pr-watch-service.ts:199 | packages/contracts/src/agentSurface/entries/pull_request.ts:388 | crates/goat2-host-core/src/core/pr_watch.rs:35,945,1151 | none | S | Ten consecutive comment-only wakes; eight non-rate-limit read errors with backoff and terminal notification. Rate limit delayed separately. |
 | Poll cadence, dedup and host quota | apps/server/src/orchestration-v2/PullRequestWatchReactor.ts:57,63,624,844 | src/main/github/pull-requests/refresh/pr-refresh-watch-jobs.ts:29,57,95 | apps/server/src/orchestration-v2/PullRequestWatchReactor.ts:618,815 | crates/goat2-host-core/src/core/pr_watch.rs:35,1126,1209 | medium | M | GOAT 2 sweeps every 120s serially per watch; T3/v1 group by PR and use fingerprint with 10/30-minute full rereads, Orca budget and adjustable cadence. Reduce duplicate network and rate-limit pressure; preserve fresh data. |
@@ -229,7 +229,7 @@ strings, screenshots for UI.
 |---|---|---|---|---|---|
 | GH-01 | Required / optional label on each check in the PR panel; unknown stays unknown | T3 `packages/source-control-github/src/server/gitHubPullRequestJson.ts:650-690` (required mapping), GOAT 2 data already present | web `pullRequestPresentation.tsx` | light (UI-only) | S |
 | GH-02 | PR watch wakes the agent when the PR newly needs a rebase | GOAT 1 `apps/server/src/orchestration-v2/pullRequestWatch.ts:305-327` | host `goat2-host-core/src/core/pr_watch.rs` | light (host logic, no network change) | S |
-| GH-03 | PR watch keeps comments/reviews/check news read in the same pass that sees merge/close | GOAT 1 `apps/server/src/orchestration-v2/PullRequestWatchReactor.ts:618-783` | host `pr_watch.rs` | light | S |
+| GH-03 | Dropped: GOAT 1 and T3 both end the watch on merge/close without reading news in that pass (see the corrected watch row) | - | - | - | - |
 | GH-04 | Detailed merge state (behind, blocked, unstable, dirty, has hooks, clean, unknown) in the panel | T3 `pullRequestReads.graphql:79-85`, `gitHubPullRequestJson.ts:1149` | helper read + validation, contracts, host protocol, web | terra (contracts) | M |
 | GH-05 | Re-run all checks (not only failed) for the PR head | Orca `src/main/github/client/check/rerun-pr-checks.ts:20-107` | helper `github-rerun.ts`, contracts `PullRequestAction`, web actions | terra (GitHub write) | M |
 | GH-06 | Check output title/summary and annotations when no job log is available | T3 `GitHubPullRequestApi.ts:3018-3050`; Orca `get-pr-check-details.ts:86-161`, `check-detail-field-mapping.ts:10-23` | helper `github-check-log.ts`, host `pr_reads.rs`, contracts, web | terra (network) | M |
@@ -268,6 +268,22 @@ strings, screenshots for UI.
 Need a design before slicing (GitHub only, large): apply a suggestion as a commit; CODEOWNERS per-file owners;
 arbitrary commit-range diffs; GitHub-hosted pending review sync; Actions artifacts download; generic workflow-run
 watch; GitHub notifications inbox; webhooks; Projects membership; issue-thread links and issue-to-worktree start.
+
+## Slice status
+
+Updated by lane GH as slices move. LANDED = squash on goat2; READY = open PR with green fast CI, landing through a train.
+
+| Slice | PR | State |
+|---|---|---|
+| Parity doc | #4204 | LANDED a18c97fb3b |
+| GH-01 required-check badges | #4207 | LANDED 34f30c4e56 |
+| Label chip descenders (owner report) | #4210 | LANDED 2f5a80f6e1 |
+| GH-02 rebase wake | #4232 | READY (lane F train) |
+| GH-03 terminal news | - | Dropped (matches GOAT 1 and T3) |
+| GH-04 merge state and behind count | #4241 | open |
+| GH-06 check output fallback | #4226 | READY (lane F train) |
+| GH-07a viewed state read | #4239 | open |
+| GH-07b viewed mark/unmark | - | in review fixes |
 
 ## Owned by other lanes (not built here)
 
