@@ -42,5 +42,7 @@ While the integration checks ran, `origin/goat2` advanced to
 rewriting history. Focused GitHub and Azure DevOps helper checks cover the combined base.
 The integration line advanced again to `a0578f259286a0fbae35e77e1156ae8d457e6805`;
 that tip was merged as well before the final checks.
+The integration tip subsequently advanced to `999b1986ac63c8ab3b6ae7eeade42b67607bc2db`
+(shared client and mobile changes), which was merged without conflicts.
 
 NOT RUN: a mutation against a live GitHub repository. GH-10 is a separate stacked change.

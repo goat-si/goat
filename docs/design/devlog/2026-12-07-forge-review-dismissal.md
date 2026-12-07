@@ -26,6 +26,9 @@ support together. The v1 timeline adaptation hash was updated for the combined U
 The comment-delete tip `5c433959f054ba5765b14da866dbd90a6318dc98`, updated with the fetched
 integration snapshot `a0578f259286a0fbae35e77e1156ae8d457e6805`, was then merged here
 without rebasing.
+The next fetched integration tip `999b1986ac63c8ab3b6ae7eeade42b67607bc2db` was merged
+into comment-delete tip `4098049a1a3fe406d6980ddcb2b46f2577922f33`, then merged here;
+the added changes affect the shared client and mobile, not the contracts generator.
 
 No external code was copied, so no provenance row was added.
 
