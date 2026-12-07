@@ -81,6 +81,9 @@ pub const MESH_CAP_UI_MERGE_RECEIPTS: &str = "ui_thread_control.merge_receipts/1
 /// Peer mints asset URLs for its own threads' files for a person on another machine
 /// (`ui_asset_open`) and serves their bytes by chunks (`ui_asset_read`).
 pub const MESH_CAP_UI_ASSETS: &str = "ui_assets/1";
+/// Peer serves one version of a durable artifact it owns, by chunks with its SHA-256
+/// (`ui_artifact_read`, GOAT Artifacts P1-C), on the same direct link as [MESH_CAP_UI_ASSETS].
+pub const MESH_CAP_UI_ARTIFACTS: &str = "ui_assets.artifacts/1";
 /// Peer answers a person's `rescan_global_skills` for one of its threads through
 /// [MESH_CAP_UI_REMOTE_PANELS] (its own global and workspace skill roots).
 pub const MESH_CAP_UI_REMOTE_SKILLS: &str = "ui_remote_panels.skills/1";
@@ -225,6 +228,7 @@ pub const MESH_CAPABILITIES: [&str; 56 + cfg!(unix) as usize] = [
     #[cfg(unix)]
     MESH_CAP_UI_REMOVE_WORKTREE,
     MESH_CAP_UI_ASSETS,
+    MESH_CAP_UI_ARTIFACTS,
     MESH_CAP_UI_REMOTE_SKILLS,
     MESH_CAP_UI_REMOTE_PREVIEW,
     MESH_CAP_UI_REMOTE_BROWSER_PREVIEW,

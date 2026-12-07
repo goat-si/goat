@@ -84,6 +84,7 @@ fn artifact_for(thread: &ThreadId) -> CreateArtifact {
         project_id: None,
         thread_id: Some(thread.clone()),
         origin: Default::default(),
+        capabilities: Default::default(),
         text: "{\"type\":\"bar\"}".into(),
     }
 }

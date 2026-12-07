@@ -3375,6 +3375,9 @@ export class FakeHost implements Transport {
       }
       case "handoff_worktree":
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
+      // The demo host keeps no durable artifacts (GOAT Artifacts P1-C renders them from the real host).
+      case "artifact_render_open":
+        return this.unavailable("not_available", "unavailable", "Artifacts are not available in the demo host.");
       // Like the real host's asset service (crates/goat2-host/src/assets), with data: URLs for the demo.
       case "create_asset_url": {
         const t = this.world.threads[frame.threadId];

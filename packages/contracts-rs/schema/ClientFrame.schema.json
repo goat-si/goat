@@ -36,6 +36,59 @@
       ],
       "type": "object"
     },
+    "ArtifactId": {
+      "description": "A durable artifact (`art_<32 hex>`); stable across versions.",
+      "type": "string"
+    },
+    "ArtifactRenderCapabilities": {
+      "additionalProperties": false,
+      "description": "The bridges a shell asks for when it renders an artifact. A bridge is granted only when the\nartifact declared the capability too (`ArtifactCapabilities`).",
+      "properties": {
+        "storage": {
+          "default": false,
+          "description": "`window.goat.storage` (per-artifact key-value storage through the shell).",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "ArtifactRenderShell": {
+      "additionalProperties": false,
+      "description": "The shell asking to render an artifact (P1-C `artifact_render_open`).",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ArtifactShellKind"
+        },
+        "origin": {
+          "description": "The shell's exact origin (`goat2://app`, `https://app.trygoat.ai`, ...); none for `mobile`.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ArtifactShellKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "desktop",
+            "web",
+            "mobile"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "AttachmentImageMimeType": {
       "description": "An image type the providers take (v1 `PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES`,\nchatAttachment.ts:18-23). Closed: a command names a type this build can send.",
       "enum": [
@@ -7177,6 +7230,64 @@
         "clientRequestId",
         "threadId",
         "attachmentId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Render one version of a durable artifact in a frame (GOAT Artifacts P1-C, capability\n[crate::ARTIFACTS_CAPABILITY]): the host mints `/api/artifacts/render/{token}/index.html`,\nserved with `frame-ancestors` set to `shell`'s exact origin, and, when `capabilities` asks\nfor a bridge the artifact declared, a bridge handle for `/api/artifacts/storage/{op}` bound to\nthis connection, the artifact, the version, the granted bridges and a new frame generation.\nAnswer: `command_result` with `artifactRender`; `not_available` with the store off. With\n`machine` the artifact lives on that machine and is read over Pen 2 and verified against its\nSHA-256 before anything is served. Local UI connections only. Never replayed: every open is a\nnew frame generation.",
+      "properties": {
+        "artifactId": {
+          "$ref": "#/$defs/ArtifactId"
+        },
+        "capabilities": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRenderCapabilities"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The machine that owns the artifact when it is another one."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "shell": {
+          "$ref": "#/$defs/ArtifactRenderShell"
+        },
+        "type": {
+          "const": "artifact_render_open",
+          "type": "string"
+        },
+        "version": {
+          "description": "The version to render; none = the latest.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "artifactId",
+        "shell"
       ],
       "type": "object"
     },
