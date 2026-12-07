@@ -108,9 +108,9 @@ export function resolveDailyShortcut(
 ): DailyShortcutAction | null {
   if (event.defaultPrevented || event.repeat) return null;
   const mac = isMacPlatform(ctx.platform);
-  // Never fire during IME composition (CJK / dead keys), except macOS Cmd+<key> chords
-  // which are always app shortcuts even when a Korean/CJK syllable is mid-composition.
-  if (isImeComposingEvent(event) && !(mac && event.metaKey)) return null;
+  // Never fire plain/non-command keys during IME composition (CJK / dead keys);
+  // Cmd/Ctrl command chords remain active even when a Korean/CJK syllable is mid-composition.
+  if (!event.metaKey && !event.ctrlKey && isImeComposingEvent(event)) return null;
   if (ctx.inKeybindingCapture) return null;
 
   const key = event.key.toLowerCase();
@@ -361,7 +361,7 @@ const MODAL_OR_POPOVER_SELECTOR = [
   '[role="dialog"]',
   '[role="alertdialog"]',
   '[role="menu"]',
-  '[role="listbox"]',
+  '[role="listbox"][aria-modal="true"]',
   '[data-slot="popover-popup"]',
   '[data-slot="menu-popup"]',
   '[data-slot="dialog-popup"]',
@@ -374,6 +374,7 @@ const MODAL_OR_POPOVER_SELECTOR = [
 
 const NON_BLOCKING_OVERLAY_ANCESTOR_SELECTOR = [
   "[hidden]",
+  "[data-closed]",
   '[data-slot="sheet-popup"]',
   '[data-slot="toast-popup"]',
   '[data-slot="toast-viewport"]',

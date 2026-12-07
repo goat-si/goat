@@ -240,7 +240,7 @@ export function V1FilesSurface({
   useEffect(() => {
     if (!visible) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || isImeComposingEvent(event)) return;
+      if (event.defaultPrevented || event.repeat || (!event.metaKey && !event.ctrlKey && isImeComposingEvent(event))) return;
       const mod = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
       if (!mod || (event.key !== "\\" && event.code !== "Backslash")) return;
       const root = rootRef.current;

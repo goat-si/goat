@@ -66,20 +66,19 @@ describe("createGuestInput IME protection and shortcut caching", () => {
     const beforeInput = guest.listeners.get("before-input-event");
     assert.ok(beforeInput, "before-input-event listener must be registered");
 
-    const composingEvents: Electron.Input[] = [
+    const guardedComposingEvents: Electron.Input[] = [
       makeKeyInput({ key: "d", code: "KeyD", isComposing: true }),
       makeKeyInput({ key: "Process", code: "KeyK", isComposing: false }),
       makeKeyInput({ key: "s", code: "KeyS", isComposing: false, keyCode: 229 }),
       makeKeyInput({ key: "Dead", code: "Backquote", isComposing: false }),
-      // Even with meta/shift modifiers matching editing, forwarded, or refresh chords:
+      // Editing and refresh chords remain guarded during IME composition:
       makeKeyInput({ key: "v", code: "KeyV", meta: true, isComposing: true }),
-      makeKeyInput({ key: "T", code: "KeyT", meta: true, shift: true, isComposing: true }),
       makeKeyInput({ key: "r", code: "KeyR", meta: true, isComposing: true }),
       makeKeyInput({ key: "r", code: "KeyR", meta: true, keyCode: 229 }),
       makeKeyInput({ key: "Process", code: "KeyR", meta: true }),
     ];
 
-    for (const keyEvent of composingEvents) {
+    for (const keyEvent of guardedComposingEvents) {
       const preventDefault = mock.fn();
       beforeInput({ preventDefault } as never, keyEvent as never);
       assert.equal(preventDefault.mock.callCount(), 0);
@@ -90,9 +89,22 @@ describe("createGuestInput IME protection and shortcut caching", () => {
     assert.equal(guest.webContents.reload.mock.callCount(), 0);
 
     // Direct syncMenuShortcuts (used by popup windows) also skips IME composition events.
-    for (const keyEvent of composingEvents) {
+    for (const keyEvent of guardedComposingEvents) {
       input.syncMenuShortcuts(guest.webContents as unknown as Electron.WebContents, keyEvent);
     }
+    assert.equal(guest.webContents.setIgnoreMenuShortcuts.mock.callCount(), 0);
+
+    // Forwarded Cmd/Ctrl app shortcuts still forward during Korean/CJK IME composition.
+    const forwardedComposingEvents: Electron.Input[] = [
+      makeKeyInput({ key: "T", code: "KeyT", meta: true, shift: true, isComposing: true }),
+      makeKeyInput({ key: "Process", code: "KeyT", meta: true, shift: true, keyCode: 229 }),
+    ];
+    for (const keyEvent of forwardedComposingEvents) {
+      const preventDefault = mock.fn();
+      beforeInput({ preventDefault } as never, keyEvent as never);
+      assert.equal(preventDefault.mock.callCount(), 1);
+    }
+    assert.equal(host.send.mock.callCount(), 2);
     assert.equal(guest.webContents.setIgnoreMenuShortcuts.mock.callCount(), 0);
 
     detach();

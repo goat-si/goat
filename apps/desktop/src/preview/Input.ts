@@ -490,7 +490,9 @@ export const createGuestInput = (deps: {
     };
     const beforeInput = (event: Electron.Event, input: Electron.Input): void => {
       if (isAgentInjectingInput(tabId)) return;
-      if (isImeComposingInput(input)) return;
+      const imeComposing = isImeComposingInput(input);
+      // Plain/unmodified keys during IME composition stay untouched; Cmd/Ctrl chords still forward app shortcuts.
+      if (!input.meta && !input.control && imeComposing) return;
       syncMenuShortcuts(wc, input);
       const host = wc.hostWebContents;
       const forwarded =
@@ -512,7 +514,7 @@ export const createGuestInput = (deps: {
         if (!input.isAutoRepeat) forwardPreviewCommand(host, forwarded.command);
         return;
       }
-      if (isPreviewRefreshShortcut(input, hostPlatform)) {
+      if (!imeComposing && isPreviewRefreshShortcut(input, hostPlatform)) {
         event.preventDefault();
         try {
           attempt({ operation: "shortcut.refresh", tabId, webContentsId: wc.id }, () => wc.reload());

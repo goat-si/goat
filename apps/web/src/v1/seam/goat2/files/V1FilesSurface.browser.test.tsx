@@ -569,7 +569,7 @@ it("toggles the file tree on Mod+\\ only when focus is inside the visible Files 
     externalInput.remove();
   }
 
-  // Focus INSIDE the Files surface: IME composition must NOT toggle the tree
+  // Focus INSIDE the Files surface: Cmd+\ toggles the tree even when Korean/CJK IME is composing
   const surfaceRoot = box.querySelector<HTMLElement>("[data-files-surface]")!;
   surfaceRoot.focus();
   const imeEvent = new KeyboardEvent("keydown", {
@@ -581,8 +581,20 @@ it("toggles the file tree on Mod+\\ only when focus is inside the visible Files 
     isComposing: true,
   });
   surfaceRoot.dispatchEvent(imeEvent);
-  expect(imeEvent.defaultPrevented).toBe(false);
-  expect(treeOpen(box)).toBe(true);
+  expect(imeEvent.defaultPrevented).toBe(true);
+  await expect.poll(() => treeOpen(box)).toBe(false);
+
+  // Cmd+\ again re-opens the tree
+  const cmdReopen = new KeyboardEvent("keydown", {
+    key: "\\",
+    code: "Backslash",
+    metaKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  surfaceRoot.dispatchEvent(cmdReopen);
+  expect(cmdReopen.defaultPrevented).toBe(true);
+  await expect.poll(() => treeOpen(box)).toBe(true);
 
   // Cmd+\ inside the Files surface collapses the tree (keeping it mounted + inert)
   const cmdClose = new KeyboardEvent("keydown", {

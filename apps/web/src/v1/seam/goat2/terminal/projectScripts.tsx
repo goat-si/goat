@@ -98,7 +98,7 @@ export function useProjectScriptShortcuts(threadId: string | null, cwd: string |
   const terminalOpen = useTerminalUiStateStore((state) =>
     threadId === null ? false : selectThreadTerminalUiState(state.terminalUiStateByThreadKey, threadRefOf(threadId)).terminalOpen);
   const onKey = useEffectEvent((event: KeyboardEvent) => {
-    if (!run || !project || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    if (!run || !project || event.defaultPrevented || (!event.metaKey && !event.ctrlKey && (event.isComposing || event.keyCode === 229))) return;
     if (event.target instanceof Element && event.target.closest("[data-keybinding-capture]")) return;
     if (hasBlockingShortcutOverlay()) return;
     const script = projectScriptForShortcut(event, scripts, getResolvedKeybindings(), { terminalFocus: isTerminalFocused(), terminalOpen });

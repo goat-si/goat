@@ -189,9 +189,10 @@ describe("composerMarkdown (TipTap schema round-trip & Enter shortcut rules)", (
     expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true }, sendShortcut: "mod-enter-multiline", prompt: "line 1\nline 2", macPlatform: true, isRunning: true })).toEqual({ alternateModifier: false });
     expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true, shiftKey: true }, sendShortcut: "mod-enter-multiline", prompt: "line 1\nline 2", macPlatform: true, isRunning: true })).toEqual({ alternateModifier: true });
 
-    // CJK IME guards block alternate chords too
-    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true, isComposing: true }, sendShortcut: "enter", prompt: "한글", macPlatform: true, isRunning: true })).toBeNull();
-    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true, shiftKey: true, keyCode: 229 }, sendShortcut: "mod-enter", prompt: "한글", macPlatform: true, isRunning: true })).toBeNull();
+    // Mod+Enter / Mod+Shift+Enter chords still submit during Korean/CJK IME composition (plain Enter stays blocked above).
+    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true, isComposing: true }, sendShortcut: "enter", prompt: "한글", macPlatform: true, isRunning: true })).toEqual({ alternateModifier: true });
+    expect(resolveComposerEnterSubmission({ event: { ...base, metaKey: true, shiftKey: true, keyCode: 229 }, sendShortcut: "mod-enter", prompt: "한글", macPlatform: true, isRunning: true })).toEqual({ alternateModifier: true });
+    expect(resolveComposerEnterSubmission({ event: { ...base, ctrlKey: true, isComposing: true }, sendShortcut: "mod-enter", prompt: "한글", macPlatform: false, isRunning: false })).toEqual({ alternateModifier: false });
   });
 });
 

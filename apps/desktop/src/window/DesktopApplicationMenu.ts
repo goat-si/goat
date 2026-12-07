@@ -58,9 +58,12 @@ export function buildApplicationMenuTemplate(
         ...(platform !== "darwin" && actions.checkForUpdates
           ? [{ label: t("checkUpdates"), click: actions.checkForUpdates }]
           : []),
+        // Do NOT register an application-menu accelerator for CmdOrCtrl+W: Electron intercepts
+        // menu accelerators before the renderer receives keydown, which steals Cmd/Ctrl+W from
+        // renderer tab/panel close (`rightPanel.close` / `terminal.close`). DevTools Cmd/Ctrl+W
+        // is attached directly on `devtools-opened` via `attachDevToolsCloseShortcut`.
         {
           label: t("closeDevTools"),
-          accelerator: "CmdOrCtrl+W",
           visible: false,
           click: () => {
             webContents
@@ -168,6 +171,40 @@ export function buildApplicationMenuTemplate(
     },
   );
   return template;
+}
+
+export function isDevToolsCloseChord(
+  input: Pick<Electron.Input, "type" | "key" | "code" | "meta" | "control" | "alt" | "shift">,
+  platform: NodeJS.Platform,
+): boolean {
+  if (input.type !== "keyDown" || input.alt || input.shift) return false;
+  const mod = platform === "darwin" ? input.meta && !input.control : input.control && !input.meta;
+  if (!mod) return false;
+  return input.key.toLowerCase() === "w" || input.code === "KeyW";
+}
+
+/** Closes DevTools on Cmd/Ctrl+W only while DevTools itself has focus, keeping renderer Cmd/Ctrl+W intact. */
+export function attachDevToolsCloseShortcut(
+  contents: {
+    on(event: "devtools-opened", listener: () => void): unknown;
+    isDestroyed(): boolean;
+    closeDevTools(): void;
+    readonly devToolsWebContents?: {
+      on(event: "before-input-event", listener: (event: Electron.Event, input: Electron.Input) => void): unknown;
+      isDestroyed(): boolean;
+    } | null;
+  },
+  platform: NodeJS.Platform = process.platform,
+): void {
+  contents.on("devtools-opened", () => {
+    const devTools = contents.devToolsWebContents;
+    if (!devTools || devTools.isDestroyed()) return;
+    devTools.on("before-input-event", (event, input) => {
+      if (!isDevToolsCloseChord(input, platform)) return;
+      event.preventDefault();
+      if (!contents.isDestroyed()) contents.closeDevTools();
+    });
+  });
 }
 
 export function configureApplicationMenu(actions: DesktopApplicationMenuActions): void {
