@@ -257,7 +257,7 @@ NODE_MANIFEST='^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|[^/]+/[^/]+/
 # The TS packages, the desktop app (src, Electron scripts, the Swift helpers it builds), the bundled skill, the
 # workflows and the root *.md files were checked the same way (owner 2026-12-05: TS-only and docs-only goat2 moves must
 # not restart Rust tests); crates mention some of them only in comments.
-RUST_FREE='^(apps/web/|apps/mobile/|apps/desktop/|packages/v1/|packages/agent-cursor/|packages/bot-face/|packages/provider-icons/|packages/runtime-stamp/|packages/usage-model/|packages/contracts/|goat2-skill/|\.github/|[^/]+\.md$|docs/|design/|scripts/v1-lift\.d/|scripts/v1-lift\.py$|scripts/paper/|scripts/paper-parts\.d/|scripts/paper-parts\.py$)'
+RUST_FREE='^(apps/web/|apps/mobile/|apps/desktop/|packages/v1/|packages/agent-cursor/|packages/bot-face/|packages/provider-icons/|packages/runtime-stamp/|packages/usage-model/|packages/goat2-client/|packages/contracts/|goat2-skill/|\.github/|[^/]+\.md$|docs/|design/|scripts/v1-lift\.d/|scripts/v1-lift\.py$|scripts/paper/|scripts/paper-parts\.d/|scripts/paper-parts\.py$)'
 NO_CARGO=""; CARGO_BASE=""; CHECK_ONLY=""; CHEAP_ONLY=${PRECHECK:+1}
 # Resumable desk rounds (owner 2026-12-05: a round never starts over for what does not invalidate what passed). With
 # --batch, every stage that passes is recorded on this machine under GOAT2_MERGE_CACHE_DIR, keyed by what it read:
@@ -334,7 +334,7 @@ goat_pen_gate() {
 mobile_gate() {
   # Inputs the mobile tests read besides the two trees (pen-cc-01 r1 finding 5): node-runtime.ts (vitest globalSetup) and
   # the other scripts/lib helpers, root package.json (engines.node), the tsconfig bases, license and brand inputs.
-  grep -Eq '^(apps/mobile/|packages/v1/|pnpm-lock\.yaml|pnpm-workspace\.yaml|patches/|scripts/lib/|package\.json$|tsconfig\.base\.json$|packages/tsconfig\.base\.json$|third-party-licenses|assets/(dev|nightly|prod)/)' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
+  grep -Eq '^(apps/mobile/|packages/v1/|packages/goat2-client/|pnpm-lock\.yaml|pnpm-workspace\.yaml|patches/|scripts/lib/|package\.json$|tsconfig\.base\.json$|packages/tsconfig\.base\.json$|third-party-licenses|assets/(dev|nightly|prod)/)' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
   [ -d apps/mobile ] || return 0
   pnpm --filter @goat/mobile test --maxWorkers=6
 }

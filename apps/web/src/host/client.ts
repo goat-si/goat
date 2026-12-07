@@ -23,7 +23,7 @@ import { sanitizeProviderEntries } from "../providers/sanitize.ts";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, DecisionItem, InboxUnreadable, KeybindingEntry, EnvironmentThemeRecord, FleetSnapshot, GitActionProgressEvent, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadLocation, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 
 export type WorkspaceFileScope = { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined };
-import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "./machineInterest.ts";
+import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "@goat2/client";
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
 import { MemoryStatusFeedController, type MemoryStatusFeed } from "./memory.ts";
 import { hostHttpBase } from "./hostHttpBase.ts";
@@ -610,7 +610,7 @@ export class HostClient {
   private machineOpenStates = new Map<string, MachineOpenState>();
   private machineOpenGen = new Map<string, number>();
   private machineOpenWatchers = new Map<string, Set<() => void>>();
-  /** Per-machine Pen 2 interest holds (machineInterest.ts): keeps unselected remote machines at summary. */
+  /** Per-machine Pen 2 interest holds (@goat2/client machineInterest.ts, open once per elevation): keeps unselected remote machines at summary. */
   private readonly machineInterest = new MachineInterestCoordinator(
     {
       openMachine: (machine) => {
