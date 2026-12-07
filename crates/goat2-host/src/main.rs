@@ -32,6 +32,9 @@ fn main() {
     // Helpers that run as Node get it set on their own command.
     // SAFETY: startup runs before the runtime or any other threads are created.
     unsafe { std::env::remove_var("ELECTRON_RUN_AS_NODE") };
+    // The launchers' allocator settings took effect when the process started; drop the ones they
+    // added so no child inherits them (service/env.rs HOST_MALLOC_ENV).
+    goat2_host::service::env::take_host_malloc_env();
 
     // The build stamp the crates below the facade read (PART_HOT_W2 section 3 rule 6).
     goat2_host::server::stamp_build_info();

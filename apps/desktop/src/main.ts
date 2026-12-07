@@ -71,6 +71,7 @@ import { applyEngineHelperEnv } from "./backend/engineHelperEnv.ts";
 import { applyForgeHelperEnv } from "./backend/forgeHelperEnv.ts";
 import { applySpeechHelperEnv } from "./backend/speechHelperEnv.ts";
 import { applyBrowserHelperEnv } from "./backend/browserHelperEnv.ts";
+import { applyHostMallocEnv } from "./backend/hostMallocEnv.ts";
 import {
   classifyIncomingDeepLink,
   registerDefaultProtocolClients,
@@ -124,6 +125,7 @@ import {
 } from "./window/mainWindowPlacement.ts";
 import { createMainWindowNavigationGuard, isSameOriginRendererNavigation } from "./window/rendererNavigation.ts";
 import { createBackgroundThrottlingController } from "./window/backgroundThrottling.ts";
+import { mainWindowWebPreferences } from "./window/mainWindowWebPreferences.ts";
 import {
   createBrowserPermissionDockBridge,
   installBrowserPermissions,
@@ -533,6 +535,8 @@ let runningWorkAdapterRef: ReturnType<typeof createHostRunningWorkAdapter> | nul
 const supervisor = new HostSupervisor({
   command: hostBinary,
   env: hostEnv,
+  // Only the host gets the allocator settings; editors and other launchers read hostEnv as it is.
+  prepareSpawnEnv: (env) => applyHostMallocEnv(env, process.platform),
   cwd: DATA_DIR,
   dataDir: DATA_DIR,
   expectedVersion: expectedHostVersion,
@@ -876,17 +880,7 @@ function createWindow(): BrowserWindow {
     backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors),
     title: windowTitle(supervisor.state),
     ...getWindowTitleBarOptions(shouldUseDarkColors, process.platform),
-    webPreferences: {
-      preload: join(HERE, "preload.cjs"),
-      // Enable normal background throttling by default; active recording/screencast holds disable it temporarily.
-      backgroundThrottling: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      webviewTag: true,
-      // Guest fullscreen propagates to the embedder; both must opt out to keep it inside the webview.
-      disableHtmlFullscreenWindowResize: true,
-    },
+    webPreferences: mainWindowWebPreferences(join(HERE, "preload.cjs")),
   });
   appWindows.add(win);
   attachDevToolsCloseShortcut(win.webContents, process.platform);
