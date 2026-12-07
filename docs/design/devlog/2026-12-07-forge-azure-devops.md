@@ -29,7 +29,8 @@ summary, detail with policy checks, timeline comments and the Code tab diff, rea
 - Code review terra xhigh R1 CHANGES: P1 Azure DevOps Server remotes (any host, known by the _git route)
   were not parsed by parse_origin -> fixed (port kept in the key, at least a collection before the project);
   P2 the identity client fell back to a default reqwest client if the configured one could not be built ->
-  now no client means no verified account (fail closed).
+  now no client means no verified account (fail closed). R2 APPROVE; its P2 (an http:// server remote can
+  never match a credential stored under https://) fixed forward: server remotes parse over HTTPS only.
 
 ## Active Branches/SHAs
 
