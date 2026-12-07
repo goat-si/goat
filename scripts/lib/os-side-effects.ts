@@ -8,6 +8,11 @@ import { OS_SIDE_EFFECT_ALLOWLIST } from "./os-side-effect-allowlist.ts";
  * item or listen beyond loopback. Every production call site is either listed in OS_SIDE_EFFECT_ALLOWLIST with the
  * rule and why it runs only after a person's action (or an agent tool call the person allowed), or it fails the
  * `os-side-effect-apis` ratchet. A pattern match is a prompt for review, not proof of a violation.
+ *
+ * Limits (review r1, kept on purpose): this is a text scan, so a call through an alias (`import { shell as s }`, a
+ * function passed by reference) is not seen, string literals naming an API count, and the cap is per file, so replacing
+ * an allowed call with a different one in the same file passes. Reviews of listed files still read their call sites; the
+ * scan catches the common case, a new direct call in a new place.
  */
 export interface OsSideEffectPattern {
   readonly rule: string;
@@ -27,7 +32,7 @@ export const OS_SIDE_EFFECT_PATTERNS: readonly OsSideEffectPattern[] = [
   { rule: "OS-ELEVATE", pattern: /\brunas(?:\.exe)?\b|-Verb\s+RunAs\b|\brequireAdministrator\b|\bpkexec\b|["'`]sudo["'`]|with administrator privileges|\bSMJobBless\b|\bAuthorizationExecuteWithPrivileges\b/giu },
   { rule: "OS-BACKGROUND", pattern: /\bsetLoginItemSettings\s*\(|\bSMAppService\b|LaunchAgents/gu },
   { rule: "OS-SLEEP", pattern: /\bpowerSaveBlocker\b|\bcaffeinate\b|\bIOPMAssertionCreate\w*|\bSetThreadExecutionState\b|systemd-inhibit/gu },
-  { rule: "OS-NOTIFY", pattern: /\bnew\s+(?:window\s*\.\s*)?Notification\s*\(|notify-send|\bUNUserNotificationCenter\b|\bNSUserNotification\b/gu },
+  { rule: "OS-NOTIFY", pattern: /\bnew\s+(?:window\s*\.\s*)?Notification\s*\(|\bNotification\s*\.\s*requestPermission\b|notify-send|\bUNUserNotificationCenter\b|\bNSUserNotification\b/gu },
   { rule: "OS-SOUND", pattern: /\bnew\s+Audio\s*\(|\bafplay\b|\bNSSound\b|\bNSBeep\b|\bshell\s*\.\s*beep\s*\(/gu },
   { rule: "OS-DEVTOOLS", pattern: /["'`]\/usr\/bin\/(?:git|python3?|make|clang|xcrun|xcodebuild)["'`]|["'`]xcrun["'`]/gu },
   { rule: "OS-CLIPBOARD", pattern: /\bclipboard\s*\.\s*write(?:Text|Image|Buffer|HTML|RTF|Bookmark)?\s*\(|\bNSPasteboard\b|["'`]pbcopy["'`]|\barboard::/gu, skip: WEB },
@@ -48,13 +53,20 @@ export function isOsSideEffectSource(filePath: string): boolean {
  * Blank // and block comments of a C-like language (TS/JS, Swift, Go) without moving offsets or lines; strings,
  * template and raw literals are kept, since an opener's name (`"xdg-open"`) is the signal.
  */
-export function maskCLikeComments(text: string): string {
+export function maskCLikeComments(text: string, nested = false): string {
   const out = text.split("");
   const blank = (a: number, b: number) => { for (let k = a; k < b; k++) if (text[k] !== "\n") out[k] = " "; };
   for (let i = 0; i < text.length;) {
     const c = text[i];
     if (c === "/" && text[i + 1] === "/") { const end = text.indexOf("\n", i); const stop = end < 0 ? text.length : end; blank(i, stop); i = stop; continue; }
-    if (c === "/" && text[i + 1] === "*") { const end = text.indexOf("*/", i + 2); const stop = end < 0 ? text.length : end + 2; blank(i, stop); i = stop; continue; }
+    if (c === "/" && text[i + 1] === "*") {
+      // Swift block comments nest; TS/JS and Go ones end at the first */.
+      let depth = 1; let k = i + 2;
+      while (k < text.length && depth > 0) {
+        if (nested && text.startsWith("/*", k)) { depth++; k += 2; } else if (text.startsWith("*/", k)) { depth--; k += 2; } else k++;
+      }
+      blank(i, k); i = k; continue;
+    }
     if (c === '"' || c === "'" || c === "`") {
       const quote = c; i++;
       while (i < text.length && text[i] !== quote) { if (text[i] === "\\") i++; else if (quote !== "`" && text[i] === "\n") break; i++; }
@@ -69,7 +81,7 @@ export function maskCLikeComments(text: string): string {
 export function analyzeOsSideEffects(filePath: string, text: string): RatchetFinding[] {
   const file = normalizeRepoPath(filePath);
   if (!isOsSideEffectSource(file)) return [];
-  const code = file.endsWith(".rs") ? rustProductionMask(text, true) : maskCLikeComments(text);
+  const code = file.endsWith(".rs") ? rustProductionMask(text, true) : maskCLikeComments(text, file.endsWith(".swift"));
   const sites: RatchetFinding[] = [];
   for (const { rule, pattern, skip } of OS_SIDE_EFFECT_PATTERNS) {
     if (skip?.test(file)) continue;

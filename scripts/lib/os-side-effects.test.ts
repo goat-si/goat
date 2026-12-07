@@ -39,3 +39,8 @@ test("every allowlist entry names a rule and a reason", () => {
     assert.ok(entry.reason.length > 10 && entry.maxMatches > 0, file);
   }
 });
+test("Swift block comments nest; permission requests count (review r1)", () => {
+  assert.deepEqual(rules("apps/desktop/native/x/main.swift", "/* outer /* inner */ CGRequestScreenCaptureAccess() */\nlet a = 1\n"), []);
+  assert.deepEqual(rules("apps/desktop/src/a.ts", "/* a /* b */ shell.openExternal(u);\n"), ["1 OS-LAUNCH"]);
+  assert.deepEqual(rules("apps/web/src/a.ts", "await Notification.requestPermission();\n"), ["1 OS-NOTIFY"]);
+});

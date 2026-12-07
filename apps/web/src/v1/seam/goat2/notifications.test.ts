@@ -533,6 +533,20 @@ describe("thread notifications (P5-N)", () => {
     h.prefs.botAlerts = "off";
     h.push(worker({ ...ask("question", "Which repo?") }));
     expect(h.shown).toHaveLength(3);
+    // Mode off: no GOAT sound either (OS-SOUND).
+    expect(h.sounds).toEqual([]);
+  });
+
+  it("bot alerts play GOAT's own sound when the sound mode is on, and never the OS sound", () => {
+    const bots = { builder: { botId: "builder", name: "Builder", sessionThreadId: "bot" } as BotProfile };
+    const worker = (patch: Partial<ThreadCard> = {}) => card("w", { kind: "worker", parent: { threadId: "bot" } as ThreadCard["parent"], ...patch });
+    for (const [mode, sounds] of [["notifications-and-sound", ["input"]], ["sound", ["input"]], ["notifications", []], ["off", []]] as const) {
+      const h = harness({ bots, mode });
+      h.push(card("bot", { kind: "bot", botId: "builder" }), worker({ status: "running" }));
+      h.push(worker({ ...ask("approval", "Push?") }));
+      expect([mode, h.sounds]).toEqual([mode, [...sounds]]);
+      expect(h.shown.every((n) => n.silent === true)).toBe(true);
+    }
   });
 
   it("work first seen before its bot's thread arrives still alerts as bot work once the bot's card lands", () => {

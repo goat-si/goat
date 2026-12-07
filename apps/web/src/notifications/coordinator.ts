@@ -317,6 +317,9 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     if (route.kind !== "bot") return;
     const event = botAttentionKind(route, card, kind, status);
     if (event === null || !allowsBotAlert(deps.botAlerts(), event) || viewing(state.key)) return;
+    // v1 let the OS play its default sound on bot banners; GOAT plays its own sound under the person's sound mode instead,
+    // and the banner stays silent (OS-SOUND, docs/design/os-side-effects.md).
+    if (kit.hasNotificationSound(kit.mode())) playSound(kind);
     if (botBannerOk()) botBanner(state, kind);
   };
   const botBanner = (state: State, kind: "input" | "completion") => {
@@ -326,8 +329,8 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     if (event === null) return;
     const identity = kind === "completion" ? String(state.completedAt) : (state.attention ?? "");
     const tag = "goat2:" + state.key + ":" + event + ":" + identity;
-    // silent: the OS sound would bypass the person's sound setting (OS-SOUND, docs/design/os-side-effects.md);
-    // v1 apps/web/src/components/goatBot/GoatBotAttentionNotifier.tsx:36-39 left it on.
+    // silent: the OS sound would bypass the person's sound setting (OS-SOUND); presentBot plays GOAT's own sound.
+    // v1 apps/web/src/components/goatBot/GoatBotAttentionNotifier.tsx:36-39 left the OS sound on.
     const handle = show(botAttentionTitle(route.botName, event), { tag, silent: true }, state.key, false);
     if (kind === "input" && asking(state)) rememberAsk(state.key, tag, handle);
   };
@@ -351,9 +354,9 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
   };
   const flushResults = (held: ReadonlyArray<{ readonly state: State; readonly kind: "input" | "completion" }>) => {
     const allowed = held.filter(resultAllowed);
-    // Sound: one completion sound for the thread results allowed, as one thread result would play (review P1 on fa50473:
+    // Sound: one completion sound for the results allowed (thread or bot), as one result would play (review P1 on fa50473:
     // sound and banners are decided separately).
-    if (allowed.some(({ state }) => state.route.kind !== "bot") && kit.hasNotificationSound(kit.mode())) {
+    if (allowed.length > 0 && kit.hasNotificationSound(kit.mode())) {
       playSound("completion");
     }
     // Banners: each result by its own rule (thread: banners on, window not in front; bot: permission); the summary
