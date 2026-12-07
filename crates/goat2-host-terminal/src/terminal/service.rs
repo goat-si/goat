@@ -22,7 +22,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
 
-use super::client::{HcClient, HcError, StreamEvent};
+use super::client::{HcClient, HcError, HcVersionStatus, StreamEvent, WeakHcClient};
 use super::frame;
 use super::history::{
     BoundedHistory, DEFAULT_HISTORY_BYTE_LIMIT, DEFAULT_HISTORY_LINE_LIMIT, HistoryRead,
@@ -497,10 +497,45 @@ pub fn check_address(address: &str) -> Result<(), TerminalError> {
     }
 }
 
+/// Diagnostic snapshot of the `herdr-core` (`hc`) daemon observed by [TerminalService].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HcDaemonDiagnostics {
+    pub expected_version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub running_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version_status: Option<HcVersionStatus>,
+    pub stale: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+    pub connected: bool,
+}
+
+impl Default for HcDaemonDiagnostics {
+    fn default() -> Self {
+        Self {
+            expected_version: super::HC_PINNED_VERSION.to_owned(),
+            running_version: None,
+            version_status: None,
+            stale: false,
+            warning: None,
+            connected: false,
+        }
+    }
+}
+
+#[derive(Default)]
+struct DaemonDiagnosticsState {
+    snapshot: HcDaemonDiagnostics,
+    client: Option<WeakHcClient>,
+}
+
 pub struct TerminalService {
     config: TerminalConfig,
     owner: Owner,
     connection: tokio::sync::Mutex<Option<HcClient>>,
+    daemon_diagnostics: Mutex<DaemonDiagnosticsState>,
     registry: Arc<Mutex<Registry>>,
     attaching: Arc<tokio::sync::Mutex<()>>,
     next_epoch: Arc<AtomicU64>,
@@ -572,6 +607,7 @@ impl TerminalService {
             config,
             owner: Owner { data_label },
             connection: tokio::sync::Mutex::new(None),
+            daemon_diagnostics: Mutex::new(DaemonDiagnosticsState::default()),
             registry: Arc::default(),
             attaching: Arc::default(),
             next_epoch: Arc::new(AtomicU64::new(base)),
@@ -638,6 +674,41 @@ impl TerminalService {
         self.finished.subscribe()
     }
 
+    /// Returns diagnostic information about the running `herdr-core` (`hc`) daemon observed on the
+    /// most recent handshake, including whether its reported version drifts from
+    /// [super::HC_PINNED_VERSION].
+    pub fn daemon_diagnostics(&self) -> HcDaemonDiagnostics {
+        let state = self
+            .daemon_diagnostics
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut snapshot = state.snapshot.clone();
+        snapshot.connected = state
+            .client
+            .as_ref()
+            .and_then(WeakHcClient::upgrade)
+            .is_some_and(|client| !client.is_closed());
+        snapshot
+    }
+
+    fn record_daemon_diagnostics(&self, client: &HcClient) {
+        let status = client.version_status().clone();
+        let snapshot = HcDaemonDiagnostics {
+            expected_version: super::HC_PINNED_VERSION.to_owned(),
+            running_version: client.server_version().map(str::to_owned),
+            stale: status.is_stale(),
+            warning: status.warning_message(),
+            version_status: Some(status),
+            connected: !client.is_closed(),
+        };
+        let mut state = self
+            .daemon_diagnostics
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        state.snapshot = snapshot;
+        state.client = Some(client.downgrade());
+    }
+
     async fn connect_client(&self, spawn_if_missing: bool) -> Result<Option<HcClient>, HcError> {
         let mut connection = self.connection.lock().await;
         if let Some(client) = connection.as_ref().filter(|c| !c.is_closed()) {
@@ -660,6 +731,7 @@ impl TerminalService {
             }
             Err(e) => return Err(e),
         };
+        self.record_daemon_diagnostics(&client);
         // Follow label changes before anything is attached on this connection.
         let reply = client
             .call(

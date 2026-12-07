@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   CUA_DRIVER_BUNDLE_PLATFORMS,
   GOAT2_LINUX_CUA_BINARIES,
@@ -49,5 +52,22 @@ describe("WL-202 server-archive-layout Linux CUA bundling toggle", () => {
     assert.equal(parseIncludeLinuxCuaEnv({ GOAT2_BUNDLE_LINUX_CUA: "1" }), true);
     assert.equal(parseIncludeLinuxCuaEnv({ GOAT2_BUNDLE_LINUX_CUA: "true" }), true);
     assert.equal(parseIncludeLinuxCuaEnv({ GOAT2_BUNDLE_LINUX_CUA: " TRUE " }), true);
+  });
+});
+
+describe("build-goat2-server-archive.sh release parity", () => {
+  it("builds goat2-host with --features goat2-host/semantic-onnx-dynamic for glibc 2.28 safety", () => {
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+    const scriptPath = path.join(repoRoot, "scripts", "build-goat2-server-archive.sh");
+    const script = readFileSync(scriptPath, "utf8");
+    const cargoBuildLine = script
+      .split("\n")
+      .find((line) => line.includes("cargo build") && line.includes("goat2-host"));
+    assert.ok(cargoBuildLine, "expected cargo build invocation for goat2-host");
+    assert.match(
+      cargoBuildLine,
+      /--features\s+goat2-host\/semantic-onnx-dynamic\b/,
+      `expected --features goat2-host/semantic-onnx-dynamic in: ${cargoBuildLine}`,
+    );
   });
 });

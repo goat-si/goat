@@ -46,7 +46,7 @@ DOWNLOADS="${HOME}/.cache/goat2/server-runtime-downloads"
 [[ -n "${CI:-}" || ! -x scripts/disk-preflight.sh ]] || scripts/disk-preflight.sh
 
 echo "==> goat2-host, goat2, goat2-acp-mcp-bridge, goat2-screen-cell (release, ${SHA:0:12})"
-GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked -p goat2-host -p goat2-acp-mcp-bridge -p goat2-screen-cell
+GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked -p goat2-host --features goat2-host/semantic-onnx-dynamic -p goat2-acp-mcp-bridge -p goat2-screen-cell
 
 echo "==> goat2-pen (Pen 2 node, release channel, $VERSION)"
 bash scripts/release/build-pen.sh --goos linux --goarch "$GOARCH" --version "$VERSION" --out target/release/goat2-pen

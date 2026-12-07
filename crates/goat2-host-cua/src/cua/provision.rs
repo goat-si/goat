@@ -1842,25 +1842,32 @@ async fn atomic_install_with_archive(
     })
 }
 
-/// Returns whether packaged release archives for `platform` bundle `cua-driver` beside `host_exe`.
+/// Returns whether packaged release archives for `platform` bundle direct `cua-driver` beside `host_exe`.
 ///
-/// Matches `CUA_DRIVER_BUNDLE_PLATFORMS` in `scripts/release/server-archive-layout.ts` and
-/// `.github/workflows/goat2-release.yml`: Linux packaged releases omit the bundled `cua-driver`
-/// binary to preserve the glibc 2.28 ABI floor, so packaged Linux hosts resolve the pinned driver
-/// through the SHA-256 verified cache and opt-in `GOAT2_CUA_AUTO_INSTALL=1` flow instead of
-/// unconditionally failing closed with `PackagedDriverUnavailable`.
+/// Matches `CUA_DRIVER_BUNDLE_PLATFORMS = ["windows"]` in `scripts/release/server-archive-layout.ts`
+/// and `.github/workflows/goat2-release.yml`:
+/// - Only Windows packaged releases bundle direct `cua-driver.exe` beside `host_exe`.
+/// - Linux packaged releases omit `cua-driver` to preserve the glibc 2.28 ABI floor.
+/// - macOS desktop `.app` builds use the signed `GOAT 2 Computer Use.app` helper bundle path in
+///   `helper.rs`, while macOS server archives (`goat2-host-darwin-*.tar.gz`) ship `runtime-manifest.json`
+///   without a bundled `cua-driver`.
+///
+/// Packaged hosts on non-bundled platforms still verify fail-closed if a bundled `cua-driver` entry
+/// exists beside `host_exe`, and otherwise resolve through the SHA-256 verified cache and opt-in
+/// `GOAT2_CUA_AUTO_INSTALL=1` flow instead of dead-ending in `PackagedDriverUnavailable`.
 pub const fn platform_bundles_driver_in_package(platform: TargetPlatform) -> bool {
-    !matches!(
+    matches!(
         platform,
-        TargetPlatform::LinuxArm64 | TargetPlatform::LinuxX86_64
+        TargetPlatform::WindowsX86_64 | TargetPlatform::WindowsArm64
     )
 }
 
 /// Resolves or provisions a verified `cua-driver` executable following the deterministic order:
-/// (a) bundled beside `host_exe` (packaged builds whose platform bundles `cua-driver` fail closed
-///     if missing/corrupt; packaged Linux builds still verify fail-closed when a bundled driver
-///     entry exists, and fall through to step (b)/(c) when omitted from the package; Linux
-///     binaries inside ephemeral `/tmp/.mount_*` AppImage mounts materialize into the stable cache);
+/// (a) bundled beside `host_exe` (packaged builds whose platform bundles direct `cua-driver` fail
+///     closed if missing/corrupt; packaged Linux and macOS server builds still verify fail-closed
+///     when a bundled driver entry exists, and fall through to step (b)/(c) when omitted from the
+///     package; Linux binaries inside ephemeral `/tmp/.mount_*` AppImage mounts materialize into
+///     the stable cache);
 /// (b) verified cache `<data_dir>/cua-driver/<DRIVER_VERSION>/<platform>/`;
 /// (c) opt-in atomic HTTPS auto-install from [pin::Archive] (self-healing corrupt caches).
 pub async fn provision_driver(
@@ -1875,9 +1882,9 @@ pub async fn provision_driver(
         if request.packaged {
             let bundled_entry_present = std::fs::symlink_metadata(&bundled_exe).is_ok();
             if !bundled_entry_present && !platform_bundles_driver_in_package(request.platform) {
-                // Packaged Linux releases intentionally omit `cua-driver` to keep the server core
-                // archive within the glibc 2.28 ABI floor; continue to the pinned SHA-256 verified
-                // cache and opt-in atomic HTTPS installer below (never falling back to PATH / env).
+                // Packaged Linux and macOS server archives intentionally omit direct `cua-driver`
+                // beside `host_exe`; continue to the pinned SHA-256 verified cache and opt-in
+                // atomic HTTPS installer below (never falling back to PATH / env).
             } else {
                 if !is_regular_non_symlink_file(&bundled_exe) {
                     return Err(ProvisionError::PackagedDriverUnavailable(format!(
@@ -2666,7 +2673,7 @@ mod tests {
         assert!(platform_bundles_driver_in_package(
             TargetPlatform::WindowsArm64
         ));
-        assert!(platform_bundles_driver_in_package(
+        assert!(!platform_bundles_driver_in_package(
             TargetPlatform::DarwinUniversal
         ));
 
@@ -2752,5 +2759,78 @@ mod tests {
             matches!(err, ProvisionError::PackagedDriverUnavailable(_)),
             "packaged Windows must fail closed when bundled driver is missing: {err:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn packaged_macos_server_archive_without_bundled_driver_uses_verified_cache_and_opt_in_auto_install()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let server_dir = dir.path().join("goat2-host-darwin-arm64");
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&server_dir).unwrap();
+        let host_exe = server_dir.join("goat2-host");
+        std::fs::write(&host_exe, b"host").unwrap();
+        // Server archive layout ships runtime-manifest.json beside goat2-host without cua-driver.
+        std::fs::write(server_dir.join("runtime-manifest.json"), b"{}").unwrap();
+        assert!(is_packaged_host(&host_exe));
+
+        let ops = MockProvisionOps::new(b"not-valid-archive".to_vec());
+        let req = ProvisionRequest {
+            data_dir: &data_dir,
+            host_exe: Some(&host_exe),
+            platform: TargetPlatform::DarwinUniversal,
+            packaged: true,
+            auto_install: false,
+        };
+
+        // 1. Without bundled driver or cache and auto_install=false, returns actionable
+        //    NotProvisioned (not dead-end PackagedDriverUnavailable).
+        let err = provision_driver(&req, &ops).await.unwrap_err();
+        assert!(
+            matches!(&err, ProvisionError::NotProvisioned(msg) if msg.contains(AUTO_INSTALL_ENV)),
+            "expected actionable NotProvisioned for packaged macOS server archive, got {err:?}"
+        );
+        assert_eq!(ops.download_calls.load(Ordering::SeqCst), 0);
+
+        // 2. With auto_install=true, reaches the pinned SHA-256 HTTPS installer.
+        let auto_req = ProvisionRequest {
+            auto_install: true,
+            ..req
+        };
+        let err = provision_driver(&auto_req, &ops).await.unwrap_err();
+        assert!(
+            matches!(err, ProvisionError::Sha256Mismatch { .. }),
+            "expected SHA-256 verification on packaged macOS auto-install, got {err:?}"
+        );
+        assert_eq!(ops.download_calls.load(Ordering::SeqCst), 1);
+
+        // 3. Once the pinned SHA-256 verified cache is populated, resolves cleanly without network.
+        let cache = cache_dir_for(&data_dir, TargetPlatform::DarwinUniversal);
+        std::fs::create_dir_all(&cache).unwrap();
+        seed_required_files(&cache, TargetPlatform::DarwinUniversal);
+        write_valid_manifest(&cache, TargetPlatform::DarwinUniversal);
+
+        let resolved = provision_driver(&req, &ops).await.unwrap();
+        assert_eq!(resolved.source, ProvisionSource::VerifiedCache);
+        assert_eq!(resolved.executable, cache.join("cua-driver"));
+        assert_eq!(ops.download_calls.load(Ordering::SeqCst), 1);
+
+        // 4. If a bundled macOS driver IS present beside host_exe, still verify it fail-closed
+        //    (e.g. a symlink or failing version probe must return PackagedDriverUnavailable).
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(cache.join("cua-driver"), server_dir.join("cua-driver"))
+                .unwrap();
+            let err = provision_driver(&req, &ops).await.unwrap_err();
+            assert!(
+                matches!(err, ProvisionError::PackagedDriverUnavailable(_)),
+                "symlinked bundled macOS driver must fail closed: {err:?}"
+            );
+            std::fs::remove_file(server_dir.join("cua-driver")).unwrap();
+        }
+        seed_required_files(&server_dir, TargetPlatform::DarwinUniversal);
+        let bundled = provision_driver(&req, &ops).await.unwrap();
+        assert_eq!(bundled.source, ProvisionSource::Bundled);
+        assert_eq!(bundled.executable, server_dir.join("cua-driver"));
     }
 }

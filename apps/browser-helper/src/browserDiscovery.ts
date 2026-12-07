@@ -1,11 +1,19 @@
-import { existsSync as nodeExistsSync } from "node:fs";
+import {
+  existsSync as nodeExistsSync,
+  lstatSync as nodeLstatSync,
+  readdirSync as nodeReaddirSync,
+  realpathSync as nodeRealpathSync,
+} from "node:fs";
 import * as NodePath from "node:path";
 import { chromium } from "playwright-core";
 
 export const BROWSER_INSTALL_HINT =
-  "Install Chromium with `npx playwright install chromium` or install Google Chrome/Chromium, or set GOAT2_BROWSER_HELPER_EXECUTABLE.";
+  "Install Google Chrome or Chromium, let GOAT download its verified chrome-headless-shell cache, or set GOAT2_BROWSER_HELPER_EXECUTABLE.";
 
-export type BrowserExecutableSource = "env" | "playwright" | "system";
+export const BROWSER_INSTALL_HINT_WITH_NPX =
+  "Install Google Chrome or Chromium, run `npx playwright install chromium`, let GOAT download its verified chrome-headless-shell cache, or set GOAT2_BROWSER_HELPER_EXECUTABLE.";
+
+export type BrowserExecutableSource = "env" | "playwright" | "system" | "goat-cache";
 
 export type BrowserDiscoveryResult =
   | {
@@ -22,8 +30,10 @@ export type BrowserDiscoveryResult =
 
 export interface BrowserDiscoveryOptions {
   readonly executablePath?: string;
+  readonly chromeHeadlessShellDir?: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly platform?: NodeJS.Platform;
+  readonly arch?: string;
   readonly existsSync?: (filePath: string) => boolean;
   readonly playwrightExecutablePath?: () => string | undefined;
 }
@@ -96,12 +106,160 @@ function defaultPlaywrightExecutablePath(): string | undefined {
   }
 }
 
-function notInstalled(message: string): BrowserDiscoveryResult {
+function chromeHeadlessShellPlatformKey(
+  platform: NodeJS.Platform,
+  arch: string,
+): { readonly platformKey: string; readonly binaryName: string } | undefined {
+  if (platform === "linux" && arch === "x64") {
+    return { platformKey: "linux64", binaryName: "chrome-headless-shell" };
+  }
+  if (platform === "linux" && arch === "arm64") {
+    return { platformKey: "linux-arm64", binaryName: "chrome-headless-shell" };
+  }
+  if (platform === "darwin" && arch === "arm64") {
+    return { platformKey: "mac-arm64", binaryName: "chrome-headless-shell" };
+  }
+  if (platform === "darwin" && arch === "x64") {
+    return { platformKey: "mac-x64", binaryName: "chrome-headless-shell" };
+  }
+  if (platform === "win32" && arch === "ia32") {
+    return { platformKey: "win32", binaryName: "chrome-headless-shell.exe" };
+  }
+  if (platform === "win32" && (arch === "x64" || arch === "arm64")) {
+    return { platformKey: "win64", binaryName: "chrome-headless-shell.exe" };
+  }
+  return undefined;
+}
+
+function compareVersionDescending(a: string, b: string): number {
+  const pa = a.split(".");
+  const pb = b.split(".");
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const sa = pa[i] ?? "0";
+    const sb = pb[i] ?? "0";
+    const na = /^\d+$/.test(sa) ? Number.parseInt(sa, 10) : Number.NaN;
+    const nb = /^\d+$/.test(sb) ? Number.parseInt(sb, 10) : Number.NaN;
+    if (!Number.isNaN(na) && !Number.isNaN(nb) && na !== nb) {
+      return nb - na;
+    }
+    if (sa !== sb) {
+      return sb.localeCompare(sa);
+    }
+  }
+  return 0;
+}
+
+function isWithinRoot(realRoot: string, realTarget: string, platform: NodeJS.Platform): boolean {
+  const pathOps = platform === "win32" ? NodePath.win32 : NodePath.posix;
+  const rel = pathOps.relative(realRoot, realTarget);
+  return rel.length > 0 && !rel.startsWith("..") && !pathOps.isAbsolute(rel);
+}
+
+function resolveChromeHeadlessShellRoots(
+  options: BrowserDiscoveryOptions | undefined,
+  env: Readonly<Record<string, string | undefined>>,
+): ReadonlyArray<string> {
+  const roots: string[] = [];
+  const add = (value: string | undefined): void => {
+    const trimmed = value?.trim();
+    if (trimmed && trimmed.length > 0 && !roots.includes(trimmed)) {
+      roots.push(trimmed);
+    }
+  };
+  add(options?.chromeHeadlessShellDir);
+  add(env["GOAT2_CHROME_HEADLESS_SHELL_DIR"]);
+  const dataDir = env["GOAT2_DATA_DIR"]?.trim();
+  if (dataDir && dataDir.length > 0) {
+    add(NodePath.join(dataDir, "tools", "chrome-headless-shell"));
+  }
+  return roots;
+}
+
+function discoverVerifiedChromeHeadlessShell(
+  roots: ReadonlyArray<string>,
+  platform: NodeJS.Platform,
+  arch: string,
+): string | undefined {
+  const spec = chromeHeadlessShellPlatformKey(platform, arch);
+  if (!spec) return undefined;
+
+  for (const cacheRoot of roots) {
+    try {
+      const rootStat = nodeLstatSync(cacheRoot);
+      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) continue;
+      const realRoot = nodeRealpathSync(cacheRoot);
+
+      const platformDir = NodePath.join(cacheRoot, spec.platformKey);
+      const platformStat = nodeLstatSync(platformDir);
+      if (platformStat.isSymbolicLink() || !platformStat.isDirectory()) continue;
+
+      const versionNames = nodeReaddirSync(platformDir)
+        .filter((name) => name.length > 0 && !name.startsWith(".") && name !== ".." && !name.includes("/") && !name.includes("\\"))
+        .sort(compareVersionDescending);
+
+      for (const version of versionNames) {
+        try {
+          const versionDir = NodePath.join(platformDir, version);
+          const verStat = nodeLstatSync(versionDir);
+          if (verStat.isSymbolicLink() || !verStat.isDirectory()) continue;
+
+          const candidate = NodePath.join(versionDir, spec.binaryName);
+          const binStat = nodeLstatSync(candidate);
+          if (binStat.isSymbolicLink() || !binStat.isFile()) continue;
+          if (platform !== "win32" && (binStat.mode & 0o111) === 0) continue;
+
+          const realCandidate = nodeRealpathSync(candidate);
+          if (!isWithinRoot(realRoot, realCandidate, platform)) continue;
+
+          return candidate;
+        } catch {
+          // Skip unreadable or racing version directory entries.
+        }
+      }
+    } catch {
+      // Cache root absent or unreadable; try next candidate root.
+    }
+  }
+  return undefined;
+}
+
+function hasNpxInPath(
+  env: Readonly<Record<string, string | undefined>>,
+  platform: NodeJS.Platform,
+  exists: (filePath: string) => boolean,
+): boolean {
+  const rawPath = env["PATH"] ?? env["Path"];
+  if (!rawPath) return false;
+  const sep = platform === "win32" ? ";" : ":";
+  const names = platform === "win32" ? ["npx.cmd", "npx.exe"] : ["npx"];
+  for (const dir of rawPath.split(sep)) {
+    const trimmed = dir.trim();
+    if (!trimmed) continue;
+    for (const name of names) {
+      const candidate = (platform === "win32" ? NodePath.win32 : NodePath.posix).join(trimmed, name);
+      if (safeExists(exists, candidate)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function notInstalled(
+  message: string,
+  env: Readonly<Record<string, string | undefined>>,
+  platform: NodeJS.Platform,
+  exists: (filePath: string) => boolean,
+): BrowserDiscoveryResult {
+  const installHint = hasNpxInPath(env, platform, exists)
+    ? BROWSER_INSTALL_HINT_WITH_NPX
+    : BROWSER_INSTALL_HINT;
   return {
     available: false,
     errorCode: "browser_not_installed",
     message,
-    installHint: BROWSER_INSTALL_HINT,
+    installHint,
   };
 }
 
@@ -112,6 +270,7 @@ function notInstalled(message: string): BrowserDiscoveryResult {
 export function discoverBrowserExecutable(options?: BrowserDiscoveryOptions): BrowserDiscoveryResult {
   const env = options?.env ?? process.env;
   const platform = options?.platform ?? process.platform;
+  const arch = options?.arch ?? process.arch;
   const exists = options?.existsSync ?? nodeExistsSync;
   const resolvePlaywright = options?.playwrightExecutablePath ?? defaultPlaywrightExecutablePath;
 
@@ -120,7 +279,12 @@ export function discoverBrowserExecutable(options?: BrowserDiscoveryOptions): Br
     if (safeExists(exists, explicitArg)) {
       return { available: true, executablePath: explicitArg, source: "env" };
     }
-    return notInstalled(`Configured Chromium/Chrome executable was not found at '${explicitArg}'.`);
+    return notInstalled(
+      `Configured Chromium/Chrome executable was not found at '${explicitArg}'.`,
+      env,
+      platform,
+      exists,
+    );
   }
 
   const envExecutable = env["GOAT2_BROWSER_HELPER_EXECUTABLE"]?.trim();
@@ -128,7 +292,12 @@ export function discoverBrowserExecutable(options?: BrowserDiscoveryOptions): Br
     if (safeExists(exists, envExecutable)) {
       return { available: true, executablePath: envExecutable, source: "env" };
     }
-    return notInstalled(`GOAT2_BROWSER_HELPER_EXECUTABLE path was not found at '${envExecutable}'.`);
+    return notInstalled(
+      `GOAT2_BROWSER_HELPER_EXECUTABLE path was not found at '${envExecutable}'.`,
+      env,
+      platform,
+      exists,
+    );
   }
 
   try {
@@ -146,5 +315,19 @@ export function discoverBrowserExecutable(options?: BrowserDiscoveryOptions): Br
     }
   }
 
-  return notInstalled("No Chromium or Google Chrome executable was found on this host.");
+  const cachedShell = discoverVerifiedChromeHeadlessShell(
+    resolveChromeHeadlessShellRoots(options, env),
+    platform,
+    arch,
+  );
+  if (cachedShell !== undefined) {
+    return { available: true, executablePath: cachedShell, source: "goat-cache" };
+  }
+
+  return notInstalled(
+    "No Chromium or Google Chrome executable was found on this host.",
+    env,
+    platform,
+    exists,
+  );
 }

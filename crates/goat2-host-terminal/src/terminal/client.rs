@@ -18,6 +18,82 @@ use super::frame;
 
 /// The protocol generation this client speaks.
 pub const PROTOCOL_GENERATION: u64 = 1;
+
+/// Result of comparing a running `herdr-core` (`hc`) daemon's `hello` `version` against
+/// [super::HC_PINNED_VERSION].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum HcVersionStatus {
+    /// Running `hc` matches the pinned version.
+    Matched { version: String },
+    /// Running `hc` differs from the pinned version; active PTY sessions are preserved and a
+    /// clean daemon restart is recommended once active sessions finish.
+    Stale { running: String, expected: String },
+    /// `hello` omitted or returned an empty `version` string.
+    Unknown { expected: String },
+}
+
+impl HcVersionStatus {
+    pub fn is_stale(&self) -> bool {
+        matches!(self, Self::Stale { .. })
+    }
+
+    pub fn running_version(&self) -> Option<&str> {
+        match self {
+            Self::Matched { version } => Some(version.as_str()),
+            Self::Stale { running, .. } => Some(running.as_str()),
+            Self::Unknown { .. } => None,
+        }
+    }
+
+    pub fn warning_message(&self) -> Option<String> {
+        match self {
+            Self::Matched { .. } => None,
+            Self::Stale { running, expected } => Some(format!(
+                "running herdr-core (hc) version {running} differs from pinned {expected}; active terminal sessions are preserved — restart hc once active sessions finish"
+            )),
+            Self::Unknown { expected } => Some(format!(
+                "running herdr-core (hc) did not report a version in hello (expected pinned {expected})"
+            )),
+        }
+    }
+}
+
+/// Extracts a trimmed, non-empty `version` string from a `hello` JSON-RPC result object.
+pub fn parse_hello_version(hello: &Value) -> Option<String> {
+    hello
+        .get("version")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+}
+
+fn normalize_semver_prefix(version: &str) -> &str {
+    match version.strip_prefix('v') {
+        Some(rest) if rest.as_bytes().first().is_some_and(u8::is_ascii_digit) => rest,
+        _ => version,
+    }
+}
+
+/// Evaluates a `hello` `version` string against `expected` (normally [super::HC_PINNED_VERSION]).
+pub fn evaluate_hc_version(running: Option<&str>, expected: &str) -> HcVersionStatus {
+    let Some(running) = running.map(str::trim).filter(|v| !v.is_empty()) else {
+        return HcVersionStatus::Unknown {
+            expected: expected.to_owned(),
+        };
+    };
+    if normalize_semver_prefix(running) == normalize_semver_prefix(expected.trim()) {
+        HcVersionStatus::Matched {
+            version: running.to_owned(),
+        }
+    } else {
+        HcVersionStatus::Stale {
+            running: running.to_owned(),
+            expected: expected.to_owned(),
+        }
+    }
+}
 /// Frames waiting for the socket; a sender waits when the core stops reading.
 const WRITE_QUEUE: usize = 256;
 /// Maximum byte length of the newline-delimited JSON-RPC `hello` reply line.
@@ -126,6 +202,8 @@ struct Inner {
     state: Mutex<State>,
     next_id: AtomicU64,
     closed: AtomicBool,
+    server_version: Option<String>,
+    version_status: HcVersionStatus,
 }
 
 /// Ends the connection's tasks (and so the socket) when the last client clone goes.
@@ -348,12 +426,27 @@ impl HcClient {
                     ))
                 })??;
 
+        let server_version = parse_hello_version(&result);
+        let version_status =
+            evaluate_hc_version(server_version.as_deref(), super::HC_PINNED_VERSION);
+        if let Some(warning) = version_status.warning_message() {
+            tracing::warn!(
+                running_version = server_version.as_deref().unwrap_or("unknown"),
+                expected_version = super::HC_PINNED_VERSION,
+                peer,
+                stale = version_status.is_stale(),
+                "{warning}"
+            );
+        }
+
         let (out, out_rx) = mpsc::channel::<OutboundFrame>(WRITE_QUEUE);
         let inner = Arc::new(Inner {
             out,
             state: Mutex::new(State::default()),
             next_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
+            server_version,
+            version_status,
         });
         let reader_inner = inner.clone();
         let reader = tokio::spawn(async move {
@@ -378,6 +471,16 @@ impl HcClient {
 
     pub fn is_closed(&self) -> bool {
         self.inner.closed.load(Ordering::Acquire)
+    }
+
+    /// The `version` reported by `herdr-core` during the `hello` handshake, if present.
+    pub fn server_version(&self) -> Option<&str> {
+        self.inner.server_version.as_deref()
+    }
+
+    /// Comparison of the connected `herdr-core` version against [super::HC_PINNED_VERSION].
+    pub fn version_status(&self) -> &HcVersionStatus {
+        &self.inner.version_status
     }
 
     pub fn downgrade(&self) -> WeakHcClient {
@@ -725,6 +828,10 @@ mod writer_guard_tests {
             state: Mutex::new(State::default()),
             next_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
+            server_version: Some(super::super::HC_PINNED_VERSION.to_owned()),
+            version_status: HcVersionStatus::Matched {
+                version: super::super::HC_PINNED_VERSION.to_owned(),
+            },
         });
         let writer = spawn_writer(write, out_rx, None);
         let reader = tokio::spawn(async {});
@@ -1278,5 +1385,81 @@ mod writer_guard_tests {
             matches!(err, HcError::PermissionDenied(_)),
             "expected HcError::PermissionDenied, got {err:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn hello_handshake_detects_stale_and_matching_hc_versions_without_dropping_connection() {
+        assert_eq!(
+            evaluate_hc_version(
+                Some(super::super::HC_PINNED_VERSION),
+                super::super::HC_PINNED_VERSION
+            ),
+            HcVersionStatus::Matched {
+                version: super::super::HC_PINNED_VERSION.to_owned(),
+            }
+        );
+        assert_eq!(
+            evaluate_hc_version(
+                Some(&format!("v{}", super::super::HC_PINNED_VERSION)),
+                super::super::HC_PINNED_VERSION,
+            ),
+            HcVersionStatus::Matched {
+                version: format!("v{}", super::super::HC_PINNED_VERSION),
+            }
+        );
+        assert_eq!(
+            evaluate_hc_version(Some("0.1.21"), super::super::HC_PINNED_VERSION),
+            HcVersionStatus::Stale {
+                running: "0.1.21".to_owned(),
+                expected: super::super::HC_PINNED_VERSION.to_owned(),
+            }
+        );
+        assert_eq!(
+            evaluate_hc_version(None, super::super::HC_PINNED_VERSION),
+            HcVersionStatus::Unknown {
+                expected: super::super::HC_PINNED_VERSION.to_owned(),
+            }
+        );
+
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let (client_read, client_write) = tokio::io::split(client_io);
+        let (mut server_read, mut server_write) = tokio::io::split(server_io);
+        let server = tokio::spawn(async move {
+            let mut reader = BufReader::new(&mut server_read);
+            let mut hello_line = String::new();
+            reader.read_line(&mut hello_line).await.unwrap();
+            let hello: Value = serde_json::from_str(&hello_line).unwrap();
+            let reply = json!({
+                "jsonrpc": "2.0",
+                "id": hello["id"],
+                "result": {
+                    "framed": true,
+                    "generation": PROTOCOL_GENERATION,
+                    "version": "0.1.20"
+                }
+            });
+            server_write
+                .write_all(format!("{reply}\n").as_bytes())
+                .await
+                .unwrap();
+            // Keep stream open until client finishes checking version status.
+            let _ = frame::read_frame(&mut reader).await;
+        });
+
+        let (client, _) = HcClient::connect_stream(client_read, client_write)
+            .await
+            .expect("stale hc version must warn/report rather than failing handshake");
+        assert!(!client.is_closed());
+        assert_eq!(client.server_version(), Some("0.1.20"));
+        assert!(client.version_status().is_stale());
+        assert_eq!(
+            client.version_status(),
+            &HcVersionStatus::Stale {
+                running: "0.1.20".to_owned(),
+                expected: super::super::HC_PINNED_VERSION.to_owned(),
+            }
+        );
+        drop(client);
+        let _ = server.await;
     }
 }

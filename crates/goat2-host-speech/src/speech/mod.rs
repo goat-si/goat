@@ -12,6 +12,7 @@ pub mod settings;
 mod tests;
 
 use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -250,35 +251,215 @@ pub struct SpeechService {
     high_water_bytes: AtomicUsize,
 }
 
+/// Resolved launch parameters for the Node-hosted `@goat2/speech-helper` child.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SpeechHelperLaunch {
+    pub node: PathBuf,
+    pub entry: PathBuf,
+    pub run_as_node: bool,
+}
+
+fn is_regular_non_symlink_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_file())
+}
+
+/// Checks that `root/<segments...>` resolves to a regular non-symlink file with no symlinked
+/// intermediate directories under `root`.
+fn regular_non_symlink_relative(root: &Path, segments: &[&str]) -> Option<PathBuf> {
+    let mut cur = root.to_path_buf();
+    for (idx, seg) in segments.iter().enumerate() {
+        cur.push(seg);
+        let meta = std::fs::symlink_metadata(&cur).ok()?;
+        if meta.file_type().is_symlink() {
+            return None;
+        }
+        let is_last = idx + 1 == segments.len();
+        if is_last {
+            if !meta.file_type().is_file() {
+                return None;
+            }
+        } else if !meta.file_type().is_dir() {
+            return None;
+        }
+    }
+    Some(cur)
+}
+
+/// True when any prefix of `root/<segments...>` exists on disk as a symlink.
+fn has_symlink_along_relative(root: &Path, segments: &[&str]) -> bool {
+    let mut cur = root.to_path_buf();
+    for seg in segments {
+        cur.push(seg);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(meta) if meta.file_type().is_symlink() => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// True when `exe_dir` belongs to a packaged GOAT 2 desktop app or server core archive.
+fn is_packaged_host_dir(exe_dir: &Path) -> bool {
+    if is_regular_non_symlink_file(&exe_dir.join("runtime-manifest.json")) {
+        return true;
+    }
+    if exe_dir.file_name() == Some(OsStr::new("bin"))
+        && exe_dir
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == "resources" || name == "Resources")
+    {
+        return true;
+    }
+    if exe_dir.file_name() == Some(OsStr::new("MacOS"))
+        && exe_dir
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == "Contents")
+    {
+        return true;
+    }
+    false
+}
+
+fn bundled_speech_node_segments() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &["node", "node.exe"]
+    } else {
+        &["node", "bin", "node"]
+    }
+}
+
+/// Resolves the speech helper entrypoint and Node binary following `engine-helper` / `forge-helper`
+/// / `browser-helper` discovery rules:
+/// 1. Explicit `GOAT2_SPEECH_HELPER_ENTRY` override always wins (preserving `GOAT2_SPEECH_HELPER_NODE`
+///    and `GOAT2_SPEECH_HELPER_RUN_AS_NODE`).
+/// 2. Otherwise, auto-discovers bundled `<exe_dir>/speech-helper/dist/main.js` beside `goat2-host`,
+///    falling back to `<data_dir>/tools/speech-helper/dist/main.js` (Option A capability packs).
+/// 3. Auto-discovered helpers use explicit `GOAT2_SPEECH_HELPER_NODE` if set, otherwise the bundled
+///    Node beside `goat2-host` (`node/bin/node` or `node/node.exe`), falling back to `"node"` only
+///    on unpackaged hosts.
+/// 4. Security invariant: auto-discovered entries and bundled Node binaries must be regular
+///    non-symlink files under non-symlink relative directories; on packaged hosts, explicit
+///    `GOAT2_SPEECH_HELPER_NODE` overrides must also be regular non-symlink files, and symlinked
+///    bundled entries fail closed.
+pub(crate) fn resolve_speech_helper_from(
+    data_dir: &Path,
+    exe_dir: Option<&Path>,
+    entry_env: Option<OsString>,
+    node_env: Option<OsString>,
+    run_as_node_env: Option<OsString>,
+) -> Option<SpeechHelperLaunch> {
+    let run_as_node = run_as_node_env.is_some_and(|value| value == "1");
+    let explicit_node = node_env.filter(|value| !value.is_empty());
+
+    if let Some(entry) = entry_env.filter(|value| !value.is_empty()) {
+        let node = explicit_node.unwrap_or_else(|| "node".into());
+        return Some(SpeechHelperLaunch {
+            node: PathBuf::from(node),
+            entry: PathBuf::from(entry),
+            run_as_node,
+        });
+    }
+
+    let packaged = exe_dir.is_some_and(is_packaged_host_dir);
+    let entry = if let Some(dir) = exe_dir {
+        if packaged && has_symlink_along_relative(dir, &["speech-helper", "dist", "main.js"]) {
+            return None;
+        }
+        regular_non_symlink_relative(dir, &["speech-helper", "dist", "main.js"]).or_else(|| {
+            regular_non_symlink_relative(data_dir, &["tools", "speech-helper", "dist", "main.js"])
+        })?
+    } else {
+        regular_non_symlink_relative(data_dir, &["tools", "speech-helper", "dist", "main.js"])?
+    };
+
+    let node = if let Some(explicit) = explicit_node {
+        let explicit_path = PathBuf::from(explicit);
+        if packaged && !is_regular_non_symlink_file(&explicit_path) {
+            return None;
+        }
+        explicit_path
+    } else if let Some(dir) = exe_dir {
+        let node_segments = bundled_speech_node_segments();
+        if packaged && has_symlink_along_relative(dir, node_segments) {
+            return None;
+        }
+        if let Some(bundled) = regular_non_symlink_relative(dir, node_segments) {
+            bundled
+        } else if !packaged {
+            PathBuf::from("node")
+        } else {
+            return None;
+        }
+    } else if !packaged {
+        PathBuf::from("node")
+    } else {
+        return None;
+    };
+
+    Some(SpeechHelperLaunch {
+        node,
+        entry,
+        run_as_node,
+    })
+}
+
 impl SpeechService {
-    /// Creates a new speech service. By default no live transcription backend is attached (so
-    /// `/ws/speech/{session_id}` and `POST /api/speech/transcribe` fail closed with
-    /// `503 Service Unavailable`) unless `GOAT2_ENABLE_SPEECH_RELAY=1` is explicitly set for local
-    /// dev/testing or a backend is later attached via [Self::attach_backend].
+    /// Creates a new speech service.
+    ///
+    /// Resolution order:
+    /// - If `GOAT2_SPEECH_HELPER_ENTRY` is set, attaches [helper::HelperSpeechBackend] with that
+    ///   entry (and `GOAT2_SPEECH_HELPER_NODE` / `GOAT2_SPEECH_HELPER_RUN_AS_NODE`).
+    /// - Otherwise, if `GOAT2_ENABLE_SPEECH_RELAY=1`, attaches the dev/test [LocalRelaySpeechBackend].
+    /// - Otherwise, auto-discovers bundled `speech-helper/dist/main.js` beside `goat2-host` (or
+    ///   `<data_dir>/tools/speech-helper/dist/main.js`) with the bundled Node runtime.
+    /// - If none are available, fails closed (`backend_attached: false`, HTTP `503`).
     pub fn new(data_dir: PathBuf, ui_token: String) -> Arc<Self> {
-        let backend: Option<Arc<dyn SpeechBackend>> = std::env::var("GOAT2_ENABLE_SPEECH_RELAY")
-            .ok()
+        let exe_dir = goat2_engine_api::process::current_exe_dir();
+        Self::new_with_env(
+            data_dir,
+            ui_token,
+            exe_dir.as_deref(),
+            std::env::var_os("GOAT2_ENABLE_SPEECH_RELAY"),
+            std::env::var_os("GOAT2_SPEECH_HELPER_ENTRY"),
+            std::env::var_os("GOAT2_SPEECH_HELPER_NODE"),
+            std::env::var_os("GOAT2_SPEECH_HELPER_RUN_AS_NODE"),
+        )
+    }
+
+    pub(crate) fn new_with_env(
+        data_dir: PathBuf,
+        ui_token: String,
+        exe_dir: Option<&Path>,
+        enable_relay_env: Option<OsString>,
+        entry_env: Option<OsString>,
+        node_env: Option<OsString>,
+        run_as_node_env: Option<OsString>,
+    ) -> Arc<Self> {
+        let explicit_entry_set = entry_env.as_ref().is_some_and(|value| !value.is_empty());
+        let relay_backend: Option<Arc<dyn SpeechBackend>> = enable_relay_env
             .filter(|v| v == "1")
             .map(|_| Arc::new(LocalRelaySpeechBackend) as Arc<dyn SpeechBackend>);
+        let helper_launch = if explicit_entry_set || relay_backend.is_none() {
+            resolve_speech_helper_from(&data_dir, exe_dir, entry_env, node_env, run_as_node_env)
+        } else {
+            None
+        };
         let service = Self::with_optional_backend(
             data_dir,
             ui_token,
-            backend,
+            relay_backend,
             AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
         );
-        if let Some(entry) =
-            std::env::var_os("GOAT2_SPEECH_HELPER_ENTRY").filter(|value| !value.is_empty())
-        {
-            let node = std::env::var_os("GOAT2_SPEECH_HELPER_NODE")
-                .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| "node".into());
-            let run_as_node = std::env::var_os("GOAT2_SPEECH_HELPER_RUN_AS_NODE")
-                .is_some_and(|value| value == "1");
+        if let Some(launch) = helper_launch {
             service.attach_backend(Arc::new(helper::HelperSpeechBackend::new(
                 &service,
-                node.into(),
-                entry.into(),
-                run_as_node,
+                launch.node,
+                launch.entry,
+                launch.run_as_node,
             )));
         }
         service

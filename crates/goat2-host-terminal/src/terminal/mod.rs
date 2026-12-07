@@ -18,11 +18,11 @@ pub mod fake_core;
 #[cfg(all(test, unix))]
 mod tests;
 
-pub use client::{HcClient, HcError, StreamEvent};
+pub use client::{HcClient, HcError, HcVersionStatus, StreamEvent};
 pub use history::{BoundedHistory, HistoryRead};
 pub use service::{
-    LABEL_AGENT_OWNER, LABEL_DATA, LABEL_THREAD, TerminalConfig, TerminalError, TerminalEvent,
-    TerminalInfo, TerminalService,
+    HcDaemonDiagnostics, LABEL_AGENT_OWNER, LABEL_DATA, LABEL_THREAD, TerminalConfig,
+    TerminalError, TerminalEvent, TerminalInfo, TerminalService,
 };
 
 /// The herdr-core release GOAT 2 is built and tested against (lane G bundles this version).

@@ -1350,3 +1350,83 @@ async fn a_chosen_hc_starts_the_core_where_it_is() {
     );
     assert!(!dir.path().join("bin").exists());
 }
+
+#[tokio::test]
+async fn stale_hc_version_drift_is_reported_in_diagnostics_without_killing_active_sessions() {
+    use super::{HC_PINNED_VERSION, HcVersionStatus};
+
+    // 1. Stale running hc (0.1.21 vs pinned 0.1.22): existing terminal session stays alive and
+    //    readable, while daemon_diagnostics reports stale version drift + actionable warning.
+    let stale_preload = vec![fake_core::record(
+        "t1",
+        json!({LABEL_DATA: DATA, LABEL_THREAD: "thr_live"}),
+        "live",
+    )];
+    let stale_core = FakeCore::start_with_version(stale_preload, Some("0.1.21".to_owned())).await;
+    let stale_service = TerminalService::new(config(&stale_core));
+    let before = stale_service.daemon_diagnostics();
+    assert!(!before.connected);
+    assert!(!before.stale);
+    assert_eq!(before.expected_version, HC_PINNED_VERSION);
+
+    let listed = stale_service.list("thr_live").await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(
+        listed[0].live,
+        "active session must not be killed on hc version drift"
+    );
+
+    let diag = stale_service.daemon_diagnostics();
+    assert!(diag.connected);
+    assert!(diag.stale);
+    assert_eq!(diag.running_version.as_deref(), Some("0.1.21"));
+    assert_eq!(diag.expected_version, HC_PINNED_VERSION);
+    assert_eq!(
+        diag.version_status,
+        Some(HcVersionStatus::Stale {
+            running: "0.1.21".to_owned(),
+            expected: HC_PINNED_VERSION.to_owned(),
+        })
+    );
+    let warning = diag.warning.as_deref().unwrap_or("");
+    assert!(
+        warning.contains("0.1.21") && warning.contains(HC_PINNED_VERSION),
+        "expected warning naming both running and pinned versions, got: {warning}"
+    );
+
+    // 2. Pinned running hc reports matched and non-stale with no warning.
+    let pinned_core =
+        FakeCore::start_with_version(vec![], Some(HC_PINNED_VERSION.to_owned())).await;
+    let pinned_service = TerminalService::new(config(&pinned_core));
+    let _ = pinned_service.list("thr_ok").await.unwrap();
+    let pinned_diag = pinned_service.daemon_diagnostics();
+    assert!(pinned_diag.connected);
+    assert!(!pinned_diag.stale);
+    assert_eq!(
+        pinned_diag.running_version.as_deref(),
+        Some(HC_PINNED_VERSION)
+    );
+    assert_eq!(pinned_diag.warning, None);
+    assert_eq!(
+        pinned_diag.version_status,
+        Some(HcVersionStatus::Matched {
+            version: HC_PINNED_VERSION.to_owned(),
+        })
+    );
+
+    // 3. Omitted version in hello reports Unknown with warning and non-stale.
+    let unknown_core = FakeCore::start_with_version(vec![], None).await;
+    let unknown_service = TerminalService::new(config(&unknown_core));
+    let _ = unknown_service.list("thr_unknown").await.unwrap();
+    let unknown_diag = unknown_service.daemon_diagnostics();
+    assert!(unknown_diag.connected);
+    assert!(!unknown_diag.stale);
+    assert_eq!(unknown_diag.running_version, None);
+    assert!(unknown_diag.warning.is_some());
+    assert_eq!(
+        unknown_diag.version_status,
+        Some(HcVersionStatus::Unknown {
+            expected: HC_PINNED_VERSION.to_owned(),
+        })
+    );
+}

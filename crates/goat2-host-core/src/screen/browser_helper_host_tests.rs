@@ -69,6 +69,7 @@ fn make_config(script: PathBuf, executable_path: Option<PathBuf>) -> BrowserHelp
         args: vec![script.into_os_string()],
         run_as_node: false,
         executable_path,
+        chrome_headless_shell_dir: None,
         max_tabs_per_thread: Some(8),
         max_tabs_total: Some(16),
         idle_timeout_ms: Some(60_000),
