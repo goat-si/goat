@@ -110,6 +110,17 @@ describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wir
     expect(frame).not.toHaveProperty("label");
     h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequestList: { scopeId: "s", host: "github.com", repository: "a/b", items: [], truncated: false, continues: false } } });
     await pending;
+    // Host status may advertise GH-20 without advertising the newer filter fields.
+    h.emit({ type: "host_status", subId: status.subId, forge: true, remotePanels: true, pullRequestMethods: ["pull_request_list_filters"] } as HostFrame);
+    const older = port.listPullRequests!({ cwd: "/repo", state: "all", involvement: "all", limit: 20, review: "approved", checks: "passing", label: "bug" });
+    const olderFrame = h.sent.filter((entry) => entry.type === "pull_request_list").at(-1);
+    if (olderFrame?.type !== "pull_request_list") throw new Error("missing list frame");
+    expect(olderFrame).not.toHaveProperty("review");
+    expect(olderFrame).not.toHaveProperty("checks");
+    expect(olderFrame).not.toHaveProperty("label");
+    h.emit({ type: "command_result", reqId: olderFrame.reqId, ok: true, value: { pullRequestList: { scopeId: "s", host: "github.com", repository: "a/b", items: [], truncated: false, continues: false } } });
+    await older;
+    h.emit({ type: "host_status", subId: status.subId, forge: true, remotePanels: true, pullRequestMethods: ["pull_request_list_filters", "pull_request_list_advanced_filters"] } as HostFrame);
     const local = port.listPullRequests!({ cwd: "/repo", state: "all", involvement: "all", limit: 20, author: "alice", draft: false, review: "approved", checks: "passing", label: "bug" });
     const localFrame = h.sent.filter((entry) => entry.type === "pull_request_list").at(-1);
     if (localFrame?.type !== "pull_request_list") throw new Error("missing local list frame");
