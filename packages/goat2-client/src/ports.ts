@@ -9,7 +9,7 @@ export interface HostTransportPort<Frame> {
 
 /**
  * Synchronous string key/value storage a client core module may persist small state in (Web: localStorage; phone: its
- * own synchronous store). Defined for the core's next modules; no module in this package reads or writes it yet.
+ * own synchronous store). `storage.ts` keeps JSON values in it; the Web outbox is its first user.
  */
 export interface StoragePort {
   readonly getItem: (key: string) => string | null;
