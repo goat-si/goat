@@ -1137,6 +1137,16 @@ impl ForgeHost {
         Ok(Arc::new(cli.source(host)))
     }
 
+    /// Supply live host settings for every CLI credential snapshot.
+    pub fn set_github_account_choices_getter(
+        &self,
+        getter: Arc<dyn Fn() -> HashMap<String, String> + Send + Sync>,
+    ) {
+        if let Some(cli) = &self.cli_credentials {
+            cli.set_choices_getter(getter);
+        }
+    }
+
     /// Atomically mutate and persist `thread-prs.json` before committing to in-memory state so a
     /// disk failure can never leave memory ahead of persisted tombstones/links.
     fn mutate_thread_prs<R>(
@@ -2432,6 +2442,14 @@ impl ForgeHost {
             ));
         };
         let target_cwd = cwd.unwrap_or_else(|| self.data_dir.clone());
+        let mut gh_accounts = Vec::new();
+        if let Some(cli) = &self.cli_credentials {
+            for host in cli.known_hosts().await {
+                if let Ok(accounts) = cli.list_accounts(&host).await {
+                    gh_accounts.extend(accounts);
+                }
+            }
+        }
         let read = if service.is_scoped() {
             let (source, authority) = match self.resolve_credential_source(None).await {
                 Ok(source) => source,
@@ -2457,7 +2475,7 @@ impl ForgeHost {
                         status: if auth.account.is_some() { goat2_contracts::ForgeDiscoveryStatus::Available } else { goat2_contracts::ForgeDiscoveryStatus::Unknown("unknown".into()) },
                         version: None, install_hint: "Install and authenticate GitHub CLI.".into(),
                         detail: Some("Other forge provider status is unavailable because no forge credential is configured.".into()),
-                        auth: goat2_contracts::ProviderAuth { status: goat2_contracts::ForgeAuthStatus::KnownUnknown, account: None, host: None, detail: None, accounts: None },
+                        auth: goat2_contracts::ProviderAuth { status: goat2_contracts::ForgeAuthStatus::KnownUnknown, account: None, host: None, detail: None, accounts: Some(gh_accounts) },
                         publish_auth: Some(auth),
                     }]);
                 }
@@ -2519,6 +2537,7 @@ impl ForgeHost {
                     .iter_mut()
                     .find(|provider| provider.kind == "github")
                 {
+                    github.auth.accounts = Some(gh_accounts);
                     let account = Box::pin(self.pr_driver.publish_account(&target_cwd))
                         .await
                         .ok();
@@ -2595,6 +2614,7 @@ impl ForgeHost {
                 SourceFailure::Cli(
                     CliCredentialProblem::GhMissing { .. }
                     | CliCredentialProblem::NotSignedIn { .. }
+                    | CliCredentialProblem::ChosenAccountUnavailable { .. }
                     | CliCredentialProblem::Rejected { .. },
                 ) => ForgeError::Unauthenticated,
                 SourceFailure::Cli(CliCredentialProblem::Unreachable { .. }) => {
