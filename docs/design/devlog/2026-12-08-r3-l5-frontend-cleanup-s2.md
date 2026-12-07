@@ -160,3 +160,16 @@ Diff by category on `5cadefbd2d` (`git show --numstat`): production code +14 / -
 
 NOT RUN: the web browser suite, Playwright e2e, the desktop app, a simulator or device run of the mobile app (the
 removed code is unreachable, so there is no visual change), the CI step on Ubuntu (runs on the PR).
+
+## Rebase (2026-12-08, observed)
+
+Rebased onto `origin/goat2` `d44f5f3da5` without conflicts. The new `--check` then reported the inventory stale:
+`b54af50f44` (#4351) added a direct seam import (`../../seam/goat2/forge/localViewedFiles`) to the adapted
+`PullRequestCodeTab.tsx` without regenerating; the regenerated inventory records it as a `SEAM` row (the old script
+would have written another unused re-export for it). On the rebased head: `v1-lift.py --check` 0 problems,
+`test-v1-lift.sh` ok, `pnpm -r typecheck` pass, ratchets pass, i18n 0 problems, discipline 0, `git diff --check` ok,
+`apps/mobile` and `packages/v1/client-runtime` tests pass. `apps/web` unit: 777 of 778 files, 5333 passed, 1 failed:
+`src/host/fakeHost.pullRequest.test.ts` "advertises comment deletion alongside viewed-file support in the demo" fails
+the same way on `origin/goat2` `d44f5f3da5` alone (upstream; this branch touches no host or demo file). A first full run
+also failed `AddProjectCard.test.tsx` "shows copyable guidance after the host refuses cloning as unavailable"; it
+passes 3 of 3 alone on this head, passes on the base, and passed in the second full run (load flake).
