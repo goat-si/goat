@@ -18,6 +18,7 @@ fuck-powershell records both: `versioned-task-action-standard-token` (the failur
 - Why not a launcher process (GOAT 1's `__service-launcher`, `apps/server/src/cloud/bootService.ts:554,716,1017` @ `98ff572b9c2`): the scheduler's EnginePID must stay the authenticated host pid that stop, restart and update check (P1 backlog), and a resident launcher would put another process there.
 - Ownership: a managed build accepts a task that starts its install's stable path, or a version folder of the same install registered before the stable path existed; everything else in the definition must still match exactly. A task of another install, or another command, stays foreign.
 - Migration: the first `goat2-host update` or `goat2-host service install` of a versioned task registers the stable path once. When Task Scheduler refuses (a task an administrator registered), the update rolls back as before, removes the junction it made and names the one elevated step (`goat2-host service install` from an elevated PowerShell of the same account).
+- `service install` registers before it stops anything, and undoes its changes (definition, junction, running service) when a later step fails.
 - `service install` leaves a task alone that already starts what it would register, so re-running the installer over an administrator-registered stable task needs no elevation. With `--no-start` (the installer) and a running service on the stable path, the junction is left alone (a running host finds its helpers through it) and the result says to run `goat2-host service install` to switch.
 - `goat2-host update` reads the version folder the junction points at (`versionExe`) to decide whether the service is current, and compares plain Win32 paths (the canonical `\\?\` form never equalled a task command before).
 
@@ -29,7 +30,25 @@ fuck-powershell records both: `versioned-task-action-standard-token` (the failur
 
 ## C: checks
 
-- `cargo test -p goat2-host-service --locked` (Linux): 400 passed, 1 ignored.
+- `cargo test -p goat2-host-service --locked` (Linux): 404 passed, 1 ignored (round 2).
 - Red first, each by putting the old behaviour back: `every_build_of_one_install_recognizes_its_task` failed with "foreign or changed scheduled task; refusing change"; `update_of_a_stable_task_repoints_and_never_registers` and `installing_another_build_repoints_without_registering_the_task` failed on the scripted Task Scheduler refusal; `update_current_reads_the_version_a_stable_task_starts` failed its first assertion.
 - `cargo fmt --check`, `cargo clippy -p goat2-host-service --all-targets --locked -- -D warnings` (Linux).
+- `pnpm -r typecheck`, `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check` (0 problems), `node scripts/check-discipline.ts origin/goat2 HEAD` (0 findings).
+
+
+## Review round 1 (terra xhigh, `b37699b98f`): CHANGES, fixed
+
+- P1: `service install` over a running versioned task stopped it before registering; a refused registration left the host stopped. Install now registers first (nothing stopped yet; the junction is not used by a versioned task), and any later failure stops what it started, restores the original definition and junction and restarts the previous service (`a_refused_install_leaves_the_running_service_alone`, `a_failed_start_after_install_restores_the_previous_service`, both red on `b37699b98f`).
+- P1: a scheduler start (logon trigger, restart on failure, a person's `/Run`) between the last check and the repoint could run a host whose helpers resolve to the other version. The checks after the repoint (`ensure_stopped`, host status, `ensure_host_absent`) find such an instance and the rollback stops it, points the junction back and starts the old version (`a_scheduler_start_during_the_switch_is_stopped_and_rolled_back`, a regression test: `b37699b98f` already passed it). Every GOAT command that changes the task holds the data dir's service lock; nothing in GOAT starts the task outside it. The same window existed for the versioned task (an instance started between stop and `/Create`).
+- P2: a junction at the stable path is GOAT's only when it points at `<prefix>\versions\<v>`; anything else refuses install, update and status, and a rollback restores the junction only while it still points where the command put it (`a_junction_pointing_outside_the_install_is_refused`, red on `b37699b98f`).
+
+## Windows run on DESKTOP-7ITA50E (`b37699b98f`, scratch prefix and data dir, task `\GOAT 2\goat2-host-6fffb791`)
+
+- The published nightly.4 build installed a versioned scratch task; a copy of it in another folder answered "foreign or changed scheduled task; refusing change" (the #4263 symptom).
+- The fixed build recognized it (`service-versioned-path`), and `service install` moved it to the stable path: task command and `(Get-Process).Path` both `<prefix>\current\goat2-host-6fffb791\goat2-host.exe`; `fsutil reparsepoint query`: Mount Point, Print Name Length 164.
+- `service install` from build .2: the service ran .2 with a new pid, the task XML hash unchanged, the junction on .2; .1's status recognized the task; .1's `install --no-start` while .2 ran returned the warning and left the junction and pid alone. Uninstall removed the task; the junction was deleted alone and the version folder stayed.
+- The live task's XML hash and the live host pid were the same before and after.
+- `cargo test -p goat2-host-service --lib` (Windows): the junction test passed; one test compared `registeredExe` with a verbatim path (now plain) and clippy found a Unix-only helper unused on Windows (`fleet_updater_install_tests.rs` `local`, gated to Unix): both fixed in round 2.
+
+NOT RUN: an administrator-registered task refusing the move (needs an elevated session to register it); a full `goat2-host update` from a signed archive on Windows (the same stop, repoint and start path ran through `service install`).
 
