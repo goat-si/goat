@@ -73,6 +73,7 @@ impl Fake {
             gh_program: Some(self.bin().join("gh")),
             env: Some(self.env(extra)),
             search_dirs: Some(Vec::new()),
+            timeout: None,
         })
     }
 }
@@ -217,6 +218,7 @@ async fn missing_gh_is_reported_with_the_install_hint() {
             ("PATH", "/nonexistent-goat-test"),
         ])),
         search_dirs: Some(Vec::new()),
+        timeout: None,
     });
     let problem = creds.resolve("github.com").await.unwrap_err();
     assert_eq!(
@@ -239,6 +241,7 @@ async fn gh_outside_path_is_found_in_an_install_folder() {
         gh_program: None,
         env: Some(fake.env(&[("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")])),
         search_dirs: Some(vec![PathBuf::from("/nonexistent-goat-test"), fake.bin()]),
+        timeout: None,
     });
     assert_eq!(
         account(&creds.resolve("github.com").await.unwrap()),
@@ -411,8 +414,89 @@ fn config_debug_shows_no_values() {
             OsString::from("tok-canary-7f3e"),
         )])),
         search_dirs: None,
+        timeout: None,
     };
     let text = format!("{config:?}");
     assert!(text.contains("GH_TOKEN"));
     assert!(!text.contains("tok-canary"), "{text}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_gh_that_overruns_its_deadline_is_killed_and_reported() {
+    let fake = Fake::new();
+    fake.login("github.com", "tok-alice-1");
+    std::fs::write(fake.bin().join("hang"), "").unwrap();
+    let creds = CliCredentials::new(CliCredentialConfig {
+        gh_program: Some(fake.bin().join("gh")),
+        env: Some(fake.env(&[])),
+        search_dirs: Some(Vec::new()),
+        timeout: Some(Duration::from_millis(500)),
+    });
+    // The run's own deadline ends it; the outer bound only keeps a regression from hanging the suite.
+    let problem = tokio::time::timeout(Duration::from_secs(20), creds.resolve("github.com"))
+        .await
+        .expect("resolve returned after the gh deadline")
+        .unwrap_err();
+    assert_eq!(
+        problem,
+        CliCredentialProblem::Failed {
+            host: "github.com".into()
+        }
+    );
+    // Under load the deadline can pass before the fake writes its pid; then there is nothing to
+    // check. When it did start, it must be gone.
+    if let Some(pid) = std::fs::read_to_string(fake.bin().join("hang.pid"))
+        .ok()
+        .and_then(|text| text.trim().parse::<i32>().ok())
+    {
+        // SAFETY: signal 0 only checks whether the pid still exists.
+        assert_ne!(
+            unsafe { libc::kill(pid, 0) },
+            0,
+            "the overrunning gh is still running"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_gh_that_overruns_its_deadline_is_killed_and_reported_on_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = dir.path().join("gh.cmd");
+    // Signals it started, then hangs with its pipes open.
+    std::fs::write(
+        &gh,
+        "@echo off\r\necho started> \"%~dp0started\"\r\nping -n 600 127.0.0.1\r\n",
+    )
+    .unwrap();
+    let creds = CliCredentials::new(CliCredentialConfig {
+        gh_program: Some(gh),
+        env: Some(HashMap::from([
+            (
+                "SystemRoot".to_owned(),
+                std::env::var_os("SystemRoot").unwrap_or_default(),
+            ),
+            (
+                "PATH".to_owned(),
+                std::env::var_os("PATH").unwrap_or_default(),
+            ),
+        ])),
+        search_dirs: Some(Vec::new()),
+        timeout: Some(Duration::from_millis(1500)),
+    });
+    let problem = tokio::time::timeout(Duration::from_secs(30), creds.resolve("github.com"))
+        .await
+        .expect("resolve returned after the gh deadline")
+        .unwrap_err();
+    assert!(
+        dir.path().join("started").exists(),
+        "the fake gh never started"
+    );
+    assert_eq!(
+        problem,
+        CliCredentialProblem::Failed {
+            host: "github.com".into()
+        }
+    );
 }

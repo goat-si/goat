@@ -28,6 +28,8 @@ use crate::secrets::SecretValue;
 use crate::worktree::git::GroupGuard;
 
 const CLI_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a killed gh child may take to be reaped before it is left to kill_on_drop.
+const REAP_GRACE: Duration = Duration::from_secs(2);
 const OUTPUT_CAP: u64 = 64 * 1024;
 const ACCOUNT_CACHE_CAP: usize = 64;
 
@@ -78,6 +80,8 @@ pub struct CliCredentialConfig {
     pub env: Option<HashMap<String, OsString>>,
     /// Install folders searched after PATH. None: the platform defaults.
     pub search_dirs: Option<Vec<PathBuf>>,
+    /// Deadline for one gh run. None: 10 s.
+    pub timeout: Option<Duration>,
 }
 
 /// Value-free: the injected environment may hold token variables.
@@ -93,6 +97,7 @@ impl std::fmt::Debug for CliCredentialConfig {
             .field("gh_program", &self.gh_program)
             .field("env_keys", &self.env.as_ref().map(|_| keys))
             .field("search_dirs", &self.search_dirs)
+            .field("timeout", &self.timeout)
             .finish()
     }
 }
@@ -197,6 +202,10 @@ impl CliCredentials {
         })
     }
 
+    fn timeout(&self) -> Duration {
+        self.config.timeout.unwrap_or(CLI_TIMEOUT)
+    }
+
     fn var(&self, key: &str) -> Option<OsString> {
         match &self.config.env {
             Some(env) => env.get(key).cloned(),
@@ -269,6 +278,7 @@ impl CliCredentials {
             gh,
             &["auth", "token", "--hostname", host],
             self.base_env(gh),
+            self.timeout(),
         )
         .await
         .map_err(|error| error.problem(host))?;
@@ -328,6 +338,7 @@ impl CliCredentials {
             gh,
             &["api", "--hostname", host, "user", "--jq", ".login"],
             env,
+            self.timeout(),
         )
         .await
         .map_err(|error| error.problem(host))?;
@@ -510,6 +521,7 @@ async fn run(
     program: &Path,
     args: &[&str],
     env: Vec<(String, OsString)>,
+    timeout: Duration,
 ) -> Result<CliOutput, RunError> {
     let mut cmd = Command::new(program);
     cmd.env_clear()
@@ -536,7 +548,7 @@ async fn run(
     let mut guard = GroupGuard::new(child.id());
     let mut stdout = child.stdout.take().ok_or(RunError::Failed)?;
     let mut stderr = child.stderr.take().ok_or(RunError::Failed)?;
-    let deadline = tokio::time::Instant::now() + CLI_TIMEOUT;
+    let deadline = tokio::time::Instant::now() + timeout;
     let mut out = Vec::new();
     let mut err = Vec::new();
     // Pipes first, then reap: until the leader is reaped its process group id stays reserved, so
@@ -556,9 +568,7 @@ async fn run(
         Err(_) => Some(RunError::TimedOut),
     };
     if let Some(failure) = failure {
-        guard.kill();
-        let _ = child.wait().await;
-        guard.disarm();
+        stop(&mut child, &mut guard).await;
         return Err(failure);
     }
     match tokio::time::timeout_at(deadline, child.wait()).await {
@@ -575,11 +585,20 @@ async fn run(
             Err(RunError::Failed)
         }
         Err(_) => {
-            guard.kill();
-            let _ = child.wait().await;
-            guard.disarm();
+            stop(&mut child, &mut guard).await;
             Err(RunError::TimedOut)
         }
+    }
+}
+
+/// Kill a gh child that overran or failed: its process group on Unix (descendants included), the
+/// child itself on every platform, then a bounded reap. A child that is still not reaped is left
+/// to the guard's drop (Unix group kill while the leader is unreaped) and kill_on_drop.
+async fn stop(child: &mut tokio::process::Child, guard: &mut GroupGuard) {
+    guard.kill();
+    let _ = child.start_kill();
+    if tokio::time::timeout(REAP_GRACE, child.wait()).await.is_ok() {
+        guard.disarm();
     }
 }
 

@@ -37,6 +37,7 @@ fn fake_gh(dir: &Path) -> CliCredentialConfig {
             ("HOME".to_owned(), dir.as_os_str().to_owned()),
         ])),
         search_dirs: Some(vec![bin]),
+        timeout: None,
     }
 }
 

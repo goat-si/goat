@@ -38,6 +38,11 @@ call itself (the UI watch frame exercises the same `pr_watch` detail and activit
   pipes drained before reaping; typed error mapping for the PR list. Red-first: the three new tests
   (ghe.com account binding, cancelled read kills gh, config Debug) fail on 4a82d98f90d and pass after the fix.
 
+- Code review R2 at 0a176d8d998: R1 findings all dispositioned fixed; one new P1 (unbounded reap after a
+  timeout; no group kill on Windows) fixed at the next commit: start_kill on every platform plus a 2 s bounded
+  reap; Unix and Windows overrun tests. Review rounds are exhausted (max two); the fix is covered by tests.
+  NOT RUN: the Windows test (no Windows target or machine here; it runs on Windows CI).
+
 ## What did not improve / open
 
 - Machines without gh but with a stored git login still need gh or GH_TOKEN; `git credential fill` was rejected in
