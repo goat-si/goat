@@ -70,3 +70,8 @@ target exceeded its 15 GiB budget (about 15.2 GiB). `kache clean --units --dry-r
 liveness receipt and kept everything; no target files or shared caches were deleted. Host-core
 remains covered by the 70-test host wiring suite and all-target clippy, but its full suite is not
 claimed as passed.
+
+The lane cleanup dry run refused the GOAT-managed worktree because its basename does not match
+the script's accepted lane naming pattern; no files were removed. The branch is pinned to the
+tested integration commit above; newer tip `7b62a855fb` was observed afterward and must be
+incorporated before opening a PR.
