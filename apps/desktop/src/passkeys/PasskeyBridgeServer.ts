@@ -3,7 +3,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { dirname, join } from "node:path";
-import { validatePasskeyOriginAndPolicy, validatePasskeyRpId } from "./policy.ts";
+import type * as PasskeyPolicy from "./policy.ts";
 import {
   isValidAssertionResponse,
   isValidRegistrationResponse,
@@ -124,7 +124,18 @@ function extractPromptTarget(payload: unknown): {
   return { operation, rpId: r["rpId"], origin: r["origin"] };
 }
 
-function validateWirePayload(payload: unknown): MacPasskeyBridgeRequest {
+// The origin policy and its vendored public suffix list load with the first bridge request, so app startup does not
+// load them (the bridge only runs on macOS). A failed load is retried on the next request.
+let passkeyPolicy: Promise<typeof PasskeyPolicy> | undefined;
+function loadPasskeyPolicy(): Promise<typeof PasskeyPolicy> {
+  passkeyPolicy ??= import("./policy.ts").catch((cause: unknown) => {
+    passkeyPolicy = undefined;
+    throw cause;
+  });
+  return passkeyPolicy;
+}
+
+function validateWirePayload(payload: unknown, policy: typeof PasskeyPolicy): MacPasskeyBridgeRequest {
   if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
     throw new PasskeyBridgeError("invalid_request", desktopText("passkeyMissingPayload"));
   }
@@ -141,8 +152,8 @@ function validateWirePayload(payload: unknown): MacPasskeyBridgeRequest {
     throw new PasskeyBridgeError("invalid_request", desktopText("passkeyCeremonyMissing"));
   }
   const r = req as Record<string, unknown>;
-  const rpId = validatePasskeyRpId(r["rpId"]);
-  const origin = validatePasskeyOriginAndPolicy(r["origin"], rpId);
+  const rpId = policy.validatePasskeyRpId(r["rpId"]);
+  const origin = policy.validatePasskeyOriginAndPolicy(r["origin"], rpId);
   const challengeB64url = r["challengeB64url"];
   const timeoutMs = r["timeoutMs"];
   if (!isValidUnpaddedBase64Url(challengeB64url, 16, 1024)) {
@@ -526,9 +537,21 @@ export class PasskeyBridgeServer {
       return;
     }
 
+    let policy: typeof PasskeyPolicy | undefined;
+    let policyError: unknown;
+    try {
+      policy = await loadPasskeyPolicy();
+    } catch (error) {
+      policyError = error;
+    }
+    // The client or the bridge may have gone while the policy loaded: nothing to answer, no prompt state to publish.
+    if (socket.destroyed || this.#disposed) return;
+
     let payload: MacPasskeyBridgeRequest;
     try {
-      payload = validateWirePayload(envelope["payload"]);
+      // A policy that failed to load fails closed below (invalid_request), like any other validation error.
+      if (policy === undefined) throw policyError;
+      payload = validateWirePayload(envelope["payload"], policy);
     } catch (error) {
       const bridgeErr =
         error instanceof PasskeyBridgeError
