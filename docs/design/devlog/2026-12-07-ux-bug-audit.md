@@ -34,7 +34,8 @@ Disposition: fixed (PR, squash), open (fix in progress), report (product decisio
 | F9 | S2 | Thread timeline in any non-English language | "Working for", "Compacting for", "Setting up worktree…" in English | Untranslated UI | `TimelineWorkGroupRows.tsx:349-424` | fixed #4132 |
 | F10 | S2 | Settings > General > Snooze, Korean | "This evening", "Tomorrow", "Next week" in English | Regression from GOAT 1 (`useSnoozePresetLabel.ts:40-56`) | `generalSnoozePrefs.ts:289-303` | fixed #4139 `d5d5abdb4d` |
 | F11 | S2 | Decision dock, sidebar header, background banner, Korean | "Submit answer", "New chat", "Priority (5)", "Show", "Stop" in English | Untranslated UI | `ComposerPrimaryActions.tsx:69-84`, `SidebarThreadHeader.tsx:51`, `SidebarPriorityHeader.tsx:23`, `ThreadActivityBanners.tsx:278-301` | fixed #4139 |
-| F12 | S1 | Settings > Storage > Worktree cleanup preview on a busy host (owner report) | "Clean up now" shows stacked "Could not start worktree cleanup — No answer from the host yet" toasts; each click queues another full run | The host answers a confirm after the whole run, past the client's 15 s bound; the button stays enabled | `host/client.ts` (`respondWorktreeCleanupPreview`), `components/settings/WorktreeCleanupPreviewPanel.tsx:53-64` | open #4166 (confirm kept pending and shared, "Cleaning up…" disabled across remounts); host follow-up H1 |
+| F12 | S1 | Settings > Storage > Worktree cleanup preview on a busy host (owner report) | "Clean up now" shows stacked "Could not start worktree cleanup — No answer from the host yet" toasts; each click queues another full run | The host answers a confirm after the whole run, past the client's 15 s bound; the button stays enabled | `host/client.ts` (`respondWorktreeCleanupPreview`), `components/settings/WorktreeCleanupPreviewPanel.tsx:53-64` | fixed #4166 `046485fd11` (confirm kept pending while connected, "Cleaning up…" disabled across remounts); host follow-up H1 |
+| F13 | S2 | Settings > Storage > Cleanup > Delete now on a busy host | After 15 s the run reports a failure and the button comes back mid-run; another click queues another run | Same as F12 for `run_storage_cleanup` | `seam/goat2/storageSettingsHost.ts:99` | open #4171 (also the #4166 review P2: a late answer from a replaced client no longer clears a newer "Cleaning up…") |
 | H1 | S2 | Worktree cleanup confirm, every client | A confirm blocks its command slot for the whole run and reports nothing until the end | The host runs scan and moves inside the confirm's reply | `crates/goat2-host-core` `worktree/cleanup_run.rs` (`respond_and_publish`) | report: host lane: answer "started" at once and publish progress in the storage cleanup feed (contract change) |
 | R1 | S2 | Thread timeline, any non-English language | Work summaries ("Used 1 tool, changed 1 file, and ran 2 commands", "Running bun") stay English | Untranslated, but built as English grammar by GOAT 1's client runtime | `client-runtime/src/work-log/presentation.ts:726,902`, `goatToolSummary.ts:564-567` | report: needs a localization design for the phrase builder |
 | R2 | S2 | First run with a Korean (or other) OS language | UI stays English; the Language row says "System default follows your browser or OS language" while showing English | Default `language: "en"` (same in GOAT 1) | `v1/packages/contracts/src/settings.ts:428` (GOAT 1 `:429`) | report: product decision on the default |
@@ -83,7 +84,8 @@ Disposition: fixed (PR, squash), open (fix in progress), report (product decisio
 | goat2_ux_fix_i18n_2 | lane UX | R3 first part | landed `1da163d250` (#4149, 2026-12-07; Fast Rust waived: private agent-iphone deps, run 47766803719) |
 | goat2_ux_fix_platform_labels | lane UX | D1 | landed `7a7400f1c9` (#4152, 2026-12-07) |
 | goat2_ux_fix_machine_copy | lane UX | D1b | landed `0f74259c97` (#4162, 2026-12-07; Fast Rust waived, run 47772767323) |
-| goat2_ux_fix_cleanup_run | lane UX | F12 | #4166 at `09ccf2eea9` |
+| goat2_ux_fix_cleanup_run | lane UX | F12 | landed `046485fd11` (#4166, 2026-12-07; Fast Rust waived, run 47774725118) |
+| goat2_ux_fix_storage_run | lane UX | F13 | #4171 at `34535c1b5d` |
 
 ## Verification Proofs
 Each fix PR carries a regression test that failed before the fix and passes after, on that PR's head:
@@ -105,7 +107,7 @@ loading, offline, permission and error-with-input states in Settings, full keybo
 real Korean IME); mobile (out of scope, Phase 2); full CI.
 
 ## Open Gaps
-1. #4166 (F12): land after its light check and fast CI.
+1. #4171 (F13): land after its light check and fast CI.
 2. R10, R12: trace and fix if UI-only.
 3. R1, R2, R3 rest, R4-R9, R11, R13, R14, D2, D4, D5: coordinator decisions; D3 is lane MF's; R4 now also fails at 768 px and is the strongest next UI fix once its layout is decided.
 4. Aside research: blocked until the OpenCodex client integration for Aside is enabled on the Home.
