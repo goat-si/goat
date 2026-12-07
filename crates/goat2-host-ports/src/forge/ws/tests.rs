@@ -51,6 +51,14 @@ fn pr_read_frames_are_taken_for_dispatch() {
 }
 
 #[test]
+fn base_candidates_are_taken_as_a_scoped_read() {
+    let frame = serde_json::from_value(serde_json::json!({"type":"pull_request_base_candidates","reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"owner/repo","number":1},"input":{}})).unwrap();
+    let read = take_read_frame(frame).expect("candidate read routed");
+    assert_eq!(read.req_id, "r");
+    assert_eq!(read.key(), "c");
+}
+
+#[test]
 fn moved_pull_request_head_is_retryable_failed_precondition() {
     let message = "The pull request head moved while checking out; try again.";
     let error = map_forge_error(ForgeHostError::RetryablePrecondition(message.into()));
