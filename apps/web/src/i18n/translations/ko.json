@@ -5617,6 +5617,7 @@
   "files.searchFiles": "파일 검색",
   "search.workspaceContents": "작업 공간 내용 검색",
   "changes.findFiles": "변경된 파일 찾기",
+  "pullRequest.checkRequired": "필수",
   "pullRequest.noChecks": "보고된 검사가 없어요",
   "forge.initializeGit": "Git 초기화",
   "changes.lineCommentsToSend": "보낼 줄 댓글",

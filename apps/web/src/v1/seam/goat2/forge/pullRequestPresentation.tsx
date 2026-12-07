@@ -31,6 +31,7 @@ import {
   PullRequestGlyph,
   type PullRequestStatePresentation,
 } from "../../../components/pullRequest/pullRequestIcons";
+import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
 import { ScrollArea } from "../../../components/ui/scroll-area";
 import { Spinner } from "../../../components/ui/spinner";
@@ -359,10 +360,18 @@ export function PullRequestChecksList({
               className="col-span-full grid grid-cols-subgrid items-center text-xs"
             >
               <PullRequestCheckStatusIcon status={check.status} />
-              <Tooltip>
-                <TooltipTrigger render={<span className="min-w-0 truncate">{check.name}</span>} />
-                <TooltipPopup side="top">{check.description ?? check.name}</TooltipPopup>
-              </Tooltip>
+              <span className="flex min-w-0 items-center gap-1.5">
+                <Tooltip>
+                  <TooltipTrigger render={<span className="min-w-0 truncate">{check.name}</span>} />
+                  <TooltipPopup side="top">{check.description ?? check.name}</TooltipPopup>
+                </Tooltip>
+                {/* GitHub marks a check the base branch requires; absent means unknown, so nothing is shown. */}
+                {check.required === true ? (
+                  <Badge variant="outline" size="sm" data-pr-check-required="">
+                    {t("pullRequest.checkRequired")}
+                  </Badge>
+                ) : null}
+              </span>
               <span className="justify-self-end whitespace-nowrap text-muted-foreground">
                 {pullRequestCheckStatusLabel(check)}
               </span>

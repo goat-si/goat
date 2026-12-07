@@ -5617,6 +5617,7 @@
   "files.searchFiles": "Pesquisar arquivos",
   "search.workspaceContents": "Pesquisar no espaço de trabalho",
   "changes.findFiles": "Buscar arquivos alterados",
+  "pullRequest.checkRequired": "Obrigatória",
   "pullRequest.noChecks": "Nenhuma verificação informada",
   "forge.initializeGit": "Inicializar Git",
   "changes.lineCommentsToSend": "Comentários de linha para enviar",
