@@ -265,7 +265,7 @@ impl SidecarTransport {
             (explicit.clone(), None)
         } else {
             let dir = make_uid_scoped_socket_dir()?;
-            let sock = dir.join("daemon.sock");
+            let sock = dir.join(SIDECAR_SOCKET_FILE);
             (sock, Some(dir))
         };
 
@@ -612,6 +612,12 @@ impl PhysicalIosSidecarHandle {
     }
 
     /// Requests an observation capture (including optional PNG screenshot) from the sidecar.
+    ///
+    /// The daemon reads `includeImage` and returns the PNG as `screenshotBase64` in the receipt
+    /// detail. Secure element values are always redacted. The PNG is released only from a
+    /// confirmed receipt that explicitly reports `locked: false`, `secureScreenDetected: false`
+    /// and `privacyCurtainActive: false` and lists no secure element (the daemon's own rule);
+    /// anything missing or contradictory drops it.
     pub async fn observe_capture(
         &self,
         device_id: &str,
@@ -623,27 +629,14 @@ impl PhysicalIosSidecarHandle {
                 "observe",
                 json!({
                     "deviceId": device_id,
+                    "includeImage": include_screenshot,
                     "includeScreenshot": include_screenshot,
                 }),
             )
             .await?;
         let receipt: CommandReceipt = serde_json::from_value(val)
             .map_err(|e| PhoneError::Transport(format!("invalid observe_capture response: {e}")))?;
-        let obs_val = receipt.detail.clone();
-        let locked = obs_val.get("locked").and_then(Value::as_bool);
-        let lock_state = match locked {
-            Some(true) => LockStateReport::Locked,
-            Some(false) => LockStateReport::Unlocked,
-            None => LockStateReport::Unknown,
-        };
-        let observation = serde_json::from_value::<Observation>(obs_val).map_err(|e| {
-            PhoneError::Transport(format!("observe_capture missing observation payload: {e}"))
-        })?;
-        Ok(ObserveCapture {
-            observation,
-            lock_state,
-            screenshot_png: None,
-        })
+        observe_capture_from_receipt(receipt, include_screenshot)
     }
 
     /// Best-effort keep-awake trigger (no-op unless sidecar is active).
@@ -653,6 +646,69 @@ impl PhysicalIosSidecarHandle {
     pub async fn stop_keep_awake(&self, _device_id: &str) -> Result<(), PhoneError> {
         Ok(())
     }
+}
+
+/// Builds an [`ObserveCapture`] from a daemon `observe` receipt (see
+/// [`PhysicalIosSidecarHandle::observe_capture`] for the fail-closed rules).
+pub(crate) fn observe_capture_from_receipt(
+    receipt: CommandReceipt,
+    include_screenshot: bool,
+) -> Result<ObserveCapture, PhoneError> {
+    use base64::Engine as _;
+    if receipt.verdict != crate::protocol::CommandVerdict::Confirmed {
+        return Err(PhoneError::Transport(format!(
+            "observe_capture not confirmed ({})",
+            receipt.error_code.as_deref().unwrap_or("no error code")
+        )));
+    }
+    let mut detail = receipt.detail;
+    let screenshot_b64 = detail
+        .as_object_mut()
+        .and_then(|obj| obj.remove("screenshotBase64"));
+    let flag_false =
+        |detail: &Value, key: &str| detail.get(key).and_then(Value::as_bool) == Some(false);
+    let explicitly_clear =
+        flag_false(&detail, "secureScreenDetected") && flag_false(&detail, "privacyCurtainActive");
+    // Judge the raw element list before redaction rewrites anything: pixels need an array whose
+    // every entry is a well-formed element, none of them secure.
+    let elements_clear = detail
+        .get("elements")
+        .and_then(Value::as_array)
+        .is_some_and(|items| {
+            items.iter().all(|item| {
+                serde_json::from_value::<crate::protocol::ObservedElement>(item.clone())
+                    .is_ok_and(|el| !el.is_secure)
+            })
+        });
+    crate::protocol::redact_secure_element_values(&mut detail);
+    let lock_state = match detail.get("locked").and_then(Value::as_bool) {
+        Some(true) => LockStateReport::Locked,
+        Some(false) => LockStateReport::Unlocked,
+        None => LockStateReport::Unknown,
+    };
+    let mut observation = serde_json::from_value::<Observation>(detail).map_err(|e| {
+        PhoneError::Transport(format!("observe_capture missing observation payload: {e}"))
+    })?;
+    observation.redact_secure_values();
+    let screenshot_png = if include_screenshot
+        && lock_state == LockStateReport::Unlocked
+        && explicitly_clear
+        && elements_clear
+        && !observation.secure_screen_detected
+    {
+        screenshot_b64
+            .as_ref()
+            .and_then(Value::as_str)
+            .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64).ok())
+            .filter(|png| png.starts_with(b"\x89PNG\r\n\x1a\n"))
+    } else {
+        None
+    };
+    Ok(ObserveCapture {
+        observation,
+        lock_state,
+        screenshot_png,
+    })
 }
 
 fn target_params(target: &CommandTarget) -> Value {
@@ -686,23 +742,65 @@ fn default_data_dir() -> PathBuf {
     std::env::temp_dir().join("goat2")
 }
 
-fn make_uid_scoped_socket_dir() -> Result<PathBuf, PhoneError> {
-    let base = std::env::temp_dir().join(format!(
-        "goat2-phone-{}-{}",
-        std::process::id(),
-        uuid::Uuid::new_v4().simple()
-    ));
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
+const SIDECAR_SOCKET_FILE: &str = "daemon.sock";
+#[cfg(unix)]
+const UNIX_SUN_PATH_LIMIT: usize = 104;
+
+pub(crate) fn make_uid_scoped_socket_dir() -> Result<PathBuf, PhoneError> {
+    make_uid_scoped_socket_dir_in(&std::env::temp_dir(), SIDECAR_SOCKET_FILE)
+}
+
+pub(crate) fn make_uid_scoped_socket_dir_in(
+    temp_dir: &Path,
+    socket_name: &str,
+) -> Result<PathBuf, PhoneError> {
+    for _ in 0..4 {
+        let uuid_hex = uuid::Uuid::new_v4().simple().to_string();
+        let leaf = format!("g2p-{}", &uuid_hex[..16]);
+        let primary = temp_dir.join(&leaf);
+        #[cfg(unix)]
+        let (parent, candidate) = {
+            use std::os::unix::ffi::OsStrExt;
+            if primary.join(socket_name).as_os_str().as_bytes().len() < UNIX_SUN_PATH_LIMIT {
+                (temp_dir, primary)
+            } else {
+                let fallback_parent = Path::new("/tmp");
+                let fallback = fallback_parent.join(&leaf);
+                if fallback.join(socket_name).as_os_str().as_bytes().len() >= UNIX_SUN_PATH_LIMIT {
+                    return Err(PhoneError::Transport(format!(
+                        "UDS socket path exceeds {UNIX_SUN_PATH_LIMIT}-byte sun_path limit"
+                    )));
+                }
+                (fallback_parent, fallback)
+            }
+        };
+        #[cfg(not(unix))]
+        let (parent, candidate) = {
+            let _ = socket_name;
+            (temp_dir, primary)
+        };
+        std::fs::create_dir_all(parent)
+            .map_err(|e| PhoneError::Transport(format!("create UDS parent dir: {e}")))?;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(PhoneError::Transport(format!(
+                    "create UDS runtime dir: {e}"
+                )));
+            }
+        }
     }
-    builder
-        .create(&base)
-        .map_err(|e| PhoneError::Transport(format!("create UDS runtime dir: {e}")))?;
-    Ok(base)
+    Err(PhoneError::Transport(
+        "create UDS runtime dir: exceeded collision retries".to_owned(),
+    ))
 }
 
 async fn wait_for_sidecar_ready(

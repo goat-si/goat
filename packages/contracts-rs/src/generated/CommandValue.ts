@@ -20,6 +20,7 @@ import type { DevImportReport } from "./DevImportReport.ts";
 import type { DirectoryBrowse } from "./DirectoryBrowse.ts";
 import type { FleetUpdateApplyResult } from "./FleetUpdateApplyResult.ts";
 import type { FleetUpdateCheckResult } from "./FleetUpdateCheckResult.ts";
+import type { ForgeGithubAppStatus } from "./ForgeGithubAppStatus.ts";
 import type { ForgeProviderStatus } from "./ForgeProviderStatus.ts";
 import type { GitActionResult } from "./GitActionResult.ts";
 import type { GitCheckoutBranchResult } from "./GitCheckoutBranchResult.ts";
@@ -86,6 +87,7 @@ import type { PullRequestPermissionsResult } from "./PullRequestPermissionsResul
 import type { PullRequestReviewerCandidateList } from "./PullRequestReviewerCandidateList.ts";
 import type { PullRequestSummary } from "./PullRequestSummary.ts";
 import type { PullRequestViewedFiles } from "./PullRequestViewedFiles.ts";
+import type { PullRequestWorkflowRuns } from "./PullRequestWorkflowRuns.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RunId } from "./RunId.ts";
 import type { ScheduledTaskRunResult } from "./ScheduledTaskRunResult.ts";
@@ -224,7 +226,11 @@ gitDeleteBranch?: GitDeleteBranchResult,
 /**
  * Result of `forge_providers` (P3-G). Absent-only; null is invalid.
  */
-forgeProviders?: Array<ForgeProviderStatus>, pullRequestList?: PullRequestListResult,
+forgeProviders?: Array<ForgeProviderStatus>,
+/**
+ * Result of `forge_github_app` (forge lane L2). Absent-only; null is invalid.
+ */
+forgeGithubApp?: ForgeGithubAppStatus, pullRequestList?: PullRequestListResult,
 /**
  * Result of `pull_request_get` (P3-G). Absent-only; null is invalid.
  */
@@ -512,7 +518,7 @@ purgedDeleteReceiptId?: string,
 /**
  * Result of `import_from_dev` (owner sessions: local UI or owner-paired Pen device; refused for MCP agents). Absent-only.
  */
-devImport?: DevImportReport, pullRequestTimeline?: PullRequestActivity, pullRequestViewedFiles?: PullRequestViewedFiles, pullRequestCheckLog?: PullRequestCheckLog, pullRequestAction?: PullRequestActionResult, pullRequestCapabilities?: PullRequestPermissionsResult, pullRequestReviewerCandidates?: PullRequestReviewerCandidateList, pullRequestLabelCandidates?: PullRequestLabelCandidateList, pullRequestDiff?: PullRequestDiffResult, pullRequestDiffFileContents?: PullRequestDiffFileContentsResult, pullRequestLinkedThreads?: PullRequestLinkedThreads,
+devImport?: DevImportReport, pullRequestTimeline?: PullRequestActivity, pullRequestViewedFiles?: PullRequestViewedFiles, pullRequestCheckLog?: PullRequestCheckLog, pullRequestWorkflowRuns?: PullRequestWorkflowRuns, pullRequestAction?: PullRequestActionResult, pullRequestCapabilities?: PullRequestPermissionsResult, pullRequestReviewerCandidates?: PullRequestReviewerCandidateList, pullRequestLabelCandidates?: PullRequestLabelCandidateList, pullRequestDiff?: PullRequestDiffResult, pullRequestDiffFileContents?: PullRequestDiffFileContentsResult, pullRequestLinkedThreads?: PullRequestLinkedThreads,
 /**
  * Result of `live_view_take_control` and `live_view_release_control`.
  */

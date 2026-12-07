@@ -3366,6 +3366,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
             | Command::PullRequestReplyThread { .. }
             | Command::PullRequestSetThreadResolution { .. }
             | Command::PullRequestSetReaction { .. }
+            | Command::PullRequestSetFileViewed { .. }
             | Command::PullRequestRequestReviewers { .. }
             | Command::PullRequestSetLabels { .. }
             | Command::GitCreateBranch { .. }
@@ -3428,6 +3429,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
                 | Command::PullRequestReplyThread { .. }
                 | Command::PullRequestSetThreadResolution { .. }
                 | Command::PullRequestSetReaction { .. }
+                | Command::PullRequestSetFileViewed { .. }
                 | Command::PullRequestRequestReviewers { .. }
                 | Command::PullRequestSetLabels { .. }
         ),
@@ -3443,6 +3445,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
                     | Command::PullRequestReplyThread { .. }
                     | Command::PullRequestSetThreadResolution { .. }
                     | Command::PullRequestSetReaction { .. }
+                    | Command::PullRequestSetFileViewed { .. }
                     | Command::PullRequestRequestReviewers { .. }
                     | Command::PullRequestSetLabels { .. }
                     | Command::GitPull { .. }
@@ -4970,6 +4973,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::PullRequestReplyThread { .. }
         | Command::PullRequestSetThreadResolution { .. }
         | Command::PullRequestSetReaction { .. }
+        | Command::PullRequestSetFileViewed { .. }
         | Command::PullRequestRequestReviewers { .. }
         | Command::PullRequestSetLabels { .. } => 15,
         Command::RemoveGlobalSkill { .. }
@@ -5029,12 +5033,14 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::PublishRepository { .. }
         | Command::GitDeleteBranch { .. }
         | Command::ForgeProviders { .. }
+        | Command::ForgeGithubApp { .. }
         | Command::PullRequestList { .. }
         | Command::PullRequestGet { .. }
         | Command::PullRequestCapabilities { .. }
         | Command::PullRequestReviewerCandidates { .. }
         | Command::PullRequestLabelCandidates { .. }
         | Command::PullRequestCheckLog { .. }
+        | Command::PullRequestWorkflowRuns { .. }
         | Command::PullRequestTimeline { .. }
         | Command::PullRequestViewedFiles { .. }
         | Command::PullRequestDiff { .. }

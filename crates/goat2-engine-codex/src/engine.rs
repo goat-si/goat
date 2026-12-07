@@ -6341,31 +6341,26 @@ mod external_mcp_tests {
         resume: Option<EngineRef>,
     ) -> SessionSpec {
         SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: ThreadId::from("thr-mcp-1"),
-            engine: EngineConfig {
-                interaction_mode: None,
-                provider_instance_id: ProviderInstanceId::from("codex"),
-                model_selection: ModelSelection {
-                    instance_id: ProviderInstanceId::from("codex"),
-                    model: "gpt-5".into(),
-                    options: None,
-                },
-                runtime_mode: RuntimeMode::ApprovalRequired,
-                cwd: "/tmp/workspace".into(),
-            },
             resume,
-            mcp: McpEndpoint {
-                url: "http://127.0.0.1:4242/mcp".into(),
-                bearer_token: "goat-session-token-0123456789".into(),
-            },
-            host_generation: 1,
-            process_generation: 1,
-            instructions: None,
-            instance: None,
             external_mcp_servers: servers,
-            native_subagent_limit: None,
-            skills: Default::default(),
+            ..SessionSpec::new(
+                ThreadId::from("thr-mcp-1"),
+                EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: ProviderInstanceId::from("codex"),
+                    model_selection: ModelSelection {
+                        instance_id: ProviderInstanceId::from("codex"),
+                        model: "gpt-5".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::ApprovalRequired,
+                    cwd: "/tmp/workspace".into(),
+                },
+                McpEndpoint {
+                    url: "http://127.0.0.1:4242/mcp".into(),
+                    bearer_token: "goat-session-token-0123456789".into(),
+                },
+            )
         }
     }
 
@@ -6824,10 +6819,9 @@ mod external_mcp_tests {
 
     #[test]
     fn launch_for_propagates_safe_skill_env_and_drops_secrets() {
-        let mut spec = SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: ThreadId::new("th-skills"),
-            engine: EngineConfig {
+        let mut spec = SessionSpec::new(
+            ThreadId::new("th-skills"),
+            EngineConfig {
                 interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::new("codex"),
                 model_selection: goat2_contracts::ModelSelection {
@@ -6838,19 +6832,11 @@ mod external_mcp_tests {
                 runtime_mode: RuntimeMode::ApprovalRequired,
                 cwd: "/tmp".into(),
             },
-            resume: None,
-            mcp: McpEndpoint {
+            McpEndpoint {
                 url: "http://127.0.0.1:1/mcp".into(),
                 bearer_token: "tok".into(),
             },
-            host_generation: 1,
-            process_generation: 1,
-            instructions: None,
-            instance: None,
-            external_mcp_servers: Vec::new(),
-            native_subagent_limit: None,
-            skills: Default::default(),
-        };
+        );
         spec.skills.set_safe_env("GOAT_SCREEN_CODE_SKILL", "on");
         spec.skills.set_safe_env("GOAT_BROWSER_TOOLS", "off");
         spec.skills

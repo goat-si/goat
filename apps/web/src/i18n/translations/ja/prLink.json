@@ -1,0 +1,5 @@
+{
+  "prLink.linkFailedTitle": "プルリクエストを連携できませんでした",
+  "prLink.notConnected": "GOAT ホストに接続されていません。",
+  "prLink.unlinkFailedTitle": "プルリクエストの連携を解除できませんでした"
+}

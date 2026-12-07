@@ -18,6 +18,7 @@ import {
 function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
   return {
     "rust-file-lines-over-1000": [],
+    "rust-file-lines-over-5000": [],
     "goat2-host-src-lines": [],
     "crates-without-layer": [],
     "crate-layer-violations": [],

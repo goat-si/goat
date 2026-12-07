@@ -2612,6 +2612,8 @@ async fn machine_cordon_drain_placement_mcp_handlers_enforce_gate_wake_fleet_and
                 caller_thread_title: None,
                 launched_by: None,
                 bot_work_kind: None,
+                grant: None,
+                attachments: Vec::new(),
             },
         },
     )
@@ -2742,6 +2744,8 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 caller_thread_title: None,
                 launched_by: None,
                 bot_work_kind: None,
+                grant: None,
+                attachments: Vec::new(),
             },
         },
     )
@@ -2800,6 +2804,8 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 caller_thread_title: None,
                 launched_by: None,
                 bot_work_kind: None,
+                grant: None,
+                attachments: Vec::new(),
             },
         },
     )
@@ -2882,6 +2888,8 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                     caller_thread_title: None,
                     launched_by: None,
                     bot_work_kind: None,
+                    grant: None,
+                    attachments: Vec::new(),
                 },
             },
         )

@@ -160,8 +160,10 @@ export interface ForgePort extends PrActionsPort {
   invalidateThreadPullRequest?(input: { readonly threadId: ThreadId; readonly machine?: MachineRef }): void;
   getPullRequest(input: ForgePullRequestGetInput): Promise<ForgePullRequestGetResult>;
   supportsPullRequestTimeline?(): boolean;
+  supportsPullRequestWorkflowRuns?(): boolean;
   getPullRequestViewedFiles?(input: ForgePullRequestGetInput): Promise<{ files: ReadonlyArray<{ path: string; state: "viewed" | "unviewed" | "dismissed" }>; truncated: boolean }>;
   getPullRequestCheckLog?(input: ForgePullRequestGetInput & { checkUrl: string }): Promise<{ log: string | null; detail: string | null }>;
+  getPullRequestWorkflowRuns?(input: ForgePullRequestGetInput & { runId?: number }): Promise<import("@goat2/contracts-rs").PullRequestWorkflowRuns>;
   getPullRequestTimeline?(input: ForgePullRequestGetInput): Promise<PullRequestActivity>;
   supportsPullRequestLabels?(): boolean;
   listPullRequestLabels?(input: {
@@ -688,6 +690,15 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         }
         return applied;
       });
+    },
+    supportsPullRequestWorkflowRuns: () => enabled && prWriteMethods.has("pull_request_workflow_runs"),
+    async getPullRequestWorkflowRuns(input) {
+      if (!enabled || !prWriteMethods.has("pull_request_workflow_runs")) throw unavailableError();
+      const { refresh: _refresh, includeDetail: _includeDetail, ...request } = input;
+      const result = await client.pullRequestWorkflowRuns(request);
+      if (!result.ok) throw toForgeReadError(result.error, "Could not load workflow runs.");
+      if (!result.value?.pullRequestWorkflowRuns) throw new Error("Invalid workflow runs response from host.");
+      return result.value.pullRequestWorkflowRuns;
     },
     async getPullRequestCheckLog(input) {
       if (!enabled) throw unavailableError();

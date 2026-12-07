@@ -309,7 +309,11 @@ export function createCapabilityChipAttrs(
       };
 }
 
-const CHIP_WRAPPER_CLASS = "inline-flex align-baseline mx-0.5 select-none";
+// The wrapper carries the selection ring and the click area, so it holds the chip's max width: an inline-flex box sizes
+// to its child's full label otherwise (the child's percentage max width cannot resolve against it), leaving an empty
+// ringed stretch after a cut title and pushing the typed text away (owner report 2026-12-07). With the max here the
+// chip (max-w-full) and its truncating label fit the same box. 24rem matches the thread chip's own max.
+const CHIP_WRAPPER_CLASS = "inline-flex max-w-[min(24rem,100%)] align-baseline mx-0.5 select-none";
 const CHIP_SELECTED_CLASS = "rounded-xs ring-1 ring-ring";
 
 function ComposerMentionNodeView({ node, selected }: NodeViewProps) {
@@ -415,7 +419,7 @@ function ComposerTabNodeView({ node, selected }: NodeViewProps) {
       <ContextChip
         kind="neutral"
         dir="ltr"
-        title={url || title}
+        title={title && url && title !== url ? `${title}\n${url}` : url || title}
         spellCheck={false}
         data-composer-tab-chip="true"
       >
@@ -488,6 +492,7 @@ function ComposerAppNodeView({ node, selected }: NodeViewProps) {
       <ContextChip
         kind="mention"
         dir="ltr"
+        title={label}
         spellCheck={false}
         data-composer-app-chip="true"
         data-app-bundle-id={bundleId}

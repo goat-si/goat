@@ -44,7 +44,9 @@ impl ForgeHost {
         };
         let operation = params.operation();
         let result = if service.is_scoped() {
-            let (source, _) = self.resolve_credential_source(Some(&request.host)).await?;
+            let (source, _) = self
+                .resolve_credential_source(Some(&request.host), Some(request.repository.as_str()))
+                .await?;
             service
                 .read_pr_scoped(
                     request,
@@ -85,6 +87,22 @@ impl ForgeHost {
             ForgeRead::Timeline(value) => Ok(value),
             _ => Err(ForgeHostError::Failed(
                 "unexpected forge timeline response".into(),
+            )),
+        }
+    }
+    pub async fn pull_request_workflow_runs(
+        &self,
+        cwd: PathBuf,
+        reference: goat2_contracts::PullRequestRef,
+        run_id: Option<u64>,
+    ) -> Result<goat2_contracts::PullRequestWorkflowRuns, ForgeHostError> {
+        match self
+            .pr_read(cwd, reference, PrReadParams::WorkflowRuns { run_id })
+            .await?
+        {
+            ForgeRead::WorkflowRuns(value) => Ok(value),
+            _ => Err(ForgeHostError::Failed(
+                "unexpected workflow runs response".into(),
             )),
         }
     }

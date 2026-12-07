@@ -165,6 +165,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::PublishRepository { .. } => "PublishRepository",
         crate::api::Command::GitDeleteBranch { .. } => "GitDeleteBranch",
         crate::api::Command::ForgeProviders { .. } => "ForgeProviders",
+        crate::api::Command::ForgeGithubApp { .. } => "ForgeGithubApp",
         crate::api::Command::PullRequestList { .. } => "PullRequestList",
         crate::api::Command::PullRequestGet { .. } => "PullRequestGet",
         crate::api::Command::PullRequestRunAction { .. } => "PullRequestRunAction",
@@ -177,6 +178,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
             "PullRequestSetThreadResolution"
         }
         crate::api::Command::PullRequestSetReaction { .. } => "PullRequestSetReaction",
+        crate::api::Command::PullRequestSetFileViewed { .. } => "PullRequestSetFileViewed",
         crate::api::Command::PullRequestRequestReviewers { .. } => "PullRequestRequestReviewers",
         crate::api::Command::PullRequestSetLabels { .. } => "PullRequestSetLabels",
         crate::api::Command::PullRequestReviewerCandidates { .. } => {
@@ -184,6 +186,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         }
         crate::api::Command::PullRequestLabelCandidates { .. } => "PullRequestLabelCandidates",
         crate::api::Command::PullRequestCapabilities { .. } => "PullRequestCapabilities",
+        crate::api::Command::PullRequestWorkflowRuns { .. } => "PullRequestWorkflowRuns",
         crate::api::Command::PullRequestCheckLog { .. } => "PullRequestCheckLog",
         crate::api::Command::PullRequestTimeline { .. } => "PullRequestTimeline",
         crate::api::Command::PullRequestViewedFiles { .. } => "PullRequestViewedFiles",

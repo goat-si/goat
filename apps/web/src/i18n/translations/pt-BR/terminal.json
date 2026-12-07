@@ -1,0 +1,8 @@
+{
+  "terminal.loading": "Carregando terminais…",
+  "terminal.opening": "Abrindo terminal…",
+  "terminal.providerLinkFailed": "Não foi possível abrir o link do provedor.",
+  "terminal.providerLoadFailed": "Não foi possível carregar o terminal de login. Cancele e tente fazer login novamente.",
+  "terminal.providerSignIn": "Terminal de login do provedor",
+  "terminal.waitingHost": "Esperando pelo anfitrião…"
+}

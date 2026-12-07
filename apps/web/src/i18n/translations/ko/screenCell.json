@@ -1,0 +1,11 @@
+{
+  "screenCell.closePreviewAria": "미리보기 닫기",
+  "screenCell.dialogAria": "화면 {current}/{total}",
+  "screenCell.loadingAria": "스크린샷을 불러오는 중",
+  "screenCell.nextAria": "다음 스크린샷",
+  "screenCell.openPreviewAria": "화면 {index} 미리보기 열기",
+  "screenCell.previousAria": "이전 스크린샷",
+  "screenCell.retry": "다시 시도",
+  "screenCell.screenLabel": "화면 {index}",
+  "screenCell.unavailable": "스크린샷을 불러올 수 없어요"
+}

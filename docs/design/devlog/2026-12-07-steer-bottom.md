@@ -49,10 +49,43 @@ GOAT 1 (inferred from source at 905c3e48af): every turn item kept the position i
 - Unit project over `src/threads src/host src/v1/seam/goat2/timeline src/v1/components/chat`: 181 files, 1154 passed.
 - `pnpm -r typecheck`, `pnpm check:ratchets`, `scripts/v1-lift.py --check` (0 problems, no lifted file touched): pass.
 
+## Phone (second PR, branch goat2_steer_bottom_phone, closes #4267)
+
+Observed with `apps/mobile/src/features/threads/steer-order.goat2.test.ts`, which drives the phone's real path end to end
+(the GOAT 2 subscription over a host double, each stream item folded the way the mobile store folds it, and the feed the
+thread screen draws, `buildThreadFeed`):
+
+1. `projectGoat2Thread` placed a steer at its `input.accepted` line and appended live rows after every logged row, so the
+   steer sat above the answer streaming when it was sent.
+2. `item.completed` reaches the mobile store as an incremental event. The stream cache gave the finished item the
+   engine's ordinal, and the store (`state/orchestrationV2Projection.ts` upsertVisibleTurnItem) re-places a row whose
+   ordinal changed among the engine's rows only (user messages are synthetic and skipped), so the finished answer dropped
+   below the steer. An item first seen at its completion took its per-turn ordinal (Codex restarts at 0) and landed
+   among earlier turns' rows.
+3. An input that starts a run was drawn at its `input.accepted` line, so a followup sent during a run (or a declined
+   steer that starts the next run) showed inside the earlier run's rows.
+
+Decisions:
+- One copy of the rule: marks, facts and the ordering live in `packages/contracts-rs/src/steerOrder.ts` (a dependency of
+  both apps/web and client-runtime); the web keeps only its row naming and fork qualification.
+- Phone thread state notes first-seen marks on `item_started` and a stream's first text; `projectGoat2Thread` orders
+  steers with them, and draws an input that starts a run at that `run.started` line (GOAT 1 and the web do the same).
+- The stream cache keeps a live row's ordinal when its item completes, and gives an item first seen at completion the
+  next position (GOAT 1's TurnItemPositionStore: positions are fixed when first seen).
+- A steer the host took into a running run shows as a steer from `input.accepted` on (the web's hand-off,
+  `host/steerHandoff.ts`), never as a hidden queued row: it stays queued only while the run is stopping, the input is
+  held, or the engine declined it (pre-PR review round 2 P1). The projection is pure, so the host's own reasons to keep a
+  steer queued replace the web's 1.5 s grace timer.
+
+Proofs: the feed test fails 3/3 on 53999655ae sources and 3/3 with only the projection change, passes 3/3 with both;
+the accepted-step assertion fails on ebb6bd95a3 (the steer never shows before `input.steering`) and passes after;
+client-runtime 449 files, apps/mobile unit+react 800 files, `pnpm -r typecheck`, ratchets, v1-lift, discipline pass.
+NOT RUN: GOAT Dev iPhone simulator before/after (no apps/mobile UI code changed; the feed is checked by the test).
+
 ## Open Gaps
-1. Phone (`packages/v1/client-runtime/src/goat2/threadProjection.ts`, used by apps/mobile) has its own ordering with the
-   same shape (inputs sorted by their `input.accepted` seq, live rows appended after every logged row), so a steer can
-   still sit above an answer that was streaming on the phone. Inferred from code; NOT RUN on the phone. Next: the same
-   marks in the phone thread state and the same reorder before ordinals are assigned, plus GOAT Dev iPhone before/after.
+1. Phone sends: until the host logs it, the phone's own steer is a mobile outbox row at the bottom of the feed. Rows that
+   start in that round trip show above it and stay there (no jump). Its birth is the host's `input.accepted`, because the
+   outbox and the thread subscription do not share state.
 2. A view reopened mid-run gets live snapshot rows after catch-up without marks from before the steer; they stay below
    it unless the engine reports item.startedAt.
+3. Phone rows after the steer follow the engine's per-turn ordinals among themselves (tool vs reasoning order), as before.

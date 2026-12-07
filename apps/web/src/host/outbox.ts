@@ -1,5 +1,6 @@
 // Send-first outbox (docs/structure/30_wire.md "UI outbox", owner 2026-11-28; plan 020 Revision 1 + 5).
 // Entries are keyed by clientRequestId and persisted before anything is sent. Never resent automatically.
+import { loadStoredJson, saveStoredJson, type StoragePort } from "@goat2/client";
 import { parseModelUnavailable, type ChatAttachmentInput, type ComposerContextRecord, type MachineRef, type PolicyModelUnavailable, type PolicyReplyOverride } from "@goat2/contracts-rs";
 import type { ClientFrame, CommandResult, InputModeKnown } from "./wire.ts";
 import { recordSendTrace } from "./sendTrace.ts";
@@ -35,12 +36,17 @@ export const memoryStorage = (initial: OutboxEntry[] = []): OutboxStorage & { sa
   return s;
 };
 
-export const localStorageOutbox = (key = "goat2.outbox.v1"): OutboxStorage => ({
+/** The browser's localStorage, looked up on each use: reading the global throws where storage is blocked. */
+export const browserLocalStorage = (): StoragePort => localStorage;
+
+/** The outbox persisted as JSON in a StoragePort (@goat2/client storage): a missing, blocked or unparsable store loads
+ * as empty; a refused write (storage full or blocked) leaves the entries in memory. */
+export const localStorageOutbox = (key = "goat2.outbox.v1", storage: () => StoragePort = browserLocalStorage): OutboxStorage => ({
   load() {
-    try { return JSON.parse(localStorage.getItem(key) ?? "[]") as OutboxEntry[]; } catch { return []; }
+    return loadStoredJson<OutboxEntry[]>(storage, key, () => []);
   },
   save(entries) {
-    try { localStorage.setItem(key, JSON.stringify(entries)); } catch { /* storage full or blocked: entries stay in memory */ }
+    saveStoredJson(storage, key, entries);
   },
 });
 

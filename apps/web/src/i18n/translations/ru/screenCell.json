@@ -1,0 +1,11 @@
+{
+  "screenCell.closePreviewAria": "Закрыть предпросмотр",
+  "screenCell.dialogAria": "Экран {current} из {total}",
+  "screenCell.loadingAria": "Загрузка снимка экрана",
+  "screenCell.nextAria": "Следующий снимок экрана",
+  "screenCell.openPreviewAria": "Открыть предпросмотр экрана {index}",
+  "screenCell.previousAria": "Предыдущий снимок экрана",
+  "screenCell.retry": "Повторить",
+  "screenCell.screenLabel": "Экран {index}",
+  "screenCell.unavailable": "Снимок экрана недоступен"
+}

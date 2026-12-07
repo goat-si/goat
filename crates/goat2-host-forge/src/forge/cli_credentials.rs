@@ -754,13 +754,13 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
-struct CliOutput {
-    success: bool,
-    stdout: Vec<u8>,
+pub(super) struct CliOutput {
+    pub(super) success: bool,
+    pub(super) stdout: Vec<u8>,
     stderr: Vec<u8>,
 }
 
-enum RunError {
+pub(super) enum RunError {
     NotFound,
     Failed,
     TimedOut,
@@ -776,7 +776,7 @@ impl RunError {
     }
 }
 
-async fn run(
+pub(super) async fn run(
     program: &Path,
     args: &[&str],
     env: Vec<(String, OsString)>,
