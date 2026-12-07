@@ -536,3 +536,42 @@ export function withOmittedOutput(w: FakeWorld): FakeWorld {
   t.details = { "b1-4": { ...l.item, output: OMITTED_OUTPUT_LINES.join("\n") } as typeof l.item };
   return w;
 }
+
+/** Verification scene "bot-long-answer" (#4245): the Reviewer bot answers a follow-up with a long reply holding a wide
+ * comparison table and a code block, the kind of answer that folded behind Show more and wrapped in a narrow bubble
+ * (e2e/bot-ui-4245.spec.ts). */
+export const LONG_BOT_ANSWER = [
+  "Here is the comparison of the three model list loaders you asked for. All three were run against the same 12 accounts, twice each, on a cold cache and then on a warm one.",
+  "",
+  "| Loader | Accounts | Cold load | Warm load | Empty list on failure | Retries | Notes |",
+  "| --- | --- | --- | --- | --- | --- | --- |",
+  "| perAccountLoader | 12 | 1.84 s | 0.21 s | yes | none | the #7712 behaviour: one failed account empties the whole list |",
+  "| batchedLoader | 12 | 1.12 s | 0.19 s | no | 2 with backoff | keeps the accounts that loaded and marks the failed one |",
+  "| cachedLoader | 12 | 0.35 s | 0.04 s | no | 1 | serves the last good list while it refreshes in the background |",
+  "",
+  "The fix I would ship keeps the accounts that loaded and only marks the one that failed:",
+  "",
+  "```ts",
+  "export async function loadModelLists(accounts: readonly Account[]): Promise<ModelListResult[]> {",
+  "  const results = await Promise.allSettled(accounts.map((account) => fetchModelList(account, { retries: 2 })));",
+  "  return results.map((result, index) => result.status === \"fulfilled\" ? { account: accounts[index]!, models: result.value } : { account: accounts[index]!, error: String(result.reason) });",
+  "}",
+  "```",
+  "",
+  "With that change the model list never shows up empty because of one account, and the warm path stays under a quarter of a second. I can open the follow-up PR whenever you are ready.",
+].join("\n");
+export function withLongBotAnswer(w: FakeWorld): FakeWorld {
+  const t = w.threads["t-reviewer"];
+  if (!t) return w;
+  const asked = at(15, 8);
+  const answered = at(15, 9);
+  t.lines.push(
+    line(0, asked, userIn("in-r2", "Compare the three model list loaders for me, with a table and the fix you would ship.")),
+    line(0, asked, { type: "run.started", runId: "run-r2", inputIds: ["in-r2"], generation: 1, engineRef: null }),
+    line(0, answered, say("t-reviewer", "run-r2", "r2-a", answered, LONG_BOT_ANSWER)),
+    line(0, answered, { type: "run.finished", runId: "run-r2", outcome: "completed" }),
+  );
+  t.lines = t.lines.map((l, n) => ({ ...l, seq: n + 1 }));
+  t.card = { ...t.card, appliedSeq: t.lines.length };
+  return w;
+}

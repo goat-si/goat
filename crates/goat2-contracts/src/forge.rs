@@ -265,6 +265,22 @@ pub struct PullRequestDetail {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::serde_util::present_nonnull"
     )]
+    #[schemars(with = "bool")]
+    #[ts(optional)]
+    pub maintainer_can_modify: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    #[ts(optional)]
+    pub can_edit_maintainer_edits: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
     #[schemars(with = "PullRequestClosingIssues")]
     #[ts(optional)]
     pub closing_issues: Option<Box<PullRequestClosingIssues>>,

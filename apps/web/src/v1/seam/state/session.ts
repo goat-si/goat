@@ -5,6 +5,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 
 import { useHostSelector } from "../../../host/HostProvider.tsx";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_OWNER_SESSION } from "../goat2/environment";
+import { addProjectMachineFor } from "../goat2/palette/addProjectTarget";
 import { hostHttpBase } from "../goat2/timeline/assetUrl.ts";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { timelineHostAtom } from "../goat2/timeline/hostItems";
@@ -22,7 +23,10 @@ export function sessionHasScope(result: AsyncResult.AsyncResult<SessionGrantInpu
 }
 
 function grants(environmentId: EnvironmentId | null, scope: AuthEnvironmentScope): boolean {
-  return environmentId === GOAT2_ENVIRONMENT_ID && sessionGrantsScope(GOAT2_OWNER_SESSION, scope);
+  // Lane RP: the person's own session also adds projects on the New chat's other machine, which checks the same
+  // person-trust (ControlThreads) on its side.
+  const owned = environmentId === GOAT2_ENVIRONMENT_ID || addProjectMachineFor(environmentId) !== null;
+  return owned && sessionGrantsScope(GOAT2_OWNER_SESSION, scope);
 }
 
 export function useEnvironmentScope(environmentId: EnvironmentId | null, scope: AuthEnvironmentScope): boolean {

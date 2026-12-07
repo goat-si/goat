@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
 const WRITE_OUTCOME_UNKNOWN: &str =
     "The pull request write may have been applied; refresh before trying again.";
+const HEAD_CHANGED: &str = "Pull request head changed.";
+const OPERATION_NOT_PERMITTED: &str = "Pull request operation is not permitted.";
 
 struct WriteCredentialGuard {
     state: Arc<Mutex<State>>,
@@ -162,6 +164,16 @@ impl ForgeHost {
     /// The wiring layer maps this distinct failure to a non-retryable unknown-outcome code.
     pub fn is_pull_request_write_outcome_unknown(error: &ForgeHostError) -> bool {
         matches!(error, ForgeHostError::Failed(message) if message == WRITE_OUTCOME_UNKNOWN)
+    }
+
+    /// The pull request's head moved away from the head the write was bound to; nothing was written.
+    pub fn is_pull_request_head_changed(error: &ForgeHostError) -> bool {
+        matches!(error, ForgeHostError::Precondition(message) if message == HEAD_CHANGED)
+    }
+
+    /// The provider or the signed-in account may not do this write; nothing was written.
+    pub fn is_pull_request_write_not_permitted(error: &ForgeHostError) -> bool {
+        matches!(error, ForgeHostError::Precondition(message) if message == OPERATION_NOT_PERMITTED)
     }
 
     pub async fn pull_request_capabilities(
@@ -398,9 +410,7 @@ impl ForgeHost {
                 actual == expected
             };
             if !matches {
-                return Err(ForgeHostError::Precondition(
-                    "Pull request head changed.".into(),
-                ));
+                return Err(ForgeHostError::Precondition(HEAD_CHANGED.into()));
             }
             if method == "pr.submit_review" {
                 input["expectedHeadSha"] = Value::String(actual.to_owned());
@@ -593,6 +603,7 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
             "stackNumber",
             "expectedStackHeads",
             "replyWithSummary",
+            "runId",
         ],
         "pr.update" => &["title", "body", "maintainerCanModify"],
         "pr.comment" => &["body"],
@@ -654,7 +665,12 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
         "pr.comment" => body(&parse!(goat2_contracts::PullRequestCommentInput).body),
         "pr.update_comment" => {
             let v = parse!(goat2_contracts::PullRequestCommentUpdateInput);
-            nonempty(&v.comment_id) && body(&v.body)
+            use goat2_contracts::PullRequestCommentUpdateKind as Kind;
+            nonempty(&v.comment_id)
+                && match v.kind {
+                    Kind::IssueComment | Kind::ReviewComment => body(&v.body),
+                    Kind::DeleteIssueComment | Kind::DeleteReviewComment => v.body.is_empty(),
+                }
         }
         "pr.submit_review" => {
             let v = parse!(goat2_contracts::PullRequestSubmitReviewInput);
@@ -710,7 +726,7 @@ fn authorize(
     viewer: &PullRequestViewerPermissions,
     merge: Option<&MergeCapabilities>,
 ) -> Result<(), ForgeHostError> {
-    let deny = || ForgeHostError::Precondition("Pull request operation is not permitted.".into());
+    let deny = || ForgeHostError::Precondition(OPERATION_NOT_PERMITTED.into());
     let invalid = || ForgeHostError::InvalidRequest("Invalid pull request write input.".into());
     let input = input.as_object().ok_or_else(invalid)?;
     let includes = |items: &[String], value: &str| items.iter().any(|item| item == value);
@@ -726,12 +742,27 @@ fn authorize(
             if input.contains_key("headSha")
                 && (!matches!(
                     action,
-                    "merge" | "enable-auto-merge" | "rerun-failed-checks"
+                    "merge" | "enable-auto-merge" | "rerun-failed-checks" | "cancel-workflow-run"
                 ) || input.contains_key("stackNumber"))
             {
                 return Err(deny());
             }
             if action == "rerun-failed-checks" && !input.contains_key("headSha") {
+                return Err(invalid());
+            }
+            if action == "cancel-workflow-run" {
+                if !input.contains_key("headSha")
+                    || input
+                        .get("runId")
+                        .and_then(Value::as_u64)
+                        .is_none_or(|id| id == 0 || id > 9_007_199_254_740_991)
+                    || input
+                        .keys()
+                        .any(|key| !["action", "headSha", "runId"].contains(&key.as_str()))
+                {
+                    return Err(invalid());
+                }
+            } else if input.contains_key("runId") {
                 return Err(invalid());
             }
             if !includes(&caps.actions, action) || !includes(&viewer.actions, action) {
@@ -794,7 +825,18 @@ fn authorize(
                     || (caps.edit.as_ref().and_then(|e| e.maintainer_edits) == Some(true)
                         && viewer.maintainer_edits == Some(true)))
         }
-        "pr.update_comment" => caps.edit.as_ref().is_some_and(|e| e.comment) && viewer.comment,
+        "pr.update_comment" => {
+            let deleting = matches!(
+                input.get("kind").and_then(Value::as_str),
+                Some("delete-issue-comment" | "delete-review-comment")
+            );
+            viewer.comment
+                && if deleting {
+                    caps.delete_comment == Some(true)
+                } else {
+                    caps.edit.as_ref().is_some_and(|e| e.comment)
+                }
+        }
         "pr.submit_review" => {
             let verdict = input
                 .get("verdict")

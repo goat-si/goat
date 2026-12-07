@@ -290,6 +290,14 @@ pub fn registry() -> &'static Vec<Value> {
             .expect("registry has code.run");
         code["inputSchema"] =
             goat2_contracts::codegen::schema_value::<goat2_contracts::CodeRunRequest>();
+        let action = entries
+            .iter_mut()
+            .find(|e| e["path"] == "pull_request.action")
+            .expect("registry has pull_request.action");
+        // goat2-contracts owns the argument shape; inlined so signatures and shape hints read it.
+        action["inputSchema"] = inline_schema_defs(goat2_contracts::codegen::schema_value::<
+            goat2_contracts::PullRequestActionMcpInput,
+        >());
         for e in &mut entries {
             if e["effect"].as_str().is_some_and(|eff| eff != "read")
                 && e["capability"].as_str().is_some_and(|cap| cap != "none")
@@ -300,6 +308,44 @@ pub fn registry() -> &'static Vec<Value> {
         entries
     })
 }
+/// A generated root schema with its `$defs` copied into each `$ref` (non-recursive types only)
+/// and `$schema` dropped, so the top-level properties carry their own shapes.
+fn inline_schema_defs(mut schema: Value) -> Value {
+    fn walk(value: &mut Value, defs: &Value) {
+        match value {
+            Value::Object(object) => {
+                if let Some(name) = object
+                    .get("$ref")
+                    .and_then(Value::as_str)
+                    .and_then(|r| r.strip_prefix("#/$defs/"))
+                    .map(str::to_owned)
+                {
+                    object.remove("$ref");
+                    if let Some(def) = defs.get(&name).and_then(Value::as_object) {
+                        for (key, item) in def {
+                            object.entry(key.clone()).or_insert_with(|| item.clone());
+                        }
+                    }
+                }
+                for item in object.values_mut() {
+                    walk(item, defs);
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| walk(item, defs)),
+            _ => {}
+        }
+    }
+    let defs = schema
+        .as_object_mut()
+        .and_then(|object| {
+            object.remove("$schema");
+            object.remove("$defs")
+        })
+        .unwrap_or_default();
+    walk(&mut schema, &defs);
+    schema
+}
+
 pub fn entry(name: &str) -> Option<&'static Value> {
     registry().iter().find(|e| {
         e["path"] == name

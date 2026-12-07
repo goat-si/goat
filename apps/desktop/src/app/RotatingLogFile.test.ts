@@ -23,6 +23,9 @@ import { enforceCap, RotatingLogFile } from "./RotatingLogFile.ts";
 
 const tempDir = () => mkdtempSync(join(tmpdir(), "goat2-rotating-log-"));
 
+/** Node on Windows: fs.constants has no O_NOFOLLOW and no O_NONBLOCK (corpus node-windows-no-nofollow-flag). */
+const WINDOWS_OPEN_FLAGS = { noFollow: undefined, nonBlock: undefined } as const;
+
 describe("RotatingLogFile (v1 makeRotatingLogFileWriter)", () => {
   it("startup prunes only canonical rotation suffixes", () => {
     const directory = tempDir();
@@ -256,5 +259,48 @@ describe("RotatingLogFile (v1 makeRotatingLogFileWriter)", () => {
     const asDirectory = new RotatingLogFile(directory, { maxFiles: 1 });
     assert.doesNotThrow(() => asDirectory.writeBytes(Buffer.from("text")));
     assert.doesNotThrow(() => log.writeBytes(Buffer.from("text")));
+  });
+
+  describe("without a no-follow open flag (Node on Windows)", () => {
+    it("a symlink put at the live name after startup never receives a line", () => {
+      const directory = tempDir();
+      const filePath = join(directory, "host.log");
+      const target = join(directory, "elsewhere.txt");
+      writeFileSync(target, "keep");
+      let now = 0;
+      const log = new RotatingLogFile(filePath, { maxBytes: 1000, maxFiles: 1, now: () => now, openFlags: WINDOWS_OPEN_FLAGS });
+      log.writeBytes(Buffer.from("first\n"));
+      rmSync(filePath);
+      symlinkSync(target, filePath);
+      log.writeBytes(Buffer.from("refused\n"));
+      assert.equal(readFileSync(target, "utf8"), "keep", "the line followed the symlink");
+      now += 10_000; // the next check unlinks the link and starts a fresh live file
+      log.writeBytes(Buffer.from("resumed\n"));
+      assert.equal(readFileSync(target, "utf8"), "keep");
+      assert.equal(lstatSync(filePath).isSymbolicLink(), false);
+      assert.equal(readFileSync(filePath, "utf8"), "resumed\n");
+    });
+
+    it("a dangling symlink at the live name never creates the file it names", () => {
+      const directory = tempDir();
+      const filePath = join(directory, "host.log");
+      const log = new RotatingLogFile(filePath, { maxBytes: 1000, maxFiles: 1, now: () => 0, openFlags: WINDOWS_OPEN_FLAGS });
+      log.writeBytes(Buffer.from("first\n"));
+      rmSync(filePath);
+      const missing = join(directory, "made-through-the-link.txt");
+      symlinkSync(missing, filePath);
+      log.writeBytes(Buffer.from("refused\n"));
+      assert.equal(existsSync(missing), false, "the write created the link's target");
+    });
+
+    it("logs and rotates as usual when nothing is a link", () => {
+      const directory = tempDir();
+      const filePath = join(directory, "host.log");
+      const log = new RotatingLogFile(filePath, { maxBytes: 10, maxFiles: 2, openFlags: WINDOWS_OPEN_FLAGS });
+      for (const line of ["aaaaaaaa\n", "bbbbbbbb\n", "cccccccc\n"]) log.writeBytes(Buffer.from(line));
+      assert.equal(readFileSync(filePath, "utf8"), "cccccccc\n");
+      assert.equal(readFileSync(`${filePath}.1`, "utf8"), "bbbbbbbb\n");
+      assert.equal(readFileSync(`${filePath}.2`, "utf8"), "aaaaaaaa\n");
+    });
   });
 });

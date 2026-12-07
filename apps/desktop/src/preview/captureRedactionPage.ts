@@ -88,14 +88,16 @@ export function captureRedactionPage(showAttribute: string, maskAttribute: strin
   const pad = ":not(#" + key + "a):not(#" + key + "b):not(#" + key + "c)";
   const hiddenText =
     "color: transparent !important; -webkit-text-fill-color: transparent !important; text-shadow: none !important; " +
-    "-webkit-text-stroke-width: 0 !important; caret-color: transparent !important;";
+    "-webkit-text-stroke-width: 0 !important; caret-color: transparent !important; fill: transparent !important; stroke: none !important; " +
+    "transition: none !important; animation: none !important; forced-color-adjust: none !important;";
   const field = ":is(" + FIELDS + "):not([" + showAttribute + "])" + pad;
   const masked = "[" + maskAttribute + "]" + pad;
   const css =
     field + ", " + masked + ", " + field + "::selection, " + masked + "::selection, " + field + "::first-line, " +
     masked + "::first-line { " + hiddenText + " }\n" +
     field + " { background: #808080 !important; }\n" +
-    ":is(" + OWNERS + "):not([" + showAttribute + "])" + pad + " { visibility: hidden !important; }\n";
+    ":is(" + OWNERS + "):not([" + showAttribute + "])" + pad +
+    " { visibility: hidden !important; transition: none !important; animation: none !important; forced-color-adjust: none !important; }\n";
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(css);
   // Live mode: what a script-made shadow root carries from its creation until adopt() masked its text (the main-world
@@ -118,7 +120,7 @@ export function captureRedactionPage(showAttribute: string, maskAttribute: strin
   const maskedElements = new Set<Element>();
   const changedFields = new Set<Element>();
   const inlineMasks = new Map<
-    HTMLElement,
+    HTMLElement | SVGElement,
     /** The style attribute's exact text before the first inline mask (null: there was none). */
     string | null
   >();
@@ -149,19 +151,37 @@ export function captureRedactionPage(showAttribute: string, maskAttribute: strin
     shownValues.delete(element);
     changedFields.add(element);
   };
+  const SKIPPED_PARENTS = new Set([
+    "SCRIPT",
+    "STYLE",
+    "NOSCRIPT",
+    "TEMPLATE",
+    "TEXTAREA",
+    "OPTION",
+    "TITLE",
+    "DESC",
+    "METADATA",
+  ]);
+  const isSkippedElement = (element: Element): boolean => {
+    let cur: Element | null = element;
+    while (cur) {
+      if (SKIPPED_PARENTS.has(cur.tagName.toUpperCase())) return true;
+      cur = cur.parentElement ?? null;
+    }
+    return false;
+  };
   const maskText = (node: Node) => {
     const parent = node.parentNode;
     const target = parent instanceof Element ? parent : parent instanceof ShadowRoot ? parent.host : null;
-    if (!target) return;
+    if (!target || isSkippedElement(target)) return;
     target.setAttribute(maskAttribute, "");
     maskedElements.add(target);
   };
-  const SKIPPED_PARENTS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "TEXTAREA", "OPTION", "TITLE"]);
   const eachText = (root: Node, visit: (text: Text) => boolean | void) => {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentNode;
-      if (parent instanceof Element && SKIPPED_PARENTS.has(parent.tagName)) continue;
+      if (parent instanceof Element && isSkippedElement(parent)) continue;
       if ((node.nodeValue ?? "").trim().length === 0) continue;
       if (visit(node as Text) === false) return;
     }
@@ -207,16 +227,53 @@ export function captureRedactionPage(showAttribute: string, maskAttribute: strin
     return true;
   };
 
+  const pruneDisconnectedRoots = () => {
+    for (const root of [...roots]) {
+      if (root instanceof ShadowRoot && (!root.host || !root.host.isConnected)) {
+        root.removeEventListener("input", onInput, true);
+        root.removeEventListener("change", onInput, true);
+        root.adoptedStyleSheets = root.adoptedStyleSheets.filter((adopted) => adopted !== sheet && !isPending(adopted));
+        roots.delete(root);
+      }
+    }
+  };
+  const isNonRenderedFlatTree = (element: Element): boolean => {
+    const style = getComputedStyle(element);
+    if (style.display !== "") return false;
+    if (typeof element.getClientRects !== "function") return false;
+    return element.getClientRects().length === 0;
+  };
   const TEXT_PROPERTIES: ReadonlyArray<readonly [string, string]> = [
     ["color", "transparent"],
     ["-webkit-text-fill-color", "transparent"],
     ["text-shadow", "none"],
     ["-webkit-text-stroke-width", "0px"],
     ["caret-color", "transparent"],
+    ["fill", "transparent"],
+    ["stroke", "none"],
+    ["transition", "none"],
+    ["animation", "none"],
+    ["forced-color-adjust", "none"],
   ];
-  const OWNER_PROPERTIES: ReadonlyArray<readonly [string, string]> = [["visibility", "hidden"]];
+  const OWNER_PROPERTIES: ReadonlyArray<readonly [string, string]> = [
+    ["visibility", "hidden"],
+    ["transition", "none"],
+    ["animation", "none"],
+    ["forced-color-adjust", "none"],
+  ];
   const textHidden = (element: Element) => {
     const style = getComputedStyle(element);
+    if (
+      typeof SVGElement !== "undefined" &&
+      element instanceof SVGElement &&
+      element.tagName.toUpperCase() !== "FOREIGNOBJECT"
+    ) {
+      const fill = style.getPropertyValue("fill") || (style as CSSStyleDeclaration & { fill?: string }).fill || "";
+      const stroke = style.getPropertyValue("stroke") || (style as CSSStyleDeclaration & { stroke?: string }).stroke || "";
+      const fillOk = fill === "rgba(0, 0, 0, 0)" || fill === "transparent" || fill === "none";
+      const strokeOk = stroke === "none" || stroke === "rgba(0, 0, 0, 0)" || stroke === "transparent" || stroke === "";
+      return fillOk && strokeOk;
+    }
     return (
       style.getPropertyValue("-webkit-text-fill-color") === "rgba(0, 0, 0, 0)" &&
       style.textShadow === "none" &&
@@ -225,12 +282,16 @@ export function captureRedactionPage(showAttribute: string, maskAttribute: strin
   };
   const ownerHidden = (element: Element) => getComputedStyle(element).visibility === "hidden";
   const forceInline = (element: Element, properties: ReadonlyArray<readonly [string, string]>) => {
-    if (!(element instanceof HTMLElement)) return;
+    const isStylable = element instanceof HTMLElement || (typeof SVGElement !== "undefined" && element instanceof SVGElement);
+    if (!isStylable) return;
     if (!inlineMasks.has(element)) inlineMasks.set(element, element.getAttribute("style"));
     // CSSOM, so a page CSP that blocks inline style attributes does not block it.
     for (const [name, value] of properties) element.style.setProperty(name, value, "important");
   };
-  const all = (selector: string): Element[] => [...roots].flatMap((root) => [...root.querySelectorAll(selector)]);
+  const all = (selector: string): Element[] => {
+    pruneDisconnectedRoots();
+    return [...roots].flatMap((root) => [...root.querySelectorAll(selector)]);
+  };
   const labelTextOf = (element: Element): string | null => {
     const parts: string[] = [];
     const labels = (element as HTMLInputElement).labels;
@@ -445,6 +506,7 @@ export function captureRedactionPage(showAttribute: string, maskAttribute: strin
       return true;
     },
     verify: (): FrameVerification => {
+      pruneDisconnectedRoots();
       let forced = 0;
       let failures = 0;
       for (const [element, value] of [...shownValues])
@@ -454,6 +516,7 @@ export function captureRedactionPage(showAttribute: string, maskAttribute: strin
         hidden: (element: Element) => boolean,
         properties: ReadonlyArray<readonly [string, string]>,
       ) => {
+        if (!element.isConnected || isNonRenderedFlatTree(element)) return;
         if (hidden(element)) return;
         forced += 1;
         forceInline(element, properties);
@@ -461,7 +524,7 @@ export function captureRedactionPage(showAttribute: string, maskAttribute: strin
       };
       for (const element of all(FIELDS)) if (!element.hasAttribute(showAttribute)) check(element, textHidden, TEXT_PROPERTIES);
       for (const element of new Set([...all("[" + maskAttribute + "]"), ...maskedElements]))
-        if (element.isConnected) check(element, textHidden, TEXT_PROPERTIES);
+        if (element.isConnected && !isSkippedElement(element)) check(element, textHidden, TEXT_PROPERTIES);
       for (const element of all(OWNERS)) if (!element.hasAttribute(showAttribute)) check(element, ownerHidden, OWNER_PROPERTIES);
       return { ok: failures === 0, forced, failures };
     },

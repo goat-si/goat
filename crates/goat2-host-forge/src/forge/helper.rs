@@ -766,6 +766,7 @@ impl ScopedForgeBackend for HelperBackend {
             ForgeOperation::PullRequestList
             | ForgeOperation::PullRequestCheckoutInfo
             | ForgeOperation::PullRequestTimeline
+            | ForgeOperation::PullRequestWorkflowRuns
             | ForgeOperation::PullRequestViewedFiles
             | ForgeOperation::PullRequestCheckLog
             | ForgeOperation::PullRequestDiff
@@ -807,6 +808,7 @@ impl ScopedForgeBackend for HelperBackend {
                     ForgeOperation::PullRequestList
                     | ForgeOperation::PullRequestCheckoutInfo
                     | ForgeOperation::PullRequestTimeline
+                    | ForgeOperation::PullRequestWorkflowRuns
                     | ForgeOperation::PullRequestViewedFiles
                     | ForgeOperation::PullRequestCheckLog
                     | ForgeOperation::PullRequestDiff
@@ -860,7 +862,7 @@ fn wire_identity(identity: &CredentialIdentity) -> Value {
     }
     value
 }
-const ALLOWED_ENV_VARS: &[&str] = &[
+pub(super) const ALLOWED_ENV_VARS: &[&str] = &[
     "PATH",
     "HOME",
     "TMPDIR",

@@ -48,6 +48,7 @@ import { usePrDiscussion } from "./usePrDiscussion.ts";
 import { usePrReview } from "./usePrReview.ts";
 import { usePrPeople } from "./usePrPeople.ts";
 import { usePrCheckout } from "./usePrCheckout.ts";
+import { useMachinePrWorktree } from "./useMachinePrWorktree.ts";
 import { useViewedFiles } from "./useViewedFiles.ts";
 import type { PrActionMethod } from "./forgePrActionsPort.ts";
 import type { ForgePort } from "./forgePort.ts";
@@ -56,6 +57,7 @@ import { V1PullRequestDescriptionReactions } from "./V1PullRequestDescriptionRea
 // Lazy: the Code tab pulls in the diff worker pool (a Vite ?worker import), which must not load with the panel.
 const V1PullRequestCode = lazy(() => import("./V1PullRequestCode.tsx").then((m) => ({ default: m.V1PullRequestCode })));
 import { V1PullRequestTimeline } from "./V1PullRequestTimeline.tsx";
+import { WorkflowRuns } from "./WorkflowRuns.tsx";
 import { pullRequestKey, resolveScopeMachineNodeId, summaryToRef, useForgePort } from "./forgePort.ts";
 import {
   PullRequestLabelChip,
@@ -257,7 +259,9 @@ export function V1PullRequestDetailSurface({
   const summary = activeDetail?.summary ?? null;
   const canWriteSource = useEnvironmentScope(GOAT2_ENVIRONMENT_ID, AuthSourceControlWriteScope);
   const canOperate = useEnvironmentScope(GOAT2_ENVIRONMENT_ID, AuthOrchestrationOperateScope);
-  const checkout = usePrCheckout(client, port, actionScopeKey, cwd, threadId, machine, summary, onOpenThread);
+  // Asked only while the Check out dialog is open: whether the owning machine prepares PR worktrees.
+  const machineWorktree = useMachinePrWorktree(client, checkoutScope === actionScopeKey ? machine : null);
+  const checkout = usePrCheckout(client, port, actionScopeKey, cwd, threadId, machine, summary, onOpenThread, machineWorktree === "yes");
   const review = usePrReview({ port, scopeKey: actionScopeKey, cwd, threadId, reference, headSha: activeDetail?.headSha, summaryUrl: summary?.url, permissions: prActions.permissions, visible: visible && !!activeDetail, version, discussion });
   const statePresentation = summary
     ? resolvePrStatePresentation({ state: summary.state, isDraft: summary.isDraft })
@@ -284,6 +288,7 @@ export function V1PullRequestDetailSurface({
     pending: discussion.pending || prActions.pending,
     blocked: discussion.uncertain,
     canEdit: (comment) => available("pull_request_update_comment") && capabilities?.edit?.comment === true && (comment.kind === "issue-comment" || comment.kind === "review-comment") && comment.canEdit === true,
+    canDelete: (comment) => available("pull_request_update_comment") && capabilities?.deleteComment === true && viewer?.comment === true && (comment.kind === "issue-comment" || comment.kind === "review-comment") && comment.canEdit === true,
     canReact: (comment) => available("pull_request_set_reaction") && capabilities?.reactions === true && !(comment?.kind === "review" && (!provider || provider === "gitcafe")),
     canReply: available("pull_request_reply_thread") && capabilities?.review.reply === true && viewer?.comment === true,
     canResolve: (canResolve) => available("pull_request_set_thread_resolution") && capabilities?.review.resolve === true && viewer?.resolve === true && canResolve === true,
@@ -291,6 +296,7 @@ export function V1PullRequestDetailSurface({
     setDraft: discussion.setDraft,
     ...(mainComposer && summary ? { onAddToChat: (comment, replies) => mainComposer.insert(`Pull request #${summary.number}: ${summary.title}\n${comment.url ?? summary.url}\n${[comment, ...replies].map((entry) => `@${entry.author?.login ?? "ghost"}:\n${entry.body}`).join("\n\n")}`) } : {}),
     edit: (comment, body) => comment.kind === "issue-comment" || comment.kind === "review-comment" ? discussion.edit({ commentId: comment.id, kind: comment.kind, body }) : Promise.resolve(false),
+    deleteComment: (comment) => comment.kind === "issue-comment" || comment.kind === "review-comment" ? discussion.deleteComment({ commentId: comment.id, kind: comment.kind === "issue-comment" ? "delete-issue-comment" : "delete-review-comment", body: "" }) : Promise.resolve(false),
     react: (subjectId, content, reacted) => discussion.react({ ...(subjectId ? { subjectId } : {}), content, reacted }),
     reply: (threadId, body) => discussion.reply({ threadId, body }),
     resolve: (threadId, resolved) => discussion.resolve({ threadId, resolved }),
@@ -345,7 +351,7 @@ export function V1PullRequestDetailSurface({
                 <ExternalLinkIcon aria-hidden className="size-3.5" />
               </a>
             ) : null}
-            {summary ? <V1PullRequestDetailMenu summary={summary} actions={activeDetail && prActions.permissions ? <PrActionMenu key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} selected={mergeMethod} onDelete={() => setDeleteScope(confirmScopeKey)} /> : undefined} /> : null}
+            {summary ? <V1PullRequestDetailMenu summary={summary} actions={activeDetail && prActions.permissions ? <PrActionMenu key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} selected={mergeMethod} onDelete={() => setDeleteScope(confirmScopeKey)} canWrite={canWriteSource} onRefresh={() => setRefreshTick((value) => value + 1)} /> : undefined} /> : null}
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -420,7 +426,7 @@ export function V1PullRequestDetailSurface({
         {activeDetail && !port.supportsPrMethod?.("pull_request_run_action") ? <p className="text-xs text-muted-foreground">{webT("pullRequestPanel.actionsUnavailable")}</p> : null}
         {activeDetail && !port.supportsPrMethod?.("pull_request_update") ? <p className="text-xs text-muted-foreground">{webT("pullRequestPanel.editingUnavailable")}</p> : null}
         {activeDetail ? <PrDeleteConfirmation key={confirmScopeKey} open={deleteScope === confirmScopeKey} setOpen={(open) => setDeleteScope(open ? confirmScopeKey : null)} detail={activeDetail} state={prActions} port={port} /> : null}
-        {summary && checkoutScope === actionScopeKey ? <PullRequestThreadDialog key={actionScopeKey} open onOpenChange={(open) => setCheckoutScope(open ? actionScopeKey : null)} summary={summary} canLocal={available("git_prepare_pull_request_thread") && !!cwd && !!threadId && canWriteSource && checkout.canStart && !checkout.uncertain && !checkout.unavailable} canWorktree={available("git_prepare_pull_request_thread") && !!cwd && !!threadId && canWriteSource && canOperate && checkout.canStart && !machine && !checkout.uncertain && !checkout.unavailable} pending={checkout.pending} mode={checkout.mode} message={checkout.message} prepared={!!checkout.prepared} started={!!checkout.startedThreadId} onPrepare={(mode) => void checkout.prepare(mode)} onOpenStarted={checkout.openStarted} onCheckoutAgain={checkout.checkoutAgain} remoteName={machine?.name || machine?.nodeId} /> : null}
+        {summary && checkoutScope === actionScopeKey ? <PullRequestThreadDialog key={actionScopeKey} open onOpenChange={(open) => setCheckoutScope(open ? actionScopeKey : null)} summary={summary} canLocal={available("git_prepare_pull_request_thread") && !!cwd && !!threadId && canWriteSource && checkout.canStart && !checkout.uncertain && !checkout.unavailable} canWorktree={available("git_prepare_pull_request_thread") && !!cwd && !!threadId && canWriteSource && canOperate && checkout.canStart && (!machine || machineWorktree === "yes") && !checkout.worktreeUnavailable && !checkout.uncertain && !checkout.unavailable} pending={checkout.pending} mode={checkout.mode} message={checkout.message} prepared={!!checkout.prepared} started={!!checkout.startedThreadId} onPrepare={(mode) => void checkout.prepare(mode)} onOpenStarted={checkout.openStarted} onCheckoutAgain={checkout.checkoutAgain} worktreeUnavailableOn={machine && (machineWorktree === "no" || checkout.worktreeUnavailable) ? machine.name || machine.nodeId : undefined} /> : null}
         {/* Detail tab strip: Summary / Timeline / Code */}
         <div className="flex items-center gap-1 pt-1" role="tablist" aria-label={webT("pullRequest.sections")}>
           {DETAIL_TABS.map((tab) => {
@@ -589,6 +595,7 @@ export function V1PullRequestDetailSurface({
                   ) : null}
                 </div>
                 <PullRequestChecksList checks={activeDetail.checks ?? []} onLoadLog={cwd && port.getPullRequestCheckLog ? (checkUrl) => port.getPullRequestCheckLog?.({ cwd, pullRequest: reference, checkUrl, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }) ?? Promise.reject(new Error("unavailable")) : undefined} />
+                {cwd && capabilities?.workflowRuns === true && port.supportsPullRequestWorkflowRuns?.() && port.getPullRequestWorkflowRuns ? <WorkflowRuns key={`${actionScopeKey}:${activeDetail.headSha ?? ""}:${actionPolicy(activeDetail, prActions, port).action("cancel-workflow-run")}`} load={(runId) => port.getPullRequestWorkflowRuns?.({ cwd, pullRequest: reference, ...(runId === undefined ? {} : { runId }), ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }) ?? Promise.reject(new Error("unavailable"))} disabled={prActions.pending || !!prActions.uncertain} cancel={activeDetail.headSha && actionPolicy(activeDetail, prActions, port).action("cancel-workflow-run") ? (runId) => prActions.perform("action", { action: "cancel-workflow-run", headSha: activeDetail.headSha ?? "", runId }) : undefined} /> : null}
                 <PrAutoMergeStatus detail={activeDetail} state={prActions} port={port} />
                 <PrApproveWorkflows key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} />
                 <PrRerunFailedChecks key={`rerun:${confirmScopeKey}:${activeDetail.headSha ?? ""}`} detail={activeDetail} state={prActions} port={port} />

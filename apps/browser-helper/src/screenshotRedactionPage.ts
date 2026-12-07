@@ -53,14 +53,15 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(showAttribute, maskAt
   var pad = ":not(#" + key + "a):not(#" + key + "b):not(#" + key + "c)";
   var hiddenText =
     "color: transparent !important; -webkit-text-fill-color: transparent !important; text-shadow: none !important; " +
-    "-webkit-text-stroke-width: 0 !important; caret-color: transparent !important; fill: transparent !important; stroke: none !important;";
+    "-webkit-text-stroke-width: 0 !important; caret-color: transparent !important; fill: transparent !important; stroke: none !important; " +
+    "transition: none !important; animation: none !important; forced-color-adjust: none !important;";
   var field = ":is(" + FIELDS + "):not([" + showAttribute + "])" + pad;
   var masked = "[" + maskAttribute + "]" + pad;
   var css =
     field + ", " + field + " *, " + masked + ", " + masked + " *, " + field + "::selection, " + masked + "::selection, " + field + "::first-line, " +
     masked + "::first-line { " + hiddenText + " }\\n" +
     field + " { background: #808080 !important; }\\n" +
-    ":is(" + OWNERS + "):not([" + showAttribute + "])" + pad + " { visibility: hidden !important; }\\n";
+    ":is(" + OWNERS + "):not([" + showAttribute + "])" + pad + " { visibility: hidden !important; transition: none !important; animation: none !important; forced-color-adjust: none !important; }\\n";
   var sheet = new CSSStyleSheet();
   sheet.replaceSync(css);
   var expectedRuleCount = sheet.cssRules.length;
@@ -102,21 +103,36 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(showAttribute, maskAt
     shownValues.delete(element);
     changedFields.add(element);
   }
+  var SKIPPED_PARENTS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "TEXTAREA", "OPTION", "TITLE", "DESC", "METADATA"]);
+  var NON_TEXT_SVG_DESCENDANTS = new Set([
+    "LINEARGRADIENT", "RADIALGRADIENT", "STOP", "FILTER", "CLIPPATH", "MASK", "PATTERN", "MARKER",
+    "FECOLORMATRIX", "FEGAUSSIANBLUR", "FEOFFSET", "FEBLEND", "FECOMPOSITE", "FEMERGE", "FEMERGENODE", "FEFLOOD", "FEDROPSHADOW"
+  ]);
+  function isSkippedElement(element) {
+    var cur = element;
+    while (cur) {
+      if (SKIPPED_PARENTS.has(String(cur.tagName || "").toUpperCase())) return true;
+      cur = cur.parentElement || null;
+    }
+    return false;
+  }
+  function isNonTextSvgDescendant(element) {
+    return typeof SVGElement !== "undefined" && element instanceof SVGElement && NON_TEXT_SVG_DESCENDANTS.has(String(element.tagName || "").toUpperCase());
+  }
   function maskText(node) {
     var parent = node.parentNode;
     var target = parent instanceof Element ? parent : parent instanceof ShadowRoot ? parent.host : null;
-    if (!target) return;
+    if (!target || isSkippedElement(target)) return;
     runInternal(function() {
       target.setAttribute(maskAttribute, "");
     });
     maskedElements.add(target);
   }
-  var SKIPPED_PARENTS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "TEXTAREA", "OPTION", "TITLE"]);
   function eachText(root, visit) {
     var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (var node = walker.nextNode(); node; node = walker.nextNode()) {
       var parent = node.parentNode;
-      if (parent instanceof Element && SKIPPED_PARENTS.has(parent.tagName)) continue;
+      if (parent instanceof Element && isSkippedElement(parent)) continue;
       if ((node.nodeValue || "").trim().length === 0) continue;
       if (visit(node) === false) return;
     }
@@ -203,6 +219,23 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(showAttribute, maskAt
     return "added";
   }
 
+  function pruneDisconnectedRoots() {
+    Array.from(roots).forEach(function(root) {
+      if (root instanceof ShadowRoot && (!root.host || !root.host.isConnected)) {
+        root.removeEventListener("input", onInput, true);
+        root.removeEventListener("change", onInput, true);
+        root.adoptedStyleSheets = root.adoptedStyleSheets.filter(function(adopted) { return adopted !== sheet; });
+        roots.delete(root);
+      }
+    });
+  }
+  function isNonRenderedFlatTree(element) {
+    var style = getComputedStyle(element);
+    if (style.display !== "") return false;
+    if (typeof element.getClientRects !== "function") return false;
+    return element.getClientRects().length === 0;
+  }
+
   var TEXT_PROPERTIES = [
     ["color", "transparent"],
     ["-webkit-text-fill-color", "transparent"],
@@ -210,14 +243,26 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(showAttribute, maskAt
     ["-webkit-text-stroke-width", "0px"],
     ["caret-color", "transparent"],
     ["fill", "transparent"],
-    ["stroke", "none"]
+    ["stroke", "none"],
+    ["transition", "none"],
+    ["animation", "none"],
+    ["forced-color-adjust", "none"]
   ];
-  var OWNER_PROPERTIES = [["visibility", "hidden"]];
+  var OWNER_PROPERTIES = [
+    ["visibility", "hidden"],
+    ["transition", "none"],
+    ["animation", "none"],
+    ["forced-color-adjust", "none"]
+  ];
   function textHidden(element) {
     var style = getComputedStyle(element);
-    if (typeof SVGElement !== "undefined" && element instanceof SVGElement) {
-      var fill = style.fill || "";
-      var stroke = style.stroke || "";
+    if (
+      typeof SVGElement !== "undefined" &&
+      element instanceof SVGElement &&
+      String(element.tagName || "").toUpperCase() !== "FOREIGNOBJECT"
+    ) {
+      var fill = style.fill || (typeof style.getPropertyValue === "function" ? style.getPropertyValue("fill") : "") || "";
+      var stroke = style.stroke || (typeof style.getPropertyValue === "function" ? style.getPropertyValue("stroke") : "") || "";
       var fillOk = fill === "rgba(0, 0, 0, 0)" || fill === "transparent" || fill === "none";
       var strokeOk = stroke === "none" || stroke === "rgba(0, 0, 0, 0)" || stroke === "transparent" || stroke === "";
       return fillOk && strokeOk;
@@ -242,6 +287,7 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(showAttribute, maskAt
     });
   }
   function all(selector) {
+    pruneDisconnectedRoots();
     var out = [];
     roots.forEach(function(root) {
       var list = root.querySelectorAll(selector);
@@ -384,6 +430,7 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(showAttribute, maskAt
     verify: function() {
       var pending = observer.takeRecords();
       if (pending.length > 0) handleRecords(pending);
+      pruneDisconnectedRoots();
       var forced = 0;
       var failures = 0;
       var unshown = 0;
@@ -422,6 +469,7 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(showAttribute, maskAt
         }
       });
       function check(element, hidden, properties) {
+        if (!element.isConnected || isNonRenderedFlatTree(element)) return;
         if (hidden(element)) return;
         forced += 1;
         forceInline(element, properties);
@@ -430,6 +478,7 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(showAttribute, maskAt
       var allFields = all(FIELDS);
       for (var i = 0; i < allFields.length; i += 1) {
         var fEl = allFields[i];
+        if (!fEl.isConnected) continue;
         if (!shownElements.has(fEl)) {
           if (fEl.hasAttribute(showAttribute)) {
             runInternal(function() { fEl.removeAttribute(showAttribute); });
@@ -439,7 +488,9 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(showAttribute, maskAt
           if (fEl instanceof HTMLElement && fEl.isContentEditable) {
             var descendants = fEl.querySelectorAll("*");
             for (var d = 0; d < descendants.length; d += 1) {
-              check(descendants[d], textHidden, TEXT_PROPERTIES);
+              var desc = descendants[d];
+              if (!desc.isConnected || isNonRenderedFlatTree(desc) || isSkippedElement(desc) || isNonTextSvgDescendant(desc)) continue;
+              check(desc, textHidden, TEXT_PROPERTIES);
             }
           }
         }
@@ -447,16 +498,18 @@ export const SCREENSHOT_REDACTION_PAGE_SCRIPT = `(function(showAttribute, maskAt
       var maskedSet = new Set(all("[" + maskAttribute + "]"));
       maskedElements.forEach(function(el) { maskedSet.add(el); });
       maskedSet.forEach(function(el) {
-        if (el.isConnected) {
-          check(el, textHidden, TEXT_PROPERTIES);
-          var mDesc = el.querySelectorAll("*");
-          for (var md = 0; md < mDesc.length; md += 1) {
-            check(mDesc[md], textHidden, TEXT_PROPERTIES);
-          }
+        if (!el.isConnected || isNonRenderedFlatTree(el) || isSkippedElement(el)) return;
+        check(el, textHidden, TEXT_PROPERTIES);
+        var mDesc = el.querySelectorAll("*");
+        for (var md = 0; md < mDesc.length; md += 1) {
+          var child = mDesc[md];
+          if (!child.isConnected || isNonRenderedFlatTree(child) || isSkippedElement(child) || isNonTextSvgDescendant(child)) continue;
+          check(child, textHidden, TEXT_PROPERTIES);
         }
       });
       var allOwners = all(OWNERS);
       for (var k = 0; k < allOwners.length; k += 1) {
+        if (!allOwners[k].isConnected) continue;
         if (!shownElements.has(allOwners[k])) {
           if (allOwners[k].hasAttribute(showAttribute)) {
             runInternal(function() { allOwners[k].removeAttribute(showAttribute); });

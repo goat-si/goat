@@ -151,6 +151,8 @@ interface NewThreadDraftState {
   readonly hostProjects: ReadonlyArray<WireProject>;
   readonly remoteProviders: ServerProviderEntry[] | null;
   readonly worktreeProjectIds: readonly string[];
+  /** The other machine takes Add project from here (lane RP); null until its options answered. */
+  readonly remoteAddProject: boolean | null;
   /** The host's refusal of subscribe_projects while its projects module is a lane (P5-P); null once projects are served. */
   readonly projectsUnavailable: string | null;
   /** The new thread's workspace as v1's draft session holds it (composerDraftStore.ts:384-397): the BranchToolbar writes
@@ -221,7 +223,7 @@ function writePersistedLastUsedProjectId(projectId: ProjectId): void {
 let localProjects: ReadonlyArray<WireProject> = [];
 let localUnavailable: string | null = null;
 let localDraftTarget: { projectId: ProjectId | null; logicalProjectKey: string | null } | null = null;
-let state: NewThreadDraftState = { machine: null, machineRevision: 0, projectId: null, logicalProjectKey: null, hostProjects: [], remoteProviders: null, worktreeProjectIds: [], projectsUnavailable: null, workspace: LOCAL_WORKSPACE };
+let state: NewThreadDraftState = { machine: null, machineRevision: 0, projectId: null, logicalProjectKey: null, hostProjects: [], remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: null, workspace: LOCAL_WORKSPACE };
 const listeners = new Set<() => void>();
 function set(next: NewThreadDraftState) { state = next; for (const l of listeners) l(); }
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
@@ -239,7 +241,7 @@ export function __resetNewThreadDraftForTests(): void {
   sessionCache = null;
   localProjects = []; localUnavailable = null; localDraftTarget = null;
   carriedProject = null;
-  set({ machine: null, machineRevision: 0, projectId: null, logicalProjectKey: null, hostProjects: [], remoteProviders: null, worktreeProjectIds: [], projectsUnavailable: null, workspace: LOCAL_WORKSPACE });
+  set({ machine: null, machineRevision: 0, projectId: null, logicalProjectKey: null, hostProjects: [], remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: null, workspace: LOCAL_WORKSPACE });
 }
 
 export function targetNewThreadMachine(machine: MachineRef | null) {
@@ -252,26 +254,35 @@ export function targetNewThreadMachine(machine: MachineRef | null) {
   if (!state.machine && machine) localDraftTarget = { projectId: state.projectId, logicalProjectKey: state.logicalProjectKey };
   // Back on this machine, the same project here wins over the one chosen before leaving (GOAT 1 keeps the logical project).
   const localMatch = machine ? null : matchCarriedProject(carriedProject, localProjects);
-  const next = { ...state, machine, machineRevision: state.machineRevision + 1, hostProjects: machine ? [] : localProjects, remoteProviders: null, worktreeProjectIds: [], projectsUnavailable: machine ? null : localUnavailable, projectId: machine ? GOAT2_SCRATCH_PROJECT_ID : (localMatch?.id as ProjectId | undefined) ?? localDraftTarget?.projectId ?? null, logicalProjectKey: machine ? null : localMatch ? null : localDraftTarget?.logicalProjectKey ?? null, workspace: LOCAL_WORKSPACE };
+  const next = { ...state, machine, machineRevision: state.machineRevision + 1, hostProjects: machine ? [] : localProjects, remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: machine ? null : localUnavailable, projectId: machine ? GOAT2_SCRATCH_PROJECT_ID : (localMatch?.id as ProjectId | undefined) ?? localDraftTarget?.projectId ?? null, logicalProjectKey: machine ? null : localMatch ? null : localDraftTarget?.logicalProjectKey ?? null, workspace: LOCAL_WORKSPACE };
   if (machine) { set(next); return; }
   set({ ...next, workspace: localMatch ? carriedWorkspace(carriedProject, newThreadProject(next), true) : defaultWorkspaceForProject(newThreadProject(next)) });
   carriedProject = null;
   localDraftTarget = null;
 }
 
-export function setRemoteNewThreadOptions(machine: MachineRef, projects: WireProject[], providers: ServerProviderEntry[], worktreeProjectIds: string[]) {
+export function setRemoteNewThreadOptions(machine: MachineRef, projects: WireProject[], providers: ServerProviderEntry[], worktreeProjectIds: string[], addProject = false) {
   if (state.machine?.nodeId !== machine.nodeId) return;
+  const remoteAddProject = addProject;
   // The project the draft had before the switch, if this machine has it and no project was chosen here since.
   const carry = carriedProject;
   const match = state.projectId === GOAT2_SCRATCH_PROJECT_ID ? matchCarriedProject(carry, projects) : null;
   carriedProject = null;
   if (match) {
-    const next = { ...state, hostProjects: projects, remoteProviders: providers, worktreeProjectIds, projectsUnavailable: null, projectId: match.id as ProjectId, logicalProjectKey: null };
+    const next = { ...state, hostProjects: projects, remoteProviders: providers, worktreeProjectIds, remoteAddProject, projectsUnavailable: null, projectId: match.id as ProjectId, logicalProjectKey: null };
     set({ ...next, workspace: carriedWorkspace(carry, newThreadProject(next), worktreeProjectIds.includes(match.id)) });
     return;
   }
   const workspace = state.projectId && worktreeProjectIds.includes(state.projectId) ? state.workspace : LOCAL_WORKSPACE;
-  set({ ...state, hostProjects: projects, remoteProviders: providers, worktreeProjectIds, projectsUnavailable: null, workspace });
+  set({ ...state, hostProjects: projects, remoteProviders: providers, worktreeProjectIds, remoteAddProject, projectsUnavailable: null, workspace });
+}
+
+/** Lane RP: a project just added on the draft's other machine joins its list, so the draft can target it at once (the
+ * machine's options are asked again on the next machine switch). */
+export function addRemoteNewThreadProject(machine: MachineRef, project: WireProject) {
+  if (state.machine?.nodeId !== machine.nodeId) return;
+  const hostProjects = [...state.hostProjects.filter((p) => p.id !== project.id), project];
+  set({ ...state, hostProjects });
 }
 
 /**
@@ -327,7 +338,7 @@ function carriedWorkspace(carry: CarriedProject | null, project: EnvironmentProj
 }
 
 export function clearRemoteNewThreadOptions(machine: MachineRef) {
-  if (state.machine?.nodeId === machine.nodeId) set({ ...state, hostProjects: [], remoteProviders: null, worktreeProjectIds: [] });
+  if (state.machine?.nodeId === machine.nodeId) set({ ...state, hostProjects: [], remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null });
 }
 
 let listed: { from: ReadonlyArray<WireProject>; projects: ReadonlyArray<EnvironmentProject> } | null = null;
@@ -401,7 +412,7 @@ export function targetNewThread(projectRef: ScopedProjectRef, logicalProjectKey:
   carriedProject = null;
   const keep = keepMachine || (state.machine !== null && projectRef.environmentId === state.machine.nodeId);
   if (!state.machine || !keep) writePersistedLastUsedProjectId(projectRef.projectId);
-  const next = { ...state, ...(!keep && state.machine ? { machine: null, machineRevision: state.machineRevision + 1, hostProjects: localProjects, remoteProviders: null, worktreeProjectIds: [], projectsUnavailable: localUnavailable } : {}), projectId: projectRef.projectId, logicalProjectKey };
+  const next = { ...state, ...(!keep && state.machine ? { machine: null, machineRevision: state.machineRevision + 1, hostProjects: localProjects, remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: localUnavailable } : {}), projectId: projectRef.projectId, logicalProjectKey };
   const after = newThreadProject(next);
   if (after.id === before && next.machine?.nodeId === state.machine?.nodeId) {
     set(next);

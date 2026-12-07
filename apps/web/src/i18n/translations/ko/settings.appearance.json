@@ -9,6 +9,8 @@
   "settings.appearance.agentThemes.saveError": "호스트 설정을 저장하지 못했어요: {reason}",
   "settings.appearance.agentThemes.saving": "저장하는 중…",
   "settings.appearance.agentThemes.title": "에이전트 테마 변경",
+  "settings.appearance.botFold.description": "긴 봇 답변을 줄여서 보여주고 '더 보기'로 펼쳐요. 끄면 모든 답변을 처음부터 끝까지 보여줘요.",
+  "settings.appearance.botFold.title": "긴 봇 답변 접기",
   "settings.appearance.chatWidth.comfortable": "보통",
   "settings.appearance.chatWidth.description": "스레드 대화와 메시지의 최대 가로 너비예요.",
   "settings.appearance.chatWidth.full": "전체",

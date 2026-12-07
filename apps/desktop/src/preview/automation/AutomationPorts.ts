@@ -15,9 +15,9 @@ import { DEFAULT_LOGS_LIMITS, DEFAULT_OBSERVATION_LIMITS, finalizeLogs, finalize
 import { buildObservationDraft, type AxNode, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
 import { createAutomationActions } from "./AutomationActions.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
-import { maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
+import { enableLeaseFocusEmulation, maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
 import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
-import { createAutomationPopupActions, scrubPopupObservationDraft } from "./AutomationPopupBridge.ts";
+import { attachAdoptedPopupLifecycle, createAutomationPopupActions, scrubPopupObservationDraft, syntheticPopupTabState } from "./AutomationPopupBridge.ts";
 import { canonicalLoopbackOrigin, checkAgentUrlDns, checkAgentUrlSync, type AgentEgressOptions } from "./egressGuard.ts";
 import { admitLeaseCall, AUTOMATION_PORT_VERSION, CDP_ALLOWED_EVENTS, createBoundedQueue, createReceiptLedger, deadlineClock, DispatchExpiredError, EFFECTING_CDP_METHODS, newAutomationEpoch, projectCdpEvent, projectCdpResult, refusal, relayDeadlinePassed, toAutomationNavState, type AgentTabRef, type AutomationController, type AutomationEvent, type AutomationPort, type AutomationReceipt, type AutomationRefusal, type CdpLease, type SurfaceResetReason } from "./AutomationPort.ts";
 
@@ -312,6 +312,8 @@ export function createAutomationPorts(deps: {
   };
   /** Every live lease of every port, so destroy() can end them (review P3 on 6f21f94). */
   const allLeases = new Set<(reason: AutomationRefusal["reason"]) => void>();
+  /** Per-popup navigation listener cleanups keyed by popup runtime tabId. */
+  const popupCleanups = new Map<string, () => void>();
 
   const refOf = (runtimeTabId: string, tab: Pick<AgentTab, "threadKey" | "generation">): AgentTabRef => ({ threadId: tab.threadKey, tabId: runtimeTabId, generation: tab.generation });
   const emit = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null, reset?: SurfaceResetReason, ownerReport = true) => {
@@ -332,6 +334,8 @@ export function createAutomationPorts(deps: {
   const finalizeClosedTab = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null) => {
     if (tab.closed) return;
     tab.closed = true;
+    const cleanupPopup = popupCleanups.get(runtimeTabId);
+    if (cleanupPopup) { popupCleanups.delete(runtimeTabId); cleanupPopup(); }
     tab.remoteHumanTakeover = false;
     clearLiveControlTab(runtimeTabId);
     fence.onTabClosed(runtimeTabId);
@@ -720,14 +724,6 @@ export function createAutomationPorts(deps: {
         };
         leases.set(leaseId, { tabId: ref.tabId, end: endLease });
         allLeases.add(endLease);
-        // BD-207: keep focus emulated while the agent holds a CDP lease so unfocused <webview> tabs never drop keys/inputs.
-        void session.send("Emulation.setFocusEmulationEnabled", { enabled: true }).then(
-          () => {
-            if (leaseLive) focusEmulated = true;
-            else void session.send("Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
-          },
-          () => undefined,
-        );
         offs.push(
           session.onDetach(() => endLease("lease_lost")),
           session.onEvent((method, params) => {
@@ -739,6 +735,7 @@ export function createAutomationPorts(deps: {
             for (const listener of [...own]) listener({ kind: "cdp", ref, leaseId, method, params: projected });
           }),
         );
+        focusEmulated = await enableLeaseFocusEmulation(session, () => leaseLive && !disposed && !destroyed);
         const lease: CdpLease = {
           leaseId,
           ref,
@@ -908,16 +905,22 @@ export function createAutomationPorts(deps: {
         return { ...logs, delivery };
       },
       ...actions,
-      ...createAutomationPopupActions({ threadKey, isDisposed: () => disposed || destroyed, agentTabs, sessions, refOf, ...(deps.tabs.listPopups ? { listPopups: deps.tabs.listPopups } : {}), ...(deps.tabs.getPopup ? { getPopup: deps.tabs.getPopup } : {}), ...(deps.tabs.adoptPopup ? { adoptPopup: deps.tabs.adoptPopup } : {}) }, actions),
-      humanTakeControl: liveControl.humanTakeControl,
-      humanReleaseControl: liveControl.humanReleaseControl,
-      humanInput: liveControl.humanInput,
-      async requestHandoff() {
-        return notYet("requestHandoff()");
-      },
-      receipt(requestId) {
-        return threadLedger().get(requestId);
-      },
+      ...createAutomationPopupActions({
+        threadKey, isDisposed: () => disposed || destroyed, agentTabs, sessions, refOf,
+        ...(deps.tabs.listPopups ? { listPopups: deps.tabs.listPopups } : {}),
+        ...(deps.tabs.getPopup ? { getPopup: deps.tabs.getPopup } : {}),
+        ...(deps.tabs.adoptPopup ? { adoptPopup: deps.tabs.adoptPopup } : {}),
+        onPopupAdopted: (popup, record) => attachAdoptedPopupLifecycle({
+          popup, tab: record as AgentTab, isDestroyed: () => destroyed, popupCleanups,
+          emit: (id, tab, state, reset) => emit(id, tab as AgentTab, state, reset),
+          startLogs: (id, tab) => startLogs(id, tab as AgentTab),
+          onNavigated: (id) => { if (fence.hasTabFence(id)) void fence.learnCurrentDoc(id, readDoc); },
+        }),
+        onPopupClosed: (popup, record) => finalizeClosedTab(popup.tabId, record as AgentTab, syntheticPopupTabState(popup)),
+      }, actions),
+      humanTakeControl: liveControl.humanTakeControl, humanReleaseControl: liveControl.humanReleaseControl, humanInput: liveControl.humanInput,
+      async requestHandoff() { return notYet("requestHandoff()"); },
+      receipt(requestId) { return threadLedger().get(requestId); },
       async pendingDialog(ref) { const checked = live(ref); if ("kind" in checked) return checked; const raw = deps.tabs.hasOpenDialog?.(ref.tabId) === true ? (deps.tabs.observedDialog?.(ref.tabId) ?? null) : null; return raw ? maskPendingDialogForThread(sessions, threadKey, raw) : null; },
       subscribe(listener, options) {
         if (disposed || destroyed) return () => undefined;
@@ -982,17 +985,10 @@ export function createAutomationPorts(deps: {
       fence.clear();
       collabGuards.clearAll();
       for (const endLease of [...allLeases]) endLease("disconnected");
-      for (const lc of [...liveControls]) {
-        liveControls.delete(lc);
-        void lc.disposeAll();
-      }
-      for (const tab of agentTabs.values()) {
-        tab.logs?.stop();
-        tab.logs = undefined;
-      }
-      pendingLogs.clear();
-      offTabs();
-      listeners.clear();
+      for (const lc of [...liveControls]) { liveControls.delete(lc); void lc.disposeAll(); }
+      for (const tab of agentTabs.values()) { tab.logs?.stop(); tab.logs = undefined; }
+      for (const cleanup of [...popupCleanups.values()]) cleanup();
+      popupCleanups.clear(); pendingLogs.clear(); offTabs(); listeners.clear();
       for (const [runtimeTabId, settle] of [...pendingOpens]) { pendingOpens.delete(runtimeTabId); const tab = agentTabs.get(runtimeTabId); if (tab) { tab.closed = true; settle(tab); } }
       for (const [runtimeTabId, settleCommit] of [...pendingInitialCommits]) { pendingInitialCommits.delete(runtimeTabId); settleCommit(); }
     },

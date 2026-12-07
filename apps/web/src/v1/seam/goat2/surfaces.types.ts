@@ -188,8 +188,8 @@ export declare function resolveHostThreadSearcher(client: unknown): HostThreadSe
 export declare const V1CommandPalette: ComponentType<{
   readonly cloneProject?: import("./palette/palettePort").PaletteHostPort["cloneProject"];
   readonly cancelProjectClone?: import("./palette/palettePort").PaletteHostPort["cancelProjectClone"];
-  readonly browse: (partialPath: string, cwd?: string) => Promise<import("@goat2/contracts-rs").DirectoryBrowse | { readonly error: { readonly code?: string; readonly reason?: string; readonly message: string } }>;
-  readonly openProjectFolder: (workspaceRoot: string, options?: { readonly createIfMissing: boolean; readonly title: string }) => Promise<{ readonly project: import("@goat2/contracts-rs").Project; readonly created: boolean } | { readonly error: string }>;
+  readonly browse: (partialPath: string, cwd?: string, machine?: import("@goat2/contracts-rs").MachineRef) => Promise<import("@goat2/contracts-rs").DirectoryBrowse | { readonly error: { readonly code?: string; readonly reason?: string; readonly message: string } }>;
+  readonly openProjectFolder: (workspaceRoot: string, options?: { readonly createIfMissing: boolean; readonly title: string }, machine?: import("@goat2/contracts-rs").MachineRef) => Promise<{ readonly project: import("@goat2/contracts-rs").Project; readonly created: boolean } | { readonly error: string }>;
   readonly cards: () => Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
   readonly openThread: (threadId: string) => void;
   readonly openNewThread: () => void;
@@ -231,7 +231,7 @@ export declare function firstHealthyProviderSelection(
 export declare function resetNewThreadWorkspace(): void;
 export declare function targetNewThreadMachine(machine: import("@goat2/contracts-rs").MachineRef | null): void;
 /** The chosen remote machine's catalog (S1b picker; tests stand in for the peer options RPC). */
-export declare function setRemoteNewThreadOptions(machine: import("@goat2/contracts-rs").MachineRef, projects: import("@goat2/contracts-rs").Project[], providers: import("@goat2/contracts-rs").ServerProviderEntry[], worktreeProjectIds: string[]): void;
+export declare function setRemoteNewThreadOptions(machine: import("@goat2/contracts-rs").MachineRef, projects: import("@goat2/contracts-rs").Project[], providers: import("@goat2/contracts-rs").ServerProviderEntry[], worktreeProjectIds: string[], addProject?: boolean): void;
 /** Thread mode publishes the host's projects for v1's project lists (the hero's picker). */
 export declare function usePublishHostProjects(projects: ReadonlyArray<import("@goat2/contracts-rs").Project>, unavailable?: string | null): void;
 /** The new thread's start: the chosen project's folder (undefined without a project), its title and its default model. */
@@ -1579,6 +1579,8 @@ export interface AboutUpdateStatusProps {
   readonly omittedReleaseCount?: number;
   /** After a failed install or download: the version's release page, to install it by hand (GOAT 1 #3993). */
   readonly manualDownload?: { readonly version: string; readonly url: string };
+  /** Why the last update did not install (the Windows installer's message and folder, #4262). */
+  readonly failureNotice?: string;
 }
 /** One release's notes as the desktop updater normalizes them (v1 DesktopUpdateReleaseNote, ipc.ts). */
 export interface AboutUpdateReleaseNote {

@@ -1046,6 +1046,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PullRequestReviewerCandidates { .. }
         | ClientFrame::PullRequestLabelCandidates { .. }
         | ClientFrame::PullRequestCheckLog { .. }
+        | ClientFrame::PullRequestWorkflowRuns { .. }
         | ClientFrame::PullRequestTimeline { .. }
         | ClientFrame::PullRequestViewedFiles { .. }
         | ClientFrame::PullRequestDiff { .. }
@@ -1112,10 +1113,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::CreateAssetUrl { .. }
         | ClientFrame::CreateAttachmentUploadUrl { .. }
         | ClientFrame::AnswerSecretRequest { .. }
-        | ClientFrame::CreateProject { .. }
         | ClientFrame::UpdateProject { .. }
         | ClientFrame::DeleteProject { .. }
-        | ClientFrame::OpenProjectFolder { .. }
         | ClientFrame::RemoveWorktree { .. }
         | ClientFrame::RestoreThreadWorkspace { .. }
         | ClientFrame::McpAppRequest { .. }
@@ -1164,7 +1163,6 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
 
         // filesystem:read / filesystem:write
         ClientFrame::WorkspaceListEntries { .. }
-        | ClientFrame::BrowseDirectory { .. }
         | ClientFrame::WorkspaceReadFile { .. }
         | ClientFrame::WorkspaceAssetUrl { .. }
         | ClientFrame::WorkspaceGitStatus { .. }
@@ -1225,6 +1223,24 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         ClientFrame::RescanGlobalSkills { .. }
         | ClientFrame::ImportFromDev { .. }
         | ClientFrame::DismissDevImportOffer { .. } => PhoneFramePolicy::Scope("settings:write"),
+
+        // Add project (lane RP): on the phone's own host as before; on another machine of the fleet
+        // (`machine: Some(_)`) desktop-only, as a phone reaches every machine itself (1-hop) and never
+        // pivots through a host to another.
+        ClientFrame::BrowseDirectory { machine, .. } => {
+            if machine.is_none() {
+                PhoneFramePolicy::Scope("filesystem:read")
+            } else {
+                PhoneFramePolicy::LocalUiOnly
+            }
+        }
+        ClientFrame::CreateProject { machine, .. } | ClientFrame::OpenProjectFolder { machine, .. } => {
+            if machine.is_none() {
+                PhoneFramePolicy::Scope("orchestration:operate")
+            } else {
+                PhoneFramePolicy::LocalUiOnly
+            }
+        }
 
         // Conditionally allowed on paired phones: local reads stay allowed (`orchestration:read`),
         // while remote-machine reads (`machine: Some(_)`) stay desktop-only so a phone never pivots via a hub.

@@ -185,9 +185,14 @@ CREATE INDEX idx_ledger_created ON request_ledger(created_at_ms);
 CREATE INDEX idx_ledger_used ON request_ledger(last_used_at_ms);
 ";
 
+/// P1-B: where an artifact's text came from (`ArtifactOrigin`); every P1-A row is `local`.
+const SCHEMA_V2: &str = "
+ALTER TABLE artifacts ADD COLUMN origin TEXT NOT NULL DEFAULT 'local';
+";
+
 /// Forward-only migrations, each in one transaction. Index `i` moves `user_version` from `i` to
 /// `i + 1`.
-const MIGRATIONS: [&str; 1] = [SCHEMA_V1];
+const MIGRATIONS: [&str; 2] = [SCHEMA_V1, SCHEMA_V2];
 
 /// Brings the schema to [ARTIFACT_SCHEMA_VERSION]. A newer database was already refused.
 pub(super) fn migrate(conn: &mut Connection) -> Result<(), ArtifactStoreError> {

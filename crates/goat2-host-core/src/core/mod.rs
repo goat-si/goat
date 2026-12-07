@@ -2040,11 +2040,6 @@ impl Host {
                 dev_import_lock: Mutex::new(()),
             }),
         };
-        // MEM-V25-P1: Settings > Memory shows project names, thread titles and bot names for
-        // `projects/<id>.md`, `threads/<id>.md` and `bots/<id>/...` (display only).
-        host.inner
-            .memory
-            .set_label_resolver(Arc::new(HostMemoryLabels(Arc::downgrade(&host.inner))));
         if let Some(desk) = &host.inner.opts.cua_desk {
             desk.attach(&host);
         }
@@ -2497,6 +2492,12 @@ impl Host {
     /// the memory sampler. Must run inside a tokio runtime.
     /// `settled`: threads whose runs the store settled when it opened (`StartupReport.settled`).
     pub async fn start(&self, settled: &[ThreadId]) -> StoreResult<()> {
+        // MEM-V25-P1: Settings > Memory shows project names, thread titles and bot names for
+        // `projects/<id>.md`, `threads/<id>.md` and `bots/<id>/...` (display only). Here, not in
+        // open: its weak reference to the host would end Arc::get_mut(&mut host.inner) right after Host::open.
+        self.inner
+            .memory
+            .set_label_resolver(Arc::new(HostMemoryLabels(Arc::downgrade(&self.inner))));
         self.start_worktree_adoption();
         let started = Instant::now();
         // Capture whether this data dir already held persisted threads BEFORE `load_bots` creates

@@ -9,6 +9,8 @@
   "settings.appearance.agentThemes.saveError": "Не удалось обновить настройку хоста: {reason}",
   "settings.appearance.agentThemes.saving": "Сохранение…",
   "settings.appearance.agentThemes.title": "Изменение темы агентами",
+  "settings.appearance.botFold.description": "Длинные ответы бота показываются сокращёнными, с кнопкой «Показать больше». Если выключено, каждый ответ виден полностью.",
+  "settings.appearance.botFold.title": "Сворачивать длинные ответы бота",
   "settings.appearance.chatWidth.comfortable": "Удобная",
   "settings.appearance.chatWidth.description": "Максимальная ширина колонки для расшифровок тредов и сообщений.",
   "settings.appearance.chatWidth.full": "На всю ширину",

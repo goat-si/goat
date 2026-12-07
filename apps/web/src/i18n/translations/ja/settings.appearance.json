@@ -9,6 +9,8 @@
   "settings.appearance.agentThemes.saveError": "ホストの設定を更新できませんでした：{reason}",
   "settings.appearance.agentThemes.saving": "保存中…",
   "settings.appearance.agentThemes.title": "エージェントによるテーマ変更",
+  "settings.appearance.botFold.description": "長いボットの回答を短く表示し、「もっと見る」で開きます。オフにすると、すべての回答を全文表示します。",
+  "settings.appearance.botFold.title": "長いボットの回答を折りたたむ",
   "settings.appearance.chatWidth.comfortable": "標準",
   "settings.appearance.chatWidth.description": "スレッドのトランスクリプトとメッセージの最大カラム幅です。",
   "settings.appearance.chatWidth.full": "全幅",

@@ -1,7 +1,8 @@
 # Headless GOAT 2 installer, adapted from v1 scripts/install-goat-server.sh:1-20,64-179
 # and scripts/install.sh:197-368 @ 916b5ccc1b2, and pen/install/install.ps1.
-# A running host or task is left running; stop it with goat2-host stop --data-dir D,
-# then use goat2-host service restart --data-dir D when Windows service support is available.
+# A running host or task is left running. The service task starts <Prefix>\current\<unit>\goat2-host.exe,
+# a junction to the active version folder; goat2-host service install --data-dir D (or goat2-host update)
+# restarts it on this version without changing the task.
 param(
   [string]$Archive = '', [string]$Binary = '', [string]$Sha256 = '',
   [string]$BaseUrl = $env:GOAT2_RELEASE_BASE_URL, [string]$Version = 'latest',
@@ -327,7 +328,7 @@ try {
       }
     }
   } else { Write-Host 'Service installation skipped.' }
-  Write-Host "A running host or task is left running. To switch later, run goat2-host stop --data-dir `"$DataDir`", then goat2-host service restart --data-dir `"$DataDir`" when supported."
+  Write-Host "A running host or task is left running. To switch the service to this version later, run goat2-host service install --data-dir `"$DataDir`" (it restarts the service)."
   Write-Host "Manual start: `"$hostExe`" serve --data-dir `"$DataDir`""
   if ($Join) {
     # The Pen 2 node this archive installed beside goat2-host.exe comes first (goat2-host runs that one too), then PATH.

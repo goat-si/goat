@@ -1,0 +1,75 @@
+// Managed popup helpers for TabLife.ts (kept separate to keep TabLife.ts within the 1000-line budget).
+import type { ControlSessions } from "./ControlSession.ts";
+import { loadUrlAllowingRedirects } from "./loadUrlAllowingRedirects.ts";
+import { attempt, attemptPromise, PreviewTabNotFoundError } from "./ManagerErrors.ts";
+import type { ManagedPopupTabRecord } from "./PopupLifecycle.ts";
+import { DispatchExpiredError } from "./automation/AutomationPort.ts";
+
+export function isManagedPopupTabId(tabId: string): boolean {
+  return tabId.includes(":popup:");
+}
+
+export async function navigateManagedPopup(input: {
+  readonly tabId: string;
+  readonly url: string;
+  readonly popup: ManagedPopupTabRecord | undefined;
+  readonly control: Pick<ControlSessions, "leaveBusyPage">;
+  readonly deadlineAt?: number | undefined;
+  readonly expired: (deadlineAt: number | undefined) => boolean;
+}): Promise<void> {
+  const { tabId, url, popup, control, deadlineAt, expired } = input;
+  const popupWc = popup?.webContents;
+  if (!popupWc || popupWc.isDestroyed()) throw new PreviewTabNotFoundError({ tabId });
+  await control.leaveBusyPage(popupWc, deadlineAt);
+  if (expired(deadlineAt)) throw new DispatchExpiredError();
+  if (popupWc.isDestroyed()) throw new PreviewTabNotFoundError({ tabId });
+  if (popupWc.getURL() === url) {
+    attempt({ operation: "navigate.reload", tabId, webContentsId: popupWc.id }, () => popupWc.reload());
+    return;
+  }
+  await attemptPromise({ operation: "navigate.loadURL", tabId, webContentsId: popupWc.id }, () =>
+    loadUrlAllowingRedirects(popupWc, url),
+  );
+}
+
+export function composePopupAttachCleanup(
+  disposeDialogs: () => void,
+  control: Pick<ControlSessions, "detachControlSession">,
+  popupWcId: number,
+): () => void {
+  return () => {
+    try {
+      disposeDialogs();
+    } finally {
+      void Promise.resolve(control.detachControlSession(popupWcId)).catch(() => undefined);
+    }
+  };
+}
+
+export function resolveLiveTabOrPopupWebContents(
+  tabId: string,
+  storeTab: { readonly webContentsId: number | null } | undefined,
+  fromId: (id: number) => Electron.WebContents | null | undefined,
+  getPopup: (id: string) => ManagedPopupTabRecord | undefined,
+): Electron.WebContents | null {
+  const wc = storeTab
+    ? storeTab.webContentsId != null
+      ? fromId(storeTab.webContentsId)
+      : null
+    : getPopup(tabId)?.webContents;
+  return wc && !wc.isDestroyed() ? wc : null;
+}
+
+export function adoptManagedPopupTab(
+  popupTabId: string,
+  popupRegistry: {
+    getPopup(id: string): ManagedPopupTabRecord | undefined;
+    updatePopup?: (id: string, patch: { readonly adopted?: boolean }) => void;
+  },
+  popupLifecycles: ReadonlyMap<string, { adoptPopup(id: string): boolean }>,
+): boolean {
+  const popup = popupRegistry.getPopup(popupTabId);
+  if (!popup) return false;
+  const lifecycle = popup.openerTabId ? popupLifecycles.get(popup.openerTabId) : undefined;
+  return lifecycle ? lifecycle.adoptPopup(popupTabId) : (popupRegistry.updatePopup?.(popupTabId, { adopted: true }), true);
+}
