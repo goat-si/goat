@@ -2734,7 +2734,9 @@ impl LiveFleetBackend {
         args: &[&str],
         timeout: Duration,
     ) -> Result<(bool, String, String), String> {
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
         let mut cmd = Command::new(program);
+        cmd.no_console_window();
         cmd.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -2762,7 +2764,9 @@ impl LiveFleetBackend {
             return Err(format!("invalid SSH host alias: {host}"));
         }
         crate::ssh::pin::secure_all_in(None)?;
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
         let mut cmd = Command::new("ssh");
+        cmd.no_console_window();
         cmd.args([
             "-o",
             "BatchMode=yes",
@@ -2804,7 +2808,9 @@ impl LiveFleetBackend {
             if cfg!(windows) {
                 return Err(WINDOWS_RUNTIMES.to_owned());
             }
+            use goat2_engine_api::spawn_guard::NoConsoleWindow;
             let mut cmd = Command::new("sh");
+            cmd.no_console_window();
             cmd.args(["-c", script]);
             if let Some(home) = &self.runtime_home {
                 cmd.env("HOME", home);
@@ -2817,7 +2823,9 @@ impl LiveFleetBackend {
             crate::ssh::pin::secure_all_in(None)?;
             // The remote login shell runs `sh -c '<script>'`, whatever shell it is.
             let remote = format!("sh -c {}", runtime_install::sh_quote(script));
+            use goat2_engine_api::spawn_guard::NoConsoleWindow;
             let mut cmd = Command::new("ssh");
+            cmd.no_console_window();
             cmd.args([
                 "-o",
                 "BatchMode=yes",

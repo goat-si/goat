@@ -28,7 +28,7 @@ export function processIdentity(pid: number): Promise<string | null> {
     execFile(
       "ps",
       ["-o", "lstart=", "-o", "comm=", "-p", String(pid)],
-      { encoding: "utf8", timeout: 2_000, env: { ...process.env, LC_ALL: "C", TZ: "UTC" } },
+      { encoding: "utf8", timeout: 2_000, windowsHide: true, env: { ...process.env, LC_ALL: "C", TZ: "UTC" } },
       (error, stdout) => {
         const line = error ? "" : stdout.trim();
         resolveIdentity(line === "" ? null : line);

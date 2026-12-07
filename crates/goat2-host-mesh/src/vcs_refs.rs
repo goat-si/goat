@@ -146,6 +146,8 @@ fn git<S: AsRef<OsStr>>(
     operation: &'static str,
 ) -> Result<GitOutput, ListRefsError> {
     let mut command = Command::new("git");
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    command.no_console_window();
     for config in SERVER_GIT_CONFIG {
         command.arg("-c").arg(config);
     }

@@ -177,7 +177,7 @@ function signalGroup(pgid: number, signal: NodeJS.Signals): void {
     // Node cannot signal a tree on Windows: taskkill ends the host and the agents it started.
     const args = ["/PID", String(pgid), "/T", ...(signal === "SIGKILL" ? ["/F"] : [])];
     try {
-      execFileSync("taskkill", args, { stdio: "ignore", timeout: 10_000 });
+      execFileSync("taskkill", args, { stdio: "ignore", timeout: 10_000, windowsHide: true });
     } catch {
       // Already gone, or refused: the caller checks groupAlive.
     }
@@ -879,6 +879,7 @@ export class HostSupervisor {
       child = spawn(this.#opts.command, [...(this.#opts.args ?? [])], {
         cwd: this.#opts.cwd,
         env: spawnEnv,
+        windowsHide: true,
         detached: true,
         stdio: ["pipe", "pipe", "pipe"],
       });

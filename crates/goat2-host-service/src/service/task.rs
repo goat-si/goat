@@ -33,7 +33,9 @@ impl Runner for ProcessRunner {
             .build()
             .map_err(|e| format!("scheduler runtime: {e}"))?;
         rt.block_on(async {
+            use goat2_engine_api::spawn_guard::NoConsoleWindow;
             let mut command = tokio::process::Command::new(program);
+            command.no_console_window();
             command
                 .args(args)
                 .kill_on_drop(true)

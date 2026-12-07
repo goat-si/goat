@@ -1165,6 +1165,7 @@ impl Inner {
         F: Fn(&str) -> Option<OsString>,
     {
         let mut command = std::process::Command::new(&self.config.program);
+        goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
         command
             .args(&self.config.args)
             .env_clear()

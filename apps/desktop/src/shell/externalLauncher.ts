@@ -544,7 +544,8 @@ async function defaultProbeZed(command: string, env: NodeJS.ProcessEnv): Promise
 async function defaultSpawnDetached(request: SpawnDetachedRequest): Promise<void> {
   await new Promise<void>((resolvePromise, rejectPromise) => {
     const child = nodeSpawn(request.command, [...request.args], {
-      detached: true,
+      // Give cmd shims a private console for their editor children to inherit.
+      detached: process.platform !== "win32" || !request.windowsVerbatimArguments,
       shell: false,
       stdio: "ignore",
       env: request.env,

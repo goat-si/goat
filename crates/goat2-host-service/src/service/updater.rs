@@ -1862,7 +1862,9 @@ fn default_binary_health_check(installed: &Path, expected_version: &str) -> Resu
     let output = loop {
         // std output()'s stdio; each attempt spawns under the host's spawn lock
         // (goat2_engine_api::spawn_guard), the wait and the retry sleep outside it.
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
         let mut probe = std::process::Command::new(program);
+        probe.no_console_window();
         probe
             .arg("version")
             .stdin(std::process::Stdio::null())

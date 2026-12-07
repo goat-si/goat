@@ -15,7 +15,7 @@
   "part": "Frame",
   "find": "'#FFFFFF'",
   "nth": 2,
-  "replace": "'var(--surface-sidebar)'"
+  "replace": "'var(--surface-shell)'"
  },
  {
   "part": "Frame",
@@ -405,13 +405,7 @@
   "part": "Sidebar",
   "find": "'#F7F7F7'",
   "nth": 0,
-  "replace": "'var(--goat2-sidebar, #F7F7F7)'"
- },
- {
-  "part": "Sidebar",
-  "find": "'#ECECEC'",
-  "nth": 0,
-  "replace": "'var(--goat2-border, #ECECEC)'"
+  "replace": "'var(--surface-shell)'"
  },
  {
   "part": "SidebarSearch",

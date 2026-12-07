@@ -80,7 +80,9 @@ func startNote(mode string, noService bool) string {
 // serviceManagerFound reports whether systemd --user or launchctl answers here (a variable for tests).
 var serviceManagerFound = func(mode string) bool {
 	if mode == "systemd" {
-		return exec.Command("systemctl", "--user", "show-environment").Run() == nil
+		cmd := exec.Command("systemctl", "--user", "show-environment")
+		hideWindow(cmd)
+		return cmd.Run() == nil
 	}
 	_, err := exec.LookPath("launchctl")
 	return err == nil
@@ -199,6 +201,7 @@ var run = func(name string, args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
+	hideWindow(cmd)
 	cmd.WaitDelay = time.Second
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
@@ -214,7 +217,9 @@ var run = func(name string, args ...string) error {
 var output = func(name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, name, args...).Output()
+	cmd := exec.CommandContext(ctx, name, args...)
+	hideWindow(cmd)
+	out, err := cmd.Output()
 	return string(out), err
 }
 

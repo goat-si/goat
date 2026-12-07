@@ -64,6 +64,46 @@ pub fn spawn_locked<T>(spawn: impl FnOnce() -> T) -> T {
     locked("spawn_locked", spawn)
 }
 
+/// Windows `CREATE_NO_WINDOW`: a console child gets a console of its own with no window, and its own
+/// console children inherit that hidden console.
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// GOAT never opens a terminal window on Windows (owner rule 2026-12-07): every background child is
+/// started with [CREATE_NO_WINDOW]. Without it, a child of a host that has no console (the desktop
+/// app starts it detached) gets a new console, which Windows 11 shows as an empty Windows Terminal
+/// window, one per git call. `DETACHED_PROCESS` is no substitute: such a child has no console at
+/// all, so each of its own console children opens a window again. Terminals the person uses run
+/// inside GOAT (herdr-core's pseudoconsoles). A no-op on every other OS.
+///
+/// `creation_flags` replaces the flags set before: a site that needs more flags passes them to
+/// [NoConsoleWindow::no_console_window_with].
+pub trait NoConsoleWindow {
+    /// Starts the child with [CREATE_NO_WINDOW] on Windows.
+    fn no_console_window(&mut self) -> &mut Self {
+        self.no_console_window_with(0)
+    }
+    /// Starts the child with [CREATE_NO_WINDOW] and `flags` on Windows.
+    fn no_console_window_with(&mut self, flags: u32) -> &mut Self;
+}
+
+impl NoConsoleWindow for std::process::Command {
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    fn no_console_window_with(&mut self, flags: u32) -> &mut Self {
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(self, CREATE_NO_WINDOW | flags);
+        self
+    }
+}
+
+impl NoConsoleWindow for tokio::process::Command {
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    fn no_console_window_with(&mut self, flags: u32) -> &mut Self {
+        #[cfg(windows)]
+        self.creation_flags(CREATE_NO_WINDOW | flags);
+        self
+    }
+}
+
 /// Runs `create` (making a pipe or socketpair, up to close-on-exec on every end) while no other
 /// thread spawns a child through this module.
 pub fn create_locked<T>(create: impl FnOnce() -> T) -> T {

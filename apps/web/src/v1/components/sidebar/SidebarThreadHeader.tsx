@@ -1,3 +1,4 @@
+import { useWebT } from "~/seam/goat2/sidebar/webI18n";
 /**
  * The sidebar header: one row holding search, project scope and new thread.
  *
@@ -48,7 +49,7 @@ export function SidebarThreadHeader({
   hasProjects,
   projectScope,
   activityToggle,
-  newChatLabel = "New chat",
+  newChatLabel: providedNewChatLabel,
   onNewThread,
   newThreadDisabled,
   newThreadShortcutLabel,
@@ -63,6 +64,8 @@ export function SidebarThreadHeader({
   activeSearchResultIndex,
   onClearSearch,
 }: SidebarThreadHeaderProps) {
+  const t = useWebT();
+  const newChatLabel = providedNewChatLabel ?? t("ux.sidebar.newChat");
   const resultsVisible = isSearching && searchResultCount > 0;
   // Shrinking results can remove the active option; never leave aria-activedescendant pointing at it.
   const activeResultExists = resultsVisible && activeSearchResultIndex < searchResultCount;

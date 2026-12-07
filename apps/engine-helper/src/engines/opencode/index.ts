@@ -73,7 +73,7 @@ export async function probeOpenCode1(
     else {
       let result: Awaited<ReturnType<typeof exec>>;
       try {
-        result = await exec(params.launch?.binary || "opencode", [...(params.launch?.args ?? []), "--version"], { cwd: params.cwd ?? undefined, env: { ...process.env, ...params.launch?.env }, timeout: 10_000, maxBuffer: 64 * 1024 });
+        result = await exec(params.launch?.binary || "opencode", [...(params.launch?.args ?? []), "--version"], { cwd: params.cwd ?? undefined, env: { ...process.env, ...params.launch?.env }, timeout: 10_000, maxBuffer: 64 * 1024, windowsHide: true });
         installed = true;
       } catch (error) {
         installed = (error as NodeJS.ErrnoException).code !== "ENOENT";

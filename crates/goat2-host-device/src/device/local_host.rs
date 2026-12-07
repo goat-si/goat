@@ -331,6 +331,8 @@ impl LocalDeviceHost {
         }
 
         let mut cmd = Command::new(node_path);
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        cmd.no_console_window();
         goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
         cmd.args(&args)
             .envs(super::android_env::device_host_env_overrides_os());
@@ -488,6 +490,8 @@ impl LocalDeviceHost {
         }
 
         let mut cmd = Command::new(node_path);
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        cmd.no_console_window();
         goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
         cmd.arg(&agent_tool.entry_path)
             .args(["devices", "--json"])
@@ -657,6 +661,8 @@ async fn run_daemon_stop(
     clean: bool,
 ) -> bool {
     let mut cmd = Command::new(node_path);
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    cmd.no_console_window();
     goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
     cmd.arg(entry_path).args(["daemon", "stop"]);
     if clean {
@@ -679,6 +685,8 @@ async fn run_daemon_stop(
 
 async fn emulator_probe(emulator: &Path, arg: &str) -> Option<std::process::Output> {
     let mut cmd = Command::new(emulator);
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    cmd.no_console_window();
     goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
     cmd.arg(arg)
         .envs(super::android_env::device_host_env_overrides_os())

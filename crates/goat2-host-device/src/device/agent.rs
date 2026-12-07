@@ -1044,6 +1044,8 @@ pub(crate) async fn run_close_agent_session_with_config(
 ) -> Result<AgentCloseResult, DeviceError> {
     let session = agent_device_session(&target.thread_id, &target.host_id, &target.device_id);
     let mut cmd = Command::new(node_path);
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    cmd.no_console_window();
     cmd.arg(entry_path)
         .args(["close", "--config"])
         .arg(config_file.path())

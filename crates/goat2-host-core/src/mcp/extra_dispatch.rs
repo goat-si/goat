@@ -6440,7 +6440,9 @@ mod tests {
                 Ok(self.0.clone())
             }
         }
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
         let output = std::process::Command::new("gh")
+            .no_console_window()
             .args(["auth", "token", "--hostname", "github.com"])
             .output()
             .expect("gh must be available");
@@ -6449,6 +6451,7 @@ mod tests {
             .map_err(|_| "gh returned invalid UTF-8")
             .unwrap();
         let viewer = std::process::Command::new("gh")
+            .no_console_window()
             .args(["api", "--hostname", "github.com", "user", "--jq", ".login"])
             .output()
             .expect("gh must be available");

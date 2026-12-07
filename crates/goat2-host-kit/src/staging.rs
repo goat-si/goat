@@ -35,6 +35,8 @@ pub fn make_staging_private(dir: &Path) -> std::io::Result<()> {
         };
         // std output()'s stdio, spawned under the host's spawn lock; the wait runs outside it.
         let mut icacls = std::process::Command::new("icacls");
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        icacls.no_console_window();
         icacls
             .arg(dir)
             .args(["/inheritance:r", "/grant:r", &format!("{user}:(OI)(CI)F")])

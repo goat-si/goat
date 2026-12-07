@@ -20,7 +20,7 @@ GOAT 2 is a high-density Agentic Development Environment (ADE) built for eight-h
 
 ### 1.1 Absolute Freeze Invariant (Control Order & Behavior Freeze)
 
-Never alter the control arrangement, keyboard shortcuts, or host behavior of existing workspace chrome (composer footer, 40px topbar, 44px far-left rail, sidebars, right panel) unless explicitly requested. Preserve user muscle memory 100%; UI work concentrates on material depth, dual `14px` left-arc seams, pervasive SVG craft, typography density, snappy hover/streaming stability, content legibility, and unified IA.
+Never alter the control arrangement, keyboard shortcuts, or host behavior of existing workspace chrome (composer footer, 40px topbar, 44px far-left rail, sidebars, right panel) unless explicitly requested. Preserve user muscle memory 100%; UI work concentrates on material depth, the floating 4-corner `14px` rounded main well inside a seamless unified outer shell, pervasive SVG craft, typography density, snappy hover/streaming stability, content legibility, and unified IA.
 
 ### 1.2 Seven Core Principles
 
@@ -32,10 +32,10 @@ Never alter the control arrangement, keyboard shortcuts, or host behavior of exi
    - `ICON-SYSTEM-01`: All navigation items, Settings groups/pages, Memory tree nodes, Thread Details, `Priority` sort (`•••`) and clear-read (`≡✓`) controls, and toolbar actions use unified **`1.75px` stroke `currentColor` monochrome SVGs**. Never use emoji, raw ASCII pseudo-glyphs (`›`, `▾`), or 2-letter uppercase project monograms (`[AS]`).
    - `ICON-PROVIDER-01`: Every surface identifying a model or agent — desktop composer, mobile 1-line composer, sidebar thread rows, Usage quota rows, and model picker — must render the real **`@goat2/provider-icons`** SVG mark.
    - Every bot avatar renders with **`@goat2/bot-face`** — never initials, emoji, or generic silhouettes.
-3. **Dual `14px` Left-Arc Panes & 3-Step Tonal Separation (`PANE-ARC-01`, `SCROLL-FADE-01`, `KEYCAP-DEPTH-01`):**
-   - Pure achromatic 3-step depth: Light `#F5F5F5` -> `#FAFAFA` -> `#FFFFFF`; Dark OLED `#0B0B0C` -> `#070708` -> `#020203`. Zero blue-grey haze.
-   - Both Sidebar and Main Well apply `14px` top-left and bottom-left arcs with `border-top` and `border-left` **only** (never bottom/right borders or floating outer boxes).
-   - Unified `96px` 3-pane bottom merge fade with `z-index: 30` crisp bottom controls.
+3. **Seamless Unified Outer Shell & Floating 4-Corner `14px` Rounded Main Well (`WELL-FLOAT-01`, `KEYCAP-DEPTH-01`):**
+   - Pure achromatic shell-to-well separation: Light `#F5F5F5` unified outer shell (Topbar + Rail + Sidebar) -> `#FFFFFF` floating workspace well; Dark OLED `#0B0B0C` unified outer shell -> `#020203` floating workspace well. Zero blue-grey haze and zero straight vertical divider line between Sidebar and Well.
+   - Main Well (`[data-main-well]`) floats cleanly inside `--surface-shell` with `8px` right/bottom inset, `border-radius: 14px` on all 4 corners, uniform `1px solid var(--well-rim)` hairline on all 4 edges, and `overflow: clip` (zero `box-shadow`, zero `backdrop-filter`, zero bottom merge-fade overlay layer).
+   - Sidebar resize handles stay strictly bounded to the straight vertical edge alongside the rounded well (`top: 54px; bottom: 22px` in Threads, `top: 14px; bottom: 22px` in frame sidebars) so moving the pointer across the 40px topbar or rounded corners never triggers a vertical hairline.
    - Intact tactile keycap depth on active objects without clipped top edges.
 4. **Zero Decorative Chrome (`FE-GRADIENT-02`, `FE-SIDE-ACCENT-01`, `FE-BORDER-SHADOW-01`, `FE-PILL-NEST-01`):**
    - No gradient washes or muddy drop shadows on opaque panels.
@@ -53,14 +53,14 @@ Every UI element maps to exactly one tier in the Surface Decision Tree:
 
 ```text
 Surface role?
-├─ 1. Outer Window Chrome (44px Rail, 40px Topbar)
-│    └─ L0-Shell: Flat outer frame (#F5F5F5 Light / #0B0B0C Dark OLED)
-├─ 2. Secondary Navigation & Right Inspector (236px default / 168px min Sidebar, 292px Right Inspector)
-│    └─ L0.5-Sidebar: Matte pane (#FAFAFA Light / #070708 Dark OLED)
-│       Dual 14px left-arc (border-top + border-left ONLY)
+├─ 1. Outer Window Chrome & Secondary Navigation (44px Rail, 40px Topbar, 236px default / 168px min Sidebar)
+│    └─ L0-Shell: Seamless unified outer shell (#F5F5F5 Light / #0B0B0C Dark OLED)
+│       Zero vertical divider line between Topbar, Rail, and Sidebar
+├─ 2. Right Inspector (292px Right Inspector)
+│    └─ L0.5-Inspector: Calm secondary surface inside the well or beside the floating well with 8px gap
 ├─ 3. Primary Workspace (Threads, Bots, Fleet, Inbox, Pulls, Usage, Memory, Settings body)
-│    ├─ Pane boundary ──► L1-Well: Nested arc canvas (#FFFFFF Light / #020203 Dark OLED)
-│    │                    Dual 14px left-arc (border-top + border-left ONLY, flush right & bottom)
+│    ├─ Pane boundary ──► L1-Well: Floating 4-corner 14px rounded card (#FFFFFF Light / #020203 Dark OLED)
+│    │                    1px solid var(--well-rim) on all 4 sides, 8px right/bottom inset, overflow: clip
 │    └─ Internal prose / tool logs / settings body ──► L1-Flat: Open transparent canvas (no card boxing)
 ├─ 4. Direct Manipulation & Active Objects
 │    ├─ Composer ──► L2-Card: Single-layer 14px tactile card (#FFFFFF Light / #0E0E10 Dark)
@@ -76,10 +76,9 @@ Surface role?
 
 | Semantic Token | Layer / Role | Light (Pure Carbon) | Dark (OLED Deep Black) |
 |---|---|---|---|
-| `--surface-shell` | L0 Outer frame (Rail, Topbar) | `#F5F5F5` | `#0B0B0C` |
-| `--surface-sidebar` | L0.5 Sidebar & Right Inspector | `#FAFAFA` | `#070708` |
-| `--surface-well` | L1 Primary workspace well | `#FFFFFF` | `#020203` |
-| `--bottom-merge` | 3-pane `96px` bottom merge base | `#FAFAFA` | `#020203` |
+| `--surface-shell` | L0 Seamless unified outer shell (Rail, Topbar, Sidebar) | `#F5F5F5` | `#0B0B0C` |
+| `--surface-sidebar` | L0.5 Secondary sidebar accent token (legacy/toast surfaces) | `#FAFAFA` | `#070708` |
+| `--surface-well` | L1 Floating 4-corner `14px` primary workspace well | `#FFFFFF` | `#020203` |
 | `--surface-code-well` | L1 Code, Diff, Inline Visualize & grouped inset well | `#F7F7F8` | `#0A0A0B` |
 | `--surface-bevel-outer` | L2 Segmented control track | `#F4F4F5` | `#0B0B0C` |
 | `--surface-bevel-inner` | L2 Single-layer Composer & tactile keycaps | `#FFFFFF` | `#0E0E10` |
@@ -87,7 +86,7 @@ Surface role?
 | `--surface-row-hover` | Resting row / control `:hover` tint | `rgba(0, 0, 0, 0.038)` | `rgba(255, 255, 255, 0.048)` |
 | `--surface-row-selected` | L2 Active selected row keycap fill | `#EFEFF0` | `rgba(255, 255, 255, 0.072)` |
 | `--surface-popover` | L3 Menu / Popover / Dialog | `#FFFFFF` | `#161618` |
-| `--well-rim` | L0.5 & L1 `1px` `top`/`left` arc seam only | `rgba(0, 0, 0, 0.065)` | `rgba(255, 255, 255, 0.068)` |
+| `--well-rim` | L1 Floating `14px` rounded well `1px` 4-side hairline rim | `rgba(0, 0, 0, 0.065)` | `rgba(255, 255, 255, 0.068)` |
 | `--border-subtle` | `1px` hairline divider & table border | `rgba(0, 0, 0, 0.068)` | `rgba(255, 255, 255, 0.070)` |
 | `--border-bevel-outer` | L2 Segmented track rim | `rgba(0, 0, 0, 0.068)` | `rgba(255, 255, 255, 0.070)` |
 | `--border-bevel-inner` | L2 Composer / bubble / keycap uniform 4-side `1px` rim | `rgba(0, 0, 0, 0.092)` | `rgba(255, 255, 255, 0.105)` |
@@ -114,43 +113,34 @@ Surface role?
 
 ---
 
-## 3. Seam Geometry, Bottom Merge Fade & Selective Depth Budget
+## 3. Floating Well Geometry, Bounded Resize & Selective Depth Budget
 
-### 3.1 Dual `14px` Left-Arc Panes (`PANE-ARC-01`)
+### 3.1 Floating 4-Corner `14px` Rounded Well & Seamless Outer Shell (`WELL-FLOAT-01`)
 
-Both **Sidebar** (Rail <-> Sidebar seam) and **Main Well** (Sidebar <-> Main Well seam) share the exact same architectural geometry:
+Topbar, far-left Rail, and Sidebar share ONE seamless `--surface-shell` canvas with **zero** straight vertical divider lines. Every primary workspace (`Threads`, `Bots`, `Inbox`, `Usage`, `Pulls`, `Routines`, `Fleet`, `Settings`) floats inside that shell as a crisp 4-corner `14px` rounded card (`[data-main-well]`):
 
 ```css
-.goat2-arc-pane {
-  border-top-left-radius: 14px;
-  border-bottom-left-radius: 14px;
-  border-top: 1px solid var(--well-rim);
-  border-left: 1px solid var(--well-rim);
-  /* FORBIDDEN: border-bottom, border-right, outer margin box */
+[data-main-well] {
+  background-color: var(--surface-well);
+  border: 1px solid var(--well-rim);
+  border-radius: 14px;
+  overflow: clip;
+  /* ThreadFrame: top 40px, right 8px, bottom 8px, left 0 */
+  /* P.Frame: margin 0 8px 8px 0 inside seamless [data-card] */
+  /* FORBIDDEN on well: box-shadow, backdrop-filter, filter, extra overlay layers */
 }
 ```
 
-The top and left `1px` hairlines sweep around the bottom-left `14px` arc and dissolve seamlessly into the window bottom. Panes remain flush to the right and bottom window edges.
+Keeping `[data-main-well]` strictly to a pure `1px` border, `14px` radius, and `overflow: clip` (with zero drop shadows, blur filters, or full-width bottom-fade overlay layers) keeps frame pacing locked at 60fps while preserving crisp top-left, bottom-left, top-right, and bottom-right curves.
 
-### 3.2 Three-Pane `96px` Bottom Merge Fade (`SCROLL-FADE-01`)
+### 3.2 Strictly Bounded Sidebar Resize Edge
 
-Across the bottom `96px` of the body row (spanning **Rail, Sidebar, Main Well, and both vertical seams**), a single non-interactive gradient overlay (`pointer-events: none; z-index: 12`) fades the lower edge into `--bottom-merge` (`#FAFAFA` Light / `#020203` Dark OLED):
+The sidebar resize hitzone (`10px`, `cursor: col-resize`) and its `1.5px` hover/drag hairline are bounded strictly to the straight vertical segment of the rounded well — never entering the `40px` topbar and never cutting past the `14px` top-left or bottom-left corners:
 
-```css
-.goat2-body-row::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 96px;
-  background: linear-gradient(to bottom, transparent 0%, var(--bottom-merge) 88%);
-  pointer-events: none;
-  z-index: 12;
-}
-```
+- `ThreadFrame` (`[data-sidebar-col]` starts at `top: 0`): `top: 54px; bottom: 22px` (`40px` topbar + `14px` corner; `8px` bottom inset + `14px` corner).
+- `P.Frame` (`[data-resizable-sidebar]` starts below the `40px` topbar): `top: 14px; bottom: 22px`.
 
-Every fixed bottom control and footer (`<>`, account avatar, clickable `Threads N ^` shelf button, desktop `Composer`) sits on a `z-index: 30` layer above the merge gradient so controls remain at 100% contrast while scrolling content dissolves smoothly behind them.
+Bottom controls (`[data-rail-bottom]`, `[data-goat2-composer]`) remain pinned at `z-index: 30` above scrolling content.
 
 ### 3.3 Intact Tactile Keycap Depth (`KEYCAP-DEPTH-01`)
 
@@ -182,7 +172,7 @@ Resting rows reserve `border: 1px solid transparent` so transitioning to the sel
 
 | Verdict | Surface | Rule |
 |---|---|---|
-| **YES 1** | Dual `14px` Left-Arc 3-Pane Frame (Rail / Sidebar / Main Well) | 3-step achromatic tonal separation + `border-top`/`border-left` `14px` arcs on Sidebar & Main Well |
+| **YES 1** | Floating 4-Corner `14px` Rounded Main Well inside Seamless Outer Shell | Unified `--surface-shell` (Topbar + Rail + Sidebar, zero vertical divider) + floating `14px` 4-corner `1px solid var(--well-rim)` well with `8px` right/bottom inset and zero shadows/filters |
 | **YES 2** | Single-Layer Tactile Composer Card (`14px`) | Uniform `1px` rim + interior top catchlight + `--composer-float`, `20px` bottom offset (no double border) |
 | **YES 3** | User Message Bubble (`14px`) | `--surface-user-bubble` + uniform `1px` hairline rim |
 | **YES 4** | Unified Pane Resize Handles (4 types) | `8–10px` hit zone + `55ms` intent delay + `90ms` `scaleY/X` `1.5px` rail + adjacent seam highlight |
@@ -396,7 +386,7 @@ Full motion choreography lives in [docs/MOTION.md](docs/MOTION.md). Binding rule
 Before landing any UI change, verify Light & Dark modes (plus narrow `768px` desktop viewport):
 
 - [ ] **Control Order Freeze:** Topbar, 44px rail, Threads sidebar, and composer footer preserve existing control order and behavior.
-- [ ] **Surface & Seam Grammar:** Pure carbon Light (`#F5F5F5 -> #FAFAFA -> #FFFFFF`) & OLED Dark (`#0B0B0C -> #070708 -> #020203`), dual `14px` left-arc `border-top` + `border-left` ONLY on Sidebar & Main Well, `96px` 3-pane bottom merge fade + `z-index: 30` crisp controls, intact `KEYCAP-DEPTH-01`.
+- [ ] **Surface & Seam Grammar:** Pure carbon Light (`#F5F5F5` unified shell -> `#FFFFFF` floating well) & OLED Dark (`#0B0B0C` unified shell -> `#020203` floating well), crisp 4-corner `14px` rounded `[data-main-well]` with `1px solid var(--well-rim)` and `8px` right/bottom inset (zero `box-shadow`/`backdrop-filter`), zero straight vertical sidebar divider, bounded resize handle (`54px/22px` in Threads, `14px/22px` in frame sidebars), intact `KEYCAP-DEPTH-01`.
 - [ ] **Monochrome & Iconography:** Zero chromatic primary buttons/tabs, zero side-accent bars, zero 2-letter uppercase monograms, unified `1.75px` SVGs, `@goat2/provider-icons` on all model surfaces, `@goat2/bot-face` on all bots.
 - [ ] **Typography & Truncation:** `14px` base, `>= 12px` floor everywhere, `12px` 1-line truncated launch fold, strict 2-line sidebar rows (`ROW-TRUNCATE-01`), `400/500/600` weights only.
 - [ ] **Motion & Stability:** Pure CSS `:hover` (`0ms`/`90ms`), `55ms` unified resize handles, zero streaming remount/opacity flicker (`RENDER-STABILITY-01`), zero bot-send scroll jump (`RENDER-STABILITY-02`), `NEW-CHAT-MODEL-01` pre-selected model.

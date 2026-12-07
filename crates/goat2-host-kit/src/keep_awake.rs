@@ -93,8 +93,8 @@ fn spawn(program: &str, args: &[String]) -> std::io::Result<Inhibitor> {
         .kill_on_drop(true);
     #[cfg(unix)]
     cmd.process_group(0);
-    #[cfg(windows)]
-    cmd.creation_flags(0x00000200); // CREATE_NEW_PROCESS_GROUP
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    cmd.no_console_window_with(0x00000200); // CREATE_NEW_PROCESS_GROUP
     #[cfg(windows)]
     let job = windows_job()?;
     // Spawned under the host's spawn lock (goat2_engine_api::spawn_guard).

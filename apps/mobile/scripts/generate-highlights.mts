@@ -130,14 +130,14 @@ function renderIdRanges(): string {
 
 function resolveWasm2c(): { readonly binary: string; readonly prefix: string } {
   const binary = process.env.WASM2C ?? "wasm2c";
-  const version = NodeChildProcess.execFileSync(binary, ["--version"], { encoding: "utf8" }).trim();
+  const version = NodeChildProcess.execFileSync(binary, ["--version"], { windowsHide: true, encoding: "utf8" }).trim();
   if (version !== WASM2C_VERSION) {
     throw new Error(`Expected wasm2c ${WASM2C_VERSION}, found ${version}. Set WASM2C.`);
   }
   const resolved = NodeFS.realpathSync(
     NodePath.isAbsolute(binary)
       ? binary
-      : NodeChildProcess.execFileSync("which", [binary], { encoding: "utf8" }).trim(),
+      : NodeChildProcess.execFileSync("which", [binary], { windowsHide: true, encoding: "utf8" }).trim(),
   );
   return { binary, prefix: NodePath.resolve(NodePath.dirname(resolved), "..") };
 }
@@ -153,7 +153,7 @@ async function generate() {
       "highlights",
       "-o",
       NodePath.join(scratch, "highlights.c"),
-    ]);
+    ], { windowsHide: true });
     const banner = `/* ${generatedBanner(source)} */\n`;
     for (const file of ["highlights.c", "highlights.h"]) {
       const contents = NodeFS.readFileSync(NodePath.join(scratch, file), "utf8");
@@ -181,7 +181,7 @@ async function generate() {
 
   NodeFS.writeFileSync(NodePath.join(moduleRoot, "cpp/generated/id_ranges.inc"), renderIdRanges());
   NodeFS.writeFileSync(generatedDataPath, renderHighlightsData(await computeHighlightsData()));
-  NodeChildProcess.execFileSync("vp", ["fmt", generatedDataPath], { stdio: "inherit" });
+  NodeChildProcess.execFileSync("vp", ["fmt", generatedDataPath], { windowsHide: true, stdio: "inherit" });
 }
 
 if (import.meta.main) {

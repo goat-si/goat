@@ -254,6 +254,8 @@ fn run_git(
 ) -> Result<GitOutput, GitRunError> {
     let program = git_bin.unwrap_or_else(|| Path::new("git"));
     let mut cmd = Command::new(program);
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    cmd.no_console_window();
     for var in REPOSITORY_SELECTORS {
         cmd.env_remove(var);
     }

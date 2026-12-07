@@ -22,6 +22,7 @@ import {
 import { readDomShortcutContext, resolveDailyShortcut } from "./shortcuts.ts";
 import { NARROW_VIEWPORT_QUERY, useResponsiveSidebar } from "./useNarrowViewport.ts";
 import { ThreadFrame } from "../threads/ThreadFrame.tsx";
+import * as P from "../paper/parts.tsx";
 import { popupRoot } from "../popup/popupRoot.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -713,5 +714,96 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     expect(frame?.style.getPropertyValue("--workspace-titlebar-content-left")).toBe("191px");
     expect(frame?.style.getPropertyValue("--workspace-collapsed-brand-inline-size")).toBe("0px");
     expect(host.querySelector("[data-topbar-left-drag]")).not.toBeNull();
+  });
+
+  it("renders a floating 4-corner 14px rounded main well inside a seamless shell on ThreadFrame and P.Frame with bounded resize handles", () => {
+    const threadHost = render(
+      createElement(ThreadFrame, {
+        rail: createElement("div"),
+        main: createElement("div", { "data-test-thread-main": "" }),
+        header: createElement("div"),
+        lights: null,
+        sidebar: createElement("div"),
+        toggle: createElement("div"),
+        bottom: {},
+        panel: {},
+        stamp: null,
+        sidebarWidth: 236,
+        sidebarResizeHandle: createElement(SidebarResizeHandle, {
+          width: 236,
+          minWidth: 168,
+          maxWidth: 480,
+          onCommitWidth: () => {},
+          onReset: () => {},
+        }),
+      }),
+    );
+
+    const threadWell = threadHost.querySelector<HTMLDivElement>("[data-main-well]");
+    expect(threadWell).not.toBeNull();
+    expect(threadWell?.style.borderRadius).toBe("14px");
+    expect(threadWell?.style.borderWidth).toBe("1px");
+    expect(threadWell?.style.borderStyle).toBe("solid");
+    expect(threadWell?.style.borderColor).toBe("var(--well-rim)");
+    expect(threadWell?.style.top).toBe("40px");
+    expect(threadWell?.style.bottom).toBe("8px");
+    expect(threadWell?.style.right).toBe("8px");
+    expect(threadWell?.style.left).toBe("0px");
+    expect(threadWell?.style.overflow).toBe("clip");
+    expect(threadWell?.style.boxShadow).toBe("");
+    expect(threadHost.querySelector("[data-workspace-bg]")).toBeNull();
+    expect(threadHost.querySelector("[data-bottom-merge-fade]")).toBeNull();
+
+    const handle = threadHost.querySelector<HTMLDivElement>("[data-sidebar-resize-handle]");
+    expect(handle?.style.top).toBe("var(--sidebar-resize-top, 14px)");
+    expect(handle?.style.bottom).toBe("var(--sidebar-resize-bottom, 22px)");
+
+    cleanup?.();
+    cleanup = null;
+
+    const frameHost = render(
+      createElement(P.Frame, {
+        top: createElement("div"),
+        rail: createElement("div"),
+        sidebar: createElement(P.Sidebar, { children: createElement("div") }),
+        main: createElement("div", { "data-test-frame-main": "" }),
+      }),
+    );
+
+    const card = frameHost.querySelector<HTMLDivElement>("[data-card]");
+    expect(card).not.toBeNull();
+    expect(card?.style.backgroundColor).toBe("var(--surface-shell)");
+    expect(card?.style.borderRadius).toBe("");
+    expect(card?.style.borderLeftWidth).toBe("");
+    expect(card?.style.borderTopWidth).toBe("");
+
+    const sidebar = frameHost.querySelector<HTMLDivElement>("[data-sidebar]");
+    expect(sidebar).not.toBeNull();
+    expect(sidebar?.style.backgroundColor).toBe("var(--surface-shell)");
+    expect(sidebar?.style.borderRightWidth).toBe("");
+
+    const frameWell = frameHost.querySelector<HTMLDivElement>("[data-main-well]");
+    expect(frameWell).not.toBeNull();
+    expect(frameWell?.style.backgroundColor).toBe("var(--surface-well)");
+    expect(frameWell?.style.borderRadius).toBe("14px");
+    expect(frameWell?.style.borderWidth).toBe("1px");
+    expect(frameWell?.style.borderStyle).toBe("solid");
+    expect(frameWell?.style.borderColor).toBe("var(--well-rim)");
+    expect(frameWell?.style.margin).toBe("0px 8px 8px 0px");
+    expect(frameWell?.style.overflow).toBe("clip");
+    expect(frameWell?.style.boxShadow).toBe("");
+    expect(frameHost.querySelector("[data-bottom-merge-fade]")).toBeNull();
+
+    const srcRoot = path.resolve(import.meta.dirname, "..");
+    const appCss = fs.readFileSync(path.join(srcRoot, "app.css"), "utf8");
+    expect(appCss).not.toContain("[data-bottom-merge-fade");
+    expect(appCss).toContain('[data-resizable-sidebar=""] > [data-sidebar-resize-handle=""]');
+    expect(appCss).toContain("--sidebar-resize-top: 14px;");
+    expect(appCss).toContain('[data-thread-frame] [data-sidebar-resize-handle=""]');
+    expect(appCss).toContain("--sidebar-resize-top: 54px;");
+    expect(appCss).toContain("--sidebar-resize-bottom: 22px;");
+
+    const settingsNavSrc = fs.readFileSync(path.join(srcRoot, "settings/SettingsNav.tsx"), "utf8");
+    expect(settingsNavSrc).not.toMatch(/data-settings-nav=""[\s\S]{0,240}borderRight/);
   });
 });

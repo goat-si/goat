@@ -141,6 +141,8 @@ func daemonOptions(st *state.Store) daemon.Options {
 	// GOAT2_PEN_SSH_USER overrides the published SSH login name; "none" publishes none.
 	opt := daemon.Options{Store: st, HostKeyGlob: os.Getenv(state.Env("HOSTKEYS")), SSHUser: os.Getenv(state.Env("SSH_USER"))}
 	opt.DirectListen, opt.DirectPrivatePeersOnly = directListen(os.Getenv(state.Env("DIRECT")))
+	// What op direct.set opens when GOAT2_PEN_DIRECT says off.
+	opt.DirectLAN = fmt.Sprintf(":%d", DefaultDirectPort())
 	// GOAT2_PEN_DIRECT_ADDRS adds stable IP addresses (comma separated, e.g. a fixed LAN address) to the addrs record.
 	for _, a := range strings.Split(os.Getenv(state.Env("DIRECT_ADDRS")), ",") {
 		if a = strings.TrimSpace(a); a != "" {
@@ -177,13 +179,14 @@ func DefaultDirectPort() int {
 	return 47021
 }
 
-// directListen reads GOAT2_PEN_DIRECT: unset or blank listens on every interface at DefaultDirectPort and admits
-// peers from private networks only (privateOnly); "off", "none", "false" or "0" runs no listener; any other value is
-// the address to listen on, admitting any peer (as before the default existed).
+// directListen reads GOAT2_PEN_DIRECT: unset, blank, "lan" or "on" listens on every interface at DefaultDirectPort and
+// admits peers from private networks only (privateOnly); "off", "none", "false" or "0" runs no listener; any other
+// value is the address to listen on, admitting any peer (as before the default existed). The host's switch for
+// connections on this network sets "lan" or "off" and changes it live with op direct.set (docs/design/pen-lan-off.md).
 func directListen(v string) (addr string, privateOnly bool) {
 	v = strings.TrimSpace(v)
 	switch strings.ToLower(v) {
-	case "":
+	case "", "lan", "on":
 		return fmt.Sprintf(":%d", DefaultDirectPort()), true
 	case "off", "none", "false", "0":
 		return "", false
