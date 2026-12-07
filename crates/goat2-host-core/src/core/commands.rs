@@ -6537,16 +6537,13 @@ async fn execute_1(
 async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
     let store = host.inner.store.clone();
     match frame {
-        // P5-W A2b: one cleanup run now (v1 runNow); the report is the answer and is published.
-        Command::RunStorageCleanup { .. } => {
-            match Box::pin(crate::worktree::cleanup_run::run(
-                host,
-                goat2_contracts::storage_cleanup::StorageCleanupTrigger::Manual,
-            ))
-            .await
-            {
-                Ok(report) => Ok(CommandValue {
-                    storage_cleanup_report: Some(report),
+        // P5-W A2b: one cleanup run now (v1 runNow), or the active one joined (lane WC). Without
+        // `background` the answer is that run's report; with it, the run as soon as it is accepted.
+        Command::RunStorageCleanup { background, .. } => {
+            match Box::pin(crate::worktree::cleanup_run::run_command(host, background)).await {
+                Ok((report, run)) => Ok(CommandValue {
+                    storage_cleanup_report: report,
+                    storage_cleanup_run: run.map(Box::new),
                     ..CommandValue::default()
                 }),
                 Err(e) => Err(Refused::passing(Reason::Internal, e)),
@@ -6557,17 +6554,20 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         Command::RespondWorktreeCleanupPreview {
             preview_id,
             response,
+            background,
             ..
         } => {
             match Box::pin(crate::worktree::cleanup_run::respond_and_publish(
                 host,
                 preview_id.0.clone(),
                 response,
+                background,
             ))
             .await
             {
-                Ok(report) => Ok(CommandValue {
+                Ok((report, run)) => Ok(CommandValue {
                     storage_cleanup_report: report,
+                    storage_cleanup_run: run.map(Box::new),
                     ..CommandValue::default()
                 }),
                 Err(e) => Err(Refused::passing(Reason::Internal, e)),
@@ -8570,6 +8570,7 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             automatic_runtime_updates,
             automatic_server_updates,
             computer_use_enabled,
+            cua_strict_input_guards,
             show_agent_cursor,
             cursor_name_label,
             cursor_window_border,
@@ -8706,6 +8707,10 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     // Computer Use master toggle (default true; persisted in settings.json).
                     if let Some(on) = computer_use_enabled {
                         s.computer_use_enabled = on;
+                    }
+                    // Strict computer-use input guards toggle (`DF-411`, default true).
+                    if let Some(on) = cua_strict_input_guards {
+                        s.cua_strict_input_guards = on;
                     }
                     if let Some(on) = show_agent_cursor {
                         s.show_agent_cursor = on;
@@ -11659,6 +11664,12 @@ impl WsHost for Host {
         >,
     > {
         Some(Host::watch_storage_cleanup(self))
+    }
+
+    fn watch_storage_cleanup_run(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<crate::worktree::storage::RunFeed>> {
+        Some(self.inner.storage_cleanup.watch_run())
     }
 
     fn this_machine(&self) -> Option<goat2_contracts::MachineRef> {
@@ -15599,5 +15610,45 @@ mod dedupe_tests {
             std::fs::read_to_string(dir.path().join("secrets/managed-secrets.json")).unwrap();
         assert!(!index_text.contains(CANARY_A));
         assert!(!index_text.contains(CANARY_B));
+    }
+
+    #[tokio::test]
+    async fn df411_update_settings_persists_and_broadcasts_cua_strict_input_guards() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open_unsynced(dir.path()).unwrap();
+        let host = Host::open(
+            crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(
+                crate::engine::fake::FakeScript::default(),
+            )),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let watch_rx = host.watch_settings().expect("settings watch");
+        assert!(host.inner.settings.get().cua_strict_input_guards);
+        assert!(watch_rx.borrow().cua_strict_input_guards);
+
+        let disable: Command = serde_json::from_value(serde_json::json!({
+            "type": "update_settings",
+            "reqId": "r-df411-off",
+            "clientRequestId": "cid-df411-off",
+            "cuaStrictInputGuards": false
+        }))
+        .expect("deserialize UpdateSettings with cuaStrictInputGuards: false");
+        host.command(disable).await.expect("disable strict guards");
+        assert!(!host.inner.settings.get().cua_strict_input_guards);
+        assert!(!watch_rx.borrow().cua_strict_input_guards);
+
+        let enable: Command = serde_json::from_value(serde_json::json!({
+            "type": "update_settings",
+            "reqId": "r-df411-on",
+            "clientRequestId": "cid-df411-on",
+            "cuaStrictInputGuards": true
+        }))
+        .expect("deserialize UpdateSettings with cuaStrictInputGuards: true");
+        host.command(enable).await.expect("enable strict guards");
+        assert!(host.inner.settings.get().cua_strict_input_guards);
+        assert!(watch_rx.borrow().cua_strict_input_guards);
     }
 }

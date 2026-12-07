@@ -7,7 +7,7 @@ import {
 // browser prototype, marked "Demo" in the UI). It speaks the same frames as goat2-host
 // (crates/goat2-contracts subscribe.rs) and implements the commands per docs/structure/30_wire.md. It never
 // pretends an engine ran: a demo run answers that no engine is connected.
-import type { StorageCleanupReport } from "./wire.ts";
+import type { StorageCleanupReport, StorageCleanupRun } from "./wire.ts";
 import { fakeWorktreeInventory, fakeRemoveWorktree } from "./fakeWorktreeInventory.ts";
 import type { BotWorkRow, ProjectCloneSnapshot, WorktreeInventory, PullRequestSummary, CommandError } from "@goat2/contracts-rs";
 import type { ConnectionState, Transport } from "./transport.ts";
@@ -381,6 +381,12 @@ export class FakeHost implements Transport {
   /** The worktree-cleanup scenes serve C5-37 storage cleanup with a preview; every other scene refuses it (not_available). */
   private cleanupServed = false;
   private cleanupSubs = new Set<string>();
+  /** Lane WC: host_status.storageCleanupBackground, background confirms and storage_cleanup_run frames. Off until
+   * serveCleanupRuns(), as on an older host that answers a confirm after its run. */
+  private cleanupRunsServed = false;
+  private cleanupRunHeld = false;
+  private cleanupRun: StorageCleanupRun | null = null;
+  private cleanupRunSeq = 0;
   private cleanupReport: StorageCleanupReport | null = null;
   state: ConnectionState = "connecting";
   /** E2E-only injected directory replies; absent entries retain the demo's unavailable response. */
@@ -604,6 +610,7 @@ export class FakeHost implements Transport {
           }
         : {}),
       ...(this.world.remoteSkills ? { remoteSkills: true } : {}),
+      ...(this.cleanupRunsServed ? { storageCleanupBackground: true } : {}),
       ...(this.phonesServed ? { phones: { max: 8 } } : {}),
       ...(this.machineIdentity !== null ? { machineIdentity: true } : {}),
       ...(this.sshScene !== null ? { sshConnect: true } : {}),
@@ -1127,6 +1134,39 @@ export class FakeHost implements Transport {
   }
   private emitCleanup(subId: string) {
     this.emit({ type: "storage_cleanup_report", subId, ...(this.cleanupReport ? { report: this.cleanupReport } : {}) });
+    if (this.cleanupRunsServed && this.cleanupRun) this.emit({ type: "storage_cleanup_run", subId, run: this.cleanupRun });
+  }
+  /** Answer cleanup at once and send run progress, as goat2-host does since lane WC. With `hold` a confirmed run stays
+   * running until finishCleanupRun(). */
+  serveCleanupRuns(opts: { hold?: boolean } = {}) {
+    this.cleanupRunsServed = true;
+    this.cleanupRunHeld = opts.hold === true;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  /** Ends the running cleanup run: the preview's worktrees are removed, then the report and the run's end go out. */
+  finishCleanupRun() {
+    const run = this.cleanupRun;
+    if (!run || run.state !== "running") return;
+    const removed = run.total;
+    if (this.cleanupReport) {
+      const { worktreePreview: _preview, ...report } = this.cleanupReport;
+      const now = this.opts.now();
+      this.cleanupReport = { ...report, trigger: "manual", startedAt: run.startedAt, finishedAt: now, counts: { removed, kept: 0, failed: 0 }, runId: run.runId };
+    }
+    this.cleanupRun = { ...run, state: "finished", finishedAt: this.opts.now(), checked: run.total, counts: { removed, kept: 0, failed: 0 } };
+    for (const subId of this.cleanupSubs) this.emitCleanup(subId);
+  }
+  /** Tests: the running cleanup run ends without its end reaching any subscriber (a host that no longer keeps it), and
+   * the next run starts and is sent. */
+  endCleanupRunUnseen() {
+    const run = this.cleanupRun;
+    if (!run || run.state !== "running") return;
+    this.cleanupRun = { ...run, runId: `run-demo-${++this.cleanupRunSeq}`, number: this.cleanupRunSeq, startedAt: this.opts.now(), checked: 0 };
+    for (const subId of this.cleanupSubs) this.emitCleanup(subId);
+  }
+  /** Tests: the host refuses the storage cleanup feed from now on, as one without it does. */
+  refuseCleanupFeed() {
+    this.cleanupServed = false;
   }
   private clearCleanupPreview() {
     if (!this.cleanupReport?.worktreePreview) return;
@@ -2104,6 +2144,15 @@ export class FakeHost implements Transport {
           const seenAt = preview.seenAt ?? this.opts.now();
           this.cleanupReport = { ...report, worktreePreview: { ...preview, seenAt, activatesAt: preview.requiresConfirmation ? null : new Date(Date.parse(seenAt) + 86_400_000).toISOString() } };
           for (const subId of this.cleanupSubs) this.emitCleanup(subId);
+        } else if (this.cleanupRunsServed && frame.background) {
+          // One run at a time: a confirm during a run joins it.
+          if (this.cleanupRun?.state !== "running") {
+            const number = ++this.cleanupRunSeq;
+            this.cleanupRun = { runId: `run-demo-${number}`, number, state: "running", trigger: "manual", startedAt: this.opts.now(), checked: 0, total: preview.plannedCount, counts: { removed: 0, kept: 0, failed: 0 } };
+            for (const subId of this.cleanupSubs) this.emitCleanup(subId);
+            if (!this.cleanupRunHeld) this.schedule(() => this.finishCleanupRun());
+          }
+          return this.ok({ storageCleanupReport: report, ...(this.cleanupRun ? { storageCleanupRun: this.cleanupRun } : {}) });
         } else {
           this.clearCleanupPreview();
         }

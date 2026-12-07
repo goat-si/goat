@@ -36,11 +36,12 @@ export function V1CommandPalette(props: V1CommandPaletteProps) {
     cwd: props.cwd ?? null,
     activeThreadId: props.activeThreadId ?? null,
     ...(props.onToggleRightPanel ? { onToggleRightPanel: () => latestRef.current.onToggleRightPanel?.() } : {}),
+    ...(props.isNewChatOpen ? { isNewChatOpen: () => latestRef.current.isNewChatOpen?.() ?? false } : {}),
   };
 
   useLayoutEffect(() => {
     installPalettePort(nextSnapshot);
-  }, [props.connected, props.searcher, props.bots, props.cwd, props.activeThreadId, Boolean(props.cloneProject), Boolean(props.cancelProjectClone)]);
+  }, [props.connected, props.searcher, props.bots, props.cwd, props.activeThreadId, Boolean(props.cloneProject), Boolean(props.cancelProjectClone), Boolean(props.isNewChatOpen)]);
 
   useEffect(() => {
     // Capture-phase guard runs before lifted CommandPalette's bubble-phase window keydown listener,

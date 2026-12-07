@@ -133,6 +133,11 @@ automaticServerUpdates?: boolean,
  */
 computerUseEnabled?: boolean,
 /**
+ * Whether strict computer-use input guards (paste block, chat send confirmation, table-cell
+ * edit guard) are enforced on this host (default true; persisted in settings.json) (`DF-411`).
+ */
+cuaStrictInputGuards?: boolean,
+/**
  * Whether the agent cursor overlay is shown during screen automation (default true).
  */
 showAgentCursor?: boolean,

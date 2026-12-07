@@ -371,7 +371,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 37] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 38] = [
     // Agent-writable keys match control/settings.rs.
     SettingSchemaSpec {
         key: "computerUseEnabled",
@@ -601,7 +601,16 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 37] = [
         allowed_values: None,
         reason: Some("Agent theme write permission is person-only via CLI or settings UI."),
     },
-    // 5 remaining host-only keys
+    // Host-only CUA & cursor keys
+    SettingSchemaSpec {
+        key: "cuaStrictInputGuards",
+        value_type: "boolean",
+        description: "Whether strict computer-use input guards (paste block, chat send confirmation, table-cell edit guard) are enforced.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("A person chooses whether input guards restrict agents."),
+    },
     SettingSchemaSpec {
         key: "showAgentCursor",
         value_type: "boolean",

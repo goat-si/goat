@@ -551,6 +551,50 @@ fn verify(
     }
 }
 
+/// Hint surfaced when a Chromium/Electron `AXWebArea` window appears occluded or produces an
+/// identical screenshot after input due to background compositor paint throttling (`thr_2f1197e5`).
+pub const CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT: &str = "Chromium/Electron AXWebArea may pause background repainting while occluded; screenshots can look frozen until the window is uncovered or brought to front with app.bringToFront() (after foreground approval). Verify state with app.observe().";
+
+fn state_has_ax_web_area(state: &Map<String, Value>) -> bool {
+    if state
+        .get("tree_markdown")
+        .and_then(Value::as_str)
+        .is_some_and(|tree| tree.contains("AXWebArea"))
+    {
+        return true;
+    }
+    state
+        .get("elements")
+        .and_then(Value::as_array)
+        .is_some_and(|elements| {
+            elements.iter().any(|el| {
+                el.get("role")
+                    .and_then(Value::as_str)
+                    .is_some_and(|role| role == "AXWebArea" || role == "WebArea")
+            })
+        })
+}
+
+fn state_is_occluded(state: &Map<String, Value>) -> bool {
+    state.get("is_occluded") == Some(&Value::Bool(true))
+        || state.get("occluded") == Some(&Value::Bool(true))
+}
+
+fn bytes_fingerprint(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn push_warning_unique(warnings: &mut Vec<String>, warning: &str) {
+    if !warnings.iter().any(|w| w == warning) && warnings.len() < 4 {
+        warnings.push(warning.to_owned());
+    }
+}
+
 /// v1 runDesktopObserve.
 pub async fn run_observe(
     driver: &dyn ObserveDriver,
@@ -1246,6 +1290,12 @@ pub async fn run_observe(
             } else {
                 None
             };
+            if state_has_ax_web_area(&state) {
+                bound.has_ax_web_area = true;
+            }
+            if bound.has_ax_web_area && state_is_occluded(&state) {
+                push_warning_unique(&mut reader.warnings, CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT);
+            }
             let timing = timing(driver, started_at, reader.driver_ms, parse_ms, render_ms);
             let mut value = observation.as_object().cloned().unwrap_or_default();
             if let Some(snapshot) = snapshot_id {
@@ -1321,7 +1371,7 @@ pub async fn run_observe(
     ) else {
         return Err(err("downstream_failure", OBSERVE_AND_RETRY));
     };
-    let metadata = captured.metadata;
+    let mut metadata = captured.metadata;
     let region = &metadata["region"];
     deps.observations.index.put_region(
         &bound.target_id,
@@ -1346,6 +1396,18 @@ pub async fn run_observe(
     bound.points_stale = None;
     let timing = timing(driver, started_at, reader.driver_ms, parse_ms, render_ms);
     let picture = picture.expect("a capture was built from it");
+    let shot_hash = bytes_fingerprint(picture.data_base64.as_bytes());
+    let prev_hash = bound.last_screenshot_hash.replace(shot_hash);
+    if state_has_ax_web_area(&state) {
+        bound.has_ax_web_area = true;
+    }
+    if bound.has_ax_web_area
+        && (state_is_occluded(&state)
+            || (prev_hash == Some(shot_hash) && bound.input_driven_at.is_some()))
+        && let Some(obj) = metadata.as_object_mut()
+    {
+        obj.insert("hint".into(), json!(CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT));
+    }
     let window_title = string(state.get("window_title"))
         .or_else(|| string(state.get("title")))
         .map(str::to_owned);

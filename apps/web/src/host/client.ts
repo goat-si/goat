@@ -5,7 +5,7 @@ import { HostStatusFeed, type HostStatus } from "./hostStatus.ts";
 import { findThreadCard, threadKey, threadKeyParts } from "./threadIdentity.ts";
 import { effectiveThreadCwd, isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON } from "./threadCwd.ts";
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
-import type { StorageCleanupReport, StorageCleanupSettingsPatch } from "./wire.ts";
+import type { StorageCleanupReport, StorageCleanupRun, StorageCleanupSettingsPatch } from "./wire.ts";
 import type { MachineIdentity, ProjectCloneSnapshot, SourceControlCloneProtocol, SshConnectResult, SshForgetResult, SshHostList, TailnetPeerList, CodeJoinStarted, CodeJoinResult, CodeJoinAnswer, LanConnectionsStatus } from "@goat2/contracts-rs";
 import { hostStatusBotModelPolicy, remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import { goat2PerfHook } from "./perfHook.ts";
@@ -129,8 +129,14 @@ export type ProviderFeedState = {
   readonly providerHandoff: boolean;
 };
 /** The storage cleanup feed (C5-37): ready once the host serves it; its latest report, if any. */
-export type StorageCleanupFeed = { readonly ready: boolean; readonly report: StorageCleanupReport | null };
-const NO_STORAGE_CLEANUP: StorageCleanupFeed = { ready: false, report: null };
+/** The host's storage cleanup feed: the latest finished report and, on a host that sends it (lane WC), the latest run
+ * with its progress (`run.state === "running"` while one is going, from any client or the schedule). */
+export type StorageCleanupFeed = {
+  readonly ready: boolean;
+  readonly report: StorageCleanupReport | null;
+  readonly run?: StorageCleanupRun | null;
+};
+const NO_STORAGE_CLEANUP: StorageCleanupFeed = { ready: false, report: null, run: null };
 /** Per-command options for HostClient.command(). */
 export interface CommandOptions {
   /** Timeout override honored when `commandTimeoutMs` is at its default (tests overriding `commandTimeoutMs` still win). */
@@ -561,6 +567,8 @@ export class HostClient {
   private remoteThreadWorkspaceSupported: boolean | null = null;
   private remoteMergeAndReceiptsSupported: boolean | null = null;
   private remoteRemoveWorktreeSupported: boolean | null = null;
+  /** host_status.storageCleanupBackground: cleanup commands may ask for an answer at once (lane WC). */
+  private storageCleanupBackgroundSupported = false;
   /** The host marks checkpoint-reverted turns itself (host_status checkpointRevertMarkers, backlog P1.md:318). */
   private checkpointRevertMarkersSupported: boolean | null = null;
   /** The host relays a remote thread's live preview frames from its machine (host_status remotePreview). */
@@ -620,6 +628,10 @@ export class HostClient {
   private cleanupWatchers = new Set<(feed: StorageCleanupFeed) => void>();
   private cleanupSubId: string | null = null;
   private cleanupFeed: StorageCleanupFeed = NO_STORAGE_CLEANUP;
+  /** Cleanup runs that ended, by id (the last 32): a waiter finds its run's end even after the next run started. */
+  private cleanupRunEnds = new Map<string, StorageCleanupRun>();
+  /** The highest cleanup run number this connection saw: runs never overlap, so a higher one means every lower run ended. */
+  private cleanupRunHighest = 0;
   /** Host settings feed (subscribe_settings): watchers, the live subscription, and its last answer or refusal. */
   private settingsWatchers = new Set<(settings: HostSettings | null) => void>();
   private settingsSubId: string | null = null;
@@ -744,6 +756,7 @@ export class HostClient {
       this.remoteThreadWorkspaceSupported = event === "status" ? typed?.remoteThreadWorkspace === true : null;
       this.remoteMergeAndReceiptsSupported = event === "status" ? typed?.remoteMergeAndReceipts === true : null;
       this.remoteRemoveWorktreeSupported = event === "status" ? typed?.remoteRemoveWorktree === true : null;
+      this.storageCleanupBackgroundSupported = event === "status" && typed?.storageCleanupBackground === true;
       this.checkpointRevertMarkersSupported = event === "status" ? typed?.checkpointRevertMarkers === true : null;
       this.remotePreviewSupported = event === "status" ? typed?.remotePreview === true : null;
       // A remote card's preview that waited for this host's status starts once the host relays it.
@@ -1051,6 +1064,7 @@ export class HostClient {
       for (const watch of this.previewFrameWatches) this.subscribePreviewFrameWatch(watch);
     } else if (s === "closed") {
       this.cleanupSubId = null;
+      this.resetCleanupRuns();
       this.setCleanupFeed(NO_STORAGE_CLEANUP);
       this.inboxSubId = null;
       this.clearInboxPartial();
@@ -1261,12 +1275,27 @@ export class HostClient {
       return;
     }
     if (frame.type === "storage_cleanup_report") {
-      if (frame.subId === this.cleanupSubId) this.setCleanupFeed({ ready: true, report: frame.report ?? null });
+      if (frame.subId === this.cleanupSubId) this.setCleanupFeed({ ready: true, report: frame.report ?? null, run: this.cleanupFeed.run ?? null });
+      return;
+    }
+    if (frame.type === "storage_cleanup_run") {
+      if (frame.subId !== this.cleanupSubId) return;
+      this.cleanupRunHighest = Math.max(this.cleanupRunHighest, frame.run.number);
+      if (frame.run.state !== "running") {
+        this.cleanupRunEnds.delete(frame.run.runId);
+        this.cleanupRunEnds.set(frame.run.runId, frame.run);
+        for (const id of this.cleanupRunEnds.keys()) {
+          if (this.cleanupRunEnds.size <= 32) break;
+          this.cleanupRunEnds.delete(id);
+        }
+      }
+      this.setCleanupFeed({ ready: true, report: this.cleanupFeed.report, run: frame.run });
       return;
     }
     if (frame.type === "error" && frame.subId && frame.subId === this.cleanupSubId) {
       // The host refused the subscription (not_available until P5-W's slices): it is gone, so nothing to unsubscribe.
       this.cleanupSubId = null;
+      this.resetCleanupRuns();
       this.setCleanupFeed(NO_STORAGE_CLEANUP);
       return;
     }
@@ -3110,6 +3139,7 @@ export class HostClient {
         if (this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: this.cleanupSubId });
         this.cleanupSubId = null;
         this.cleanupFeed = NO_STORAGE_CLEANUP;
+        this.resetCleanupRuns();
       }
     };
   }
@@ -3117,17 +3147,92 @@ export class HostClient {
     this.cleanupSubId = "storage-cleanup-" + (++this.subCounter);
     this.send({ type: "subscribe_storage_cleanup", subId: this.cleanupSubId });
   }
+  /** A closed or refused feed (or a host that restarted) numbers its runs afresh: forget what this one saw. */
+  private resetCleanupRuns() {
+    this.cleanupRunEnds.clear();
+    this.cleanupRunHighest = 0;
+  }
   private setCleanupFeed(feed: StorageCleanupFeed) {
     this.cleanupFeed = feed;
     for (const cb of this.cleanupWatchers) cb(feed);
   }
-  respondWorktreeCleanupPreview(input: { previewId: string; response: "seen" | "confirm" }): Promise<CommandResult> {
-    const body: CommandBody = { type: "respond_worktree_cleanup_preview", previewId: input.previewId, response: input.response };
-    // The host answers a confirm after the whole run (scan, then move every matched worktree), which takes minutes on a
-    // busy machine: keep it pending while connected. The panel offers no second confirm while one runs (seam
-    // worktreeCleanup.tsx); after a lost connection the person may confirm the same preview again, which a reconnected
-    // host runs for whatever still matches.
-    return this.command(body, undefined, input.response === "confirm" ? { retainWhileConnected: true } : undefined);
+  async respondWorktreeCleanupPreview(input: { previewId: string; response: "seen" | "confirm" }): Promise<CommandResult> {
+    const background = this.storageCleanupBackgroundSupported;
+    const body: CommandBody = { type: "respond_worktree_cleanup_preview", previewId: input.previewId, response: input.response, ...(background ? { background: true } : {}) };
+    if (!background) {
+      // An older host answers a confirm after the whole run (scan, then move every matched worktree), which takes minutes
+      // on a busy machine: keep it pending while connected. The panel offers no second confirm while one runs (seam
+      // worktreeCleanup.tsx); after a lost connection the person may confirm the same preview again, which a reconnected
+      // host runs for whatever still matches.
+      return this.command(body, undefined, input.response === "confirm" ? { retainWhileConnected: true } : undefined);
+    }
+    // Lane WC: the host answers once the run is accepted (a confirm during a run joins it); a confirm then follows the
+    // run on the cleanup feed, so its answer still means "done" (or carries the run's error), as on an older host.
+    const result = await this.command(body);
+    return input.response === "confirm" ? this.untilCleanupRunEnds(result) : result;
+  }
+  /** Settings > Storage Delete now: run_storage_cleanup, answered after the run (its report or its error). On a host
+   * with background answers the request returns at once and the run is followed on the cleanup feed; an older host
+   * answers after the run, so the request stays pending while connected. */
+  async runStorageCleanup(): Promise<CommandResult> {
+    if (!this.storageCleanupBackgroundSupported) {
+      return this.command({ type: "run_storage_cleanup" }, undefined, { retainWhileConnected: true });
+    }
+    return this.untilCleanupRunEnds(await this.command({ type: "run_storage_cleanup", background: true }));
+  }
+  /** A background cleanup answer, completed with the run's end from the cleanup feed: ok with the run's report, or the
+   * run's error. A feed that closes first (connection lost) answers unknown_outcome, as a lost request would. */
+  private async untilCleanupRunEnds(result: CommandResult): Promise<CommandResult> {
+    const run = result.ok ? result.value?.storageCleanupRun : undefined;
+    if (!result.ok || !run) return result;
+    // A joined run may already have ended (its end is in the answer): that end is the outcome.
+    const ended = run.state !== "running" ? run : await this.waitForStorageCleanupRun(run);
+    if (ended === null) {
+      return { type: "command_result", reqId: result.reqId, ok: false, error: { code: "unknown_outcome", reason: "no_answer", message: "Lost the connection while cleanup ran; it may still finish. Check before trying again.", retryable: false } };
+    }
+    if (ended.error) {
+      return { type: "command_result", reqId: result.reqId, ok: false, error: { code: "internal", reason: "cleanup_failed", message: ended.error, retryable: true } };
+    }
+    // Only the report that run made (it names the run) is its report; an older or newer one is not.
+    const { storageCleanupReport: _accepted, ...value } = result.value ?? {};
+    const report = this.cleanupFeed.report?.runId === ended.runId ? this.cleanupFeed.report : null;
+    return { ...result, value: { ...value, storageCleanupRun: ended, ...(report ? { storageCleanupReport: report } : {}) } };
+  }
+  /** Resolves with `run` once the cleanup feed shows it ended (also after the next run started: the host resends the
+   * ends a subscriber missed, as far back as it keeps them), or null when its end can no longer arrive: a later run
+   * shows up without it, or the feed is refused or closes first. */
+  private waitForStorageCleanupRun(run: StorageCleanupRun): Promise<StorageCleanupRun | null> {
+    const runId = run.runId;
+    if (this.snapshot.connection !== "open") return Promise.resolve(null);
+    const known = this.cleanupRunEnds.get(runId);
+    if (known) return Promise.resolve(known);
+    return new Promise((resolve) => {
+      let settled = false;
+      let registering = true;
+      let stop: (() => void) | null = null;
+      const settle = (value: StorageCleanupRun | null) => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+        if (stop) queueMicrotask(stop);
+      };
+      const check = (feed: StorageCleanupFeed) => {
+        const ended = this.cleanupRunEnds.get(runId);
+        if (ended) return settle(ended);
+        if (feed.run?.runId === runId && feed.run.state !== "running") return settle(feed.run);
+        // A later run without this one's end: the host no longer keeps it (or it was never sent).
+        if (this.cleanupRunHighest > run.number) return settle(null);
+        // Not ready with no subscription: refused, or the connection closed (both reset the feed).
+        if (!feed.ready && this.cleanupSubId === null) settle(null);
+      };
+      stop = this.watchStorageCleanup((feed) => {
+        // The replay during registration comes before this watch subscribed; judge the state after it.
+        if (!registering) check(feed);
+      });
+      registering = false;
+      check(this.cleanupFeed);
+      if (settled) queueMicrotask(stop);
+    });
   }
   /** v1 WorktreeCleanupPreviewPanel's Turn off: update_settings with a storageCleanup patch (C5-37). */
   updateStorageCleanupSettings(storageCleanup: StorageCleanupSettingsPatch, machine?: MachineRef): Promise<CommandResult> {

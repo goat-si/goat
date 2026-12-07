@@ -4,6 +4,13 @@ use goat2_contracts::{
 use serde_json::json;
 
 #[test]
+fn merge_queue_removal_roundtrip() {
+    let value = json!({"summary":{"host":"github.com","repository":"a/b","number":1,"url":"https://github.com/a/b/pull/1","state":"open","title":"x","headBranch":"x","baseBranch":"main","isDraft":false,"updatedAt":null,"syncedAt":"now"},"mergeQueueRemoval":{"id":"event-1","removedAt":"2026-01-01T00:00:00Z","reason":"failed"}});
+    let detail: goat2_contracts::PullRequestDetail = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(detail).unwrap(), value);
+}
+
+#[test]
 fn activity_roundtrip_and_reject_empty_comment_id() {
     let value = json!({"comments":[{"id":"c1","kind":"review","author":null,"body":"ok","createdAt":"2026-12-04T00:00:00Z","url":null,"path":null,"reviewState":"APPROVED"}],"commentCount":1,"commentsTruncated":false,"reviewThreads":[],"commits":[]});
     let parsed: PullRequestActivity = serde_json::from_value(value.clone()).unwrap();

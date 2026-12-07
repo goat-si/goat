@@ -25,6 +25,11 @@ pub trait RemoteThreadView: Send + Sync {
     fn launched_on(&self, machine: &goat2_contracts::MachineRef, at: &str);
 }
 
+/// The storage cleanup run feed (the latest run and the runs that ended last), now and on every
+/// change ([WsHost::watch_storage_cleanup_run]).
+pub type StorageCleanupRunWatch =
+    tokio::sync::watch::Receiver<goat2_host_worktree::storage::RunFeed>;
+
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {
@@ -334,6 +339,12 @@ pub trait WsHost: Send + Sync + 'static {
             Option<std::sync::Arc<goat2_contracts::storage_cleanup::StorageCleanupReport>>,
         >,
     > {
+        None
+    }
+    /// The latest storage cleanup run and its progress, now and on every change (lane WC); None =
+    /// this host answers cleanup commands only after the run (no `storage_cleanup_run` frames, and
+    /// `host_status.storageCleanupBackground` stays false).
+    fn watch_storage_cleanup_run(&self) -> Option<StorageCleanupRunWatch> {
         None
     }
     /// Wakes whenever [WsHost::host_status] may have changed.

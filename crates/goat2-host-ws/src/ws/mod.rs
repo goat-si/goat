@@ -2691,8 +2691,9 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 subs.remove(&sub_id);
                                 match app.host.watch_storage_cleanup() {
                                     Some(rx) => {
+                                        let runs = app.host.watch_storage_cleanup_run();
                                         let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
-                                        let handle=tokio::spawn(async move { storage_cleanup_feed(rx,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+                                        let handle=tokio::spawn(async move { storage_cleanup_feed(rx,runs,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
                                     None => error(&tx,Some(sub_id),None,"not_available","storage cleanup is not available on this host yet"),
                                 }
@@ -3894,6 +3895,9 @@ async fn host_status(
                         remote_more_thread_commands: true,
                         remote_thread_workspace: true,
                         remote_remove_worktree: true,
+                        // Lane WC: background cleanup answers and storage_cleanup_run frames, on a host
+                        // that publishes run state (the same hook the cleanup feed uses).
+                        storage_cleanup_background: host.watch_storage_cleanup_run().is_some(),
                         remote_merge_and_receipts: true,
                         soft_delete_receipts: host.soft_delete_receipts(),
                         remote_settings: true,
@@ -4022,15 +4026,23 @@ async fn host_status(
 }
 
 /// C5-37 storage cleanup (v1 `server.getStorageCleanupReport`, a stream of the latest report or
-/// null): the report on subscribe (absent until a run finishes) and again on every change.
+/// null): the report on subscribe (absent until a run finishes) and again on every change. Lane WC:
+/// then every run state this subscriber has not sent yet, in publish order (the runs that ended last,
+/// then the latest run), so a run's end is never lost when the next run starts before this task woke.
+/// A run's end publishes its report first; before sending an ended run the report is checked again,
+/// so the report that run made goes out before the run's end.
 async fn storage_cleanup_feed(
     mut rx: tokio::sync::watch::Receiver<
         Option<std::sync::Arc<goat2_contracts::storage_cleanup::StorageCleanupReport>>,
     >,
+    mut runs: Option<goat2_host_ports::api::StorageCleanupRunWatch>,
     tx: Tx,
     sub_id: String,
 ) {
-    loop {
+    use goat2_contracts::storage_cleanup::StorageCleanupRunState;
+    let send_report = |rx: &mut tokio::sync::watch::Receiver<
+        Option<std::sync::Arc<goat2_contracts::storage_cleanup::StorageCleanupReport>>,
+    >| {
         let report = rx.borrow_and_update().clone();
         send(
             &tx,
@@ -4039,8 +4051,48 @@ async fn storage_cleanup_feed(
                 report: report.map(|r| (*r).clone()),
             },
         );
-        if rx.changed().await.is_err() {
-            return;
+    };
+    let mut sent = 0u64;
+    let mut send_runs = |runs: &mut goat2_host_ports::api::StorageCleanupRunWatch,
+                         rx: &mut tokio::sync::watch::Receiver<_>| {
+        let pending = runs.borrow_and_update().since(sent);
+        for (seq, run) in pending {
+            if run.state != StorageCleanupRunState::Running && rx.has_changed().unwrap_or(false) {
+                send_report(rx);
+            }
+            send(
+                &tx,
+                HostFrame::StorageCleanupRun {
+                    sub_id: sub_id.clone(),
+                    run: (*run).clone(),
+                },
+            );
+            sent = seq;
+        }
+    };
+    send_report(&mut rx);
+    if let Some(runs) = runs.as_mut() {
+        send_runs(runs, &mut rx);
+    }
+    loop {
+        // `changed()` marks what it waited for as seen, so remember which one woke.
+        let (report_woke, run_woke) = match runs.as_mut() {
+            Some(runs) => tokio::select! {
+                changed = rx.changed() => match changed { Ok(()) => (true, false), Err(_) => return },
+                changed = runs.changed() => match changed { Ok(()) => (false, true), Err(_) => return },
+            },
+            None => match rx.changed().await {
+                Ok(()) => (true, false),
+                Err(_) => return,
+            },
+        };
+        if report_woke || rx.has_changed().unwrap_or(false) {
+            send_report(&mut rx);
+        }
+        if let Some(runs) = runs.as_mut()
+            && (run_woke || runs.has_changed().unwrap_or(false))
+        {
+            send_runs(runs, &mut rx);
         }
     }
 }
@@ -16718,5 +16770,116 @@ mod tests {
             ops.iter().any(|op| op == "release:t-flood-1"),
             "synchronous full-queue release must drain HumanReleaseControl: {ops:?}"
         );
+    }
+}
+
+// Lane WC review R1: the storage cleanup feed never loses a run's end when the next run starts before
+// it woke, and sends the report a run made before that run's end.
+#[cfg(test)]
+mod storage_cleanup_feed_tests {
+    use super::*;
+    use goat2_contracts::storage_cleanup::{StorageCleanupReport, StorageCleanupRun};
+    use goat2_host_worktree::storage::StorageCleanup;
+
+    fn run(id: &str, state: &str) -> StorageCleanupRun {
+        serde_json::from_value(serde_json::json!({
+            "runId": id, "number": u64::from(id.as_bytes()[0] - b'a' + 1), "state": state, "trigger": "manual",
+            "startedAt": "2026-12-07T00:00:00.000Z", "checked": 0, "total": 0,
+            "counts": {"removed": 0, "kept": 0, "failed": 0}
+        }))
+        .unwrap()
+    }
+
+    fn report(run: &str, started: &str) -> StorageCleanupReport {
+        serde_json::from_value(serde_json::json!({
+            "runId": run, "trigger": "manual", "startedAt": started, "finishedAt": started,
+            "entries": [], "counts": {"removed": 0, "kept": 0, "failed": 0},
+            "omittedCount": 0, "bytesFreed": 0
+        }))
+        .unwrap()
+    }
+
+    async fn next(receiver: &mut mpsc::UnboundedReceiver<Outgoing>) -> serde_json::Value {
+        let item = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+            .await
+            .expect("a frame")
+            .expect("open");
+        serde_json::from_str(&item.into_text()).unwrap()
+    }
+
+    fn label(v: &serde_json::Value) -> String {
+        match v["type"].as_str().unwrap() {
+            "storage_cleanup_report" => {
+                format!("report {}", v["report"]["runId"].as_str().unwrap_or("none"))
+            }
+            _ => format!(
+                "run {} {}",
+                v["run"]["runId"].as_str().unwrap(),
+                v["run"]["state"].as_str().unwrap()
+            ),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_end_is_sent_before_the_next_run_and_after_its_report() {
+        let cleanup = StorageCleanup::default();
+        // A late subscriber: run a ended (after its report) and run b started before it subscribed.
+        cleanup.publish_run(run("a", "running"));
+        cleanup.publish(report("a", "2026-12-07T00:00:01.000Z"));
+        cleanup.publish_run(run("a", "finished"));
+        cleanup.publish_run(run("b", "running"));
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let tx = Tx::new(sender, 64 << 20).for_subscription();
+        let task = tokio::spawn(storage_cleanup_feed(
+            cleanup.watch(),
+            Some(cleanup.watch_run()),
+            tx,
+            "s".into(),
+        ));
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            got.push(label(&next(&mut receiver).await));
+        }
+        assert_eq!(got, ["report a", "run a finished", "run b running"]);
+        // A slow subscriber: b ends (after its report) and c starts before the feed task runs again.
+        cleanup.publish(report("b", "2026-12-07T00:00:02.000Z"));
+        cleanup.publish_run(run("b", "finished"));
+        cleanup.publish_run(run("c", "running"));
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            got.push(label(&next(&mut receiver).await));
+        }
+        assert_eq!(got, ["report b", "run b finished", "run c running"]);
+        // Two runs end before a new subscriber comes: it gets the latest report (it names its run, so a
+        // client pairs it with d only) and every kept end in order.
+        cleanup.publish(report("c", "2026-12-07T00:00:03.000Z"));
+        cleanup.publish_run(run("c", "finished"));
+        cleanup.publish_run(run("d", "running"));
+        cleanup.publish(report("d", "2026-12-07T00:00:04.000Z"));
+        cleanup.publish_run(run("d", "finished"));
+        let (sender, mut late) = mpsc::unbounded_channel();
+        let tx = Tx::new(sender, 64 << 20).for_subscription();
+        let late_task = tokio::spawn(storage_cleanup_feed(
+            cleanup.watch(),
+            Some(cleanup.watch_run()),
+            tx,
+            "s2".into(),
+        ));
+        let mut got = Vec::new();
+        for _ in 0..5 {
+            got.push(label(&next(&mut late).await));
+        }
+        assert_eq!(
+            got,
+            [
+                "report d",
+                "run a finished",
+                "run b finished",
+                "run c finished",
+                "run d finished"
+            ]
+        );
+        task.abort();
+        late_task.abort();
     }
 }

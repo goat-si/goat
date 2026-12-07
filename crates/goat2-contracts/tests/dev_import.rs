@@ -88,6 +88,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         remote_more_thread_commands: false,
         remote_thread_workspace: false,
         remote_remove_worktree: false,
+        storage_cleanup_background: false,
         remote_merge_and_receipts: false,
         soft_delete_receipts: None,
         remote_settings: false,
