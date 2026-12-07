@@ -15,6 +15,7 @@ import { useNativeTitlebarHeight } from "../../../lib/windowControlsOverlay";
 import { v1PortalRoot } from "../../base-ui/portalRoot.ts";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
+import { hasBlockingShortcutOverlay } from "../keybindingsStore";
 import type { Goat2FleetView } from "./fleetAdapter";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
@@ -221,10 +222,9 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
         }
         if (selected !== null) {
           if (isEditableTarget(event.target)) return;
-          if (document.querySelector(BLOCKING_OVERLAY_SELECTOR) !== null) {
-            return;
-          }
+          if (hasBlockingShortcutOverlay()) return;
           event.preventDefault();
+          event.stopPropagation();
           onClearSelection();
           return;
         }

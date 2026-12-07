@@ -10,6 +10,7 @@ import type {
   UsageProviderKind,
 } from "./fleetAccountQuota.ts";
 import type { UsageScopeTab } from "./usageScopeContext.tsx";
+import "./usageSidebar.css";
 
 export interface UsageSidebarProps {
   readonly tab: UsageScopeTab;
@@ -30,33 +31,6 @@ const SECTION_LABEL_STYLE: CSSProperties = {
   ...text(12, FAINT, 500),
   lineHeight: "15px",
 };
-
-function rowStyle(active: boolean): CSSProperties {
-  return {
-    all: "unset",
-    boxSizing: "border-box",
-    alignItems: "center",
-    border: active
-      ? "1px solid var(--border-bevel-inner, var(--goat2-border, #ECECEC))"
-      : "1px solid transparent",
-    borderRadius: 8,
-    display: "flex",
-    flexShrink: 0,
-    gap: 9,
-    height: 29,
-    paddingInline: 8,
-    cursor: "pointer",
-    width: "100%",
-    color: active ? INK : MUTED,
-    ...(active
-      ? {
-          backgroundColor: "var(--goat2-row-selected, #EAEAEA)",
-          boxShadow:
-            "inset 0 1px 0 var(--bevel-highlight, rgba(255,255,255,0.6)), 0 1px 2px var(--bevel-contact-shadow, rgba(0,0,0,0.03))",
-        }
-      : {}),
-  };
-}
 
 function rowTextStyle(active: boolean): CSSProperties {
   return {
@@ -147,9 +121,10 @@ function SidebarRow({
   return (
     <button
       type="button"
+      className="us-sb-row"
+      data-active={active ? "true" : "false"}
       aria-pressed={active}
       onClick={onClick}
-      style={rowStyle(active)}
       {...dataAttr}
     >
       <span style={{ alignItems: "center", display: "inline-flex", flexShrink: 0, width: 15, justifyContent: "center" }}>
@@ -317,22 +292,9 @@ export function UsageSidebar({
       >
         <button
           type="button"
+          className="us-sb-footer-btn"
           data-usage-configure-providers=""
           onClick={onOpenProviderSettings}
-          style={{
-            all: "unset",
-            boxSizing: "border-box",
-            alignItems: "center",
-            borderRadius: 8,
-            color: MUTED,
-            cursor: "pointer",
-            display: "flex",
-            gap: 6,
-            height: 29,
-            justifyContent: "space-between",
-            paddingInline: 8,
-            width: "100%",
-          }}
         >
           <span
             style={{

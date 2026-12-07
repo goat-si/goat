@@ -150,6 +150,7 @@ function parseTimestamp(iso: string | null): number {
 
 interface ResolvedAccountIdentity {
   readonly dedupeKey: string;
+  readonly emailIndexKey: string | null;
   readonly attribution: FleetAccountAttribution;
   readonly accountIdentity: string | null;
   readonly accountEmail: string | null;
@@ -181,9 +182,15 @@ export function resolveEntryAccountIdentity(
   const planLabel =
     rawPlan && rawPlan.toLowerCase() !== rawEmail && rawPlan !== usageLabel ? rawPlan : null;
 
+  const emailIndexKey =
+    rawEmail !== null && !hasCustomEndpoint && entry.probe.auth.status !== "unauthenticated"
+      ? `${driver}:email:${rawEmail}${workspaceId ? `:${workspaceId}` : ""}`
+      : null;
+
   if (usageKey !== null && VALID_ACCOUNT_KEY_RE.test(usageKey)) {
     return {
       dedupeKey: `${driver}:acct:${usageKey}`,
+      emailIndexKey,
       attribution: "keyed",
       accountIdentity: rawEmail ?? usageLabel,
       accountEmail: rawEmail,
@@ -192,10 +199,10 @@ export function resolveEntryAccountIdentity(
     };
   }
 
-  if (rawEmail !== null && !hasCustomEndpoint && entry.probe.auth.status !== "unauthenticated") {
-    const scopeSuffix = workspaceId ? `:${workspaceId}` : "";
+  if (emailIndexKey !== null && rawEmail !== null) {
     return {
-      dedupeKey: `${driver}:email:${rawEmail}${scopeSuffix}`,
+      dedupeKey: emailIndexKey,
+      emailIndexKey,
       attribution: "email",
       accountIdentity: rawEmail,
       accountEmail: rawEmail,
@@ -206,6 +213,7 @@ export function resolveEntryAccountIdentity(
 
   return {
     dedupeKey: `${driver}:unattributed:${machine.nodeId}:${entry.instanceId}`,
+    emailIndexKey: null,
     attribution: isLocal ? "local" : "unattributed",
     accountIdentity: null,
     accountEmail: null,
@@ -297,8 +305,16 @@ export function buildFleetAccountQuotaView(input: {
 
   const machineSummaries: FleetMachineSummary[] = [];
   const allBuckets = new Map<string, AccountBucket>();
+  const allByEmailKey = new Map<string, string>();
   const filteredBuckets = new Map<string, AccountBucket>();
+  const filteredByEmailKey = new Map<string, string>();
   const filteredQuiet: Array<QuietProvider & { readonly machineId: string; readonly machineName: string }> = [];
+  const pendingQuiet: Array<{
+    readonly item: QuietProvider;
+    readonly entry: ServerProviderEntry;
+    readonly source: FleetMachineProviderSource;
+    readonly online: boolean;
+  }> = [];
 
   let onlineMachines = 0;
   let offlineMachines = 0;
@@ -342,7 +358,11 @@ export function buildFleetAccountQuotaView(input: {
       reportingProviderCount: unfilteredView.sections.length,
     });
 
-    const addSectionToBuckets = (target: Map<string, AccountBucket>, section: QuotaSection) => {
+    const addSectionToBuckets = (
+      target: Map<string, AccountBucket>,
+      emailIndex: Map<string, string>,
+      section: QuotaSection,
+    ) => {
       const entry = entryById.get(section.instanceId);
       if (!entry) return;
       const identity = resolveEntryAccountIdentity(entry, source.machine, source.isLocal);
@@ -365,8 +385,13 @@ export function buildFleetAccountQuotaView(input: {
         status: section.status,
       };
 
-      const existing = target.get(identity.dedupeKey);
-      if (!existing) {
+      const matchedKey = target.has(identity.dedupeKey)
+        ? identity.dedupeKey
+        : identity.emailIndexKey
+          ? emailIndex.get(identity.emailIndexKey)
+          : undefined;
+      const existing = matchedKey ? target.get(matchedKey) : undefined;
+      if (!matchedKey || !existing) {
         const membersByNode = new Map<string, FleetAccountMachineMember>();
         membersByNode.set(member.nodeId, member);
         target.set(identity.dedupeKey, {
@@ -374,7 +399,24 @@ export function buildFleetAccountQuotaView(input: {
           membersByNode,
           alsoVia: new Set(section.alsoVia),
         });
+        if (identity.emailIndexKey) {
+          emailIndex.set(identity.emailIndexKey, identity.dedupeKey);
+        }
         return;
+      }
+
+      // Promote an email-only bucket to the canonical keyed acct1_ ID when a keyed reading arrives later.
+      let bucketKey = matchedKey;
+      if (identity.attribution === "keyed" && existing.winner.identity.attribution !== "keyed") {
+        target.delete(bucketKey);
+        bucketKey = identity.dedupeKey;
+        target.set(bucketKey, existing);
+        if (existing.winner.identity.emailIndexKey) {
+          emailIndex.set(existing.winner.identity.emailIndexKey, bucketKey);
+        }
+      }
+      if (identity.emailIndexKey) {
+        emailIndex.set(identity.emailIndexKey, bucketKey);
       }
 
       // Preserve the best reading per machine if the same machine has 2 instances of the same account.
@@ -391,8 +433,21 @@ export function buildFleetAccountQuotaView(input: {
         const accountEmail = primary.accountEmail ?? secondary.accountEmail;
         const maskedAccountLabel = primary.maskedAccountLabel ?? secondary.maskedAccountLabel;
         const planLabel = primary.planLabel ?? secondary.planLabel;
+        const attribution =
+          primary.attribution === "keyed" || secondary.attribution === "keyed"
+            ? "keyed"
+            : primary.attribution;
+        const dedupeKey =
+          primary.attribution === "keyed"
+            ? primary.dedupeKey
+            : secondary.attribution === "keyed"
+              ? secondary.dedupeKey
+              : primary.dedupeKey;
         return {
           ...primary,
+          dedupeKey,
+          emailIndexKey: primary.emailIndexKey ?? secondary.emailIndexKey,
+          attribution,
           accountEmail,
           maskedAccountLabel,
           planLabel,
@@ -414,23 +469,57 @@ export function buildFleetAccountQuotaView(input: {
     };
 
     for (const section of unfilteredView.sections) {
-      addSectionToBuckets(allBuckets, section);
+      addSectionToBuckets(allBuckets, allByEmailKey, section);
       if (section.providerKind === null || !hiddenProviders.has(section.providerKind)) {
-        addSectionToBuckets(filteredBuckets, section);
+        addSectionToBuckets(filteredBuckets, filteredByEmailKey, section);
       }
     }
 
-    // Attach quiet entries (e.g. authenticated on another machine without a reading yet) to matching buckets,
-    // or retain them in quiet list if no account bucket exists for them.
     for (const item of unfilteredView.quiet) {
       const entry = entryById.get(item.instanceId);
       if (!entry) continue;
-      const identity = resolveEntryAccountIdentity(entry, source.machine, source.isLocal);
-      const isVisible = item.providerKind === null || !hiddenProviders.has(item.providerKind);
+      pendingQuiet.push({ item, entry, source, online });
+    }
+  }
 
-      const allMatch = allBuckets.get(identity.dedupeKey);
-      if (allMatch && !allMatch.membersByNode.has(source.machine.nodeId)) {
-        allMatch.membersByNode.set(source.machine.nodeId, {
+  // Second pass: attach quiet entries after all machines' live sections are bucketed so attachment
+  // is completely order-independent and merges email-only quiet entries into matching keyed buckets.
+  const findBucket = (
+    target: Map<string, AccountBucket>,
+    emailIndex: Map<string, string>,
+    identity: ResolvedAccountIdentity,
+  ): AccountBucket | undefined => {
+    const direct = target.get(identity.dedupeKey);
+    if (direct) return direct;
+    if (!identity.emailIndexKey) return undefined;
+    const mappedKey = emailIndex.get(identity.emailIndexKey);
+    return mappedKey ? target.get(mappedKey) : undefined;
+  };
+
+  for (const { item, entry, source, online } of pendingQuiet) {
+    const identity = resolveEntryAccountIdentity(entry, source.machine, source.isLocal);
+    const isVisible = item.providerKind === null || !hiddenProviders.has(item.providerKind);
+
+    const allMatch = findBucket(allBuckets, allByEmailKey, identity);
+    if (allMatch && !allMatch.membersByNode.has(source.machine.nodeId)) {
+      allMatch.membersByNode.set(source.machine.nodeId, {
+        nodeId: source.machine.nodeId,
+        name: source.machine.name.trim() || source.machine.nodeId,
+        isLocal: source.isLocal,
+        online,
+        instanceId: entry.instanceId,
+        displayName: item.displayName,
+        checkedAt: null,
+        status: "quiet",
+      });
+    }
+
+    if (!isVisible) continue;
+
+    const filteredMatch = findBucket(filteredBuckets, filteredByEmailKey, identity);
+    if (filteredMatch) {
+      if (!filteredMatch.membersByNode.has(source.machine.nodeId)) {
+        filteredMatch.membersByNode.set(source.machine.nodeId, {
           nodeId: source.machine.nodeId,
           name: source.machine.name.trim() || source.machine.nodeId,
           isLocal: source.isLocal,
@@ -441,30 +530,12 @@ export function buildFleetAccountQuotaView(input: {
           status: "quiet",
         });
       }
-
-      if (!isVisible) continue;
-
-      const filteredMatch = filteredBuckets.get(identity.dedupeKey);
-      if (filteredMatch) {
-        if (!filteredMatch.membersByNode.has(source.machine.nodeId)) {
-          filteredMatch.membersByNode.set(source.machine.nodeId, {
-            nodeId: source.machine.nodeId,
-            name: source.machine.name.trim() || source.machine.nodeId,
-            isLocal: source.isLocal,
-            online,
-            instanceId: entry.instanceId,
-            displayName: item.displayName,
-            checkedAt: null,
-            status: "quiet",
-          });
-        }
-      } else {
-        filteredQuiet.push({
-          ...item,
-          machineId: source.machine.nodeId,
-          machineName: source.machine.name.trim() || source.machine.nodeId,
-        });
-      }
+    } else {
+      filteredQuiet.push({
+        ...item,
+        machineId: source.machine.nodeId,
+        machineName: source.machine.name.trim() || source.machine.nodeId,
+      });
     }
   }
 

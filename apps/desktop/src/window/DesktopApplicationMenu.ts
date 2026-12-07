@@ -4,7 +4,7 @@ import { desktopText, type DesktopTranslator } from "../i18n/desktopText.ts";
 // (Check for Updates, Settings..., Paste as Text, "Let GOAT Use a Browser Tab…"). v1's
 // "Server recovery..." is "Start Host" (leaves the host's crash-loop pause) and "Restart Host…"
 // (asks first, then ends the running host and starts a fresh one) here.
-import { Menu, webContents, type MenuItemConstructorOptions } from "electron";
+import { Menu, type MenuItemConstructorOptions } from "electron";
 
 export type MainWindowZoomDirection = "in" | "out" | "reset";
 export type MainWindowContentsCommand = "reload" | "forceReload" | "toggleDevTools";
@@ -62,16 +62,6 @@ export function buildApplicationMenuTemplate(
         // menu accelerators before the renderer receives keydown, which steals Cmd/Ctrl+W from
         // renderer tab/panel close (`rightPanel.close` / `terminal.close`). DevTools Cmd/Ctrl+W
         // is attached directly on `devtools-opened` via `attachDevToolsCloseShortcut`.
-        {
-          label: t("closeDevTools"),
-          visible: false,
-          click: () => {
-            webContents
-              .getAllWebContents()
-              .find((contents) => !contents.isDestroyed() && contents.isDevToolsFocused())
-              ?.closeDevTools();
-          },
-        },
         // Cmd/Ctrl+W belongs to the renderer's tab close; it must never close the window.
         platform === "darwin"
           ? { label: t("closeWindow"), click: (_item, window) => window?.close() }
@@ -183,6 +173,8 @@ export function isDevToolsCloseChord(
   return input.key.toLowerCase() === "w" || input.code === "KeyW";
 }
 
+const boundDevToolsWebContents = new WeakSet<object>();
+
 /** Closes DevTools on Cmd/Ctrl+W only while DevTools itself has focus, keeping renderer Cmd/Ctrl+W intact. */
 export function attachDevToolsCloseShortcut(
   contents: {
@@ -198,7 +190,8 @@ export function attachDevToolsCloseShortcut(
 ): void {
   contents.on("devtools-opened", () => {
     const devTools = contents.devToolsWebContents;
-    if (!devTools || devTools.isDestroyed()) return;
+    if (!devTools || devTools.isDestroyed() || boundDevToolsWebContents.has(devTools)) return;
+    boundDevToolsWebContents.add(devTools);
     devTools.on("before-input-event", (event, input) => {
       if (!isDevToolsCloseChord(input, platform)) return;
       event.preventDefault();

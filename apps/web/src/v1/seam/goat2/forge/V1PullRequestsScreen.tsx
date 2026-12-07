@@ -125,18 +125,25 @@ export function V1PullRequestsScreen({
   const [filters, setFilters] = useState<PullRequestScreenFilters>(readPullRequestScreenFilters);
   const [submittedQuery, setSubmittedQuery] = useState(() => filters.query.trim());
   const [seenExternalVersion, setSeenExternalVersion] = useState(externalFiltersVersion ?? 0);
+  let effectiveFilters = filters;
   if (externalFiltersVersion !== undefined && externalFilters && externalFiltersVersion !== seenExternalVersion) {
     setSeenExternalVersion(externalFiltersVersion);
-    const nextFilters = mergeExternalPullRequestFilters(filters, externalFilters);
-    setFilters(nextFilters);
-    writePullRequestScreenFilters(nextFilters);
+    effectiveFilters = mergeExternalPullRequestFilters(filters, externalFilters);
+    setFilters(effectiveFilters);
     if (externalFilters.query !== undefined && externalFilters.query.trim().length === 0) setSubmittedQuery("");
   }
   const [seenSubmitVersion, setSeenSubmitVersion] = useState(externalSubmitVersion ?? 0);
   if (externalSubmitVersion !== undefined && externalSubmitVersion !== seenSubmitVersion) {
     setSeenSubmitVersion(externalSubmitVersion);
-    setSubmittedQuery((externalFilters?.query ?? filters.query).trim());
+    setSubmittedQuery(effectiveFilters.query.trim());
   }
+  const persistedExternalVersionRef = useRef(externalFiltersVersion ?? 0);
+  // ratchet-allow react-effect-hooks -- persists externally synced sidebar filter changes to localStorage outside render
+  useEffect(() => {
+    if (seenExternalVersion === persistedExternalVersionRef.current) return;
+    persistedExternalVersionRef.current = seenExternalVersion;
+    writePullRequestScreenFilters(filters);
+  }, [filters, seenExternalVersion]);
   // A saved project filter whose project was removed or archived scopes to every project instead of
   // leaving the list empty on each visit; the saved value stays until the person changes it.
   const scopedProjectId = workspaceProjects.some((project) => project.id === filters.projectId)

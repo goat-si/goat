@@ -7291,5 +7291,6 @@
   "fleet.sessions.syncing": "{name} のアクティブなセッションを同期中…",
   "fleet.sessions.openThreadAria": "セッション「{title}」を開く",
   "fleet.sessions.untitled": "無題のセッション",
-  "fleet.table.showingScoped": "{total} 台中 1 台を表示中"
+  "fleet.table.showingScoped": "{total} 台中 1 台を表示中",
+  "usage.fleet.refreshRemoteError": "リモートプロバイダーの上限を更新できませんでした。"
 }

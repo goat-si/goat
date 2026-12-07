@@ -7291,5 +7291,6 @@
   "fleet.sessions.syncing": "Aktive Sitzungen auf {name} werden synchronisiert…",
   "fleet.sessions.openThreadAria": "Sitzung {title} öffnen",
   "fleet.sessions.untitled": "Unbenannte Sitzung",
-  "fleet.table.showingScoped": "1 von {total} Maschinen angezeigt"
+  "fleet.table.showingScoped": "1 von {total} Maschinen angezeigt",
+  "usage.fleet.refreshRemoteError": "Limits des Remote-Anbieters konnten nicht aktualisiert werden."
 }

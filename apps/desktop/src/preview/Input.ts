@@ -364,7 +364,7 @@ export const createGuestInput = (deps: {
     }
   };
   const syncMenuShortcuts = (contents: Electron.WebContents, input: Electron.Input): void => {
-    if (input.type !== "keyDown" || isImeComposingInput(input)) return;
+    if (input.type !== "keyDown" || (!input.meta && !input.control && isImeComposingInput(input))) return;
     applyIgnoreMenuShortcuts(
       contents,
       !isPreviewEditingShortcut(input, hostPlatform) || !holdsKeyboardFocus(contents),
@@ -514,7 +514,7 @@ export const createGuestInput = (deps: {
         if (!input.isAutoRepeat) forwardPreviewCommand(host, forwarded.command);
         return;
       }
-      if (!imeComposing && isPreviewRefreshShortcut(input, hostPlatform)) {
+      if ((!imeComposing || input.meta || input.control) && isPreviewRefreshShortcut(input, hostPlatform)) {
         event.preventDefault();
         try {
           attempt({ operation: "shortcut.refresh", tabId, webContentsId: wc.id }, () => wc.reload());

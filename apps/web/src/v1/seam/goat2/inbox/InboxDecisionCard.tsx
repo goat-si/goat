@@ -12,6 +12,7 @@ import { isEditableFocused } from "../../../lib/editableFocus";
 import { markdownProseDirection, textDirection } from "../../../textDirection";
 import { useWebT } from "../../../../i18n/index.ts";
 import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
+import { hasBlockingShortcutOverlay } from "../keybindingsStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { decisionAge, type InboxDecisionView } from "./inboxModel";
 
@@ -69,7 +70,17 @@ export function DecisionCardBody({
   useEffect(() => {
     if (disabled || submitting || decision.truncated || decision.options.length === 0) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (
+        event.defaultPrevented ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey ||
+        isImeComposingEvent(event) ||
+        hasBlockingShortcutOverlay()
+      ) {
+        return;
+      }
       if (isEditableFocused(event.target)) return;
       if (
         event.target instanceof HTMLElement &&
@@ -247,7 +258,7 @@ export function DecisionCardBody({
                   if (next.trim().length > 0) setSelectedOptionId(null);
                 }}
                 onKeyDown={(event) => {
-                  if (isImeComposingEvent(event)) return;
+                  if (!event.metaKey && !event.ctrlKey && isImeComposingEvent(event)) return;
                   if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && canSubmit) {
                     event.preventDefault();
                     handleSubmit();

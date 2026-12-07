@@ -12,6 +12,7 @@ import {
 import * as P from "../paper/parts.tsx";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { canGoBackInUiHistory } from "../ui-state/history.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import {
   activePullsSidebarProjects,
   PullsSidebar,
@@ -168,12 +169,17 @@ export function PullsMode({
     railWidth: RAIL_WIDTH,
   });
 
-  const [syncedFilters, setSyncedFilters] = useState<SyncedPullsSidebarState>(readInitialSidebarFilters);
-  const [externalPatch, setExternalPatch] = useState<{
-    readonly version: number;
-    readonly patch: Partial<SyncedPullsSidebarState>;
-  }>({ version: 0, patch: {} });
+  const [syncState, setSyncState] = useState<{
+    readonly filters: SyncedPullsSidebarState;
+    readonly externalVersion: number;
+    readonly externalFilters: Partial<SyncedPullsSidebarState>;
+  }>(() => ({
+    filters: readInitialSidebarFilters(),
+    externalVersion: 0,
+    externalFilters: {},
+  }));
   const [submitVersion, setSubmitVersion] = useState(0);
+  const syncedFilters = syncState.filters;
 
   const sidebarProjects = activePullsSidebarProjects(projects);
   const effectiveProjectId = sidebarProjects.some((p) => p.id === syncedFilters.projectId)
@@ -181,11 +187,14 @@ export function PullsMode({
     : "";
 
   const applySidebarPatch = (patch: Partial<SyncedPullsSidebarState>) => {
-    setSyncedFilters((prev) => ({ ...prev, ...patch }));
-    setExternalPatch((prev) => ({
-      version: prev.version + 1,
-      patch,
-    }));
+    setSyncState((prev) => {
+      const nextFilters = { ...prev.filters, ...patch };
+      return {
+        filters: nextFilters,
+        externalVersion: prev.externalVersion + 1,
+        externalFilters: nextFilters,
+      };
+    });
   };
 
   // ratchet-allow react-effect-hooks -- syncs lifted v1 location to /pull-requests while Pulls mode is mounted
@@ -197,7 +206,7 @@ export function PullsMode({
   // ratchet-allow react-effect-hooks -- mirrors GOAT 1 AppSidebarLayout unclaimed Escape leaving /pull-requests via history back
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || event.isComposing || event.key !== "Escape") {
+      if (event.defaultPrevented || event.repeat || isImeComposingEvent(event) || event.key !== "Escape") {
         return;
       }
       if (
@@ -271,21 +280,25 @@ export function PullsMode({
           <V1PullRequestsScreen
             projects={projects}
             projectsUnavailable={projectsUnavailable}
-            externalFilters={externalPatch.patch}
-            externalFiltersVersion={externalPatch.version}
+            externalFilters={syncState.externalFilters}
+            externalFiltersVersion={syncState.externalVersion}
             externalSubmitVersion={submitVersion}
             hideToolbarSearch
             externalSearchInputRef={sidebarSearchRef}
             onFiltersChange={(next) =>
-              setSyncedFilters({
-                query: next.query,
-                projectId: next.projectId,
-                state: next.state,
-                involvement: next.involvement,
-                draft: next.draft,
-                review: next.review,
-                checks: next.checks,
-              })
+              setSyncState((prev) => ({
+                ...prev,
+                filters: {
+                  query: next.query,
+                  projectId: next.projectId,
+                  state: next.state,
+                  involvement: next.involvement,
+                  draft: next.draft,
+                  review: next.review,
+                  checks: next.checks,
+                },
+                externalFilters: {},
+              }))
             }
           />
         </V1Boundary>

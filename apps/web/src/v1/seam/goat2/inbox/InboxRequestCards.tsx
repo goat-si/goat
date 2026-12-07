@@ -28,6 +28,7 @@ import type { HostClient } from "../../../../host/client.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 import { CodeCellApprovalContext } from "../../../../requests/CodeCellApprovalContext.tsx";
 import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
+import { hasBlockingShortcutOverlay } from "../keybindingsStore";
 import { HandoffCard, type HandoffResolveAction } from "../../components/chat/HandoffCard.tsx";
 import { SecretRequestCard } from "../../components/chat/SecretRequestCard.tsx";
 import {
@@ -269,6 +270,73 @@ export function ApprovalCardBody({
   );
 }
 
+export function HandoffCardBody({
+  requestId,
+  threadId,
+  machine,
+  liveDock,
+  hostClient,
+  disabled,
+  submitting,
+  onResolve,
+  onOpenThread,
+}: {
+  readonly requestId: string;
+  readonly threadId: string;
+  readonly machine: MachineRef | undefined;
+  readonly liveDock: Goat2DockRequests | null;
+  readonly hostClient: HostClient | null;
+  readonly disabled: boolean;
+  readonly submitting: boolean;
+  readonly onResolve: (outcome: HandoffResolveAction) => Promise<void>;
+  readonly onOpenThread: () => void;
+}) {
+  const t = useWebT();
+  const handoffEntry = liveDock?.handoffRequests.get(requestId) ?? null;
+  if (handoffEntry) {
+    const machinePatch = machine ? { machine } : {};
+    return (
+      <section data-inbox-question-card={requestId} className="goat2-inbox-card">
+        <HandoffCard
+          key={requestId}
+          environmentId={GOAT2_ENVIRONMENT_ID}
+          handoff={toDockHandoff(threadId, handoffEntry, t("dock.handoff.header"))}
+          inherited={false}
+          layout="dock"
+          offline={disabled || submitting}
+          location={handoffEntry.handoff.location}
+          {...(hostClient
+            ? {
+                onTakeOver: async () => {
+                  const payload = { threadId, requestId, ...machinePatch };
+                  const result =
+                    typeof hostClient.handoffTakeOver === "function"
+                      ? await hostClient.handoffTakeOver(payload)
+                      : await hostClient.command({ type: "handoff_take_over", ...payload });
+                  if (!result.ok) {
+                    throw new Error(result.error?.message || t("dock.error.handoffTakeOverFailed"));
+                  }
+                },
+              }
+            : {})}
+          onResolve={onResolve}
+        />
+      </section>
+    );
+  }
+  return (
+    <section data-inbox-question-card={requestId} className="goat2-inbox-card">
+      <p className="m-0 text-sm text-muted-foreground">{t("inbox.handoff.loading")}</p>
+      <div>
+        <Button size="sm" variant="outline" onClick={onOpenThread}>
+          {t("inbox.openThread")}
+          <ChevronRightIcon className="size-3.5" aria-hidden />
+        </Button>
+      </div>
+    </section>
+  );
+}
+
 export function QuestionCardBody({
   item,
   threadId,
@@ -281,6 +349,7 @@ export function QuestionCardBody({
   disabled,
   submitting,
   onSubmitBody,
+  onResolved,
   onSkip,
   onOpenThread,
 }: {
@@ -299,6 +368,7 @@ export function QuestionCardBody({
       | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]> }
       | { readonly outcome: "resend" | "dropped" | "accept" | "cancel" },
   ) => Promise<void>;
+  readonly onResolved?: () => void;
   readonly onSkip: () => void;
   readonly onOpenThread: () => void;
 }) {
@@ -341,7 +411,17 @@ export function QuestionCardBody({
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (
+        event.defaultPrevented ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey ||
+        isImeComposingEvent(event) ||
+        hasBlockingShortcutOverlay()
+      ) {
+        return;
+      }
       if (isEditableFocused(event.target)) return;
       if (
         event.target instanceof HTMLElement &&
@@ -393,6 +473,7 @@ export function QuestionCardBody({
         if (!result.ok) {
           throw new Error(result.error?.message || t("dock.error.secretUnavailable"));
         }
+        onResolved?.();
       };
       return (
         <section data-inbox-question-card={reqId} className="goat2-inbox-card">
@@ -423,50 +504,20 @@ export function QuestionCardBody({
   }
 
   if (isHandoff) {
-    const handoffEntry = liveDock?.handoffRequests.get(reqId) ?? null;
-    if (handoffEntry) {
-      const machinePatch = machine ? { machine } : {};
-      return (
-        <section data-inbox-question-card={reqId} className="goat2-inbox-card">
-          <HandoffCard
-            key={reqId}
-            environmentId={GOAT2_ENVIRONMENT_ID}
-            handoff={toDockHandoff(threadId, handoffEntry, t("dock.handoff.header"))}
-            inherited={false}
-            layout="dock"
-            offline={disabled || submitting}
-            location={handoffEntry.handoff.location}
-            {...(hostClient
-              ? {
-                  onTakeOver: async () => {
-                    const payload = { threadId, requestId: reqId, ...machinePatch };
-                    const result =
-                      typeof hostClient.handoffTakeOver === "function"
-                        ? await hostClient.handoffTakeOver(payload)
-                        : await hostClient.command({ type: "handoff_take_over", ...payload });
-                    if (!result.ok) {
-                      throw new Error(result.error?.message || t("dock.error.handoffTakeOverFailed"));
-                    }
-                  },
-                }
-              : {})}
-            onResolve={async (outcome: HandoffResolveAction) => {
-              await onSubmitBody({ outcome });
-            }}
-          />
-        </section>
-      );
-    }
     return (
-      <section data-inbox-question-card={reqId} className="goat2-inbox-card">
-        <p className="m-0 text-sm text-muted-foreground">{t("inbox.handoff.loading")}</p>
-        <div>
-          <Button size="sm" variant="outline" onClick={onOpenThread}>
-            {t("inbox.openThread")}
-            <ChevronRightIcon className="size-3.5" aria-hidden />
-          </Button>
-        </div>
-      </section>
+      <HandoffCardBody
+        requestId={reqId}
+        threadId={threadId}
+        machine={machine}
+        liveDock={liveDock}
+        hostClient={hostClient}
+        disabled={disabled}
+        submitting={submitting}
+        onResolve={async (outcome: HandoffResolveAction) => {
+          await onSubmitBody({ outcome });
+        }}
+        onOpenThread={onOpenThread}
+      />
     );
   }
 
@@ -663,7 +714,7 @@ export function QuestionCardBody({
             });
           }}
           onKeyDown={(event) => {
-            if (isImeComposingEvent(event)) return;
+            if (!event.metaKey && !event.ctrlKey && isImeComposingEvent(event)) return;
             if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && canAdvanceOrSubmit) {
               event.preventDefault();
               handlePrimary();

@@ -7291,5 +7291,6 @@
   "fleet.sessions.syncing": "Synchronisation des sessions actives sur {name}…",
   "fleet.sessions.openThreadAria": "Ouvrir la session {title}",
   "fleet.sessions.untitled": "Session sans titre",
-  "fleet.table.showingScoped": "1 machine affichée sur {total}"
+  "fleet.table.showingScoped": "1 machine affichée sur {total}",
+  "usage.fleet.refreshRemoteError": "Impossible d'actualiser les limites du fournisseur distant."
 }

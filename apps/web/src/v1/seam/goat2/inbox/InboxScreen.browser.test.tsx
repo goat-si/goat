@@ -28,6 +28,7 @@ it("renders loaded and outdated remote requests at narrow and wide widths in bot
   const key = threadKey(ready.id, machine), oldKey = threadKey(old.id, old.machine);
   setGoat2InboxSource({ connected: true, waiting: [key], unwatched: [oldKey], outdated: [oldKey], cards: { [key]: ready, [oldKey]: old }, threads: { [key]: { caughtUp: true, items: {}, open: [{ type: "request.opened", requestId: "req", runId: "r", itemId: null, kind: "approval", summary: "Approve release", at: base.updatedAt } as never] } } });
   const client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: null });
+  client.decisionFreeText = () => true;
   const host = document.createElement("div"); host.setAttribute("data-v1", ""); host.style.height = "800px"; document.body.append(host);
   const root = createRoot(host);
   try {
@@ -118,6 +119,7 @@ it("selects a pending Decision in InboxSidebar, renders options A-D + free-text 
   } as NonNullable<Parameters<typeof setGoat2InboxSource>[0]>);
 
   const client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: null });
+  client.decisionFreeText = () => true;
   const host = document.createElement("div");
   host.setAttribute("data-v1", "");
   host.style.width = "1200px";

@@ -538,7 +538,7 @@ export const FleetGraph = memo(function FleetGraph(props: {
           className="pointer-events-none absolute z-10 whitespace-nowrap rounded-lg border border-border bg-popover px-2.5 py-1 text-xs font-medium text-popover-foreground shadow-md"
           style={{
             left: layout.center.x,
-            top: Math.max(12, layout.center.y - 36),
+            top: Math.max(36, layout.center.y - 36),
             transform: "translate(-50%, -100%)",
           }}
         >
@@ -586,7 +586,7 @@ export const FleetGraph = memo(function FleetGraph(props: {
         style={{
           left: anchorX,
           top: anchorY,
-          maxWidth: Math.min(230, Math.max(132, availableWidth)),
+          maxWidth: Math.min(230, Math.max(0, availableWidth)),
           transform: placeLeft ? "translate(-100%, -50%)" : "translate(0, -50%)",
         }}
       >

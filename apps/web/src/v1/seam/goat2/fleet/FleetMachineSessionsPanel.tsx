@@ -4,6 +4,7 @@ import { ProviderDriverKind } from "@goat/contracts";
 import type { FleetMachine } from "@goat/client-runtime/state/fleet";
 import { effectiveThreadCwd } from "../../../../host/threadCwd.ts";
 import { threadKey } from "../../../../host/threadIdentity.ts";
+import { useMachineOpenState } from "../../../../host/HostProvider.tsx";
 import { useWebT, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { useProviderEntries } from "../../../../providers/context.tsx";
 import { renderProviderGlyph } from "../../../components/chat/ProviderInstanceIcon";
@@ -343,8 +344,10 @@ export function FleetMachineSessionsPanel(props: FleetMachineSessionsPanelProps)
 
   const loadPct = sample ? sampleLoadPercent(sample) : null;
   const memPct = sample ? sampleMemPercent(sample) : null;
+  const openState = useMachineOpenState(machine.id === view.currentMachineId ? null : machine.id);
+  const openError = openState.status === "error";
   const reportedActive = machine.running + machine.attention;
-  const showSyncing = !isOffline && sessions.length === 0 && reportedActive > 0;
+  const showSyncing = !isOffline && !openError && sessions.length === 0 && reportedActive > 0;
 
   const statusText = webT(connectionStatusKey(view, machine.id, live));
   const runningCount = Math.max(machine.running, sessions.filter((s) => s.state === "running").length);

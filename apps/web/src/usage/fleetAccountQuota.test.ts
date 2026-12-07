@@ -289,4 +289,71 @@ describe("buildFleetAccountQuotaView", () => {
     );
     expect(a.dedupeKey).not.toBe(b.dedupeKey);
   });
+
+  it("attaches quiet entries regardless of machine order and merges keyed with email-only entries", () => {
+    const quietFirst: FleetMachineProviderSource = {
+      machine: { nodeId: "m-quiet", name: "Quiet Box" },
+      isLocal: true,
+      state: "online",
+      lastSeenAt: "2026-12-07T11:59:00Z",
+      feedStatus: "live",
+      entries: [
+        makeEntry({
+          instanceId: "codex-quiet",
+          driver: "codex",
+          email: "Alice@Example.com",
+          withWindows: false,
+        }),
+      ],
+    };
+    const emailLive: FleetMachineProviderSource = {
+      machine: { nodeId: "m-email", name: "Email Box" },
+      isLocal: false,
+      state: "online",
+      lastSeenAt: "2026-12-07T11:59:00Z",
+      feedStatus: "live",
+      entries: [
+        makeEntry({
+          instanceId: "codex-email",
+          driver: "codex",
+          email: "alice@example.com",
+          checkedAt: "2026-12-07T11:55:00Z",
+          usedPercent: 50,
+        }),
+      ],
+    };
+    const keyedLive: FleetMachineProviderSource = {
+      machine: { nodeId: "m-keyed", name: "Keyed Box" },
+      isLocal: false,
+      state: "online",
+      lastSeenAt: "2026-12-07T11:59:00Z",
+      feedStatus: "live",
+      entries: [
+        makeEntry({
+          instanceId: "codex-keyed",
+          driver: "codex",
+          email: "alice@example.com",
+          accountKey: "acct1_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          checkedAt: "2026-12-07T11:58:00Z",
+          usedPercent: 28,
+        }),
+      ],
+    };
+
+    const view = buildFleetAccountQuotaView({
+      sources: [quietFirst, emailLive, keyedLive],
+      now: NOW,
+    });
+
+    const codexGroup = view.providers.find((p) => p.driver === "codex");
+    expect(codexGroup?.accounts).toHaveLength(1);
+    expect(codexGroup?.accounts[0]?.attribution).toBe("keyed");
+    expect(codexGroup?.accounts[0]?.machines.map((m) => m.name)).toEqual([
+      "Quiet Box",
+      "Email Box",
+      "Keyed Box",
+    ]);
+    expect(codexGroup?.accounts[0]?.windows[0]?.remainingPercent).toBe(72);
+    expect(view.quiet).toHaveLength(0);
+  });
 });

@@ -1,6 +1,7 @@
 import type { RefObject } from "react";
 import type { Project } from "@goat2/contracts-rs";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import * as P from "../paper/parts.tsx";
 import "./pulls.css";
 
@@ -256,6 +257,7 @@ export function PullsSidebar({
               value={searchQuery}
               onChange={(event) => onSearchQueryChange(event.target.value)}
               onKeyDown={(event) => {
+                if (isImeComposingEvent(event)) return;
                 if (event.key === "Enter") {
                   onSearchSubmit();
                 } else if (event.key === "Escape" && searchQuery.length > 0) {

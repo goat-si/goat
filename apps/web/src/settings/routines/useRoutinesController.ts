@@ -207,16 +207,16 @@ export function useRoutinesController({
   };
 
   const handleRunNow = async (id: string): Promise<RoutinesMutationResult<RoutineEntry>> => {
+    const existing = loadState.kind === "ready" ? loadState.routines.find((item) => item.id === id) : undefined;
     const result = await activeStore.runRoutineNow(id);
     if (result.ok) {
-      let startedTitle = id;
+      const startedTitle = result.routine?.title ?? existing?.title ?? id;
       setLoadState((prev) => {
         if (prev.kind !== "ready") return prev;
         return {
           ...prev,
           routines: prev.routines.map((item) => {
             if (item.id !== id) return item;
-            startedTitle = result.routine?.title ?? item.title;
             return result.routine ?? { ...item, lastRunStatus: "running" };
           }),
         };
@@ -227,25 +227,19 @@ export function useRoutinesController({
   };
 
   const handleDelete = async (id: string): Promise<RoutinesMutationResult> => {
+    const existing = loadState.kind === "ready" ? loadState.routines.find((item) => item.id === id) : undefined;
     const result = await activeStore.deleteRoutine(id);
     if (result.ok) {
-      let deletedTitle = id;
-      let nextSelectedId: string | null = selectedRoutineId;
+      const deletedTitle = existing?.title ?? id;
       setLoadState((prev) => {
         if (prev.kind !== "ready") return prev;
-        const found = prev.routines.find((item) => item.id === id);
-        if (found) deletedTitle = found.title;
-        const remaining = prev.routines.filter((item) => item.id !== id);
-        if (selectedRoutineId === id) {
-          nextSelectedId = null;
-        }
         return {
           ...prev,
-          routines: remaining,
+          routines: prev.routines.filter((item) => item.id !== id),
         };
       });
       if (selectedRoutineId === id) {
-        setSelectedRoutineId(nextSelectedId);
+        setSelectedRoutineId(null);
       }
       setStatusNotice(copy.statusDeleted(deletedTitle));
     }

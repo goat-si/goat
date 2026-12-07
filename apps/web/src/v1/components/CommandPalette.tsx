@@ -2548,10 +2548,13 @@ function OpenCommandPaletteDialog(props: {
       }
     }
     // Global new-thread handlers ignore shortcuts while the palette is open.
+    const imeBlocked =
+      !event.metaKey &&
+      !event.ctrlKey &&
+      (event.nativeEvent.isComposing || event.keyCode === 229);
     const isJump = threadJumpIndexFromCommand(command ?? "") !== null;
     const isNewThread =
-      !event.nativeEvent.isComposing &&
-      event.keyCode !== 229 &&
+      !imeBlocked &&
       (command === "chat.new" ||
         command === "chat.newLocal" ||
         command === "chat.newWithoutProject");
@@ -2579,7 +2582,7 @@ function OpenCommandPaletteDialog(props: {
       return;
     }
     // ChatView ignores shortcuts while the palette is open, so intercept find here.
-    if (command === "chat.find" && activeThreadKey !== null && !event.nativeEvent.isComposing) {
+    if (command === "chat.find" && activeThreadKey !== null && !imeBlocked) {
       event.preventDefault();
       event.stopPropagation();
       setOpen(false);

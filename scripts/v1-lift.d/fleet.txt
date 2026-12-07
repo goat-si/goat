@@ -7,7 +7,7 @@
 # Adapted (owner 2026-12-07, Fleet node sessions UX & tooltip fix): center GOAT hub click/keyboard resets machine
 # selection, background SVG click clears selection, and machine hover/focus tooltips render anchored near the node
 # inside `.fleet-graph` instead of native SVG `<title>` off-corner placement.
-adapted:apps/web/src/components/fleet/FleetGraph.tsx de349d8a1edf445d12c1be591744c68b502f98b7455242314bd7392c51550cf9
+adapted:apps/web/src/components/fleet/FleetGraph.tsx 6409b81910b770a33ef36a3e96dbd0bc5c8d4e1e7300ed0ccaca647720e87fd6
 apps/web/src/components/fleet/FleetConnectionGlyph.tsx
 apps/web/src/components/fleet/fleetConnection.ts
 apps/web/src/components/fleet/fleetDrag.ts

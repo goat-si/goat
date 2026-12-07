@@ -71,11 +71,6 @@ describe("createGuestInput IME protection and shortcut caching", () => {
       makeKeyInput({ key: "Process", code: "KeyK", isComposing: false }),
       makeKeyInput({ key: "s", code: "KeyS", isComposing: false, keyCode: 229 }),
       makeKeyInput({ key: "Dead", code: "Backquote", isComposing: false }),
-      // Editing and refresh chords remain guarded during IME composition:
-      makeKeyInput({ key: "v", code: "KeyV", meta: true, isComposing: true }),
-      makeKeyInput({ key: "r", code: "KeyR", meta: true, isComposing: true }),
-      makeKeyInput({ key: "r", code: "KeyR", meta: true, keyCode: 229 }),
-      makeKeyInput({ key: "Process", code: "KeyR", meta: true }),
     ];
 
     for (const keyEvent of guardedComposingEvents) {
@@ -88,13 +83,13 @@ describe("createGuestInput IME protection and shortcut caching", () => {
     assert.equal(host.send.mock.callCount(), 0);
     assert.equal(guest.webContents.reload.mock.callCount(), 0);
 
-    // Direct syncMenuShortcuts (used by popup windows) also skips IME composition events.
+    // Direct syncMenuShortcuts (used by popup windows) also skips unmodified IME composition events.
     for (const keyEvent of guardedComposingEvents) {
       input.syncMenuShortcuts(guest.webContents as unknown as Electron.WebContents, keyEvent);
     }
     assert.equal(guest.webContents.setIgnoreMenuShortcuts.mock.callCount(), 0);
 
-    // Forwarded Cmd/Ctrl app shortcuts still forward during Korean/CJK IME composition.
+    // Forwarded Cmd/Ctrl app shortcuts, preview Cmd+R refresh, and Cmd+V menu-shortcut sync survive Korean/CJK IME composition.
     const forwardedComposingEvents: Electron.Input[] = [
       makeKeyInput({ key: "T", code: "KeyT", meta: true, shift: true, isComposing: true }),
       makeKeyInput({ key: "Process", code: "KeyT", meta: true, shift: true, keyCode: 229 }),
@@ -105,7 +100,20 @@ describe("createGuestInput IME protection and shortcut caching", () => {
       assert.equal(preventDefault.mock.callCount(), 1);
     }
     assert.equal(host.send.mock.callCount(), 2);
-    assert.equal(guest.webContents.setIgnoreMenuShortcuts.mock.callCount(), 0);
+
+    const refreshPrevent = mock.fn();
+    beforeInput(
+      { preventDefault: refreshPrevent } as never,
+      makeKeyInput({ key: "r", code: "KeyR", meta: true, isComposing: true }) as never,
+    );
+    assert.equal(refreshPrevent.mock.callCount(), 1);
+    assert.equal(guest.webContents.reload.mock.callCount(), 1);
+
+    input.syncMenuShortcuts(
+      guest.webContents as unknown as Electron.WebContents,
+      makeKeyInput({ key: "v", code: "KeyV", meta: true, isComposing: true }),
+    );
+    assert.equal(guest.webContents.setIgnoreMenuShortcuts.mock.callCount(), 1);
 
     detach();
   });

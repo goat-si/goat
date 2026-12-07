@@ -12,6 +12,7 @@ import {
   V1UsageScreen,
 } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
+import { RAIL_WIDTH, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import type { ProviderFeedState } from "../host/client.ts";
 import type { ThreadCard } from "../host/wire.ts";
@@ -36,7 +37,6 @@ import {
 } from "./usageScopeContext.tsx";
 
 const USAGE_PREFS_STORAGE_KEY = "goat:usage-page-preferences.v1";
-const RAIL_WIDTH_PX = 44;
 
 function readInitialUsageTab(): UsageScopeTab {
   if (typeof window === "undefined") return "remaining";
@@ -82,7 +82,7 @@ export function UsageMode(props: {
   const [remoteFeeds, setRemoteFeeds] = useState<Readonly<Record<string, ProviderFeedState>>>({});
   const [quotaClockNow, setQuotaClockNow] = useState<number>(() => Date.now());
 
-  const sidebarWidth = useThreadSidebarWidth({ insetLeft: 0, railWidth: RAIL_WIDTH_PX });
+  const sidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_INSET_LEFT, railWidth: RAIL_WIDTH });
 
   // ratchet-allow react-effect-hooks -- subscribes to the host's CLI usage ledger feed while UsageMode is mounted
   useEffect(() => client.watchUsageLedger(), [client]);
@@ -222,7 +222,7 @@ export function UsageMode(props: {
         { readOnly: true },
       );
       if (!result.ok) {
-        throw new Error(result.error?.message ?? "Could not refresh remote provider limits.");
+        throw new Error(result.error?.message ?? t("usage.fleet.refreshRemoteError"));
       }
       return;
     }
@@ -256,10 +256,12 @@ export function UsageMode(props: {
     );
   };
 
-  const openProviderSettings = (instanceId?: string) => {
+  const openProviderSettings = (instanceId?: string, machineId?: string) => {
+    const targetMachineId =
+      machineId ?? (selectedSource && !selectedSource.isLocal ? selectedSource.machine.nodeId : null);
     const scopeSearch =
-      selectedSource && !selectedSource.isLocal
-        ? { scopeMachine: selectedSource.machine.nodeId }
+      targetMachineId !== null && targetMachineId !== localNodeId
+        ? { scopeMachine: targetMachineId }
         : {};
     setUi({
       mode: "settings",

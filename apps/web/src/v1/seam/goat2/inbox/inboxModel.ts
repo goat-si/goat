@@ -284,12 +284,13 @@ export function extractDecisionView(input: {
   readonly item: DecisionItem;
   readonly meta: InboxItemMeta;
   readonly liveOpen: Goat2OpenRequest | null;
+  readonly decisionFreeText?: boolean;
 }): InboxDecisionView | null {
   const { item, meta, liveOpen } = input;
   if (!isDecisionItem(item)) return null;
 
   const liveIsDecision = liveOpen !== null && liveOpen.kind === "decision";
-  const allowFreeText = true;
+  const allowFreeText = input.decisionFreeText !== false;
 
   if (liveIsDecision) {
     const rawOptions = liveOpen.options ?? [];

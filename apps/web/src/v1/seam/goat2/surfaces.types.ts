@@ -1437,7 +1437,7 @@ export declare const V1InboxDetail: ComponentType<{
   readonly filter: V1InboxFilter;
   readonly onClearFilters?: () => void;
   readonly skipOrder?: ReadonlyArray<string>;
-  readonly onSkipItem?: (id: string) => void;
+  readonly onSkipItem?: (id: string, activeIds?: ReadonlyArray<string>) => void;
   readonly onOpenThread: (threadId: string) => void;
   readonly onOpenComputerUseSettings?: () => void;
 }>;
@@ -1692,7 +1692,7 @@ export declare const V1UsageScreen: ComponentType<{
   readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
   readonly onRefreshProviders: () => Promise<void>;
   readonly onOpenThread: (threadId: string) => void;
-  readonly onOpenProviderSettings?: (instanceId?: string) => void;
+  readonly onOpenProviderSettings?: (instanceId?: string, machineId?: string) => void;
   readonly usageLedger?: import("@goat2/usage-model").UsageLedgerSnapshot | null;
   readonly usageLedgerUnavailable?: boolean;
   readonly onRefreshUsage?: () => Promise<void>;

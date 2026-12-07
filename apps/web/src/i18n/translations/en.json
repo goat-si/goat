@@ -7291,5 +7291,6 @@
   "fleet.sessions.syncing": "Syncing active sessions on {name}…",
   "fleet.sessions.openThreadAria": "Open session {title}",
   "fleet.sessions.untitled": "Untitled session",
-  "fleet.table.showingScoped": "Showing 1 of {total} machines"
+  "fleet.table.showingScoped": "Showing 1 of {total} machines",
+  "usage.fleet.refreshRemoteError": "Could not refresh remote provider limits."
 }

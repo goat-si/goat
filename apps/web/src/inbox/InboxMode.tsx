@@ -31,8 +31,11 @@ export function InboxMode({
   const [filter, setFilter] = useState<V1InboxFilter>("all");
   const [skipOrder, setSkipOrder] = useState<ReadonlyArray<string>>([]);
 
-  const handleSkipItem = (id: string) => {
-    setSkipOrder((prev) => [...prev.filter((item) => item !== id), id]);
+  const handleSkipItem = (id: string, activeIds?: ReadonlyArray<string>) => {
+    setSkipOrder((prev) => {
+      const active = activeIds ? new Set(activeIds) : null;
+      return [...prev.filter((item) => item !== id && (active === null || active.has(item))), id];
+    });
   };
 
   const sidebarPanel = (

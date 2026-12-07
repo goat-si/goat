@@ -7291,5 +7291,6 @@
   "fleet.sessions.syncing": "Sincronizando sesiones activas en {name}…",
   "fleet.sessions.openThreadAria": "Abrir sesión {title}",
   "fleet.sessions.untitled": "Sesión sin título",
-  "fleet.table.showingScoped": "Mostrando 1 de {total} máquinas"
+  "fleet.table.showingScoped": "Mostrando 1 de {total} máquinas",
+  "usage.fleet.refreshRemoteError": "No se pudieron actualizar los límites del proveedor remoto."
 }

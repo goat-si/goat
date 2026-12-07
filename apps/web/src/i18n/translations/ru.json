@@ -7291,5 +7291,6 @@
   "fleet.sessions.syncing": "Синхронизация активных сессий на {name}…",
   "fleet.sessions.openThreadAria": "Открыть сессию {title}",
   "fleet.sessions.untitled": "Сессия без названия",
-  "fleet.table.showingScoped": "Показана 1 из {total} машин"
+  "fleet.table.showingScoped": "Показана 1 из {total} машин",
+  "usage.fleet.refreshRemoteError": "Не удалось обновить лимиты удалённого провайдера."
 }

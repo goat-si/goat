@@ -23,7 +23,7 @@ import { useThreadShell } from "../../state/entities";
 import { dockRequests } from "../dock/requests.ts";
 import { inboxCardRows, type InboxCardRow } from "./feed";
 import { DecisionCardBody } from "./InboxDecisionCard";
-import { ApprovalCardBody, QuestionCardBody } from "./InboxRequestCards";
+import { ApprovalCardBody, HandoffCardBody, QuestionCardBody } from "./InboxRequestCards";
 import {
   buildInboxEntries,
   cwdLabel,
@@ -83,6 +83,7 @@ function useLiveHostThread(hostClient: HostClient | null, threadId: string | nul
   );
   const derived = deriveThreadCached(threadView);
   const hasOlder = threadView?.hasOlder === true;
+  const itemCount = threadView?.lines.length ?? 0;
   const openDock =
     derived.openRequests.length > 0
       ? dockRequests(
@@ -91,13 +92,18 @@ function useLiveHostThread(hostClient: HostClient | null, threadId: string | nul
           { decisionFreeText: decisionFreeText !== false },
         )
       : null;
+  const unloadedKey =
+    openDock && openDock.unloaded.size > 0 ? [...openDock.unloaded].sort().join(",") : "";
+  const lastReadOlderRef = useRef<string | null>(null);
 
-  // ratchet-allow react-effect-hooks -- pages older lines if an open request's waiting item is outside the tail window
+  // ratchet-allow react-effect-hooks -- pages older lines once per unloaded request set if an open request's waiting item is outside the tail window
   useEffect(() => {
-    if (openDock && openDock.unloaded.size > 0 && hasOlder && hostClient && threadId) {
-      hostClient.readOlder(threadId);
-    }
-  }, [openDock, hasOlder, hostClient, threadId]);
+    if (!unloadedKey || !hasOlder || !hostClient || !threadId) return;
+    const requestKey = `${threadId}\0${unloadedKey}\0${itemCount}`;
+    if (lastReadOlderRef.current === requestKey) return;
+    lastReadOlderRef.current = requestKey;
+    hostClient.readOlder(threadId);
+  }, [hasOlder, hostClient, itemCount, threadId, unloadedKey]);
 
   return { derived, card, decisionFreeText, openDock };
 }
@@ -126,6 +132,14 @@ function SelectedItemDetail({
   const live = useLiveHostThread(hostClient, meta.threadId);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  // ratchet-allow react-effect-hooks -- guards async submission state updates if the user switches away mid-request
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const card: ThreadCard | undefined = live.card ?? source.cards[meta.threadId];
   const title = shell?.title || card?.title || item.routing.threadTitle || t("inbox.untitledThread");
@@ -155,6 +169,7 @@ function SelectedItemDetail({
     item,
     meta,
     liveOpen,
+    decisionFreeText: live.decisionFreeText !== false,
   });
 
   const submitToHost = async (
@@ -175,9 +190,13 @@ function SelectedItemDetail({
       hostClient,
       t,
     });
-    setSubmitting(false);
-    if (!result.ok) {
-      setError(result.message);
+    if (mountedRef.current) {
+      setSubmitting(false);
+      if (!result.ok) {
+        setError(result.message);
+        return;
+      }
+    } else if (!result.ok) {
       return;
     }
     onResolved(item.id);
@@ -302,7 +321,21 @@ function SelectedItemDetail({
               disabled={disabled}
               submitting={submitting}
               onSubmitBody={(body) => submitToHost(body)}
+              onResolved={() => onResolved(item.id)}
               onSkip={() => onSkip(item.id)}
+              onOpenThread={() => onOpenThread(meta.threadId)}
+            />
+          ) : item.kind === "handoff" ? (
+            <HandoffCardBody
+              key={item.id}
+              requestId={meta.requestId}
+              threadId={meta.threadId}
+              machine={meta.machine}
+              liveDock={effectiveDock}
+              hostClient={hostClient}
+              disabled={disabled}
+              submitting={submitting}
+              onResolve={(outcome) => submitToHost({ outcome })}
               onOpenThread={() => onOpenThread(meta.threadId)}
             />
           ) : null}
@@ -386,7 +419,7 @@ export interface InboxDetailProps {
   readonly filter: InboxFilter;
   readonly onClearFilters?: () => void;
   readonly skipOrder?: ReadonlyArray<string>;
-  readonly onSkipItem?: (id: string) => void;
+  readonly onSkipItem?: (id: string, activeIds?: ReadonlyArray<string>) => void;
   readonly onOpenThread: (threadId: string) => void;
   readonly onOpenComputerUseSettings?: () => void;
 }
@@ -413,6 +446,8 @@ export function InboxDetail({
     (selectedKey ? entries.find((entry) => entry.key === selectedKey) : undefined) ??
     entries.find((entry) => entry.kind === "item" || !entry.row.outdated) ??
     null;
+  const activeSelectedKeyRef = useRef<string | null>(null);
+  activeSelectedKeyRef.current = selectedEntry?.key ?? null;
 
   const hasUnfilteredItems = items.length + cardRows.length > 0;
   const hasActiveFilter = filter !== "all" || query.trim().length > 0;
@@ -487,14 +522,19 @@ export function InboxDetail({
     <main aria-label={t("inbox.detailAria")} className="goat2-inbox-detail">
       {selectedEntry.kind === "item" ? (
         <SelectedItemDetail
+          key={selectedEntry.item.id}
           item={selectedEntry.item}
           onOpenThread={onOpenThread}
           onSkip={(id) => {
-            onSkipItem?.(id);
+            onSkipItem?.(
+              id,
+              snapshot.items.map((entry) => entry.id),
+            );
             const nextKey = nextSelectionAfterResolve(entries, id);
             onSelectKey(nextKey);
           }}
           onResolved={(id) => {
+            if (activeSelectedKeyRef.current !== id) return;
             const nextKey = nextSelectionAfterResolve(entries, id);
             onSelectKey(nextKey);
           }}

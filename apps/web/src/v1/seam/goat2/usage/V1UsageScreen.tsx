@@ -38,7 +38,7 @@ export interface V1UsageScreenProps {
   readonly cards: Readonly<Record<string, ThreadCard>>;
   readonly onRefreshProviders: () => Promise<void>;
   readonly onOpenThread: (threadId: string) => void;
-  readonly onOpenProviderSettings?: (instanceId?: string) => void;
+  readonly onOpenProviderSettings?: (instanceId?: string, machineId?: string) => void;
   readonly usageLedger?: UsageLedgerSnapshot | null;
   /** The host refused or failed the usage ledger feed; the page says so instead of showing other numbers. */
   readonly usageLedgerUnavailable?: boolean;

@@ -7291,5 +7291,6 @@
   "fleet.sessions.syncing": "正在同步 {name} 上的活跃会话…",
   "fleet.sessions.openThreadAria": "打开会话 {title}",
   "fleet.sessions.untitled": "未命名会话",
-  "fleet.table.showingScoped": "正在显示 {total} 台机器中的 1 台"
+  "fleet.table.showingScoped": "正在显示 {total} 台机器中的 1 台",
+  "usage.fleet.refreshRemoteError": "无法刷新远程提供商限额。"
 }

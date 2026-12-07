@@ -177,17 +177,12 @@
 
 .goat2-inbox-filters {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
   padding: 2px;
   border-radius: 8px;
   background-color: var(--goat2-seg-track, #F4F4F5);
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.goat2-inbox-filters::-webkit-scrollbar {
-  display: none;
 }
 
 .goat2-inbox-filter-btn {
@@ -195,7 +190,7 @@
   border: 1px solid transparent;
   background: transparent;
   border-radius: 6px;
-  padding: 4px 7px;
+  padding: 4px 5px;
   flex: 1 0 auto;
   display: inline-flex;
   align-items: center;

@@ -123,4 +123,29 @@ describe("DesktopApplicationMenu Cmd/Ctrl+W hygiene", () => {
     assert.equal(prevent.mock.callCount(), 1);
     assert.equal(closeDevTools.mock.callCount(), 1);
   });
+
+  it("deduplicates DevTools before-input-event listeners across repeated devtools-opened events", () => {
+    const { attachDevToolsCloseShortcut } = loadDesktopApplicationMenu();
+    let opened: (() => void) | undefined;
+    let attachCount = 0;
+    const sharedDevTools = {
+      isDestroyed: () => false,
+      on(event: string) {
+        if (event === "before-input-event") attachCount += 1;
+      },
+    };
+    const contents = {
+      on(event: string, cb: () => void) {
+        if (event === "devtools-opened") opened = cb;
+      },
+      isDestroyed: () => false,
+      closeDevTools() {},
+      devToolsWebContents: sharedDevTools,
+    };
+
+    attachDevToolsCloseShortcut(contents, "darwin");
+    opened?.();
+    opened?.();
+    assert.equal(attachCount, 1);
+  });
 });

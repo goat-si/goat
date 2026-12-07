@@ -7291,5 +7291,6 @@
   "fleet.sessions.syncing": "{name}의 활성 세션 동기화 중…",
   "fleet.sessions.openThreadAria": "{title} 세션 열기",
   "fleet.sessions.untitled": "제목 없는 세션",
-  "fleet.table.showingScoped": "총 {total}대 중 1대 표시 중"
+  "fleet.table.showingScoped": "총 {total}대 중 1대 표시 중",
+  "usage.fleet.refreshRemoteError": "원격 프로바이더 한도를 새로 고칠 수 없습니다."
 }

@@ -31,7 +31,7 @@ export interface AccountQuotaDistributionProps {
   readonly onRefresh: () => void;
   readonly onClearProviderFilters: () => void;
   readonly onSelectMachine: (nodeId: string) => void;
-  readonly onOpenProviderSettings?: ((instanceId?: string) => void) | undefined;
+  readonly onOpenProviderSettings?: ((instanceId?: string, machineId?: string) => void) | undefined;
 }
 
 function FleetSkeleton() {
@@ -471,7 +471,7 @@ export function AccountQuotaDistribution({
                 <Fragment key={`${item.machineId}:${item.instanceId}`}>
                   {index > 0 ? <span aria-hidden>·</span> : null}
                   {onOpenProviderSettings ? (
-                    <InlineButton tone="default" onClick={() => onOpenProviderSettings(item.instanceId)}>
+                    <InlineButton tone="default" onClick={() => onOpenProviderSettings(item.instanceId, item.machineId)}>
                       {fleetView.reporting.totalMachines > 1
                         ? `${item.title} (${item.machineName})`
                         : item.title}
