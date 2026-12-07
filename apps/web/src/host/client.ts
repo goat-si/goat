@@ -10,6 +10,7 @@ import type { MachineIdentity, ProjectCloneSnapshot, SourceControlCloneProtocol,
 import { hostStatusBotModelPolicy, remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import { goat2PerfHook } from "./perfHook.ts";
 import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState, type ThreadView } from "./store.ts";
+import { sendSeenKey, withFirstSeen } from "./firstSeen.ts";
 import { Outbox, type OutboxEntry, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
 import { hasRemoteThreadContextRecord, remoteThreadContextUnsupportedError } from "./remoteThreadContextCapability.ts";
 import { getWebLocale } from "../i18n/index.ts";
@@ -2055,8 +2056,20 @@ export class HostClient {
     modelOverride?: import("@goat2/contracts-rs").PolicyReplyOverride,
   ) {
     const entry = this.outbox.add(target, text, mode, attachments, contextRecords, modelOverride);
+    if (mode === "steer") this.noteSteerSent(target, entry.clientRequestId);
     this.flushOutbox();
     return entry;
+  }
+  /** The moment a steer was sent, on its thread view's clock (firstSeen.ts): its bubble stays below what showed before. */
+  private noteSteerSent(target: OutboxTarget, clientRequestId: string) {
+    const threadId = this.resolveTarget(target);
+    if (threadId === null) return;
+    const key = target.machine ? threadKey(threadId, target.machine) : threadId;
+    const state = this.snapshot.state;
+    const view = state.threads[key];
+    if (!view) return;
+    const next = withFirstSeen(view, sendSeenKey(clientRequestId));
+    if (next !== view) this.setState({ ...state, threads: { ...state.threads, [key]: next } });
   }
   resend(clientRequestId: string) {
     // A fenced thread takes nothing until GOAT restarts: the message keeps its state (and its Delete), never "Sent"
