@@ -478,6 +478,53 @@ export function withLostHtmlRender(w: FakeWorld): FakeWorld {
   return w;
 }
 
+/** Rich blocks a reply can hold, in the order a person meets them: a paragraph, a short table, a 12-column table, a
+ * chart-json card, a live-html visual and a Mermaid diagram. Used by verification scene "v1-rich-blocks". */
+export const RICH_BLOCKS_MARKDOWN = [
+  "Rich block alignment check: every table, chart, visual and diagram below starts on this paragraph's left edge, and only content wider than the column scrolls inside its own frame.",
+  "",
+  "| Stage | Owner | Status |",
+  "|---|---|---|",
+  "| Parse | web | done |",
+  "| Layout | web | done |",
+  "",
+  "| Run | Engine | Model | Effort | Host | Worktree | Tokens in | Tokens out | Wall time | Exit | Retries | Notes |",
+  "|---|---|---|---|---|---|---|---|---|---|---|---|",
+  "| run-b1 | codex | gpt-6.1-sol | high | mac-studio | goat2_sidebar_flicker | 182,400 | 12,881 | 4m 12s | 0 | 0 | Rows keyed by thread id |",
+  "| run-b2 | codex | gpt-6.1-sol | high | mac-studio | goat2_sidebar_flicker | 96,120 | 4,310 | 1m 58s | 1 | 2 | Sidebar test still flaky on narrow windows |",
+  "",
+  "```chart-json",
+  JSON.stringify({ type: "bar", title: "Render time by stage", labels: ["Parse", "Layout", "Paint"], values: [12, 18, 9], unit: "ms" }),
+  "```",
+  "",
+  "```live-html",
+  '<div class="card"><h3>Sidebar rows</h3><p>Rows keep their keys across thread switches.</p></div>',
+  "```",
+  "",
+  "```mermaid",
+  "flowchart LR",
+  "  A[Switch thread] --> B[Keyed rows] --> C[No remount]",
+  "```",
+].join("\n");
+
+/** Verification scene "v1-rich-blocks": the billing thread (with its html.render page) and the Reviewer bot's chat each
+ * get one reply holding RICH_BLOCKS_MARKDOWN, so e2e/chat-rich-block-alignment.spec.ts can measure rich blocks against
+ * the prose column in the real thread view and bot chat. Not a Paper board. */
+export function withRichBlocks(w: FakeWorld): FakeWorld {
+  withHtmlRender(w);
+  const add = (threadId: string, runId: string, afterId: string, id: string) => {
+    const t = w.threads[threadId];
+    if (!t) return;
+    const i = t.lines.findIndex((l) => l.type === "item.completed" && l.item.id === afterId);
+    const when = (t.lines[i] as { at?: string }).at ?? "2026-11-28T15:34:12Z";
+    t.lines.splice(i + 1, 0, line(0, when, say(threadId, runId, id, when, RICH_BLOCKS_MARKDOWN)));
+    t.lines = t.lines.map((l, n) => ({ ...l, seq: n + 1 }));
+  };
+  add("t-billing", "run-b1", "b1-a", "b1-rich");
+  add("t-reviewer", "run-r1", "r1-a", "r1-rich");
+  return w;
+}
+
 export function withOmittedOutput(w: FakeWorld): FakeWorld {
   const t = w.threads["t-billing"]!;
   const i = t.lines.findIndex((l) => l.type === "item.completed" && l.item.id === "b1-4");
