@@ -4663,6 +4663,8 @@
   "settings.storage.loading": "Speichereinstellungen werden geladen…",
   "settings.storage.unavailable": "Speichereinstellungen sind auf diesem Host nicht verfügbar.",
   "settings.storage.cleanupRunnerUnavailable": "Bereinigungslauf und Verlauf sind auf diesem Host noch nicht verfügbar.",
+  "settings.storage.cleanupRunning": "Wird aufgeräumt…",
+  "settings.storage.cleanupRunningDetail": "Wird gerade aufgeräumt. Auf einem ausgelasteten Rechner kann das einige Minuten dauern; du kannst diese Seite verlassen.",
   "settings.storage.worktreeLocationUnavailable": "Der Worktree-Speicherort ist auf diesem Host noch nicht verfügbar.",
   "settings.storage.diskUsageRemote": "Die Datenträgerbelegung wird direkt auf {environment} angezeigt.",
   "settings.storage.freeSpaceUnavailable": "Die Anzeige des freien Speicherplatzes ist auf diesem Host noch nicht verfügbar.",

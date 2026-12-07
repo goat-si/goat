@@ -4663,6 +4663,8 @@
   "settings.storage.loading": "ストレージ設定を読み込み中…",
   "settings.storage.unavailable": "このホストではストレージ設定を利用できません。",
   "settings.storage.cleanupRunnerUnavailable": "このホストでは、クリーンアップの実行と履歴はまだ利用できません。",
+  "settings.storage.cleanupRunning": "クリーンアップ中…",
+  "settings.storage.cleanupRunningDetail": "クリーンアップしています。負荷の高いマシンでは数分かかることがあります。このページを離れても問題ありません。",
   "settings.storage.worktreeLocationUnavailable": "このホストでは、ワークツリーの保存場所はまだ利用できません。",
   "settings.storage.diskUsageRemote": "ディスク使用量は {environment} 上で直接報告されます。",
   "settings.storage.freeSpaceUnavailable": "このホストでは、ディスクの空き容量の報告はまだ利用できません。",

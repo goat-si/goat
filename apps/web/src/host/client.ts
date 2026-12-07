@@ -3121,7 +3121,10 @@ export class HostClient {
     for (const cb of this.cleanupWatchers) cb(feed);
   }
   respondWorktreeCleanupPreview(input: { previewId: string; response: "seen" | "confirm" }): Promise<CommandResult> {
-    return this.command({ type: "respond_worktree_cleanup_preview", previewId: input.previewId, response: input.response });
+    const body: CommandBody = { type: "respond_worktree_cleanup_preview", previewId: input.previewId, response: input.response };
+    // The host answers a confirm after the whole run (scan, then move every matched worktree), which takes minutes on a
+    // busy machine: keep it pending while connected, and let a repeated confirm share it instead of queuing another run.
+    return input.response === "confirm" ? this.trackedMutation(body, undefined, { retainWhileConnected: true }) : this.command(body);
   }
   /** v1 WorktreeCleanupPreviewPanel's Turn off: update_settings with a storageCleanup patch (C5-37). */
   updateStorageCleanupSettings(storageCleanup: StorageCleanupSettingsPatch, machine?: MachineRef): Promise<CommandResult> {

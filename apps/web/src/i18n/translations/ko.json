@@ -4663,6 +4663,8 @@
   "settings.storage.loading": "저장 공간 설정을 불러오는 중…",
   "settings.storage.unavailable": "이 호스트에서는 저장 공간 설정을 쓸 수 없어요.",
   "settings.storage.cleanupRunnerUnavailable": "이 호스트에서는 아직 정리 실행과 기록을 쓸 수 없어요.",
+  "settings.storage.cleanupRunning": "정리하는 중…",
+  "settings.storage.cleanupRunningDetail": "지금 정리하고 있어요. 바쁜 기기에서는 몇 분 걸릴 수 있어요. 이 페이지를 떠나도 괜찮아요.",
   "settings.storage.worktreeLocationUnavailable": "이 호스트에서는 아직 워크트리 위치를 정할 수 없어요.",
   "settings.storage.diskUsageRemote": "디스크 사용량은 {environment}에서 직접 확인해요.",
   "settings.storage.freeSpaceUnavailable": "이 호스트에서는 아직 디스크 여유 공간을 확인할 수 없어요.",

@@ -189,6 +189,33 @@ describe("late mutation results", () => {
     transport.close();
   });
 
+  it("keeps a worktree cleanup confirm pending for the whole run and never sends a second one", async () => {
+    vi.useFakeTimers();
+    try {
+      const transport = new ScriptedTransport();
+      const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+      transport.open();
+      let settled = false;
+      const input = { previewId: "preview-1", response: "confirm" as const };
+      const first = client.respondWorktreeCleanupPreview(input).then((value) => { settled = true; return value; });
+      const second = client.respondWorktreeCleanupPreview(input);
+      const confirms = () => transport.sent.filter((frame) => frame.type === "respond_worktree_cleanup_preview");
+      expect(confirms()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect(settled).toBe(false);
+      const request = confirms()[0];
+      if (!request || !("reqId" in request)) throw new Error("no confirm request");
+      transport.emit({ type: "command_result", reqId: request.reqId, ok: true });
+      expect(await first).toMatchObject({ ok: true });
+      expect(await second).toMatchObject({ ok: true });
+      // "seen" is quick and keeps the ordinary bound.
+      const seen = client.respondWorktreeCleanupPreview({ previewId: "preview-1", response: "seen" });
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect(await seen).toMatchObject({ ok: false, error: { code: "unknown_outcome" } });
+      transport.close();
+    } finally { vi.useRealTimers(); }
+  });
+
   it("sends a new action once the previous identical one has answered", async () => {
     const transport = new ScriptedTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
