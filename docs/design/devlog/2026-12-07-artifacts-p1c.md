@@ -42,7 +42,7 @@ a surface. Design: [artifacts-p1c.md](../artifacts-p1c.md).
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_artifacts_p1c` | ART-C | C1 + C2 + C3 (stacked on #4270); review APPROVE `4a1abd1392` | pushed (2026-12-07) |
+| `goat2_artifacts_p1c` | ART-C | C1 + C2 + C3; review APPROVE `4a1abd1392` | landed #4313 `9670363a95` (2026-12-07) |
 
 ## Verification Proofs
 - C1 red-first: with the P1-A GC predicate restored, 5 of 7 `artifacts::gc_tests` fail; with the change
@@ -106,3 +106,17 @@ predicate change inside the existing two-step GC).
 - Windows (DESKTOP-7ITA50E, task thr_6369bb2791034d9e833ec6596af25d96, at `9670363a95`): store artifacts 62
   passed, assets artifact_render 17 passed; host targets did not compile (the break above). Rerun at
   `4424d4bb13`: task thr_93562d848775492e86c38bd4c95e0bb3.
+- Fix-forward #4384 landed as `9f10b24701` (guarded KV writes, update prune under the KV gate, race test proves
+  the queued delete).
+- Windows rerun at `4424d4bb13` (task thr_93562d848775492e86c38bd4c95e0bb3): store artifacts 62, assets
+  artifact_render 17, goat2-host artifacts_render 3 (+1 ignored) / artifacts_store_switch 4 / artifacts_mcp 9 /
+  artifacts_ws 2, remote_thread_view artifact owner-serving tests pass. Its one failure,
+  `workspace_controls_apply_and_replay_on_the_owner` ("managed worktree identity is unsupported on this
+  platform"), is a Windows worktree handoff issue outside ART-C, routed by the coordinator.
+- macOS rerun at `4424d4bb13` (Mac mini, coordinator task): store artifacts 68, assets 17, artifacts_mcp 9,
+  artifacts_render 3, artifacts_store_switch 4, artifacts_ws 2, remote_thread_view 15. The opt-in Chrome test
+  timed out (it waited for `--dump-dom` output that macOS Chrome never ended, also at the parent commit).
+  Fixed by #4386 `8ce61a5e47`: the page reports its verdict to the test server, the test waits for Chrome's
+  page request (proof it started) and then the verdict, and kills Chrome; mock keychain and no crash
+  reporter. Mac mini proof: 3/3 passed (about 7 s each), no Chrome left behind. Linux: 3/3 passed.
+- ART-C done: P1-C on goat2 at `9670363a95`, `4424d4bb13`, `9f10b24701`, `8ce61a5e47`.
