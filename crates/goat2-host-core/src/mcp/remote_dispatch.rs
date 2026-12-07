@@ -2531,6 +2531,17 @@ fn requires_remote_session_capabilities(
 }
 
 pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs) -> SurfaceResult {
+    // A keyed local launch answers its first launch again (catalog: idempotency "key"); the
+    // fingerprint is every argument but the key, attachment paths included.
+    let launch_fingerprint = {
+        let mut unkeyed = args.clone();
+        unkeyed.client_request_id = None;
+        let json = serde_json::to_string(&unkeyed).unwrap_or_default();
+        Sha256::digest(json.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
     if args.interaction_mode == Some(goat2_contracts::LaunchInteractionMode::Plan)
         && !host.inner.opts.plan_mode_enabled
     {
@@ -2725,16 +2736,65 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     }
     let prewarmed = prewarm.is_some();
 
-    // Every attachment is admitted before anything is created (lane AT).
-    let admitted = match crate::mcp::agent_attachments::admit_for_caller(
-        host,
-        caller,
-        args.attachments.as_deref(),
-    )
-    .await
-    {
+    // Every attachment is admitted before anything is created (lane AT); a refusal is answered
+    // after the keyed receipt below, so a retry of a launch that went through answers as before.
+    let admitted =
+        crate::mcp::agent_attachments::admit_for_caller(host, caller, args.attachments.as_deref())
+            .await;
+    let launch_key = args
+        .client_request_id
+        .as_deref()
+        .map(|k| format!("local:{}:{k}", caller.thread_id));
+    let _launch_guard = match &launch_key {
+        Some(key) => match crate::mcp::agent_attachments::guard(host, key) {
+            Ok(guard) => Some(guard),
+            Err(refusal) => return refusal,
+        },
+        None => None,
+    };
+    if let Some(key) = &launch_key {
+        let guard = host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(existing) = guard.persisted.launch_receipts.get(key) {
+            if existing.fingerprint != launch_fingerprint {
+                return SurfaceResult::err(
+                    ErrorCode::Conflict,
+                    "idempotency_mismatch",
+                    "clientRequestId already used with different launch arguments",
+                    false,
+                );
+            }
+            let mut value = existing.response.clone();
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("deduplicated".to_owned(), json!(true));
+            }
+            return SurfaceResult::ok(value);
+        }
+    }
+    let admitted = match admitted {
         Ok(admitted) => admitted,
         Err(refusal) => return refusal,
+    };
+    // Uploaded before the thread exists (drafts its first input binds), so a failed upload makes
+    // no thread.
+    let attachments = if admitted.is_empty() {
+        Vec::new()
+    } else {
+        let scope = format!(
+            "agent:{}:launch:{}",
+            caller.thread_id,
+            args.client_request_id
+                .clone()
+                .unwrap_or_else(|| new_id("call"))
+        );
+        match crate::mcp::agent_attachments::upload_into(host, None, admitted, &scope).await {
+            Ok(attachments) => attachments,
+            Err(refusal) => return refusal,
+        }
     };
 
     // Local thread.launch: hold fence only for local creation/start (never across network I/O).
@@ -2966,23 +3026,8 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     let mut launch_status: Option<&'static str> = None;
     // A message or attachments start the first run (GOAT 1 ThreadLaunchMcpService.ts:459).
     let message = args.message.filter(|m| !m.trim().is_empty());
-    if message.is_some() || !admitted.is_empty() {
+    if message.is_some() || !attachments.is_empty() {
         let message = message.unwrap_or_default();
-        let attachments = if admitted.is_empty() {
-            Vec::new()
-        } else {
-            match crate::mcp::agent_attachments::upload_into(
-                host,
-                &card.id,
-                admitted,
-                &format!("agent:{}:launch:{}", caller.thread_id, card.id),
-            )
-            .await
-            {
-                Ok(attachments) => attachments,
-                Err(refusal) => return refusal,
-            }
-        };
         let input = NewInput {
             context_records: Vec::new(),
             caller_run: None,
@@ -3061,6 +3106,22 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         out["projectId"] = json!(pid);
     }
     launch_cwds(host, &card, &mut out).await;
+    if let Some(key) = launch_key {
+        let mut guard = host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        guard.persisted.launch_receipts.insert(
+            key,
+            LaunchReceipt {
+                fingerprint: launch_fingerprint,
+                response: out.clone(),
+            },
+        );
+        host.inner.remote_dispatch.persist_locked(&guard.persisted);
+    }
     SurfaceResult::ok(out)
 }
 

@@ -78,6 +78,12 @@ fn draft_id() -> ThreadId {
     ThreadId::from(DRAFT)
 }
 
+/// The draft area's id, as [AttachmentUploads::stored_upload] and [AttachmentUploads::keyed_uploads]
+/// take it for draft uploads (an upload made with no thread).
+pub fn draft_thread_id() -> ThreadId {
+    draft_id()
+}
+
 fn is_draft(id: &ThreadId) -> bool {
     id.as_str() == DRAFT
 }

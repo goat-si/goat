@@ -6287,16 +6287,16 @@ impl McpHost for Host {
             .await;
         }
         // Every attachment is admitted before anything is made (lane AT).
-        let mut admitted = match crate::mcp::agent_attachments::admit_for_caller(
-            self,
-            caller,
-            args.attachments.as_deref(),
-        )
-        .await
-        {
-            Ok(admitted) => Some(admitted),
-            Err(refusal) => return refusal,
-        };
+        // A refusal waits until a first input must be sent: a replay of a start that already sent
+        // its task answers as before even when a file has moved since.
+        let mut admitted = Some(
+            crate::mcp::agent_attachments::admit_for_caller(
+                self,
+                caller,
+                args.attachments.as_deref(),
+            )
+            .await,
+        );
         // Probe outside the run fence; resolve and validate the selection again inside it.
         if let Some(parent) = self.inner.store.card(&caller.thread_id)
             && let Ok(mode) = crate::core::child_interaction_mode(
@@ -6480,22 +6480,26 @@ impl McpHost for Host {
                 if let Some(lane) = lane.as_mut() {
                     lane.sending();
                 }
-                let attachments = match upload_start_attachments(
-                    self,
-                    caller,
-                    &existing.id,
-                    admitted.take().unwrap_or_default(),
-                )
-                .await
-                {
-                    Ok(attachments) => attachments,
-                    Err(refusal) => {
+                let files = match admitted.take() {
+                    Some(Ok(files)) => files,
+                    Some(Err(refusal)) => {
                         if let Some(lane) = lane {
                             lane.failed();
                         }
                         return refusal;
                     }
+                    None => Vec::new(),
                 };
+                let attachments =
+                    match upload_start_attachments(self, caller, &existing.id, files).await {
+                        Ok(attachments) => attachments,
+                        Err(refusal) => {
+                            if let Some(lane) = lane {
+                                lane.failed();
+                            }
+                            return refusal;
+                        }
+                    };
                 match crate::mcp::agent_attachments::deliver(
                     self,
                     &existing.id,
@@ -6565,6 +6569,10 @@ impl McpHost for Host {
             return internal("caller thread missing");
         };
         let parent_is_plan = self.is_thread_in_plan_mode(&parent_card.id);
+        // A new child: an attachment that cannot be sent refuses the start before it is made.
+        if let Some(Err(refusal)) = admitted.take_if(|a| a.is_err()) {
+            return refusal;
+        }
         let child_interaction_mode = match crate::core::child_interaction_mode(
             parent_is_plan,
             args.interaction_mode,
@@ -6782,7 +6790,10 @@ impl McpHost for Host {
             self,
             caller,
             &child.id,
-            admitted.take().unwrap_or_default(),
+            match admitted.take() {
+                Some(Ok(files)) => files,
+                _ => Vec::new(),
+            },
         )
         .await
         {
@@ -7148,18 +7159,17 @@ impl McpHost for Host {
         }
         // Attachments (lane AT): every path admitted before anything moves; one call per key at a
         // time, so the keyed lookup below runs under the guard (design "Order and retry contract").
-        let admitted = match crate::mcp::agent_attachments::admit_for_caller(
+        // A refusal is answered only after the keyed lookup: a retry whose first call went through
+        // gets that answer even when a file has moved since.
+        let requested = args.attachments.as_ref().is_some_and(|a| !a.is_empty());
+        let admitted = crate::mcp::agent_attachments::admit_for_caller(
             self,
             caller,
             args.attachments.as_deref(),
         )
-        .await
-        {
-            Ok(admitted) => admitted,
-            Err(refusal) => return refusal,
-        };
-        let _attachment_guard = match (&admitted.is_empty(), &args.client_request_id) {
-            (false, Some(key)) => match crate::mcp::agent_attachments::guard(
+        .await;
+        let _attachment_guard = match (requested, &args.client_request_id) {
+            (true, Some(key)) => match crate::mcp::agent_attachments::guard(
                 self,
                 &format!("send:{}:{key}", caller.thread_id),
             ) {
@@ -7275,9 +7285,13 @@ impl McpHost for Host {
             }
             Some(ceiling)
         };
-        let attachments = if admitted.is_empty() {
+        let attachments = if !requested {
             Vec::new()
         } else {
+            let admitted = match admitted {
+                Ok(admitted) => admitted,
+                Err(refusal) => return refusal,
+            };
             let scope = format!(
                 "agent:{}:send:{}:{}",
                 caller.thread_id,
@@ -7286,8 +7300,13 @@ impl McpHost for Host {
                     .clone()
                     .unwrap_or_else(|| new_id("call"))
             );
-            match crate::mcp::agent_attachments::upload_into(self, &child.id, admitted, &scope)
-                .await
+            match crate::mcp::agent_attachments::upload_into(
+                self,
+                Some(&child.id),
+                admitted,
+                &scope,
+            )
+            .await
             {
                 Ok(attachments) => attachments,
                 Err(refusal) => return refusal,
@@ -14607,7 +14626,7 @@ async fn upload_start_attachments(
     }
     crate::mcp::agent_attachments::upload_into(
         host,
-        child,
+        Some(child),
         admitted,
         &format!("agent:{}:start:{child}", caller.thread_id),
     )

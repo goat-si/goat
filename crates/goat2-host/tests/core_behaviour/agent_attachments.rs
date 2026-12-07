@@ -260,3 +260,83 @@ async fn paths_outside_the_boundary_secrets_links_and_oversize_files_are_refused
         );
     }
 }
+
+#[tokio::test]
+async fn keyed_retries_answer_first_even_after_the_file_moved() {
+    let t = setup(manual()).await;
+    let ws = tempfile::tempdir().unwrap();
+    let shot = ws.path().join("shot.png");
+    std::fs::write(&shot, PNG).unwrap();
+    let parent = start_in(&t, "att-retry", ws.path()).await;
+    let pc = caller(&t, &parent).await;
+    let child = start_child(&t, &pc, "wait").await;
+
+    let first = t
+        .host
+        .thread_send(&pc, send(&child, "k-move", std::slice::from_ref(&shot)))
+        .await;
+    assert!(matches!(first, SurfaceResult::Ok { .. }), "{first:?}");
+    let launch = || -> ThreadLaunchArgs {
+        serde_json::from_value(json!({
+            "title": "keyed",
+            "cwd": ws.path(),
+            "message": "look",
+            "clientRequestId": "launch-1",
+            "attachments": [shot.to_string_lossy()],
+        }))
+        .unwrap()
+    };
+    let launched = t.host.thread_launch(&pc, launch()).await;
+    let SurfaceResult::Ok { value: one, .. } = &launched else {
+        panic!("launch: {launched:?}")
+    };
+    // The file is gone: retries still get their first answers, and nothing is made twice.
+    std::fs::remove_file(&shot).unwrap();
+    let again = t
+        .host
+        .thread_send(&pc, send(&child, "k-move", std::slice::from_ref(&shot)))
+        .await;
+    let SurfaceResult::Ok { value, .. } = &again else {
+        panic!("send retry: {again:?}")
+    };
+    assert_eq!(value["deduplicated"], json!(true));
+    let relaunched = t.host.thread_launch(&pc, launch()).await;
+    let SurfaceResult::Ok { value: two, .. } = &relaunched else {
+        panic!("launch retry: {relaunched:?}")
+    };
+    assert_eq!(two["threadId"], one["threadId"], "the same thread");
+    assert_eq!(two["deduplicated"], json!(true));
+    // The same key with other arguments is a conflict.
+    let mut other = launch();
+    other.message = Some("something else".into());
+    let mismatch = t.host.thread_launch(&pc, other).await;
+    assert_eq!(
+        reason(&mismatch),
+        Some("idempotency_mismatch"),
+        "{mismatch:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_launch_attachment_makes_no_thread() {
+    let t = setup(manual()).await;
+    let ws = tempfile::tempdir().unwrap();
+    std::fs::write(ws.path().join(".env"), b"TOKEN=1").unwrap();
+    let parent = start_in(&t, "att-nothread", ws.path()).await;
+    let pc = caller(&t, &parent).await;
+    let before = t.host.store().cards().len();
+    let args: ThreadLaunchArgs = serde_json::from_value(json!({
+        "title": "secret",
+        "cwd": ws.path(),
+        "message": "x",
+        "attachments": [ws.path().join(".env").to_string_lossy()],
+    }))
+    .unwrap();
+    let refused = t.host.thread_launch(&pc, args).await;
+    assert_eq!(
+        reason(&refused),
+        Some("attachment_secret_path"),
+        "{refused:?}"
+    );
+    assert_eq!(t.host.store().cards().len(), before, "no thread was made");
+}

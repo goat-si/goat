@@ -58,11 +58,13 @@ pub(crate) async fn thread_root_candidates(host: &Host, thread: &ThreadId) -> Ve
             kind: RootKind::Workspace,
         });
     }
+    // Each must resolve inside this thread's own folder (never a sibling thread's).
+    let own = threads.join(thread.as_str());
     for sub in ["blobs", "artifacts"] {
         out.push(RootCandidate {
-            path: threads.join(thread.as_str()).join(sub),
+            path: own.join(sub),
             kind: RootKind::Owned {
-                parent: threads.clone(),
+                parent: own.clone(),
             },
         });
     }
@@ -258,11 +260,12 @@ fn conflict() -> SurfaceResult {
     )
 }
 
-/// The admitted files uploaded into `target` under keys `<scope>.<index>.<n>`: a key's upload that
-/// already holds the same bytes is reused, one holding other bytes is `idempotency_conflict`.
+/// The admitted files uploaded into `target` (`None`: the draft area, bound by the first input of
+/// a thread made afterwards) under keys `<scope>.<index>.<n>`: a key's upload that already holds
+/// the same bytes is reused, one holding other bytes is `idempotency_conflict`.
 pub(crate) async fn upload_into(
     host: &Host,
-    target: &ThreadId,
+    target: Option<&ThreadId>,
     files: Vec<AdmittedFile>,
     scope: &str,
 ) -> Result<Vec<ChatAttachment>, SurfaceResult> {
@@ -275,21 +278,27 @@ pub(crate) async fn upload_into(
 
 async fn upload_one(
     host: &Host,
-    target: &ThreadId,
+    target: Option<&ThreadId>,
     file: AdmittedFile,
     base: &str,
 ) -> Result<ChatAttachment, SurfaceResult> {
     let uploads = host.inner.uploads.clone();
     let request = file.upload_request();
+    let target: Option<ThreadId> = target.cloned();
+    // Where the upload's record lives: the thread, or the draft area.
+    let record_of = target
+        .clone()
+        .unwrap_or_else(crate::assets::uploads::draft_thread_id);
     for n in 0..KEYS_PER_FILE {
         let key = format!("{base}.{n}");
         let made = {
             let uploads = uploads.clone();
             let target = target.clone();
+            let record_of = record_of.clone();
             let request = request.clone();
             tokio::task::spawn_blocking(move || {
-                let url = uploads.create(Some(&target), &key, request)?;
-                let stored = uploads.stored_upload(&target, &url.attachment_id);
+                let url = uploads.create(target.as_ref(), &key, request)?;
+                let stored = uploads.stored_upload(&record_of, &url.attachment_id);
                 Ok::<_, CreateError>((url, stored, uploads.now_ms()))
             })
             .await
@@ -360,8 +369,8 @@ async fn upload_one(
             .map_err(upload_error)?;
         // The bytes the store kept are the bytes admitted (a file changed while read is refused).
         let id = stored.id.clone();
-        let target = target.clone();
-        let digest = tokio::task::spawn_blocking(move || uploads.stored_upload(&target, &id))
+        let record_of = record_of.clone();
+        let digest = tokio::task::spawn_blocking(move || uploads.stored_upload(&record_of, &id))
             .await
             .ok()
             .flatten()
