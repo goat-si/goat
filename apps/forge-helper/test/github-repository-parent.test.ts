@@ -40,5 +40,8 @@ test("repository parent RPC scopes results and rejects malformed identities", as
   assert.deepEqual((await send(2, "repository.parent", params))?.result, result);
   result = { repository: "other/project", parent: null };
   assert.equal(((await send(3, "repository.parent", params))?.error as { code: string }).code, "transport");
+  result = { repository: "fork/project", parent: "../project" };
+  assert.equal(((await send(4, "repository.parent", params))?.error as { code: string }).code, "transport");
+  assert.equal(((await send(5, "repository.parent", { ...params, repository: "../project" }))?.error as { code: string }).code, "bad_request");
   await server.close();
 });
