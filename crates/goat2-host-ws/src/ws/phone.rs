@@ -1010,6 +1010,14 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         ClientFrame::Pong { .. } | ClientFrame::Unsubscribe { .. } | ClientFrame::SetPush { .. } => {
             PhoneFramePolicy::SessionControl
         }
+        // Another machine's own git and forge CLIs (Settings > Source Control, no thread) are
+        // desktop-only: a phone reaches every machine itself (1-hop) and never pivots through a
+        // host to another. A thread's forge check on another machine stays a panel read below.
+        ClientFrame::ForgeProviders {
+            machine: Some(_),
+            thread_id: None,
+            ..
+        } => PhoneFramePolicy::LocalUiOnly,
 
         // orchestration:read (includes remote-thread reads routed to bound peers)
         ClientFrame::SubscribeThread { .. }

@@ -25,8 +25,19 @@
 // node --test.
 import { cancelRelayRequest, deadlineClock, settleRelayRequest, type AgentTabRef, type AutomationEvent, type AutomationPort, type AutomationReceipt, type AutomationRefusal } from "../preview/automation/AutomationPort.ts";
 import { diffObservations, scopeObservation, type Observation } from "../preview/automation/Observation.ts";
-import { EFFECTING_OPS, KNOWN_OPS, serveExtendedTabOp, serveTablessOp, type ScreenTabOutcome } from "./ScreenTabOps.ts";
-import { attachVerification, captureActionSnapshot, capturePostActionSnapshot, classifyBrowserActionOutcome } from "./ScreenTabVerify.ts";
+import type { ScreenTabOutcome } from "./ScreenTabOps.ts";
+
+// The tab operations and their verification are loaded on the first relayed request, so app startup does not load
+// them (docs/design/devlog/2026-12-08-desktop-preload-startup-opt.md). A failed load is retried on the next request.
+type ScreenTabModules = readonly [typeof import("./ScreenTabOps.ts"), typeof import("./ScreenTabVerify.ts")];
+let screenTabModules: Promise<ScreenTabModules> | undefined;
+function loadScreenTabModules(): Promise<ScreenTabModules> {
+  screenTabModules ??= Promise.all([import("./ScreenTabOps.ts"), import("./ScreenTabVerify.ts")] as const).catch((cause: unknown) => {
+    screenTabModules = undefined;
+    throw cause;
+  });
+  return screenTabModules;
+}
 
 const LOG_TIMESTAMP_THRESHOLD_MS = 1_000_000_000_000;
 const RELAY_POPUP_OPS = new Set(["list_popups", "adopt_popup"]);
@@ -217,6 +228,15 @@ export async function serveRequest(
   now: () => number,
   log?: (message: string) => void,
 ): Promise<Outcome> {
+  let modules: ScreenTabModules;
+  try {
+    modules = await loadScreenTabModules();
+  } catch (cause) {
+    log?.(`screen relay: the tab operations failed to load: ${String(cause)}`);
+    // Past the budget (or cancelled) it is still expired, so the relay remembers the id and never serves a repeat.
+    return refused(now() >= deadline ? "expired" : "unavailable");
+  }
+  const [{ EFFECTING_OPS, KNOWN_OPS, serveExtendedTabOp, serveTablessOp }, { attachVerification, captureActionSnapshot, capturePostActionSnapshot, classifyBrowserActionOutcome }] = modules;
   const op = request["op"];
   const tabRef = request["tabRef"];
   const url = request["url"];

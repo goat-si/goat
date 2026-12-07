@@ -527,6 +527,9 @@ importers:
       unified:
         specifier: 'catalog:'
         version: 11.0.5
+      yaml:
+        specifier: 'catalog:'
+        version: 2.9.1
     devDependencies:
       '@goat2/contracts-rs':
         specifier: workspace:*

@@ -3562,8 +3562,10 @@ pub enum ClientFrame {
         machine: Option<crate::MachineRef>,
     },
     /// GitHub App device sign-in on this host (forge lane L2): `status`, or `start` / `cancel` /
-    /// `signOut` for one allowed `host`. Answer: `command_result` with `forgeGithubApp`. Local
-    /// machine only: never forwarded to peers or remote panels, refused on the phone router.
+    /// `signOut` for one allowed `host`. Answer: `command_result` with `forgeGithubApp`. With `machine`
+    /// (only when `host_status.remoteSourceControl`) it runs on that Pen-linked machine, which keeps
+    /// the token; only the user code and verification URL GitHub shows a person come back. Refused
+    /// on the phone router.
     #[serde(deserialize_with = "closed_forge_github_app")]
     #[schemars(extend("additionalProperties" = false))]
     ForgeGithubApp {
@@ -3578,6 +3580,15 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "String", length(min = 1, max = 253))]
         host: Option<String>,
+        /// Sign in on another Pen-linked machine (Settings > Source Control for that machine).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     #[serde(deserialize_with = "closed_pull_request_list")]
     #[schemars(extend("additionalProperties" = false))]
@@ -7290,6 +7301,14 @@ pub enum ClientFrame {
             deserialize_with = "crate::serde_util::present_nonnull"
         )]
         #[ts(optional)]
+        #[schemars(with = "bool")]
+        include_workflows: Option<bool>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
         #[schemars(with = "ThreadId")]
         thread_id: Option<ThreadId>,
         #[serde(
@@ -9767,6 +9786,13 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_storage: bool,
+        /// This host also routes machine-targeted Source Control frames (`forge_providers` without
+        /// `threadId` or `cwd`, `forge_github_app`) to the named Pen peer (Settings > Source Control for
+        /// another machine: its git and forge CLIs and its GitHub App sign-in). Clients send
+        /// `machine` on them only when this is true. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_source_control: bool,
         /// This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`
         /// without `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to
         /// the named Pen peer. Clients send those frames with `machine` only
@@ -12852,7 +12878,13 @@ fn closed_forge_providers<'de, D: serde::Deserializer<'de>>(
     Ok((r.req_id, r.client_request_id, r.cwd, r.thread_id, r.machine))
 }
 
-type ForgeGithubAppFields = (String, String, crate::ForgeGithubAppAction, Option<String>);
+type ForgeGithubAppFields = (
+    String,
+    String,
+    crate::ForgeGithubAppAction,
+    Option<String>,
+    Option<crate::MachineRef>,
+);
 /// `host` is required for every action except `status`, and is a bare host name (the host
 /// validates it again against its allowlist).
 fn closed_forge_github_app<'de, D: serde::Deserializer<'de>>(
@@ -12868,6 +12900,8 @@ fn closed_forge_github_app<'de, D: serde::Deserializer<'de>>(
         action: crate::ForgeGithubAppAction,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         host: Option<String>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
     }
     let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
     let host_ok = match &r.host {
@@ -12883,7 +12917,7 @@ fn closed_forge_github_app<'de, D: serde::Deserializer<'de>>(
     if !host_ok {
         return Err(serde::de::Error::custom("invalid client frame"));
     }
-    Ok((r.req_id, r.client_request_id, r.action, r.host))
+    Ok((r.req_id, r.client_request_id, r.action, r.host, r.machine))
 }
 
 #[allow(clippy::type_complexity)]
@@ -14074,11 +14108,61 @@ pub struct WorkflowJob {
     pub completed_at: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkflowDispatchInputKind {
+    String,
+    Boolean,
+    Choice,
+    Number,
+    Environment,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkflowDispatchInput {
+    pub name: String,
+    pub description: String,
+    #[serde(rename = "type")]
+    pub kind: WorkflowDispatchInputKind,
+    pub required: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub default_value: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "Vec<String>")]
+    #[ts(optional)]
+    pub options: Option<Vec<String>>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
+pub struct DispatchWorkflow {
+    #[ts(type = "number")]
+    pub id: u64,
+    pub name: String,
+    pub inputs: Vec<WorkflowDispatchInput>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(deny_unknown_fields)]
 pub struct PullRequestWorkflowRuns {
     pub runs: Vec<WorkflowRun>,
     pub jobs: Vec<WorkflowJob>,
     pub truncated: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "Vec<DispatchWorkflow>")]
+    #[ts(optional)]
+    pub workflows: Option<Vec<DispatchWorkflow>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]

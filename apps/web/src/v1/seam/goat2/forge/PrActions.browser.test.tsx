@@ -20,14 +20,14 @@ const permissions = { capabilities: { diff: true, comment: true, actions: ["merg
 let root: Root | undefined, mount: HTMLDivElement | undefined, client: HostClient | undefined;
 beforeEach(async () => { await page.viewport(1440, 900); });
 afterEach(() => { root?.unmount(); client?.close(); mount?.remove(); root = undefined; client = undefined; mount = undefined; installForgePort(null); useRightPanelStore.getState().close(rightPanelThreadRef("t-billing")); });
-function show(options: { detail?: typeof PR_DETAIL; caps?: PullRequestPermissionsResult; methods?: string[]; action?: ReturnType<typeof vi.fn>; update?: ReturnType<typeof vi.fn>; bases?: ReturnType<typeof vi.fn> } = {}) {
+function show(options: { detail?: typeof PR_DETAIL; caps?: PullRequestPermissionsResult; methods?: string[]; action?: ReturnType<typeof vi.fn>; update?: ReturnType<typeof vi.fn>; bases?: ReturnType<typeof vi.fn>; workflow?: ReturnType<typeof vi.fn> } = {}) {
   const detail = options.detail ?? { ...PR_DETAIL, summary: { ...PR_OPEN, checksState: "passing" as const }, checks: [{ name: "build", status: "success" as const, description: "ok", url: null }] };
   const base = createTestForgePort({ enabled: true, detail });
   const methods = options.methods ?? ["pull_request_capabilities", "pull_request_run_action", "pull_request_update", "pull_request_base_candidates"];
   const action = options.action ?? vi.fn(async () => ({}));
   const update = options.update ?? vi.fn(async () => ({}));
   const bases = options.bases ?? vi.fn(async () => ["main", "release"]);
-  installForgePort({ ...base, getPrBaseCandidates: bases, supportsPrMethod: (name: string) => methods.includes(name), getPrCapabilities: async () => options.caps ?? permissions, runPrAction: action, updatePr: update } as typeof base);
+  installForgePort({ ...base, ...(options.workflow ? { supportsPullRequestWorkflowRuns: () => true, getPullRequestWorkflowRuns: options.workflow } : {}), getPrBaseCandidates: bases, supportsPrMethod: (name: string) => methods.includes(name), getPrCapabilities: async () => options.caps ?? permissions, runPrAction: action, updatePr: update } as typeof base);
   client = new HostClient(new FakeHost(demoWorld()), { outbox: memoryStorage(), cache: null, demo: "integration" });
   mount = document.createElement("div"); mount.style.cssText = "width:1440px;height:900px"; document.body.append(mount); root = createRoot(mount);
   root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: "t-billing" }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>);
@@ -615,4 +615,21 @@ it("does not trust an out-of-range accepted-run count", async () => {
   await page.getByRole("button", { name: "Confirm re-run all?" }).click();
   await expect.element(page.getByText("This action may have applied. Check the PR before trying again.")).toBeVisible();
   expect(document.body.textContent).not.toContain("Accepted workflow runs: 51");
+});
+
+
+it("runs a typed workflow from the pull request panel after confirmation", async () => {
+  const caps = { ...permissions, capabilities: { ...permissions.capabilities, workflowRuns: true, actions: [...permissions.capabilities.actions, "dispatch-workflow"] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "dispatch-workflow"] } };
+  const workflow = vi.fn(async (input: { includeWorkflows?: boolean }) => input.includeWorkflows ? { runs: [], jobs: [], truncated: false, workflows: [{ id: 11, name: "Deploy", inputs: [{ name: "target", description: "Target", type: "choice", required: true, options: ["staging", "production"] }] }] } : { runs: [], jobs: [], truncated: false });
+  const action = vi.fn(async () => ({}));
+  show({ caps, workflow, action });
+  await page.getByText("Workflow runs", { exact: true }).click();
+  await page.getByRole("button", { name: "Run workflow" }).click();
+  await page.getByLabelText("Workflow").selectOptions("11");
+  await page.getByLabelText("Target").selectOptions("staging");
+  await page.getByRole("button", { name: "Run workflow" }).click();
+  expect(action).not.toHaveBeenCalled();
+  await page.getByRole("button", { name: "Confirm workflow run" }).click();
+  await expect.poll(() => action.mock.calls.length).toBe(1);
+  expect(action.mock.calls[0]?.[0]).toMatchObject({ input: { action: "dispatch-workflow", workflowId: 11, workflowInputs: { target: "staging" } } });
 });

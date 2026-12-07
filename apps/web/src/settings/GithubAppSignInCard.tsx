@@ -2,7 +2,7 @@
 // docs/design/forge-github-app.md). The host runs the device flow and keeps the token fresh; this card
 // shows the code, polls the host's status while a sign-in is pending, and signs out.
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import type { ForgeGithubAppAction, ForgeGithubAppHostStatus, ForgeGithubAppStatus } from "@goat2/contracts-rs";
+import type { ForgeGithubAppAction, ForgeGithubAppHostStatus, ForgeGithubAppStatus, MachineRef } from "@goat2/contracts-rs";
 import { useClient } from "../host/HostProvider.tsx";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
@@ -44,6 +44,9 @@ const INLINE: CSSProperties = { alignItems: "center", display: "inline-flex", ga
 export interface GithubAppSignInCardProps {
   readonly isRemoteScope: boolean;
   readonly targetLabel: string;
+  /** The other machine this card signs in on (its host keeps the token; host_status remoteSourceControl). Null with
+   * isRemoteScope: the home host cannot reach it, so the card says where to do it. */
+  readonly remoteTarget?: MachineRef | null | undefined;
   /** Tests open links without the desktop bridge. */
   readonly onOpenExternalUrl?: ((url: string) => void) | undefined;
 }
@@ -54,7 +57,10 @@ function hostPill(host: ForgeGithubAppHostStatus): { readonly tone: PillTone; re
   return { tone: "muted", key: "signedOut" };
 }
 
-export function GithubAppSignInCard({ isRemoteScope, targetLabel, onOpenExternalUrl }: GithubAppSignInCardProps) {
+export function GithubAppSignInCard({ isRemoteScope, targetLabel, remoteTarget = null, onOpenExternalUrl }: GithubAppSignInCardProps) {
+  // Another machine this home host cannot run it on: only the notice.
+  const blocked = isRemoteScope && !remoteTarget;
+  const machine = isRemoteScope ? (remoteTarget ?? undefined) : undefined;
   const webT = useWebT();
   const locale = useWebLocale();
   const client = useClient();
@@ -70,7 +76,7 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, onOpenExternal
     const seq = ++seqRef.current;
     if (action !== "status") setBusyHost(host ?? null);
     return client
-      .forgeGithubApp(action, host)
+      .forgeGithubApp(action, host, undefined, machine)
       .then((res) => {
         if (!mountedRef.current || seq !== seqRef.current) return;
         setLoading(false);
@@ -93,20 +99,20 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, onOpenExternal
   // oxlint-disable-next-line goat/react-effect-budget -- read the host's GitHub App sign-in status on mount for the local machine
   useEffect(() => {
     mountedRef.current = true;
-    if (!isRemoteScope) void run("status");
+    if (!blocked) void run("status");
     else setLoading(false);
     return () => {
       mountedRef.current = false;
     };
-  }, [client, isRemoteScope]);
+  }, [client, blocked, machine?.nodeId]);
 
   const pending = status?.hosts.some((h) => h.state === "pending") ?? false;
   // oxlint-disable-next-line goat/react-effect-budget -- poll the host while a device sign-in waits for the user on GitHub; stops when it ends
   useEffect(() => {
-    if (!pending || isRemoteScope) return;
+    if (!pending || blocked) return;
     const timer = setTimeout(() => void run("status"), GITHUB_APP_PENDING_POLL_MS);
     return () => clearTimeout(timer);
-  }, [pending, status, isRemoteScope]);
+  }, [pending, status, blocked]);
 
   const copy = (code: string) => {
     void navigator.clipboard
@@ -141,7 +147,7 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, onOpenExternal
     <section aria-label={title} data-github-app-card="" style={CARD_STYLE}>
       <CardHeader title={title} description={webT("settings.sourceControl.githubApp.subtitle")} />
 
-      {isRemoteScope ? (
+      {blocked ? (
         <div data-github-app-remote-only="" style={text(12, MUTED)}>
           {webT("settings.sourceControl.githubApp.remoteOnly", { target: targetLabel })}
         </div>
@@ -156,13 +162,13 @@ export function GithubAppSignInCard({ isRemoteScope, targetLabel, onOpenExternal
         </div>
       ) : null}
 
-      {!isRemoteScope && error ? (
+      {!blocked && error ? (
         <div role="alert" style={text(12, DANGER)}>
           {error}
         </div>
       ) : null}
 
-      {!isRemoteScope && status?.configured ? (
+      {!blocked && status?.configured ? (
         <div style={{ display: "flex", flexDirection: "column" }}>
           {status.hosts.map((host) => {
             const pill = hostPill(host);

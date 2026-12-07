@@ -4816,6 +4816,32 @@
       ],
       "type": "object"
     },
+    "DispatchWorkflow": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/WorkflowDispatchInput"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "inputs"
+      ],
+      "type": "object"
+    },
     "EngineConfig": {
       "description": "Engine settings for a thread, with v1 `OrchestrationV2AppThread` field names.",
       "properties": {
@@ -17046,6 +17072,12 @@
         },
         "truncated": {
           "type": "boolean"
+        },
+        "workflows": {
+          "items": {
+            "$ref": "#/$defs/DispatchWorkflow"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -26147,6 +26179,49 @@
       ],
       "type": "object"
     },
+    "WorkflowDispatchInput": {
+      "additionalProperties": false,
+      "properties": {
+        "defaultValue": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "type": {
+          "$ref": "#/$defs/WorkflowDispatchInputKind"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "type",
+        "required"
+      ],
+      "type": "object"
+    },
+    "WorkflowDispatchInputKind": {
+      "enum": [
+        "string",
+        "boolean",
+        "choice",
+        "number",
+        "environment"
+      ],
+      "type": "string"
+    },
     "WorkflowJob": {
       "additionalProperties": false,
       "properties": {
@@ -27973,6 +28048,10 @@
         },
         "remoteSkillsMcp": {
           "description": "This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`\nwithout `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to\nthe named Pen peer. Clients send those frames with `machine` only\nwhen this is true: an older host drops the unknown `machine` and would act on itself.\nOmitted when false.",
+          "type": "boolean"
+        },
+        "remoteSourceControl": {
+          "description": "This host also routes machine-targeted Source Control frames (`forge_providers` without\n`threadId` or `cwd`, `forge_github_app`) to the named Pen peer (Settings > Source Control for\nanother machine: its git and forge CLIs and its GitHub App sign-in). Clients send\n`machine` on them only when this is true. Omitted when false.",
           "type": "boolean"
         },
         "remoteStorage": {

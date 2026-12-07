@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -409,6 +409,7 @@ test("spawned production entry works from a URL-escaped path", async () => {
   const directory = mkdtempSync(join(root, "node url # "));
   try {
     cpSync(fileURLToPath(new URL("../src/", import.meta.url)), join(directory, "src"), { recursive: true });
+    symlinkSync(fileURLToPath(new URL("../node_modules/", import.meta.url)), join(directory, "node_modules"), "dir");
     const entry = pathToFileURL(join(directory, "src", "main.ts")).href;
     const child = await runChild(entry, JSON.stringify({ id: 11, method: "initialize", params: init }));
     assert.equal(child.code, 0, child.stderr);

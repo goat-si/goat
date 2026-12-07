@@ -468,6 +468,9 @@ pub(crate) async fn execute_peer_settings_frame(
     }
     | ClientFrame::RemoveGlobalSkill {
         client_request_id, ..
+    }
+    | ClientFrame::ForgeGithubApp {
+        client_request_id, ..
     } = &mut *frame
     {
         if client_request_id.trim().is_empty() {
@@ -619,6 +622,25 @@ pub(crate) async fn execute_peer_settings_frame(
             // Add or change an MCP server (MESH_CAP_UI_REMOTE_MCP_EDIT): the person's command,
             // arguments, URL and secret values go into this machine's own store; the answer shows the
             // saved server as another machine sees it (secrets only as set or not set, strings redacted).
+            // Settings > Source Control (MESH_CAP_UI_REMOTE_SOURCE_CONTROL): this machine's own git and
+            // forge CLIs (no thread or folder of the sender), and its GitHub App device sign-in. The
+            // token stays here; the answer carries only states, accounts and the user code and
+            // verification URL GitHub shows a person, every string through the filter.
+            ClientFrame::ForgeProviders {
+                req_id,
+                client_request_id,
+                ..
+            } => {
+                let own = ClientFrame::ForgeProviders {
+                    req_id,
+                    client_request_id,
+                    cwd: None,
+                    thread_id: None,
+                    machine: None,
+                };
+                run_filtered(host, &filter, own).await
+            }
+            own @ ClientFrame::ForgeGithubApp { .. } => run_filtered(host, &filter, own).await,
             own @ ClientFrame::UpsertMcpServer { .. } => {
                 let mut value = Box::pin(WsHost::command(host, own)).await?;
                 value.mcp_server = value

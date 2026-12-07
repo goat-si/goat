@@ -587,6 +587,9 @@ export class HostClient {
   private remoteSkillsMcp = false;
   /** host_status.remoteMcpEdit: this host adds and changes MCP servers on another machine (upsert_mcp_server). */
   private remoteMcpEdit = false;
+  /** host_status.remoteSourceControl: this host runs Settings > Source Control on another machine (forge_providers
+   * without a thread, forge_github_app). */
+  private remoteSourceControl = false;
   private remoteThreadContextSupported: boolean | null = null;
   /** S5c-C1b host_status.botModelPolicy: one-reply overrides, approved fallbacks, actualExecution; null before a status. */
   private botModelPolicySupported: boolean | null = null;
@@ -800,6 +803,7 @@ export class HostClient {
       }
       this.remoteSkillsMcp = event === "status" && typed?.remoteSkillsMcp === true;
       this.remoteMcpEdit = event === "status" && typed?.remoteMcpEdit === true;
+      this.remoteSourceControl = event === "status" && typed?.remoteSourceControl === true;
       if (this.remoteSettingsSupported !== prevRemoteSettingsSupported && this.snapshot.connection === "open") {
         this.remoteSettingsFeeds.onCapabilityChanged();
       }
@@ -2171,6 +2175,8 @@ export class HostClient {
     if (!HostClient.REMOTE_PANEL_COMMAND_TYPES.has(body.type) && !isThreadScopedListRefs) {
       return null;
     }
+    // Another machine's own CLIs (Settings > Source Control, no thread) are a settings read, gated below.
+    if (body.type === "forge_providers" && !(body as { threadId?: string }).threadId) return null;
     return this.remotePanelsOutdatedError(machine);
   }
 
@@ -2186,6 +2192,13 @@ export class HostClient {
     if (body.type === "upsert_mcp_server") {
       const target = (body as { machine?: MachineRef }).machine;
       return target && !this.remoteMcpEdit ? remoteSettingsOutdatedError(target) : null;
+    }
+    if (
+      body.type === "forge_github_app" ||
+      (body.type === "forge_providers" && !(body as { threadId?: string }).threadId)
+    ) {
+      const target = (body as { machine?: MachineRef }).machine;
+      return target && !this.remoteSourceControl ? remoteSettingsOutdatedError(target) : null;
     }
     if (
       HostClient.REMOTE_SKILLS_MCP_COMMAND_TYPES.has(body.type) &&
@@ -4973,9 +4986,12 @@ export class HostClient {
     action: ForgeGithubAppAction,
     host?: string,
     clientRequestId = newId(),
+    machine?: MachineRef,
   ): Promise<CommandResult> {
+    // Another machine (host_status remoteSourceControl): it signs in and keeps the token; the answer carries states,
+    // accounts and the user code and verification URL GitHub shows a person.
     return this.command(
-      { type: "forge_github_app", action, ...(host === undefined ? {} : { host }) },
+      { type: "forge_github_app", action, ...(host === undefined ? {} : { host }), ...(machine ? { machine } : {}) },
       clientRequestId,
       { readOnly: action === "status" },
     );

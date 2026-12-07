@@ -147,3 +147,30 @@ fn linked_thread_allows_null_project_id_but_requires_the_field() {
     let missing = json!({"threads":[{"id":"t1","title":"Thread","archivedAt":null}]});
     assert!(serde_json::from_value::<goat2_contracts::PullRequestLinkedThreads>(missing).is_err());
 }
+
+#[test]
+fn workflow_dispatch_fields_are_optional_and_roundtrip() {
+    use goat2_contracts::{PullRequestActionWireInput, PullRequestWorkflowRuns};
+    let old: PullRequestWorkflowRuns =
+        serde_json::from_value(json!({"runs":[],"jobs":[],"truncated":false})).unwrap();
+    assert_eq!(
+        serde_json::to_value(old).unwrap(),
+        json!({"runs":[],"jobs":[],"truncated":false})
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/workflow_dispatch/response.json")).unwrap();
+    let parsed: PullRequestWorkflowRuns = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), value);
+    let action: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/workflow_dispatch/action.json")).unwrap();
+    let parsed: PullRequestActionWireInput = serde_json::from_value(action.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), action);
+    let mut frame = json!({"type":"pull_request_workflow_runs","reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"owner/repo","number":1}});
+    let older: goat2_contracts::ClientFrame = serde_json::from_value(frame.clone()).unwrap();
+    assert_eq!(serde_json::to_value(older).unwrap(), frame);
+    frame["includeWorkflows"] = json!(true);
+    let opt_in: goat2_contracts::ClientFrame = serde_json::from_value(frame.clone()).unwrap();
+    assert_eq!(serde_json::to_value(opt_in).unwrap(), frame);
+    frame["runId"] = json!(1);
+    assert!(serde_json::from_value::<goat2_contracts::ClientFrame>(frame).is_err());
+}

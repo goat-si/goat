@@ -1,0 +1,391 @@
+//! Secret fills on a tab (login, card, one-time code): vault errors, delivery receipts and the fill call.
+
+use super::*;
+
+pub(super) fn map_secret_error(err: &crate::secrets::SecretRequestError) -> Value {
+    use goat2_contracts::SecretRequestFailureReason as R;
+    let (code, next_step) = match err.reason {
+        R::RefUnavailable | R::RefExpired => (
+            "credential_unavailable",
+            "Ask the person for the credential again with goat_handoff_create.",
+        ),
+        R::OriginMismatch => (
+            "origin_mismatch",
+            "Navigate to the matching origin before filling this credential.",
+        ),
+        R::InvalidRef
+        | R::LoginRef
+        | R::CardRef
+        | R::OriginRequired
+        | R::OriginBound
+        | R::NotAFileRequest
+        | R::InvalidCard
+        | R::InvalidAuthenticatorSetupKey
+        | R::AnswerMismatch
+        | R::TooShortForSignIn => (
+            "invalid_argument",
+            "Check the secretRef and fill method before retrying.",
+        ),
+        _ => (
+            "credential_unavailable",
+            "Ask the person for the credential with goat_handoff_create.",
+        ),
+    };
+    refused(code, &err.to_string(), next_step)
+}
+
+pub(super) fn parse_delivery(value: &Value) -> crate::secrets::LoginDelivery {
+    match value.get("delivery").and_then(Value::as_str) {
+        Some("none") => crate::secrets::LoginDelivery::None,
+        Some("partial") => crate::secrets::LoginDelivery::Partial,
+        Some("complete") => crate::secrets::LoginDelivery::Complete,
+        Some("uncertain") => crate::secrets::LoginDelivery::Uncertain,
+        _ if value.get("filled") == Some(&Value::Bool(false)) => {
+            crate::secrets::LoginDelivery::None
+        }
+        _ => crate::secrets::LoginDelivery::Complete,
+    }
+}
+
+pub(super) fn delivery_receipt(delivery: crate::secrets::LoginDelivery) -> Value {
+    let delivery_str = match delivery {
+        crate::secrets::LoginDelivery::None => "none",
+        crate::secrets::LoginDelivery::Partial => "partial",
+        crate::secrets::LoginDelivery::Complete => "complete",
+        crate::secrets::LoginDelivery::Uncertain => "uncertain",
+    };
+    json!({
+        "filled": delivery != crate::secrets::LoginDelivery::None,
+        "delivery": delivery_str,
+    })
+}
+
+pub(super) fn classify_browser_action_outcome(
+    method: TabMethod,
+    value: &mut Value,
+) -> (Option<&'static str>, Vec<String>) {
+    let Some(verification) = value
+        .as_object_mut()
+        .and_then(|obj| obj.remove("_verification"))
+    else {
+        return (None, Vec::new());
+    };
+    if !method.effecting() {
+        return (None, Vec::new());
+    }
+    let verdict = verification.get("verdict").and_then(Value::as_str);
+    let Some(raw_evidence) = verification.get("evidence").and_then(Value::as_array) else {
+        return (None, Vec::new());
+    };
+    if verdict != Some("confirmed") || raw_evidence.is_empty() {
+        return (None, Vec::new());
+    }
+    let mut evidence = Vec::with_capacity(raw_evidence.len());
+    for item in raw_evidence {
+        let Some(s) = item.as_str() else {
+            return (None, Vec::new());
+        };
+        if !s.starts_with("observed:") {
+            return (None, Vec::new());
+        }
+        evidence.push(s.to_owned());
+    }
+    (Some("confirmed"), evidence)
+}
+
+// discipline-allow: suppression-reason moved unchanged from screen/tabs.rs (PART_HOT W3 slice 6); the arguments are the call inputs.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn handle_secret_fill(
+    port: &dyn TabPort,
+    ctx: &TabCallCtx<'_>,
+    thread: &goat2_contracts::ThreadId,
+    method: TabMethod,
+    args: &Value,
+    tab_ref: ScreenTabRef,
+) -> (Value, bool) {
+    let Some(secret_ref_raw) = args
+        .get("secretRef")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return (
+            invalid_arg(
+                "secretRef must be a non-empty string; nothing was sent.",
+                "Pass the secretRef returned by a secret request.",
+            ),
+            false,
+        );
+    };
+    let Ok(target) = parse_target(args) else {
+        return (
+            invalid_arg(
+                "Invalid target for secret fill; nothing was sent.",
+                "Pass a valid element ref, selector, or omit target.",
+            ),
+            false,
+        );
+    };
+    let Some(secrets) = ctx.secret_requests else {
+        return (
+            refused(
+                "credential_unavailable",
+                "No credential store is available on this host; nothing was sent.",
+                "Ask the person for the credential with goat_handoff_create.",
+            ),
+            false,
+        );
+    };
+    // Query the tab's live URL directly from the desktop (never trusting cell-supplied origins).
+    let status_reply = match send_and_unwrap(
+        port,
+        thread,
+        ScreenTabRequest::Status {
+            tab_ref: tab_ref.clone(),
+        },
+        ctx.deadline,
+        false,
+    )
+    .await
+    {
+        Ok(reply) => reply,
+        Err(err) => return err,
+    };
+    let live_url = status_reply
+        .value
+        .get("url")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let Some(origin) = crate::secrets::normalize_secret_origin(live_url) else {
+        return (
+            refused(
+                "origin_required",
+                "This tab is not on an http(s) origin; nothing was sent.",
+                "Navigate to an http(s) sign-in page before filling credentials.",
+            ),
+            false,
+        );
+    };
+    if let crate::secrets::HostAccessDecision::Blocked(signal) =
+        crate::secrets::evaluate_url(live_url, crate::secrets::BlockedActionKind::SecretFill)
+    {
+        return (
+            refused(
+                crate::secrets::BLOCKED_HOST_CODE,
+                &signal.reason,
+                "Ask the person to sign in or complete this step directly with goat_handoff_create.",
+            ),
+            false,
+        );
+    }
+    let Some(origin_url) = ScreenRelayUrl::new(&origin) else {
+        return (
+            refused(
+                "origin_required",
+                "This tab's origin is not a valid http(s) URL; nothing was sent.",
+                "Navigate to an http(s) sign-in page before filling credentials.",
+            ),
+            false,
+        );
+    };
+    let secret_ref = crate::secrets::SecretRef::new(secret_ref_raw);
+    let fill_target = crate::secrets::FillTarget {
+        secret_ref: &secret_ref,
+        thread_id: thread,
+        origin: &origin,
+    };
+
+    match method {
+        TabMethod::FillSecret => {
+            let value = match secrets
+                .consume_for_origin_if(&secret_ref, thread, &origin, |raw| {
+                    ScreenRelaySecretValue::new(raw).ok_or(())
+                })
+                .await
+            {
+                Ok(value) => value,
+                Err(crate::secrets::UseError::Secret(err)) => {
+                    return (map_secret_error(&err), false);
+                }
+                Err(crate::secrets::UseError::Fill(())) => {
+                    return (
+                        invalid_arg(
+                            "Stored secret cannot be sent to the browser (empty, over 8192 characters, or contains disallowed control characters); nothing was sent.",
+                            "Use a valid credential value or enter it manually.",
+                        ),
+                        false,
+                    );
+                }
+            };
+            let req = ScreenTabRequest::FillSecret {
+                tab_ref,
+                target,
+                origin: origin_url,
+                kind: ScreenTabSecretFillKind::Secret,
+                value,
+            };
+            match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
+                Ok(ok) => {
+                    let delivery = parse_delivery(&ok.value);
+                    (json!({"result": {"v": delivery_receipt(delivery)}}), true)
+                }
+                Err(err) => err,
+            }
+        }
+        TabMethod::FillLogin => {
+            let refused_before_send: Mutex<Option<(Value, bool)>> = Mutex::new(None);
+            let outcome = secrets
+                .use_login(fill_target, |login| {
+                    let refused_slot = &refused_before_send;
+                    async move {
+                        let (Some(username), Some(password)) = (
+                            ScreenRelaySecretValue::new(login.username),
+                            ScreenRelaySecretValue::new(login.password),
+                        ) else {
+                            *refused_slot.lock().unwrap() = Some((
+                                refused(
+                                    "credential_unavailable",
+                                    "Stored login credential could not be sent to the browser; nothing was sent.",
+                                    "Ask the person for the credential again with goat_handoff_create.",
+                                ),
+                                false,
+                            ));
+                            return Ok(crate::secrets::LoginDelivery::None);
+                        };
+                        let req = ScreenTabRequest::FillLogin {
+                            tab_ref,
+                            target,
+                            origin: origin_url,
+                            username,
+                            password,
+                        };
+                        match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
+                            Ok(ok) => Ok(parse_delivery(&ok.value)),
+                            Err((err_body, false)) => {
+                                *refused_slot.lock().unwrap() = Some((err_body, false));
+                                Ok(crate::secrets::LoginDelivery::None)
+                            }
+                            Err(err) => Err(err),
+                        }
+                    }
+                })
+                .await;
+            if let Some(err) = refused_before_send.into_inner().unwrap() {
+                return err;
+            }
+            match outcome {
+                Ok(delivery) => (json!({"result": {"v": delivery_receipt(delivery)}}), true),
+                Err(crate::secrets::UseError::Secret(err)) => (map_secret_error(&err), false),
+                Err(crate::secrets::UseError::Fill(err)) => err,
+            }
+        }
+        TabMethod::FillCard => {
+            let refused_before_send: Mutex<Option<(Value, bool)>> = Mutex::new(None);
+            let outcome = secrets
+                .use_card(fill_target, |card| {
+                    let refused_slot = &refused_before_send;
+                    async move {
+                        let (
+                            Some(number),
+                            Some(expiry_month),
+                            Some(expiry_year),
+                            Some(cvc),
+                            Some(name),
+                        ) = (
+                            ScreenRelaySecretValue::new(card.number),
+                            ScreenRelaySecretValue::new(card.expiry_month),
+                            ScreenRelaySecretValue::new(card.expiry_year),
+                            ScreenRelaySecretValue::new(card.cvc),
+                            ScreenRelaySecretValue::new(card.name),
+                        )
+                        else {
+                            *refused_slot.lock().unwrap() = Some((
+                                refused(
+                                    "credential_unavailable",
+                                    "Stored card details could not be sent to the browser; nothing was sent.",
+                                    "Ask the person for the card details again with goat_handoff_create.",
+                                ),
+                                false,
+                            ));
+                            return Ok(crate::secrets::LoginDelivery::None);
+                        };
+                        let req = ScreenTabRequest::FillCard {
+                            tab_ref,
+                            target,
+                            origin: origin_url,
+                            number,
+                            expiry_month,
+                            expiry_year,
+                            cvc,
+                            name,
+                        };
+                        match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
+                            Ok(ok) => Ok(parse_delivery(&ok.value)),
+                            Err((err_body, false)) => {
+                                *refused_slot.lock().unwrap() = Some((err_body, false));
+                                Ok(crate::secrets::LoginDelivery::None)
+                            }
+                            Err(err) => Err(err),
+                        }
+                    }
+                })
+                .await;
+            if let Some(err) = refused_before_send.into_inner().unwrap() {
+                return err;
+            }
+            match outcome {
+                Ok(delivery) => (json!({"result": {"v": delivery_receipt(delivery)}}), true),
+                Err(crate::secrets::UseError::Secret(err)) => (map_secret_error(&err), false),
+                Err(crate::secrets::UseError::Fill(err)) => err,
+            }
+        }
+        TabMethod::FillOneTimeCode => {
+            let refused_before_send: Mutex<Option<(Value, bool)>> = Mutex::new(None);
+            let outcome = secrets
+                .use_one_time_code(fill_target, |setup| {
+                    let refused_slot = &refused_before_send;
+                    async move {
+                        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+                        let Some(code) =
+                            crate::secrets::authenticator::generate_code(&setup, now_ms)
+                                .and_then(ScreenRelaySecretValue::new)
+                        else {
+                            *refused_slot.lock().unwrap() = Some((
+                                refused(
+                                    "credential_unavailable",
+                                    "Could not generate a one-time code; nothing was sent.",
+                                    "Ask the person for a one-time code with goat_handoff_create.",
+                                ),
+                                false,
+                            ));
+                            return Ok(crate::secrets::LoginDelivery::None);
+                        };
+                        let req = ScreenTabRequest::FillSecret {
+                            tab_ref,
+                            target,
+                            origin: origin_url,
+                            kind: ScreenTabSecretFillKind::OneTimeCode,
+                            value: code,
+                        };
+                        match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
+                            Ok(ok) => Ok(parse_delivery(&ok.value)),
+                            Err((err_body, false)) => {
+                                *refused_slot.lock().unwrap() = Some((err_body, false));
+                                Ok(crate::secrets::LoginDelivery::None)
+                            }
+                            Err(err) => Err(err),
+                        }
+                    }
+                })
+                .await;
+            if let Some(err) = refused_before_send.into_inner().unwrap() {
+                return err;
+            }
+            match outcome {
+                Ok(delivery) => (json!({"result": {"v": delivery_receipt(delivery)}}), true),
+                Err(crate::secrets::UseError::Secret(err)) => (map_secret_error(&err), false),
+                Err(crate::secrets::UseError::Fill(err)) => err,
+            }
+        }
+        _ => unreachable!("handle_secret_fill only handles fill methods"),
+    }
+}

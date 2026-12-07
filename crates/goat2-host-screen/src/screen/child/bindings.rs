@@ -1,0 +1,250 @@
+//! The per-cell call budget and the target-ref bindings (apps, phones, tabs) minted during a turn.
+
+use super::*;
+
+/// Maximum screen calls admitted per screen cell while keeping atomic batch caps (16) and cell
+/// wall-clock deadlines intact so multi-step browser E2E flows complete in one cell.
+pub(super) const SCREEN_CALLS_PER_CELL_MAX: u32 = 64;
+
+pub(super) struct CallBudget {
+    pub(super) used: u32,
+    pub(super) max: u32,
+}
+
+impl Default for CallBudget {
+    fn default() -> Self {
+        Self::new(SCREEN_CALLS_PER_CELL_MAX)
+    }
+}
+
+impl CallBudget {
+    pub(super) fn new(max: u32) -> Self {
+        Self { used: 0, max }
+    }
+
+    pub(super) fn admit(&mut self) -> bool {
+        if self.used >= self.max {
+            return false;
+        }
+        self.used += 1;
+        true
+    }
+}
+
+#[derive(Default)]
+pub(in crate::screen) struct Bindings {
+    pub(in crate::screen) turn: String,
+    pub(super) refs: std::collections::HashMap<String, StoredRef>,
+    /// Phone targetRefs minted this turn ([crate::screen::phone_port]).
+    pub(super) phones: std::collections::HashMap<String, StoredPhoneRef>,
+    /// Tab targetRefs minted this turn ([crate::screen::tabs]).
+    pub(in crate::screen) tabs: std::collections::HashMap<String, crate::screen::tabs::StoredTab>,
+    /// Maps minted tab targetRef id -> desktop tabId for `ScreenTargetLabel.tab_id` attribution.
+    pub(super) tab_ids: std::collections::HashMap<String, String>,
+    /// Cursor targets touched in the active turn for cell settlement and run cancellation cleanup.
+    pub(in crate::screen) cursor_targets: Vec<crate::cursor::ScreenTargetRef>,
+}
+
+/// A host-minted phone targetRef. Kept separate from app and tab bindings so all three surfaces
+/// coexist cleanly inside one cell without target-id collisions.
+pub(super) struct StoredPhoneRef {
+    pub(super) minted: Value,
+    pub(super) binding: crate::screen::phone_port::PhoneBinding,
+    pub(super) highest_generation: u64,
+}
+
+/// A host-minted app targetRef. The host is the only validator: a cell ref is accepted when
+/// every field except generation equals the minted ref and its generation lies between the
+/// minted one and the highest generation an engine reply carried for this id (owner ruling;
+/// whether an older generation is still valid is the engine's call).
+pub(super) struct StoredRef {
+    pub(super) minted: Value,
+    pub(super) binding: crate::screen::app_port::AppBinding,
+    pub(super) highest_generation: u64,
+}
+
+pub(super) fn generation(reference: &Value) -> Option<u64> {
+    reference.get("generation")?.as_u64()
+}
+
+pub(super) fn without_generation(reference: &Value) -> Option<serde_json::Map<String, Value>> {
+    let mut object = reference.as_object()?.clone();
+    object.remove("generation");
+    Some(object)
+}
+
+impl Bindings {
+    pub(in crate::screen) fn record_cursor_target(
+        &mut self,
+        target: crate::cursor::ScreenTargetRef,
+    ) {
+        if let Some(existing) = self.cursor_targets.iter_mut().find(|entry| {
+            entry.thread_id == target.thread_id
+                && entry.environment_id == target.environment_id
+                && entry.run_id == target.run_id
+                && entry.turn_id == target.turn_id
+                && entry.id == target.id
+                && entry.kind == target.kind
+        }) {
+            if target.generation > existing.generation {
+                existing.generation = target.generation;
+            }
+            return;
+        }
+        self.cursor_targets.push(target);
+    }
+
+    pub(super) fn mint(
+        &mut self,
+        id: String,
+        minted: Value,
+        binding: crate::screen::app_port::AppBinding,
+    ) {
+        let highest_generation = generation(&minted).unwrap_or(1);
+        self.refs.insert(
+            id,
+            StoredRef {
+                minted,
+                binding,
+                highest_generation,
+            },
+        );
+    }
+
+    pub(super) fn resolve(
+        &self,
+        turn: &str,
+        target: Option<&Value>,
+        argument: Option<&Value>,
+    ) -> Option<crate::screen::app_port::AppBinding> {
+        let reference = target?;
+        if self.turn != turn || argument != Some(reference) {
+            return None;
+        }
+        let id = reference.get("id")?.as_str()?;
+        let stored = self.refs.get(id)?;
+        let wanted = generation(reference)?;
+        let minted = generation(&stored.minted)?;
+        (without_generation(reference)? == without_generation(&stored.minted)?
+            && (minted..=stored.highest_generation).contains(&wanted))
+        .then_some(stored.binding)
+    }
+
+    /// Record a higher generation an engine reply carried for the ref the host accepted for
+    /// that same call (v1 bumps it when observe follows a sheet). Only that ref can be raised:
+    /// a reply to a call on target A never raises target B, and a targetless call raises
+    /// nothing. Looks at a targetRef at the top level of the reply value and under
+    /// value.observation.
+    pub(super) fn learn(&mut self, accepted: Option<&Value>, value: &Value) {
+        let Some(accepted_id) = accepted
+            .and_then(|reference| reference.get("id"))
+            .and_then(Value::as_str)
+        else {
+            return;
+        };
+        for reference in [
+            value.get("targetRef"),
+            value.get("observation").and_then(|o| o.get("targetRef")),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let (Some(id), Some(seen), Some(shape)) = (
+                reference.get("id").and_then(Value::as_str),
+                generation(reference),
+                without_generation(reference),
+            ) else {
+                continue;
+            };
+            if id != accepted_id {
+                continue;
+            }
+            if let Some(stored) = self.refs.get_mut(id)
+                && without_generation(&stored.minted).as_ref() == Some(&shape)
+                && seen > stored.highest_generation
+            {
+                stored.highest_generation = seen;
+            }
+        }
+    }
+
+    pub(super) fn mint_phone(
+        &mut self,
+        id: String,
+        minted: Value,
+        binding: crate::screen::phone_port::PhoneBinding,
+    ) {
+        let highest_generation = generation(&minted).unwrap_or(1);
+        self.phones.insert(
+            id,
+            StoredPhoneRef {
+                minted,
+                binding,
+                highest_generation,
+            },
+        );
+    }
+
+    pub(super) fn resolve_phone(
+        &self,
+        turn: &str,
+        target: Option<&Value>,
+        argument: Option<&Value>,
+    ) -> Option<crate::screen::phone_port::PhoneBinding> {
+        let reference = target?;
+        if self.turn != turn || argument != Some(reference) {
+            return None;
+        }
+        let id = reference.get("id")?.as_str()?;
+        let stored = self.phones.get(id)?;
+        let wanted = generation(reference)?;
+        let minted = generation(&stored.minted)?;
+        (without_generation(reference)? == without_generation(&stored.minted)?
+            && (minted..=stored.highest_generation).contains(&wanted))
+        .then(|| stored.binding.clone())
+    }
+
+    pub(super) fn update_phone_epoch(
+        &mut self,
+        accepted: Option<&Value>,
+        control_epoch: Option<u64>,
+    ) {
+        let Some(accepted_id) = accepted
+            .and_then(|reference| reference.get("id"))
+            .and_then(Value::as_str)
+        else {
+            return;
+        };
+        if let Some(stored) = self.phones.get_mut(accepted_id) {
+            stored.binding.control_epoch = control_epoch;
+        }
+    }
+
+    pub(super) fn learn_phone(&mut self, accepted: Option<&Value>, value: &Value) {
+        let Some(accepted_id) = accepted
+            .and_then(|reference| reference.get("id"))
+            .and_then(Value::as_str)
+        else {
+            return;
+        };
+        let Some(reference) = value.get("targetRef") else {
+            return;
+        };
+        let (Some(id), Some(seen), Some(shape)) = (
+            reference.get("id").and_then(Value::as_str),
+            generation(reference),
+            without_generation(reference),
+        ) else {
+            return;
+        };
+        if id != accepted_id {
+            return;
+        }
+        if let Some(stored) = self.phones.get_mut(id)
+            && without_generation(&stored.minted).as_ref() == Some(&shape)
+            && seen > stored.highest_generation
+        {
+            stored.highest_generation = seen;
+        }
+    }
+}

@@ -21,11 +21,7 @@ import {
   createElectronUpdaterAdapter,
   type ElectronUpdaterAdapter,
 } from "./ElectronUpdaterAdapter.ts";
-import {
-  applyVerifiedUpdateInPlace,
-  createNodeInPlaceUpdateDeps,
-  type InPlaceUpdateDeps,
-} from "./applyVerifiedUpdate.ts";
+import type { InPlaceUpdateDeps } from "./applyVerifiedUpdate.ts";
 import {
   createFileUpdateStorage,
   readSavedChannelSync,
@@ -496,7 +492,6 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     ? (trimNonEmpty(env["GOAT2_UPDATE_FEED_URL"]) ?? null)
     : (trimNonEmpty(options.packagedFeedBaseUrl ?? undefined) ?? null);
 
-  const inPlaceUpdateDeps = options.inPlaceUpdateDeps ?? createNodeInPlaceUpdateDeps();
   let quittingForUpdate = false;
   let installingOnQuit = false;
 
@@ -544,6 +539,9 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       try {
         // macOS .dmg/.zip and Linux AppImage/tarball replace the running app in place: everything is staged and
         // checked before quitting, and a detached helper swaps and relaunches after this process exits.
+        // The installer loads only here, when a verified update installs, so app startup does not load it; a failed
+        // load fails this install like any other install error.
+        const { applyVerifiedUpdateInPlace, createNodeInPlaceUpdateDeps } = await import("./applyVerifiedUpdate.ts");
         const applied = await applyVerifiedUpdateInPlace(
           {
             platform,
@@ -558,7 +556,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
             env,
             ...(automatic ? { relaunchInBackground: true, beforeHandoff: personAway } : {}),
           },
-          inPlaceUpdateDeps,
+          options.inPlaceUpdateDeps ?? createNodeInPlaceUpdateDeps(),
         );
         if (applied.kind === "deferred") {
           return deferred();

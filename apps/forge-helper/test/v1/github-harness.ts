@@ -50,7 +50,7 @@ export function harness(answer: (request: Incoming) => Reply, missingGh = false)
     if ("wait" in reply) return Effect.promise(() => reply.wait).pipe(Effect.map(() => HttpClientResponse.fromWeb(request, new Response(reply.status === 304 ? null : JSON.stringify(reply.body ?? {}), {
       status: reply.status ?? 200, headers: { "content-type": "application/json", ...reply.headers },
     }))));
-    return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(reply.status === 304 ? null : JSON.stringify(reply.body ?? {}), {
+    return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(reply.status === 304 || reply.status === 204 ? null : JSON.stringify(reply.body ?? {}), {
       status: reply.status ?? 200, headers: { "content-type": "application/json", ...reply.headers },
     })));
   });

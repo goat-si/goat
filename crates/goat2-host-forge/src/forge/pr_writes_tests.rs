@@ -214,6 +214,7 @@ fn change_base_update_is_accepted_and_bounded() {
 }
 
 struct CancelBackend {
+    action: &'static str,
     allowed: bool,
     writes: AtomicUsize,
 }
@@ -254,12 +255,9 @@ impl ScopedForgeBackend for CancelBackend {
         _: DispatchFence,
     ) -> Result<BoxFuture<'static, Result<Value, ForgeBackendError>>, ForgeBackendError> {
         if method == "pr.capabilities" {
-            let actions = if self.allowed {
-                vec!["cancel-workflow-run"]
-            } else {
-                vec![]
-            };
-            return Ok(async move { Ok(json!({"capabilities":{"diff":true,"comment":false,"actions":["cancel-workflow-run"],"mergeMethods":[],"search":false,"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}},"viewerPermissions":{"actions":actions,"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false}})) }.boxed());
+            let action = self.action;
+            let actions = if self.allowed { vec![action] } else { vec![] };
+            return Ok(async move { Ok(json!({"capabilities":{"diff":true,"comment":false,"actions":[action],"mergeMethods":[],"search":false,"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}},"viewerPermissions":{"actions":actions,"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false}})) }.boxed());
         }
         self.writes.fetch_add(1, Ordering::SeqCst);
         Ok(async { Ok(json!({})) }.boxed())
@@ -271,6 +269,7 @@ async fn cancel_run_handler_refreshes_permissions_and_checks_head() {
     for allowed in [false, true] {
         let dir = scratch();
         let backend = Arc::new(CancelBackend {
+            action: "cancel-workflow-run",
             allowed,
             writes: AtomicUsize::new(0),
         });
@@ -313,6 +312,61 @@ async fn cancel_run_handler_refreshes_permissions_and_checks_head() {
                 abs("repo"),
                 pr,
                 json!({"action":"cancel-workflow-run","headSha":"abcdef123","runId":1}),
+            )
+            .await;
+        assert_eq!(result.is_ok(), allowed);
+        assert_eq!(backend.writes.load(Ordering::SeqCst), usize::from(allowed));
+    }
+}
+
+#[tokio::test]
+async fn dispatch_workflow_handler_refreshes_permissions_and_checks_head() {
+    for allowed in [false, true] {
+        let dir = scratch();
+        let backend = Arc::new(CancelBackend {
+            action: "dispatch-workflow",
+            allowed,
+            writes: AtomicUsize::new(0),
+        });
+        let snapshot = CredentialSnapshot::external(
+            CredentialMetadata {
+                provider: "github".into(),
+                origin: "https://example.test".into(),
+                account: Some("fixture".into()),
+                secret_kind: None,
+            },
+            SecretValue::new("fixture-secret"),
+        )
+        .unwrap();
+        let host = super::super::ForgeHost::open(
+            dir.path().into(),
+            Some(super::super::ForgeHostConfig {
+                service: Some(ForgeService::with_credentials(backend.clone())),
+                credential_source: Some(Arc::new(Source(snapshot))),
+                ..Default::default()
+            }),
+            None,
+        );
+        let pr = goat2_contracts::PullRequestRef {
+            host: "example.test".into(),
+            repository: "org/repo".into(),
+            number: 1.try_into().unwrap(),
+        };
+        assert!(
+            host.pull_request_run_action(
+                abs("repo"),
+                pr.clone(),
+                json!({"action":"dispatch-workflow","headSha":"wrong-head","workflowId":1,"workflowInputs":{}})
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(backend.writes.load(Ordering::SeqCst), 0);
+        let result = host
+            .pull_request_run_action(
+                abs("repo"),
+                pr,
+                json!({"action":"dispatch-workflow","headSha":"abcdef123","workflowId":1,"workflowInputs":{}}),
             )
             .await;
         assert_eq!(result.is_ok(), allowed);
@@ -624,6 +678,7 @@ impl ScopedForgeBackend for AllowedWrites {
                         runs: vec![],
                         jobs: vec![],
                         truncated: false,
+                        workflows: None,
                     },
                 ))
             }
@@ -1677,7 +1732,7 @@ async fn workflow_runs_travel_through_scoped_service() {
         number: 1.try_into().unwrap(),
     };
     let result = host
-        .pull_request_workflow_runs(abs("repo"), pr, Some(1))
+        .pull_request_workflow_runs(abs("repo"), pr, Some(1), false)
         .await
         .unwrap();
     assert!(result.runs.is_empty() && result.jobs.is_empty());
@@ -1708,5 +1763,28 @@ fn maintainer_update_requires_explicit_author_eligibility() {
             None
         )
         .is_ok()
+    );
+}
+
+#[test]
+fn dispatch_workflow_requires_head_workflow_and_writer_capability() {
+    let capability = json!({"diff":true,"comment":true,"actions":["dispatch-workflow"],"mergeMethods":[],"search":false,"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}});
+    let viewer = json!({"actions":[],"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false});
+    let caps = serde_json::from_value(capability).unwrap();
+    let mut viewer: PullRequestViewerPermissions = serde_json::from_value(viewer).unwrap();
+    let input = json!({"action":"dispatch-workflow","headSha":"abcdef123","workflowId":12,"workflowInputs":{"target":"prod"}});
+    assert!(validate_input("pr.run_action", &input).is_ok());
+    assert!(authorize("pr.run_action", &input, &caps, &viewer, None).is_err());
+    viewer.actions.push("dispatch-workflow".into());
+    assert!(authorize("pr.run_action", &input, &caps, &viewer, None).is_ok());
+    assert!(
+        authorize(
+            "pr.run_action",
+            &json!({"action":"dispatch-workflow","workflowId":12}),
+            &caps,
+            &viewer,
+            None
+        )
+        .is_err()
     );
 }

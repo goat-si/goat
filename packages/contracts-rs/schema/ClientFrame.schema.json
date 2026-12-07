@@ -2298,6 +2298,7 @@
             "revert",
             "approve-workflows",
             "cancel-workflow-run",
+            "dispatch-workflow",
             "dismiss-review",
             "rerun-all-checks",
             "enqueue-merge-queue",
@@ -2356,6 +2357,18 @@
         },
         "updateMethod": {
           "$ref": "#/$defs/PullRequestUpdateMethod"
+        },
+        "workflowId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "workflowInputs": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
         }
       },
       "required": [
@@ -9179,7 +9192,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "GitHub App device sign-in on this host (forge lane L2): `status`, or `start` / `cancel` /\n`signOut` for one allowed `host`. Answer: `command_result` with `forgeGithubApp`. Local\nmachine only: never forwarded to peers or remote panels, refused on the phone router.",
+      "description": "GitHub App device sign-in on this host (forge lane L2): `status`, or `start` / `cancel` /\n`signOut` for one allowed `host`. Answer: `command_result` with `forgeGithubApp`. With `machine`\n(only when `host_status.remoteSourceControl`) it runs on that Pen-linked machine, which keeps\nthe token; only the user code and verification URL GitHub shows a person come back. Refused\non the phone router.",
       "properties": {
         "action": {
           "$ref": "#/$defs/ForgeGithubAppAction"
@@ -9193,6 +9206,10 @@
           "maxLength": 253,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Sign in on another Pen-linked machine (Settings > Source Control for that machine)."
         },
         "reqId": {
           "maxLength": 256,
@@ -14843,6 +14860,9 @@
           "minLength": 1,
           "pattern": "\\S",
           "type": "string"
+        },
+        "includeWorkflows": {
+          "type": "boolean"
         },
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef"

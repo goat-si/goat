@@ -95,9 +95,17 @@ impl ForgeHost {
         cwd: PathBuf,
         reference: goat2_contracts::PullRequestRef,
         run_id: Option<u64>,
+        include_workflows: bool,
     ) -> Result<goat2_contracts::PullRequestWorkflowRuns, ForgeHostError> {
         match self
-            .pr_read(cwd, reference, PrReadParams::WorkflowRuns { run_id })
+            .pr_read(
+                cwd,
+                reference,
+                PrReadParams::WorkflowRuns {
+                    run_id,
+                    include_workflows,
+                },
+            )
             .await?
         {
             ForgeRead::WorkflowRuns(value) => Ok(value),
