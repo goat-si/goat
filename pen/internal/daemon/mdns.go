@@ -466,8 +466,11 @@ func (d *Daemon) refreshMDNS() {
 	}
 }
 
-// startMDNSOnce starts mDNS unless it runs already.
+// startMDNSOnce starts mDNS unless it runs already. Never on Windows (rule 3, docs/design/pen-lan-off.md).
 func (d *Daemon) startMDNSOnce(ctx context.Context) {
+	if goos == "windows" {
+		return
+	}
 	d.mdnsMu.Lock()
 	running := d.mdns != nil
 	d.mdnsMu.Unlock()
@@ -481,7 +484,7 @@ func (d *Daemon) startMDNSOnce(ctx context.Context) {
 func (d *Daemon) startupMDNS(ctx context.Context) {
 	d.direct.op.Lock()
 	defer d.direct.op.Unlock()
-	if d.directControlled() && d.DirectAddr() == "" {
+	if d.directControlled() && d.DirectAddr() == "" || goos == "windows" {
 		return
 	}
 	d.startMDNSOnce(ctx)

@@ -179,16 +179,17 @@ func DefaultDirectPort() int {
 	return 47021
 }
 
-// directListen reads GOAT2_PEN_DIRECT: unset, blank, "lan" or "on" listens on every interface at DefaultDirectPort and
-// admits peers from private networks only (privateOnly); "off", "none", "false" or "0" runs no listener; any other
-// value is the address to listen on, admitting any peer (as before the default existed). The host's switch for
-// connections on this network sets "lan" or "off" and changes it live with op direct.set (docs/design/pen-lan-off.md).
+// directListen reads GOAT2_PEN_DIRECT: "lan" or "on" listens on every interface at DefaultDirectPort and admits peers
+// from private networks only (privateOnly); unset, blank, "off", "none", "false" or "0" runs no listener (owner
+// decision 2026-12-07: connections on this network stay off until the person turns them on; docs/design/pen-lan-off.md);
+// any other value is the address to listen on, admitting any peer. The host's switch sets "lan" or "off" and changes it
+// live with op direct.set. On Windows the daemon never listens beyond loopback (relay only).
 func directListen(v string) (addr string, privateOnly bool) {
 	v = strings.TrimSpace(v)
 	switch strings.ToLower(v) {
-	case "", "lan", "on":
+	case "lan", "on":
 		return fmt.Sprintf(":%d", DefaultDirectPort()), true
-	case "off", "none", "false", "0":
+	case "", "off", "none", "false", "0":
 		return "", false
 	}
 	return v, false
