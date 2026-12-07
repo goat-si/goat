@@ -417,6 +417,22 @@ jobs:
             echo "promoted_nightly_tag=$promoted_nightly_tag"
           } >> "$GITHUB_OUTPUT"
 
+      # R4-PQ-1: stable hosts refuse any update without the ML-DSA-65 SHA256SUMS signature, which is made only when the
+      # release commit carries the ML-DSA-65 public key its binaries compile in. Stop here, before any build.
+      - name: Stable needs the ML-DSA-65 release key
+        if: steps.resolve.outputs.channel == 'stable' && steps.resolve.outputs.dry_run == 'false'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          key_path=crates/goat2-host-service/src/update/release-mldsa65-public-key.pem
+          if ! gh api "repos/${GITHUB_REPOSITORY}/contents/${key_path}?ref=${SHA}" --silent; then
+            echo "::error::Stable releases need the ML-DSA-65 release key: commit ${key_path} (see docs/RELEASE.md) and set GOAT2_RELEASE_MLDSA65_PRIVATE_KEY in the goat2-release-assemble environment."
+            exit 1
+          fi
+
   desktop_mac:
     name: Desktop macOS arm64
     needs: [prepare]
@@ -1474,6 +1490,7 @@ jobs:
         shell: bash
         env:
           GOAT2_RELEASE_ED25519_PRIVATE_KEY: ${{ secrets.GOAT2_RELEASE_ED25519_PRIVATE_KEY }}
+          GOAT2_RELEASE_MLDSA65_PRIVATE_KEY: ${{ secrets.GOAT2_RELEASE_MLDSA65_PRIVATE_KEY }}
           GOAT2_RELEASE_PUBLIC_KEY: ${{ vars.GOAT2_RELEASE_PUBLIC_KEY }}
         run: |
           set -euo pipefail
@@ -1506,6 +1523,15 @@ jobs:
             assemble_args+=(--public-key-file "$pub_key_file" --require-feed-signature)
           elif [ -n "$pub_key_file" ]; then
             assemble_args+=(--public-key-file "$pub_key_file")
+          fi
+          # ML-DSA-65 (R4-PQ-1): sign SHA256SUMS exactly when this commit's binaries carry the public key. The assembler
+          # refuses a committed key without the secret (or with another key's secret) and a stable release without the key.
+          # A secret set before the key is committed is ignored, so setting it first never breaks a nightly.
+          mldsa_pub=crates/goat2-host-service/src/update/release-mldsa65-public-key.pem
+          if [ -f "$mldsa_pub" ]; then
+            assemble_args+=(--mldsa65-public-key-file "$mldsa_pub")
+          else
+            unset GOAT2_RELEASE_MLDSA65_PRIVATE_KEY
           fi
           node "${assemble_args[@]}"
 

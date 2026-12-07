@@ -15,6 +15,10 @@ export type ReleaseChannel = "nightly" | "stable";
 export type FeedChannel = "nightly" | "latest";
 export type PublishOutcome = "published" | "already-published" | "dry-run";
 
+// The ML-DSA-65 SHA256SUMS signature (R4-PQ-1), equal to mldsa65.ts's constants.
+export const SHA256SUMS_MLDSA65_SIG_FILE = "SHA256SUMS.mldsa65.sig";
+export const MAX_MLDSA65_SIG_FILE_BYTES = 8 * 1024;
+
 export interface LocalReleaseAsset {
   readonly name: string;
   readonly size: number;
@@ -322,6 +326,7 @@ export function readAndVerifyLocalReleaseAssets(input: {
   readonly channel: ReleaseChannel;
   readonly sha: string;
   readonly requireSha256SumsSig?: boolean;
+  readonly requireMldsa65Sig?: boolean;
 }): readonly LocalReleaseAsset[] {
   const sumsPath = NodePath.join(input.dir, "SHA256SUMS");
   if (!NodeFS.existsSync(sumsPath)) {
@@ -339,6 +344,7 @@ export function readAndVerifyLocalReleaseAssets(input: {
       name === undefined ||
       name === "SHA256SUMS" ||
       name === "SHA256SUMS.sig" ||
+      name === SHA256SUMS_MLDSA65_SIG_FILE ||
       name === "." ||
       name === ".." ||
       /[/\\\r\n]/.test(name) ||
@@ -362,7 +368,7 @@ export function readAndVerifyLocalReleaseAssets(input: {
     if (!entry.isFile()) {
       throw new PublishReleaseError(`Release directory contains non-file entry: ${entry.name}.`);
     }
-    if (entry.name !== "SHA256SUMS" && entry.name !== "SHA256SUMS.sig" && !checksums.has(entry.name)) {
+    if (!["SHA256SUMS", "SHA256SUMS.sig", SHA256SUMS_MLDSA65_SIG_FILE].includes(entry.name) && !checksums.has(entry.name)) {
       throw new PublishReleaseError(
         `Release directory contains unexpected file outside SHA256SUMS: ${entry.name}.`,
       );
@@ -385,6 +391,17 @@ export function readAndVerifyLocalReleaseAssets(input: {
     sigBytes = NodeFS.readFileSync(sigPath);
   }
 
+  // ML-DSA-65 SHA256SUMS signature (R4-PQ-1): published beside SHA256SUMS.sig, never listed in SHA256SUMS.
+  const mldsaSigPath = NodePath.join(input.dir, SHA256SUMS_MLDSA65_SIG_FILE);
+  const mldsaStat = NodeFS.existsSync(mldsaSigPath) ? NodeFS.lstatSync(mldsaSigPath) : undefined;
+  if (input.requireMldsa65Sig && mldsaStat === undefined) {
+    throw new PublishReleaseError(`Missing required ${SHA256SUMS_MLDSA65_SIG_FILE} in ${input.dir}.`);
+  }
+  if (mldsaStat && (!mldsaStat.isFile() || mldsaStat.isSymbolicLink() || mldsaStat.size === 0 || mldsaStat.size > MAX_MLDSA65_SIG_FILE_BYTES)) {
+    throw new PublishReleaseError(`Invalid ${SHA256SUMS_MLDSA65_SIG_FILE} (expected non-empty regular file <= ${MAX_MLDSA65_SIG_FILE_BYTES} bytes).`);
+  }
+  const mldsaSigBytes = mldsaStat ? NodeFS.readFileSync(mldsaSigPath) : undefined;
+
   const assets: LocalReleaseAsset[] = [];
   for (const [name, expectedSha] of checksums) {
     const filePath = NodePath.join(input.dir, name);
@@ -401,6 +418,9 @@ export function readAndVerifyLocalReleaseAssets(input: {
   assets.push({ name: "SHA256SUMS", size: sumsBytes.byteLength, sha256: sha256Hex(sumsBytes) });
   if (sigBytes !== undefined) {
     assets.push({ name: "SHA256SUMS.sig", size: sigBytes.byteLength, sha256: sha256Hex(sigBytes) });
+  }
+  if (mldsaSigBytes !== undefined) {
+    assets.push({ name: SHA256SUMS_MLDSA65_SIG_FILE, size: mldsaSigBytes.byteLength, sha256: sha256Hex(mldsaSigBytes) });
   }
   return assets;
 }
@@ -741,6 +761,28 @@ async function syncRepositoryFiles(
   }
 }
 
+/** Once a channel shipped an ML-DSA-65 signature it keeps shipping one: hosts that installed it refuse Ed25519 alone. */
+export async function refuseMldsa65Rollback(
+  client: GitHubReleasesClient,
+  releases: readonly GitHubRelease[],
+  channel: ReleaseChannel,
+  localByName: ReadonlyMap<string, LocalReleaseAsset>,
+): Promise<void> {
+  if (localByName.has(SHA256SUMS_MLDSA65_SIG_FILE)) return;
+  let newest: { readonly release: GitHubRelease; readonly version: string } | null = null;
+  for (const release of releases) {
+    if (release.draft) continue;
+    const version = extractChannelReleaseVersion(release, channel);
+    if (version === null) continue;
+    if (newest === null || compareSemverVersions(version, newest.version) > 0) newest = { release, version };
+  }
+  if (newest !== null && (await client.listAssets(newest.release.id)).some((a) => a.name === SHA256SUMS_MLDSA65_SIG_FILE)) {
+    throw new PublishReleaseError(
+      `Refusing to publish without ${SHA256SUMS_MLDSA65_SIG_FILE}: the previous ${channel} release ${newest.release.tag_name} has one, and hosts that installed it require it.`,
+    );
+  }
+}
+
 export async function publishRelease(input: {
   readonly options: PublishCliOptions;
   readonly client?: GitHubReleasesClient;
@@ -755,6 +797,8 @@ export async function publishRelease(input: {
     channel: options.channel,
     sha: options.sha,
     requireSha256SumsSig: !options.dryRun,
+    // Stable hosts refuse any release without it (crates/goat2-host-service/src/update/pq.rs).
+    requireMldsa65Sig: !options.dryRun && options.channel === "stable",
   });
 
   const notes = renderReleaseNotes({
@@ -803,6 +847,7 @@ export async function publishRelease(input: {
       `Refusing to publish superseded ${options.channel} version ${options.version}: newer release ${newerVersion} is already published`,
     );
   }
+  await refuseMldsa65Rollback(client, releases, options.channel, localByName);
 
   let draft = releases.find((release) => release.draft && release.tag_name === options.tag);
   if (!draft) {
