@@ -552,7 +552,13 @@ impl ArtifactStore {
         if !valid_scope(&config.host_id) {
             return Err(err(Code::InvalidRequest, "invalid host id"));
         }
-        let root = config.data_dir.join(ARTIFACTS_DIR);
+        // SQLite's no-follow open refuses a symlink anywhere in the path, and ordinary data dirs
+        // can sit below one (macOS /var -> /private/var, a symlinked home): resolve the data dir
+        // once. The store's own directories, database and sidecars stay under the no-symlink
+        // checks below.
+        let data_dir = std::fs::canonicalize(&config.data_dir)
+            .map_err(io_err("could not resolve the data dir"))?;
+        let root = data_dir.join(ARTIFACTS_DIR);
         // Durable store directories before anything can commit (design section 5, recovery).
         for dir in [
             root.clone(),
@@ -580,7 +586,7 @@ impl ArtifactStore {
         // Every directory entry on the store's path is durable before anything commits, also
         // when an earlier open created a directory and died before syncing it.
         for dir in [
-            config.data_dir.as_path(),
+            data_dir.as_path(),
             root.as_path(),
             blobs::blobs_dir(&root).as_path(),
         ] {

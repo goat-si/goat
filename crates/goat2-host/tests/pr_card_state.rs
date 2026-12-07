@@ -191,6 +191,7 @@ fn open_detail(number: u32, branch: &str, check_status: &str) -> ProtoDetail {
         _ => PullRequestChecksState::Passing,
     };
     ProtoDetail {
+        merge_queue_removal: None,
         summary: PullRequestSummary {
             host: "github.com".into(),
             repository: "owner/repo".into(),
