@@ -25,6 +25,9 @@ pub fn make_staging_private(dir: &Path) -> std::io::Result<()> {
     // call, read back before it counts: `icacls /inheritance:r /grant:r %USERDOMAIN%\%USERNAME%`
     // failed where that name does not map to a SID, and a failed grant after the inheritance was
     // removed could leave the folder with no entry at all (docs/design/windows-landmine-audit.md WA-4).
+    // Opening for the change needs WRITE_DAC and WRITE_OWNER on the folder; its creator has both in
+    // the data dir (the user's profile grants them full control). Files created inside inherit the one
+    // entry; their owner is the token's default owner (Administrators for an elevated token), as before.
     #[cfg(windows)]
     {
         use crate::owner_acl::{Kind, Pinned};
@@ -35,11 +38,13 @@ pub fn make_staging_private(dir: &Path) -> std::io::Result<()> {
 
 #[cfg(all(test, windows))]
 mod tests {
-    /// The staging folder ends owner-only whatever USERDOMAIN and USERNAME say. Run it on Windows as
-    /// is and with `USERDOMAIN=NO-SUCH-DOMAIN`: that name maps to no SID, and before WA-4 the icacls
-    /// grant failed there after the inheritance was removed (docs/design/windows-landmine-audit.md WA-4).
+    /// The staging folder ends owner-only whatever USERDOMAIN and USERNAME say, and what is created
+    /// inside has no writer but this user (an elevated token's default owner, Administrators, is
+    /// trusted). Run it on Windows as is and with `USERDOMAIN=NO-SUCH-DOMAIN`: that name maps to no
+    /// SID, and before WA-4 the icacls grant failed there (docs/design/windows-landmine-audit.md WA-4).
     #[test]
     fn staging_folder_is_owner_only() {
+        use crate::owner_acl::{Kind, Pinned};
         let dir = tempfile::tempdir().unwrap();
         let staging = dir.path().join("staging");
         std::fs::create_dir(&staging).unwrap();
@@ -47,6 +52,7 @@ mod tests {
         assert!(crate::owner_acl::is_owner_only(&staging).unwrap());
         let inside = staging.join("file");
         std::fs::write(&inside, b"x").unwrap();
-        assert!(crate::owner_acl::is_owner_only(&inside).unwrap());
+        let pinned = Pinned::open_readonly(&inside, Kind::File).unwrap();
+        assert_eq!(pinned.foreign_writer().unwrap(), None);
     }
 }
