@@ -23,20 +23,29 @@ read-only parity across engines and an additive `artifacts/1` socket capability;
 - Slices: 1 store (list/delete/origin, schema 2), 2 tools + parity, 3 prompt + skill, 4 socket (lane, 2026-12-07).
 - Delete is permanent and frees unshared blobs; held versions block it (lane; holds arrive in P2).
 - Origin persists in a schema-2 column; a local create keeps the P1-A request hash (lane).
-- Writes use router `idempotency: key` with a required `clientRequestId` plus the store ledger (lane).
+- Writes are `idempotency: domain`: the store's request ledger (create/update/delete) is the only key store, committed with the write; the router keeps no receipt (review r1 P1: router receipts could strand a key across a crash and replay past the switch).
+- `artifact.read` continues a cut line with `startByte` / `range.nextStartByte` and always advances one character (review r1 P1: a one-line artifact over 32 KB was unreadable).
 - Read framing uses a fresh per-read nonce in begin/end markers (lane).
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_artifacts_p1b_mcp` | ART-B | slice 1 store | open (2026-12-07) |
+| `goat2_artifacts_p1b_mcp` | ART-B | slice 1 store (#4225) | open (2026-12-07) |
+| `goat2_artifacts_p1b_tools` | ART-B | slice 2 tools, framing, promote, parity (stacked on slice 1) | open (2026-12-07) |
 
 ## Verification Proofs
 - slice 1: `cargo test -p goat2-host-store --lib artifacts` -> 46 passed (5 new) on the slice-1 tree.
 - slice 1: `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated` -> 6 passed.
 
+- slice 2: `cargo test -p goat2-host --test artifacts_mcp` -> 4 passed (switch off, round trip, promote boundary, hostile framing + Plan + Claude read-only); `cargo test -p goat2-host-mcp --lib -- registry_contract describe artifacts plan_mode` -> 37 passed; host-core `mcp::artifacts` unit -> 2 passed; clippy -D warnings on all touched crates clean.
+
 NOT RUN: macOS and Windows runs (post-merge), 50-run load proof (no new concurrency or crash path in
 slice 1: delete uses the existing writer transaction and GC).
+
+## Reviews
+- Round 1 (terra xhigh, task thr_582fc4b07722c74de9d854ede838c548) on `72855ed618`: REQUEST_CHANGES, P1 router-key stranding, P1 long-line paging, P2 switch bypass by router replay. All three fixed in the round-1 fix commit (domain idempotency + keyed delete, startByte paging, on->off test).
+
+- Round 2 (same reviewer, continueFrom): APPROVE `5e80e0643c` (#4225); REQUEST_CHANGES `a94f7f2e66` (#4233) with one new P1: `artifact.promote` admitted and read the file before its key lookup and hashed derived content, so a lost answer plus a changed or removed file could not replay. Per the two-round rule promote was split out of #4233 (which keeps only approved content) into slice 2b with a promote request ledger, reviewed fresh.
 
 ## Open Gaps
 1. Slices 2-4.
