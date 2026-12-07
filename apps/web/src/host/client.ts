@@ -519,6 +519,7 @@ export class HostClient {
     "pull_request_reply_thread",
     "pull_request_set_thread_resolution",
     "pull_request_set_reaction",
+    "pull_request_set_file_viewed",
     "pull_request_request_reviewers",
     "pull_request_set_labels",
     "pull_request_capabilities",
@@ -4736,6 +4737,10 @@ export class HostClient {
   pullRequestSetReaction(input: Omit<CommandBody<"pull_request_set_reaction">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "pull_request_set_reaction", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
+  pullRequestSetFileViewed(input: Omit<CommandBody<"pull_request_set_file_viewed">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_set_file_viewed", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
   }
 
   pullRequestRequestReviewers(input: Omit<CommandBody<"pull_request_request_reviewers">, "type">, clientRequestId = newId()): Promise<CommandResult> {

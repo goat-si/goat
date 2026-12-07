@@ -674,6 +674,8 @@ export type * from "./PullRequestDiffResult.ts";
 export type * from "./PullRequestDiffRevision.ts";
 export type * from "./PullRequestDiffSide.ts";
 export type * from "./PullRequestEditCapabilities.ts";
+export type * from "./PullRequestFileViewedInput.ts";
+export type * from "./PullRequestFileViewedWireInput.ts";
 export type * from "./PullRequestInvolvement.ts";
 export type * from "./PullRequestLabelCandidate.ts";
 export type * from "./PullRequestLabelCandidateList.ts";
