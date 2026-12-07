@@ -15,8 +15,9 @@ Keep log tail behavior; use API-base-only metadata reads with redirects disabled
 ## Verification proofs
 - Helper missing-output test failed before implementation; focused helper tests passed after implementation.
 - Browser fallback test failed before implementation and passed afterward; demo Playwright flow passed.
-- Generated contracts test, workspace typecheck, ratchets and format check passed during implementation.
-- NOT RUN: failing-first host test; independent terra xhigh review. Further Rust gates and final results are recorded in the handoff.
+- `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated`, `cargo test -p goat2-contracts`, `cargo test -p goat2-host-forge` (304 passed), `cargo clippy -p goat2-contracts -p goat2-host-forge -p goat2-host --all-targets -- -D warnings`, `pnpm -r typecheck`, `pnpm check:ratchets`, and `cargo fmt --check` passed on implementation `4bbe6f12d8`.
+- `cargo test -p goat2-host --test forge_wiring`: 62 passed, one timed out (`vcs_live_status_capability_subdir_edits_cli_git_and_auto_fetch_interval`); the new check-output WebSocket assertion passed. The failed case passed when rerun alone. The full suite remains red.
+- NOT RUN: failing-first host test; independent terra xhigh review.
 
 ## Open gaps
 Review token-bearing API transport, output limits, and the same-head admission on the final branch before landing.
