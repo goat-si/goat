@@ -551,3 +551,191 @@ async fn uds_sidecar_end_to_end_drives_devices_observe_act_control_estop_and_fai
 
     server_task.abort();
 }
+
+/// Fake daemon `observe`: honours `includeImage` like agent-iphone's uds.rs and returns a secure
+/// field carrying a typed value. `locked` / `secure` / `curtain` drive the receipt detail.
+#[cfg(unix)]
+async fn spawn_fake_observe_daemon(
+    sock_path: &Path,
+    locked: Option<bool>,
+    secure: bool,
+    curtain: bool,
+) -> tokio::task::JoinHandle<()> {
+    use base64::Engine as _;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let listener = UnixListener::bind(sock_path).unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                continue;
+            }
+            let req: Value = serde_json::from_str(&line).unwrap();
+            let include_image = req["params"]["includeImage"].as_bool().unwrap_or(false);
+            let mut detail = json!({
+                "method": "phone.observe",
+                "deviceId": "ios-obs-01",
+                "snapshotId": "snap_obs_0001",
+                "platform": "physical_ios",
+                "orientation": "portrait",
+                "foregroundBundle": "com.example.bank",
+                "locked": locked,
+                "secureScreenDetected": secure,
+                "privacyCurtainActive": curtain,
+                "elements": [
+                    {
+                        "elementRef": { "snapshotId": "snap_obs_0001", "refId": "@e1" },
+                        "role": "secure_text_field",
+                        "label": "Password",
+                        "value": "hunter2-typed-secret",
+                        "bounds": { "x": 10.0, "y": 10.0, "width": 100.0, "height": 40.0 },
+                        "enabled": true,
+                        "isSecure": true
+                    },
+                    {
+                        "elementRef": { "snapshotId": "snap_obs_0001", "refId": "@e2" },
+                        "role": "text_field",
+                        "label": "User",
+                        "value": "alice",
+                        "bounds": { "x": 10.0, "y": 60.0, "width": 100.0, "height": 40.0 },
+                        "enabled": true,
+                        "isSecure": false
+                    }
+                ],
+            });
+            if include_image {
+                detail["screenshotBase64"] =
+                    Value::String(base64::engine::general_purpose::STANDARD.encode(FAKE_PNG));
+            }
+            let receipt = CommandReceipt {
+                verdict: CommandVerdict::Confirmed,
+                effect: ActionEffect::Done,
+                snapshot_id: Some(SnapshotId::new("snap_obs_0001").unwrap()),
+                error_code: None,
+                nothing_sent: false,
+                detail,
+            };
+            let resp = json!({ "id": req["id"].clone(), "ok": true, "result": receipt });
+            let mut out = resp.to_string();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    })
+}
+
+const FAKE_PNG: &[u8] = b"\x89PNG\r\n\x1a\nfake-png-body";
+
+#[cfg(unix)]
+#[tokio::test]
+async fn observe_capture_requests_include_image_and_decodes_screenshot_when_unlocked() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("obs.sock");
+    let server = spawn_fake_observe_daemon(&sock, Some(false), false, false).await;
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock);
+
+    let cap = adapter
+        .physical_ios_driver()
+        .observe_capture("ios-obs-01", true)
+        .await
+        .unwrap();
+    assert_eq!(cap.screenshot_png.as_deref(), Some(FAKE_PNG));
+    assert_eq!(cap.lock_state, crate::LockStateReport::Unlocked);
+    let secure = cap
+        .observation
+        .elements
+        .iter()
+        .find(|e| e.is_secure)
+        .unwrap();
+    assert_eq!(secure.value, None, "secure field value must be redacted");
+    let plain = cap
+        .observation
+        .elements
+        .iter()
+        .find(|e| !e.is_secure)
+        .unwrap();
+    assert_eq!(plain.value.as_deref(), Some("alice"));
+
+    // Without include_screenshot no image is requested or returned.
+    let no_img = adapter
+        .physical_ios_driver()
+        .observe_capture("ios-obs-01", false)
+        .await
+        .unwrap();
+    assert_eq!(no_img.screenshot_png, None);
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn observe_capture_withholds_screenshot_on_locked_unknown_secure_or_curtained_screen() {
+    for (label, locked, secure, curtain) in [
+        ("locked", Some(true), false, false),
+        ("unknown lock", None, false, false),
+        ("secure screen", Some(false), true, false),
+        ("privacy curtain", Some(false), false, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("obs.sock");
+        let server = spawn_fake_observe_daemon(&sock, locked, secure, curtain).await;
+        let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock);
+        let cap = adapter
+            .physical_ios_driver()
+            .observe_capture("ios-obs-01", true)
+            .await
+            .unwrap();
+        assert_eq!(
+            cap.screenshot_png, None,
+            "{label}: screenshot must be withheld"
+        );
+        server.abort();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn adapter_observe_redacts_secure_element_values_from_sidecar_detail() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("obs.sock");
+    let server = spawn_fake_observe_daemon(&sock, Some(false), false, false).await;
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock);
+
+    let receipt = adapter.observe(CommandTarget::new("ios-obs-01")).await;
+    assert_eq!(receipt.verdict, CommandVerdict::Confirmed);
+    let elements = receipt.detail["elements"].as_array().unwrap();
+    assert_eq!(
+        elements[0]["value"],
+        Value::Null,
+        "secure value must be cleared"
+    );
+    assert_eq!(elements[1]["value"], json!("alice"));
+    assert!(
+        !receipt.detail.to_string().contains("hunter2-typed-secret"),
+        "typed secret must not survive anywhere in the receipt"
+    );
+    server.abort();
+}
+
+#[test]
+fn redact_secure_element_values_clears_only_secure_values_and_drops_malformed_elements() {
+    let mut detail = json!({
+        "elements": [
+            { "isSecure": true, "value": "pin-1234" },
+            { "is_secure": true, "value": "pin-5678" },
+            { "isSecure": false, "value": "visible" },
+            { "value": "no-flag" }
+        ]
+    });
+    crate::redact_secure_element_values(&mut detail);
+    assert_eq!(detail["elements"][0]["value"], Value::Null);
+    assert_eq!(detail["elements"][1]["value"], Value::Null);
+    assert_eq!(detail["elements"][2]["value"], json!("visible"));
+    assert_eq!(detail["elements"][3]["value"], json!("no-flag"));
+
+    let mut malformed = json!({ "elements": { "isSecure": true, "value": "leak" } });
+    crate::redact_secure_element_values(&mut malformed);
+    assert_eq!(malformed["elements"], json!([]));
+}

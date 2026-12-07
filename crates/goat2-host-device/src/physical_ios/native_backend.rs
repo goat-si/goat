@@ -1,6 +1,8 @@
 //! Pure-Rust physical iOS backend backed by [`goat2_phone::Goat2PhoneAdapter`].
 //!
-//! Opt-in via `--features native-rust-ios` AND `GOAT2_NATIVE_RUST_IOS=1`.
+//! Compiled by default (`native-rust-ios` feature); selected at runtime only with
+//! `GOAT2_NATIVE_RUST_IOS=1`. It stays opt-in until the pinned `agent-iphone` can start iOS
+//! live video (v0.1.0-alpha.1 only subscribes `/stream` viewers, it never starts the pump).
 //! Zero `idevice::*` wire types appear anywhere in this module.
 
 use std::collections::{HashMap, HashSet};
@@ -20,8 +22,8 @@ use serde_json::{Value, json};
 
 use super::native_backend_map::{
     CachedViewport, classify_descriptor, descriptor_to_info, edge_swipe_request,
-    elements_from_detail, foreground_from_detail, map_live_effect, map_phone_error,
-    map_receipt_error, orientation_from_detail, to_live_input_event,
+    elements_from_detail, foreground_from_detail, lock_known_unlocked, map_live_effect,
+    map_phone_error, map_receipt_error, orientation_from_detail, to_live_input_event,
 };
 use super::{
     DeviceClass, ForegroundState, InstalledAppInfo, ObserveOptions, ObserveResult, Orientation,
@@ -217,7 +219,7 @@ impl NativeRustIosBackend {
         #[cfg(test)]
         if let Some(hook) = self.lock_state().test_observe_capture.clone() {
             return Some(hook(dev_id))
-                .filter(|c| !c.secure_screen_detected && c.lock_state != LockStateReport::Locked)
+                .filter(|c| !c.secure_screen_detected && c.lock_state == LockStateReport::Unlocked)
                 .and_then(|c| c.screenshot_png);
         }
         if !self.direct_ios_driver {
@@ -229,7 +231,7 @@ impl NativeRustIosBackend {
             .await
             .ok()
             .filter(|c| {
-                !c.observation.secure_screen_detected && c.lock_state != LockStateReport::Locked
+                !c.observation.secure_screen_detected && c.lock_state == LockStateReport::Unlocked
             })
             .and_then(|c| c.screenshot_png)
     }
@@ -312,6 +314,11 @@ impl PhysicalIosBackend for NativeRustIosBackend {
             if cap.lock_state == LockStateReport::Locked || cap.observation.secure_screen_detected {
                 return Err(PhysicalIosError::DeviceLocked);
             }
+            if cap.lock_state != LockStateReport::Unlocked {
+                return Err(PhysicalIosError::UpstreamError(
+                    "lock state unknown; screenshot withheld".into(),
+                ));
+            }
             return cap
                 .screenshot_png
                 .ok_or_else(|| PhysicalIosError::UpstreamError("screenshot unavailable".into()));
@@ -362,6 +369,7 @@ impl PhysicalIosBackend for NativeRustIosBackend {
             .unwrap_or(false);
         let allow_image = options.include_image
             && !fg.locked
+            && lock_known_unlocked(&receipt.detail)
             && !self.adapter.privacy_curtain().is_active(&dev_id)
             && !secure_screen_detected;
         let image_png_base64 = if allow_image {
@@ -700,9 +708,15 @@ impl PhysicalIosBackend for NativeRustIosBackend {
     }
 
     async fn stream_ws_endpoint(&self, _udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError> {
-        Err(PhysicalIosError::SidecarUnavailable(
-            "native-rust-ios does not expose a Python sidecar stream endpoint".into(),
-        ))
+        Err(native_live_video_unavailable())
+    }
+
+    async fn stream_ws_endpoint_for_format(
+        &self,
+        _udid: &str,
+        _format: &'static str,
+    ) -> Result<SidecarWsEndpoint, PhysicalIosError> {
+        Err(native_live_video_unavailable())
     }
 
     async fn input_ws_endpoint(&self, _udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError> {
@@ -736,4 +750,14 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         }
         Ok(enabled)
     }
+}
+
+/// The pinned agent-iphone (v0.1.0-alpha.1) only subscribes `/stream` viewers to a frame channel
+/// and never starts the iOS DisplayService video pump, so a native stream would stay black.
+fn native_live_video_unavailable() -> PhysicalIosError {
+    PhysicalIosError::SidecarUnavailable(
+        "native-rust-ios: the pinned agent-iphone cannot start iOS live video yet; \
+         unset GOAT2_NATIVE_RUST_IOS to use the default sidecar"
+            .into(),
+    )
 }

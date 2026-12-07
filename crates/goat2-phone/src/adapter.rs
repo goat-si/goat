@@ -480,10 +480,13 @@ impl Goat2PhoneAdapter {
     }
 
     /// Captures a fresh observation with secure-screen scrubbing and Privacy Curtain enforcement.
+    ///
+    /// The values of `isSecure` elements are cleared on every path (sidecar and in-process), so
+    /// a typed password never reaches a caller through `detail.elements`.
     pub async fn observe(&self, target: impl Into<CommandTarget>) -> CommandReceipt {
         let target = target.into();
         let device_id = target.device_id.clone();
-        let receipt = if self.use_sidecar_for(&device_id).await {
+        let mut receipt = if self.use_sidecar_for(&device_id).await {
             match self.sidecar.observe(&target).await {
                 Ok(r) => r,
                 Err(err) => sidecar_error_receipt("phone.observe", &err, false),
@@ -491,6 +494,7 @@ impl Goat2PhoneAdapter {
         } else {
             self.engine.execute_one(target, PhoneCommand::Observe).await
         };
+        crate::protocol::redact_secure_element_values(&mut receipt.detail);
         if receipt.verdict == CommandVerdict::Confirmed {
             let guard = parse_cached_observation(&receipt);
             self.last_observed

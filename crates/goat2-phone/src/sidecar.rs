@@ -612,6 +612,10 @@ impl PhysicalIosSidecarHandle {
     }
 
     /// Requests an observation capture (including optional PNG screenshot) from the sidecar.
+    ///
+    /// The daemon reads `includeImage` and returns the PNG as `screenshotBase64` in the receipt
+    /// detail. Secure element values are always redacted, and the PNG is dropped (fail closed)
+    /// unless the screen is known unlocked, shows no secure screen and has no privacy curtain.
     pub async fn observe_capture(
         &self,
         device_id: &str,
@@ -623,27 +627,14 @@ impl PhysicalIosSidecarHandle {
                 "observe",
                 json!({
                     "deviceId": device_id,
+                    "includeImage": include_screenshot,
                     "includeScreenshot": include_screenshot,
                 }),
             )
             .await?;
         let receipt: CommandReceipt = serde_json::from_value(val)
             .map_err(|e| PhoneError::Transport(format!("invalid observe_capture response: {e}")))?;
-        let obs_val = receipt.detail.clone();
-        let locked = obs_val.get("locked").and_then(Value::as_bool);
-        let lock_state = match locked {
-            Some(true) => LockStateReport::Locked,
-            Some(false) => LockStateReport::Unlocked,
-            None => LockStateReport::Unknown,
-        };
-        let observation = serde_json::from_value::<Observation>(obs_val).map_err(|e| {
-            PhoneError::Transport(format!("observe_capture missing observation payload: {e}"))
-        })?;
-        Ok(ObserveCapture {
-            observation,
-            lock_state,
-            screenshot_png: None,
-        })
+        observe_capture_from_detail(receipt.detail, include_screenshot)
     }
 
     /// Best-effort keep-awake trigger (no-op unless sidecar is active).
@@ -653,6 +644,50 @@ impl PhysicalIosSidecarHandle {
     pub async fn stop_keep_awake(&self, _device_id: &str) -> Result<(), PhoneError> {
         Ok(())
     }
+}
+
+/// Builds an [`ObserveCapture`] from a daemon `observe` receipt detail (see
+/// [`PhysicalIosSidecarHandle::observe_capture`] for the fail-closed rules).
+pub(crate) fn observe_capture_from_detail(
+    mut detail: Value,
+    include_screenshot: bool,
+) -> Result<ObserveCapture, PhoneError> {
+    use base64::Engine as _;
+    let screenshot_b64 = detail
+        .as_object_mut()
+        .and_then(|obj| obj.remove("screenshotBase64"));
+    crate::protocol::redact_secure_element_values(&mut detail);
+    let lock_state = match detail.get("locked").and_then(Value::as_bool) {
+        Some(true) => LockStateReport::Locked,
+        Some(false) => LockStateReport::Unlocked,
+        None => LockStateReport::Unknown,
+    };
+    let curtain = detail
+        .get("privacyCurtainActive")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut observation = serde_json::from_value::<Observation>(detail).map_err(|e| {
+        PhoneError::Transport(format!("observe_capture missing observation payload: {e}"))
+    })?;
+    observation.redact_secure_values();
+    let screenshot_png = if include_screenshot
+        && lock_state == LockStateReport::Unlocked
+        && !observation.secure_screen_detected
+        && !curtain
+    {
+        screenshot_b64
+            .as_ref()
+            .and_then(Value::as_str)
+            .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64).ok())
+            .filter(|png| png.starts_with(b"\x89PNG\r\n\x1a\n"))
+    } else {
+        None
+    };
+    Ok(ObserveCapture {
+        observation,
+        lock_state,
+        screenshot_png,
+    })
 }
 
 fn target_params(target: &CommandTarget) -> Value {
