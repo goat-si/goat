@@ -915,8 +915,9 @@ pub mod spawn_log {
     use std::path::{Path, PathBuf};
     use std::sync::{LazyLock, Mutex};
 
-    static SPAWNS: LazyLock<Mutex<Vec<(PathBuf, &'static str, String)>>> =
-        LazyLock::new(Default::default);
+    /// One started git: its working folder, operation and subcommand.
+    type Spawn = (PathBuf, &'static str, String);
+    static SPAWNS: LazyLock<Mutex<Vec<Spawn>>> = LazyLock::new(Default::default);
 
     pub(super) fn record(operation: &'static str, cwd: &Path, args: &[String]) {
         let sub = args
