@@ -13503,6 +13503,11 @@ export const pull_request_list_result__full = {
   ],
   "repository": "goat-si/goat",
   "scopeId": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "serverFilteredFields": [
+    "review",
+    "checks",
+    "labels"
+  ],
   "truncated": false
 } satisfies PullRequestListResult;
 

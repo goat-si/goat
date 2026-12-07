@@ -64,6 +64,15 @@ pub struct PullRequestListResult {
     pub items: Vec<PullRequestSummary>,
     pub truncated: bool,
     pub continues: bool,
+    /// Advanced filters applied by the provider, so clients do not re-filter truncated summaries.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "server_filtered_fields"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<String>", length(min = 1, max = 3), extend("items" = {"enum":["review", "checks", "labels"]}, "uniqueItems" = true))]
+    pub server_filtered_fields: Option<Vec<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -72,6 +81,23 @@ pub struct PullRequestListResult {
     #[ts(optional)]
     #[schemars(with = "PullRequestListCursor")]
     pub next_cursor: Option<PullRequestListCursor>,
+}
+
+fn server_filtered_fields<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    let fields: Option<Vec<String>> = crate::serde_util::present_nonnull(d)?;
+    if fields.as_ref().is_some_and(|fields| {
+        let mut seen = std::collections::HashSet::new();
+        fields.is_empty()
+            || fields.len() > 3
+            || fields.iter().any(|field| {
+                !["review", "checks", "labels"].contains(&field.as_str()) || !seen.insert(field)
+            })
+    }) {
+        return Err(serde::de::Error::custom("invalid server filtered fields"));
+    }
+    Ok(fields)
 }
 
 /// Whose pull requests a cross-repository search returns (GitHub search qualifiers on the viewer login).

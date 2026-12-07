@@ -328,6 +328,20 @@
     "scopeId": {
       "type": "string"
     },
+    "serverFilteredFields": {
+      "description": "Advanced filters applied by the provider, so clients do not re-filter truncated summaries.",
+      "items": {
+        "enum": [
+          "review",
+          "checks",
+          "labels"
+        ]
+      },
+      "maxItems": 3,
+      "minItems": 1,
+      "type": "array",
+      "uniqueItems": true
+    },
     "truncated": {
       "type": "boolean"
     }

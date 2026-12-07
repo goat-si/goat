@@ -115,6 +115,16 @@ export function serverAdvancedListFilterArgs(filters: Pick<PullRequestScreenFilt
   };
 }
 
+/** Keep the values the provider actually applied with each result page. */
+export function serverFilterSnapshot(filters: PullRequestScreenFilters, fields: ReadonlyArray<string> | undefined): { review?: string; checks?: string; labels?: string[] } {
+  const requested = serverAdvancedListFilterArgs(filters, true);
+  return {
+    ...(fields?.includes("review") && requested.review !== undefined ? { review: requested.review } : {}),
+    ...(fields?.includes("checks") && requested.checks !== undefined ? { checks: requested.checks } : {}),
+    ...(fields?.includes("labels") && requested.labels !== undefined ? { labels: requested.labels } : {}),
+  };
+}
+
 export const DEFAULT_PULL_REQUEST_FILTERS: PullRequestScreenFilters = {
   state: "open",
   involvement: "all",
@@ -207,6 +217,7 @@ export interface ListedPullRequest {
   readonly cwd: string;
   readonly bodyExcerpt?: string | undefined;
   readonly labels?: ReadonlyArray<PullRequestLabel> | undefined;
+  readonly serverFilters?: { readonly review?: string; readonly checks?: string; readonly labels?: ReadonlyArray<string> } | undefined;
 }
 
 /** Strips Markdown syntax, HTML comments/tags, fenced blocks, and badges into a clean 1-line ~160 char excerpt. */
@@ -364,6 +375,7 @@ export function mergeListedPullRequests(
 export function buildListedPullRequests(
   project: WorkspacePullRequestProject,
   items: ReadonlyArray<PullRequestSummary>,
+  serverFilters?: ListedPullRequest["serverFilters"],
 ): ReadonlyArray<ListedPullRequest> {
   return items.map((summary) => {
     const optional = readSummaryOptionalFields(summary);
@@ -373,6 +385,7 @@ export function buildListedPullRequests(
       projectId: project.id,
       projectTitle: project.title,
       cwd: project.workspaceRoot,
+      ...(serverFilters ? { serverFilters } : {}),
       ...(optional.bodyExcerpt ? { bodyExcerpt: optional.bodyExcerpt } : {}),
       ...(optional.labels ? { labels: optional.labels } : {}),
     };
@@ -437,16 +450,16 @@ export function filterPullRequests(
     if (filters.author && summary.author?.login.toLowerCase() !== filters.author.toLowerCase()) return false;
     if (filters.draft === "only" && !summary.isDraft) return false;
     if (filters.draft === "hide" && summary.isDraft) return false;
-    if (filters.review !== "all") {
+    if (filters.review !== "all" && entry.serverFilters?.review !== filters.review) {
       if (filters.review === "none") {
         if (summary.reviewDecision !== undefined) return false;
       } else if (summary.reviewDecision !== filters.review) {
         return false;
       }
     }
-    if (filters.checks !== "all" && summary.checksState !== filters.checks) return false;
+    if (filters.checks !== "all" && entry.serverFilters?.checks !== filters.checks && summary.checksState !== filters.checks) return false;
     const labels = labelFilterValues(filters.label);
-    if (labels === null || !labels.every((name) => entry.labels?.some((label) => label.name.toLowerCase() === name.toLowerCase()))) return false;
+    if (labels === null || (JSON.stringify(labels) !== JSON.stringify(entry.serverFilters?.labels) && !labels.every((name) => entry.labels?.some((label) => label.name.toLowerCase() === name.toLowerCase())))) return false;
     return matchesPullRequestQuery(entry, filters.query);
   });
 }

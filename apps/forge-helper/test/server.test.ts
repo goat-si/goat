@@ -83,6 +83,24 @@ test("repository list rejects unsafe labels and mismatched advanced filter curso
   await h.server.close();
 });
 
+test("repository list accepts only provider-applied requested filter markers", async () => {
+  let fields = ["labels"];
+  const page = { scopeId: "scope", host: summary.host, repository: summary.repository, items: [], truncated: false, continues: false };
+  const h = harness({ makeDriver: () => ({ getPullRequest: async () => summary, listPullRequests: async () => ({ ...page, serverFilteredFields: fields }) }) });
+  h.request(1, "initialize", init); await h.waitFor(1);
+  const credential = { provider: "github", origin: "https://github.com", account: "alice", sourceFingerprint: "opaque", value: "synthetic" };
+  const input = { cwd: key.cwd, host: key.host, repository: key.repository, state: "all", involvement: "all", limit: 20, scopeId: "scope", labels: ["bug"], credential };
+  h.request(2, "pr.list", input);
+  assert.deepEqual((await h.waitFor(2)).result, { ...page, serverFilteredFields: ["labels"] });
+  fields = ["checks"];
+  h.request(3, "pr.list", input);
+  assert.equal(((await h.waitFor(3)).error as { code: string }).code, "transport");
+  fields = ["labels", "labels"];
+  h.request(4, "pr.list", input);
+  assert.equal(((await h.waitFor(4)).error as { code: string }).code, "transport");
+  await h.server.close();
+});
+
 test("repository list trims the final encoded frame and advances only over delivered rows", async () => {
   const updatedAt = "2026-11-29T00:00:00Z";
   const items = [7, 8].map((number) => ({ ...summary, number, updatedAt, title: '한"'.repeat(140_000) }));

@@ -161,6 +161,9 @@ different filter scope is invalid. Optional `review` (`approved`, `changes-reque
 `review-required`, `none`), `checks` (`passing`, `failing`, `pending`) and `labels` (up to ten names) are also bound to
 that scope. Labels are trimmed, at most 100 UTF-16 code units, and reject quotes, backslashes
 and control characters before they reach GitHub search. GitHub lists apply these as search qualifiers.
+When any advanced filter was applied, GitHub lists return `serverFilteredFields` naming only the
+requested filters applied by the provider. Other drivers omit it. Clients can then avoid re-filtering
+on incomplete summaries, such as a row whose labels were truncated to 20.
 
 PR read results follow `packages/contracts/src/pullRequest.ts:123-206,242-250,698-764` at the
 v1 pin, with closed nested objects. `cursor` and `commit` are trimmed nonempty strings, `path` is

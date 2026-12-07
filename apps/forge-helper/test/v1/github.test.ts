@@ -413,7 +413,8 @@ test("GitHub list sends review, checks and label search qualifiers", async () =>
   try {
     const adapter = await makeGitHubAdapter(h.runtime);
     const input = { cwd: key.cwd, host: key.host, repository: key.repository, scopeId: "scope", state: "all", involvement: "all", limit: 20, review: "approved", checks: "passing", labels: ["needs review"] } as const;
-    await adapter.listPullRequests!(input, credential("synthetic"), signal());
+    const page = await adapter.listPullRequests!(input, credential("synthetic"), signal());
+    assert.deepEqual(page.serverFilteredFields, ["review", "checks", "labels"]);
     const query = String(h.requests.find((r) => r.query.includes("PullRequestSearch"))?.variables?.q);
     assert.match(query, /review:approved/);
     assert.match(query, /status:success/);

@@ -129,6 +129,7 @@ impl ScopedForgeBackend for Backend {
                 items: Vec::new(),
                 truncated: false,
                 continues: false,
+                server_filtered_fields: None,
                 next_cursor: None,
             }))
         }

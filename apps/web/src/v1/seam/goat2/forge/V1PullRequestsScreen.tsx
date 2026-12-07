@@ -45,7 +45,7 @@ import {
   partitionPullRequestsByInvolvement,
   PULL_REQUEST_LIST_PAGE_LIMIT,
   readPullRequestScreenFilters,
-  serverListFilterArgs, serverAdvancedListFilterArgs,
+  serverListFilterArgs, serverAdvancedListFilterArgs, serverFilterSnapshot,
   sortPullRequests,
   writePullRequestScreenFilters,
   type ListedPullRequest,
@@ -467,11 +467,11 @@ export function V1PullRequestsScreen({
         if (outcome.status === "fulfilled") {
           repoProjectCount += 1;
           const { result, partitions } = outcome.value;
-          batches.push(buildListedPullRequests(project, result.items));
+          batches.push(buildListedPullRequests(project, result.items, serverFilterSnapshot(filters, result.serverFilteredFields)));
           const [authored, reviewing] = partitions ?? [];
           if (authored?.status === "fulfilled" && reviewing?.status === "fulfilled") {
-            const authoredEntries = buildListedPullRequests(project, authored.value.items);
-            const reviewingEntries = buildListedPullRequests(project, reviewing.value.items);
+            const authoredEntries = buildListedPullRequests(project, authored.value.items, serverFilterSnapshot(filters, authored.value.serverFilteredFields));
+            const reviewingEntries = buildListedPullRequests(project, reviewing.value.items, serverFilterSnapshot(filters, reviewing.value.serverFilteredFields));
             batches.push(authoredEntries, reviewingEntries);
             for (const entry of authoredEntries) authoredKeys.add(entry.key);
             for (const entry of reviewingEntries) reviewingKeys.add(entry.key);
@@ -614,7 +614,7 @@ export function V1PullRequestsScreen({
           const { result } = outcome.value;
           const newEntries = buildListedPullRequests(
               { id: page.projectId, title: page.projectTitle, workspaceRoot: page.cwd },
-              result.items,
+              result.items, serverFilterSnapshot(filters, result.serverFilteredFields),
             );
           appendedBatches.push(newEntries);
           if (page.partition) {

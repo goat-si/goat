@@ -606,8 +606,10 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         return toSummary(identity, row, syncedAt);
       });
       const items = excludeSeenAtBoundary(key.cursor, fetched);
+      const serverFilteredFields = (["review", "checks", "labels"] as const).filter((field) => key[field] !== undefined);
       return { scopeId: key.scopeId, host: key.host, repository: key.repository, items,
         truncated: page.truncated, continues: page.continues,
+        ...(serverFilteredFields.length ? { serverFilteredFields } : {}),
         ...(page.continues && page.truncated && fetched.length ? { nextCursor: listCursorAt(key, fetched, page.cursorAdvance ?? items.length, page.resumeAfter) } : {}) };
     },
     searchPullRequests(key, credential, signal) {

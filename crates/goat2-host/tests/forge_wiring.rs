@@ -3619,6 +3619,10 @@ async fn repository_list_uses_origin_without_project_identity() {
     send_json(&mut ws, json!({"type":"pull_request_list","reqId":"filtered","clientRequestId":"filtered","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20,"author":"alice","draft":false,"review":"approved","checks":"passing","labels":["bug","needs review"]})).await;
     let filtered = recv_until(&mut ws, |v| v["reqId"] == "filtered").await;
     assert_eq!(filtered["ok"], true, "{filtered}");
+    assert_eq!(
+        filtered["value"]["pullRequestList"]["serverFilteredFields"],
+        json!(["review", "checks", "labels"])
+    );
     send_json(&mut ws, json!({"type":"pull_request_list","reqId":"pending","clientRequestId":"pending","cwd":work.to_string_lossy(),"state":"all","involvement":"all","limit":20,"author":"alice","checks":"pending"})).await;
     let pending = recv_until(&mut ws, |v| v["reqId"] == "pending").await;
     assert_eq!(pending["ok"], true, "{pending}");
@@ -3724,6 +3728,18 @@ impl ScopedForgeBackend for MockScopedBackend {
             items: vec![],
             truncated: false,
             continues: false,
+            server_filtered_fields: {
+                let fields: Vec<String> = [
+                    request.review.as_ref().map(|_| "review"),
+                    request.checks.as_ref().map(|_| "checks"),
+                    request.labels.as_ref().map(|_| "labels"),
+                ]
+                .into_iter()
+                .flatten()
+                .map(str::to_owned)
+                .collect();
+                (!fields.is_empty()).then_some(fields)
+            },
             next_cursor: None,
         };
         Ok(Box::pin(async move {

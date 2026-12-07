@@ -577,6 +577,7 @@ impl ScopedForgeBackend for HelperBackend {
         };
         let inner = self.inner.clone();
         let request = request.clone();
+        let is_github = identity.provider() == "github";
         let deadline = tokio::time::Instant::now() + inner.config.timeout;
         Ok(async move {
             let result = tokio::time::timeout_at(deadline, async {
@@ -590,6 +591,21 @@ impl ScopedForgeBackend for HelperBackend {
                         || page.host != request.host
                         || page.repository != request.repository
                         || page.items.len() > usize::from(request.limit)
+                        || page.server_filtered_fields.as_ref().is_some_and(|fields| {
+                            let mut seen = std::collections::HashSet::new();
+                            !is_github
+                                || fields.is_empty()
+                                || fields.len() > 3
+                                || fields.iter().any(|field| {
+                                    !seen.insert(field)
+                                        || match field.as_str() {
+                                            "review" => request.review.is_none(),
+                                            "checks" => request.checks.is_none(),
+                                            "labels" => request.labels.is_none(),
+                                            _ => true,
+                                        }
+                                })
+                        })
                         || page.next_cursor.as_ref().is_some_and(|c| {
                             c.scope_hash != scope_hash
                                 || !goat2_contracts::serde_util::is_rfc3339(&c.updated_before)
