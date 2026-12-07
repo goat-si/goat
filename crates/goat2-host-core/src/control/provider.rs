@@ -314,6 +314,7 @@ fn default_selection_update_frame(
         sidebar_auto_settle_on_merge: None,
         sidebar_auto_settle_keep_pull_requests: None,
         keep_awake_while_agents_work: None,
+        lan_connections: None,
         automatic_runtime_updates: None,
         automatic_server_updates: None,
         computer_use_enabled: None,

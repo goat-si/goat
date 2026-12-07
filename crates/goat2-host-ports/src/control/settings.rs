@@ -41,10 +41,11 @@ pub const AGENT_WRITABLE_KEYS: [&str; 18] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 18] = [
+pub const PERSON_ONLY_KEYS: [&str; 19] = [
     "mcpServers",
     "goatBotAlerts",
     "keepAwakeWhileAgentsWork",
+    "lanConnections",
     "automaticRuntimeUpdates",
     "automaticServerUpdates",
     "enableAgentThemeWrites",
@@ -62,7 +63,7 @@ pub const PERSON_ONLY_KEYS: [&str; 18] = [
     "cliProxyEndpoint",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 36] = [
+pub const ALL_KNOWN_KEYS: [&str; 37] = [
     "computerUseEnabled",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
@@ -84,6 +85,7 @@ pub const ALL_KNOWN_KEYS: [&str; 36] = [
     "mcpServers",
     "goatBotAlerts",
     "keepAwakeWhileAgentsWork",
+    "lanConnections",
     "automaticRuntimeUpdates",
     "automaticServerUpdates",
     "enableAgentThemeWrites",
@@ -111,7 +113,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 36] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 37] = [
     SettingDescriptor {
         key: "computerUseEnabled",
         value_type: "boolean",
@@ -231,6 +233,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 36] = [
         value_type: "boolean",
         agent_writable: false,
         description: "Keep this machine awake while agents are actively running.",
+    },
+    SettingDescriptor {
+        key: "lanConnections",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Let other machines and phones connect to this one directly on this network (off on Windows).",
     },
     SettingDescriptor {
         key: "automaticRuntimeUpdates",
@@ -354,6 +362,7 @@ pub fn person_only_reason(key: &str) -> &'static str {
         "mcpServers" => "External MCP server configuration is person-only.",
         "goatBotAlerts" => "Bot notification routing is person-only.",
         "keepAwakeWhileAgentsWork" => "Machine sleep policy is person-only.",
+        "lanConnections" => "Connections on this network are person-only.",
         "automaticRuntimeUpdates" | "automaticServerUpdates" => {
             "Automatic update policy is person-only."
         }
@@ -876,6 +885,7 @@ pub fn build_update_frame(
         sidebar_auto_settle_on_merge,
         sidebar_auto_settle_keep_pull_requests,
         keep_awake_while_agents_work: None,
+        lan_connections: None,
         automatic_runtime_updates: None,
         automatic_server_updates: None,
         computer_use_enabled,
@@ -990,6 +1000,7 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             Ok(())
         }
         "keepAwakeWhileAgentsWork"
+        | "lanConnections"
         | "automaticRuntimeUpdates"
         | "automaticServerUpdates"
         | "enableAgentThemeWrites"
@@ -1100,6 +1111,7 @@ pub fn build_human_update_frame(
     let mut sidebar_auto_settle_on_merge = None;
     let mut sidebar_auto_settle_keep_pull_requests = None;
     let mut keep_awake_while_agents_work = None;
+    let mut lan_connections = None;
     let mut automatic_runtime_updates = None;
     let mut automatic_server_updates = None;
     let mut computer_use_enabled = None;
@@ -1152,6 +1164,9 @@ pub fn build_human_update_frame(
             }
             "keepAwakeWhileAgentsWork" => {
                 keep_awake_while_agents_work = Some(parse_bool_value(key, value)?);
+            }
+            "lanConnections" => {
+                lan_connections = Some(parse_bool_value(key, value)?);
             }
             "automaticRuntimeUpdates" => {
                 automatic_runtime_updates = Some(parse_bool_value(key, value)?);
@@ -1249,6 +1264,7 @@ pub fn build_human_update_frame(
         sidebar_auto_settle_on_merge,
         sidebar_auto_settle_keep_pull_requests,
         keep_awake_while_agents_work,
+        lan_connections,
         automatic_runtime_updates,
         automatic_server_updates,
         computer_use_enabled,
@@ -1418,6 +1434,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "sidebarAutoSettleOnMerge"
             | "sidebarAutoSettleKeepPullRequests"
             | "keepAwakeWhileAgentsWork"
+            | "lanConnections"
             | "automaticRuntimeUpdates"
             | "automaticServerUpdates"
             | "enableAgentThemeWrites"

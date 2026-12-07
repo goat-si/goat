@@ -1230,6 +1230,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         keybindings: false,
         storage_measure: false,
         keep_awake_while_agents_work: false,
+        lan_connections: None,
         computer_use_apps: false,
         desktop_apps: false,
         computer_use_permissions: false,

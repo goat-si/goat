@@ -5868,6 +5868,10 @@
           "description": "Sets [crate::HostSettings::keep_awake_while_agents_work] (C5-35). Absent leaves it; null is\ninvalid. A person's setting: this frame is the only way to change it.",
           "type": "boolean"
         },
+        "lanConnections": {
+          "description": "Sets [crate::HostSettings::lan_connections] (docs/design/pen-lan-off.md). Absent leaves it; null is\ninvalid. A person's setting: this frame is the only way to change it.",
+          "type": "boolean"
+        },
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef",
           "description": "Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true)."

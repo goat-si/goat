@@ -50,6 +50,32 @@ pub enum SourceControlWritingStyle {
     Custom,
 }
 
+/// Connections on this network as `host_status` shows them (docs/design/pen-lan-off.md). Present only on a host
+/// that drives Pen's switch; the UI shows the switch only then.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LanConnectionsStatus {
+    /// Pen listens on this network now (the setting, or an open Add a machine dialog).
+    pub enabled: bool,
+    /// Why the first start kept it on: `relayless` when this machine has no usable relay and other machines or
+    /// phones reach it directly. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
+    /// True on Windows: relay only, the switch cannot turn on (rule 3).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub relay_only: bool,
+    /// Pen's listener state: "off", "failed" or its address; absent before Pen answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub direct: Option<String>,
+    /// Why the listener failed, when `direct` is "failed".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub direct_error: Option<String>,
+}
+
 /// Policy settings for mobile and physical device automation (`Settings -> Devices`).
 ///
 /// Apps are allowed by default once agent control is enabled so hands-free workflows work
@@ -166,6 +192,17 @@ pub struct HostSettings {
     /// machine awake only where `host_status.keepAwakeWhileAgentsWork` says it can.
     #[serde(default = "default_true")]
     pub keep_awake_while_agents_work: bool,
+    /// Connections on this network (docs/design/pen-lan-off.md, owner decision 2026-12-07): Pen's direct LAN listener
+    /// and LAN discovery. Absent until the first start after the update decides it once from Pen's advice (rule 5);
+    /// a person's setting from then on, changed only by the local UI's `update_settings`. Never on on Windows.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub lan_connections: Option<bool>,
     /// Provider CLIs and OpenCodex update on their own while this machine is idle (S2; GOAT 1
     /// updated runtimes for a person through `automaticServerUpdates`, settings.ts:1219, default
     /// on). An OpenCodex Child follows its Home's switch. Default true, so a settings.json written
@@ -371,6 +408,7 @@ impl Default for HostSettings {
             snooze_limited_threads: false,
             auto_resume_limited_threads: false,
             keep_awake_while_agents_work: true,
+            lan_connections: None,
             automatic_runtime_updates: true,
             automatic_server_updates: true,
             computer_use_enabled: true,
@@ -452,6 +490,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         auto_resume_limited_threads: bool,
         #[serde(default = "default_true")]
         keep_awake_while_agents_work: bool,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        lan_connections: Option<bool>,
         #[serde(default = "default_true")]
         automatic_runtime_updates: bool,
         #[serde(default = "default_true")]
@@ -512,6 +552,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         snooze_limited_threads: f.snooze_limited_threads,
         auto_resume_limited_threads: f.auto_resume_limited_threads,
         keep_awake_while_agents_work: f.keep_awake_while_agents_work,
+        lan_connections: f.lan_connections,
         automatic_runtime_updates: f.automatic_runtime_updates,
         automatic_server_updates: f.automatic_server_updates,
         computer_use_enabled: f.computer_use_enabled,

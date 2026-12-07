@@ -37,6 +37,7 @@ import type { InboxUnreadable } from "./InboxUnreadable.ts";
 import type { InheritedHistory } from "./InheritedHistory.ts";
 import type { ItemId } from "./ItemId.ts";
 import type { KeybindingEntry } from "./KeybindingEntry.ts";
+import type { LanConnectionsStatus } from "./LanConnectionsStatus.ts";
 import type { LaunchFoldSummary } from "./LaunchFoldSummary.ts";
 import type { LiveViewControlState } from "./LiveViewControlState.ts";
 import type { LocalGitCommitList } from "./LocalGitCommitList.ts";
@@ -233,6 +234,11 @@ fleetUsage?: boolean,
  * false, which is also what a host before this field sends.
  */
 keepAwakeWhileAgentsWork?: boolean,
+/**
+ * Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's
+ * switch, as a host before this field sends; the UI shows the switch only when present.
+ */
+lanConnections?: LanConnectionsStatus,
 /**
  * True when this host runs the real computer-use engine.
  */
