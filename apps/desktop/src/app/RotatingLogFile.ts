@@ -52,16 +52,25 @@ const exists = (path: string): boolean => {
 
 type AppendResult = { readonly kind: "ok" | "unsafe" } | { readonly kind: "full"; readonly size: number };
 
+/** The open flags that keep an append off links and FIFOs; Node on Windows has neither (both undefined). */
+export interface LogOpenFlags {
+  readonly noFollow: number | undefined;
+  readonly nonBlock: number | undefined;
+}
+
+/** This platform's flags, read when a write opens the file. */
+const platformOpenFlags = (): LogOpenFlags => ({ noFollow: constants.O_NOFOLLOW, nonBlock: constants.O_NONBLOCK });
+
 /**
  * Appends to the live file only when the open fd is a regular file with exactly one link and room
  * for the data under maxBytes (its real size, not a cached one). Opened never through a symlink and
  * non-blocking (a FIFO swapped in cannot hang the app), owner-only when created. Throws when the open
  * fails (a symlink, a FIFO with no reader, no permission).
  */
-function appendIfSafe(path: string, data: Uint8Array, maxBytes: number): AppendResult {
+function appendIfSafe(path: string, data: Uint8Array, maxBytes: number, flags: LogOpenFlags): AppendResult {
   const fd = openSync(
     path,
-    constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (flags.noFollow as number) | (flags.nonBlock as number),
     0o600,
   );
   try {
@@ -107,6 +116,7 @@ export class RotatingLogFile extends Writable {
   readonly #maxBytes: number;
   readonly #maxFiles: number;
   readonly #now: () => number;
+  readonly #openFlags: () => LogOpenFlags;
   #size = 0;
   /** True while the managed names cannot be made safe: nothing is written. */
   #blocked = false;
@@ -114,7 +124,13 @@ export class RotatingLogFile extends Writable {
 
   constructor(
     path: string,
-    options: { readonly maxBytes?: number; readonly maxFiles: number; readonly now?: () => number },
+    options: {
+      readonly maxBytes?: number;
+      readonly maxFiles: number;
+      readonly now?: () => number;
+      /** Tests: the open flags of another platform (Windows has no O_NOFOLLOW / O_NONBLOCK). */
+      readonly openFlags?: LogOpenFlags;
+    },
   ) {
     super();
     const maxBytes = options.maxBytes ?? LOG_FILE_MAX_BYTES;
@@ -124,6 +140,8 @@ export class RotatingLogFile extends Writable {
     this.#maxBytes = maxBytes;
     this.#maxFiles = options.maxFiles;
     this.#now = options.now ?? Date.now;
+    const { openFlags } = options;
+    this.#openFlags = openFlags === undefined ? platformOpenFlags : () => openFlags;
     try {
       mkdirSync(dirname(path), { recursive: true });
     } catch {
@@ -156,13 +174,13 @@ export class RotatingLogFile extends Writable {
       if (this.#size > 0 && this.#size + bytes.byteLength > this.#maxBytes) this.#rotate();
       // Rotation failed or the writer is blocked: the line is dropped rather than passing the cap.
       if (this.#blocked || this.#size + bytes.byteLength > this.#maxBytes) return;
-      let result = appendIfSafe(this.#path, bytes, this.#maxBytes);
+      let result = appendIfSafe(this.#path, bytes, this.#maxBytes, this.#openFlags());
       if (result.kind === "full") {
         // The file grew outside this writer: rotate by its real size, then try once more.
         this.#size = result.size;
         this.#rotate();
         if (this.#blocked || this.#size + bytes.byteLength > this.#maxBytes) return;
-        result = appendIfSafe(this.#path, bytes, this.#maxBytes);
+        result = appendIfSafe(this.#path, bytes, this.#maxBytes, this.#openFlags());
       }
       if (result.kind !== "ok") {
         // The live name became a link or something else after startup: stop until a check fixes it.
