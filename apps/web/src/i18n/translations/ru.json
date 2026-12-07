@@ -5820,6 +5820,8 @@
   "rightPanel.muteTitle": "Отключить звук {title}",
   "rightPanel.unmuteTitle": "Включить звук {title}",
   "rightPanel.closeTitle": "Закрыть {title}",
+  "rightPanel.audioPlaying": "Воспроизведение аудио",
+  "rightPanel.audioMuted": "Звук выключен",
   "rightPanel.newAnswer": "Новый ответ",
   "rightPanel.deviceHost": "Хост устройства",
   "rightPanel.pullRequest": "Pull request",

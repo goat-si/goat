@@ -2121,7 +2121,7 @@ pub(crate) fn resolve_binary(program: &Path, options: &CodexEngineOptions) -> Op
         return program.is_file().then(|| program.display().to_string());
     }
     let path = path_setting()?;
-    std::env::split_paths(&path)
+    goat2_engine_api::path_env::executable_folders(&path)
         .map(|dir| dir.join(program))
         .find(|candidate| is_executable(candidate))
         .map(|p: PathBuf| p.display().to_string())

@@ -5820,6 +5820,8 @@
   "rightPanel.muteTitle": "Mute {title}",
   "rightPanel.unmuteTitle": "Unmute {title}",
   "rightPanel.closeTitle": "Close {title}",
+  "rightPanel.audioPlaying": "Playing audio",
+  "rightPanel.audioMuted": "Muted",
   "rightPanel.newAnswer": "New answer",
   "rightPanel.deviceHost": "Device host",
   "rightPanel.pullRequest": "Pull request",

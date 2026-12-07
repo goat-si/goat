@@ -5820,6 +5820,8 @@
   "rightPanel.muteTitle": "Couper le son de {title}",
   "rightPanel.unmuteTitle": "Rétablir le son de {title}",
   "rightPanel.closeTitle": "Fermer {title}",
+  "rightPanel.audioPlaying": "Lecture audio en cours",
+  "rightPanel.audioMuted": "Son coupé",
   "rightPanel.newAnswer": "Nouvelle réponse",
   "rightPanel.deviceHost": "Hôte de l’appareil",
   "rightPanel.pullRequest": "Pull request",

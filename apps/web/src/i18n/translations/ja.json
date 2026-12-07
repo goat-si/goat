@@ -5820,6 +5820,8 @@
   "rightPanel.muteTitle": "{title} をミュート",
   "rightPanel.unmuteTitle": "{title} のミュートを解除",
   "rightPanel.closeTitle": "{title} を閉じる",
+  "rightPanel.audioPlaying": "音声を再生中",
+  "rightPanel.audioMuted": "ミュート中",
   "rightPanel.newAnswer": "新しい回答",
   "rightPanel.deviceHost": "デバイスホスト",
   "rightPanel.pullRequest": "プルリクエスト",
