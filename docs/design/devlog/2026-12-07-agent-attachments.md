@@ -50,5 +50,27 @@ Baseline `origin/goat2` 356f01d5f9 (2026-12-07). Inferred from reading code at t
 ## Audit
 - Terra plan review r1 FAIL (5 P1, 3 P2) and r2 FAIL (1 P1, 2 P2), all folded into the design: held-root validation and component-wise no-follow open, owner grants bound to peer/caller/op/key with a file manifest, pinned read sessions for pull, bounded put sessions for push, guard-then-dedupe retry order. The PR 1 code review re-checks the r2 P1 in code.
 
+## PR 1 review (terra, thread AT PR1 code review)
+- r1 FAIL: P1 sibling-thread roots (fixed: blobs/ and artifacts/ must resolve inside the caller's own
+  thread folder); P1 workspace swapped for a link before canonicalization (rebutted: only a local writer
+  of the parent folder can do it, outside the boundary's threat model; accepted in r2); P1 local
+  thread.launch keyed retries (fixed: receipts, guard, drafts uploaded before the thread exists); P2
+  re-admission before dedupe (fixed: refusals answered after the keyed lookup).
+- r2 FAIL: P1 crash between creating the thread and writing the receipt (fixed in 51bfeba0e4: a keyed
+  local launch reserves its receipt on disk first, refuses when that write fails, and makes its thread
+  under an id derived from the key; a retry finishes the same thread). Failing first: the three
+  recovery tests in crates/goat2-host-core/src/mcp/remote_dispatch_launch_recovery_tests.rs failed on
+  the pre-fix file and pass after. P2 fingerprint by path, not digest: documented in the design (a
+  retry after a file moved keeps its first answer).
+
+## Base failures seen on the branch (not from this lane)
+- goat2-host-core control_extended settings_schema_matches_host_settings_and_control_allowlist,
+  goat2-host control_cli and mcp_control_extended: \`lanConnections\` is in HostSettings (#4155) but not
+  in SETTINGS_SCHEMA (crates/goat2-host-core/src/mcp/control_extended.rs at origin/goat2 1d1d13cd51);
+  inferred from source, this lane touches no settings code.
+- goat2-host bot_runtime: 5 timing tests failed once while other builds loaded the machine and passed
+  on the next full run.
+
 ## Open
-- wp1 (PR 1): admission + local attachments.
+- PR 1: final suites on the PR head, Windows cross-check (ci:windows), landing.
+- wp2-wp4 as planned.
