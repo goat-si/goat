@@ -195,6 +195,21 @@ remoteProviderSetup?: boolean,
  */
 remoteProviderFlows?: boolean,
 /**
+ * This host also routes machine-targeted `subscribe_storage_cleanup` and
+ * `run_storage_cleanup` to the named Pen peer (Settings > Storage for another machine).
+ * Clients send those frames with `machine` only when this is true: an older host drops
+ * the unknown `machine` and would clean itself. Omitted when false.
+ */
+remoteStorage?: boolean,
+/**
+ * This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`
+ * without `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to
+ * the named Pen peer. Clients send those frames with `machine` only
+ * when this is true: an older host drops the unknown `machine` and would act on itself.
+ * Omitted when false.
+ */
+remoteSkillsMcp?: boolean,
+/**
  * This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,
  * `keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to
  * `<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted

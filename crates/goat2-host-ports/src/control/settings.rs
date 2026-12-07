@@ -1392,6 +1392,7 @@ pub fn build_human_update_frames(
                     req_id: format!("{req_id_prefix}-mcp-remove-{idx}"),
                     client_request_id: format!("{client_request_id_prefix}-mcp-remove-{idx}"),
                     name: name.clone(),
+                    machine: None,
                 });
             }
         }

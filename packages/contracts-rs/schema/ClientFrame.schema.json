@@ -36,6 +36,59 @@
       ],
       "type": "object"
     },
+    "ArtifactId": {
+      "description": "A durable artifact (`art_<32 hex>`); stable across versions.",
+      "type": "string"
+    },
+    "ArtifactRenderCapabilities": {
+      "additionalProperties": false,
+      "description": "The bridges a shell asks for when it renders an artifact. A bridge is granted only when the\nartifact declared the capability too (`ArtifactCapabilities`).",
+      "properties": {
+        "storage": {
+          "default": false,
+          "description": "`window.goat.storage` (per-artifact key-value storage through the shell).",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "ArtifactRenderShell": {
+      "additionalProperties": false,
+      "description": "The shell asking to render an artifact (P1-C `artifact_render_open`).",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ArtifactShellKind"
+        },
+        "origin": {
+          "description": "The shell's exact origin (`goat2://app`, `https://app.trygoat.ai`, ...); none for `mobile`.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ArtifactShellKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "desktop",
+            "web",
+            "mobile"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "AttachmentImageMimeType": {
       "description": "An image type the providers take (v1 `PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES`,\nchatAttachment.ts:18-23). Closed: a command names a type this build can send.",
       "enum": [
@@ -4895,6 +4948,10 @@
       "additionalProperties": false,
       "description": "Subscribe to the latest whole cleanup report; absent report means none yet.",
       "properties": {
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Another Pen-linked machine's cleanup feed (only sent when `host_status.remoteStorage`\nis true: an older host drops the unknown field and would answer with its own feed)."
+        },
         "subId": {
           "maxLength": 256,
           "minLength": 1,
@@ -4922,6 +4979,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Run the cleanup on another Pen-linked machine (only sent when\n`host_status.remoteStorage` is true: an older host drops the unknown field and would\nclean itself). Clients send `background` with it; the run is followed on that\nmachine's cleanup feed."
         },
         "reqId": {
           "maxLength": 256,
@@ -6244,7 +6305,7 @@
       "type": "object"
     },
     {
-      "description": "Create or update an external MCP server (W4-3). Secret `env`/`headers` values are write-only,\npersisted in `FileSecretStore` only, digested in the command dedupe cache, and never stored in\n`settings.json` or echoed on `HostFrame::Settings`.",
+      "description": "Create or update an external MCP server (W4-3). Secret `env`/`headers` values are write-only,\npersisted in `FileSecretStore` only, digested in the command dedupe cache, and never stored in\n`settings.json` or echoed on `HostFrame::Settings`. This host only: its command, arguments,\nURL and secret values can hold credentials, which never cross Pen 2 (another machine's\nservers change through `patch_mcp_server`).",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
@@ -6277,12 +6338,61 @@
       "type": "object"
     },
     {
+      "description": "Turn an existing external MCP server on or off and drop stored keys (`env` names or header\nnames), keeping everything else as stored. Carries no command, argument, URL or secret text,\nso it is the one MCP server edit that may target another machine (`machine`, host status\n`remoteSkillsMcp`). Answered with an empty value; the settings feed shows the result.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "enabled": {
+          "description": "New `enabled` value. Absent leaves it as it is; null is invalid.",
+          "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is true)."
+        },
+        "name": {
+          "type": "string"
+        },
+        "removeKeys": {
+          "description": "Stored keys to delete with their secrets. A name the server does not have is ignored.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "patch_mcp_server",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "name"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Remove an external MCP server and delete all of its stored secrets from `FileSecretStore`.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is true)."
         },
         "name": {
           "type": "string"
@@ -6325,7 +6435,7 @@
         },
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef",
-          "description": "The thread's machine when it runs on another one: this host asks that machine for the\nthread's skills (its global and workspace skill roots; `cwd` is not sent) (host status\n`remoteSkills`). A host before it refuses the field."
+          "description": "The thread's machine when it runs on another one: this host asks that machine for the\nthread's skills (its global and workspace skill roots; `cwd` is not sent) (host status\n`remoteSkills`). A host before it refuses the field. Without `threadId`: that machine's\nown global skill inventory (Settings > Skills & MCP, host status `remoteSkillsMcp`)."
         },
         "reqId": {
           "maxLength": 256,
@@ -6355,6 +6465,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is true)."
         },
         "name": {
           "type": "string"
@@ -7124,6 +7238,64 @@
         "clientRequestId",
         "threadId",
         "attachmentId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Render one version of a durable artifact in a frame (GOAT Artifacts P1-C, capability\n[crate::ARTIFACTS_CAPABILITY]): the host mints `/api/artifacts/render/{token}/index.html`,\nserved with `frame-ancestors` set to `shell`'s exact origin, and, when `capabilities` asks\nfor a bridge the artifact declared, a bridge handle for `/api/artifacts/storage/{op}` bound to\nthis connection, the artifact, the version, the granted bridges and a new frame generation.\nAnswer: `command_result` with `artifactRender`; `not_available` with the store off. With\n`machine` the artifact lives on that machine and is read over Pen 2 and verified against its\nSHA-256 before anything is served. Local UI connections only. Never replayed: every open is a\nnew frame generation.",
+      "properties": {
+        "artifactId": {
+          "$ref": "#/$defs/ArtifactId"
+        },
+        "capabilities": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRenderCapabilities"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "The machine that owns the artifact when it is another one."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "shell": {
+          "$ref": "#/$defs/ArtifactRenderShell"
+        },
+        "type": {
+          "const": "artifact_render_open",
+          "type": "string"
+        },
+        "version": {
+          "description": "The version to render; none = the latest.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "artifactId",
+        "shell"
       ],
       "type": "object"
     },

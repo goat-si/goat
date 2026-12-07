@@ -388,3 +388,37 @@ export function toggleConfigToInput(config: McpServerConfig, enabled: boolean): 
     headers,
   };
 }
+
+/** What a person on another machine changed in an MCP server they see there: on/off and dropped keys only. null when
+ * they changed anything else (a new server, transport, command, arguments, URL, a new key or a secret value): those are
+ * entered on that machine itself, as they can hold credentials (patch_mcp_server, R2 remote parity S2). */
+export function mcpPatchFor(
+  shown: McpServerConfig | undefined,
+  input: McpServerInput,
+): { readonly enabled: boolean; readonly removeKeys: ReadonlyArray<string> } | null {
+  if (!shown || shown.transport !== input.transport) return null;
+  const shownKeys = Object.keys(shown.transport === "stdio" ? shown.env : shown.headers);
+  const inputKeys = input.transport === "stdio" ? input.env : input.headers;
+  if (shown.transport === "stdio" && input.transport === "stdio") {
+    const sameArgs = shown.args.length === input.args.length && shown.args.every((arg, i) => arg === input.args[i]);
+    if (shown.command !== input.command || !sameArgs) return null;
+  } else if (shown.transport === "http" && input.transport === "http" && shown.url !== input.url) {
+    return null;
+  }
+  for (const [key, value] of Object.entries(inputKeys)) {
+    if (!shownKeys.includes(key) || value.kind !== "keep") return null;
+  }
+  return { enabled: input.enabled ?? true, removeKeys: shownKeys.filter((key) => !(key in inputKeys)) };
+}
+
+/** The shown config after a patch the target accepted (the settings feed confirms it). */
+export function applyMcpPatch(
+  shown: McpServerConfig,
+  patch: { readonly enabled: boolean; readonly removeKeys: ReadonlyArray<string> },
+): McpServerConfig {
+  const drop = <T,>(slots: Record<string, T>) =>
+    Object.fromEntries(Object.entries(slots).filter(([key]) => !patch.removeKeys.includes(key)));
+  return shown.transport === "stdio"
+    ? { ...shown, enabled: patch.enabled, env: drop(shown.env) }
+    : { ...shown, enabled: patch.enabled, headers: drop(shown.headers) };
+}

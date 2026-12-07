@@ -1695,6 +1695,7 @@ pub(crate) struct PeerRpcClient {
     supports_ui_list_refs: bool,
     supports_ui_thread_control: bool,
     supports_ui_remote_panels: bool,
+    supports_ui_review_hunks: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PR_WORKTREE].
     supports_ui_remote_pr_worktree: bool,
     supports_ui_remote_settings: bool,
@@ -1704,6 +1705,10 @@ pub(crate) struct PeerRpcClient {
     supports_ui_remote_provider_setup: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_FLOWS].
     supports_ui_remote_provider_flows: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_STORAGE].
+    supports_ui_remote_storage: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP].
+    supports_ui_remote_skills_mcp: bool,
     supports_ui_mark_read: bool,
     supports_ui_attachments: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_THREAD_COMMANDS].
@@ -1718,6 +1723,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_secret_answers: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_ASSETS].
     supports_ui_assets: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_ARTIFACTS] (GOAT Artifacts P1-C).
+    supports_ui_artifacts: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS].
     supports_ui_remote_skills: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_SIDE_CHAT_FORK].
@@ -2040,6 +2047,11 @@ async fn open_and_handshake_peer_rpc(
         supports_ui_list_refs,
         supports_ui_thread_control,
         supports_ui_remote_panels,
+        supports_ui_review_hunks: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REVIEW_HUNKS),
         supports_ui_remote_pr_worktree: hello
             .hello
             .capabilities
@@ -2061,6 +2073,16 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_FLOWS),
+        supports_ui_remote_storage: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_STORAGE),
+        supports_ui_remote_skills_mcp: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP),
         supports_ui_mark_read,
         supports_ui_attachments,
         supports_ui_thread_commands,
@@ -2090,6 +2112,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_ASSETS),
+        supports_ui_artifacts: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_ARTIFACTS),
         supports_ui_side_chat_fork: hello
             .hello
             .capabilities
@@ -2429,6 +2456,23 @@ async fn handle_peer_rpc_body(
             }
             return ui_asset_read(host, req_id, token, offset, len).await;
         }
+        PeerRpcBody::UiArtifactRead {
+            artifact_id,
+            version,
+            offset,
+            len,
+        } => {
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
+                return PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::PermissionDenied,
+                    "not_allowed",
+                    "Peer is not permitted to read artifacts on this machine",
+                    false,
+                );
+            }
+            return ui_artifact_read(host, req_id, artifact_id, version, offset, len).await;
+        }
         PeerRpcBody::OpencodexChildSync { link_id } => {
             // Fleet maintenance from this machine's OpenCodex Home: full peers only (checked again here for
             // callers without the stream gate).
@@ -2523,7 +2567,10 @@ async fn handle_peer_rpc_body(
         PeerRpcBody::UiThreadControl { frame, from_phone } => {
             return boxed_ui_thread_control(host, peer, access, req_id, frame, from_phone).await;
         }
-        PeerRpcBody::UiThreadPanel { frame } => {
+        PeerRpcBody::UiThreadPanel {
+            frame,
+            include_review_hunks,
+        } => {
             if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
                 return PeerRpcResponse::err(
                     req_id,
@@ -2539,13 +2586,16 @@ async fn handle_peer_rpc_body(
                 Arc::new(move || a.peer_may(&node_id, PeerCapability::ControlThreads))
                     as crate::terminal::client::FrameGuard
             });
-            let reply = Box::pin(crate::ws::remote_panel::execute_peer_panel_frame(
+            let mut reply = Box::pin(crate::ws::remote_panel::execute_peer_panel_frame(
                 host,
                 frame,
                 allow_guard,
                 &peer.node_id,
             ))
             .await;
+            if !include_review_hunks && let Ok(value) = &mut reply {
+                strip_peer_review_hunks(value);
+            }
             return match serde_json::to_value(reply) {
                 Ok(value) => PeerRpcResponse::ok(req_id, value),
                 Err(_) => PeerRpcResponse::err(
@@ -3267,6 +3317,13 @@ async fn handle_deliver_origin_report(
     }
 }
 
+// ------------------------------------------------------------------ Durable artifacts (P1-C)
+
+#[path = "remote_dispatch_artifacts.rs"]
+mod artifacts_peer;
+pub(crate) use artifacts_peer::artifact_render_remote;
+use artifacts_peer::ui_artifact_read;
+
 // ------------------------------------------------------------------ Completion watchers
 
 #[path = "artifact_transfer.rs"]
@@ -3970,4 +4027,21 @@ fn a_remote_launch_refuses_a_model_this_machines_provider_does_not_offer() {
         unoffered_model(Some(&[empty]), &select(&instance, "x")),
         None
     );
+}
+
+#[cfg(test)]
+mod review_hunk_peer_compat_tests {
+    use super::strip_peer_review_hunks;
+    use serde_json::json;
+
+    #[test]
+    fn old_peer_gets_a_compatible_timeline_without_losing_comments() {
+        let comment = json!({"id":"c","diffHunk":"hunk","originalStartLine":1,"originalLine":2});
+        let mut result = json!({"pullRequestTimeline":{"reviewThreads":[{"comments":[comment.clone()]}],"overviewThreads":[{"comments":[comment]}]}});
+        strip_peer_review_hunks(&mut result);
+        for key in ["reviewThreads", "overviewThreads"] {
+            let value = &result["pullRequestTimeline"][key][0]["comments"][0];
+            assert_eq!(*value, json!({"id":"c"}));
+        }
+    }
 }

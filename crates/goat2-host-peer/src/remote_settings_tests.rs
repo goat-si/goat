@@ -290,3 +290,150 @@ fn provider_steps_need_control_threads_and_are_denied_to_workers_voters_and_phon
         );
     }
 }
+
+#[test]
+fn skills_mcp_frames_target_a_machine_and_need_their_capability() {
+    let machine = json!({ "nodeId": "dev-b", "name": "Mac Studio" });
+    for (raw, mutating) in [
+        (
+            json!({ "type": "rescan_global_skills", "reqId": "r", "clientRequestId": "c" }),
+            false,
+        ),
+        (
+            json!({ "type": "remove_global_skill", "reqId": "r", "clientRequestId": "c", "name": "goat:demo" }),
+            true,
+        ),
+        (
+            json!({ "type": "remove_mcp_server", "reqId": "r", "clientRequestId": "c", "name": "linear" }),
+            true,
+        ),
+        (
+            json!({
+                "type": "patch_mcp_server", "reqId": "r", "clientRequestId": "c", "name": "linear",
+                "enabled": false, "removeKeys": ["Authorization"]
+            }),
+            true,
+        ),
+    ] {
+        // Decodes on the target without machine.
+        let parsed: SettingsEnvelope = serde_json::from_value(json!({ "frame": raw.clone() }))
+            .unwrap_or_else(|e| panic!("{raw}: {e}"));
+        assert!(is_skills_mcp_frame(&parsed.frame), "{raw}");
+        assert!(skills_mcp_refusal(&parsed.frame).is_none(), "{raw}");
+        assert_eq!(is_mutating_settings_frame(&parsed.frame), mutating, "{raw}");
+        assert!(!is_provider_setup_frame(&parsed.frame), "{raw}");
+
+        let mut with_machine = raw.clone();
+        with_machine["machine"] = machine.clone();
+        let mut frame: ClientFrame = serde_json::from_value(with_machine.clone()).unwrap();
+        assert_eq!(settings_machine(&frame).unwrap().node_id, "dev-b", "{raw}");
+        assert!(clear_settings_machine(&mut frame));
+        assert!(settings_machine(&frame).is_none());
+        // Two hops: a frame that still names a machine never decodes on the target.
+        assert!(
+            serde_json::from_value::<SettingsEnvelope>(json!({ "frame": with_machine })).is_err(),
+            "{raw}"
+        );
+    }
+    assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP));
+}
+
+#[test]
+fn thread_skills_rescan_stays_a_panel_frame() {
+    // With a thread the rescan reads that thread's skills (remote panel path, `remoteSkills`).
+    let mut frame: ClientFrame = serde_json::from_value(json!({
+        "type": "rescan_global_skills", "reqId": "r", "clientRequestId": "c", "threadId": "t1",
+        "machine": { "nodeId": "dev-b", "name": "Mac Studio" }
+    }))
+    .unwrap();
+    assert!(settings_machine(&frame).is_none());
+    assert!(!clear_settings_machine(&mut frame));
+}
+
+#[test]
+fn skills_mcp_frames_refuse_mcp_text_threads_and_folders_on_the_target() {
+    // A full MCP server (command, arguments, URL, secret values: anything can hold a credential)
+    // never decodes on the target, with or without secrets; only patch_mcp_server crosses.
+    for raw in [
+        json!({
+            "type": "upsert_mcp_server", "reqId": "r", "clientRequestId": "c", "name": "db",
+            "server": { "transport": "stdio", "command": "/bin/db-mcp", "args": ["credential-value"] }
+        }),
+        json!({
+            "type": "upsert_mcp_server", "reqId": "r", "clientRequestId": "c", "name": "linear",
+            "server": { "transport": "http", "url": "https://mcp.linear.app/sse",
+                "headers": { "Authorization": { "kind": "value", "value": "Bearer sk-x" } } }
+        }),
+    ] {
+        serde_json::from_value::<ClientFrame>(raw.clone()).unwrap();
+        assert!(
+            serde_json::from_value::<SettingsEnvelope>(json!({ "frame": raw.clone() })).is_err(),
+            "target must refuse {raw}"
+        );
+        // And it names no machine: a home host never routes it to another one.
+        let mut with_machine = raw.clone();
+        with_machine["machine"] = json!({ "nodeId": "dev-b", "name": "Mac Studio" });
+        let frame: ClientFrame = serde_json::from_value(with_machine).unwrap();
+        assert!(settings_machine(&frame).is_none(), "{raw}");
+    }
+    // Only the target's own global roots: no thread, no folder of the sender.
+    for raw in [
+        json!({ "type": "rescan_global_skills", "reqId": "r", "clientRequestId": "c", "threadId": "t1" }),
+        json!({ "type": "rescan_global_skills", "reqId": "r", "clientRequestId": "c", "cwd": "/Users/x/repo" }),
+    ] {
+        let frame: ClientFrame = serde_json::from_value(raw.clone()).unwrap();
+        assert!(skills_mcp_refusal(&frame).is_some(), "{raw}");
+        assert!(
+            serde_json::from_value::<SettingsEnvelope>(json!({ "frame": raw.clone() })).is_err(),
+            "target must refuse {raw}"
+        );
+    }
+}
+
+#[test]
+fn storage_frames_target_a_machine_and_need_their_capability() {
+    let machine = json!({ "nodeId": "dev-b", "name": "Mac Studio" });
+    let mut run: ClientFrame = serde_json::from_value(json!({
+        "type": "run_storage_cleanup", "reqId": "r", "clientRequestId": "c",
+        "background": true, "machine": machine
+    }))
+    .unwrap();
+    assert!(is_storage_frame(&run));
+    assert!(is_mutating_settings_frame(&run));
+    assert!(!is_provider_setup_frame(&run));
+    assert_eq!(settings_machine(&run).unwrap().node_id, "dev-b");
+    assert!(clear_settings_machine(&mut run));
+    assert!(settings_machine(&run).is_none());
+
+    let mut sub: ClientFrame = serde_json::from_value(json!({
+        "type": "subscribe_storage_cleanup", "subId": "s", "machine": machine
+    }))
+    .unwrap();
+    assert!(is_storage_frame(&sub));
+    assert!(!is_mutating_settings_frame(&sub));
+    assert_eq!(settings_machine(&sub).unwrap().node_id, "dev-b");
+    assert!(clear_settings_machine(&mut sub));
+    assert!(settings_machine(&sub).is_none());
+
+    // The run and the feed's snapshot cross as unary settings requests.
+    for allowed in [
+        json!({ "type": "run_storage_cleanup", "reqId": "r", "clientRequestId": "c", "background": true }),
+        json!({ "type": "subscribe_storage_cleanup", "subId": "s" }),
+    ] {
+        let parsed: SettingsEnvelope = serde_json::from_value(json!({ "frame": allowed }))
+            .expect("storage frame is allowlisted");
+        assert!(is_storage_frame(&parsed.frame));
+    }
+    for refused in [
+        json!({ "type": "respond_worktree_cleanup_preview", "reqId": "r", "clientRequestId": "c",
+                "previewId": "p", "response": "confirm" }),
+        json!({ "type": "run_storage_cleanup", "reqId": "r", "clientRequestId": "c", "machine": machine }),
+        json!({ "type": "subscribe_storage_cleanup", "subId": "s", "machine": machine }),
+    ] {
+        assert!(
+            serde_json::from_value::<SettingsEnvelope>(json!({ "frame": refused })).is_err(),
+            "{refused}"
+        );
+    }
+    assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_UI_REMOTE_STORAGE));
+}

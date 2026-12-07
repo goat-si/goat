@@ -23,12 +23,20 @@ export interface QueueTrace {
   readonly checkpointFold: Fold | null;
   /** The seq that fold is as of (the last line it covers), or null. */
   readonly checkpointFoldSeq: number | null;
+  /** Every line of the log from seq 1 (what the host folded). */
+  readonly fullLines: LogLine[];
 }
 
 type Body = Record<string, unknown> & { readonly type: string };
 
 const INPUT_MODES = ["followup", "followup", "steer", "collect"] as const;
 const SOURCES = [{ kind: "user" }, { kind: "user" }, { kind: "system" }, { kind: "child", threadId: "thr_child" }] as const;
+
+// The common fields of a completed TurnItem, as the host writes them.
+const itemBase = (id: string, runId: string, step: number) => ({
+  id, threadId: "thr", runId, providerThreadId: null, providerTurnId: null, nativeItemRef: null, parentItemId: null,
+  ordinal: step, status: "completed", title: null, startedAt: null, completedAt: null, updatedAt: "2026-12-01T00:00:00.000Z",
+});
 
 /** One seeded trace of 'steps' lines. */
 export function generateQueueTrace(seed: number, steps = 40): QueueTrace {
@@ -119,9 +127,9 @@ export function generateQueueTrace(seed: number, steps = 40): QueueTrace {
       runIds.push(runId);
       const front = fold.queuedInputs.slice(0, 1 + Math.floor(rnd() * 2)).map((q: QueuedInput) => q.inputId);
       const ids = chance(0.9) ? front : chance(0.5) && inputIds.length > 0 ? [pick(inputIds)] : [];
-      emit({ type: "run.started", runId, inputIds: ids });
+      emit({ type: "run.started", runId, inputIds: ids, generation: 1, engineRef: null });
     } else if (r < 0.68) {
-      emit({ type: "run.accepted", runId: someRun() });
+      emit({ type: "run.accepted", runId: someRun(), engineTurnRef: { driver: "codex", id: "turn-" + step } });
     } else if (r < 0.76) {
       const runId = someRun();
       if (chance(0.3) && inputIds.length > 0) {
@@ -129,13 +137,15 @@ export function generateQueueTrace(seed: number, steps = 40): QueueTrace {
         emit({
           type: "item.completed",
           runId,
-          item: { id: "item-user-" + inputId, threadId: "thr", runId, status: "completed", type: "user_message", messageId: inputId, text: "text of " + inputId, attachments: [] },
+          engineLocator: null,
+          item: { ...itemBase("item-user-" + inputId, runId, step), type: "user_message", createdBy: "user", creationSource: "web", inputIntent: "turn_start", messageId: inputId, text: "text of " + inputId, attachments: [] },
         });
       } else {
         emit({
           type: "item.completed",
           runId,
-          item: { id: "item-" + step, threadId: "thr", runId, status: "completed", type: "assistant_message", text: "answer " + step },
+          engineLocator: null,
+          item: { ...itemBase("item-" + step, runId, step), type: "assistant_message", messageId: "msg-" + step, text: "answer " + step, streaming: false },
         });
       }
     } else if (r < 0.82) {
@@ -171,12 +181,12 @@ export function generateQueueTrace(seed: number, steps = 40): QueueTrace {
       const tail = all.slice(cut);
       if (chance(0.5)) {
         const checkpoint = { v: 1, seq: cutLine.seq, at: cutLine.at, type: "checkpoint", fold: prefixFold } as unknown as LogLine;
-        return { lines: [checkpoint, ...tail], checkpointFold: prefixFold, checkpointFoldSeq: cutLine.seq };
+        return { lines: [checkpoint, ...tail], checkpointFold: prefixFold, checkpointFoldSeq: cutLine.seq, fullLines: all };
       }
-      return { lines: tail, checkpointFold: prefixFold, checkpointFoldSeq: cutLine.seq };
+      return { lines: tail, checkpointFold: prefixFold, checkpointFoldSeq: cutLine.seq, fullLines: all };
     }
   }
-  return { lines: all, checkpointFold: null, checkpointFoldSeq: null };
+  return { lines: all, checkpointFold: null, checkpointFoldSeq: null, fullLines: all };
 }
 
 /** FNV-1a over a string, as 8 hex digits: a compact fingerprint of a long replay record. */

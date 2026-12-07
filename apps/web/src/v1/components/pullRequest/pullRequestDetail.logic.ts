@@ -46,7 +46,7 @@ export interface PullRequestTimelineEvent {
   readonly thread?: PullRequestTimelineThread;
 }
 export interface PullRequestTimelineThread {
-  readonly id: string; readonly path: string | null; readonly line: number | null;
+  readonly id: string; readonly path: string | null; readonly line: number | null; readonly side: "left" | "right";
   readonly isResolved: boolean; readonly isOutdated: boolean;
   readonly canResolve?: boolean;
   readonly replies: ReadonlyArray<PullRequestTimelineEvent>;
@@ -128,12 +128,13 @@ export function pullRequestConversationItems(
     const ordered = thread.comments
       .map(
         (comment): PullRequestComment =>
-          byId.get(comment.id) ?? {
+          ({
             ...comment,
             kind: "review-comment",
             path: thread.path,
             reviewState: null,
-          },
+            ...byId.get(comment.id),
+          }),
       )
       .toSorted((left, right) => instant(left.createdAt) - instant(right.createdAt));
     const [root, ...replies] = ordered;
@@ -218,6 +219,7 @@ export function buildPullRequestTimeline(detail: PullRequestActivity & { summary
           ...(item.thread.canResolve === undefined ? {} : { canResolve: item.thread.canResolve }),
           path: item.thread.path,
           line: item.thread.line,
+          side: item.thread.side,
           isResolved: item.thread.isResolved,
           isOutdated: item.thread.isOutdated,
           replies: item.replies.map(commentTimelineEvent),

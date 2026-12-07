@@ -16,8 +16,8 @@ use crate::ids::ThreadId;
 pub const ARTIFACTS_CAPABILITY: &str = "artifacts/1";
 
 /// Schema marker of the artifact store (`artifacts.sqlite` `user_version`). Forward-only.
-/// 1: P1-A tables; 2: `artifacts.origin` (P1-B).
-pub const ARTIFACT_SCHEMA_VERSION: u32 = 2;
+/// 1: P1-A tables; 2: `artifacts.origin` (P1-B); 3: `blobs.unreferenced_at_ms` (P1-C GC grace).
+pub const ARTIFACT_SCHEMA_VERSION: u32 = 3;
 
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * KIB;
@@ -50,6 +50,19 @@ pub const ARTIFACT_MAX_CLIENT_REQUEST_ID_LEN: usize = 128;
 pub const ARTIFACT_REQUEST_RETENTION_MS: u64 = 24 * 60 * 60 * 1000;
 /// Most remembered `clientRequestId`s; the least recently used go first.
 pub const ARTIFACT_MAX_REQUEST_ENTRIES: u64 = 10_000;
+/// How long a blob no version names any more stays on disk before GC may unlink it, in
+/// milliseconds (P1-C). Inside the grace it still counts toward the quota and is a dedup target.
+pub const ARTIFACT_BLOB_GC_GRACE_MS: u64 = 60 * 60 * 1000;
+/// `window.goat.storage` (P1-C): largest value of one key, in UTF-8 bytes.
+pub const ARTIFACT_KV_MAX_VALUE_BYTES: u64 = 256 * KIB;
+/// Longest key, in UTF-8 bytes.
+pub const ARTIFACT_KV_MAX_KEY_BYTES: u64 = 512;
+/// Most keys one artifact keeps.
+pub const ARTIFACT_KV_MAX_KEYS: u64 = 1_000;
+/// Most bytes (keys plus values, UTF-8) one artifact keeps.
+pub const ARTIFACT_KV_MAX_TOTAL_BYTES: u64 = 10 * MIB;
+/// Most writes (set, delete) per artifact per minute.
+pub const ARTIFACT_KV_MAX_WRITES_PER_MINUTE: u32 = 30;
 
 macro_rules! artifact_id {
     ($(#[$meta:meta])* $name:ident, $prefix:literal) => {
@@ -237,6 +250,72 @@ pub struct ArtifactReference {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub version: Option<u32>,
+}
+
+/// Route prefix of rendered artifact frames (P1-C): `/api/artifacts/render/{renderToken}/{slug}`.
+pub const ARTIFACT_RENDER_ROUTE: &str = "/api/artifacts/render";
+/// Route prefix of the storage bridge (P1-C): `POST /api/artifacts/storage/{op}`.
+pub const ARTIFACT_STORAGE_ROUTE: &str = "/api/artifacts/storage";
+/// How long a render URL and its bridge handle live, in milliseconds.
+pub const ARTIFACT_RENDER_TTL_MS: u64 = 60 * 60 * 1000;
+
+crate::open_enum! {
+    /// The runtime a rendered artifact frame's parent runs in (P1-C). The host derives the frame's
+    /// `frame-ancestors` from it: the exact shell origin for `desktop` and `web`, `'none'` for
+    /// `mobile` (its WebView loads the frame top-level).
+    pub enum ArtifactShellKind => ArtifactShellKindKnown {
+        Desktop => "desktop",
+        Web => "web",
+        Mobile => "mobile",
+    }
+}
+
+/// The shell asking to render an artifact (P1-C `artifact_render_open`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArtifactRenderShell {
+    pub kind: ArtifactShellKind,
+    /// The shell's exact origin (`goat2://app`, `https://app.trygoat.ai`, ...); none for `mobile`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(length(min = 1, max = 256))]
+    pub origin: Option<String>,
+}
+
+/// The bridges a shell asks for when it renders an artifact. A bridge is granted only when the
+/// artifact declared the capability too (`ArtifactCapabilities`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArtifactRenderCapabilities {
+    /// `window.goat.storage` (per-artifact key-value storage through the shell).
+    #[serde(default)]
+    pub storage: bool,
+}
+
+/// The answer to `artifact_render_open`: a frame URL for one version and, when a bridge was
+/// granted, the handle the shell (never the frame) presents for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactRender {
+    /// `/api/artifacts/render/{renderToken}/index.html` on this host.
+    pub render_url: String,
+    /// Unix ms after which the URL and the handle stop working.
+    #[ts(type = "number")]
+    pub expires_at: u64,
+    pub artifact_id: ArtifactId,
+    pub version: u32,
+    pub version_id: ArtifactVersionId,
+    /// SHA-256 (lowercase hex) of the text the frame serves.
+    pub content_sha256: String,
+    /// Render opens of this artifact by this connection so far; a newer open makes older handles stale.
+    #[ts(type = "number")]
+    pub frame_generation: u64,
+    /// The bridges granted (the asked ones the artifact declared).
+    pub capabilities: ArtifactRenderCapabilities,
+    /// Bearer credential for `/api/artifacts/storage/{op}`; present only when a bridge was granted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bridge_handle: Option<String>,
 }
 
 #[cfg(test)]

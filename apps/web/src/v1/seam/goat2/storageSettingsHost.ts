@@ -4,10 +4,12 @@
 // watchStorageCleanup, and run_storage_cleanup (crates/goat2-contracts/src/storage_cleanup.rs).
 import { useEffect, useRef, useState } from "react";
 import type {
+  HostDiskPressure,
+  MachineRef,
   StorageCleanupReport,
   StorageCleanupSettings as HostStorageCleanupSettings,
 } from "@goat2/contracts-rs";
-import type { HostClient, StorageCleanupFeed } from "../../../host/client.ts";
+import type { FleetFeed, HostClient, StorageCleanupFeed } from "../../../host/client.ts";
 import { useHostSettingsFeed, type HostSettingsFeedStatus } from "./hostSettingsFeed.ts";
 
 const NO_CLEANUP_FEED: StorageCleanupFeed = { ready: false, report: null, run: null };
@@ -44,6 +46,18 @@ export interface HostStorageSettingsState {
   readonly runUnavailable: boolean;
   readonly runPending: boolean;
   readonly runCleanup: () => Promise<RunStorageCleanupOutcome>;
+  /** The remote machine whose storage this page shows (null on this machine). */
+  readonly remoteMachine: MachineRef | null;
+  /** Why another machine's cleanup feed is not live (refused, outdated, unreachable); null otherwise. */
+  readonly remoteRefusal: string | null;
+  /** Another machine's free disk space from the fleet feed; null when it reports none (or on this machine). */
+  readonly remoteDisk: HostDiskPressure | null;
+}
+
+/** The selected machine's disk reading in a fleet snapshot (the home host relays every machine's sample). */
+export function fleetDisk(feed: FleetFeed | null, nodeId: string): HostDiskPressure | null {
+  const row = feed?.snapshot?.machines.find((machine) => machine.status.machine.nodeId === nodeId);
+  return row?.sample?.disk ?? null;
 }
 
 /** Subscribes to HostClient settings + storage cleanup feeds and exposes the manual cleanup trigger. */
@@ -52,8 +66,10 @@ export function useHostStorageSettings(): HostStorageSettingsState {
   const [runUnavailable, setRunUnavailable] = useState(false);
   const [runPending, setRunPending] = useState(false);
   const runInFlightRef = useRef(false);
+  const [remoteRefusal, setRemoteRefusal] = useState<string | null>(null);
+  const [remoteDisk, setRemoteDisk] = useState<HostDiskPressure | null>(null);
 
-  const { client, liveSettings, status, unavailableReason, isRemoteScope, targetLabel } =
+  const { client, liveSettings, status, unavailableReason, isRemoteScope, targetLabel, remoteMachine: scopeMachine } =
     useHostSettingsFeed({
       onReset: () => {
         runInFlightRef.current = false;
@@ -62,20 +78,44 @@ export function useHostStorageSettings(): HostStorageSettingsState {
       },
     });
 
+  // Every effect and request is keyed by the machine: an answer for a machine the page no longer shows is dropped.
+  const remoteMachine = isRemoteScope ? scopeMachine : null;
+  const machineKey = remoteMachine?.nodeId ?? null;
+  const remoteMachineRef = useRef<MachineRef | null>(remoteMachine);
+  remoteMachineRef.current = remoteMachine;
   const mountedClientRef = useRef<HostClient | null>(client);
   mountedClientRef.current = client;
+  // Bumped on every client or machine change (A -> B -> A included): a request answers only the scope it started in.
+  const generationRef = useRef(0);
 
   // oxlint-disable-next-line goat/react-effect-budget -- subscribe to HostClient's C5-37 storage cleanup feed
   useEffect(() => {
     mountedClientRef.current = client;
+    generationRef.current += 1;
+    setCleanupFeed(NO_CLEANUP_FEED);
+    setRemoteRefusal(null);
+    setRemoteDisk(null);
+    runInFlightRef.current = false;
+    setRunPending(false);
+    setRunUnavailable(false);
     if (!client) {
-      setCleanupFeed(NO_CLEANUP_FEED);
-      setRunUnavailable(false);
       return () => {
         mountedClientRef.current = null;
       };
     }
-    setRunUnavailable(false);
+    const machine = remoteMachineRef.current;
+    if (machine) {
+      const unwatch = client.watchMachineStorageCleanup(machine, (next) => {
+        setCleanupFeed({ ready: next.ready, report: next.report, run: next.run });
+        setRemoteRefusal(next.refusal);
+      });
+      const unwatchFleet = client.watchFleet((feed) => setRemoteDisk(fleetDisk(feed, machine.nodeId)));
+      return () => {
+        mountedClientRef.current = null;
+        unwatch();
+        unwatchFleet();
+      };
+    }
     const unwatch = client.watchStorageCleanup((next) => {
       setCleanupFeed(next);
       if (!next.ready) setRunUnavailable(false);
@@ -84,7 +124,7 @@ export function useHostStorageSettings(): HostStorageSettingsState {
       mountedClientRef.current = null;
       unwatch();
     };
-  }, [client]);
+  }, [client, machineKey]);
 
   const runCleanup = async (): Promise<RunStorageCleanupOutcome> => {
     if (!client) {
@@ -93,13 +133,15 @@ export function useHostStorageSettings(): HostStorageSettingsState {
     if (runInFlightRef.current) {
       return { ok: false, notAvailable: false, ignored: true, error: "" };
     }
+    const generation = generationRef.current;
     runInFlightRef.current = true;
     setRunPending(true);
     try {
       // Answered after the run (its report or error): at once plus the cleanup feed on a host with background answers,
       // or a request kept pending while connected on an older host, so Delete now stays on Deleting… until it ends.
-      const result = await client.runStorageCleanup();
-      if (mountedClientRef.current !== client) {
+      const machine = remoteMachineRef.current;
+      const result = await client.runStorageCleanup(machine ?? undefined);
+      if (mountedClientRef.current !== client || generationRef.current !== generation) {
         return { ok: false, notAvailable: false, ignored: true, error: "" };
       }
       if (!result.ok) {
@@ -117,7 +159,7 @@ export function useHostStorageSettings(): HostStorageSettingsState {
       }
       return { ok: true, report };
     } catch (err) {
-      if (mountedClientRef.current !== client) {
+      if (mountedClientRef.current !== client || generationRef.current !== generation) {
         return { ok: false, notAvailable: false, ignored: true, error: "" };
       }
       return {
@@ -126,7 +168,7 @@ export function useHostStorageSettings(): HostStorageSettingsState {
         error: err instanceof Error && err.message ? err.message : "Could not run storage cleanup.",
       };
     } finally {
-      if (mountedClientRef.current === client) {
+      if (mountedClientRef.current === client && generationRef.current === generation) {
         runInFlightRef.current = false;
         setRunPending(false);
       }
@@ -144,5 +186,8 @@ export function useHostStorageSettings(): HostStorageSettingsState {
     // A run started anywhere (another window, a confirm, the schedule) shows as Deleting… too, and offers no second one.
     runPending: runPending || cleanupFeed.run?.state === "running",
     runCleanup,
+    remoteMachine,
+    remoteRefusal,
+    remoteDisk,
   };
 }

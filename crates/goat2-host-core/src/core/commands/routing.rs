@@ -56,6 +56,20 @@ pub(super) fn box_handle_merge_back_inner<'a>(
     if let Some(routed) = route_remote_projects(host, &mut frame) {
         return routed;
     }
+    // GOAT Artifacts P1-C: a render open belongs to the UI connection that sent it (its bridge
+    // handle ends with that connection), never deduplicated: every open is a new frame generation.
+    if matches!(frame, Command::ArtifactRenderOpen { .. }) {
+        let conn = conn_alive.map(|alive| (conn_id, alive));
+        return Box::pin(async move {
+            if caller_run.is_some() {
+                return Err(command_error(
+                    Reason::NotAllowed,
+                    "a run cannot open an artifact frame",
+                ));
+            }
+            host.artifact_render_open(conn, frame).await
+        });
+    }
     if matches!(
         frame,
         Command::MergeBack { .. }

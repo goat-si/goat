@@ -3,7 +3,7 @@ use super::*;
 use crate::forge::PrReadParams;
 
 fn decode(operation: &PrReadParams, value: Value) -> Result<ForgeRead, ForgeError> {
-    match operation {
+    let decoded = match operation {
         PrReadParams::CheckoutInfo => serde_json::from_value(value).map(ForgeRead::CheckoutInfo),
         PrReadParams::Timeline => serde_json::from_value(value).map(ForgeRead::Timeline),
         PrReadParams::ViewedFiles => serde_json::from_value(value).map(ForgeRead::ViewedFiles),
@@ -16,7 +16,31 @@ fn decode(operation: &PrReadParams, value: Value) -> Result<ForgeRead, ForgeErro
             serde_json::from_value(value).map(ForgeRead::DiffFileContents)
         }
     }
-    .map_err(|_| ForgeError::Transport)
+    .map_err(|_| ForgeError::Transport)?;
+    if let ForgeRead::Timeline(activity) = &decoded {
+        let comments = activity
+            .review_threads
+            .iter()
+            .flat_map(|thread| &thread.comments)
+            .chain(
+                activity
+                    .overview_threads
+                    .iter()
+                    .flatten()
+                    .flat_map(|thread| &thread.comments),
+            );
+        let mut used = 0usize;
+        for hunk in comments.filter_map(|comment| comment.diff_hunk.as_ref()) {
+            let bytes = serde_json::to_string(hunk)
+                .map_err(|_| ForgeError::Transport)?
+                .len();
+            used = used.checked_add(bytes + 96).ok_or(ForgeError::Transport)?;
+            if used > 128 * 1024 {
+                return Err(ForgeError::Transport);
+            }
+        }
+    }
+    Ok(decoded)
 }
 
 fn input_for(
@@ -196,6 +220,20 @@ mod tests {
     fn helper_results_reject_unknown_fields_and_invalid_ids() {
         let good = json!({"comments":[],"commentCount":0,"commentsTruncated":false,"reviewThreads":[],"commits":[]});
         assert!(decode(&PrReadParams::Timeline, good.clone()).is_ok());
+        let mut comment = json!({"id":"c","author":null,"body":"x","createdAt":"2026-01-01T00:00:00Z","url":null,"diffHunk":"@@ -1 +1 @@\n-old\n+new","originalStartLine":1,"originalLine":1});
+        let mut timeline = good.clone();
+        timeline["reviewThreads"] = json!([{"id":"t","path":"a","line":1,"side":"right","isResolved":false,"isOutdated":true,"comments":[comment.clone()]}]);
+        assert!(decode(&PrReadParams::Timeline, timeline.clone()).is_ok());
+        timeline["reviewThreads"][0]["comments"][0]["diffHunk"] = json!("x".repeat(8193));
+        assert!(decode(&PrReadParams::Timeline, timeline.clone()).is_err());
+        timeline["reviewThreads"][0]["comments"] = json!(vec![
+            json!({"id":"c","author":null,"body":"x","createdAt":"2026-01-01T00:00:00Z","url":null,"diffHunk":"x".repeat(8000)});
+            17
+        ]);
+        assert!(decode(&PrReadParams::Timeline, timeline.clone()).is_err());
+        comment["originalLine"] = json!(0);
+        timeline["reviewThreads"][0]["comments"][0] = comment;
+        assert!(decode(&PrReadParams::Timeline, timeline).is_err());
         let mut bad = good;
         bad["extra"] = json!(true);
         assert!(decode(&PrReadParams::Timeline, bad).is_err());

@@ -755,6 +755,9 @@ fn is_asset_read_request(method: &Method, path: &str) -> bool {
         return true;
     }
     if !(path.starts_with("/api/assets/")
+        // GOAT Artifacts P1-C: an artifact frame is an iframe navigation with no Origin; its
+        // render token is the capability, as an asset URL's.
+        || path.starts_with("/api/artifacts/render/")
         || path.starts_with("/api/device-hub/vendor/serve-sim/")
         || path.starts_with("/api/device-hub/vendor/serve-emu/"))
     {

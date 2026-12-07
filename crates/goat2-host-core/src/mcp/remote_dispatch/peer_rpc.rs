@@ -22,7 +22,7 @@ pub(super) async fn rpc_round_trip_with_id(
     req_id: String,
 ) -> Result<PeerRpcResponse, SurfaceResult> {
     // This RPC owns its socket exclusively for the duration of this mutable borrow.
-    let commits_read = matches!(&body, PeerRpcBody::UiThreadPanel { frame } if matches!(frame.as_ref(), goat2_contracts::ClientFrame::VcsCommits { .. }));
+    let commits_read = matches!(&body, PeerRpcBody::UiThreadPanel { frame, .. } if matches!(frame.as_ref(), goat2_contracts::ClientFrame::VcsCommits { .. }));
     // An agent write carries the stamp its dispatch path took after the caller's write fence.
     let brain_fence = if body.is_agent_write() {
         match &client.brain {

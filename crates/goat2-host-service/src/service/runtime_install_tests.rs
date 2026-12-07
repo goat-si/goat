@@ -807,3 +807,44 @@ fn the_desktop_shim_cli_path_is_unquoted() {
     assert_eq!(unquote_sh("'/a/it'\"'\"'s'").as_deref(), Some("/a/it's"));
     assert_eq!(unquote_sh("/a/b"), None);
 }
+
+/// Pi updates in the package the provider installer puts in (`@earendil-works/pi-coding-agent`);
+/// an install of the deprecated `@mariozechner/pi-coding-agent` is refused with how to move off it.
+#[cfg(unix)]
+#[test]
+fn pi_updates_in_its_maintained_package_and_names_the_deprecated_one() {
+    let m = Machine::new();
+    let prefix = m.npm_prefix(
+        "nvm-v24",
+        "@earendil-works/pi-coding-agent",
+        "pi",
+        "1.8.0",
+        None,
+    );
+    m.record(&[&prefix.join("bin")], &[]);
+    assert_eq!(
+        row(&installs(&m.probe()), "pi").kind,
+        InstallKind::NpmGlobal {
+            prefix: prefix.display().to_string(),
+            package: "@earendil-works/pi-coding-agent"
+        }
+    );
+
+    let m = Machine::new();
+    let prefix = m.npm_prefix("nvm-v22", DEPRECATED_PI_PACKAGE, "pi", "0.73.1", None);
+    m.record(&[&prefix.join("bin")], &[]);
+    match &row(&installs(&m.probe()), "pi").kind {
+        InstallKind::Refused(why) => {
+            assert!(
+                why.contains("deprecated")
+                    && why.contains("npm uninstall -g @mariozechner/pi-coding-agent"),
+                "{why}"
+            )
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        crate::service::fleet_latest::latest_version_source("pi"),
+        crate::service::fleet_latest::LatestVersionSource::Npm("@earendil-works/pi-coding-agent")
+    );
+}

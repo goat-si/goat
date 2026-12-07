@@ -3274,6 +3274,23 @@ export class FakeHost implements Transport {
         for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
         return this.ok({});
       }
+      case "patch_mcp_server": {
+        // On/off and dropped keys of an existing server (the host's patch_mcp_server).
+        const existing = this.settings.mcpServers[frame.name];
+        if (!existing) return this.unavailable("mcp_server_not_found", "not_found", `No MCP server named '${frame.name}'.`);
+        const removeKeys = frame.removeKeys ?? [];
+        const keep = <T,>(slots: Record<string, T>) => Object.fromEntries(Object.entries(slots).filter(([key]) => !removeKeys.includes(key)));
+        const enabled = frame.enabled ?? existing.enabled;
+        const next = existing.transport === "stdio"
+          ? { ...existing, enabled, env: keep(existing.env) }
+          : { ...existing, enabled, headers: keep(existing.headers) };
+        for (const key of removeKeys) {
+          this.mcpSecrets.delete(`${frame.name}:${existing.transport === "stdio" ? "env" : "header"}:${key}`);
+        }
+        this.settings = { ...this.settings, mcpServers: { ...this.settings.mcpServers, [frame.name]: next } };
+        for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
+        return this.ok({});
+      }
       case "rescan_global_skills": {
         if (frame.machine) {
           const remote = this.world.remoteSkills?.[frame.machine.nodeId];
@@ -3358,6 +3375,9 @@ export class FakeHost implements Transport {
       }
       case "handoff_worktree":
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
+      // The demo host keeps no durable artifacts (GOAT Artifacts P1-C renders them from the real host).
+      case "artifact_render_open":
+        return this.unavailable("not_available", "unavailable", "Artifacts are not available in the demo host.");
       // Like the real host's asset service (crates/goat2-host/src/assets), with data: URLs for the demo.
       case "create_asset_url": {
         const t = this.world.threads[frame.threadId];

@@ -497,6 +497,36 @@ pub(super) async fn execute_9(
                 .map_err(mcp_server_refusal)?;
             Ok(CommandValue::default())
         }
+        // On, off and dropped keys only (no command, argument, URL or secret text): read and written
+        // under the MCP store's lock, deduped by request key like every command.
+        Command::PatchMcpServer {
+            name,
+            enabled,
+            remove_keys,
+            ..
+        } => {
+            let mcp_servers = match &host.inner.mcp_servers {
+                Ok(store) => store.clone(),
+                Err(why) => return Err(command_error(Reason::NotAvailable, why.clone()).into()),
+            };
+            let inner = host.inner.clone();
+            tokio::task::spawn_blocking(move || {
+                mcp_servers.upsert_derived(&inner.settings, &name, |existing| {
+                    let existing = existing.ok_or_else(|| {
+                        crate::mcp_servers::McpServerError::NotFound(name.clone())
+                    })?;
+                    Ok(crate::mcp_servers::patch_input(
+                        existing,
+                        enabled,
+                        &remove_keys,
+                    ))
+                })
+            })
+            .await
+            .map_err(|e| command_error(Reason::Internal, e.to_string()))?
+            .map_err(mcp_server_refusal)?;
+            Ok(CommandValue::default())
+        }
         Command::RescanGlobalSkills {
             thread_id,
             cwd,

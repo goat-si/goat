@@ -33,6 +33,7 @@
   "settings.skillsMcp.dialog.headersLabel": "En-têtes",
   "settings.skillsMcp.dialog.keyAria": "Clé {index}",
   "settings.skillsMcp.dialog.nameLabel": "Nom",
+  "settings.skillsMcp.dialog.remoteSecretsNote": "La commande, les arguments, l’URL et les valeurs secrètes restent sur {host} ; modifiez-les dans GOAT sur {host}. Ici, vous pouvez activer ou désactiver ce serveur et retirer des clés enregistrées.",
   "settings.skillsMcp.dialog.secretPlaceholder": "Valeur secrète",
   "settings.skillsMcp.dialog.transportHttp": "HTTP",
   "settings.skillsMcp.dialog.transportLabel": "Transport",

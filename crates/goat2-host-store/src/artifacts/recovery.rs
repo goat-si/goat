@@ -26,6 +26,8 @@ pub struct RecoveryReport {
     /// Files under `blobs/` the store never writes; left alone, outside the logical quota.
     pub unknown_files: u64,
     pub unknown_file_bytes: u64,
+    /// `window.goat.storage` files of artifacts that no longer exist (P1-C).
+    pub kv_orphans_removed: u64,
 }
 
 pub(super) fn recover(store: &ArtifactStore) -> Result<RecoveryReport, Stop> {
@@ -47,7 +49,9 @@ pub(super) fn recover(store: &ArtifactStore) -> Result<RecoveryReport, Stop> {
         }
     }
 
-    // 2. ref_count repair before any GC, so a wrong zero never deletes a referenced blob.
+    // 2. ref_count repair before any GC, so a wrong zero never deletes a referenced blob. Then the
+    // GC grace (P1-C): a referenced row carries no stamp, and an unreferenced one without a stamp
+    // (a schema 2 row, or a counter repaired to 0) starts its grace now.
     {
         let mut conn = store.writer();
         let tx = conn
@@ -59,6 +63,12 @@ pub(super) fn recover(store: &ArtifactStore) -> Result<RecoveryReport, Stop> {
                 [],
             )
             .map_err(sql)?;
+        tx.execute(
+            "UPDATE blobs SET unreferenced_at_ms = NULL WHERE ref_count > 0 AND unreferenced_at_ms IS NOT NULL",
+            [],
+        )
+        .map_err(sql)?;
+        super::stamp_unreferenced(&tx, store.now())?;
         tx.commit().map_err(sql)?;
         report.ref_counts_repaired = repaired as u64;
     }
@@ -150,6 +160,23 @@ pub(super) fn recover(store: &ArtifactStore) -> Result<RecoveryReport, Stop> {
 
     // 5. Unreferenced blob rows.
     report.unreferenced_blobs_removed = store.gc()?;
+
+    // 6. Storage files of deleted artifacts (a delete whose unlink failed, or a write that raced
+    // the delete). Best effort: the files are outside the blob quota and hold no blob.
+    let known: std::collections::HashSet<String> = {
+        let conn = store.writer();
+        let mut stmt = conn
+            .prepare("SELECT artifact_id FROM artifacts")
+            .map_err(sql)?;
+        stmt.query_map([], |r| r.get(0))
+            .map_err(sql)?
+            .collect::<Result<_, _>>()
+            .map_err(sql)?
+    };
+    report.kv_orphans_removed = store
+        .kv()
+        .sweep_orphans(&|id| known.contains(id.as_str()))
+        .unwrap_or(0);
     Ok(report)
 }
 

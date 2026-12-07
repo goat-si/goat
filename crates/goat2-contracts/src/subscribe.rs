@@ -666,6 +666,16 @@ pub enum ClientFrame {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
+        /// Another Pen-linked machine's cleanup feed (only sent when `host_status.remoteStorage`
+        /// is true: an older host drops the unknown field and would answer with its own feed).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Run a cleanup now. One run at a time: a request while a run is active joins it. Without
     /// `background` the answer waits for that run and carries its report (or its error); with
@@ -684,6 +694,18 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         background: bool,
+        /// Run the cleanup on another Pen-linked machine (only sent when
+        /// `host_status.remoteStorage` is true: an older host drops the unknown field and would
+        /// clean itself). Clients send `background` with it; the run is followed on that
+        /// machine's cleanup feed.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Seen records that the notice was shown; confirm starts removal. A stale preview answers conflict / preview_changed.
     /// `background` as on `run_storage_cleanup`: answer once the run is accepted instead of after it.
@@ -1796,7 +1818,9 @@ pub enum ClientFrame {
     },
     /// Create or update an external MCP server (W4-3). Secret `env`/`headers` values are write-only,
     /// persisted in `FileSecretStore` only, digested in the command dedupe cache, and never stored in
-    /// `settings.json` or echoed on `HostFrame::Settings`.
+    /// `settings.json` or echoed on `HostFrame::Settings`. This host only: its command, arguments,
+    /// URL and secret values can hold credentials, which never cross Pen 2 (another machine's
+    /// servers change through `patch_mcp_server`).
     UpsertMcpServer {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -1807,6 +1831,42 @@ pub enum ClientFrame {
         name: String,
         server: crate::skills_mcp::McpServerInput,
     },
+    /// Turn an existing external MCP server on or off and drop stored keys (`env` names or header
+    /// names), keeping everything else as stored. Carries no command, argument, URL or secret text,
+    /// so it is the one MCP server edit that may target another machine (`machine`, host status
+    /// `remoteSkillsMcp`). Answered with an empty value; the settings feed shows the result.
+    PatchMcpServer {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        name: String,
+        /// New `enabled` value. Absent leaves it as it is; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        enabled: Option<bool>,
+        /// Stored keys to delete with their secrets. A name the server does not have is ignored.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<String>>", optional)]
+        #[schemars(length(max = 64))]
+        remove_keys: Vec<String>,
+        /// Target another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is true).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
     /// Remove an external MCP server and delete all of its stored secrets from `FileSecretStore`.
     RemoveMcpServer {
         #[serde(deserialize_with = "client_frame_id")]
@@ -1816,6 +1876,15 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         name: String,
+        /// Target another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is true).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Rescan skills across workspace (when `threadId` or `cwd` is provided), `<dataDir>/skills`,
     /// and user-global skill roots (`~/.gemini/config/skills`, `~/.codex/skills`, `~/.claude/skills`,
@@ -1839,7 +1908,8 @@ pub enum ClientFrame {
         thread_id: Option<ThreadId>,
         /// The thread's machine when it runs on another one: this host asks that machine for the
         /// thread's skills (its global and workspace skill roots; `cwd` is not sent) (host status
-        /// `remoteSkills`). A host before it refuses the field.
+        /// `remoteSkills`). A host before it refuses the field. Without `threadId`: that machine's
+        /// own global skill inventory (Settings > Skills & MCP, host status `remoteSkillsMcp`).
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -1879,6 +1949,15 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         name: String,
+        /// Target another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is true).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// The person's answer to a `secret` request (docs/structure/71 I-3). The value is never logged,
     /// stored in goat.jsonl, kept in the dedupe cache or echoed; the host hands it to the asking
@@ -2223,6 +2302,43 @@ pub enum ClientFrame {
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
         attachment_id: String,
+    },
+    /// Render one version of a durable artifact in a frame (GOAT Artifacts P1-C, capability
+    /// [crate::ARTIFACTS_CAPABILITY]): the host mints `/api/artifacts/render/{token}/index.html`,
+    /// served with `frame-ancestors` set to `shell`'s exact origin, and, when `capabilities` asks
+    /// for a bridge the artifact declared, a bridge handle for `/api/artifacts/storage/{op}` bound to
+    /// this connection, the artifact, the version, the granted bridges and a new frame generation.
+    /// Answer: `command_result` with `artifactRender`; `not_available` with the store off. With
+    /// `machine` the artifact lives on that machine and is read over Pen 2 and verified against its
+    /// SHA-256 before anything is served. Local UI connections only. Never replayed: every open is a
+    /// new frame generation.
+    #[serde(deserialize_with = "closed_artifact_render_open")]
+    #[schemars(extend("additionalProperties" = false))]
+    ArtifactRenderOpen {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        artifact_id: crate::ArtifactId,
+        /// The version to render; none = the latest.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        version: Option<u32>,
+        shell: crate::ArtifactRenderShell,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        capabilities: Option<crate::ArtifactRenderCapabilities>,
+        /// The machine that owns the artifact when it is another one.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Ask for a URL to upload one attachment's bytes to (C5-36; v1 `attachment.createUploadUrl`,
     /// assets.ts:110-148 @916b5ccc1b2). Answer: `command_result` with `attachmentUpload`
@@ -7510,6 +7626,9 @@ impl ClientFrame {
             | Self::RemoveMcpServer {
                 client_request_id, ..
             }
+            | Self::PatchMcpServer {
+                client_request_id, ..
+            }
             | Self::RescanGlobalSkills {
                 client_request_id, ..
             }
@@ -7736,6 +7855,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::CreateAssetUrl {
+                client_request_id, ..
+            }
+            | Self::ArtifactRenderOpen {
                 client_request_id, ..
             }
             | Self::McpAppRequest {
@@ -8547,6 +8669,10 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub asset_url: Option<crate::mcp_app::AssetUrl>,
+    /// `artifact_render_open` (GOAT Artifacts P1-C): the frame URL and any bridge handle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub artifact_render: Option<crate::ArtifactRender>,
     /// `mcp_app_request` `call_tool`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -9527,6 +9653,21 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_provider_flows: bool,
+        /// This host also routes machine-targeted `subscribe_storage_cleanup` and
+        /// `run_storage_cleanup` to the named Pen peer (Settings > Storage for another machine).
+        /// Clients send those frames with `machine` only when this is true: an older host drops
+        /// the unknown `machine` and would clean itself. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_storage: bool,
+        /// This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`
+        /// without `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to
+        /// the named Pen peer. Clients send those frames with `machine` only
+        /// when this is true: an older host drops the unknown `machine` and would act on itself.
+        /// Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_skills_mcp: bool,
         /// This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,
         /// `keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to
         /// `<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted
@@ -11114,14 +11255,18 @@ closed_frame!(closed_phone_pairing_ended, (String, String, crate::PhonePairingOu
 }, |r: Raw| (r.sub_id, r.pairing_id, r.outcome));
 closed_frame!(closed_subscribe_artifacts, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_artifact_updated, (String, crate::ArtifactRecord, bool), { sub_id: String, artifact: crate::ArtifactRecord, #[serde(default)] deleted: bool }, |r: Raw| (r.sub_id, r.artifact, r.deleted));
-closed_frame!(closed_subscribe_storage_cleanup, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_subscribe_storage_cleanup, (String, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] sub_id: String,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.sub_id, r.machine));
 closed_frame!(closed_storage_cleanup_report, (String, Option<crate::storage_cleanup::StorageCleanupReport>), { sub_id: String, #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] report: Option<crate::storage_cleanup::StorageCleanupReport> }, |r: Raw| (r.sub_id, r.report));
 closed_frame!(closed_storage_cleanup_run, (String, crate::storage_cleanup::StorageCleanupRun), { sub_id: String, run: crate::storage_cleanup::StorageCleanupRun }, |r: Raw| (r.sub_id, r.run));
-closed_frame!(closed_run_storage_cleanup, (String, String, bool), {
+closed_frame!(closed_run_storage_cleanup, (String, String, bool, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
-    #[serde(default)] background: bool
-}, |r: Raw| (r.req_id, r.client_request_id, r.background));
+    #[serde(default)] background: bool,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.background, r.machine));
 closed_frame!(closed_respond_worktree_cleanup_preview, (String, String, crate::storage_cleanup::CleanupPreviewId, crate::storage_cleanup::CleanupPreviewResponse, bool), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
@@ -11892,6 +12037,14 @@ closed_frame!(closed_create_asset_url, (String, String, ThreadId, Option<crate::
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
     attachment_id: String
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.attachment_id));
+closed_frame!(closed_artifact_render_open, (String, String, crate::ArtifactId, Option<u32>, crate::ArtifactRenderShell, Option<crate::ArtifactRenderCapabilities>, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    artifact_id: crate::ArtifactId,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] version: Option<u32>,
+    shell: crate::ArtifactRenderShell,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] capabilities: Option<crate::ArtifactRenderCapabilities>,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.artifact_id, r.version, r.shell, r.capabilities, r.machine));
 closed_frame!(closed_create_attachment_upload_url, (String, String, Option<ThreadId>, crate::AttachmentUploadRequest), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] thread_id: Option<ThreadId>,

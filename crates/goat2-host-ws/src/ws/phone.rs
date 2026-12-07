@@ -1224,6 +1224,13 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
 
         // settings:write (matches GOAT 1 GLOBAL_SKILLS_WS_METHODS.globalRescan -> settings:write
         // and owner-paired dev import / dismiss; apps/server/src/auth/RpcAuthorization.ts:157)
+        // Another machine's own skills inventory (no thread) is desktop-only: a phone reaches every
+        // machine itself (1-hop) and never pivots through a host to another.
+        ClientFrame::RescanGlobalSkills {
+            machine: Some(_),
+            thread_id: None,
+            ..
+        } => PhoneFramePolicy::LocalUiOnly,
         ClientFrame::RescanGlobalSkills { .. }
         | ClientFrame::ImportFromDev { .. }
         | ClientFrame::DismissDevImportOffer { .. } => PhoneFramePolicy::Scope("settings:write"),
@@ -1283,6 +1290,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::MeasureStorage { .. }
         | ClientFrame::KeybindingsSave { .. }
         | ClientFrame::UpsertMcpServer { .. }
+        | ClientFrame::PatchMcpServer { .. }
         | ClientFrame::RemoveMcpServer { .. }
         | ClientFrame::RemoveGlobalSkill { .. }
         | ClientFrame::ListSecrets { .. }
@@ -1307,6 +1315,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::SubscribeStorageCleanup { .. }
         // - Durable artifact changes (GOAT Artifacts P1-B): local UI only until P1-D decides a phone surface
         | ClientFrame::SubscribeArtifacts { .. }
+        // - Artifact frames and their bridge handles (GOAT Artifacts P1-C): local UI only until P1-D
+        | ClientFrame::ArtifactRenderOpen { .. }
         | ClientFrame::ForgetMachine { .. }
         | ClientFrame::TrustMachine { .. }
         | ClientFrame::RevokeComputerUseApp { .. }

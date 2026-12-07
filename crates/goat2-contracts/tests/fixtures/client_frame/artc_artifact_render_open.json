@@ -1,0 +1,14 @@
+{
+  "type": "artifact_render_open",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "version": 2,
+  "shell": {
+    "kind": "desktop",
+    "origin": "goat2://app"
+  },
+  "capabilities": {
+    "storage": true
+  }
+}

@@ -2,6 +2,9 @@
 import type { AbsoluteWorktreePath } from "./AbsoluteWorktreePath.ts";
 import type { AgentToolListing } from "./AgentToolListing.ts";
 import type { ApprovedFallback } from "./ApprovedFallback.ts";
+import type { ArtifactId } from "./ArtifactId.ts";
+import type { ArtifactRenderCapabilities } from "./ArtifactRenderCapabilities.ts";
+import type { ArtifactRenderShell } from "./ArtifactRenderShell.ts";
 import type { AttachmentUploadRequest } from "./AttachmentUploadRequest.ts";
 import type { BotFace } from "./BotFace.ts";
 import type { BotId } from "./BotId.ts";
@@ -139,7 +142,19 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  * envelopes small. JSON Schema counts code points rather than UTF-16 units; serde is
  * authoritative.
  */
-export type ClientFrame = { "type": "get_machine_new_thread_options", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "locate_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "set_machine_enabled", reqId: string, clientRequestId: string, machine: MachineRef, enabled: boolean, } | { "type": "retry_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_fleet_summary", subId: string, } | { "type": "subscribe_fleet_usage", subId: string, } | { "type": "subscribe_phones", subId: string, } | { "type": "subscribe_artifacts", subId: string, } | { "type": "subscribe_storage_cleanup", subId: string, } | { "type": "run_storage_cleanup", reqId: string, clientRequestId: string, background?: boolean, } | { "type": "respond_worktree_cleanup_preview", reqId: string, clientRequestId: string, previewId: CleanupPreviewId, response: CleanupPreviewResponse, background?: boolean, } | { "type": "list_worktrees", reqId: string, clientRequestId: string, repo?: string, } | { "type": "remove_worktree", reqId: string, clientRequestId: string, path?: string, threadId?: ThreadId,
+export type ClientFrame = { "type": "get_machine_new_thread_options", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "locate_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "set_machine_enabled", reqId: string, clientRequestId: string, machine: MachineRef, enabled: boolean, } | { "type": "retry_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_fleet_summary", subId: string, } | { "type": "subscribe_fleet_usage", subId: string, } | { "type": "subscribe_phones", subId: string, } | { "type": "subscribe_artifacts", subId: string, } | { "type": "subscribe_storage_cleanup", subId: string,
+/**
+ * Another Pen-linked machine's cleanup feed (only sent when `host_status.remoteStorage`
+ * is true: an older host drops the unknown field and would answer with its own feed).
+ */
+machine?: MachineRef, } | { "type": "run_storage_cleanup", reqId: string, clientRequestId: string, background?: boolean,
+/**
+ * Run the cleanup on another Pen-linked machine (only sent when
+ * `host_status.remoteStorage` is true: an older host drops the unknown field and would
+ * clean itself). Clients send `background` with it; the run is followed on that
+ * machine's cleanup feed.
+ */
+machine?: MachineRef, } | { "type": "respond_worktree_cleanup_preview", reqId: string, clientRequestId: string, previewId: CleanupPreviewId, response: CleanupPreviewResponse, background?: boolean, } | { "type": "list_worktrees", reqId: string, clientRequestId: string, repo?: string, } | { "type": "remove_worktree", reqId: string, clientRequestId: string, path?: string, threadId?: ThreadId,
 /**
  * The thread's machine (host status `remoteRemoveWorktree`); only valid with threadId.
  */
@@ -367,7 +382,23 @@ providerOrder?: Array<string>,
 /**
  * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
  */
-machine?: MachineRef, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput, } | { "type": "remove_mcp_server", reqId: string, clientRequestId: string, name: string, } | { "type": "rescan_global_skills", reqId: string, clientRequestId: string,
+machine?: MachineRef, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput, } | { "type": "patch_mcp_server", reqId: string, clientRequestId: string, name: string,
+/**
+ * New `enabled` value. Absent leaves it as it is; null is invalid.
+ */
+enabled?: boolean,
+/**
+ * Stored keys to delete with their secrets. A name the server does not have is ignored.
+ */
+removeKeys?: Array<string>,
+/**
+ * Target another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is true).
+ */
+machine?: MachineRef, } | { "type": "remove_mcp_server", reqId: string, clientRequestId: string, name: string,
+/**
+ * Target another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is true).
+ */
+machine?: MachineRef, } | { "type": "rescan_global_skills", reqId: string, clientRequestId: string,
 /**
  * Optional active thread whose workspace (`cwd`) skill roots are included ahead of global
  * skill roots. Absent-only.
@@ -376,7 +407,8 @@ threadId?: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host asks that machine for the
  * thread's skills (its global and workspace skill roots; `cwd` is not sent) (host status
- * `remoteSkills`). A host before it refuses the field.
+ * `remoteSkills`). A host before it refuses the field. Without `threadId`: that machine's
+ * own global skill inventory (Settings > Skills & MCP, host status `remoteSkillsMcp`).
  */
 machine?: MachineRef,
 /**
@@ -388,7 +420,11 @@ cwd?: string,
  * When `true`, also append named built-in skills (`goat-discipline`, `goat-docs`) at
  * lowest precedence after disk roots. Absent-only.
  */
-includeBuiltIn?: boolean, } | { "type": "remove_global_skill", reqId: string, clientRequestId: string, name: string, } | { "type": "answer_secret_request", reqId: string, clientRequestId: string, threadId: ThreadId,
+includeBuiltIn?: boolean, } | { "type": "remove_global_skill", reqId: string, clientRequestId: string, name: string,
+/**
+ * Target another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is true).
+ */
+machine?: MachineRef, } | { "type": "answer_secret_request", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host sends the answer to that
  * machine only, over the direct peer link, before any cache (host status
@@ -447,7 +483,15 @@ runId?: RunId, } | { "type": "create_asset_url", reqId: string, clientRequestId:
  * The thread's machine when it runs on another one: this host asks that machine for the URL
  * and serves its bytes itself (host status `remoteAssets`). A host before it refuses the field.
  */
-machine?: MachineRef, attachmentId: string, } | { "type": "create_attachment_upload_url", reqId: string, clientRequestId: string,
+machine?: MachineRef, attachmentId: string, } | { "type": "artifact_render_open", reqId: string, clientRequestId: string, artifactId: ArtifactId,
+/**
+ * The version to render; none = the latest.
+ */
+version?: number, shell: ArtifactRenderShell, capabilities?: ArtifactRenderCapabilities,
+/**
+ * The machine that owns the artifact when it is another one.
+ */
+machine?: MachineRef, } | { "type": "create_attachment_upload_url", reqId: string, clientRequestId: string,
 /**
  * The thread the bytes are for. Absent for a new-thread draft (v1 minted per environment,
  * attachmentUploadQueue.ts:287): the upload is then bound to the thread of the first

@@ -101,6 +101,8 @@ pub enum PeerRpcBody {
     UiThreadPanel {
         #[serde(deserialize_with = "crate::ws::remote_panel::deserialize_ui_thread_panel")]
         frame: Box<goat2_contracts::ClientFrame>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_review_hunks: bool,
     },
     /// Machine-scoped settings and provider reads/mutations ([crate::peer::MESH_CAP_UI_REMOTE_SETTINGS]).
     /// Closed allowlist; requires [crate::peer::PeerCapability::ManageSettings] (full peers only).
@@ -256,6 +258,17 @@ pub enum PeerRpcBody {
         /// Base64 (standard alphabet, padded).
         data: String,
         last: bool,
+    },
+    /// Bytes of one version of a durable artifact the receiver owns ([crate::peer::MESH_CAP_UI_ARTIFACTS],
+    /// GOAT Artifacts P1-C), at most [REMOTE_ASSET_CHUNK_BYTES] from `offset`; `version` none = the
+    /// latest. Answer: [UiArtifactChunk]. The sender hashes the whole text against its
+    /// `contentSha256` before it serves anything.
+    UiArtifactRead {
+        artifact_id: goat2_contracts::ArtifactId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u32>,
+        offset: u64,
+        len: u32,
     },
     LaunchThread {
         caller_thread_id: ThreadId,
@@ -507,7 +520,8 @@ impl PeerRpcBody {
             | Self::UiAttachmentOffer { .. }
             | Self::UiAttachmentChunk { .. }
             | Self::UiAssetOpen { .. }
-            | Self::UiAssetRead { .. } => false,
+            | Self::UiAssetRead { .. }
+            | Self::UiArtifactRead { .. } => false,
         }
     }
 }
@@ -831,6 +845,21 @@ pub struct UiAssetChunk {
     pub content_type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub etag: Option<String>,
+}
+
+/// The answer to [PeerRpcBody::UiArtifactRead]: bytes of the version's UTF-8 text from `offset`
+/// (fewer than asked at the end) and what the whole version is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UiArtifactChunk {
+    /// Base64 (standard alphabet, padded).
+    pub data: String,
+    pub total: u64,
+    pub version: u32,
+    pub version_id: goat2_contracts::ArtifactVersionId,
+    /// SHA-256 (lowercase hex) of the whole text.
+    pub content_sha256: String,
+    pub kind: goat2_contracts::ArtifactKind,
 }
 
 /// [PeerRpcBody::UiAssetOpen]'s frame: a person's asset URL request with `machine` cleared, each
@@ -1574,5 +1603,33 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod review_hunk_rpc_compat_tests {
+    use super::PeerRpcBody;
+    use serde::Deserialize;
+    use serde_json::{Value, json};
+
+    #[derive(Deserialize)]
+    #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+    enum OldRpc {
+        UiThreadPanel { frame: Value },
+    }
+
+    #[test]
+    fn old_peer_gets_the_original_shape_and_opt_in_is_explicit() {
+        let request = json!({"op":"ui_thread_panel","frame":{"type":"pull_request_timeline","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","pullRequest":{"host":"github.com","repository":"a/b","number":1}}});
+        let parsed: PeerRpcBody = serde_json::from_value(request.clone()).unwrap();
+        let encoded = serde_json::to_value(parsed).unwrap();
+        assert_eq!(encoded, request);
+        let OldRpc::UiThreadPanel { frame } =
+            serde_json::from_value::<OldRpc>(encoded.clone()).unwrap();
+        assert_eq!(frame["type"], "pull_request_timeline");
+        let mut opted = encoded;
+        opted["includeReviewHunks"] = json!(true);
+        assert!(serde_json::from_value::<OldRpc>(opted.clone()).is_err());
+        assert!(serde_json::from_value::<PeerRpcBody>(opted).is_ok());
     }
 }

@@ -1527,9 +1527,9 @@
       "path": "packages/source-control-github/src/server/gitHubPullRequestJson.ts",
       "upstream": "packages/source-control-github/src/server/gitHubPullRequestJson.ts",
       "upstreamSha256": "b8be28ff0dda57aea21f8b765d3b24d4ab5b8a93bc016d54091f01a2f306f7e5",
-      "sha256": "449559f2e2dcc4dba98bb97af5cf88b3d289e0803fe1298f3f6493b2f28945ba",
+      "sha256": "66c4fd3b37d5abd84a54ba151292ea54af43b3ed72274c4ca8fdc802c9ef3b93",
       "kind": "adapted",
-      "adaptation": "Preserve the GraphQL merge state in GitHub detail."
+      "adaptation": "Preserve the GraphQL merge state in GitHub detail. Preserve review-comment diff hunks and original line ranges. Bound optional hunk bytes."
     },
     {
       "path": "packages/source-control-github/src/server/gitHubPullRequestJsonTestFixtures.ts",
@@ -1797,15 +1797,17 @@
       "path": "packages/source-control-github/src/server/pullRequestReviews.graphql",
       "upstream": "packages/source-control-github/src/server/pullRequestReviews.graphql",
       "upstreamSha256": "84acc8e0d747230c3a053a18fd7fdebaf78a406822272e3f0b4afe33cd6f7cd9",
-      "sha256": "84acc8e0d747230c3a053a18fd7fdebaf78a406822272e3f0b4afe33cd6f7cd9",
-      "kind": "verbatim"
+      "sha256": "6e5c6ba245d23f6a087f98fdd5d4918199be15f43c2e98d9d5d260911c4454a1",
+      "kind": "adapted",
+      "adaptation": "Preserve review-comment diff hunks and original line ranges."
     },
     {
       "path": "packages/source-control-github/src/server/pullRequestReviews.graphql.ts",
       "upstream": "packages/source-control-github/src/server/pullRequestReviews.graphql.ts",
       "upstreamSha256": "0a748d34ee0e488bc5c74f1657b6c7ed9a018dcd87107506d99859362c6c2567",
-      "sha256": "0a748d34ee0e488bc5c74f1657b6c7ed9a018dcd87107506d99859362c6c2567",
-      "kind": "verbatim"
+      "sha256": "e3d6e61626c4b12772487adcb332480488a17dcaacf49d32e7e83f3e4904f273",
+      "kind": "adapted",
+      "adaptation": "Preserve review-comment diff hunks and original line ranges."
     },
     {
       "path": "packages/source-control-github/src/server/sourceControlProvider.graphql",
@@ -4142,7 +4144,8 @@
       "upstream": "packages/contracts/src/pullRequest.ts",
       "upstreamSha256": "0e7606b13c09814b04375337831b904814cdd3ef7e0e282dc9acb5a54cdad76f",
       "target": "apps/web/src/v1/packages/contracts/src/pullRequest.ts",
-      "targetSha256": "0e7606b13c09814b04375337831b904814cdd3ef7e0e282dc9acb5a54cdad76f"
+      "targetSha256": "ba5e3c0ff6148bc8c368074441b13283471b1f456845fa4b496ef3d92040f305",
+      "adaptation": "Optional review-comment original lines."
     },
     {
       "upstream": "packages/contracts/src/pullRequestAuthorFilter.ts",

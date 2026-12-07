@@ -9,3 +9,4 @@ pub use goat2_host_ports::ws::*;
 pub mod remote_panel;
 pub mod remote_projects;
 pub mod remote_settings;
+pub mod remote_storage;

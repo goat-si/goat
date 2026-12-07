@@ -1,0 +1,20 @@
+{
+  "type": "command_result",
+  "reqId": "r",
+  "ok": true,
+  "value": {
+    "artifactRender": {
+      "renderUrl": "/api/artifacts/render/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/index.html",
+      "expiresAt": 1796650000000,
+      "artifactId": "art_0123456789abcdef0123456789abcdef",
+      "version": 2,
+      "versionId": "artv_0123456789abcdef0123456789abcdef",
+      "contentSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "frameGeneration": 1,
+      "capabilities": {
+        "storage": true
+      },
+      "bridgeHandle": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    }
+  }
+}

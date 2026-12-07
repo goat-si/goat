@@ -417,6 +417,7 @@ test("recorded GitHub bot comments and review pass through the activity driver",
   // authenticated viewer login in the review-thread response was replaced for privacy.
   const activity = JSON.parse(readFileSync(new URL("../fixtures/pr-watch/github-activity.json", import.meta.url), "utf8"));
   const threads = JSON.parse(readFileSync(new URL("../fixtures/pr-watch/github-review-threads.json", import.meta.url), "utf8"));
+  for (const thread of threads.data.repository.pullRequest.reviewThreads.nodes) for (const comment of thread.comments.nodes) Object.assign(comment, { diffHunk: "", originalStartLine: null, originalLine: null });
   const normalized = JSON.parse(readFileSync(new URL("../fixtures/pr-watch/github-normalized.json", import.meta.url), "utf8"));
   const sha = "a".repeat(40);
   const realKey = { cwd: "/synthetic", host: "github.com", repository: "storytold/deckcraft", number: 2582 };
@@ -445,6 +446,7 @@ test("recorded GitHub bot comments and review pass through the activity driver",
 test("getPullRequestActivity strips unsafe comment URLs while preserving safe http(s) URLs", async () => {
   const activity = JSON.parse(readFileSync(new URL("../fixtures/pr-watch/github-activity.json", import.meta.url), "utf8"));
   const threads = JSON.parse(readFileSync(new URL("../fixtures/pr-watch/github-review-threads.json", import.meta.url), "utf8"));
+  for (const thread of threads.data.repository.pullRequest.reviewThreads.nodes) for (const comment of thread.comments.nodes) Object.assign(comment, { diffHunk: "", originalStartLine: null, originalLine: null });
   const nodes = activity.data.repository.pullRequest.comments.nodes;
   assert.ok(nodes.length >= 1, "fixture must contain at least 1 issue comment");
   const safeUrl = nodes[0].url;

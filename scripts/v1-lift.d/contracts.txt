@@ -278,7 +278,7 @@ packages/contracts/src/providerReplay.ts
 packages/contracts/src/providerRuntime.ts
 packages/contracts/src/providerSetup.ts
 packages/contracts/src/providerUsageLimits.ts
-packages/contracts/src/pullRequest.ts
+adapted:packages/contracts/src/pullRequest.ts ba5e3c0ff6148bc8c368074441b13283471b1f456845fa4b496ef3d92040f305
 packages/contracts/src/pullRequestAuthorFilter.ts
 packages/contracts/src/pullRequestErrors.ts
 packages/contracts/src/pullRequestMethods.ts

@@ -485,6 +485,13 @@ workspace. Call every path through `goat_call` (or `goat.call` in a code cell).
    `imported`. Links are never followed and secret-like files (`.env`, `.ssh`, `.aws`, `.gnupg`,
    keys, credential stores, `.git`) are refused.
 
+An `html` artifact that should remember things between views (a checklist, a form, a game score)
+declares `capabilities: {storage: true}` on `artifact.create`. Its page can then call
+`window.goat.storage.get(key)`, `.set(key, value)`, `.delete(key)` and `.keys()` (each returns a
+Promise; values are strings). Limits per artifact: 256 KiB per value, 1,000 keys, 10 MiB in all,
+30 writes a minute. Storage lives on this machine and is deleted with the artifact; without the
+capability, or opened from another machine, `window.goat.storage` is missing, so check for it.
+
 Every write needs a `clientRequestId` (1 to 128 of `A-Z a-z 0-9 . _ : -`). After a lost answer, a
 timeout or a restart, retry with the same key and the same arguments within 24 hours: you get the
 first answer back (`replayed: true`) and nothing is written twice. After that the key is forgotten,

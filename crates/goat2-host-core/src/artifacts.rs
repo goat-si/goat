@@ -51,7 +51,120 @@ pub(crate) fn open_store(enabled: bool, data_dir: &Path, host_id: &str) -> Optio
 /// (it can re-list; the frames are metadata hints).
 pub(crate) const UPDATES_CAPACITY: usize = 256;
 
+/// How often the host runs the store's maintenance (P1-C blob GC past its grace, WAL checkpoint).
+/// The store also runs it at open and every 64 writes; this pass frees blobs whose grace ended
+/// while nothing was written.
+pub const MAINTENANCE_EVERY: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Starts the periodic maintenance pass when the store is open. Called from [Host::start].
+pub(crate) fn start_maintenance(host: &Host) {
+    if host.artifact_store().is_none() {
+        return;
+    }
+    let weak = std::sync::Arc::downgrade(&host.inner);
+    let task = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(MAINTENANCE_EVERY).await;
+            let Some(inner) = weak.upgrade() else { return };
+            let Some(store) = inner.artifacts.clone() else {
+                return;
+            };
+            drop(inner);
+            let _ = tokio::task::spawn_blocking(move || store.maintain()).await;
+        }
+    });
+    host.track(&task);
+}
+
 impl Host {
+    /// `artifact_render_open` (GOAT Artifacts P1-C) from one UI connection: a frame URL for one
+    /// version and, when a bridge was asked for, a handle bound to that connection. A caller
+    /// without a connection (an agent, a peer) gets `not_allowed`: a bridge handle belongs to a
+    /// person's open UI.
+    pub(crate) async fn artifact_render_open(
+        &self,
+        conn: Option<(u64, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+        frame: crate::api::Command,
+    ) -> crate::api::CommandReply {
+        use goat2_host_assets::artifact_render::{OpenRender, OwnerSession};
+        let crate::api::Command::ArtifactRenderOpen {
+            artifact_id,
+            version,
+            shell,
+            capabilities,
+            machine,
+            ..
+        } = frame
+        else {
+            return Err(crate::api::command_error(
+                crate::api::Reason::Internal,
+                "not an artifact render request",
+            ));
+        };
+        let Some(svc) = self.inner.artifact_render.clone() else {
+            return Err(crate::api::command_error(
+                crate::api::Reason::NotAvailable,
+                "Artifacts are not turned on on this machine",
+            ));
+        };
+        let Some((conn_id, alive)) = conn else {
+            return Err(crate::api::command_error(
+                crate::api::Reason::NotAllowed,
+                "only an open GOAT window can render an artifact",
+            ));
+        };
+        let owner = OwnerSession { conn_id, alive };
+        if let Some(machine) = machine
+            && crate::mcp::remote_dispatch::resolve_target_machine(self, &machine).is_some()
+        {
+            return crate::mcp::remote_dispatch::artifact_render_remote(
+                self,
+                &svc,
+                owner,
+                &machine,
+                artifact_id,
+                version,
+                shell,
+            )
+            .await;
+        }
+        let req = OpenRender {
+            owner,
+            artifact_id,
+            version,
+            shell,
+            capabilities: capabilities.unwrap_or_default(),
+        };
+        let opened = tokio::task::spawn_blocking(move || svc.open_local(req))
+            .await
+            .map_err(|_| {
+                crate::api::command_error(
+                    crate::api::Reason::Internal,
+                    "the artifact could not be opened",
+                )
+            })?;
+        match opened {
+            Ok(render) => Ok(goat2_contracts::CommandValue {
+                artifact_render: Some(render),
+                ..Default::default()
+            }),
+            Err(error) => Err(render_error(error)),
+        }
+    }
+
+    /// A UI connection closed: its frame URLs and bridge handles end.
+    pub(crate) fn artifact_render_disconnect(&self, conn_id: u64) {
+        if let Some(svc) = &self.inner.artifact_render {
+            svc.disconnect(conn_id);
+        }
+    }
+
+    /// `/api/artifacts/render/...` and `/api/artifacts/storage/...` (GOAT Artifacts P1-C): 404 for
+    /// every path while the store is off.
+    pub fn artifact_render_router(&self) -> axum::Router {
+        goat2_host_assets::artifact_render::router(self.inner.artifact_render.clone())
+    }
+
     /// Tells `subscribe_artifacts` clients about a committed artifact change (none listening is fine).
     pub(crate) fn publish_artifact_update(
         &self,
@@ -125,5 +238,41 @@ impl Host {
         }
         let host = self.clone();
         let _ = tokio::task::spawn_blocking(move || host.detach_gone_artifact_threads()).await;
+    }
+}
+
+/// A render refusal as a command error (value-free).
+pub(crate) fn render_error(
+    error: goat2_host_assets::artifact_render::RenderError,
+) -> goat2_contracts::CommandError {
+    use goat2_host_assets::artifact_render::RenderError;
+    let (code, reason, message) = match error {
+        RenderError::InvalidShell => (
+            crate::api::ErrorCode::InvalidRequest,
+            "invalid_shell",
+            "This window's origin may not show artifacts",
+        ),
+        RenderError::NotRenderable => (
+            crate::api::ErrorCode::FailedPrecondition,
+            "not_renderable",
+            "Only HTML artifacts open in a frame",
+        ),
+        RenderError::NotFound => (
+            crate::api::ErrorCode::NotFound,
+            "artifact_not_found",
+            "This artifact or version is no longer available",
+        ),
+        RenderError::Store(_) => (
+            crate::api::ErrorCode::Internal,
+            "internal",
+            "The artifact could not be opened",
+        ),
+    };
+    goat2_contracts::CommandError {
+        code,
+        reason: reason.into(),
+        message: message.into(),
+        retryable: false,
+        details: None,
     }
 }

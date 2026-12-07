@@ -81,6 +81,9 @@ pub const MESH_CAP_UI_MERGE_RECEIPTS: &str = "ui_thread_control.merge_receipts/1
 /// Peer mints asset URLs for its own threads' files for a person on another machine
 /// (`ui_asset_open`) and serves their bytes by chunks (`ui_asset_read`).
 pub const MESH_CAP_UI_ASSETS: &str = "ui_assets/1";
+/// Peer serves one version of a durable artifact it owns, by chunks with its SHA-256
+/// (`ui_artifact_read`, GOAT Artifacts P1-C), on the same direct link as [MESH_CAP_UI_ASSETS].
+pub const MESH_CAP_UI_ARTIFACTS: &str = "ui_assets.artifacts/1";
 /// Peer answers a person's `rescan_global_skills` for one of its threads through
 /// [MESH_CAP_UI_REMOTE_PANELS] (its own global and workspace skill roots).
 pub const MESH_CAP_UI_REMOTE_SKILLS: &str = "ui_remote_panels.skills/1";
@@ -120,6 +123,8 @@ pub const MESH_CAP_UI_THREAD_CHILD_MACHINES: &str = "ui_thread_view.child_machin
 pub const MESH_CAP_EFFECTIVE_CWD: &str = "effective_cwd/1";
 /// Peer serves thread-scoped remote Files, terminal and Git/Version Control operations.
 pub const MESH_CAP_UI_REMOTE_PANELS: &str = "ui_remote_panels/1";
+/// Peer accepts review hunk metadata in a remote panel response.
+pub const MESH_CAP_UI_REVIEW_HUNKS: &str = "ui_remote_panels.review_hunks/1";
 /// Peer prepares a pull request checkout in a new GOAT-managed worktree in its own data folder for
 /// a person on another machine (`git_prepare_pull_request_thread` with `mode: worktree` through
 /// [MESH_CAP_UI_REMOTE_PANELS]). Older peers refuse that mode, so a host sends it only to a peer
@@ -143,6 +148,16 @@ pub const MESH_CAP_UI_REMOTE_PROVIDER_SETUP: &str = "ui_remote_settings.provider
 /// ([PeerCapability::ControlThreads]). Older peers refuse the body (`deny_unknown_fields`), so a
 /// host sends it only to a peer that advertises this and answers `remote_outdated` otherwise.
 pub const MESH_CAP_UI_REMOTE_PROVIDER_FLOWS: &str = "ui_remote_panels.provider_flows/1";
+/// Peer serves Settings > Storage for another machine in `PeerRpcBody::UiSettings`: a filtered
+/// snapshot of its cleanup feed (`subscribe_storage_cleanup`) and `run_storage_cleanup` (same
+/// `ManageSettings` gate as [MESH_CAP_UI_REMOTE_SETTINGS]). Older peers decode the settings
+/// allowlist closed and refuse the whole request, so a host sends these only to a peer advertising this.
+pub const MESH_CAP_UI_REMOTE_STORAGE: &str = "ui_remote_settings.storage/1";
+/// Peer runs Settings > Skills & MCP for a person on another machine: its own global skill
+/// inventory (`rescan_global_skills` without a thread or folder), `remove_global_skill`,
+/// `patch_mcp_server` (on/off, dropped keys) and `remove_mcp_server` in `PeerRpcBody::UiSettings`, same
+/// `ManageSettings` gate. No MCP command, argument, URL or secret text crosses.
+pub const MESH_CAP_UI_REMOTE_SKILLS_MCP: &str = "ui_remote_settings.skills_mcp/1";
 /// Peer takes a person's attachments for its own threads (`ui_attachment_offer` and
 /// `ui_attachment_chunk` on `/mesh/rpc`), then a `send_input` naming them through
 /// [MESH_CAP_UI_THREAD_CONTROL].
@@ -183,7 +198,9 @@ pub const MESH_CAP_REMOTE_REPORT_ATTACHMENTS: &str = "remote_dispatch.report_att
 /// caller may read, from a pinned handle) and `ArtifactPutBegin` / `ArtifactPutChunk` (a file into
 /// a thread's `artifacts/` folder).
 pub const MESH_CAP_REMOTE_ARTIFACTS: &str = "remote_dispatch.artifacts/1";
-pub const MESH_CAPABILITIES: [&str; 55 + cfg!(unix) as usize] = [
+// A slice, not a fixed-length array: two PRs that each add a capability no longer break the build
+// by both bumping the same length.
+pub const MESH_CAPABILITIES: &[&str] = &[
     "cards",
     "host_status",
     "usage",
@@ -218,6 +235,7 @@ pub const MESH_CAPABILITIES: [&str; 55 + cfg!(unix) as usize] = [
     #[cfg(unix)]
     MESH_CAP_UI_REMOVE_WORKTREE,
     MESH_CAP_UI_ASSETS,
+    MESH_CAP_UI_ARTIFACTS,
     MESH_CAP_UI_REMOTE_SKILLS,
     MESH_CAP_UI_REMOTE_PREVIEW,
     MESH_CAP_UI_REMOTE_BROWSER_PREVIEW,
@@ -230,12 +248,15 @@ pub const MESH_CAPABILITIES: [&str; 55 + cfg!(unix) as usize] = [
     MESH_CAP_UI_THREAD_CHILD_MACHINES,
     MESH_CAP_EFFECTIVE_CWD,
     MESH_CAP_UI_REMOTE_PANELS,
+    MESH_CAP_UI_REVIEW_HUNKS,
     MESH_CAP_UI_REMOTE_PR_WORKTREE,
     MESH_CAP_UI_REMOTE_GIT_ACTION_STREAM,
     MESH_CAP_UI_REMOTE_VCS_STATUS,
     MESH_CAP_UI_REMOTE_SETTINGS,
     MESH_CAP_UI_REMOTE_PROVIDER_SETUP,
     MESH_CAP_UI_REMOTE_PROVIDER_FLOWS,
+    MESH_CAP_UI_REMOTE_STORAGE,
+    MESH_CAP_UI_REMOTE_SKILLS_MCP,
     MESH_CAP_UI_ATTACHMENTS,
     MESH_CAP_OPENCODEX_CHILD_SYNC,
     MESH_CAP_FLEET_UPDATE_REPORT,

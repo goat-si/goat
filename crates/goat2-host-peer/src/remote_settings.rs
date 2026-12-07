@@ -16,6 +16,17 @@ const ALLOWED_SETTINGS_TYPES: &[&str] = &[
     "provider_install_start",
     "provider_install_cancel",
     "provider_auth_logout",
+    // Settings > Storage on the target (MESH_CAP_UI_REMOTE_STORAGE): a cleanup run and the
+    // filtered snapshot of its cleanup feed (latest report and the run states it keeps).
+    "subscribe_storage_cleanup",
+    "run_storage_cleanup",
+    // Settings > Skills & MCP on the target (MESH_CAP_UI_REMOTE_SKILLS_MCP): its own global skills
+    // (no thread, no cwd) and MCP servers on/off, dropped keys and removal. No MCP command,
+    // argument, URL or secret text crosses (`upsert_mcp_server` stays off this list).
+    "rescan_global_skills",
+    "remove_global_skill",
+    "patch_mcp_server",
+    "remove_mcp_server",
 ];
 
 /// Closed deserializer for `PeerRpcBody::UiSettings`: accepts only the allowlisted settings and
@@ -42,10 +53,28 @@ pub fn deserialize_ui_settings<'de, D: serde::Deserializer<'de>>(
         ));
     }
     let frame: ClientFrame = serde_json::from_value(value).map_err(D::Error::custom)?;
+    if let Some(refusal) = skills_mcp_refusal(&frame) {
+        return Err(D::Error::custom(refusal));
+    }
     Ok(Box::new(frame))
 }
 
-/// Returns the target `machine` of a settings or provider frame, if present.
+/// Why a Skills & MCP frame may not run on another machine, if it may not: a rescan names only
+/// the target's own global roots (a thread's skills ride the remote panel path; a folder of the
+/// sender means nothing there).
+pub fn skills_mcp_refusal(frame: &ClientFrame) -> Option<&'static str> {
+    match frame {
+        ClientFrame::RescanGlobalSkills { thread_id, cwd, .. }
+            if thread_id.is_some() || cwd.is_some() =>
+        {
+            Some("a remote skills rescan names no thread or folder")
+        }
+        _ => None,
+    }
+}
+
+/// Returns the target `machine` of a settings or provider frame, if present. A skills rescan
+/// with a `threadId` is a thread panel frame (`remoteSkills`), never a settings frame.
 pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
     match frame {
         ClientFrame::SubscribeSettings { machine, .. }
@@ -56,7 +85,17 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::RefreshProviders { machine, .. }
         | ClientFrame::ProviderInstallStart { machine, .. }
         | ClientFrame::ProviderInstallCancel { machine, .. }
-        | ClientFrame::ProviderAuthLogout { machine, .. } => machine.as_ref(),
+        | ClientFrame::ProviderAuthLogout { machine, .. }
+        | ClientFrame::SubscribeStorageCleanup { machine, .. }
+        | ClientFrame::RunStorageCleanup { machine, .. }
+        | ClientFrame::RescanGlobalSkills {
+            machine,
+            thread_id: None,
+            ..
+        }
+        | ClientFrame::RemoveGlobalSkill { machine, .. }
+        | ClientFrame::PatchMcpServer { machine, .. }
+        | ClientFrame::RemoveMcpServer { machine, .. } => machine.as_ref(),
         _ => None,
     }
 }
@@ -73,7 +112,17 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::RefreshProviders { machine, .. }
         | ClientFrame::ProviderInstallStart { machine, .. }
         | ClientFrame::ProviderInstallCancel { machine, .. }
-        | ClientFrame::ProviderAuthLogout { machine, .. } => {
+        | ClientFrame::ProviderAuthLogout { machine, .. }
+        | ClientFrame::SubscribeStorageCleanup { machine, .. }
+        | ClientFrame::RunStorageCleanup { machine, .. }
+        | ClientFrame::RescanGlobalSkills {
+            machine,
+            thread_id: None,
+            ..
+        }
+        | ClientFrame::RemoveGlobalSkill { machine, .. }
+        | ClientFrame::PatchMcpServer { machine, .. }
+        | ClientFrame::RemoveMcpServer { machine, .. } => {
             *machine = None;
             true
         }
@@ -93,6 +142,28 @@ pub fn is_provider_setup_frame(frame: &ClientFrame) -> bool {
     )
 }
 
+/// True for the Settings > Storage frames that only a peer advertising
+/// [crate::peer::MESH_CAP_UI_REMOTE_STORAGE] accepts (older peers refuse them in the closed
+/// allowlist, so they are answered `remote_outdated` before anything is sent).
+pub fn is_storage_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::SubscribeStorageCleanup { .. } | ClientFrame::RunStorageCleanup { .. }
+    )
+}
+
+/// True for the Settings > Skills & MCP frames that only a peer advertising
+/// [crate::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP] accepts (older peers decode the allowlist closed).
+pub fn is_skills_mcp_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::RescanGlobalSkills { .. }
+            | ClientFrame::RemoveGlobalSkill { .. }
+            | ClientFrame::PatchMcpServer { .. }
+            | ClientFrame::RemoveMcpServer { .. }
+    )
+}
+
 /// True for settings or provider frames that mutate persisted state on the owning host
 /// (transport drop mid-flight must report `unknown_outcome`, and the receiving peer must finish
 /// its dedupe record even if the stream closes).
@@ -105,6 +176,10 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::ProviderInstallStart { .. }
             | ClientFrame::ProviderInstallCancel { .. }
             | ClientFrame::ProviderAuthLogout { .. }
+            | ClientFrame::RunStorageCleanup { .. }
+            | ClientFrame::RemoveGlobalSkill { .. }
+            | ClientFrame::PatchMcpServer { .. }
+            | ClientFrame::RemoveMcpServer { .. }
     )
 }
 

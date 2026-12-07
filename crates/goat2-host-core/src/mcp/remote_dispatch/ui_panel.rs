@@ -99,6 +99,11 @@ pub(crate) async fn ui_thread_panel(
         });
     }
     let actual_machine = client.peer_machine.clone();
+    let include_review_hunks = client.supports_ui_review_hunks
+        && matches!(
+            frame,
+            goat2_contracts::ClientFrame::PullRequestTimeline { .. }
+        );
     let mutating = crate::ws::remote_panel::is_mutating_panel_frame(&frame);
     let forge_write = crate::ws::remote_panel::is_forge_write_panel_frame(&frame);
     let unknown_forge = || {
@@ -122,6 +127,7 @@ pub(crate) async fn ui_thread_panel(
         client,
         PeerRpcBody::UiThreadPanel {
             frame: Box::new(frame),
+            include_review_hunks,
         },
     ))
     .await
@@ -204,6 +210,31 @@ pub(crate) async fn ui_thread_panel(
     })
 }
 
+// Old peers deserialize review comments with deny_unknown_fields. Only send the additive
+// hunk fields when the requesting peer explicitly opted in after capability negotiation.
+pub(super) fn strip_peer_review_hunks(value: &mut Value) {
+    let Some(timeline) = value.get_mut("pullRequestTimeline") else {
+        return;
+    };
+    for key in ["reviewThreads", "overviewThreads"] {
+        let Some(threads) = timeline.get_mut(key).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for thread in threads {
+            let Some(comments) = thread.get_mut("comments").and_then(Value::as_array_mut) else {
+                continue;
+            };
+            for comment in comments {
+                if let Some(object) = comment.as_object_mut() {
+                    for field in ["diffHunk", "originalStartLine", "originalLine"] {
+                        object.remove(field);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Route a machine-scoped settings or provider frame (`update_settings`, `set_provider_instance`,
 /// `delete_provider_instance`, `refresh_providers`, or unary `subscribe_settings` /
 /// `subscribe_providers` snapshot) to the bound peer. Never logs secret values.
@@ -216,21 +247,43 @@ pub(crate) async fn ui_remote_settings(
         return Box::pin(ui_remote_provider_flow(host, machine, frame)).await;
     }
     let mutating = crate::ws::remote_settings::is_mutating_settings_frame(&frame);
-    let provider_setup = goat2_host_peer::remote_settings::is_provider_setup_frame(&frame);
+    let surface = if goat2_host_peer::remote_settings::is_storage_frame(&frame) {
+        RemoteMachineSurface::Storage
+    } else if goat2_host_peer::remote_settings::is_provider_setup_frame(&frame) {
+        RemoteMachineSurface::ProviderSetup
+    } else if goat2_host_peer::remote_settings::is_skills_mcp_frame(&frame) {
+        RemoteMachineSurface::SkillsMcp
+    } else {
+        RemoteMachineSurface::Settings
+    };
+    // A rescan for another machine names only that machine's own roots: refused before dialing.
+    if let Some(refusal) = goat2_host_peer::remote_settings::skills_mcp_refusal(&frame) {
+        let label = if machine.name.trim().is_empty() {
+            machine.node_id.as_str()
+        } else {
+            machine.name.trim()
+        };
+        let mut error = crate::api::command_error(
+            crate::api::Reason::InvalidRequest,
+            format!("{refusal}; open its skills on {label}"),
+        );
+        error.reason = "local_only".into();
+        return Err(error);
+    }
     if !crate::ws::remote_settings::clear_settings_machine(&mut frame) {
         return Err(crate::api::command_error(
             crate::api::Reason::InvalidRequest,
             "Unsupported remote settings request",
         ));
     }
-    ui_remote_settings_rpc(
+    ui_remote_machine_rpc(
         host,
         machine,
         PeerRpcBody::UiSettings {
             frame: Box::new(frame),
         },
         mutating,
-        provider_setup,
+        surface,
     )
     .await
 }
@@ -378,7 +431,7 @@ pub(crate) async fn ui_remote_patch_provider_instance(
             code_mode,
         },
         true,
-        false,
+        RemoteMachineSurface::Settings,
     )
     .await
 }
@@ -388,20 +441,9 @@ pub(super) async fn ui_remote_settings_rpc(
     machine: &MachineRef,
     body: PeerRpcBody,
     mutating: bool,
-    provider_setup: bool,
+    surface: RemoteMachineSurface,
 ) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
-    ui_remote_machine_rpc(
-        host,
-        machine,
-        body,
-        mutating,
-        if provider_setup {
-            RemoteMachineSurface::ProviderSetup
-        } else {
-            RemoteMachineSurface::Settings
-        },
-    )
-    .await
+    ui_remote_machine_rpc(host, machine, body, mutating, surface).await
 }
 
 /// Route a machine-scoped provider step (`provider_install_*`, `provider_auth_*`, the ACP
@@ -440,13 +482,17 @@ pub(super) enum RemoteMachineSurface {
     Settings,
     /// Install, cancel and sign-out (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_SETUP]).
     ProviderSetup,
+    /// Settings > Skills & MCP (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP]).
+    SkillsMcp,
     ProviderFlows,
+    /// Settings > Storage (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_STORAGE]).
+    Storage,
 }
 
 impl RemoteMachineSurface {
     pub(super) fn outdated_message(self, label: &str) -> String {
         match self {
-            Self::Settings | Self::ProviderSetup => {
+            Self::Settings | Self::ProviderSetup | Self::SkillsMcp | Self::Storage => {
                 format!("{label} runs an older GOAT 2; update it to change its settings")
             }
             Self::ProviderFlows => format!(
@@ -461,7 +507,13 @@ impl RemoteMachineSurface {
             Self::ProviderSetup => {
                 client.supports_ui_remote_settings && client.supports_ui_remote_provider_setup
             }
+            Self::SkillsMcp => {
+                client.supports_ui_remote_settings && client.supports_ui_remote_skills_mcp
+            }
             Self::ProviderFlows => client.supports_ui_remote_provider_flows,
+            Self::Storage => {
+                client.supports_ui_remote_settings && client.supports_ui_remote_storage
+            }
         }
     }
 }

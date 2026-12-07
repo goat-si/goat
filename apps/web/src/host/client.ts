@@ -1,6 +1,7 @@
 import { HostCapabilityFeed, type HostCapabilityField } from "./computerUsePermissions.ts";
 import { publishCardRevision } from "./cardRevisions.ts";
 import { RemoteSettingsFeedRegistry, remoteProviderFlowsOutdatedError, remoteSettingsOutdatedError, type RemoteSettingsFeedState } from "./remoteSettingsFeeds.ts";
+import { RemoteStorageCleanupRegistry, remoteStorageOutdatedError, type RemoteStorageCleanupFeed } from "./remoteStorageCleanup.ts";
 import { HostStatusFeed, type HostStatus } from "./hostStatus.ts";
 import { findThreadCard, threadKey, threadKeyParts } from "./threadIdentity.ts";
 import { effectiveThreadCwd, isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON } from "./threadCwd.ts";
@@ -562,6 +563,15 @@ export class HostClient {
     "search_acp_registry",
     "prepare_acp_registry_agent",
   ]);
+  /** Settings > Skills & MCP for another machine: sent only when the host says it forwards these (host_status
+   * remoteSkillsMcp). An older host drops the unknown machine and would act on itself. A rescan with a thread is the
+   * composer's thread skills path (remoteSkills), gated elsewhere. */
+  private static readonly REMOTE_SKILLS_MCP_COMMAND_TYPES = new Set<string>([
+    "rescan_global_skills",
+    "remove_global_skill",
+    "patch_mcp_server",
+    "remove_mcp_server",
+  ]);
   private remotePanels = false;
   private remotePanelsSupported: boolean | null = null;
   private vcsLiveStatusSupported: boolean | null = null;
@@ -570,6 +580,9 @@ export class HostClient {
   private remoteProviderSetup = false;
   /** host_status.remoteProviderFlows: this host runs provider steps on another machine; null until a status. */
   private remoteProviderFlowsSupported: boolean | null = null;
+  /** host_status.remoteStorage: Settings > Storage frames for another machine are forwarded; null before a status. */
+  private remoteStorageSupported: boolean | null = null;
+  private remoteSkillsMcp = false;
   private remoteThreadContextSupported: boolean | null = null;
   /** S5c-C1b host_status.botModelPolicy: one-reply overrides, approved fallbacks, actualExecution; null before a status. */
   private botModelPolicySupported: boolean | null = null;
@@ -630,6 +643,15 @@ export class HostClient {
     capability: () => this.remoteSettingsSupported,
     send: (frame) => this.send(frame),
     nextSubId: (prefix) => `${prefix}-${++this.subCounter}`,
+  });
+  /** Per-machine Settings > Storage cleanup feeds and runs (R2 remote parity S4). */
+  private readonly remoteStorage = new RemoteStorageCleanupRegistry({
+    isOpen: () => this.snapshot.connection === "open",
+    capability: () => this.remoteStorageSupported,
+    send: (frame) => this.send(frame),
+    nextSubId: (prefix) => `${prefix}-${++this.subCounter}`,
+    newKey: () => newId(),
+    command: (frame, clientRequestId) => this.command(frame, clientRequestId),
   });
   /** Per-machine `open_machine` status & error tracking, keyed by `machine.nodeId`. */
   private machineOpenStates = new Map<string, MachineOpenState>();
@@ -767,6 +789,12 @@ export class HostClient {
             : null;
       this.remoteSettings = this.remoteSettingsSupported === true;
       this.remoteProviderSetup = event === "status" && typed?.remoteProviderSetup === true;
+      const prevRemoteStorage = this.remoteStorageSupported;
+      this.remoteStorageSupported = event === "status" ? typed?.remoteStorage === true : event === "error" ? false : null;
+      if (this.remoteStorageSupported !== prevRemoteStorage && this.snapshot.connection === "open") {
+        this.remoteStorage.onCapabilityChanged();
+      }
+      this.remoteSkillsMcp = event === "status" && typed?.remoteSkillsMcp === true;
       if (this.remoteSettingsSupported !== prevRemoteSettingsSupported && this.snapshot.connection === "open") {
         this.remoteSettingsFeeds.onCapabilityChanged();
       }
@@ -1087,6 +1115,7 @@ export class HostClient {
       this.memoryFeed.onOpen();
       this.hostStatusFeed.onOpen();
       this.remoteSettingsFeeds.onOpen();
+      this.remoteStorage.onOpen();
       this.machineInterest.onOpen();
       if (this.settingsWatchers.size > 0) this.subscribeSettings();
       if (this.cleanupWatchers.size > 0) this.subscribeStorageCleanup();
@@ -1100,6 +1129,7 @@ export class HostClient {
       this.cleanupSubId = null;
       this.resetCleanupRuns();
       this.setCleanupFeed(NO_STORAGE_CLEANUP);
+      this.remoteStorage.onClosed();
       this.inboxSubId = null;
       this.clearInboxPartial();
       this.inboxResyncAttempts = 0;
@@ -1308,6 +1338,8 @@ export class HostClient {
       }
       return;
     }
+    // Another machine's cleanup feed (its own subIds) first: the local branches below take every cleanup frame.
+    if (this.remoteStorage.handleFrame(frame)) return;
     if (frame.type === "storage_cleanup_report") {
       if (frame.subId === this.cleanupSubId) this.setCleanupFeed({ ready: true, report: frame.report ?? null, run: this.cleanupFeed.run ?? null });
       return;
@@ -2138,9 +2170,20 @@ export class HostClient {
   }
 
   private remoteSettingsCapabilityBlock(body: CommandBody): CommandError | null {
+    if (body.type === "run_storage_cleanup" || body.type === "subscribe_storage_cleanup") {
+      const target = (body as { machine?: MachineRef }).machine;
+      return target && this.remoteStorageSupported !== true ? remoteStorageOutdatedError(target) : null;
+    }
     if (HostClient.REMOTE_PROVIDER_SETUP_COMMAND_TYPES.has(body.type)) {
       const target = (body as { machine?: MachineRef }).machine;
       return target && !this.remoteProviderSetup ? remoteSettingsOutdatedError(target) : null;
+    }
+    if (
+      HostClient.REMOTE_SKILLS_MCP_COMMAND_TYPES.has(body.type) &&
+      !(body as { threadId?: string }).threadId
+    ) {
+      const target = (body as { machine?: MachineRef }).machine;
+      return target && !this.remoteSkillsMcp ? remoteSettingsOutdatedError(target) : null;
     }
     const machine = (body as { machine?: MachineRef }).machine;
     if (machine && HostClient.REMOTE_PROVIDER_FLOW_COMMAND_TYPES.has(body.type) && this.remoteProviderFlowsSupported !== true) {
@@ -3188,8 +3231,10 @@ export class HostClient {
     return this.command({ type: "restore_thread_workspace", threadId, mode });
   }
 
-  /** C5-37 storage cleanup report feed; the latest state is replayed to a new watcher. */
-  watchStorageCleanup(cb: (feed: StorageCleanupFeed) => void): () => void {
+  /** C5-37 storage cleanup report feed; the latest state is replayed to a new watcher. With `machine` (another
+   * machine of this fleet), that machine's feed, sent only to a host advertising host_status.remoteStorage. */
+  watchStorageCleanup(cb: (feed: StorageCleanupFeed) => void, machine?: MachineRef): () => void {
+    if (machine) return this.watchMachineStorageCleanup(machine, cb);
     this.cleanupWatchers.add(cb);
     cb(this.cleanupFeed);
     if (this.cleanupWatchers.size === 1 && this.snapshot.connection === "open") this.subscribeStorageCleanup();
@@ -3234,7 +3279,8 @@ export class HostClient {
   /** Settings > Storage Delete now: run_storage_cleanup, answered after the run (its report or its error). On a host
    * with background answers the request returns at once and the run is followed on the cleanup feed; an older host
    * answers after the run, so the request stays pending while connected. */
-  async runStorageCleanup(): Promise<CommandResult> {
+  async runStorageCleanup(machine?: MachineRef): Promise<CommandResult> {
+    if (machine) return (await this.remoteStorage.run(machine)) as CommandResult;
     if (!this.storageCleanupBackgroundSupported) {
       return this.command({ type: "run_storage_cleanup" }, undefined, { retainWhileConnected: true });
     }
@@ -3293,6 +3339,10 @@ export class HostClient {
       check(this.cleanupFeed);
       if (settled) queueMicrotask(stop);
     });
+  }
+  /** Another machine's cleanup feed with why it is not live (refusal), for Settings > Storage on that machine. */
+  watchMachineStorageCleanup(machine: MachineRef, cb: (feed: RemoteStorageCleanupFeed) => void): () => void {
+    return this.remoteStorage.watch(machine, cb);
   }
   /** v1 WorktreeCleanupPreviewPanel's Turn off: update_settings with a storageCleanup patch (C5-37). */
   updateStorageCleanupSettings(storageCleanup: StorageCleanupSettingsPatch, machine?: MachineRef): Promise<CommandResult> {
@@ -4102,9 +4152,29 @@ export class HostClient {
     return this.command({ type: "upsert_mcp_server", name, server }, clientRequestId);
   }
 
+  /** Turn an MCP server on or off and drop stored keys; the one MCP edit for another machine (no command, argument,
+   * URL or secret text; host_status remoteSkillsMcp). */
+  patchMcpServer(
+    name: string,
+    patch: { readonly enabled?: boolean; readonly removeKeys?: ReadonlyArray<string> },
+    clientRequestId = newId(),
+    machine?: MachineRef,
+  ): Promise<CommandResult> {
+    return this.command(
+      {
+        type: "patch_mcp_server",
+        name,
+        ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+        ...(patch.removeKeys && patch.removeKeys.length > 0 ? { removeKeys: [...patch.removeKeys] } : {}),
+        ...(machine ? { machine } : {}),
+      },
+      clientRequestId,
+    );
+  }
+
   /** Remove an external MCP server and its stored secrets (W4-3). */
-  removeMcpServer(name: string, clientRequestId = newId()): Promise<CommandResult> {
-    return this.command({ type: "remove_mcp_server", name }, clientRequestId);
+  removeMcpServer(name: string, clientRequestId = newId(), machine?: MachineRef): Promise<CommandResult> {
+    return this.command({ type: "remove_mcp_server", name, ...(machine ? { machine } : {}) }, clientRequestId);
   }
 
   /** Rescan skills across workspace (when `threadId`/`cwd` is given), `<dataDir>/skills`, and user-global roots. */
@@ -4116,26 +4186,29 @@ export class HostClient {
           readonly threadId?: ThreadId;
           readonly cwd?: string;
           readonly includeBuiltIn?: boolean;
+          /** Another machine's own global skills (Settings > Skills & MCP; host_status remoteSkillsMcp). */
+          readonly machine?: MachineRef;
         },
   ): Promise<CommandResult> {
     if (typeof optionsOrClientRequestId === "string" || optionsOrClientRequestId === undefined) {
       return this.command({ type: "rescan_global_skills" }, optionsOrClientRequestId ?? newId());
     }
-    const { clientRequestId = newId(), threadId, cwd, includeBuiltIn } = optionsOrClientRequestId;
+    const { clientRequestId = newId(), threadId, cwd, includeBuiltIn, machine } = optionsOrClientRequestId;
     return this.command(
       {
         type: "rescan_global_skills",
         ...(threadId !== undefined ? { threadId } : {}),
         ...(cwd !== undefined ? { cwd } : {}),
         ...(includeBuiltIn !== undefined ? { includeBuiltIn } : {}),
+        ...(machine !== undefined ? { machine } : {}),
       },
       clientRequestId,
     );
   }
 
   /** Remove one global skill (`goat:<folder>`) and return the updated inventory (W4-3). */
-  removeGlobalSkill(name: string, clientRequestId = newId()): Promise<CommandResult> {
-    return this.command({ type: "remove_global_skill", name }, clientRequestId);
+  removeGlobalSkill(name: string, clientRequestId = newId(), machine?: MachineRef): Promise<CommandResult> {
+    return this.command({ type: "remove_global_skill", name, ...(machine ? { machine } : {}) }, clientRequestId);
   }
 
   private forwardReadCommand(
