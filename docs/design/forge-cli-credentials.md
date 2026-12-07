@@ -35,15 +35,17 @@ login, used when the store has no credential for the host. Order for host H:
 H must be a bare lowercase host name with an optional port before any child runs.
 
 Account: `CredentialSnapshot::external` needs the account the token belongs to. It is read with
-`gh api --hostname H user --jq .login` (the token passed to that child only, as `GH_TOKEN` or
-`GH_ENTERPRISE_TOKEN`+`GH_HOST`) and remembered in memory per hash of host and token. Without gh the
-account cannot be established and the lookup fails closed.
+`gh api --hostname H user --jq .login`, with the token passed to that child only (`GH_TOKEN` for github.com and
+`*.ghe.com`, `GH_ENTERPRISE_TOKEN`+`GH_HOST` for other hosts, gh's own rule) and an empty `GH_CONFIG_DIR`, so gh can
+never answer with another stored login. The account is remembered in memory per hash of host and token. Without
+gh the account cannot be established and the lookup fails closed.
 
-Freshness: every snapshot reads the token again (CredentialSource contract, credentials.rs:277), so
-`gh auth switch`/`logout` shows up on the next read; concurrent reads for one host share one gh run.
-To report a useful message before a read starts, the host reads one snapshot first and hands it to the
-service as its first snapshot (`PrimedCredentialSource`); the service's check before dispatch reads again.
-Failures are never cached, so Retry after `gh auth login` works at once.
+Freshness: every snapshot runs gh again (CredentialSource contract, credentials.rs:277), so
+`gh auth switch`/`logout` shows up on the next read. Nothing is shared between reads: a cancelled read kills its
+gh child (process group guard and kill_on_drop), and pipes are drained before the child is reaped so the guard
+never signals a reused process group. To report a useful message before a read starts, the host reads one
+snapshot first only as a check; the source handed to the service reads again for every snapshot. Failures are
+never cached, so Retry after `gh auth login` works at once.
 
 Finding gh: PATH first, then the usual install folders (macOS /opt/homebrew/bin, /usr/local/bin,
 /opt/local/bin; Linux /usr/bin, /usr/local/bin, /home/linuxbrew/.linuxbrew/bin, /snap/bin, ~/.local/bin;
@@ -66,6 +68,9 @@ config, the rule the env helper already uses); test configs opt in with
   open dialogs or run shell commands from a background poll, and a helper's username is not a verified
   account. A Settings action that saves a token (explicit user step) is the follow-up for machines without gh.
 - No cached token: an earlier draft kept a successful token 15 s; that breaks the fresh-snapshot contract.
+- No sharing of a running gh read and no pre-read snapshot handed to the service (code review R1): a
+  cancelled shared read could outlive its callers, and a pre-read snapshot could reach the service long after
+  it was read (PR surfaces).
 
 ## Verification
 

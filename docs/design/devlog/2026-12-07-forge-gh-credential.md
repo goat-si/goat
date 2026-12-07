@@ -29,10 +29,22 @@ host started with launchd's PATH works.
 NOT RUN: Linux and Windows hosts (Linux post-merge run on lidge follows the merge); the MCP `pull_request.watch`
 call itself (the UI watch frame exercises the same `pr_watch` detail and activity reads).
 
+## Review
+
+- Plan review (terra, xhigh): CHANGES, 5 P1 accepted before the build (no token cache, no git credential helper,
+  GH_TOKEN for github.com only, fail closed without a verified account, isolated tests).
+- Code review R1 at 4a82d98f90d: CHANGES, 3 P1 + 3 P2, all fixed: in-flight sharing and the primed snapshot
+  removed; *.ghe.com account check uses GH_TOKEN and an empty GH_CONFIG_DIR; value-free Debug for the config;
+  pipes drained before reaping; typed error mapping for the PR list. Red-first: the three new tests
+  (ghe.com account binding, cancelled read kills gh, config Debug) fail on 4a82d98f90d and pass after the fix.
+
 ## What did not improve / open
 
 - Machines without gh but with a stored git login still need gh or GH_TOKEN; `git credential fill` was rejected in
   plan review (runs arbitrary helpers from a background poll; helper usernames are not verified accounts).
 - GitLab (`glab`) logins are still not read (GitLabCliCredentialSource exists, unwired).
-- Each read runs `gh auth token` twice (80-240 ms each here); concurrent reads for a host share one run.
+- Each read runs `gh auth token` three times (a check, the service's snapshot and its check before dispatch;
+  80-240 ms each here).
+- GOAT 1 also let the user pick an account per host and turn a host off (GitHubCredentials.ts:154-165,204-208);
+  here gh's active account is used. Follow-up in the benchmark list (account choice per host).
 

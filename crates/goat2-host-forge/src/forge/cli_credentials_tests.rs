@@ -7,11 +7,16 @@ dir="$(dirname "$0")"
 echo "$*" >> "$dir/calls.log"
 case "$1 $2" in
   "auth token")
+    if [ -f "$dir/hang" ]; then echo $$ > "$dir/hang.pid"; exec sleep 600; fi
     if [ -n "$GH_TOKEN$GITHUB_TOKEN$GH_ENTERPRISE_TOKEN$GITHUB_ENTERPRISE_TOKEN" ]; then echo "LEAK" >> "$dir/calls.log"; fi
     if [ -f "$dir/token-$4" ]; then cat "$dir/token-$4"; exit 0; fi
     echo "no oauth token found for $4" >&2; exit 1;;
   "api --hostname")
-    if [ "$3" = "github.com" ]; then tok="$GH_TOKEN"; else tok="$GH_ENTERPRISE_TOKEN"; [ "$GH_HOST" = "$3" ] || tok=""; fi
+    case "$3" in
+      github.com|*.ghe.com) tok="$GH_TOKEN";;
+      *) tok="$GH_ENTERPRISE_TOKEN"; [ "$GH_HOST" = "$3" ] || tok="";;
+    esac
+    if [ -z "$tok" ] && [ -f "$GH_CONFIG_DIR/stored-login" ]; then cat "$GH_CONFIG_DIR/stored-login"; exit 0; fi
     if [ -f "$dir/offline" ]; then echo "error connecting to $3" >&2; exit 1; fi
     case "$tok" in
       tok-alice*) echo alice;;
@@ -327,17 +332,87 @@ async fn every_snapshot_reads_the_login_again_and_sees_an_account_switch() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn primed_source_serves_its_first_snapshot_then_reads_again() {
+async fn ghe_com_login_is_checked_with_gh_token_and_never_a_stored_login() {
+    let fake = Fake::new();
+    let stored = fake.dir.path().join("gh-config");
+    std::fs::create_dir(&stored).unwrap();
+    // Another account gh has stored: the account check must never fall back to it.
+    std::fs::write(stored.join("stored-login"), "mallory\n").unwrap();
+    let creds = fake.credentials(&[("GH_CONFIG_DIR", stored.to_str().unwrap())]);
+    fake.login("tenant.ghe.com", "tok-alice-ghe");
+    let snapshot = creds.resolve("tenant.ghe.com").await.unwrap();
+    assert_eq!(account(&snapshot), "alice");
+    fake.login("tenant.ghe.com", "tok-nobody");
+    assert_eq!(
+        creds.resolve("tenant.ghe.com").await.unwrap_err(),
+        CliCredentialProblem::Rejected {
+            host: "tenant.ghe.com".into()
+        }
+    );
+    fake.login("git.acme.example", "tok-nobody");
+    assert_eq!(
+        creds.resolve("git.acme.example").await.unwrap_err(),
+        CliCredentialProblem::Rejected {
+            host: "git.acme.example".into()
+        }
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cancelled_read_kills_its_gh_and_the_next_read_sees_the_current_login() {
     let fake = Fake::new();
     fake.login("github.com", "tok-alice-1");
+    std::fs::write(fake.bin().join("hang"), "").unwrap();
     let creds = fake.credentials(&[]);
-    let first = creds.resolve("github.com").await.unwrap();
-    let primed = PrimedCredentialSource::new(first.clone(), creds.source("github.com"));
-    assert_eq!(
-        primed.snapshot().await.unwrap().identity(),
-        first.identity()
-    );
-    assert_eq!(fake.calls().matches("auth token").count(), 1);
+    let task = tokio::spawn({
+        let creds = creds.clone();
+        async move { creds.resolve("github.com").await }
+    });
+    // Wait (bounded) until the fake gh proves it started before cancelling the read.
+    let pid_file = fake.bin().join("hang.pid");
+    let mut pid = None;
+    for _ in 0..200 {
+        if let Some(value) = std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|text| text.trim().parse::<i32>().ok())
+        {
+            pid = Some(value);
+            break;
+        }
+        // discipline-allow: test-fixed-sleep bounded poll interval, not a fixed wait before a read
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let pid = pid.expect("fake gh started");
+    task.abort();
+    let _ = task.await;
+    let mut gone = false;
+    for _ in 0..200 {
+        // SAFETY: signal 0 only checks whether the pid still exists.
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            gone = true;
+            break;
+        }
+        // discipline-allow: test-fixed-sleep bounded poll interval, not a fixed wait before a read
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(gone, "the cancelled read left its gh child running");
+    std::fs::remove_file(fake.bin().join("hang")).unwrap();
     fake.login("github.com", "tok-bob-1");
-    assert_eq!(account(&primed.snapshot().await.unwrap()), "bob");
+    assert_eq!(account(&creds.resolve("github.com").await.unwrap()), "bob");
+}
+
+#[test]
+fn config_debug_shows_no_values() {
+    let config = CliCredentialConfig {
+        gh_program: None,
+        env: Some(HashMap::from([(
+            "GH_TOKEN".to_owned(),
+            OsString::from("tok-canary-7f3e"),
+        )])),
+        search_dirs: None,
+    };
+    let text = format!("{config:?}");
+    assert!(text.contains("GH_TOKEN"));
+    assert!(!text.contains("tok-canary"), "{text}");
 }

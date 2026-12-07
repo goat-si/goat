@@ -17,8 +17,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures_util::FutureExt;
-use futures_util::future::{BoxFuture, Shared};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
@@ -72,7 +70,7 @@ const ENV_ALLOWLIST: &[&str] = &[
 
 /// Where the CLI login is read from. Production uses the defaults (the host process environment,
 /// PATH plus the usual install folders); tests point it at a fake gh and a fixed environment.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct CliCredentialConfig {
     /// gh executable to run. None: search PATH, then the platform's usual install folders.
     pub gh_program: Option<PathBuf>,
@@ -80,6 +78,23 @@ pub struct CliCredentialConfig {
     pub env: Option<HashMap<String, OsString>>,
     /// Install folders searched after PATH. None: the platform defaults.
     pub search_dirs: Option<Vec<PathBuf>>,
+}
+
+/// Value-free: the injected environment may hold token variables.
+impl std::fmt::Debug for CliCredentialConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut keys: Vec<&str> = self
+            .env
+            .iter()
+            .flat_map(|env| env.keys().map(String::as_str))
+            .collect();
+        keys.sort_unstable();
+        f.debug_struct("CliCredentialConfig")
+            .field("gh_program", &self.gh_program)
+            .field("env_keys", &self.env.as_ref().map(|_| keys))
+            .field("search_dirs", &self.search_dirs)
+            .finish()
+    }
 }
 
 /// Why no CLI login could be used. Messages name the host and the command to run, never a value.
@@ -119,11 +134,10 @@ impl CliCredentialProblem {
 
 type Resolution = Result<CredentialSnapshot, CliCredentialProblem>;
 
-/// Reads the CLI login on demand. Concurrent reads for one host share one gh run.
+/// Reads the CLI login on demand; every call runs gh again (no token is kept between calls).
 pub struct CliCredentials {
     config: CliCredentialConfig,
     accounts: Mutex<HashMap<[u8; 32], String>>,
-    inflight: Mutex<HashMap<String, Shared<BoxFuture<'static, Resolution>>>>,
 }
 
 impl std::fmt::Debug for CliCredentials {
@@ -137,7 +151,6 @@ impl CliCredentials {
         Arc::new(Self {
             config,
             accounts: Mutex::new(HashMap::new()),
-            inflight: Mutex::new(HashMap::new()),
         })
     }
 
@@ -149,31 +162,11 @@ impl CliCredentials {
         }
     }
 
-    /// One fresh snapshot for 'host', or the reason none can be made.
+    /// One fresh snapshot for 'host', or the reason none can be made. Dropping the future kills the
+    /// gh child it is waiting on (process group guard and kill_on_drop in 'run').
     pub async fn resolve(self: &Arc<Self>, host: &str) -> Resolution {
         let host = normalize_host(host).ok_or(CliCredentialProblem::InvalidHost)?;
-        let shared = {
-            let mut inflight = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(existing) = inflight.get(&host) {
-                existing.clone()
-            } else {
-                let this = self.clone();
-                let key = host.clone();
-                let future = async move {
-                    let result = this.read(&key).await;
-                    this.inflight
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&key);
-                    result
-                }
-                .boxed()
-                .shared();
-                inflight.insert(host.clone(), future.clone());
-                future
-            }
-        };
-        shared.await
+        self.read(&host).await
     }
 
     async fn read(&self, host: &str) -> Resolution {
@@ -313,8 +306,19 @@ impl CliCredentials {
         {
             return Ok(account.clone());
         }
+        // An empty gh config: gh can only use the token given here, never another stored login,
+        // so the account read is the account of this token (or the read fails).
+        let config_dir = tempfile::Builder::new()
+            .prefix("goat2-gh-account-")
+            .tempdir()
+            .map_err(|_| CliCredentialProblem::Failed {
+                host: host.to_owned(),
+            })?;
         let mut env = self.base_env(gh);
-        if host == "github.com" {
+        env.retain(|(key, _)| key != "GH_CONFIG_DIR");
+        env.push(("GH_CONFIG_DIR".to_owned(), config_dir.path().into()));
+        // gh reads GH_TOKEN for github.com and *.ghe.com, GH_ENTERPRISE_TOKEN for other hosts.
+        if uses_gh_token(host) {
             env.push(("GH_TOKEN".to_owned(), token.into()));
         } else {
             env.push(("GH_HOST".to_owned(), host.into()));
@@ -373,31 +377,10 @@ impl CredentialSource for CliCredentialSource {
     }
 }
 
-/// A source whose first snapshot is one the caller just read (to report a useful message before
-/// the read starts); every later snapshot reads the login again.
-pub struct PrimedCredentialSource {
-    first: Mutex<Option<CredentialSnapshot>>,
-    inner: CliCredentialSource,
-}
-
-impl PrimedCredentialSource {
-    pub fn new(first: CredentialSnapshot, inner: CliCredentialSource) -> Self {
-        Self {
-            first: Mutex::new(Some(first)),
-            inner,
-        }
-    }
-}
-
-#[async_trait]
-impl CredentialSource for PrimedCredentialSource {
-    async fn snapshot(&self) -> Result<CredentialSnapshot, CredentialError> {
-        let first = self.first.lock().unwrap_or_else(|e| e.into_inner()).take();
-        match first {
-            Some(snapshot) => Ok(snapshot),
-            None => self.inner.snapshot().await,
-        }
-    }
+/// gh's own rule for which variable carries a host's token (gh help environment).
+fn uses_gh_token(host: &str) -> bool {
+    let name = host.split(':').next().unwrap_or(host);
+    name == "github.com" || name.ends_with(".ghe.com")
 }
 
 /// Lowercase bare host name with an optional port; anything else never reaches a child process.
@@ -553,36 +536,48 @@ async fn run(
     let mut guard = GroupGuard::new(child.id());
     let mut stdout = child.stdout.take().ok_or(RunError::Failed)?;
     let mut stderr = child.stderr.take().ok_or(RunError::Failed)?;
-    let work = async {
-        let mut out = Vec::new();
-        let mut err = Vec::new();
+    let deadline = tokio::time::Instant::now() + CLI_TIMEOUT;
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    // Pipes first, then reap: until the leader is reaped its process group id stays reserved, so
+    // the guard can never signal a reused group.
+    let pipes = async {
         let mut limited_out = (&mut stdout).take(OUTPUT_CAP);
         let mut limited_err = (&mut stderr).take(OUTPUT_CAP);
-        let (read_out, read_err, status) = tokio::join!(
+        let (read_out, read_err) = tokio::join!(
             limited_out.read_to_end(&mut out),
-            limited_err.read_to_end(&mut err),
-            child.wait(),
+            limited_err.read_to_end(&mut err)
         );
-        read_out.map_err(|_| RunError::Failed)?;
-        read_err.map_err(|_| RunError::Failed)?;
-        let status = status.map_err(|_| RunError::Failed)?;
-        Ok::<_, RunError>(CliOutput {
-            success: status.success(),
-            stdout: out,
-            stderr: err,
-        })
+        read_out.and(read_err)
     };
-    match tokio::time::timeout(CLI_TIMEOUT, work).await {
-        Ok(Ok(output)) => {
+    let failure = match tokio::time::timeout_at(deadline, pipes).await {
+        Ok(Ok(_)) => None,
+        Ok(Err(_)) => Some(RunError::Failed),
+        Err(_) => Some(RunError::TimedOut),
+    };
+    if let Some(failure) = failure {
+        guard.kill();
+        let _ = child.wait().await;
+        guard.disarm();
+        return Err(failure);
+    }
+    match tokio::time::timeout_at(deadline, child.wait()).await {
+        Ok(Ok(status)) => {
             guard.disarm();
-            Ok(output)
+            Ok(CliOutput {
+                success: status.success(),
+                stdout: out,
+                stderr: err,
+            })
         }
-        Ok(Err(error)) => {
-            guard.kill();
-            Err(error)
+        Ok(Err(_)) => {
+            guard.disarm();
+            Err(RunError::Failed)
         }
         Err(_) => {
             guard.kill();
+            let _ = child.wait().await;
+            guard.disarm();
             Err(RunError::TimedOut)
         }
     }

@@ -29,7 +29,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::{broadcast, watch};
 
-use super::cli_credentials::{CliCredentialConfig, CliCredentials, PrimedCredentialSource};
+use super::cli_credentials::{CliCredentialConfig, CliCredentialProblem, CliCredentials};
 use super::credentials::{CredentialSource, CredentialStore};
 use super::git_actions::isolated_fetch::{UpstreamFetchCoordinator, UpstreamRefreshOutcome};
 use super::git_actions::text_generation::GitTextGenerator;
@@ -476,6 +476,19 @@ impl From<GitActionError> for ForgeHostError {
             GitActionError::Unavailable(msg) => Self::Unavailable(msg),
             GitActionError::GitFailed(msg) | GitActionError::ForgeFailed(msg) => Self::Failed(msg),
         }
+    }
+}
+
+/// Why no credential source could be resolved: a host-side error, or the CLI login's own reason
+/// (kept typed so the PR list can map it to a precise forge error).
+enum SourceFailure {
+    Host(ForgeHostError),
+    Cli(CliCredentialProblem),
+}
+
+impl From<ForgeHostError> for SourceFailure {
+    fn from(value: ForgeHostError) -> Self {
+        Self::Host(value)
     }
 }
 
@@ -1012,6 +1025,18 @@ impl ForgeHost {
         &self,
         host: Option<&str>,
     ) -> Result<(Arc<dyn CredentialSource>, Option<String>), ForgeHostError> {
+        self.resolve_credential_source_typed(host)
+            .await
+            .map_err(|failure| match failure {
+                SourceFailure::Host(error) => error,
+                SourceFailure::Cli(problem) => ForgeHostError::Unavailable(problem.message()),
+            })
+    }
+
+    async fn resolve_credential_source_typed(
+        &self,
+        host: Option<&str>,
+    ) -> Result<(Arc<dyn CredentialSource>, Option<String>), SourceFailure> {
         if let Some(src) = &self.credential_source {
             return Ok((src.clone(), host.map(str::to_owned)));
         }
@@ -1045,13 +1070,15 @@ impl ForgeHost {
                 Ok(source) => Ok((source, Some("github.com".to_owned()))),
                 Err(_) => Err(ForgeHostError::Unavailable(
                     "No forge credential is configured.".to_owned(),
-                )),
+                )
+                .into()),
             };
         };
         let Some(store) = store else {
             return Err(ForgeHostError::Unavailable(
                 "forge credential store is unavailable".to_owned(),
-            ));
+            )
+            .into());
         };
         let authority = url::Url::parse(&origin).ok().and_then(|u| {
             let h = u.host_str()?.to_owned();
@@ -1066,25 +1093,20 @@ impl ForgeHost {
         ))
     }
 
-    /// The user's CLI login for `host`. One snapshot is read first so a missing login is reported
-    /// with what to run; that snapshot serves the service's first read and later ones read again.
+    /// The user's CLI login for `host`. One snapshot is read first only to report a missing login
+    /// with what to run; the returned source reads the login again for every snapshot.
     async fn cli_credential_source(
         &self,
         host: &str,
-    ) -> Result<Arc<dyn CredentialSource>, ForgeHostError> {
+    ) -> Result<Arc<dyn CredentialSource>, SourceFailure> {
         let Some(cli) = &self.cli_credentials else {
             return Err(ForgeHostError::Unavailable(
                 "No forge credential is configured for this host.".to_owned(),
-            ));
+            )
+            .into());
         };
-        let first = cli
-            .resolve(host)
-            .await
-            .map_err(|problem| ForgeHostError::Unavailable(problem.message()))?;
-        Ok(Arc::new(PrimedCredentialSource::new(
-            first,
-            cli.source(host),
-        )))
+        cli.resolve(host).await.map_err(SourceFailure::Cli)?;
+        Ok(Arc::new(cli.source(host)))
     }
 
     /// Atomically mutate and persist `thread-prs.json` before committing to in-memory state so a
@@ -2531,15 +2553,26 @@ impl ForgeHost {
         };
         let service = self.service.as_ref().ok_or(ForgeError::Unavailable)?;
         let (source, _) = self
-            .resolve_credential_source(Some(&host))
+            .resolve_credential_source_typed(Some(&host))
             .await
             .map_err(|error| match error {
-                ForgeHostError::Unavailable(message)
-                    if message == "forge credential unavailable" =>
+                SourceFailure::Host(ForgeHostError::Unavailable(message))
+                    if message == "forge credential unavailable"
+                        || message == "forge credential store is unavailable" =>
                 {
                     ForgeError::Unavailable
                 }
-                _ => ForgeError::Unauthenticated,
+                SourceFailure::Host(_) => ForgeError::Unauthenticated,
+                SourceFailure::Cli(CliCredentialProblem::InvalidHost) => ForgeError::BadRequest,
+                SourceFailure::Cli(
+                    CliCredentialProblem::GhMissing { .. }
+                    | CliCredentialProblem::NotSignedIn { .. }
+                    | CliCredentialProblem::Rejected { .. },
+                ) => ForgeError::Unauthenticated,
+                SourceFailure::Cli(CliCredentialProblem::Unreachable { .. }) => {
+                    ForgeError::Transport
+                }
+                SourceFailure::Cli(CliCredentialProblem::Failed { .. }) => ForgeError::Unavailable,
             })?;
         let request = PullRequestListRef {
             cwd,
