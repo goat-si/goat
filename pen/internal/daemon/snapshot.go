@@ -16,11 +16,10 @@ type Snapshot struct {
 	Members []SnapshotMember `json:"members"`
 	Revoked []NameRef        `json:"revoked"`
 	Relays  []SnapshotRelay  `json:"relays"`
-	// Direct is the direct listener ("off", "failed" or its address) and LANAdvice this run's advice for connections
-	// on this network ("off" or "lan", absent while undecided); docs/design/pen-lan-off.md.
+	// Direct is the direct listener ("off", "failed" or its address) and DirectError why it failed;
+	// docs/design/pen-lan-off.md.
 	Direct      string `json:"direct,omitempty"`
 	DirectError string `json:"directError,omitempty"`
-	LANAdvice   string `json:"lanAdvice,omitempty"`
 }
 
 // SnapshotRelay is a configured relay and its uplink's state: connecting, up or replaced.
@@ -47,7 +46,7 @@ const maxSnapWatchers = 8
 func (d *Daemon) snapshotLineLocked() []byte {
 	v := d.lastView
 	s := Snapshot{T: "snapshot", Gen: d.snapGen, Mesh: v.MeshID, Self: d.nodeID, Members: []SnapshotMember{}, Revoked: refs(v.SortedRevoked()),
-		Relays: append([]SnapshotRelay{}, d.snapRelays...), LANAdvice: d.lanAdvice}
+		Relays: append([]SnapshotRelay{}, d.snapRelays...)}
 	s.Direct, s.DirectError = d.directReport()
 	for _, m := range v.SortedMembers() {
 		s.Members = append(s.Members, SnapshotMember{

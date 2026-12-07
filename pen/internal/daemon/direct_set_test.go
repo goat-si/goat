@@ -175,89 +175,6 @@ func TestDirectSetTogglesConvergeToTheLastRequest(t *testing.T) {
 	}
 }
 
-func waitAdvice(t *testing.T, n *node, want string) {
-	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) { // discipline-allow: test-fixed-sleep bounded poll of the advice under a 10 s deadline, no fake child
-		if got := n.d.currentLANAdvice(); got != "" {
-			if got != want {
-				t.Fatalf("lanAdvice %q, want %q", got, want)
-			}
-			if s := statusOf(t, context.Background(), n); s.LANAdvice != want {
-				t.Fatalf("status lanAdvice %q, want %q", s.LANAdvice, want)
-			}
-			return
-		}
-	}
-	t.Fatalf("no lanAdvice after 10s, want %q", want)
-}
-
-// A node whose relay uplink comes up is advised off at once (it keeps working through the relay), before the window.
-func TestLANAdviceIsOffOnceARelayUplinkIsUp(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	rs := relaytest.New()
-	defer rs.Close()
-	st := shortDir(t)
-	id := identity(t, st, rs.URL, "a")
-	if _, err := mesh.Found(st, id, "a", 1); err != nil {
-		t.Fatal(err)
-	}
-	a := startWith(t, ctx, rs, st, func(o *Options) { o.LANAdviceWindow = time.Hour })
-	waitAdvice(t, a, "off")
-}
-
-// With no uplink up: a node something reaches directly (another member, a live invite) is advised lan after the
-// window; a node alone with nothing to reach it is advised off.
-func TestLANAdviceAfterTheWindowWithoutARelay(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	rs := relaytest.New()
-	a := founder(t, ctx, rs, "a", nil)
-	b := joiner(t, ctx, rs, a.invite(t, time.Minute), "b")
-	lone := shortDir(t)
-	loneID := identity(t, lone, rs.URL, "c")
-	if _, err := mesh.Found(lone, loneID, "c", 1); err != nil {
-		t.Fatal(err)
-	}
-	invited := shortDir(t)
-	invitedID := identity(t, invited, rs.URL, "d")
-	if _, err := mesh.Found(invited, invitedID, "d", 1); err != nil {
-		t.Fatal(err)
-	}
-	// Stop b and take the relay away: every node below starts with no uplink that can come up.
-	b.d.Stop()
-	err := <-b.done
-	b.done <- err
-	rs.Close()
-
-	window := 300 * time.Millisecond
-	fleet := startDaemonNoWait(t, ctx, Options{Store: b.st, MDNSDisabled: true, LANAdviceWindow: window})
-	alone := startDaemonNoWait(t, ctx, Options{Store: lone, MDNSDisabled: true, LANAdviceWindow: window})
-	withInvite := startDaemonNoWait(t, ctx, Options{Store: invited, MDNSDisabled: true, LANAdviceWindow: time.Hour})
-	if _, _, err := withInvite.d.createInvite(time.Minute.Milliseconds()); err != nil {
-		t.Fatal(err)
-	}
-	// Its window is an hour, so nothing is decided yet; a look past the window with the invite live says lan.
-	if got := withInvite.d.decideLANAdvice(true); got != "lan" {
-		t.Fatalf("a lone node with a live invite and no relay: advice %q, want lan", got)
-	}
-	waitAdvice(t, fleet, "lan")
-	waitAdvice(t, alone, "off")
-	if withInvite.d.currentLANAdvice() != "" {
-		t.Fatalf("advice decided before its window: %q", withInvite.d.currentLANAdvice())
-	}
-}
-
-// statusOf is op status as the control socket answers it.
-func statusOf(t *testing.T, ctx context.Context, n *node) Status {
-	t.Helper()
-	res, err := n.d.do(ctx, Request{Op: "status"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return res.(Status)
-}
-
 // runHeldAtStartup runs a founder node whose startup stops inside the direct listener's startup (op held) until
 // release is closed; entered closes when it gets there.
 func runHeldAtStartup(t *testing.T, ctx context.Context, rs *relaytest.Server) (d *Daemon, entered, release chan struct{}) {
@@ -340,33 +257,12 @@ func TestDirectSetOutsideTheRunIsRefused(t *testing.T) {
 	}
 }
 
-// A relay uplink that was up once during the run decides the advice off, even when it is down by the time the advice
-// is looked at (review r1 P1: a 5 s sample could miss it).
-func TestLANAdviceCountsARelayThatWasUpOnce(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	rs := relaytest.New()
-	st := shortDir(t)
-	if _, err := mesh.Found(st, identity(t, st, rs.URL, "a"), "a", 1); err != nil {
+// statusOf is op status as the control socket answers it.
+func statusOf(t *testing.T, ctx context.Context, n *node) Status {
+	t.Helper()
+	res, err := n.d.do(ctx, Request{Op: "status"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	a := startWith(t, ctx, rs, st, func(o *Options) { o.LANAdviceWindow = time.Hour })
-	rs.Close()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) { // discipline-allow: test-fixed-sleep bounded poll for the uplink to drop, 10 s deadline, no fake child
-		down := true
-		for _, r := range a.d.relayStates() {
-			if r.Uplink == "up" {
-				down = false
-			}
-		}
-		if down {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the uplink stayed up after the relay closed")
-		}
-	}
-	if got := a.d.decideLANAdvice(true); got != "off" {
-		t.Fatalf("advice after a relay that was up once: %q, want off", got)
-	}
+	return res.(Status)
 }

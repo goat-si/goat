@@ -72,14 +72,21 @@ Every machine checked on 2026-12-07 had `goat2-pen` on `*:47021` and UDP `*:5353
 - Closing the listener disconnects live direct sessions: it cancels the context the upgraded sockets run under
   (`pen/internal/relay/direct.go:328-350`), and those peers reconnect over relay through the normal reconnect path.
   Draining was considered and dropped: a session can live for days, so a drain would keep the port open.
-- The migration decision (rule 5) lives in Pen as described above, behind the host's activation: slice 1 computes and
-  reports it but nothing acts on it until slice 2's host does.
+- The migration advice (rule 5, `lanAdvice`) moved to slice 2 (slice 1 review r2 P1: the relay latch must ignore late
+  callbacks of removed slots and respect a deletion hold); slice 1 ships the switch only.
 - Tests: `direct_default_test.go` (values), `mdns_test.go` (no transport opened after `direct.set off`), daemon tests
   for `direct.set` open/close/open (addresses withdrawn and republished in the next snapshot, a live direct session
   closed and resumed over relay, a bind failure reported, rapid toggles converging to the last request), and the
   existing relay tests for a two-member mesh with the listener off.
 
 ### Slice 2: host, contracts, web, docs; the default flips
+
+- Pen: the migration advice `lanAdvice` (rule 5) with the relay latch set only for a still-configured slot under
+  `relaysMu` and cleared or ignored while a deletion hold is on, decided and published under one lock; tests for an
+  up/down pulse, up then hold before the decision, and a removed slot's late callback (slice 1 review r2).
+- Pen: the default flips (`GOAT2_PEN_DIRECT` unset means `off`) and the Windows rule (no non-loopback listener, no mDNS).
+- The addrs check that `direct.set` asks for runs on one worker with a pending flag held through `checkAddrs` (slice 1
+  review r2 P2).
 
 - Contracts: `HostSettings.lan_connections: Option<bool>` (`crates/goat2-contracts/src/settings.rs`; absent = not
   migrated yet) and its patch field (`subscribe.rs`), plus `host_status.lanConnections { enabled, reason }` where reason

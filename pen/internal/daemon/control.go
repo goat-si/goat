@@ -311,7 +311,6 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 	case "status":
 		s := d.status()
 		s.Direct, s.DirectError = d.directReport()
-		s.LANAdvice = d.currentLANAdvice()
 		s.Features = Features
 		s.Owner = d.ownerStatus()
 		return s, nil
@@ -499,12 +498,10 @@ type Status struct {
 	PID         int          `json:"pid"`
 	// Features lists what this node supports beyond its version's base (contract "Bound invites"). Only the status op
 	// carries it: name, reconnect, relays, login-bind and account-unbind answer with the same struct and keep their shape.
-	// Direct is the direct listener: "off", "failed" (DirectError says why) or the address it serves on; LANAdvice is
-	// this run's advice for connections on this network ("off" or "lan", absent while undecided). Only the status op
-	// carries them, ahead of Features, so every other op keeps its shape (docs/design/pen-lan-off.md).
+	// Direct is the direct listener: "off", "failed" (DirectError says why) or the address it serves on. Only the
+	// status op carries them, ahead of Features, so every other op keeps its shape (docs/design/pen-lan-off.md).
 	Direct      string   `json:"direct,omitempty"`
 	DirectError string   `json:"directError,omitempty"`
-	LANAdvice   string   `json:"lanAdvice,omitempty"`
 	Features    []string `json:"features,omitempty"`
 	// Owner is the mesh's owner metadata (Pen 2 meshes, once an owner record exists). Only the status and owner
 	// ops carry it.
