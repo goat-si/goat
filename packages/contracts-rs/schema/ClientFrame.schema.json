@@ -2188,20 +2188,29 @@
       "type": "string"
     },
     "PullRequestAction": {
-      "enum": [
-        "merge",
-        "ready",
-        "draft",
-        "close",
-        "reopen",
-        "delete-branch",
-        "update-branch",
-        "enable-auto-merge",
-        "disable-auto-merge",
-        "revert",
-        "approve-workflows"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "merge",
+            "ready",
+            "draft",
+            "close",
+            "reopen",
+            "delete-branch",
+            "update-branch",
+            "enable-auto-merge",
+            "disable-auto-merge",
+            "revert",
+            "approve-workflows"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "rerun-failed-checks",
+          "description": "Re-run the failed jobs of the failed check runs on the pull request's head (GitHub Actions).",
+          "type": "string"
+        }
+      ]
     },
     "PullRequestActionWireInput": {
       "additionalProperties": false,

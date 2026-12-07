@@ -6389,6 +6389,8 @@
   "pullRequestPanel.workflowOther": "Рабочих процессов ожидает одобрения: {count}",
   "pullRequestPanel.confirmApprove": "Подтвердить одобрение?",
   "pullRequestPanel.approveWorkflows": "Одобрить запуск рабочих процессов",
+  "pullRequestPanel.rerunFailedChecks": "Перезапустить упавшие проверки",
+  "pullRequestPanel.confirmRerun": "Подтвердить перезапуск?",
   "pullRequestPanel.confirmAction": "Подтвердить действие {action}?",
   "pullRequestPanel.deleteQuestion": "Удалить ветку {branch}?",
   "pullRequestPanel.deleteExplanation": "Удаляется удалённая ветка. Локальные ветки и рабочие деревья не изменяются.",

@@ -114,7 +114,7 @@ export function parseWriteRequest(method: WriteMethod, value: unknown) {
   let valid = true;
   switch (method) {
     case "pr.run_action":
-      valid = oneOf(input.action, ["merge", "ready", "draft", "close", "reopen", "delete-branch", "update-branch", "enable-auto-merge", "disable-auto-merge", "revert", "approve-workflows"]) &&
+      valid = oneOf(input.action, ["merge", "ready", "draft", "close", "reopen", "delete-branch", "update-branch", "enable-auto-merge", "disable-auto-merge", "revert", "approve-workflows", "rerun-failed-checks"]) &&
         optional(input, "headSha", nonempty) && optional(input, "mergeMethod", (v) => oneOf(v, ["merge", "squash", "rebase", "fast-forward"])) &&
         optional(input, "updateMethod", (v) => oneOf(v, ["merge", "rebase"])) && optional(input, "stackNumber", positive) &&
         optional(input, "expectedStackHeads", (v) => Array.isArray(v) && v.every((item) => isObject(item) && hasOnlyKeys(item, ["number", "headSha"]) && positive(item.number) && nonempty(item.headSha))) &&

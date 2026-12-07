@@ -6389,6 +6389,8 @@
   "pullRequestPanel.workflowOther": "{count} flujos de trabajo pendientes de aprobación",
   "pullRequestPanel.confirmApprove": "¿Confirmar aprobación?",
   "pullRequestPanel.approveWorkflows": "Aprobar ejecución de flujos de trabajo",
+  "pullRequestPanel.rerunFailedChecks": "Volver a ejecutar las comprobaciones fallidas",
+  "pullRequestPanel.confirmRerun": "¿Confirmar nueva ejecución?",
   "pullRequestPanel.confirmAction": "¿Confirmar {action}?",
   "pullRequestPanel.deleteQuestion": "¿Eliminar la rama {branch}?",
   "pullRequestPanel.deleteExplanation": "Esto elimina la rama remota. Las ramas y árboles de trabajo locales no cambian.",

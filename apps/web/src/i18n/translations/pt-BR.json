@@ -6389,6 +6389,8 @@
   "pullRequestPanel.workflowOther": "{count} fluxos de trabalho aguardando aprovação",
   "pullRequestPanel.confirmApprove": "Confirmar aprovação?",
   "pullRequestPanel.approveWorkflows": "Aprovar execução dos fluxos de trabalho",
+  "pullRequestPanel.rerunFailedChecks": "Executar novamente as verificações com falha",
+  "pullRequestPanel.confirmRerun": "Confirmar nova execução?",
   "pullRequestPanel.confirmAction": "Confirmar {action}?",
   "pullRequestPanel.deleteQuestion": "Excluir a branch {branch}?",
   "pullRequestPanel.deleteExplanation": "Isso exclui a branch remota. Branches e árvores de trabalho locais não são alteradas.",

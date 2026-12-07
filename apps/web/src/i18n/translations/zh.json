@@ -6389,6 +6389,8 @@
   "pullRequestPanel.workflowOther": "{count} 个工作流等待批准",
   "pullRequestPanel.confirmApprove": "确认批准？",
   "pullRequestPanel.approveWorkflows": "批准运行工作流",
+  "pullRequestPanel.rerunFailedChecks": "重新运行失败的检查",
+  "pullRequestPanel.confirmRerun": "确认重新运行？",
   "pullRequestPanel.confirmAction": "确认{action}？",
   "pullRequestPanel.deleteQuestion": "删除分支 {branch}？",
   "pullRequestPanel.deleteExplanation": "这将删除远程分支，不会更改本地分支和工作树。",
