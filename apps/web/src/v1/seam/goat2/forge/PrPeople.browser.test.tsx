@@ -25,6 +25,64 @@ function show(port: ReturnType<typeof createTestForgePort>) {
   root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: "t-billing" }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>);
   useRightPanelStore.getState().openPullRequest(scope, { projectId: "forge", host: PR_OPEN.host, repository: PR_OPEN.repository, number: PR_OPEN.number, url: PR_OPEN.url });
 }
+it("assigns and unassigns a person on the active PR", async () => {
+  await page.viewport(1440, 900);
+  let assigned = false;
+  const candidates = vi.fn(async () => ({ candidates: [{ id: "alice-id", login: "alice", name: "Alice", avatarUrl: null, isAssigned: assigned }], truncated: false }));
+  const write = vi.fn(async (request: { input: { assigned: boolean } }) => { assigned = request.input.assigned; });
+  const allowed = { ...permissions, capabilities: { ...permissions.capabilities, assignees: true }, viewerPermissions: { ...permissions.viewerPermissions, assignees: true } };
+  show({ ...createTestForgePort({ enabled: true }), supportsPrMethod: () => true, getPrCapabilities: async () => allowed, getPrAssigneeCandidates: candidates, setPrAssignees: write } as ReturnType<typeof createTestForgePort>);
+  await page.getByLabelText("Change assignees").click({ timeout: 3000 });
+  await page.getByRole("option", { name: /Alice/ }).click();
+  await expect.poll(() => write.mock.calls.length).toBe(1);
+  expect(write.mock.calls[0]?.[0]).toMatchObject({ threadId: "t-billing", input: { assignees: ["alice-id"], assigned: true } });
+  await expect.element(page.getByLabelText("Assigned")).toBeVisible();
+  await page.getByRole("option", { name: /Alice/ }).click();
+  await expect.poll(() => write.mock.calls.length).toBe(2);
+  expect(write.mock.calls[1]?.[0]).toMatchObject({ input: { assignees: ["alice-id"], assigned: false } });
+});
+it("does not read assignees when the viewer lacks assignee permission", async () => {
+  const candidates = vi.fn(async () => ({ candidates: [], truncated: false }));
+  const denied = { ...permissions, capabilities: { ...permissions.capabilities, assignees: true }, viewerPermissions: { ...permissions.viewerPermissions, assignees: false, labels: true } };
+  const base = createTestForgePort({ enabled: true });
+  show({ ...base, getPullRequest: async () => ({ summary: PR_OPEN, detail: { ...PR_DETAIL, assignees: [{ login: "sam", name: "Sam", avatarUrl: null }] } }), supportsPrMethod: () => true, getPrCapabilities: async () => denied, getPrAssigneeCandidates: candidates, setPrAssignees: vi.fn(async () => {}) } as ReturnType<typeof base>);
+  await expect.element(page.getByLabelText("Change assignees")).toHaveAttribute("aria-disabled", "true");
+  await expect.element(page.getByText("Sam", { exact: true })).toBeVisible();
+  expect(candidates).not.toHaveBeenCalled();
+});
+it("keeps detail assignees visible when the candidate read fails", async () => {
+  const allowed = { ...permissions, capabilities: { ...permissions.capabilities, assignees: true }, viewerPermissions: { ...permissions.viewerPermissions, assignees: true } };
+  const base = createTestForgePort({ enabled: true });
+  show({ ...base, getPullRequest: async () => ({ summary: PR_OPEN, detail: { ...PR_DETAIL, assignees: [{ login: "sam", name: "Sam", avatarUrl: null }] } }), supportsPrMethod: () => true, getPrCapabilities: async () => allowed, getPrAssigneeCandidates: async () => { throw new Error("Candidates unavailable"); }, setPrAssignees: vi.fn(async () => {}) } as ReturnType<typeof base>);
+  await expect.element(page.getByText("Candidates unavailable", { exact: false })).toBeVisible();
+  await expect.element(page.getByText("Sam", { exact: true })).toBeVisible();
+});
+it("searches the host when the assignee list is truncated", async () => {
+  const candidates = vi.fn(async (request: { input: { query?: string } }) => request.input.query
+    ? { candidates: [{ id: "bob", login: "bob", name: "Bob", avatarUrl: null, isAssigned: false }], truncated: false }
+    : { candidates: [{ id: "alice", login: "alice", name: "Alice", avatarUrl: null, isAssigned: false }], truncated: true });
+  const allowed = { ...permissions, capabilities: { ...permissions.capabilities, assignees: true }, viewerPermissions: { ...permissions.viewerPermissions, assignees: true } };
+  show({ ...createTestForgePort({ enabled: true }), supportsPrMethod: () => true, getPrCapabilities: async () => allowed, getPrAssigneeCandidates: candidates, setPrAssignees: vi.fn(async () => {}) } as ReturnType<typeof createTestForgePort>);
+  await page.getByLabelText("Change assignees").click();
+  await expect.element(page.getByRole("option", { name: /Alice/ })).toBeVisible();
+  await page.getByLabelText("Search assignees").fill("bob");
+  await expect.element(page.getByRole("option", { name: /Bob/ })).toBeVisible();
+  expect(candidates.mock.calls.some(([request]) => request.input.query === "bob")).toBe(true);
+});
+it("does not retry an assignment with an unknown outcome", async () => {
+  const candidates = vi.fn(async () => ({ candidates: [{ id: "alice", login: "alice", name: "Alice", avatarUrl: null, isAssigned: false }], truncated: false }));
+  const write = vi.fn(async () => { throw Object.assign(new Error("lost"), { code: "unknown_outcome" }); });
+  const allowed = { ...permissions, capabilities: { ...permissions.capabilities, assignees: true }, viewerPermissions: { ...permissions.viewerPermissions, assignees: true } };
+  show({ ...createTestForgePort({ enabled: true }), supportsPrMethod: () => true, getPrCapabilities: async () => allowed, getPrAssigneeCandidates: candidates, setPrAssignees: write } as ReturnType<typeof createTestForgePort>);
+  await page.getByLabelText("Change assignees").click();
+  await page.getByRole("option", { name: /Alice/ }).click();
+  await expect.element(page.getByText(/assignment may have applied/i)).toBeVisible();
+  expect(write).toHaveBeenCalledTimes(1);
+  await userEvent.keyboard("{Escape}");
+  await page.getByRole("button", { name: "I've checked the PR" }).click();
+  await expect.poll(() => document.body.textContent?.includes("This assignment may have applied") ?? false).toBe(false);
+  expect(write).toHaveBeenCalledTimes(1);
+});
 it("loads reviewers and requests a review on the active PR", async () => {
   await page.viewport(1440, 900);
   let requested = false;

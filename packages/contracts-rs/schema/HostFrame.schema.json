@@ -2826,6 +2826,9 @@
         "pullRequestAction": {
           "$ref": "#/$defs/PullRequestActionResult"
         },
+        "pullRequestAssigneeCandidates": {
+          "$ref": "#/$defs/PullRequestAssigneeCandidateList"
+        },
         "pullRequestCapabilities": {
           "$ref": "#/$defs/PullRequestPermissionsResult"
         },
@@ -15119,6 +15122,57 @@
       ],
       "type": "object"
     },
+    "PullRequestAssigneeCandidate": {
+      "properties": {
+        "avatarUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "isAssigned": {
+          "type": "boolean"
+        },
+        "login": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "login",
+        "name",
+        "avatarUrl",
+        "isAssigned"
+      ],
+      "type": "object"
+    },
+    "PullRequestAssigneeCandidateList": {
+      "properties": {
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/PullRequestAssigneeCandidate"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "candidates",
+        "truncated"
+      ],
+      "type": "object"
+    },
     "PullRequestCapabilities": {
       "properties": {
         "actions": {
@@ -15126,6 +15180,9 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "assignees": {
+          "type": "boolean"
         },
         "checksAlwaysReport": {
           "type": "boolean"
@@ -15475,6 +15532,12 @@
     },
     "PullRequestDetail": {
       "properties": {
+        "assignees": {
+          "items": {
+            "$ref": "#/$defs/PullRequestActor"
+          },
+          "type": "array"
+        },
         "behindBy": {
           "description": "Number of commits the branch is behind its base, when known.",
           "format": "uint32",
@@ -16571,6 +16634,9 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "assignees": {
+          "type": "boolean"
         },
         "comment": {
           "type": "boolean"

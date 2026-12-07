@@ -47,6 +47,7 @@ import { usePrActions } from "./usePrActions.ts";
 import { usePrDiscussion } from "./usePrDiscussion.ts";
 import { usePrReview } from "./usePrReview.ts";
 import { usePrPeople } from "./usePrPeople.ts";
+import { PrAssignees } from "./PrAssignees.tsx";
 import { usePrCheckout } from "./usePrCheckout.ts";
 import { useMachinePrWorktree } from "./useMachinePrWorktree.ts";
 import { useViewedFiles } from "./useViewedFiles.ts";
@@ -281,6 +282,8 @@ export function V1PullRequestDetailSurface({
   const available = (method: PrActionMethod) => supportsAtVersion(port, version, method) && !discussion.unavailable.includes(method);
   const reviewerAllowed = available("pull_request_reviewer_candidates") && available("pull_request_request_reviewers") && !!port.getPrReviewerCandidates && !!port.requestPrReviewers && capabilities?.reviewers.request === true && capabilities.reviewers.listCandidates === true && viewer?.requestReviewers === true;
   const labelAllowed = available("pull_request_label_candidates") && available("pull_request_set_labels") && !!port.getPrLabelCandidates && !!port.setPrLabels && capabilities?.labels === true && viewer?.labels === true;
+  const assigneesSupported = capabilities?.assignees === true;
+  const assigneesAllowed = !!cwd && assigneesSupported && viewer?.assignees === true && available("pull_request_assignee_candidates") && available("pull_request_set_assignees") && !!port.getPrAssigneeCandidates && !!port.setPrAssignees;
   const peopleControls: PullRequestPeopleControls = { ...people, reviewerAllowed, reviewerSearchable: capabilities?.reviewers.searchCandidates === true, reviewerDisabledReason: people.reviewerError ?? people.searchError ?? (!available("pull_request_reviewer_candidates") || !available("pull_request_request_reviewers") ? webT("pullRequestPanel.reviewersUnavailable") : webT("pullRequestPanel.reviewersNeedWriteAccess")), labelAllowed, labelDisabledReason: people.labelError ?? (!available("pull_request_label_candidates") || !available("pull_request_set_labels") ? webT("pullRequestPanel.labelsUnavailable") : webT("pullRequestPanel.labelsNeedTriageAccess")), version, scopeKey: actionScopeKey, pending: discussion.pending || prActions.pending, blocked: discussion.uncertain };
   // ratchet-allow react-effect-hooks -- v1 refreshes labels with detail; GOAT 2 reads applied state from candidate results.
   useEffect(() => { if (enabled && visible && summary && cwd && labelAllowed && !people.labelUnavailable && !people.uncertain) void people.loadLabels(); }, [enabled, visible, actionScopeKey, version, labelAllowed, !!summary]);
@@ -519,6 +522,7 @@ export function V1PullRequestDetailSurface({
 
               <div className="space-y-2 border-t border-border/60 pt-3">
                 {activeDetail.reviewers || (capabilities?.reviewers.request && capabilities.reviewers.listCandidates) ? <V1PullRequestReviewersRow reviewers={activeDetail.reviewers} picker={capabilities?.reviewers.request && capabilities.reviewers.listCandidates ? <PullRequestReviewerPicker /> : undefined} /> : null}
+                {assigneesSupported || activeDetail.assignees !== undefined ? <PrAssignees key={actionScopeKey} port={port} scope={{ cwd: cwd ?? "", pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }} scopeKey={actionScopeKey} version={version} allowed={assigneesAllowed} blocked={discussion.uncertain || discussion.pending || prActions.pending} assignees={activeDetail.assignees} /> : null}
                 {activeDetail.closingIssues && activeDetail.closingIssues.issues.length > 0 && (provider === undefined || provider === "github") ? (
                   <div data-closing-issues="" className="grid min-w-0 grid-cols-[6rem_minmax(0,1fr)] gap-2 text-xs">
                     <span className="text-muted-foreground">{webT("pullRequestPanel.closingIssues")}</span>
