@@ -40,7 +40,7 @@ func directSet(t *testing.T, ctx context.Context, n *node, lan bool) DirectSetRe
 // waitPublished waits (bounded) until this node's signed addrs record says want ("" = no address).
 func waitPublished(t *testing.T, n *node, want string) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) { // discipline-allow: test-fixed-sleep bounded poll of the signed record under a 5 s deadline, no fake child
 		got := strings.Join(n.d.view().Members[n.d.selfKey()].Addrs, ",")
 		if got == want {
 			return
@@ -177,7 +177,7 @@ func TestDirectSetTogglesConvergeToTheLastRequest(t *testing.T) {
 
 func waitAdvice(t *testing.T, n *node, want string) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) { // discipline-allow: test-fixed-sleep bounded poll of the advice under a 10 s deadline, no fake child
 		if got := n.d.currentLANAdvice(); got != "" {
 			if got != want {
 				t.Fatalf("lanAdvice %q, want %q", got, want)
