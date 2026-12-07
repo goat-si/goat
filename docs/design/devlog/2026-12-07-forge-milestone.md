@@ -55,3 +55,15 @@ Reapplied the milestone slice onto the rebased assignee commit `c54da3789a3186d9
 ## Rebase on updated assignees
 
 Rebased the milestone slice onto `b07e124e87b8878cf45a1b625c8c6c306b680133`, preserving rerun-all and PR list filters. Observed on tree `5f2c9ffb9bf6ce870064b064b8664a16f59dedc0`: contract blessing and generated/round-trip tests (6/43), `cargo check -p goat2-host --tests`, two-crate Clippy with warnings denied, helper tests (81 and 22), browser tests (23), sequential workspace typecheck, ratchets, formatting and v1-lift all passed. The only later tree change was this verification note.
+
+## 2026-12-08 bounded search
+
+Added a validated query for milestone candidates. Searches scan at most ten pages of 50 open milestones and report incomplete results; writes validate a selected number through a fresh repository-scoped milestone read. The picker debounces remote search and explains bounded results.
+
+Observed before implementation: the later-page helper test, host query-validation test and browser search test each failed. After implementation, the milestone helper tests passed (16), generated/frame contract tests passed (6/5), the people-panel browser suite passed (24), the full forge-host suite passed (394), the milestone WebSocket handler test passed, workspace typecheck, i18n and ratchets passed. An earlier forge-host run failed three helper-spawn tests when wrapped at nice 10 and two watcher deadlines; a second run at nice 5 passed 393/394 with one watcher timeout, and the third run passed all 394. The fake-host unit gate had the known hard-coded actions-list failure (28 passed, 1 failed); the coordinator assigned that assertion to FCI-1208.
+
+NOT RUN: Final rebase gates on the later upstream base; they follow after GH-14 integration.
+
+## Rebase including merge queue
+
+Rebased the milestone commits onto `1a31a3aaafe91f29188c1da31a32e0c3db046b17`, preserving merge-queue capabilities and permission gates. On commit `2abfd2998131aac719cebe8d0d92979e9a7c203a`, workspace typecheck, ratchets, v1-lift, formatting, host test compilation, two-crate Clippy, all 398 forge-host tests, all 69 forge wiring tests, 90 focused helper tests, 24 browser tests and the full contracts suite passed. Contract blessing and roundtrip also passed on the same source with only subsequent test and documentation changes. Updated the fake-host exact actions assertion to include upstream merge-queue actions.

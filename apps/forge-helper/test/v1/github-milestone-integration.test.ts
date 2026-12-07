@@ -10,6 +10,7 @@ test("GitHub milestone RPC pins reads and a single verified no-replay PATCH", as
   const h = harness((request) => {
     if (request.query.includes("AssigneePermission")) return { body: { data: { repository: { viewerPermission: "WRITE" } } } };
     if (request.url.includes("/milestones?")) return { body: [item] };
+    if (request.url.endsWith("/milestones/2")) return { body: { ...item, url: request.url } };
     if (request.url.endsWith("/issues/7")) return { body: { url: request.url, number: 7, milestone: item } };
     throw new Error("unexpected request");
   });
@@ -30,6 +31,7 @@ test("misrouted milestone issue responses fail reads and surface an unknown PATC
   const h = harness((request) => {
     if (request.query.includes("AssigneePermission")) return { body: { data: { repository: { viewerPermission: "WRITE" } } } };
     if (request.url.includes("/milestones?")) return { body: [item] };
+    if (request.url.endsWith("/milestones/2")) return { body: { ...item, url: request.url } };
     if (request.url.endsWith("/issues/7")) return { body: { url: "https://api.github.com/repos/acme/other/issues/7", number: 7, milestone: item } };
     return response(request);
   });

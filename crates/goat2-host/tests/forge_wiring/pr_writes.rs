@@ -43,6 +43,11 @@ impl ScopedForgeBackend for WriteBackend {
                 json!({"capabilities":{"diff":true,"comment":self.permission,"actions":["close","approve-workflows"],"mergeMethods":[],"search":false,"reactions":true,"viewedFiles":"host","labels":true,"milestone":true,"edit":{"changeRequest":true,"comment":true},"review":{"inlineComment":true,"reply":true,"resolve":true,"verdicts":["comment"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close","approve-workflows"],"comment":self.permission,"resolve":true,"verdicts":["comment"],"requestReviewers":true,"labels":true,"milestone":true,"editChangeRequest":true},"accountId":"42","autoMergeEnabled":false,"autoMergeMethod":"squash","workflowApprovalsRequired":0})
             }
             "pr.base_candidates" => json!({"candidates":["main","release"],"truncated":false}),
+            "pr.milestone_candidates"
+                if input.get("query").and_then(Value::as_str) == Some("later") =>
+            {
+                json!({"candidates":[{"number":99,"title":"Later","description":null,"dueOn":null,"isCurrent":false}],"truncated":false})
+            }
             "pr.reviewer_candidates" | "pr.label_candidates" | "pr.milestone_candidates" => {
                 json!({"candidates":[],"truncated":false})
             }
@@ -83,7 +88,10 @@ async fn ws_milestones_read_and_write_replay() {
     let (_repo, _data, work, backend, host, mut ws, server) = setup(true).await;
     let thread = start_thread(&host, &work).await;
     for (kind, input) in [
-        ("pull_request_milestone_candidates", json!({})),
+        (
+            "pull_request_milestone_candidates",
+            json!({"query":"later"}),
+        ),
         ("pull_request_set_milestone", json!({"milestone":null})),
     ] {
         let frame = json!({"type":kind,"reqId":kind,"clientRequestId":kind,"cwd":work,"threadId":thread,"pullRequest":{"host":"github.com","repository":"owner/repo","number":1},"input":input});
@@ -94,7 +102,7 @@ async fn ws_milestones_read_and_write_replay() {
             if kind == "pull_request_milestone_candidates" {
                 assert_eq!(
                     reply["value"]["pullRequestMilestoneCandidates"],
-                    json!({"candidates":[],"truncated":false})
+                    json!({"candidates":[{"number":99,"title":"Later","description":null,"dueOn":null,"isCurrent":false}],"truncated":false})
                 );
             }
         }

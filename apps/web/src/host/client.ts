@@ -4857,7 +4857,7 @@ export class HostClient {
     return this.command({ type: "pull_request_assignee_candidates", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
   }
 
-  pullRequestMilestoneCandidates(input: import("../v1/seam/goat2/forge/forgePrActionsPort.ts").PrActionScope & { input: Record<string, never> }, clientRequestId = newId()): Promise<CommandResult> {
+  pullRequestMilestoneCandidates(input: import("../v1/seam/goat2/forge/forgePrActionsPort.ts").PrActionScope & { input: { query?: string } }, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "pull_request_milestone_candidates", ...rest, ...this.panelThreadFields(threadId, machine) } as unknown as CommandBody, clientRequestId, { readOnly: true });
   }

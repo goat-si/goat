@@ -26,6 +26,19 @@ function show(port: ReturnType<typeof createTestForgePort>) {
   root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: "t-billing" }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>);
   useRightPanelStore.getState().openPullRequest(scope, { projectId: "forge", host: PR_OPEN.host, repository: PR_OPEN.repository, number: PR_OPEN.number, url: PR_OPEN.url });
 }
+it("searches the host for milestones beyond the first page", async () => {
+  const base = createTestForgePort({ enabled: true });
+  const later = { number: 99, title: "Later release", description: null, dueOn: null, isCurrent: false };
+  const candidates = vi.fn(async (request: { input: { query?: string } }) => ({ candidates: request.input.query === "Later" ? [later] : [], truncated: true }));
+  const write = vi.fn(async () => {});
+  show({ ...base, getPullRequest: async () => ({ summary: PR_OPEN, detail: { ...PR_DETAIL, milestone: { current: null } } }), supportsPrMethod: () => true, getPrCapabilities: async () => ({ ...permissions, capabilities: { ...permissions.capabilities, milestone: true }, viewerPermissions: { ...permissions.viewerPermissions, milestone: true } }), getPrMilestoneCandidates: candidates, setPrMilestone: write } as ReturnType<typeof base>);
+  await page.getByLabelText("Change milestone").click();
+  await page.getByLabelText("Search milestones").fill("Later");
+  await expect.element(page.getByText("Later release", { exact: true })).toBeVisible();
+  await page.getByText("Later release", { exact: true }).click();
+  await expect.poll(() => write.mock.calls.length).toBe(1);
+  expect(write.mock.calls[0]?.[0]).toMatchObject({ input: { milestone: 99 } });
+});
 it("shows the current milestone to a read-only viewer without reading candidates", async () => {
   const base = createTestForgePort({ enabled: true });
   const candidates = vi.fn(async () => ({ candidates: [], truncated: false }));
@@ -41,7 +54,7 @@ it("sets and explicitly clears a milestone using the first candidate page", asyn
   const write = vi.fn(async (request: { input: { milestone: number | null } }) => { current = request.input.milestone; });
   show({ ...base, getPullRequest: async () => ({ summary: PR_OPEN, detail: { ...PR_DETAIL, milestone: { current: null } } }), supportsPrMethod: () => true, getPrCapabilities: async () => ({ ...permissions, capabilities: { ...permissions.capabilities, milestone: true }, viewerPermissions: { ...permissions.viewerPermissions, milestone: true } }), getPrMilestoneCandidates: candidates, setPrMilestone: write } as ReturnType<typeof base>);
   await page.getByLabelText("Change milestone").click();
-  await expect.element(page.getByText(/first 50 open milestones/i)).toBeVisible();
+  await expect.element(page.getByText(/more milestones exist/i)).toBeVisible();
   await page.getByText("Release 3", { exact: true }).click();
   await expect.poll(() => write.mock.calls.length).toBe(1);
   expect(write.mock.calls[0]?.[0]).toMatchObject({ input: { milestone: 3 }, threadId: "t-billing" });

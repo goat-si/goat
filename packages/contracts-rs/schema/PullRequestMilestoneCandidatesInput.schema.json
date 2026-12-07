@@ -20,6 +20,9 @@
     "projectId": {
       "type": "string"
     },
+    "query": {
+      "type": "string"
+    },
     "repository": {
       "type": "string"
     }

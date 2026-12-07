@@ -733,7 +733,7 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
         "pr.set_labels" => &["labels", "applied"],
         "pr.assignee_candidates" => &["query"],
         "pr.set_assignees" => &["assignees", "assigned"],
-        "pr.milestone_candidates" => &[],
+        "pr.milestone_candidates" => &["query"],
         "pr.set_milestone" => &["milestone"],
         _ => {
             return Err(ForgeHostError::InvalidRequest(
@@ -859,7 +859,10 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
             let v = parse!(goat2_contracts::PullRequestAssigneeChangeInput);
             (1..=25).contains(&v.assignees.len()) && v.assignees.iter().all(|s| nonempty(s))
         }
-        "pr.milestone_candidates" => true,
+        "pr.milestone_candidates" => parse!(goat2_contracts::PullRequestMilestoneCandidatesInput)
+            .query
+            .as_deref()
+            .is_none_or(|s| nonempty(s) && s.encode_utf16().count() <= 100),
         "pr.set_milestone" => {
             let _ = parse!(goat2_contracts::PullRequestMilestoneChangeInput);
             true

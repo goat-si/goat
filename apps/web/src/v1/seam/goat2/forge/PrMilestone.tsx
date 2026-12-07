@@ -37,7 +37,11 @@ export function PrMilestone({ port, scope, scopeKey, allowed, blocked, current, 
   const state = useSyncExternalStore((listener) => { entry.listeners.add(listener); return () => { entry.listeners.delete(listener); }; }, () => entry.state, () => entry.state);
   const latestDetail = useRef(detail);
   latestDetail.current = detail;
-  const [open, setOpen] = useState(false), [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false), [query, setQuery] = useState(""), [debounced, setDebounced] = useState("");
+  // ratchet-allow react-effect-hooks -- debounce searches before requesting bounded remote pages.
+  useEffect(() => { const timer = window.setTimeout(() => setDebounced(query.trim()), 250); return () => window.clearTimeout(timer); }, [query]);
+  // ratchet-allow react-effect-hooks -- fetch candidates for the current query when the picker is open.
+  useEffect(() => { if (open && allowed && !entry.state.uncertain && !entry.state.pending) void read(debounced); }, [open, allowed, scopeKey, debounced]);
   // ratchet-allow react-effect-hooks -- replace a write's temporary display once a newer detail arrives, but never while its outcome is unsettled.
   useEffect(() => {
     if (entry.state.current !== undefined && !entry.state.pending && !entry.state.uncertain && entry.detailAtOverride !== detail) {
@@ -48,12 +52,12 @@ export function PrMilestone({ port, scope, scopeKey, allowed, blocked, current, 
     }
   }, [detail, entry, state.pending, state.uncertain]);
   const errorText = (error: unknown) => error instanceof Error ? error.message : t("pullRequestPanel.operationFailed");
-  const read = async () => {
-    if (!port.getPrMilestoneCandidates || entry.state.loading) return;
+  const read = async (search = debounced) => {
+    if (!port.getPrMilestoneCandidates) return;
     const token = ++entry.read;
     update(entry, { loading: true, error: null });
     try {
-      const list = await port.getPrMilestoneCandidates({ ...scope, input: {} });
+      const list = await port.getPrMilestoneCandidates({ ...scope, input: search ? { query: search } : {} });
       if (token === entry.read) {
         const knownCurrent = list.candidates.find((item) => item.isCurrent);
         if (knownCurrent) entry.detailAtOverride = latestDetail.current;
@@ -81,7 +85,7 @@ export function PrMilestone({ port, scope, scopeKey, allowed, blocked, current, 
       update(entry, { current: candidate, list: null, loading: false });
       await verify();
       if (!port.getPrMilestoneCandidates || !port.supportsPrMethod?.("pull_request_milestone_candidates")) throw new Error(t("pullRequestPanel.milestoneUnavailable"));
-      const list = await port.getPrMilestoneCandidates({ ...scope, input: {} });
+      const list = await port.getPrMilestoneCandidates({ ...scope, input: debounced ? { query: debounced } : {} });
       update(entry, { list, pending: false });
     } catch (error: unknown) {
       const failure = error as { code?: string; reason?: string };
@@ -110,7 +114,7 @@ export function PrMilestone({ port, scope, scopeKey, allowed, blocked, current, 
     <span className="flex items-center gap-1.5 text-muted-foreground"><CalendarIcon className="size-3.5" />{t("pullRequestPanel.milestone")}</span>
     <span className="flex min-w-0 flex-wrap items-center gap-1">
       <span className={visible ? "text-foreground" : "text-muted-foreground"}>{visible?.title ?? (visible === null ? t("providers.details.none") : t("settings.voice.statusUnavailable"))}</span>
-      <PullRequestCandidatePicker icon={<CalendarIcon className="size-3.5" />} label={t("pullRequestPanel.changeMilestone")} allowed={allowed} disabledReason={t("pullRequestPanel.milestoneUnavailable")} open={open} onOpenChange={(next) => { setOpen(next); if (next && !entry.state.uncertain && !entry.state.pending) void read(); }} query={query} onQueryChange={setQuery} searchLabel={t("pullRequestPanel.searchMilestones")} isPending={state.loading && !state.list} error={!state.list ? state.error : null} candidates={shown} emptyLabel={t("pullRequestPanel.noMilestones")} noMatchLabel={t("pullRequestPanel.noMilestoneMatch")} errorLabel={t("pullRequestPanel.milestoneReadError")} truncated={state.list?.truncated === true} truncatedLabel={t("pullRequestPanel.milestonesTruncated")} candidateKey={(item) => item ? String(item.number) : "clear"} disabled={state.loading || state.pending || state.uncertain || blocked || !!state.error} onSelect={(item) => void change(item)}>{(item) => <><span className="min-w-0 flex-1 truncate">{item ? item.title : t("pullRequestPanel.clearMilestone")}</span>{item && (visible?.number === item.number || (visible === undefined && "isCurrent" in item && item.isCurrent)) ? <CheckIcon aria-label={t("pullRequestPanel.currentMilestone")} className="size-3.5 shrink-0" /> : null}</>}</PullRequestCandidatePicker>
+      <PullRequestCandidatePicker icon={<CalendarIcon className="size-3.5" />} label={t("pullRequestPanel.changeMilestone")} allowed={allowed} disabledReason={t("pullRequestPanel.milestoneUnavailable")} open={open} onOpenChange={setOpen} query={query} onQueryChange={(value) => setQuery(value.slice(0, 100))} searchLabel={t("pullRequestPanel.searchMilestones")} isPending={state.loading && !state.list} error={!state.list ? state.error : null} candidates={shown} emptyLabel={t("pullRequestPanel.noMilestones")} noMatchLabel={t("pullRequestPanel.noMilestoneMatch")} errorLabel={t("pullRequestPanel.milestoneReadError")} truncated={state.list?.truncated === true} truncatedLabel={t(debounced ? "pullRequestPanel.milestoneSearchLimited" : "pullRequestPanel.milestonesTruncated")} candidateKey={(item) => item ? String(item.number) : "clear"} disabled={state.loading || state.pending || state.uncertain || blocked || !!state.error} onSelect={(item) => void change(item)}>{(item) => <><span className="min-w-0 flex-1 truncate">{item ? item.title : t("pullRequestPanel.clearMilestone")}</span>{item && (visible?.number === item.number || (visible === undefined && "isCurrent" in item && item.isCurrent)) ? <CheckIcon aria-label={t("pullRequestPanel.currentMilestone")} className="size-3.5 shrink-0" /> : null}</>}</PullRequestCandidatePicker>
       {state.error ? <span role="alert" className="text-destructive">{state.error} {state.uncertain ? <Button size="xs" variant="outline" disabled={state.pending} onClick={() => void acknowledge()}>{t("pullRequestPanel.checkedPr")}</Button> : <Button size="xs" variant="outline" disabled={!allowed || state.pending} onClick={() => void read()}>{t("pullRequestPanel.retryMilestones")}</Button>}</span> : null}
     </span>
   </div>;

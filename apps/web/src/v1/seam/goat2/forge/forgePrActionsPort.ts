@@ -28,7 +28,7 @@ export interface PrActionsPort {
   setPrLabels?(input: Omit<CommandBody<"pull_request_set_labels">, "type">, clientRequestId: string): Promise<void>;
   getPrAssigneeCandidates?(input: Omit<CommandBody<"pull_request_assignee_candidates">, "type">): Promise<PullRequestAssigneeCandidateList>;
   setPrAssignees?(input: Omit<CommandBody<"pull_request_set_assignees">, "type">, clientRequestId: string): Promise<void>;
-  getPrMilestoneCandidates?(input: PrActionScope & { input: Record<string, never> }): Promise<MilestoneCandidates>;
+  getPrMilestoneCandidates?(input: PrActionScope & { input: { query?: string } }): Promise<MilestoneCandidates>;
   setPrMilestone?(input: PrActionScope & { input: { milestone: number | null; expectedAccountId?: string } }, clientRequestId: string): Promise<void>;
   observePrProviders?(scope: { cwd?: string; threadId?: ThreadId; machine?: MachineRef }, providers: ReadonlyArray<ForgeProviderStatus>): void;
 }

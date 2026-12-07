@@ -473,7 +473,9 @@ write_input!(PullRequestAssigneeCandidatesInput {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] query: Option<String>,
 });
 write_input!(PullRequestAssigneeChangeInput { assignees: Vec<String>, assigned: bool });
-write_input!(PullRequestMilestoneCandidatesInput {});
+write_input!(PullRequestMilestoneCandidatesInput {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] query: Option<String>,
+});
 write_input!(PullRequestMilestoneChangeInput {
     #[serde(deserialize_with = "crate::serde_util::required_nullable")]
     #[schemars(with = "crate::serde_util::Nullable<std::num::NonZeroU32>")]

@@ -39,6 +39,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
+fn milestone_candidate_search_validates_query() {
+    assert!(validate_input("pr.milestone_candidates", &json!({"query":"later"})).is_ok());
+    for query in [
+        json!(""),
+        json!(" padded "),
+        json!("x".repeat(101)),
+        json!(null),
+    ] {
+        assert!(validate_input("pr.milestone_candidates", &json!({"query":query})).is_err());
+    }
+}
+
+#[test]
 fn milestone_operations_require_explicit_set_or_clear_and_permission() {
     assert!(validate_input("pr.milestone_candidates", &json!({})).is_ok());
     assert!(validate_input("pr.set_milestone", &json!({"milestone":null})).is_ok());
@@ -1427,7 +1440,7 @@ async fn each_host_write_method_dispatches_the_matching_operation() {
     )
     .await
     .unwrap();
-    host.pull_request_milestone_candidates(cwd.clone(), pr.clone(), json!({}))
+    host.pull_request_milestone_candidates(cwd.clone(), pr.clone(), json!({"query":"later"}))
         .await
         .unwrap();
     host.pull_request_set_milestone(cwd, pr, json!({"milestone":null}))

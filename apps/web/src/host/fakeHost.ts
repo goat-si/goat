@@ -1852,7 +1852,10 @@ export class FakeHost implements Transport {
     if (demo?.assignees || demo?.milestones) {
       if (raw.type === "forge_providers") return this.ok({ forgeProviders: [{ kind: "github", label: "GitHub", status: "available", version: null, installHint: "", detail: null, auth: { status: "authenticated", host: demo.host, account: "jun", detail: null } }] });
       const milestones = demo.milestones?.[raw.pullRequest?.number ?? -1];
-      if (raw.type === "pull_request_milestone_candidates" && milestones) return this.ok({ pullRequestMilestoneCandidates: milestones } as unknown as CommandValue);
+      if (raw.type === "pull_request_milestone_candidates" && milestones) {
+        const query = raw.input?.query?.toLowerCase() ?? "";
+        return this.ok({ pullRequestMilestoneCandidates: { ...milestones, candidates: milestones.candidates.filter((item) => `${item.title} ${item.description ?? ""}`.toLowerCase().includes(query)) } } as unknown as CommandValue);
+      }
       if (raw.type === "pull_request_set_milestone" && milestones && raw.input?.milestone !== undefined) {
         const selected = milestones.candidates.find((item) => item.number === raw.input?.milestone) ?? null;
         for (const item of milestones.candidates) item.isCurrent = item.number === selected?.number;

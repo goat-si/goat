@@ -107,6 +107,10 @@ fn milestone_frames_and_results_enforce_nullable_contract() {
     let base = json!({"reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"org/repo","number":1}});
     for (kind, input) in [
         ("pull_request_milestone_candidates", json!({})),
+        (
+            "pull_request_milestone_candidates",
+            json!({"query":"later"}),
+        ),
         ("pull_request_set_milestone", json!({"milestone":null})),
         ("pull_request_set_milestone", json!({"milestone":7})),
     ] {
@@ -118,6 +122,7 @@ fn milestone_frames_and_results_enforce_nullable_contract() {
     }
     for (kind, input) in [
         ("pull_request_milestone_candidates", json!({"unknown":true})),
+        ("pull_request_milestone_candidates", json!({"query":null})),
         ("pull_request_set_milestone", json!({})),
         (
             "pull_request_set_milestone",

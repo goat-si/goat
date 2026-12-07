@@ -328,7 +328,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
       switch (method) {
         case "pr.assignee_candidates": return read(listAssigneeCandidates(instance.assigneeGraphql, args as Parameters<typeof listAssigneeCandidates>[1]), key, credential, signal);
         case "pr.set_assignees": return invoke(setAssignees(instance.assigneeGraphql, instance.rest.rest, { ...key, assignees: input.assignees as string[], assigned: input.assigned as boolean }));
-        case "pr.milestone_candidates": return read(listMilestoneCandidates(instance.rest.rest, key), key, credential, signal);
+        case "pr.milestone_candidates": return read(listMilestoneCandidates(instance.rest.rest, { ...key, ...(typeof input.query === "string" ? { query: input.query } : {}) }), key, credential, signal);
         case "pr.set_milestone": return invoke(setMilestone(instance.assigneeGraphql, instance.rest.rest, { ...key, milestone: input.milestone as number | null }));
         case "pr.run_action": {
           if ((args as { action?: unknown }).action === "enqueue-merge-queue" || (args as { action?: unknown }).action === "dequeue-merge-queue") {

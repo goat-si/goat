@@ -38,7 +38,7 @@ const fields = {
   "pr.set_labels": ["labels", "applied"],
   "pr.assignee_candidates": ["query"],
   "pr.set_assignees": ["assignees", "assigned"],
-  "pr.milestone_candidates": [],
+  "pr.milestone_candidates": ["query"],
   "pr.set_milestone": ["milestone"],
 } as const;
 export type WriteMethod = keyof typeof fields;
@@ -145,6 +145,7 @@ export function parseWriteRequest(method: WriteMethod, value: unknown) {
     case "pr.set_labels": valid = Array.isArray(input.labels) && input.labels.length >= 1 && input.labels.length <= 25 && input.labels.every((v) => nonempty(v)) && bool(input.applied); break;
     case "pr.assignee_candidates": valid = optional(input, "query", (v) => nonempty(v, 100)); break;
     case "pr.set_assignees": valid = Array.isArray(input.assignees) && input.assignees.length >= 1 && input.assignees.length <= 25 && input.assignees.every((v) => nonempty(v, 512)) && bool(input.assigned); break;
+    case "pr.milestone_candidates": valid = optional(input, "query", (v) => nonempty(v, 100)); break;
     case "pr.set_milestone": valid = Object.hasOwn(input, "milestone") && (input.milestone === null || (positive(input.milestone) && (input.milestone as number) <= 4294967295)); break;
   }
   if (!valid) throw new ForgeError("bad_request");

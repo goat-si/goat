@@ -81,7 +81,9 @@ payload!(PullRequestAssigneeCandidatesWireInput {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] query: Option<String>,
 });
 payload!(PullRequestAssigneeChangeWireInput { assignees: Vec<String>, assigned: bool });
-payload!(PullRequestMilestoneCandidatesWireInput {});
+payload!(PullRequestMilestoneCandidatesWireInput {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] query: Option<String>,
+});
 payload!(PullRequestMilestoneChangeWireInput {
     #[serde(deserialize_with = "crate::serde_util::required_nullable")]
     #[schemars(with = "crate::serde_util::Nullable<std::num::NonZeroU32>")]

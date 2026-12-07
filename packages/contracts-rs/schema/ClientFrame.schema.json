@@ -2601,6 +2601,9 @@
       "properties": {
         "expectedAccountId": {
           "type": "string"
+        },
+        "query": {
+          "type": "string"
         }
       },
       "type": "object"
