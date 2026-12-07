@@ -174,6 +174,36 @@ const trimmed = (value: string | undefined): string | undefined => {
   return t ? t : undefined;
 };
 
+// Windows variable names ignore case, JS object keys do not: a copy of process.env there holds
+// "Path", and writing "PATH" would add a second key whose winner depends on the reader (corpus
+// env-path-vs-PATH-casing). On win32 these use the key env already has and leave one key per name
+// (forge-helper apps/forge-helper/src/host/process.ts does the same); elsewhere they are plain.
+function envKeys(env: Env, name: string, platform: NodeJS.Platform): string[] {
+  if (platform !== "win32") return name in env ? [name] : [];
+  const upper = name.toUpperCase();
+  const keys = Object.keys(env).filter((key) => key.toUpperCase() === upper);
+  // The exact spelling first, so it is the one read when two spellings are present.
+  return keys.sort((a, b) => Number(b === name) - Number(a === name));
+}
+
+/** env's value for name (on Windows, under whatever casing it has). */
+export function getEnv(env: Env, name: string, platform: NodeJS.Platform): string | undefined {
+  const [key] = envKeys(env, name, platform);
+  return key === undefined ? undefined : env[key];
+}
+
+/** Sets name, through the key env already uses; on Windows other spellings of it are removed. */
+export function setEnv(env: Env, name: string, value: string, platform: NodeJS.Platform): void {
+  const [key = name, ...others] = envKeys(env, name, platform);
+  for (const other of others) delete env[other];
+  env[key] = value;
+}
+
+/** Removes name, every spelling of it on Windows. */
+export function deleteEnv(env: Env, name: string, platform: NodeJS.Platform): void {
+  for (const key of envKeys(env, name, platform)) delete env[key];
+}
+
 /**
  * v1 runCommandOutput / readEnvironmentFromLoginShell: stdout of a zero exit, else "". Detached, so job
  * control on an inherited controlling TTY cannot stop the probe; on the deadline the whole group gets
@@ -238,8 +268,10 @@ export interface ShellEnvironmentOptions {
 export async function installPosixEnvironment(env: Env, options: ShellEnvironmentOptions): Promise<boolean> {
   const run = options.run ?? runCommandOutput;
   const { platform } = options;
+  const get = (name: string) => getEnv(env, name, platform);
+  const set = (name: string, value: string) => setEnv(env, name, value, platform);
   const shellEnvironment: Partial<Record<string, string>> = {};
-  const candidates = listLoginShellCandidates(platform, env.SHELL, options.userShell);
+  const candidates = listLoginShellCandidates(platform, get("SHELL"), options.userShell);
   let answeredBy: string | undefined;
   for (const shell of candidates) {
     if (options.probes?.stopped === true) break;
@@ -274,32 +306,34 @@ export async function installPosixEnvironment(env: Env, options: ShellEnvironmen
     );
     launchctlPath = value.length > 0 ? value : undefined;
   }
-  const mergedPath = [shellEnvironment.PATH || launchctlPath, env.PATH || undefined].reduce<string | undefined>(
+  const mergedPath = [shellEnvironment.PATH || launchctlPath, get("PATH") || undefined].reduce<string | undefined>(
     (merged, value) => mergePathValues(merged, value, platform),
     undefined,
   );
-  if (mergedPath !== undefined) env.PATH = mergedPath;
-  if (!env.SSH_AUTH_SOCK && shellEnvironment.SSH_AUTH_SOCK) env.SSH_AUTH_SOCK = shellEnvironment.SSH_AUTH_SOCK;
+  if (mergedPath !== undefined) set("PATH", mergedPath);
+  if (!get("SSH_AUTH_SOCK") && shellEnvironment.SSH_AUTH_SOCK) set("SSH_AUTH_SOCK", shellEnvironment.SSH_AUTH_SOCK);
   for (const name of SHELL_PREFERRED_ENV_NAMES) {
-    if (shellEnvironment[name]) env[name] = shellEnvironment[name];
+    const value = shellEnvironment[name];
+    if (value) set(name, value);
   }
   for (const name of FILL_IF_MISSING_ENV_NAMES) {
-    if (!env[name] && shellEnvironment[name]) env[name] = shellEnvironment[name];
+    const value = shellEnvironment[name];
+    if (!get(name) && value) set(name, value);
   }
-  if (ANDROID_SDK_ENV_NAMES.every((name) => trimmed(env[name]) === undefined)) {
+  if (ANDROID_SDK_ENV_NAMES.every((name) => trimmed(get(name)) === undefined)) {
     for (const name of ANDROID_SDK_ENV_NAMES) {
       const value = trimmed(shellEnvironment[name]);
-      if (value !== undefined) env[name] = value;
+      if (value !== undefined) set(name, value);
     }
   }
   // Hydrate locale variables together; inherited LC_ALL can override LANG or LC_CTYPE.
-  if (platform === "darwin" && LOCALE_ENV_NAMES.every((name) => trimmed(env[name]) === undefined)) {
+  if (platform === "darwin" && LOCALE_ENV_NAMES.every((name) => trimmed(get(name)) === undefined)) {
     for (const name of LOCALE_ENV_NAMES) {
       const value = trimmed(shellEnvironment[name]);
-      if (value !== undefined) env[name] = value;
+      if (value !== undefined) set(name, value);
     }
     // launchd lacks locale; UTF-8 LC_CTYPE fixes pbcopy's MacRoman decoding without changing C formatting or collation.
-    if (LOCALE_ENV_NAMES.every((name) => trimmed(env[name]) === undefined)) env.LC_CTYPE = FALLBACK_LC_CTYPE;
+    if (LOCALE_ENV_NAMES.every((name) => trimmed(get(name)) === undefined)) set("LC_CTYPE", FALLBACK_LC_CTYPE);
   }
   // A fallback shell's PATH is used but is not the person's, so discovery stays unfinished.
   return answeredBy === candidates[0] && Boolean(shellEnvironment.PATH);
@@ -408,15 +442,16 @@ export class DesktopShellEnvironment {
     // Only a good answer (a PATH) is ever cached; one without a PATH cannot stand in for discovery.
     if (trimmed(cache.environment.PATH) === undefined) return false;
     const cached: Record<string, string> = {};
+    const { platform } = this.#options;
     for (const name of CACHED_ENV_NAMES) {
       const value = cache.environment[name];
       // mise's metadata must describe the cached PATH entries restored alongside it.
-      if (name !== "PATH" && name !== "__MISE_DIFF" && this.#inherited[name] !== undefined) continue;
+      if (name !== "PATH" && name !== "__MISE_DIFF" && getEnv(this.#inherited, name, platform) !== undefined) continue;
       if (typeof value === "string") cached[name] = value;
     }
     const baseline: Env = { ...this.#inherited };
-    if (cached.PATH) cached.PATH = mergePathValues(cached.PATH, this.#inherited.PATH, this.#options.platform) ?? cached.PATH;
-    Object.assign(baseline, cached);
+    if (cached.PATH) cached.PATH = mergePathValues(cached.PATH, getEnv(this.#inherited, "PATH", platform), platform) ?? cached.PATH;
+    for (const [name, value] of Object.entries(cached)) setEnv(baseline, name, value, platform);
     this.#publish(target, baseline);
     this.#hasSnapshot = true;
     return true;
@@ -480,7 +515,7 @@ export class DesktopShellEnvironment {
     if (prepared) {
       const environment: Record<string, string> = {};
       for (const name of CACHED_ENV_NAMES) {
-        const value = fresh[name];
+        const value = getEnv(fresh, name, this.#options.platform);
         if (value !== undefined) environment[name] = value;
       }
       try {
@@ -500,13 +535,14 @@ export class DesktopShellEnvironment {
    * well-known CLI folders. On macOS the SSH session variables are removed from target too.
    */
   #publish(target: Env, source: Env): void {
-    dropSshSessionEnvironment(target, this.#options.platform);
+    const { platform } = this.#options;
+    dropSshSessionEnvironment(target, platform);
     for (const name of PATCH_ENV_NAMES) {
-      const value = source[name];
-      if (value === undefined) delete target[name];
-      else target[name] = value;
+      const value = getEnv(source, name, platform);
+      if (value === undefined) deleteEnv(target, name, platform);
+      else setEnv(target, name, value, platform);
     }
-    const path = appendWellKnownCliDirs(target.PATH, this.#options.platform, this.#options.homeDirectory);
-    if (path) target.PATH = path;
+    const path = appendWellKnownCliDirs(getEnv(target, "PATH", platform), platform, this.#options.homeDirectory);
+    if (path) setEnv(target, "PATH", path, platform);
   }
 }
