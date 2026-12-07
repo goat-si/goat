@@ -517,9 +517,17 @@ async fn with_the_switch_off_nothing_renders() {
 /// GOAT origin it was not opened for. Ignored by default: it needs Chrome (`GOAT2_TEST_CHROME`, or
 /// `google-chrome` on PATH) and the dev shell port 5733 free. Run with
 /// `cargo test -p goat2-host --test artifacts_render -- --ignored`.
+///
+/// The parent page reports its verdict to this test's own server; the test never waits for Chrome
+/// to exit or close its output (macOS Chrome kept `--dump-dom` hanging past 90 s, 2026-12-07). It
+/// first waits (bounded) for Chrome's request for the page, which proves Chrome started, then for
+/// the verdict, and kills Chrome itself.
 #[tokio::test]
 #[ignore = "needs Chrome and a free port 5733"]
 async fn a_real_browser_embeds_the_frame_only_from_its_shell_origin() {
+    use std::collections::HashMap;
+    use tokio::sync::mpsc;
+
     let live = start().await;
     let id = live.create(
         ArtifactKind::Html,
@@ -545,21 +553,44 @@ async fn a_real_browser_embeds_the_frame_only_from_its_shell_origin() {
             .unwrap()
     );
 
-    // The parent pages, all served on port 5733 (`?f=` names the frame to embed).
-    let parent = axum::Router::new().route(
-        "/",
-        axum::routing::get(
-            |axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
-                let frame = q.get("f").cloned().unwrap_or_default();
-                axum::response::Html(format!(
-                    "<!doctype html><body><div id=r>pending</div><script>\
-                     addEventListener('message',function(e){{if(e.data==='embedded')document.getElementById('r').textContent='embedded';}});\
-                     setTimeout(function(){{var r=document.getElementById('r');if(r.textContent==='pending')r.textContent='blocked';}},3000);\
-                     </script><iframe src=\"{frame}\"></iframe></body>"
-                ))
-            },
-        ),
-    );
+    // The parent pages, all served on port 5733 (`?f=` names the frame to embed, `?c=` the case).
+    // `/` reports "loaded" (Chrome started), `/verdict` the page's verdict.
+    type Query = axum::extract::Query<HashMap<String, String>>;
+    let (events_tx, mut events) = mpsc::unbounded_channel::<(String, String)>();
+    let loaded_tx = events_tx.clone();
+    let parent = axum::Router::new()
+        .route(
+            "/",
+            axum::routing::get(move |axum::extract::Query(q): Query| {
+                let tx = loaded_tx.clone();
+                async move {
+                    let case = q.get("c").cloned().unwrap_or_default();
+                    let frame = q.get("f").cloned().unwrap_or_default();
+                    let _ = tx.send((case.clone(), "loaded".into()));
+                    axum::response::Html(format!(
+                        "<!doctype html><body><script>\
+                         var sent=false;function report(r){{if(sent)return;sent=true;\
+                         fetch('/verdict?c={case}&r='+r);}}\
+                         addEventListener('message',function(e){{if(e.data==='embedded')report('embedded');}});\
+                         setTimeout(function(){{report('blocked');}},3000);\
+                         </script><iframe src=\"{frame}\"></iframe></body>"
+                    ))
+                }
+            }),
+        )
+        .route(
+            "/verdict",
+            axum::routing::get(move |axum::extract::Query(q): Query| {
+                let tx = events_tx.clone();
+                async move {
+                    let _ = tx.send((
+                        q.get("c").cloned().unwrap_or_default(),
+                        q.get("r").cloned().unwrap_or_default(),
+                    ));
+                    "ok"
+                }
+            }),
+        );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:5733")
         .await
         .expect("port 5733 is free");
@@ -567,51 +598,93 @@ async fn a_real_browser_embeds_the_frame_only_from_its_shell_origin() {
 
     let chrome = std::env::var("GOAT2_TEST_CHROME").unwrap_or_else(|_| "google-chrome".into());
     let profile = tempfile::tempdir().unwrap();
-    let result = |page: String| {
-        let chrome = chrome.clone();
-        let profile = profile.path().to_path_buf();
-        async move {
-            let out = tokio::time::timeout(
-                Duration::from_secs(90),
-                tokio::process::Command::new(&chrome)
-                    .env_clear()
-                    .env("HOME", &profile)
-                    .args([
-                        "--headless=new",
-                        "--no-sandbox",
-                        "--disable-gpu",
-                        "--no-first-run",
-                        "--host-resolver-rules=MAP evil.example 127.0.0.1",
-                        "--virtual-time-budget=6000",
-                        &format!("--user-data-dir={}", profile.join("p").display()),
-                        "--dump-dom",
-                        &page,
-                    ])
-                    .kill_on_drop(true)
-                    .output(),
-            )
-            .await
-            .expect("chrome finishes")
-            .expect("chrome runs");
-            let dom = String::from_utf8_lossy(&out.stdout).into_owned();
-            if dom.contains("<div id=\"r\">embedded</div>") {
-                "embedded"
-            } else if dom.contains("<div id=\"r\">blocked</div>") {
-                "blocked"
-            } else {
-                panic!("no verdict in the page: {dom}")
-            }
-        }
-    };
-    let page = |host: &str, frame: &str| {
-        format!(
-            "http://{host}:5733/?f={}",
-            url::form_urlencoded::byte_serialize(frame.as_bytes()).collect::<String>()
+    let mut verdict = async |case: &str, host: &str, frame: &str| {
+        browser_verdict(
+            &mut events,
+            &chrome,
+            &profile.path().join(case),
+            case,
+            host,
+            frame,
         )
+        .await
     };
-    assert_eq!(result(page("localhost", &dev_url)).await, "embedded");
-    assert_eq!(result(page("evil.example", &dev_url)).await, "blocked");
+    assert_eq!(verdict("dev", "localhost", &dev_url).await, "embedded");
+    assert_eq!(verdict("evil", "evil.example", &dev_url).await, "blocked");
     // Opened for the desktop shell: a page of another (even GOAT) origin cannot embed it.
-    assert_eq!(result(page("localhost", &desktop_url)).await, "blocked");
+    assert_eq!(verdict("other", "localhost", &desktop_url).await, "blocked");
     live.running.shutdown().await;
+}
+
+/// One case of [a_real_browser_embeds_the_frame_only_from_its_shell_origin]: Chrome opens the parent
+/// page of `host` embedding `frame`; the answer is the page's verdict ("embedded" or "blocked").
+async fn browser_verdict(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<(String, String)>,
+    chrome: &str,
+    data_dir: &Path,
+    case: &str,
+    host: &str,
+    frame: &str,
+) -> String {
+    let page = format!(
+        "http://{host}:5733/?c={case}&f={}",
+        url::form_urlencoded::byte_serialize(frame.as_bytes()).collect::<String>()
+    );
+    let mut child = tokio::process::Command::new(chrome)
+        .env_clear()
+        .env("HOME", data_dir)
+        .args([
+            "--headless=new",
+            "--no-sandbox",
+            "--disable-gpu",
+            "--no-first-run",
+            "--no-default-browser-check",
+            // macOS: never touch the login keychain (no GUI session to answer it).
+            "--use-mock-keychain",
+            "--password-store=basic",
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--disable-sync",
+            // No crash handler process left behind after the kill.
+            "--disable-crash-reporter",
+            "--disable-breakpad",
+            "--host-resolver-rules=MAP evil.example 127.0.0.1",
+            &format!("--user-data-dir={}", data_dir.join("p").display()),
+            &page,
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("chrome runs");
+    // The next event of this case that `want` accepts, within `within`.
+    async fn next(
+        events: &mut tokio::sync::mpsc::UnboundedReceiver<(String, String)>,
+        case: &str,
+        want: impl Fn(&str) -> bool,
+        within: Duration,
+    ) -> Option<String> {
+        tokio::time::timeout(within, async {
+            loop {
+                let (c, event) = events.recv().await?;
+                if c == case && want(&event) {
+                    return Some(event);
+                }
+            }
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+    // Chrome proves it started by asking for the page; only then does the page's own 3 s clock run.
+    let started = next(events, case, |e| e == "loaded", Duration::from_secs(60)).await;
+    let verdict = match started {
+        Some(_) => next(events, case, |e| e != "loaded", Duration::from_secs(30)).await,
+        None => None,
+    };
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    assert!(started.is_some(), "{case}: Chrome never asked for the page");
+    verdict.unwrap_or_else(|| panic!("{case}: the page gave no verdict"))
 }
