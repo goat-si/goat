@@ -34,6 +34,7 @@ export interface CursorKeychainOptions {
   readonly read?: () => Promise<string | null>;
   readonly timeoutMs?: number;
   readonly cacheMs?: number;
+  readonly timeoutCooldownMs?: number;
   readonly now?: () => number;
 }
 
@@ -116,9 +117,11 @@ export function createCursorKeychain(options: CursorKeychainOptions = {}): Curso
   const timeoutMs = options.timeoutMs ?? CURSOR_KEYCHAIN_TIMEOUT_MS;
   const read = options.read ?? (() => readMacOsCursorKeychain(timeoutMs));
   const cacheMs = options.cacheMs ?? CURSOR_KEYCHAIN_CACHE_MS;
+  const timeoutCooldownMs = options.timeoutCooldownMs ?? CURSOR_KEYCHAIN_CACHE_MS;
   const now = options.now ?? (() => Date.now());
 
   let cached: { readonly token: string; readonly untilMs: number } | null = null;
+  let timedOutUntilMs = 0;
   let pending: Promise<string | null> | null = null;
 
   const startRead = (): Promise<string | null> => {
@@ -132,12 +135,17 @@ export function createCursorKeychain(options: CursorKeychainOptions = {}): Curso
     const inflight = rawRead
       .then(
         (raw) => {
+          timedOutUntilMs = 0;
           const token = raw?.trim() || null;
           cached = token ? { token, untilMs: now() + cacheMs } : null;
           return token;
         },
         (error) => {
-          if (error instanceof CursorKeychainReadError || error instanceof CursorKeychainTimeoutError) {
+          if (error instanceof CursorKeychainTimeoutError) {
+            timedOutUntilMs = now() + timeoutCooldownMs;
+            throw error;
+          }
+          if (error instanceof CursorKeychainReadError) {
             throw error;
           }
           throw new CursorKeychainReadError();
@@ -156,6 +164,9 @@ export function createCursorKeychain(options: CursorKeychainOptions = {}): Curso
     async accessToken(): Promise<string | null> {
       const nowMs = now();
       if (cached !== null && cached.untilMs > nowMs) return cached.token;
+      if (pending === null && timedOutUntilMs > nowMs) {
+        throw new CursorKeychainTimeoutError();
+      }
       const inflight = startRead();
       let timer: NodeJS.Timeout | undefined;
       try {
@@ -172,6 +183,7 @@ export function createCursorKeychain(options: CursorKeychainOptions = {}): Curso
     },
     clearCache(): void {
       cached = null;
+      timedOutUntilMs = 0;
     },
   };
 }
