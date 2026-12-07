@@ -336,6 +336,7 @@
           "type": "string"
         },
         "diffHunk": {
+          "maxLength": 8192,
           "type": "string"
         },
         "editedAt": {

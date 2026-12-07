@@ -63,7 +63,7 @@ export function ReviewThreadCard({ thread, cwd }: { thread: PullRequestReviewThr
                     </div>
                   ) : (
                     <div className="mt-1 flex items-start gap-1">
-                      <PullRequestMarkdown className="min-w-0 flex-1 text-sm" text={comment.body} cwd={cwd} environmentId={GOAT2_ENVIRONMENT_ID} suggestions suggestionBefore={suggestionOriginal(source, thread.side === "right")} />
+                      <PullRequestMarkdown className="min-w-0 flex-1 text-sm" text={comment.body} cwd={cwd} environmentId={GOAT2_ENVIRONMENT_ID} suggestions suggestionBefore={suggestionOriginal(source, thread.side === "right" && !thread.isOutdated)} />
                       {controls?.canEdit(comment) ? <PullRequestEditButton aria-label="Edit comment" onClick={() => { setEditingId(comment.id); setLocalDraft(comment.body); }} /> : null}
                     </div>
                   )}

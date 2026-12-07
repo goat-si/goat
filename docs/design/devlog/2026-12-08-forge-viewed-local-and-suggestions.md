@@ -31,3 +31,11 @@ The first clippy run failed on a collapsible conditional in peer fallback; it wa
 Integration advanced to `e59d4a922118e4832321dbbad2c177c03356e5b7` while the host test ran; this branch remains based on `707317d22264d9af1d9e24f4ea40f9ad467bef37`.
 
 NOT RUN: checks on a candidate including that newer integration tip; independent review of contract and peer changes (no subagents were authorized); post-merge other-OS host run; live mixed-version peer integration test.
+
+## GH-11b review follow-up
+
+On base `1a31a3aaafe91f29188c1da31a32e0c3db046b17`, outdated timeline and inline review threads now show replacement-only suggestions. Browser regressions failed first and passed after the change. GitHub mapping drops hunks above 8,192 UTF-8 bytes; the helper caps hunk metadata at 128 KiB per timeline and drops it entirely when needed to keep an otherwise valid response within the frame limit. The helper validates the optional fields, and host deserialization and helper decoding enforce both per-hunk and aggregate limits. Comments are never dropped by this trimming. A near-frame-limit test preserves the comment body, and a credential-fence test rejects a secret even when its hunk would be discarded.
+
+Observed: the helper wire test and host oversized-hunk regression failed before the fixes and passed afterwards; the wire suite passed 9 tests, GitHub fake-transport suites passed 56, and the focused Code/suggestion browser suites passed 18. Contract generation passed 6 tests and roundtrip passed 44; `pnpm -r typecheck`, `pnpm check:ratchets`, `python3 scripts/v1-lift.py --check`, and clippy for the touched contracts and forge crates passed. The host/core test-target check passed. The fake-host unit gate passed 28 tests and failed only the unchanged hard-coded actions-list assertion after merge-queue actions landed; the lead assigned that assertion to FCI-1208.
+
+NOT RUN: final WebSocket host-handler test (running); independent follow-up review; other-OS post-merge host run.

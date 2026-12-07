@@ -451,7 +451,7 @@ function ReviewThreadEvent({ event, thread, cwd }: { event: PullRequestTimelineE
             cwd={cwd}
             showPath={false}
             reviewThread
-            suggestionRight={thread.side === "right"}
+            suggestionRight={thread.side === "right" && !thread.isOutdated}
           />
           {thread.replies.length > 0 ? (
             <div className="ml-2 space-y-1 border-l border-border/60 pl-3">
@@ -463,7 +463,7 @@ function ReviewThreadEvent({ event, thread, cwd }: { event: PullRequestTimelineE
                   showPath={false}
                   reply
                   reviewThread
-                  suggestionRight={thread.side === "right"}
+                  suggestionRight={thread.side === "right" && !thread.isOutdated}
                                   />
               ))}
             </div>

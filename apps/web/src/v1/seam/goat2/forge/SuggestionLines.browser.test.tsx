@@ -2,6 +2,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
 import { page } from "vitest/browser";
 import { V1Boundary } from "../../V1Boundary";
+import { ReviewThreadCard } from "../../../components/pullRequest/PullRequestReviewAnnotation";
 import { V1PullRequestDetailSurface } from "./V1PullRequestDetailSurface";
 import { createTestForgePort } from "./forgeUi.fixtures";
 import { installForgePort } from "./forgePort";
@@ -33,4 +34,18 @@ it("shows reviewed originals and replacement-only fallback in the inline review 
   await updateClientSettings({ diffFilesCollapsed: false });
   mountSurface("code");
   await verify();
+});
+
+it("renders outdated timeline suggestions without original lines", async () => {
+  const outdated = { ...thread, isOutdated: true };
+  installForgePort({ ...createTestForgePort({ enabled: true }), supportsPullRequestTimeline: () => true, getPullRequestTimeline: async () => ({ comments: [], commentCount: 0, commentsTruncated: false, reviewThreads: [outdated], commits: [] }) });
+  mount(<V1PullRequestDetailSurface threadId="t1" cwd="/repo" reference={{ host: "github.com", repository: "goat-si/goat", number: 7712 }} detailTab="timeline" visible onChangeDetailTab={() => {}} onBackToList={() => {}} />);
+  await expect.element(page.getByText("replacement", { exact: true })).toBeVisible();
+  expect(box?.querySelectorAll("[data-suggestion-before]")).toHaveLength(0);
+});
+
+it("renders outdated inline suggestions without original lines", async () => {
+  mount(<ReviewThreadCard cwd="/repo" thread={{ ...thread, isOutdated: true }} />);
+  await expect.element(page.getByText("replacement", { exact: true })).toBeVisible();
+  expect(box?.querySelectorAll("[data-suggestion-before]")).toHaveLength(0);
 });

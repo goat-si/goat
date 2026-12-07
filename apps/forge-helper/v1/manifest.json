@@ -1527,9 +1527,9 @@
       "path": "packages/source-control-github/src/server/gitHubPullRequestJson.ts",
       "upstream": "packages/source-control-github/src/server/gitHubPullRequestJson.ts",
       "upstreamSha256": "b8be28ff0dda57aea21f8b765d3b24d4ab5b8a93bc016d54091f01a2f306f7e5",
-      "sha256": "26814078bb1e937851471c4eebd997be24407842ae6ecf4fd855842f5dd5a42a",
+      "sha256": "66c4fd3b37d5abd84a54ba151292ea54af43b3ed72274c4ca8fdc802c9ef3b93",
       "kind": "adapted",
-      "adaptation": "Preserve the GraphQL merge state in GitHub detail. Preserve review-comment diff hunks and original line ranges."
+      "adaptation": "Preserve the GraphQL merge state in GitHub detail. Preserve review-comment diff hunks and original line ranges. Bound optional hunk bytes."
     },
     {
       "path": "packages/source-control-github/src/server/gitHubPullRequestJsonTestFixtures.ts",

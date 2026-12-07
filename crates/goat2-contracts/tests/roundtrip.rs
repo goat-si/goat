@@ -1846,6 +1846,11 @@ fn review_comment_optional_hunk_roundtrip_and_older_payload() {
     let parsed: goat2_contracts::PullRequestThreadComment =
         serde_json::from_value(with_hunk.clone()).unwrap();
     assert_eq!(serde_json::to_value(parsed).unwrap(), with_hunk);
+    let mut oversized = with_hunk.clone();
+    oversized["diffHunk"] = serde_json::json!("é".repeat(4097));
+    assert!(
+        serde_json::from_value::<goat2_contracts::PullRequestThreadComment>(oversized).is_err()
+    );
     with_hunk["originalLine"] = serde_json::json!(0);
     assert!(
         serde_json::from_value::<goat2_contracts::PullRequestThreadComment>(with_hunk).is_err()
