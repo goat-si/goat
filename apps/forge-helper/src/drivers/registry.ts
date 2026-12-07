@@ -185,6 +185,12 @@ export function createV1Driver(settings: V1Settings, overrides?: RegistryOverrid
       if (!adapter.listPullRequests) throw new ForgeError("unavailable");
       return adapter.listPullRequests(key, context.credential, signal);
     },
+    async searchPullRequests(key, signal, context) {
+      if (!context.credential) throw new ForgeError("unauthenticated");
+      const adapter = await select(context.credential.provider, signal);
+      if (!adapter.searchPullRequests) throw new ForgeError("unavailable");
+      return adapter.searchPullRequests(key, context.credential, signal);
+    },
     async getPullRequestDetail(key, signal, context) {
       const adapter = await select(context.credential?.provider, signal);
       if (signal.aborted) throw new ForgeError("cancelled");

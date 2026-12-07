@@ -36,6 +36,7 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "git_delete_branch",
     "forge_providers",
     "pull_request_list",
+    "pull_request_search",
     "pull_request_get",
     "pull_request_run_action",
     "pull_request_update",
@@ -118,6 +119,7 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::GitDeleteBranch { thread_id, .. }
         | ClientFrame::ForgeProviders { thread_id, .. }
         | ClientFrame::PullRequestList { thread_id, .. }
+        | ClientFrame::PullRequestSearch { thread_id, .. }
         | ClientFrame::PullRequestGet { thread_id, .. }
         | ClientFrame::PullRequestRunAction { thread_id, .. }
         | ClientFrame::PullRequestUpdate { thread_id, .. }
@@ -197,6 +199,7 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::GitDeleteBranch { machine, .. }
         | ClientFrame::ForgeProviders { machine, .. }
         | ClientFrame::PullRequestList { machine, .. }
+        | ClientFrame::PullRequestSearch { machine, .. }
         | ClientFrame::PullRequestGet { machine, .. }
         | ClientFrame::PullRequestRunAction { machine, .. }
         | ClientFrame::PullRequestUpdate { machine, .. }

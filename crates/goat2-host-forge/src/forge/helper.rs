@@ -42,6 +42,8 @@ use futures_util::{FutureExt, future::BoxFuture};
 
 #[path = "helper_pr_reads.rs"]
 mod pr_reads;
+#[path = "helper_pr_search.rs"]
+mod pr_search;
 
 static NEXT_WIRE_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -548,6 +550,16 @@ impl ScopedForgeBackend for HelperBackend {
         }
         .boxed())
     }
+    fn dispatch_search(
+        &self,
+        request: &super::PullRequestSearchRef,
+        context: &ExecutionContext,
+        identity: &CredentialIdentity,
+        value: Option<&SecretValue>,
+        fence: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<ForgeRead, ForgeBackendError>>, ForgeBackendError> {
+        pr_search::dispatch(self, request, context, identity, value, fence)
+    }
     fn dispatch(
         &self,
         _request: &PullRequestRef,
@@ -708,6 +720,7 @@ impl ScopedForgeBackend for HelperBackend {
                 json!({"cwd":cwd, "credential":credential}),
             ),
             ForgeOperation::PullRequestList
+            | ForgeOperation::PullRequestSearch
             | ForgeOperation::PullRequestCheckoutInfo
             | ForgeOperation::PullRequestTimeline
             | ForgeOperation::PullRequestCheckLog
@@ -748,6 +761,7 @@ impl ScopedForgeBackend for HelperBackend {
                         validate_providers(value).map(ForgeRead::Providers)
                     }
                     ForgeOperation::PullRequestList
+                    | ForgeOperation::PullRequestSearch
                     | ForgeOperation::PullRequestCheckoutInfo
                     | ForgeOperation::PullRequestTimeline
                     | ForgeOperation::PullRequestCheckLog

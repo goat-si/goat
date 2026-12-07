@@ -5029,6 +5029,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::GitDeleteBranch { .. }
         | Command::ForgeProviders { .. }
         | Command::PullRequestList { .. }
+        | Command::PullRequestSearch { .. }
         | Command::PullRequestGet { .. }
         | Command::PullRequestCapabilities { .. }
         | Command::PullRequestReviewerCandidates { .. }

@@ -84,6 +84,7 @@ import type { PullRequestLinkedThreads } from "./PullRequestLinkedThreads.ts";
 import type { PullRequestListResult } from "./PullRequestListResult.ts";
 import type { PullRequestPermissionsResult } from "./PullRequestPermissionsResult.ts";
 import type { PullRequestReviewerCandidateList } from "./PullRequestReviewerCandidateList.ts";
+import type { PullRequestSearchResult } from "./PullRequestSearchResult.ts";
 import type { PullRequestSummary } from "./PullRequestSummary.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RunId } from "./RunId.ts";
@@ -223,7 +224,7 @@ gitDeleteBranch?: GitDeleteBranchResult,
 /**
  * Result of `forge_providers` (P3-G). Absent-only; null is invalid.
  */
-forgeProviders?: Array<ForgeProviderStatus>, pullRequestList?: PullRequestListResult,
+forgeProviders?: Array<ForgeProviderStatus>, pullRequestList?: PullRequestListResult, pullRequestSearch?: PullRequestSearchResult,
 /**
  * Result of `pull_request_get` (P3-G). Absent-only; null is invalid.
  */

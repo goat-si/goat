@@ -311,3 +311,146 @@ pub(super) fn closed_pr_linked_threads<'de, D: serde::Deserializer<'de>>(
         r.machine,
     ))
 }
+
+fn valid_search_repository(value: &str) -> bool {
+    let mut parts = value.split('/');
+    let (Some(owner), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    value.len() <= 201
+        && [owner, name].iter().all(|part| {
+            !part.is_empty()
+                && *part != "."
+                && *part != ".."
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+        })
+}
+
+fn valid_search_organization(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 39
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+}
+
+/// Bounds shared by the client frame and the host's helper answer check.
+pub fn valid_pull_request_search_cursor(cursor: &crate::PullRequestSearchCursor) -> bool {
+    crate::serde_util::is_rfc3339(&cursor.updated_before)
+        && cursor.scope_hash.len() == 64
+        && cursor
+            .scope_hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && cursor.seen_at.len() <= 128
+        && cursor
+            .seen_at
+            .iter()
+            .all(|seen| valid_search_repository(&seen.repository))
+}
+
+#[allow(clippy::type_complexity)]
+type PullRequestSearchFields = (
+    String,
+    String,
+    crate::ProjectText,
+    Option<String>,
+    crate::PullRequestSearchRelation,
+    crate::PullRequestListState,
+    Option<Vec<String>>,
+    Option<Vec<String>>,
+    Option<String>,
+    u8,
+    Option<crate::PullRequestSearchCursor>,
+    Option<ThreadId>,
+    Option<crate::MachineRef>,
+    Option<bool>,
+);
+
+pub(super) fn closed_pr_search<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<PullRequestSearchFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        host: Option<String>,
+        relation: crate::PullRequestSearchRelation,
+        state: crate::PullRequestListState,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        repositories: Option<Vec<String>>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        organizations: Option<Vec<String>>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        query: Option<String>,
+        limit: u8,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        cursor: Option<crate::PullRequestSearchCursor>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")]
+        machine: Option<crate::MachineRef>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        refresh: Option<bool>,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    let host = r.host.as_deref().unwrap_or("github.com");
+    let reference = crate::PullRequestRef {
+        host: host.to_owned(),
+        repository: "owner/name".to_owned(),
+        number: std::num::NonZeroU32::MIN,
+    };
+    let repositories_ok = r.repositories.as_ref().is_none_or(|list| {
+        (1..=25).contains(&list.len()) && list.iter().all(|repo| valid_search_repository(repo))
+    });
+    let organizations_ok = r.organizations.as_ref().is_none_or(|list| {
+        (1..=10).contains(&list.len()) && list.iter().all(|org| valid_search_organization(org))
+    });
+    let query = r
+        .query
+        .map(|q| q.trim().to_owned())
+        .filter(|q| !q.is_empty());
+    let bounded = r.relation != crate::PullRequestSearchRelation::All
+        || r.repositories.is_some()
+        || r.organizations.is_some();
+    if !valid_pr_ref(&reference)
+        || !repositories_ok
+        || !organizations_ok
+        || !bounded
+        || !(1..=50).contains(&r.limit)
+        || query
+            .as_ref()
+            .is_some_and(|q| q.encode_utf16().count() > 200 || q.chars().any(char::is_control))
+        || r.cursor
+            .as_ref()
+            .is_some_and(|cursor| !valid_pull_request_search_cursor(cursor))
+    {
+        return Err(invalid());
+    }
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        r.host,
+        r.relation,
+        r.state,
+        r.repositories,
+        r.organizations,
+        query,
+        r.limit,
+        r.cursor,
+        r.thread_id,
+        r.machine,
+        r.refresh,
+    ))
+}

@@ -54,6 +54,9 @@ use crate::worktree::git::{Git, GitFailureReason, GroupGuard};
 mod pr_checkout;
 #[path = "pr_reads.rs"]
 mod pr_reads;
+#[path = "pr_search.rs"]
+mod pr_search;
+pub use pr_search::PullRequestSearchInput;
 #[path = "pr_writes.rs"]
 mod pr_writes;
 #[path = "publish_fence.rs"]

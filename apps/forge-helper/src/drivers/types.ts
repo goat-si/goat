@@ -36,6 +36,7 @@ export interface ProviderAdapter {
   status(request: ProviderStatusRequest, signal: AbortSignal): Promise<ForgeProviderStatus>;
   getPullRequest(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestSummary>;
   listPullRequests?(key: PullRequestListKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestListResult>;
+  searchPullRequests?(key: import("../search-request.ts").PullRequestSearchKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<import("@goat2/contracts-rs").PullRequestSearchResult>;
   getPullRequestDetail(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestDetail>;
   getPullRequestActivity?(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestActivity>;
 }

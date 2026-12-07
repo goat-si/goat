@@ -16,7 +16,7 @@ use serde_json::Value;
 use super::PullRequestRef;
 use super::host::{
     ForgeHost, ForgeHostError, ForgePollCadence, GitRunActionError, GitStatusReadOptions,
-    PullRequestListInput,
+    PullRequestListInput, PullRequestSearchInput,
 };
 use crate::api::{Reason, WsHost, command_error};
 use crate::worktree::fs_gate::{self, FsGateError};
@@ -459,6 +459,10 @@ pub enum ForgeReadRequest {
         cursor: Option<goat2_contracts::PullRequestListCursor>,
         refresh: bool,
     },
+    PullRequestSearch {
+        cwd: PathBuf,
+        input: PullRequestSearchInput,
+    },
     GitStatus {
         cwd: PathBuf,
         thread_id: Option<ThreadId>,
@@ -514,6 +518,7 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
             | ClientFrame::VcsRefreshUpstream { .. }
             | ClientFrame::ForgeProviders { .. }
             | ClientFrame::PullRequestList { .. }
+            | ClientFrame::PullRequestSearch { .. }
             | ClientFrame::PullRequestGet { .. }
             | ClientFrame::PullRequestCapabilities { .. }
             | ClientFrame::PullRequestReviewerCandidates { .. }
@@ -618,6 +623,40 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
                 refresh: refresh == Some(true),
             },
         }),
+        ClientFrame::PullRequestSearch {
+            req_id,
+            client_request_id,
+            cwd,
+            host,
+            relation,
+            state,
+            repositories,
+            organizations,
+            query,
+            limit,
+            cursor,
+            refresh,
+            ..
+        } => Ok(TakenRead {
+            req_id,
+            key: client_request_id,
+            args,
+            request: ForgeReadRequest::PullRequestSearch {
+                cwd: PathBuf::from(cwd.as_str()),
+                input: PullRequestSearchInput {
+                    cwd: PathBuf::from(cwd.as_str()),
+                    host,
+                    relation,
+                    state,
+                    repositories,
+                    organizations,
+                    query,
+                    limit,
+                    cursor,
+                    refresh: refresh == Some(true),
+                },
+            },
+        }),
         ClientFrame::PullRequestGet {
             req_id,
             client_request_id,
@@ -675,6 +714,7 @@ pub fn missing_forge_error(request: &ForgeReadRequest) -> CommandError {
     if matches!(
         request,
         ForgeReadRequest::PullRequestList { .. }
+            | ForgeReadRequest::PullRequestSearch { .. }
             | ForgeReadRequest::PullRequestGet { .. }
             | ForgeReadRequest::PrRead { .. }
             | ForgeReadRequest::PrWriteRead(..)
@@ -745,6 +785,22 @@ pub async fn execute_read_scoped(
             .map_err(map_list_error)?;
             Ok(CommandValue {
                 pull_request_list: Some(page),
+                ..Default::default()
+            })
+        }
+        ForgeReadRequest::PullRequestSearch { cwd, input } => {
+            validate_cwd_and_thread(host, cwd, None).await?;
+            if !forge.serves_forge() {
+                return Err(map_forge_error(ForgeHostError::Disabled(
+                    "forge service is not configured on this host".into(),
+                )));
+            }
+            let page = forge
+                .pull_request_search(input)
+                .await
+                .map_err(map_list_error)?;
+            Ok(CommandValue {
+                pull_request_search: Some(Box::new(page)),
                 ..Default::default()
             })
         }

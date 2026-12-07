@@ -424,6 +424,19 @@ pub(crate) fn check_outside_client_policy(
         ));
     }
 
+    // Searching the forge reaches every pull request the host's forge credential can see, not only
+    // GOAT's own links, so it stays with agent threads on this host (lane L5).
+    if path == "pull_request.list"
+        && args.is_some_and(|a| a.get("scope").and_then(Value::as_str) == Some("search"))
+    {
+        return Err(api::SurfaceError::new(
+            ErrorCode::Unauthenticated,
+            "thread_credential_required",
+            "pull_request.list with scope \"search\" searches the forge with this host's credential, so it needs an agent running inside GOAT. Outside clients can list linked pull requests (scope \"linked\").",
+            false,
+        ));
+    }
+
     // 3. SSH-reaching calls are always refused for read-only clients (v1 `McpToolAccess.ts:121-123`).
     if path.starts_with("ssh.") && client.is_read_only() {
         return Err(outside_client_capability_denied(
