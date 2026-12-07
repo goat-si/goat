@@ -2121,6 +2121,19 @@ export const client_frame__pull_request_list = {
   "type": "pull_request_list"
 } satisfies ClientFrame;
 
+export const client_frame__pull_request_milestone_candidates = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "input": {},
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "type": "pull_request_milestone_candidates"
+} satisfies ClientFrame;
+
 export const client_frame__pull_request_reply_thread = {
   "clientRequestId": "c",
   "cwd": "/work/repo",
@@ -2258,6 +2271,21 @@ export const client_frame__pull_request_set_labels = {
   },
   "reqId": "r",
   "type": "pull_request_set_labels"
+} satisfies ClientFrame;
+
+export const client_frame__pull_request_set_milestone = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "input": {
+    "milestone": null
+  },
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "type": "pull_request_set_milestone"
 } satisfies ClientFrame;
 
 export const client_frame__pull_request_set_reaction = {
@@ -13320,6 +13348,14 @@ export const pull_request_detail__full = {
     "squash": false
   },
   "mergeStateStatus": "BLOCKED",
+  "milestone": {
+    "current": {
+      "description": null,
+      "dueOn": null,
+      "number": 7,
+      "title": "Release"
+    }
+  },
   "reviewers": [
     {
       "avatarUrl": null,
@@ -13484,6 +13520,38 @@ export const pull_request_merge_queue_removal__full = {
   "removedAt": "2026-01-01T00:00:00Z"
 } satisfies PullRequestMergeQueueRemoval;
 
+export const pull_request_milestone_candidate_list__full = {
+  "candidates": [
+    {
+      "description": null,
+      "dueOn": null,
+      "isCurrent": true,
+      "number": 7,
+      "title": "Release"
+    }
+  ],
+  "truncated": false
+} satisfies PullRequestMilestoneCandidateList;
+
+export const pull_request_milestone_candidates_input__full = {
+  "allowStale": true,
+  "expectedAccountId": "account",
+  "host": "github.com",
+  "number": 42,
+  "projectId": "p",
+  "repository": "owner/repo"
+} satisfies PullRequestMilestoneCandidatesInput;
+
+export const pull_request_milestone_change_input__full = {
+  "allowStale": true,
+  "expectedAccountId": "account",
+  "host": "github.com",
+  "milestone": null,
+  "number": 42,
+  "projectId": "p",
+  "repository": "owner/repo"
+} satisfies PullRequestMilestoneChangeInput;
+
 export const pull_request_omitted_file_stat__example = {
   "additions": 1.0,
   "deletions": 2.0,
@@ -13518,6 +13586,7 @@ export const pull_request_permissions_result__full = {
     "mergeMethods": [
       "squash"
     ],
+    "milestone": true,
     "review": {
       "inlineComment": true,
       "reply": true,
@@ -13537,6 +13606,7 @@ export const pull_request_permissions_result__full = {
       "merge"
     ],
     "comment": true,
+    "milestone": false,
     "requestReviewers": true,
     "resolve": false,
     "verdicts": [

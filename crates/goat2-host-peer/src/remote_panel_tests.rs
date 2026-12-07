@@ -14,6 +14,8 @@ struct PanelEnvelope {
 fn assignee_frames_require_a_thread_and_cannot_target_a_third_host() {
     for (kind, input) in [
         ("pull_request_assignee_candidates", json!({"query":"alice"})),
+        ("pull_request_milestone_candidates", json!({})),
+        ("pull_request_set_milestone", json!({"milestone":null})),
         (
             "pull_request_set_assignees",
             json!({"assignees":["alice"],"assigned":true}),

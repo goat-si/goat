@@ -237,6 +237,7 @@ export interface PullRequestDetail {
   readonly headSha?: string;
   readonly reviewers?: ReadonlyArray<PullRequestActor>;
   readonly assignees?: ReadonlyArray<PullRequestActor>;
+  readonly milestone?: { readonly current: { readonly number: number; readonly title: string; readonly description: string | null; readonly dueOn: string | null } | null };
   readonly checks?: ReadonlyArray<PullRequestCheck>;
   readonly mergeCapabilities?: {
     readonly merge: boolean;

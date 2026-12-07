@@ -152,6 +152,15 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "pull_request_assignee_candidate_list" => {
             roundtrip::<PullRequestAssigneeCandidateList>(value)
         }
+        "pull_request_milestone_candidates_input" => {
+            roundtrip::<PullRequestMilestoneCandidatesInput>(value)
+        }
+        "pull_request_milestone_change_input" => {
+            roundtrip::<PullRequestMilestoneChangeInput>(value)
+        }
+        "pull_request_milestone_candidate_list" => {
+            roundtrip::<PullRequestMilestoneCandidateList>(value)
+        }
         "pull_request_detail_tab" => roundtrip::<PullRequestDetailTab>(value),
         "pull_request_list_state" => roundtrip::<PullRequestListState>(value),
         "pull_request_involvement" => roundtrip::<PullRequestInvolvement>(value),
@@ -441,6 +450,9 @@ fn schema(root: &str) -> Value {
         "pull_request_reviewer_candidate_list" => s!(PullRequestReviewerCandidateList),
         "pull_request_label_candidate_list" => s!(PullRequestLabelCandidateList),
         "pull_request_assignee_candidate_list" => s!(PullRequestAssigneeCandidateList),
+        "pull_request_milestone_candidates_input" => s!(PullRequestMilestoneCandidatesInput),
+        "pull_request_milestone_change_input" => s!(PullRequestMilestoneChangeInput),
+        "pull_request_milestone_candidate_list" => s!(PullRequestMilestoneCandidateList),
         "pull_request_detail_tab" => s!(PullRequestDetailTab),
         "pull_request_list_state" => s!(PullRequestListState),
         "pull_request_involvement" => s!(PullRequestInvolvement),

@@ -258,6 +258,7 @@ test("GitHub detail exposes maintainer edit eligibility and current setting", as
     assert.equal(detail.maintainerCanModify, false);
     assert.equal(detail.canEditMaintainerEdits, true);
     assert.deepEqual(detail.assignees, [{ login: "alice", name: "Alice", avatarUrl: "https://avatars.example/alice" }]);
+    assert.deepEqual(detail.milestone, { current: null });
     assert.equal(isDetail(detail), true);
   } finally { await h.runtime.dispose(); }
 });
@@ -287,6 +288,7 @@ test("detail reads closing issues separately and tolerates unsupported connectio
       const detail = await adapter.getPullRequestDetail(key, credential("synthetic"), signal());
       assert.deepEqual(detail.closingIssues, connection && connection !== "unsupported" ? { totalCount: 12, issues: [{ number: 23, title: "Repair cache", state: "open", url: issue.url, repository: "other/repo" }] } : undefined);
       assert.deepEqual(detail.assignees, [{ login: "alice", name: "Alice", avatarUrl: "https://avatars.example/alice" }]);
+      assert.deepEqual(detail.milestone, { current: null });
       assert.equal(isDetail(detail), true);
       assert.equal(h.requests.filter((r) => r.query.includes("PullRequestClosingIssues")).length, 1);
     } finally { await h.runtime.dispose(); }
@@ -492,6 +494,7 @@ test("real driver normalizes summary and detail, including nullable author and h
     assert.deepEqual(detail.mergeCapabilities, { merge: true, squash: false, rebase: true });
     assert.equal(h.requests.length, 5);
     assert.ok(h.requests.every((r) => r.authorization === "Bearer synthetic-one"));
+    assert.deepEqual(detail.milestone, { current: null });
     const detailRead = h.requests.find((r) => r.query.includes("PullRequestAssignees"))!;
     assert.equal(detailRead.query.includes("assignableUsers"), false);
     assert.deepEqual(h.processes, [["gh", "config", "get", "http_unix_socket"]]);
@@ -506,6 +509,7 @@ test("GitHub detail preserves merge state and the base comparison count", async 
       assert.equal(detail.mergeStateStatus, status);
       assert.equal(detail.behindBy, 2);
       assert.deepEqual(detail.assignees, [{ login: "alice", name: "Alice", avatarUrl: "https://avatars.example/alice" }]);
+      assert.deepEqual(detail.milestone, { current: null });
       assert.equal(isDetail(detail), true);
       assert.ok(h.requests.some((request) => request.query.includes("mergeStateStatus") && request.query.includes("behindBy")));
     } finally { await h.runtime.dispose(); }
@@ -545,6 +549,7 @@ test("future GitHub merge states survive GraphQL decoding and the detail respons
     assert.equal(frame.result?.mergeStateStatus, "FUTURE_MERGE_STATE");
     assert.equal(frame.result?.behindBy, 2);
     assert.deepEqual(frame.result?.assignees, [{ login: "alice", name: "Alice", avatarUrl: "https://avatars.example/alice" }]);
+    assert.deepEqual(frame.result?.milestone, { current: null });
     for (const [id, invalidStatus] of [[3, null], [4, 42]] as const) {
       status = invalidStatus;
       const invalid = await send(id, "pr.detail", { ...key, credential: credential("fixture") });
@@ -939,6 +944,7 @@ test("GitHub capabilities carry admitted account and fresh auto-merge metadata",
     assert.equal(result.autoMergeMethod, "squash");
     assert.equal(result.workflowApprovalsRequired, 0);
     assert.equal((result.capabilities as { assignees: boolean }).assignees, true);
+    assert.equal((result.capabilities as { milestone: boolean }).milestone, true);
     assert.equal((result.capabilities as { workflowRuns: boolean }).workflowRuns, true);
     assert.equal((result.capabilities as { deleteComment: boolean }).deleteComment, true);
     assert.equal((result.viewerPermissions as { assignees: boolean }).assignees, true);

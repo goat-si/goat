@@ -1254,11 +1254,13 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 | ClientFrame::PullRequestSetFileViewed { .. }
                                 | ClientFrame::PullRequestRequestReviewers { .. }
                                 | ClientFrame::PullRequestSetLabels { .. }
+                                | ClientFrame::PullRequestSetMilestone { .. }
                                 | ClientFrame::PullRequestSetAssignees { .. }
                                 | ClientFrame::PullRequestCapabilities { .. }
                                 | ClientFrame::PullRequestReviewerCandidates { .. }
                                 | ClientFrame::PullRequestLabelCandidates { .. }
                                 | ClientFrame::PullRequestBaseCandidates { .. }
+                                | ClientFrame::PullRequestMilestoneCandidates { .. }
                                 | ClientFrame::PullRequestAssigneeCandidates { .. }
                                 | ClientFrame::PullRequestCheckLog { .. }
                                 | ClientFrame::PullRequestWorkflowRuns { .. }
@@ -1289,6 +1291,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     | ClientFrame::PullRequestReviewerCandidates { .. }
                                     | ClientFrame::PullRequestLabelCandidates { .. }
                                     | ClientFrame::PullRequestBaseCandidates { .. }
+                                    | ClientFrame::PullRequestMilestoneCandidates { .. }
                                     | ClientFrame::PullRequestAssigneeCandidates { .. }
                                     | ClientFrame::PullRequestCheckLog { .. }
                                     | ClientFrame::PullRequestWorkflowRuns { .. }
