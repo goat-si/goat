@@ -44,7 +44,7 @@ impl ForgeHost {
             .to_ascii_lowercase();
         let service = self.service.as_ref().ok_or(ForgeError::Unavailable)?;
         let (source, _) = self
-            .resolve_credential_source_typed(Some(&host))
+            .resolve_credential_source_typed(Some(&host), None)
             .await
             .map_err(|error| match error {
                 SourceFailure::Host(ForgeHostError::Unavailable(message))
@@ -64,6 +64,22 @@ impl ForgeHost {
                     ForgeError::Transport
                 }
                 SourceFailure::Cli(CliCredentialProblem::Failed { .. }) => ForgeError::Unavailable,
+                // A chosen gh account that is not available fails closed (no fallback to gh's active one).
+                SourceFailure::Cli(CliCredentialProblem::ChosenAccountUnavailable { .. }) => {
+                    ForgeError::Unauthenticated
+                }
+                SourceFailure::Azure(
+                    AzureCredentialProblem::NotApplicable
+                    | AzureCredentialProblem::AzMissing { .. }
+                    | AzureCredentialProblem::NotSignedIn { .. }
+                    | AzureCredentialProblem::Rejected { .. },
+                ) => ForgeError::Unauthenticated,
+                SourceFailure::Azure(AzureCredentialProblem::Unreachable { .. }) => {
+                    ForgeError::Transport
+                }
+                SourceFailure::Azure(AzureCredentialProblem::Failed { .. }) => {
+                    ForgeError::Unavailable
+                }
             })?;
         let request = PullRequestSearchRef {
             cwd,

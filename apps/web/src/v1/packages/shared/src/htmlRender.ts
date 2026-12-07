@@ -531,7 +531,10 @@ interface HtmlRenderImage {
 }
 
 function readHtmlRenderImage(src: unknown, name: unknown): HtmlRenderImage | undefined {
-  if (typeof src !== "string" || !/^(?:https?:\/\/|data:image\/)/i.test(src)) return undefined;
+  // Visualize pages load images only from data: and blob: (CSP img-src); local workspace images
+  // arrive inlined as data:image/. The lightbox renders outside that CSP, so a remote URL here
+  // would let a page make the app fetch it (and reveal the reader's IP).
+  if (typeof src !== "string" || !/^data:image\//i.test(src)) return undefined;
   const trimmed = typeof name === "string" ? name.trim() : "";
   const last = trimmed.charCodeAt(HTML_RENDER_MAX_TITLE_LENGTH - 1);
   const end = HTML_RENDER_MAX_TITLE_LENGTH - (last >= 0xd800 && last <= 0xdbff ? 1 : 0);

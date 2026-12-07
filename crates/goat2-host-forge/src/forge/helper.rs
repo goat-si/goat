@@ -162,6 +162,61 @@ impl CredentialSource for GitLabCliCredentialSource {
     }
 }
 
+impl HelperBackend {
+    /// The account a Forgejo/Gitea token belongs to, read with that token alone through the
+    /// helper's Forgejo viewer read (`forge.providers`, `GET /api/v1/user` on `origin`). Only the
+    /// Forgejo adapter receives the token; its transport stays on `origin`. Used by
+    /// `gitea_credentials` before it makes a snapshot. Any doubt is `Unavailable`.
+    pub(crate) async fn forgejo_token_account(
+        &self,
+        origin: &str,
+        token: &SecretValue,
+    ) -> Result<String, CredentialError> {
+        let host = url::Url::parse(origin)
+            .ok()
+            .and_then(|url| {
+                let name = url.host_str()?.to_ascii_lowercase();
+                Some(match url.port() {
+                    Some(port) => format!("{name}:{port}"),
+                    None => name,
+                })
+            })
+            .ok_or(CredentialError::Invalid)?;
+        let params = json!({"credential": {
+            "provider": "forgejo",
+            "origin": origin,
+            "account": null,
+            "sourceFingerprint": format!("gitea-verify:{}", uuid::Uuid::new_v4()),
+            "value": token.expose(),
+        }});
+        let deadline = tokio::time::Instant::now() + self.inner.config.timeout;
+        let value = tokio::time::timeout_at(deadline, async {
+            let generation = self.inner.ready(deadline).await?;
+            generation.call("forge.providers", params, deadline).await
+        })
+        .await
+        .map_err(|_| CredentialError::Unavailable)?
+        .map_err(|_| CredentialError::Unavailable)?;
+        let providers = validate_providers(value).map_err(|_| CredentialError::Unavailable)?;
+        let mut forgejo = providers.into_iter().filter(|p| p.kind == "forgejo");
+        let (Some(status), None) = (forgejo.next(), forgejo.next()) else {
+            return Err(CredentialError::Unavailable);
+        };
+        match (
+            status.auth.status.as_str(),
+            status.auth.host,
+            status.auth.account,
+        ) {
+            ("authenticated", Some(reported), Some(account))
+                if reported.eq_ignore_ascii_case(&host) && !account.contains(token.expose()) =>
+            {
+                Ok(account)
+            }
+            _ => Err(CredentialError::Unavailable),
+        }
+    }
+}
+
 struct Inner {
     config: HelperConfig,
     machine: Mutex<Machine>,
@@ -593,6 +648,7 @@ impl ScopedForgeBackend for HelperBackend {
                 | "pr.reply_thread"
                 | "pr.set_thread_resolution"
                 | "pr.set_reaction"
+                | "pr.set_file_viewed"
                 | "pr.reviewer_candidates"
                 | "pr.request_reviewers"
                 | "pr.label_candidates"
@@ -723,6 +779,8 @@ impl ScopedForgeBackend for HelperBackend {
             | ForgeOperation::PullRequestSearch
             | ForgeOperation::PullRequestCheckoutInfo
             | ForgeOperation::PullRequestTimeline
+            | ForgeOperation::PullRequestWorkflowRuns
+            | ForgeOperation::PullRequestViewedFiles
             | ForgeOperation::PullRequestCheckLog
             | ForgeOperation::PullRequestDiff
             | ForgeOperation::PullRequestDiffFileContents => {
@@ -764,6 +822,8 @@ impl ScopedForgeBackend for HelperBackend {
                     | ForgeOperation::PullRequestSearch
                     | ForgeOperation::PullRequestCheckoutInfo
                     | ForgeOperation::PullRequestTimeline
+                    | ForgeOperation::PullRequestWorkflowRuns
+                    | ForgeOperation::PullRequestViewedFiles
                     | ForgeOperation::PullRequestCheckLog
                     | ForgeOperation::PullRequestDiff
                     | ForgeOperation::PullRequestDiffFileContents => Err(ForgeError::Transport),
@@ -2836,6 +2896,61 @@ mod credential_writer_tests {
             .prefix("writer-")
             .tempdir_in(path)
             .unwrap()
+    }
+
+    /// The Gitea account probe sends the token only on a Forgejo credential for its own origin and
+    /// accepts only an authenticated Forgejo answer for that exact host.
+    #[tokio::test]
+    async fn forgejo_token_account_reads_only_an_authenticated_answer_for_its_host() {
+        let status = |auth: &str, host: &str| {
+            json!([{"kind":"github","label":"GitHub","status":"missing","version":null,"installHint":"x","detail":null,
+                "auth":{"status":"unknown","account":null,"host":null,"detail":null}},
+                {"kind":"forgejo","label":"Forgejo / Gitea","status":"available","version":null,"installHint":"x","detail":null,
+                "auth":{"status":auth,"account":"alice","host":host,"detail":null}}])
+        };
+        for (reply, expected) in [
+            (status("authenticated", "gitea.local:3000"), Some("alice")),
+            (status("authenticated", "other.test"), None),
+            (status("unauthenticated", "gitea.local:3000"), None),
+        ] {
+            let (generation, mut receiver) = generation();
+            let backend = Arc::new(HelperBackend::new(HelperConfig {
+                program: "unused".into(),
+                args: vec![],
+                initialize: json!({}),
+                timeout: Duration::from_secs(5),
+                initialization_timeout: None,
+                run_as_node: false,
+            }));
+            *backend.inner.machine.lock().unwrap() = Machine::Ready(generation.clone());
+            let token = SecretValue::new("CANARY-gitea-probe");
+            let mut probe =
+                Box::pin(backend.forgejo_token_account("http://gitea.local:3000", &token));
+            assert!(poll!(probe.as_mut()).is_pending());
+            let frame = receiver.recv().await.unwrap();
+            let request: Value = serde_json::from_slice(&frame.bytes).unwrap();
+            assert_eq!(request["method"], "forge.providers");
+            let credential = &request["params"]["credential"];
+            assert_eq!(credential["provider"], "forgejo");
+            assert_eq!(credential["origin"], "http://gitea.local:3000");
+            assert_eq!(credential["account"], Value::Null);
+            assert_eq!(credential["value"], "CANARY-gitea-probe");
+            generation
+                .pending
+                .lock()
+                .unwrap()
+                .calls
+                .get_mut(&frame.id)
+                .unwrap()
+                .dispatched = true;
+            assert!(receive_frame(
+                &generation,
+                serde_json::to_vec(&json!({"id": frame.id, "result": reply}))
+                    .unwrap()
+                    .as_slice()
+            ));
+            assert_eq!(probe.await.ok().as_deref(), expected);
+        }
     }
 
     #[tokio::test]

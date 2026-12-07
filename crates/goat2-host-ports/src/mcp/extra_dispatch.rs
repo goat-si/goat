@@ -391,6 +391,7 @@ pub fn is_approval_gated_write_path(path: &str) -> bool {
     matches!(
         path,
         "pull_request.link"
+            | "pull_request.action"
             | "queue.edit"
             | "queue.cancel"
             | "queue.reorder"

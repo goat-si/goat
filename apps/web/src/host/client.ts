@@ -6,10 +6,11 @@ import { findThreadCard, threadKey, threadKeyParts } from "./threadIdentity.ts";
 import { effectiveThreadCwd, isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON } from "./threadCwd.ts";
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
 import type { StorageCleanupReport, StorageCleanupRun, StorageCleanupSettingsPatch } from "./wire.ts";
-import type { MachineIdentity, ProjectCloneSnapshot, SourceControlCloneProtocol, SshConnectResult, SshForgetResult, SshHostList, TailnetPeerList, CodeJoinStarted, CodeJoinResult, CodeJoinAnswer, LanConnectionsStatus } from "@goat2/contracts-rs";
+import type { ForgeGithubAppAction, MachineIdentity, ProjectCloneSnapshot, SourceControlCloneProtocol, SshConnectResult, SshForgetResult, SshHostList, TailnetPeerList, CodeJoinStarted, CodeJoinResult, CodeJoinAnswer, LanConnectionsStatus } from "@goat2/contracts-rs";
 import { hostStatusBotModelPolicy, remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import { goat2PerfHook } from "./perfHook.ts";
 import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState, type ThreadView } from "./store.ts";
+import { sendSeenKey, withFirstSeen } from "./firstSeen.ts";
 import { Outbox, type OutboxEntry, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
 import { hasRemoteThreadContextRecord, remoteThreadContextUnsupportedError } from "./remoteThreadContextCapability.ts";
 import { getWebLocale } from "../i18n/index.ts";
@@ -22,7 +23,7 @@ import { sanitizeProviderEntries } from "../providers/sanitize.ts";
 import type { AgentCursorSnapshot, AttachmentUploadRequest, AttachmentUploadUrl, ClientAppearanceSettings, CommandError, ComposerContextRecord, DecisionItem, InboxUnreadable, KeybindingEntry, EnvironmentThemeRecord, FleetSnapshot, GitActionProgressEvent, MachineColorRecord, MachineInterest, MachineRef, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadLocation, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 
 export type WorkspaceFileScope = { readonly threadId?: string | undefined; readonly machine?: MachineRef | undefined };
-import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "./machineInterest.ts";
+import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineInterestHoldOptions } from "@goat2/client";
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
 import { MemoryStatusFeedController, type MemoryStatusFeed } from "./memory.ts";
 import { hostHttpBase } from "./hostHttpBase.ts";
@@ -518,13 +519,16 @@ export class HostClient {
     "pull_request_reply_thread",
     "pull_request_set_thread_resolution",
     "pull_request_set_reaction",
+    "pull_request_set_file_viewed",
     "pull_request_request_reviewers",
     "pull_request_set_labels",
     "pull_request_capabilities",
     "pull_request_reviewer_candidates",
     "pull_request_label_candidates",
     "pull_request_check_log",
+    "pull_request_workflow_runs",
     "pull_request_timeline",
+    "pull_request_viewed_files",
     "pull_request_diff",
     "pull_request_diff_file_contents",
     "pull_request_linked_threads",
@@ -608,7 +612,7 @@ export class HostClient {
   private machineOpenStates = new Map<string, MachineOpenState>();
   private machineOpenGen = new Map<string, number>();
   private machineOpenWatchers = new Map<string, Set<() => void>>();
-  /** Per-machine Pen 2 interest holds (machineInterest.ts): keeps unselected remote machines at summary. */
+  /** Per-machine Pen 2 interest holds (@goat2/client machineInterest.ts, open once per elevation): keeps unselected remote machines at summary. */
   private readonly machineInterest = new MachineInterestCoordinator(
     {
       openMachine: (machine) => {
@@ -1402,7 +1406,7 @@ export class HostClient {
       }
       return;
     }
-    if (frame.type === "terminal_output" || frame.type === "terminal_exited" || (frame.type === "error" && frame.subId !== undefined && this.terminalSubs.has(frame.subId))) {
+    if (frame.type === "terminal_output" || frame.type === "terminal_exited" || frame.type === "terminal_resized" || (frame.type === "error" && frame.subId !== undefined && this.terminalSubs.has(frame.subId))) {
       const watch = frame.subId === undefined ? undefined : this.terminalSubs.get(frame.subId);
       if (!watch || ("terminalId" in frame && frame.terminalId !== watch.terminalId)) return;
       if (frame.type === "terminal_output") watch.after = frame.cursor;
@@ -2054,8 +2058,20 @@ export class HostClient {
     modelOverride?: import("@goat2/contracts-rs").PolicyReplyOverride,
   ) {
     const entry = this.outbox.add(target, text, mode, attachments, contextRecords, modelOverride);
+    if (mode === "steer") this.noteSteerSent(target, entry.clientRequestId);
     this.flushOutbox();
     return entry;
+  }
+  /** The moment a steer was sent, on its thread view's clock (firstSeen.ts): its bubble stays below what showed before. */
+  private noteSteerSent(target: OutboxTarget, clientRequestId: string) {
+    const threadId = this.resolveTarget(target);
+    if (threadId === null) return;
+    const key = target.machine ? threadKey(threadId, target.machine) : threadId;
+    const state = this.snapshot.state;
+    const view = state.threads[key];
+    if (!view) return;
+    const next = withFirstSeen(view, sendSeenKey(clientRequestId));
+    if (next !== view) this.setState({ ...state, threads: { ...state.threads, [key]: next } });
   }
   resend(clientRequestId: string) {
     // A fenced thread takes nothing until GOAT restarts: the message keeps its state (and its Delete), never "Sent"
@@ -2884,7 +2900,8 @@ export class HostClient {
     const subId = `terminal-${++this.subCounter}`;
     watch.subId = subId;
     this.terminalSubs.set(subId, watch);
-    this.send({ type: "subscribe_terminal", subId, terminalId, ...(after ? { after } : {}), ...grid, ...resolved });
+    // resizeNotifications: the host says the shared grid (others' resizes too); an older host ignores it.
+    this.send({ type: "subscribe_terminal", subId, terminalId, ...(after ? { after } : {}), ...grid, ...resolved, resizeNotifications: true });
   }
 
   resizeTerminal(terminalId: string, grid: TerminalGrid, scope?: WorkspaceFileScope) {
@@ -4729,6 +4746,10 @@ export class HostClient {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "pull_request_set_reaction", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
   }
+  pullRequestSetFileViewed(input: Omit<CommandBody<"pull_request_set_file_viewed">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_set_file_viewed", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId);
+  }
 
   pullRequestRequestReviewers(input: Omit<CommandBody<"pull_request_request_reviewers">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
@@ -4755,11 +4776,19 @@ export class HostClient {
     return this.command({ type: "pull_request_label_candidates", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
   }
 
+  pullRequestWorkflowRuns(input: Omit<CommandBody<"pull_request_workflow_runs">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_workflow_runs", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
   pullRequestCheckLog(input: Omit<CommandBody<"pull_request_check_log">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "pull_request_check_log", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
   }
 
+  pullRequestViewedFiles(input: Omit<CommandBody<"pull_request_viewed_files">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_viewed_files", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
   pullRequestTimeline(input: Omit<CommandBody<"pull_request_timeline">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "pull_request_timeline", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
@@ -4787,6 +4816,19 @@ export class HostClient {
   ): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "forge_providers", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  /** GitHub App device sign-in on the connected host (forge lane L2); every action answers the status. */
+  forgeGithubApp(
+    action: ForgeGithubAppAction,
+    host?: string,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
+    return this.command(
+      { type: "forge_github_app", action, ...(host === undefined ? {} : { host }) },
+      clientRequestId,
+      { readOnly: action === "status" },
+    );
   }
 
   /** Subscribes to live agent_cursor frames without causing HostSnapshot re-renders. */

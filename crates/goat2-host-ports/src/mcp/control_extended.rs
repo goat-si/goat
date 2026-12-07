@@ -371,7 +371,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 38] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 39] = [
     // Agent-writable keys match control/settings.rs.
     SettingSchemaSpec {
         key: "computerUseEnabled",
@@ -610,6 +610,16 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 38] = [
         readable_by_agent: false,
         allowed_values: None,
         reason: Some("A person chooses whether input guards restrict agents."),
+    },
+    // Forge account choice (#4224): which logged-in gh account GOAT uses per GitHub host.
+    SettingSchemaSpec {
+        key: "githubAccountChoices",
+        value_type: "object",
+        description: "Preferred GitHub CLI account per forge host.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("A person chooses which of their GitHub accounts GOAT acts as."),
     },
     SettingSchemaSpec {
         key: "showAgentCursor",

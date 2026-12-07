@@ -31,29 +31,20 @@ fn model() -> ModelSelection {
 }
 
 fn spec(thread: &str) -> SessionSpec {
-    SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: ThreadId::from(thread),
-        engine: EngineConfig {
+    SessionSpec::new(
+        ThreadId::from(thread),
+        EngineConfig {
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("cursor"),
             model_selection: model(),
             runtime_mode: RuntimeMode::FullAccess,
             cwd: std::env::temp_dir().to_string_lossy().into_owned(),
         },
-        resume: None,
-        mcp: McpEndpoint {
+        McpEndpoint {
             url: "http://127.0.0.1:9/mcp".into(),
             bearer_token: "test-token".into(),
         },
-        host_generation: 1,
-        process_generation: 1,
-        instructions: None,
-        instance: None,
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
-    }
+    )
 }
 
 /// The default "cursor" instance with these launch settings (no private home).
@@ -69,12 +60,7 @@ fn target(launch: goat2_engine_api::LaunchSpec) -> Option<goat2_engine_api::Prov
 }
 
 fn settings() -> TurnSettings {
-    TurnSettings {
-        interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-        run_id: None,
-        model_selection: model(),
-        runtime_mode: RuntimeMode::FullAccess,
-    }
+    TurnSettings::new(model(), RuntimeMode::FullAccess)
 }
 
 fn input(text: &str) -> Vec<EngineInput> {
@@ -265,15 +251,13 @@ async fn steer_then_interrupt() {
 #[tokio::test]
 async fn set_config_applies_or_reports_unsupported() {
     let mut handle = start("thread-config").await;
-    let switched = TurnSettings {
-        interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-        run_id: None,
-        model_selection: ModelSelection {
+    let switched = TurnSettings::new(
+        ModelSelection {
             model: "other-model".into(),
             ..model()
         },
-        runtime_mode: RuntimeMode::ApprovalRequired,
-    };
+        RuntimeMode::ApprovalRequired,
+    );
     handle
         .session
         .set_config(&switched)
@@ -914,12 +898,7 @@ async fn runtime_mode_reaches_each_helper_engine_with_unknown_as_most_restrictiv
                 .start(moded)
                 .await
                 .expect("starts");
-            let settings = TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                model_selection: model(),
-                runtime_mode: mode.clone(),
-                run_id: None,
-            };
+            let settings = TurnSettings::new(model(), mode.clone());
             accepted(
                 handle
                     .session
@@ -985,12 +964,7 @@ async fn external_mcp_servers_reach_helper_and_skip_builtin_goat() {
         .start(session_spec)
         .await
         .expect("starts");
-    let settings = TurnSettings {
-        interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-        model_selection: model(),
-        runtime_mode: RuntimeMode::ApprovalRequired,
-        run_id: None,
-    };
+    let settings = TurnSettings::new(model(), RuntimeMode::ApprovalRequired);
     accepted(
         handle
             .session

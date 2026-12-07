@@ -1,0 +1,23 @@
+{
+  "branchDelete.actionsAria": "{branch} 的分支操作",
+  "branchDelete.cancel": "取消",
+  "branchDelete.commitShort": "提交 {sha}",
+  "branchDelete.deleteBranch": "删除分支",
+  "branchDelete.deleteBranchEllipsis": "删除分支…",
+  "branchDelete.deleteFailedTitle": "删除分支 {branch} 失败",
+  "branchDelete.deletedTitle": "已删除分支 {branch}",
+  "branchDelete.forceDelete": "强制删除",
+  "branchDelete.forceDeleteBranch": "强制删除 {branch}",
+  "branchDelete.genericError": "发生错误。",
+  "branchDelete.keepBranch": "保留分支 {branch}",
+  "branchDelete.menuAria": "{branch} 的操作",
+  "branchDelete.recreatedAt": "已在 {sha} 处重新创建",
+  "branchDelete.restoreFailedTitle": "恢复分支 {branch} 失败",
+  "branchDelete.restoredTitle": "已恢复分支 {branch}",
+  "branchDelete.undo": "撤销",
+  "branchDelete.unmergedConfirmHeader": "{prompt} · 取消 / 强制删除",
+  "branchDelete.unmergedOne": "1 个未合并的提交",
+  "branchDelete.unmergedOther": "{count} 个未合并的提交",
+  "branchDelete.unmergedUnknown": "未合并的提交",
+  "branchDelete.worktreeBadge": "工作树"
+}

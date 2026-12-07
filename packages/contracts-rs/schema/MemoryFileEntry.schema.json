@@ -48,8 +48,29 @@
     "revision": {
       "type": "string"
     },
+    "subtitle": {
+      "description": "Short context under the title (e.g. `Routine · Ops bot`, the episodic date).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "summary": {
+      "description": "First fact or line of the page body, clipped, for previews.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "synced": {
       "type": "boolean"
+    },
+    "title": {
+      "description": "Human label for the file (frontmatter `title:`/`name:`, the first `# ` heading, or the\nhost's project name / thread title / bot name for `projects/<key>.md`, `threads/<id>.md`\nand `bots/<id>/...`). Absent when nothing better than the path is known; the path stays\nthe file's identity.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "updatedAt": {
       "type": "string"

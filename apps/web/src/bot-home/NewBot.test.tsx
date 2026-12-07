@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NewBotDialog } from "./NewBot.tsx";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
-import koCatalog from "../i18n/translations/ko.json";
+import koCatalog from "../i18n/translations/ko.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import type { HostClient } from "../host/client.ts";
 import { demoProviderEntries } from "../host/fakeProviders.ts";

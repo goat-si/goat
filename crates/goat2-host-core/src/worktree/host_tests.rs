@@ -2670,6 +2670,53 @@ mod removal_tests {
         host.shutdown().await;
     }
 
+    // Lane WC A2/R4: planning reads each repository a fixed few times, plus only what a worktree a
+    // rule reaches still needs. Eight old worktrees no thread uses (one holding a commit only it
+    // has): one `worktree list`, the branch tips and the remote-tracking tips, then one
+    // `for-each-ref --contains` for the worktree whose HEAD no branch has as tip. Before lane WC
+    // S2 each of the eight read its commits on no remote, the branches containing it and its status.
+    #[tokio::test]
+    async fn the_plan_reads_each_repository_once() {
+        use crate::worktree::cleanup_run::plan;
+        use crate::worktree::git::spawn_log;
+        use goat2_contracts::{StorageCleanupSettings, WorktreeCleanupRules, WorktreeKeepWhen};
+
+        const N: usize = 8;
+        let f = fixture().await;
+        let mut paths = Vec::new();
+        for i in 0..N {
+            paths.push(worktree(&f, &format!("r/count-{i}")).await);
+        }
+        std::fs::write(paths[0].join("only.txt"), "only in count-0\n").unwrap();
+        sh(&paths[0], &["add", "only.txt"]);
+        sh(&paths[0], &["commit", "-q", "-m", "only here"]);
+        let host = project_host(&f).await;
+        let mut rules = WorktreeCleanupRules::from(&StorageCleanupSettings::default());
+        rules.worktree_on_delete = true;
+        rules.worktree_snapshot_changes = true;
+        rules.worktree_keep_when = WorktreeKeepWhen::UncommittedChanges;
+        let later = chrono::Utc::now().timestamp_millis() + 2 * 60 * 60 * 1000;
+        let root = f._dir.path().to_path_buf();
+        let before = spawn_log::under_by(&root).len();
+        let decisions = plan(&host, &rules, later).await.unwrap();
+        // Only the cleanup's own git (the host's background probes of the project run meanwhile).
+        let spent: Vec<_> = spawn_log::under_by(&root)[before..]
+            .iter()
+            .filter(|(op, _)| {
+                ["worktree.inventory", "worktree.remove", "worktree.cleanup"].contains(op)
+            })
+            .cloned()
+            .collect();
+        let removed = decisions.iter().filter(|d| d.remove.is_some()).count();
+        assert_eq!(removed, N - 1, "{decisions:?}");
+        assert!(
+            spent.len() <= 4,
+            "{} git calls to plan {N} worktrees in one repository: {spent:?}",
+            spent.len()
+        );
+        host.shutdown().await;
+    }
+
     fn real_path(p: &Path) -> PathBuf {
         std::fs::canonicalize(p).unwrap()
     }
@@ -2721,6 +2768,185 @@ mod removal_tests {
         .unwrap();
         host.start(&[]).await.unwrap();
         host
+    }
+
+    /// A Host with these repositories as its projects and no threads.
+    async fn projects_host(data: &Path, roots: &[PathBuf]) -> crate::core::Host {
+        use goat2_contracts::{ProjectId, ProjectText};
+
+        use crate::core::{Host, HostOptions};
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::projects::{ProjectCreate, Projects, ProjectsOptions};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+
+        let projects = Projects::open(ProjectsOptions::for_data_dir(data)).unwrap();
+        for (i, root) in roots.iter().enumerate() {
+            projects
+                .create(ProjectCreate {
+                    project_id: ProjectId::new(format!("proj{i}")),
+                    title: ProjectText::parse(&format!("proj{i}")).unwrap(),
+                    workspace_root: root.display().to_string(),
+                    create_workspace_root_if_missing: false,
+                    scripts: None,
+                    key: None,
+                })
+                .unwrap();
+        }
+        drop(projects);
+        let (store, _) = LaneAStore::open(data).unwrap();
+        let opts = HostOptions::new(
+            data.to_path_buf(),
+            1,
+            "token".into(),
+            roots[0].display().to_string(),
+        );
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(data).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        host
+    }
+
+    // Lane WC A1/A2 (PRD docs/design/worktree-cleanup-async.md): 150 worktrees in 3 repositories, a
+    // preview run, then a background confirm: the answer time, every git process each run starts
+    // (by subcommand), and the removed/kept sets, for the before/after comparison in the devlog.
+    #[tokio::test]
+    #[ignore = "measurement for lane WC A1/A2 (150 worktrees under ~/.cache/goat2/scratch/wc/a1); run by hand with --ignored --nocapture"]
+    async fn cleanup_measure_150_worktrees_in_3_repositories() {
+        use crate::worktree::git::spawn_log;
+        use goat2_contracts::storage_cleanup::StorageCleanupRunState;
+
+        let base = PathBuf::from(std::env::var("HOME").unwrap()).join(".cache/goat2/scratch/wc/a1");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let data = base.join("data");
+        let git = Git::default();
+        let mut roots = Vec::new();
+        for r in 0..3 {
+            let root = repo(&base, &format!("repo{r}"));
+            for i in 0..50 {
+                let (_l, sink) = collect();
+                let c = create_worktree(&git, &input(&root, &data, &format!("wc/r{r}-{i}")), &sink)
+                    .await
+                    .unwrap();
+                release_worktree(&git, &root, &c).await;
+                let wt = c.path;
+                match i % 10 {
+                    // A commit only this worktree has: kept.
+                    0 => {
+                        // Unique content: identical commits made in the same second would share one
+                        // commit and save each other.
+                        std::fs::write(wt.join("local.txt"), format!("only in r{r}-{i}\n"))
+                            .unwrap();
+                        sh(&wt, &["add", "local.txt"]);
+                        sh(&wt, &["commit", "-q", "-m", "only here"]);
+                    }
+                    // Uncommitted changes: snapshot first, or kept when snapshots are off.
+                    1 => std::fs::write(wt.join("README.md"), "edited\n").unwrap(),
+                    _ => {}
+                }
+                // Every tenth worktree is fresh (made less than an hour ago): kept without git.
+                if i % 10 != 2 {
+                    age_worktree(&wt);
+                }
+            }
+            roots.push(root);
+        }
+        let host = projects_host(&data, &roots).await;
+        cleanup_rules(&host, true);
+        let spawns = || spawn_log::under(&base);
+        let at_start = spawns().len();
+        let first = cleanup_command(
+            &host,
+            serde_json::json!({"type": "run_storage_cleanup", "reqId": "m-1", "clientRequestId": "m-1"}),
+        )
+        .await
+        .storage_cleanup_report
+        .expect("the preview run's report");
+        let preview = first.worktree_preview.clone().expect("a preview");
+        let after_preview = spawns();
+        let asked = std::time::Instant::now();
+        let value = cleanup_command(&host, confirm("m-confirm", &preview.id.0, true)).await;
+        let answered = asked.elapsed();
+        let id = value
+            .storage_cleanup_run
+            .expect("the accepted run")
+            .run_id
+            .0;
+        let ran = std::time::Instant::now();
+        // A run over 150 worktrees outlasts eventually_true's 30 s: wait up to 10 minutes.
+        while !host
+            .inner
+            .storage_cleanup
+            .ended_run(&id)
+            .is_some_and(|r| r.state == StorageCleanupRunState::Finished)
+        {
+            assert!(
+                ran.elapsed() < std::time::Duration::from_secs(600),
+                "the run did not end"
+            );
+            // discipline-allow: test-fixed-sleep polls a by-hand measurement for its run's end; no deadline is under test
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let run_time = ran.elapsed();
+        let after_run = spawns();
+        let report = host.inner.storage_cleanup.latest().unwrap();
+        let by_sub = |list: &[String]| {
+            let mut m = std::collections::BTreeMap::<String, usize>::new();
+            for s in list {
+                *m.entry(s.clone()).or_default() += 1;
+            }
+            m
+        };
+        let mut removed: Vec<String> = report
+            .entries
+            .iter()
+            .filter(|e| {
+                e.outcome == goat2_contracts::storage_cleanup::StorageCleanupOutcome::Removed
+            })
+            .filter_map(|e| {
+                e.path
+                    .as_ref()
+                    .map(|p| p.0.rsplit('/').next().unwrap_or("").to_string())
+            })
+            .collect();
+        removed.sort();
+        let mut kept: Vec<String> = report
+            .entries
+            .iter()
+            .filter(|e| {
+                e.outcome != goat2_contracts::storage_cleanup::StorageCleanupOutcome::Removed
+            })
+            .map(|e| e.reason.0.clone())
+            .collect();
+        kept.sort();
+        println!("A1 answer {answered:?}; confirmed run {run_time:?}");
+        println!(
+            "A2 preview run: {} git ({:?})",
+            after_preview.len() - at_start,
+            by_sub(&after_preview[at_start..])
+        );
+        println!(
+            "A2 confirmed run: {} git ({:?})",
+            after_run.len() - after_preview.len(),
+            by_sub(&after_run[after_preview.len()..])
+        );
+        println!(
+            "counts {:?}; omitted {}",
+            report.counts, report.omitted_count
+        );
+        println!("removed ({}): {}", removed.len(), removed.join(" "));
+        let mut reasons = std::collections::BTreeMap::<String, usize>::new();
+        for k in &kept {
+            *reasons.entry(k.clone()).or_default() += 1;
+        }
+        println!("kept/failed reasons: {reasons:?}");
+        host.shutdown().await;
     }
 
     // ---- A thread's start restores its missing worktree (goat2_resend_missing_worktree_mcp S1) ----
@@ -3033,6 +3259,60 @@ mod removal_tests {
             .await
             .expect("the next run");
         assert_eq!(next.trigger, StorageCleanupTrigger::Manual);
+        host.shutdown().await;
+    }
+
+    // PRD A5 / R7: a thread that turns live after the plan read it keeps its worktree: the check right
+    // before each move reads the live threads again.
+    #[tokio::test]
+    async fn a_thread_that_turns_live_mid_run_keeps_its_worktree() {
+        use crate::worktree::cleanup_run::{AFTER_GATE, run};
+        use goat2_contracts::storage_cleanup::{
+            StorageCleanupOutcome, StorageCleanupTrigger, WorktreeCleanup, WorktreeCleanupRules,
+        };
+
+        let f = fixture().await;
+        let wt = worktree(&f, "r/wc-live").await;
+        let tid = goat2_contracts::ThreadId::from("thr_wc_live");
+        let host = worktree_thread_host(&f, &wt, "r/wc-live", &tid).await;
+        // A newer worktree no thread uses ranks first, so the thread's is beyond the most recent one.
+        let _newer = worktree(&f, "r/wc-live-newer").await;
+        let _ = host.inner.settings.update(|s| {
+            let mut rules = WorktreeCleanupRules::from(&s.storage_cleanup);
+            rules.worktree_keep_recent = Some(1);
+            s.worktree_cleanup = Some(WorktreeCleanup::Custom { rules });
+            s.storage_cleanup.worktree_cleanup_preview = false;
+        });
+        let reached = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        AFTER_GATE.lock().unwrap().insert(
+            host.inner.opts.data_dir.clone(),
+            (reached.clone(), release.clone()),
+        );
+        let run_task = {
+            let host = host.clone();
+            tokio::spawn(async move { run(&host, StorageCleanupTrigger::Manual).await })
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(60), reached.notified())
+            .await
+            .expect("the pass planned and gated");
+        host.inner
+            .runtime
+            .lock()
+            .unwrap()
+            .entry(tid.clone())
+            .or_default()
+            .session_alive = true;
+        release.notify_one();
+        let report = run_task.await.unwrap().expect("the run's report");
+        let entry = report
+            .entries
+            .iter()
+            .find(|e| e.thread_id.as_ref() == Some(&tid))
+            .unwrap_or_else(|| panic!("{report:?}"));
+        assert_eq!(entry.outcome, StorageCleanupOutcome::Kept, "{report:?}");
+        assert_eq!(entry.reason.0, "a thread started using it", "{report:?}");
+        assert!(wt.exists());
         host.shutdown().await;
     }
 

@@ -863,29 +863,20 @@ async fn start_turn_on(f: &CodexEngineFactory) -> goat2_engine_api::EngineHandle
     let selection: ModelSelection = serde_json::from_value(json!({"instanceId": "codex",
         "model": "gpt-6-luna", "options": [{"id": "reasoningEffort", "value": "low"}]}))
     .unwrap();
-    let spec = SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: ThreadId::new("goat-thread-1"),
-        engine: EngineConfig {
+    let spec = SessionSpec::new(
+        ThreadId::new("goat-thread-1"),
+        EngineConfig {
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::new("codex"),
             model_selection: selection.clone(),
             runtime_mode: RuntimeMode::ApprovalRequired,
             cwd: std::env::temp_dir().to_string_lossy().into_owned(),
         },
-        resume: None,
-        mcp: McpEndpoint {
+        McpEndpoint {
             url: "http://127.0.0.1:3873/mcp".into(),
             bearer_token: "test-token-0123456789abcdef".into(),
         },
-        host_generation: 1,
-        process_generation: 1,
-        instructions: None,
-        instance: None,
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
-    };
+    );
     let h = f.start(spec).await.expect("session");
     let started = h
         .session
@@ -900,12 +891,7 @@ async fn start_turn_on(f: &CodexEngineFactory) -> goat2_engine_api::EngineHandle
                 text: "Reply with exactly: GOAT2-OK".into(),
                 attachments: Vec::new(),
             }],
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: selection,
-                runtime_mode: RuntimeMode::ApprovalRequired,
-            },
+            &TurnSettings::new(selection, RuntimeMode::ApprovalRequired),
         )
         .await;
     assert!(

@@ -86,6 +86,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   storage_cleanup_run: true,
   terminal_exited: true,
   terminal_output: true,
+  terminal_resized: true,
   text_append: true,
   thread_caught_up: true,
   thread_event: true,

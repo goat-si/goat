@@ -1,0 +1,17 @@
+{
+  "chart.area": "영역 차트",
+  "chart.bar": "막대 차트",
+  "chart.copiedJson": "차트 JSON을 복사했어요",
+  "chart.copyJson": "차트 JSON 복사",
+  "chart.donut": "도넛 차트",
+  "chart.groupedBar": "그룹 막대 차트",
+  "chart.inspect": "데이터 포인트에 마우스를 올리거나 클릭해 값을 확인해요",
+  "chart.legend": "차트 범례",
+  "chart.line": "선 차트",
+  "chart.pie": "원형 차트",
+  "chart.renderingDefault": "차트를 표시하는 중…",
+  "chart.renderingNamed": "{title}을(를) 표시하는 중…",
+  "chart.scatter": "산점도",
+  "chart.stackedBar": "누적 막대 차트",
+  "chart.streaming": "스트리밍 중…"
+}

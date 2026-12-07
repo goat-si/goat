@@ -31,40 +31,26 @@ async fn resolved_and_missing_attachment_paths_reach_opencode() {
         model: "test/model".into(),
         options: None,
     };
-    let spec = SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: ThreadId::from("opencode-attachments"),
-        engine: EngineConfig {
+    let spec = SessionSpec::new(
+        ThreadId::from("opencode-attachments"),
+        EngineConfig {
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("opencode"),
             model_selection: model.clone(),
             runtime_mode: RuntimeMode::FullAccess,
             cwd: std::env::temp_dir().to_string_lossy().into_owned(),
         },
-        resume: None,
-        mcp: McpEndpoint {
+        McpEndpoint {
             url: "http://127.0.0.1:1/mcp".into(),
             bearer_token: "synthetic-token".into(),
         },
-        host_generation: 1,
-        process_generation: 1,
-        instructions: None,
-        instance: None,
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
-    };
+    );
     let mut handle = factory.start(spec).await.expect("session starts");
     let mut model_b = model.clone();
     model_b.model = "test/model-b".into();
     handle
         .session
-        .set_config(&TurnSettings {
-            interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-            run_id: None,
-            model_selection: model_b.clone(),
-            runtime_mode: RuntimeMode::FullAccess,
-        })
+        .set_config(&TurnSettings::new(model_b.clone(), RuntimeMode::FullAccess))
         .await
         .expect("model-only update");
     let mut model_c = model.clone();
@@ -72,12 +58,7 @@ async fn resolved_and_missing_attachment_paths_reach_opencode() {
     assert!(matches!(
         handle
             .session
-            .set_config(&TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: model_c,
-                runtime_mode: RuntimeMode::ApprovalRequired
-            })
+            .set_config(&TurnSettings::new(model_c, RuntimeMode::ApprovalRequired))
             .await,
         Err(EngineError::Unsupported(_))
     ));
@@ -105,12 +86,7 @@ async fn resolved_and_missing_attachment_paths_reach_opencode() {
                     attachment("missing", "missing.txt"),
                 ],
             }],
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: model_b.clone(),
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(model_b.clone(), RuntimeMode::FullAccess),
         )
         .await;
     assert!(matches!(result, TurnStartResult::Accepted { .. }));
@@ -149,12 +125,7 @@ async fn resolved_and_missing_attachment_paths_reach_opencode() {
                 text: "hold-for-steer".into(),
                 attachments: vec![],
             }],
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: model_b,
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(model_b, RuntimeMode::FullAccess),
         )
         .await;
     let TurnStartResult::Accepted { turn_id } = next else {

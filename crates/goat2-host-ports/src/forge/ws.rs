@@ -14,9 +14,10 @@ use goat2_contracts::{
 use serde_json::Value;
 
 use super::PullRequestRef;
+use super::github_app::GithubAppError;
 use super::host::{
     ForgeHost, ForgeHostError, ForgePollCadence, GitRunActionError, GitStatusReadOptions,
-    PullRequestListInput, PullRequestSearchInput,
+    PullRequestListError, PullRequestListInput, PullRequestSearchInput,
 };
 use crate::api::{Reason, WsHost, command_error};
 use crate::worktree::fs_gate::{self, FsGateError};
@@ -94,7 +95,19 @@ pub fn map_forge_error(err: ForgeHostError) -> CommandError {
     }
 }
 
-fn map_list_error(err: super::ForgeError) -> CommandError {
+fn map_list_error(err: PullRequestListError) -> CommandError {
+    let err = match err {
+        PullRequestListError::ChosenAccount(message) => {
+            return CommandError {
+                code: AgentSurfaceErrorCode::Unauthenticated,
+                reason: "authentication_required".into(),
+                message,
+                retryable: false,
+                details: None,
+            };
+        }
+        PullRequestListError::Forge(error) => error,
+    };
     match err {
         super::ForgeError::PayloadTooLarge => CommandError {
             code: AgentSurfaceErrorCode::InvalidRequest,
@@ -479,6 +492,11 @@ pub enum ForgeReadRequest {
     ForgeProviders {
         cwd: Option<PathBuf>,
     },
+    /// GitHub App device sign-in (forge lane L2). Local host only.
+    GithubApp {
+        action: goat2_contracts::ForgeGithubAppAction,
+        host: Option<String>,
+    },
     PullRequestGet {
         cwd: PathBuf,
         pull_request: goat2_contracts::PullRequestRef,
@@ -517,6 +535,7 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
         ClientFrame::GitStatus { .. }
             | ClientFrame::VcsRefreshUpstream { .. }
             | ClientFrame::ForgeProviders { .. }
+            | ClientFrame::ForgeGithubApp { .. }
             | ClientFrame::PullRequestList { .. }
             | ClientFrame::PullRequestSearch { .. }
             | ClientFrame::PullRequestGet { .. }
@@ -524,7 +543,9 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
             | ClientFrame::PullRequestReviewerCandidates { .. }
             | ClientFrame::PullRequestLabelCandidates { .. }
             | ClientFrame::PullRequestCheckLog { .. }
+            | ClientFrame::PullRequestWorkflowRuns { .. }
             | ClientFrame::PullRequestTimeline { .. }
+            | ClientFrame::PullRequestViewedFiles { .. }
             | ClientFrame::PullRequestDiff { .. }
             | ClientFrame::PullRequestDiffFileContents { .. }
             | ClientFrame::PullRequestLinkedThreads { .. }
@@ -593,6 +614,17 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
             request: ForgeReadRequest::ForgeProviders {
                 cwd: cwd.map(|c| PathBuf::from(c.as_str())),
             },
+        }),
+        ClientFrame::ForgeGithubApp {
+            req_id,
+            client_request_id,
+            action,
+            host,
+        } => Ok(TakenRead {
+            req_id,
+            key: client_request_id,
+            args,
+            request: ForgeReadRequest::GithubApp { action, host },
         }),
         ClientFrame::PullRequestList {
             req_id,
@@ -798,7 +830,7 @@ pub async fn execute_read_scoped(
             let page = forge
                 .pull_request_search(input)
                 .await
-                .map_err(map_list_error)?;
+                .map_err(|error| map_list_error(error.into()))?;
             Ok(CommandValue {
                 pull_request_search: Some(Box::new(page)),
                 ..Default::default()
@@ -852,6 +884,27 @@ pub async fn execute_read_scoped(
             let providers = forge.forge_providers(cwd).await.map_err(map_forge_error)?;
             Ok(CommandValue {
                 forge_providers: Some(providers),
+                ..Default::default()
+            })
+        }
+        ForgeReadRequest::GithubApp { action, host } => {
+            let Some(app) = forge.github_app() else {
+                return Err(command_error(
+                    Reason::NotAvailable,
+                    "GitHub App sign-in is not available on this host",
+                ));
+            };
+            let status = app.handle(action, host.as_deref()).await.map_err(|error| {
+                let reason = match error {
+                    GithubAppError::InvalidRequest(_) => Reason::InvalidRequest,
+                    GithubAppError::NotConfigured(_) | GithubAppError::Unavailable(_) => {
+                        Reason::NotAvailable
+                    }
+                };
+                command_error(reason, error.to_string())
+            })?;
+            Ok(CommandValue {
+                forge_github_app: Some(Box::new(status)),
                 ..Default::default()
             })
         }

@@ -1,0 +1,23 @@
+{
+  "branchDelete.actionsAria": "Ações da branch {branch}",
+  "branchDelete.cancel": "Cancelar",
+  "branchDelete.commitShort": "Commit {sha}",
+  "branchDelete.deleteBranch": "Excluir branch",
+  "branchDelete.deleteBranchEllipsis": "Excluir branch…",
+  "branchDelete.deleteFailedTitle": "Não foi possível excluir a branch {branch}",
+  "branchDelete.deletedTitle": "Branch {branch} excluída",
+  "branchDelete.forceDelete": "Forçar exclusão",
+  "branchDelete.forceDeleteBranch": "Forçar a exclusão de {branch}",
+  "branchDelete.genericError": "Ocorreu um erro.",
+  "branchDelete.keepBranch": "Manter a branch {branch}",
+  "branchDelete.menuAria": "Ações para {branch}",
+  "branchDelete.recreatedAt": "Recriada em {sha}",
+  "branchDelete.restoreFailedTitle": "Não foi possível restaurar a branch {branch}",
+  "branchDelete.restoredTitle": "Branch {branch} restaurada",
+  "branchDelete.undo": "Desfazer",
+  "branchDelete.unmergedConfirmHeader": "{prompt} · Cancelar / Forçar exclusão",
+  "branchDelete.unmergedOne": "1 commit não mesclado",
+  "branchDelete.unmergedOther": "{count} commits não mesclados",
+  "branchDelete.unmergedUnknown": "Commits não mesclados",
+  "branchDelete.worktreeBadge": "worktree"
+}

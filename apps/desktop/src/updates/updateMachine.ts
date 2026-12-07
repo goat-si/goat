@@ -2,6 +2,12 @@
 import type { DesktopUpdateChannel } from "./updateChannels.ts";
 import type { DesktopUpdateReleaseNote } from "./releaseNotes.ts";
 import type { PendingUpdate } from "./UpdateStoragePort.ts";
+/** The last update the Windows installer refused, with its exit code and the folder its message names. */
+export interface DesktopInstallFailure {
+  readonly version: string;
+  readonly installerExitCode: number;
+  readonly folder: string | null;
+}
 export interface DesktopUpdateState {
   installPolicy: "restart-when-idle" | "install-on-quit" | "paused";
   pendingUpdate: PendingUpdate | null;
@@ -10,6 +16,7 @@ export interface DesktopUpdateState {
   appArch: string;
   runningUnderArm64Translation: boolean;
   notAppliedVersion?: string;
+  lastInstallFailure?: DesktopInstallFailure;
   installationNotice?: string;
   enabled: boolean;
   status: "disabled" | "idle" | "checking" | "up-to-date" | "available" | "downloading" | "downloaded" | "error";

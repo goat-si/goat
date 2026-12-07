@@ -1,0 +1,22 @@
+{
+  "modelChip.deferred.cancel": "キャンセル",
+  "modelChip.deferred.cancelAria": "{model} への切り替え予約をキャンセル",
+  "modelChip.deferred.notice": "次のターンから {model} に切り替えます",
+  "modelChip.deferred.switchNow": "今すぐ切り替え",
+  "modelChip.deferred.switchNowAria": "現在のターンを中断して、今すぐ {model} に切り替え",
+  "modelChip.effort.fast": "高速",
+  "modelChip.effort.fastMode": "高速モード",
+  "modelChip.effort.high": "高",
+  "modelChip.effort.low": "低",
+  "modelChip.effort.medium": "中",
+  "modelChip.effort.minimal": "最小",
+  "modelChip.effort.normal": "標準",
+  "modelChip.effort.pending": "モデルの変更を適用中…",
+  "modelChip.effort.reasoning": "推論の強度",
+  "modelChip.effort.serviceTier": "サービスティア",
+  "modelChip.effort.standard": "標準",
+  "modelChip.effort.ultrafast": "超高速",
+  "modelChip.effort.xhigh": "最高",
+  "modelChip.error.changeFailed": "モデルを変更できませんでした。",
+  "modelChip.remoteLocked": "このスレッドは {machine} で実行されています。モデルはそのマシンで変更してください。"
+}

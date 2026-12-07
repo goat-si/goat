@@ -21,10 +21,13 @@ use futures_util::future::{AbortHandle, Abortable, BoxFuture, FutureExt, Shared}
 use goat2_contracts::{PullRequestState, PullRequestSummary};
 use tokio::sync::watch;
 
+pub mod azure_credentials;
 pub mod checkout_info;
 pub mod cli_credentials;
 pub mod credentials;
 pub mod git_actions;
+pub mod gitea_credentials;
+pub mod github_app;
 pub mod helper;
 pub mod host;
 pub mod protocol;
@@ -86,8 +89,12 @@ pub struct PullRequestSearchRef {
 pub enum PrReadParams {
     CheckoutInfo,
     Timeline,
+    ViewedFiles,
     CheckLog {
         check_url: String,
+    },
+    WorkflowRuns {
+        run_id: Option<u64>,
     },
     Diff {
         cursor: Option<String>,
@@ -107,7 +114,9 @@ impl PrReadParams {
         match self {
             Self::CheckoutInfo => ForgeOperation::PullRequestCheckoutInfo,
             Self::Timeline => ForgeOperation::PullRequestTimeline,
+            Self::ViewedFiles => ForgeOperation::PullRequestViewedFiles,
             Self::CheckLog { .. } => ForgeOperation::PullRequestCheckLog,
+            Self::WorkflowRuns { .. } => ForgeOperation::PullRequestWorkflowRuns,
             Self::Diff { .. } => ForgeOperation::PullRequestDiff,
             Self::Contents { .. } => ForgeOperation::PullRequestDiffFileContents,
         }
@@ -284,7 +293,9 @@ pub enum ForgeRead {
     Providers(Vec<ForgeProviderStatus>),
     List(goat2_contracts::PullRequestListResult),
     Timeline(goat2_contracts::PullRequestActivity),
+    ViewedFiles(goat2_contracts::PullRequestViewedFiles),
     CheckLog(goat2_contracts::PullRequestCheckLog),
+    WorkflowRuns(goat2_contracts::PullRequestWorkflowRuns),
     Search(Box<goat2_contracts::PullRequestSearchResult>),
     Diff(goat2_contracts::PullRequestDiffResult),
     DiffFileContents(goat2_contracts::PullRequestDiffFileContentsResult),
@@ -304,7 +315,9 @@ pub enum ForgeOperation {
     PullRequestDetail,
     PullRequestActivity,
     PullRequestTimeline,
+    PullRequestViewedFiles,
     PullRequestCheckLog,
+    PullRequestWorkflowRuns,
     PullRequestDiff,
     PullRequestDiffFileContents,
     ProviderStatus,
@@ -662,8 +675,9 @@ impl ForgeService {
             return Err(ForgeError::Unavailable);
         }
         let operation = params.operation();
+        let fresh = matches!(params, PrReadParams::ViewedFiles);
         let lease = self.open_fresh(RequestKey::PrRead(request, params), SurfaceScope::Fake)?;
-        self.read_operation(lease.id, operation, false).await
+        self.read_operation(lease.id, operation, fresh).await
     }
     pub async fn read_pr_scoped(
         &self,
@@ -682,11 +696,12 @@ impl ForgeService {
             return Err(ForgeError::Unavailable);
         }
         let operation = params.operation();
+        let fresh = matches!(params, PrReadParams::ViewedFiles);
         let lease = self.open_fresh(
             RequestKey::PrRead(request, params),
             SurfaceScope::Credential { context, source },
         )?;
-        self.read_operation(lease.id, operation, false).await
+        self.read_operation(lease.id, operation, fresh).await
     }
     fn open_fresh(
         &self,
@@ -973,7 +988,12 @@ impl ForgeService {
                             (params, &read),
                             (PrReadParams::CheckoutInfo, ForgeRead::CheckoutInfo(_))
                                 | (PrReadParams::Timeline, ForgeRead::Timeline(_))
+                                | (PrReadParams::ViewedFiles, ForgeRead::ViewedFiles(_))
                                 | (PrReadParams::CheckLog { .. }, ForgeRead::CheckLog(_))
+                                | (
+                                    PrReadParams::WorkflowRuns { .. },
+                                    ForgeRead::WorkflowRuns(_)
+                                )
                                 | (PrReadParams::Diff { .. }, ForgeRead::Diff(_))
                                 | (
                                     PrReadParams::Contents { .. },
@@ -1007,7 +1027,9 @@ impl ForgeService {
                         | ForgeOperation::PullRequestSearch
                         | ForgeOperation::PullRequestCheckoutInfo
                         | ForgeOperation::PullRequestTimeline
+                        | ForgeOperation::PullRequestViewedFiles
                         | ForgeOperation::PullRequestCheckLog
+                        | ForgeOperation::PullRequestWorkflowRuns
                         | ForgeOperation::PullRequestDiff
                         | ForgeOperation::PullRequestDiffFileContents => {
                             Err(Box::new(ForgeError::Unavailable) as ForgeBackendError)
@@ -1088,7 +1110,12 @@ impl ForgeService {
                             (params, &result),
                             (PrReadParams::CheckoutInfo, ForgeRead::CheckoutInfo(_))
                                 | (PrReadParams::Timeline, ForgeRead::Timeline(_))
+                                | (PrReadParams::ViewedFiles, ForgeRead::ViewedFiles(_))
                                 | (PrReadParams::CheckLog { .. }, ForgeRead::CheckLog(_))
+                                | (
+                                    PrReadParams::WorkflowRuns { .. },
+                                    ForgeRead::WorkflowRuns(_)
+                                )
                                 | (PrReadParams::Diff { .. }, ForgeRead::Diff(_))
                                 | (
                                     PrReadParams::Contents { .. },
@@ -1169,7 +1196,8 @@ impl ForgeService {
                     ForgeRead::Providers(_) | ForgeRead::CheckoutInfo(_) => Duration::ZERO,
                     ForgeRead::Diff(_)
                     | ForgeRead::DiffFileContents(_)
-                    | ForgeRead::CheckLog(_) => Duration::ZERO,
+                    | ForgeRead::CheckLog(_)
+                    | ForgeRead::WorkflowRuns(_) => Duration::ZERO,
                     ForgeRead::Search(_) => SEARCH_TTL,
                     _ => DETAIL_TTL,
                 };

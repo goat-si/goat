@@ -1,0 +1,8 @@
+{
+  "terminal.loading": "端末をロード中…",
+  "terminal.opening": "ターミナルを開いています…",
+  "terminal.providerLinkFailed": "プロバイダーのリンクを開けませんでした。",
+  "terminal.providerLoadFailed": "サインイン端末をロードできませんでした。サインインをキャンセルして再試行します。",
+  "terminal.providerSignIn": "プロバイダーサインイン端末",
+  "terminal.waitingHost": "ホストを待っています…"
+}

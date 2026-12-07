@@ -1,0 +1,42 @@
+# Artifacts P1-B: MCP tools, prompt, provenance framing, capability
+
+## Goal
+Agents can create, update, read (paged, framed as untrusted), list, delete and promote durable
+artifacts through `artifact.*` MCP tools, with a thin resident prompt section, a lazy builtin skill,
+read-only parity across engines and an additive `artifacts/1` socket capability; all behind
+`GOAT2_ARTIFACTS_STORE` until P1-D wires a surface. Design: [artifacts-p1b.md](../artifacts-p1b.md).
+
+## Baseline & Audit Evidence
+- Baseline `0c6ebf3d8a` (origin/goat2, 2026-12-07): P1-A store landed (#4203 `288d99d98a`, #4212
+  `0c6ebf3d8a`); lane AT PR 1 #4199 `3e56b85162` landed the attachment path boundary.
+- Observed (code read): the P1-A store has no `list`, no `delete` and no origin column
+  (`crates/goat2-host-store/src/artifacts/mod.rs` at `0c6ebf3d8a`), so slice 1 adds them.
+- Observed: `registry_contract.rs` `engine_allowlists_match_live_mcp_catalog_parity` fails on any read
+  entry missing from Claude/Pi lists or any entry missing from Antigravity, so parity ships with the
+  catalog (slice 2), not later.
+- Reported (lane AT, 2026-12-07): `thread_root_candidates` -> `hold_roots` -> `agent_files::admit(raw,
+  &roots, Some(cap))` in `spawn_blocking`, bytes read from the admitted handle, is the boundary
+  `artifact.promote` reuses; AT's PR 2 does not change these functions.
+- GOAT 1 has no durable artifact store or `artifact.*` tools (P1-A design section 1), so the tools are new.
+
+## Decisions
+- Slices: 1 store (list/delete/origin, schema 2), 2 tools + parity, 3 prompt + skill, 4 socket (lane, 2026-12-07).
+- Delete is permanent and frees unshared blobs; held versions block it (lane; holds arrive in P2).
+- Origin persists in a schema-2 column; a local create keeps the P1-A request hash (lane).
+- Writes use router `idempotency: key` with a required `clientRequestId` plus the store ledger (lane).
+- Read framing uses a fresh per-read nonce in begin/end markers (lane).
+
+## Active Branches/SHAs
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `goat2_artifacts_p1b_mcp` | ART-B | slice 1 store | open (2026-12-07) |
+
+## Verification Proofs
+- slice 1: `cargo test -p goat2-host-store --lib artifacts` -> 46 passed (5 new) on the slice-1 tree.
+- slice 1: `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated` -> 6 passed.
+
+NOT RUN: macOS and Windows runs (post-merge), 50-run load proof (no new concurrency or crash path in
+slice 1: delete uses the existing writer transaction and GC).
+
+## Open Gaps
+1. Slices 2-4.
