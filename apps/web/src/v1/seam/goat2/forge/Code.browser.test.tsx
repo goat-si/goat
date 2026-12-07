@@ -50,6 +50,14 @@ it("does not read viewed files when the provider does not offer host state", asy
   await expect.element(page.getByText("first")).toBeVisible();
   expect(getPullRequestViewedFiles).not.toHaveBeenCalled();
 });
+it("hides viewed state on an older host without the method", async () => {
+  const permissions = { capabilities: { diff: true, comment: false, actions: [], mergeMethods: [], search: false, viewedFiles: "host" as const, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: [], comment: false, resolve: false, verdicts: [], requestReviewers: false } };
+  const getPullRequestViewedFiles = vi.fn(async () => { throw new Error("not supported"); });
+  mount({ ...createTestForgePort({ enabled: true }), supportsPrMethod: (method) => method === "pull_request_capabilities", getPrCapabilities: async () => permissions, supportsPullRequestDiff: () => true, getPullRequestDiff: async () => ({ patch: patch("src/a.ts", "first"), truncated: false, nextCursor: null, revision }), getPullRequestViewedFiles } as ReturnType<typeof createTestForgePort>);
+  await expect.element(page.getByText("first")).toBeVisible();
+  await expect.poll(() => getPullRequestViewedFiles.mock.calls.length).toBe(0);
+  expect(document.body.textContent).not.toContain("Could not load viewed states");
+});
 it("renders paged PR diffs and switches to a commit", async () => {
   const getPullRequestTimeline = vi.fn(async () => ({ comments: [], commentCount: 0, commentsTruncated: false, reviewThreads: [], commits: [{ oid: "abc12345", messageHeadline: "One commit", committedDate: "2026-01-01T00:00:00Z" }] }));
   const getPullRequestDiff = vi.fn(async (input: { cursor?: string; commit?: string }) => input.commit ? { patch: patch("src/commit.ts", "commit change"), truncated: false, nextCursor: null, revision } : input.cursor ? { patch: patch("src/b.ts", "second change"), truncated: false, nextCursor: null, revision } : { patch: patch("src/a.ts", "first change"), truncated: false, nextCursor: "page2", revision });

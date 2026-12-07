@@ -98,6 +98,15 @@ test("activity tails preserve truncation and reject repeated or incomplete pages
   assert.equal(await completeReviewThreadTails(truncated, async () => { throw Error("must not read"); }), truncated);
 });
 const credential = (value: string, account = "account"): CredentialSnapshot => ({ provider: "github", origin: "https://github.com", account, sourceFingerprint: "stable-fingerprint", value });
+test("viewed read rejects missing connections and missing continuation cursors", async () => {
+  for (const repository of [null, { pullRequest: null }, { pullRequest: { files: null } }, { pullRequest: { files: { pageInfo: { hasNextPage: true, endCursor: null }, nodes: [] } } }, { pullRequest: { files: { pageInfo: { hasNextPage: true, endCursor: "  " }, nodes: [] } } }]) {
+    const h = harness(() => ({ body: { data: { repository } } }));
+    try {
+      const adapter = await makeGitHubAdapter(h.runtime);
+      await assert.rejects(adapter.getPullRequestViewedFiles!(key, credential("fixture-token"), signal()));
+    } finally { await h.runtime.dispose(); }
+  }
+});
 test("GitHub viewed read pages with the admitted credential and reports the bounded tail", async () => {
   let page = 0;
   const h = harness((request) => {

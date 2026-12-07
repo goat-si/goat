@@ -29,6 +29,11 @@ import { failedCheckRunIds, rerunFailedChecks } from "./github-rerun.ts";
 import type { ProviderRuntime } from "./runtime.ts";
 import type { ProviderChangeRequestActivity } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
 import type { PullRequestThreadCommentsResult } from "../../../web/src/v1/packages/contracts/src/pullRequest.ts";
+import { GraphQLClient, GraphQLGroup } from "effect/graphql";
+import * as GitHubGraphQlClient from "../../v1/packages/source-control-github/src/server/gitHubGraphQlClient.ts";
+import { PullRequestFilesViewed } from "../../v1/packages/source-control-github/src/server/pullRequestReads.graphql.ts";
+import { toFileViewedState } from "../../v1/packages/source-control-github/src/server/gitHubFileViewedState.ts";
+import { FILES_VIEWED_MAX_PAGES } from "../../v1/packages/source-control-github/src/server/gitHubPullRequestLimits.ts";
 
 export function parseCheckRunPage(body: string): PullRequestActivity["checkRuns"] {
   let data: unknown;
@@ -144,6 +149,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
     quota: GitHubQuota.GitHubQuota,
     raw: GitHubPullRequestApi.GitHubPullRequestApi,
     rest: GitHubRest.GitHubRest,
+    viewed: GraphQLClient.make(GraphQLGroup.make(PullRequestFilesViewed).middleware(GitHubGraphQlClient.GitHubGraphQlAuth)).pipe(Effect.provide(GitHubGraphQlClient.layer)),
   }), services));
   const pr = instance.pullRequests;
   if (!pr || !pr.getChangeRequestSummary) throw new ForgeError("unavailable");
@@ -270,8 +276,25 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
     },
     kind: "github",
     async getPullRequestViewedFiles(key, credential, signal) {
-      if (!pr.getFilesViewed) throw new ForgeError("unavailable");
-      return read(pr.getFilesViewed(key), key, credential, signal);
+      const [owner, name, ...extra] = key.repository.split("/");
+      if (!owner || !name || extra.length) throw new ForgeError("bad_request");
+      const files: Array<{ path: string; state: "viewed" | "unviewed" | "dismissed" }> = [];
+      const cursors = new Set<string>();
+      let after: string | undefined;
+      for (let page = 0; page < FILES_VIEWED_MAX_PAGES; page++) {
+        const result = await read(instance.viewed.PullRequestFilesViewed({ owner, name, number: key.number, ...(after ? { after } : {}) }).pipe(GitHubGraphQlClient.call({ host: key.host, operation: "getPullRequestFilesViewed" })), key, credential, signal);
+        const connection = result.repository?.pullRequest?.files;
+        if (!connection || !connection.pageInfo || !connection.nodes) throw new ForgeError("transport");
+        for (const node of connection.nodes) {
+          if (!node || !node.path) throw new ForgeError("transport");
+          files.push({ path: node.path, state: toFileViewedState(node.viewerViewedState) });
+        }
+        if (!connection.pageInfo.hasNextPage) return { files, truncated: false };
+        const cursor = connection.pageInfo.endCursor;
+        if (!cursor || !cursor.trim() || cursors.has(cursor)) throw new ForgeError("transport");
+        cursors.add(cursor); after = cursor;
+      }
+      return { files, truncated: true };
     },
     getCheckoutInfo: reads.checkout,
       getPullRequestTimeline: reads.timeline as NonNullable<ProviderAdapter["getPullRequestTimeline"]>,
