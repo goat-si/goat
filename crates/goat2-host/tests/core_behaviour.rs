@@ -4321,6 +4321,7 @@ fn install_state(phase: &str) -> goat2_contracts::ProviderInstallState {
 
 fn auth_start(key: &str) -> ClientFrame {
     ClientFrame::ProviderAuthStart {
+        machine: None,
         req_id: "r".into(),
         client_request_id: key.into(),
         instance_id: "codex".into(),
@@ -4716,6 +4717,7 @@ async fn cancelling_an_older_flow_keeps_the_running_one() {
     t.host.command(auth_start("old-flow-1")).await.unwrap();
     t.host
         .command(ClientFrame::ProviderAuthCancel {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "old-flow-2".into(),
             instance_id: "codex".into(),
@@ -7063,6 +7065,7 @@ async fn an_in_turn_request_for_a_turn_that_is_not_running_is_declined() {
 
 fn auth_respond_frame(key: &str, flow: &str, secret: &str) -> ClientFrame {
     ClientFrame::ProviderAuthRespond {
+        machine: None,
         req_id: "r".into(),
         client_request_id: key.into(),
         instance_id: "codex".into(),
@@ -7203,6 +7206,7 @@ async fn a_finished_sign_in_or_install_never_shows_running_again() {
     let cancelled = t
         .host
         .command(ClientFrame::ProviderAuthCancel {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "term-2".into(),
             instance_id: "codex".into(),

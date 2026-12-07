@@ -11,6 +11,7 @@ import { SEPARATE_ACCOUNT_DRIVERS, routedVia, headerLine, maskEmail, nextInstanc
 import { Button, Chevron, DotMark, ErrorLine, FAINT, INK, LinkButton, Logo, MUTED, Plus, Row, Section, Toggle, text } from "./ui.tsx";
 import { CodeModeSection } from "./CodeModeSection.tsx";
 import { GrokAuthSection } from "./GrokAuthSection.tsx";
+import { useSignInAfterInstall } from "./signInAfterInstall.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { getWebLocale, useWebLocale, useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 import { safeHttpUrl } from "../lib/safeHttpUrl.ts";
@@ -78,7 +79,8 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
     onKeptOff(instanceId, false);
     onSelect(instanceId);
   });
-  const install = () => act.run("install", () => call("providerInstall.start", { instanceId: e.instanceId }));
+  const { signInAfterInstall, markStarted } = useSignInAfterInstall(e);
+  const install = () => act.run("install", async () => { markStarted(); await call("providerInstall.start", { instanceId: e.instanceId }); });
   const cancelInstall = () => act.run("install-cancel", () => call("providerInstall.cancel", { instanceId: e.instanceId, operationId: e.install?.operationId ?? "" }));
 
   return (
@@ -118,7 +120,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       {state.need === "repair" && !state.busy ? <RepairCard e={e} onReinstall={e.setup?.canInstall ? install : null} busy={act.busy === "install"} /> : null}
       {state.need === "install" && !state.busy && e.enabled ? <InstallCard e={e} onInstall={e.setup?.canInstall ? install : null} busy={act.busy === "install"} /> : null}
       {e.install && (INSTALLING.has(e.install.phase) || e.install.phase === "failed") ? <InstallProgress e={e} onCancel={cancelInstall} onRetry={install} /> : null}
-      <AccountSection e={e} onAddAccount={e.driver === "acpRegistry" ? null : addAccount} />
+      <AccountSection e={e} onAddAccount={e.driver === "acpRegistry" ? null : addAccount} autoSignIn={signInAfterInstall} />
       <GrokAuthSection e={e} />
       <UsageSection e={e} now={now} />
       <ModelsSection key={e.instanceId} e={e} />
@@ -230,7 +232,7 @@ function InstallProgress({ e, onCancel, onRetry }: { e: ServerProviderEntry; onC
   );
 }
 
-function AccountSection({ e, onAddAccount }: { e: ServerProviderEntry; onAddAccount: (() => void) | null }) {
+function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProviderEntry; onAddAccount: (() => void) | null; autoSignIn?: number }) {
   const tr = useWebT();
   const call = useProviderCall();
   const act = useAction();
@@ -263,6 +265,7 @@ function AccountSection({ e, onAddAccount }: { e: ServerProviderEntry; onAddAcco
     // A step that asks for consent opens nothing until the person chooses Allow.
     if (!needsConsent(r)) openOnce(r?.flowId ?? null, r?.authorizationUrl);
   });
+  useEffect(() => { if (autoSignIn > 0) void start(); }, [autoSignIn]); // eslint-disable-line react-hooks/exhaustive-deps -- start sign-in once per finished install this window started
   useEffect(() => {
     if (flow?.flowId && started.current.has(flow.flowId) && flow.phase === "waiting" && !needsConsent(flow)) openOnce(flow.flowId, flow.authorizationUrl);
   }, [flow?.flowId, flow?.phase, flow?.authorizationUrl, flow?.interaction]); // eslint-disable-line react-hooks/exhaustive-deps -- open authorization URL once on flow state transitions without depending on openOnce identity
@@ -930,13 +933,18 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
                     {act.busy === "reinstall" ? tr("providers.action.reinstalling") : tr("providers.action.reinstall")}
                   </Button>
                 ) : null}
-                <DisabledLifecycleButton method="server.updateProvider">{tr("providers.details.updateCli")}</DisabledLifecycleButton>
+                {/* An install with the vendor's installer always takes the latest release, so it is also the update. */}
+                {canReinstall ? (
+                  <Button actionId="update-cli" disabled={act.busy !== null} onClick={() => void act.run("update", () => call("providerInstall.start", { instanceId: e.instanceId }))}>
+                    {act.busy === "update" ? tr("providers.action.installing") : tr("providers.details.updateCli")}
+                  </Button>
+                ) : <DisabledLifecycleButton method="server.updateProvider">{tr("providers.details.updateCli")}</DisabledLifecycleButton>}
               </>
             ) : undefined}
           >
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               <span>{e.probe.version ?? tr("providers.details.unknown")}</span>
-              {e.probe.installed ? <span style={text(12, FAINT)}>{updateCapability.reason}</span> : null}
+              {e.probe.installed && e.setup?.canInstall !== true ? <span style={text(12, FAINT)}>{updateCapability.reason}</span> : null}
             </div>
           </Row>
           {isAcp && e.probe.installed ? (

@@ -137,6 +137,12 @@ pub const MESH_CAP_UI_REMOTE_SETTINGS: &str = "ui_remote_settings/1";
 /// machine (`provider_install_start`, `provider_install_cancel`, `provider_auth_logout` in
 /// `PeerRpcBody::UiSettings`, same `ManageSettings` gate). Progress rides the providers feed.
 pub const MESH_CAP_UI_REMOTE_PROVIDER_SETUP: &str = "ui_remote_settings.provider_setup/1";
+/// Peer runs a person's provider steps from another machine on itself (`PeerRpcBody::UiProviderFlow`:
+/// install, update and repair, sign-in, change account, sign-out, the ACP registry) with its own
+/// CLI, credential store and install folder, under the same trust as starting a thread there
+/// ([PeerCapability::ControlThreads]). Older peers refuse the body (`deny_unknown_fields`), so a
+/// host sends it only to a peer that advertises this and answers `remote_outdated` otherwise.
+pub const MESH_CAP_UI_REMOTE_PROVIDER_FLOWS: &str = "ui_remote_panels.provider_flows/1";
 /// Peer takes a person's attachments for its own threads (`ui_attachment_offer` and
 /// `ui_attachment_chunk` on `/mesh/rpc`), then a `send_input` naming them through
 /// [MESH_CAP_UI_THREAD_CONTROL].
@@ -177,7 +183,7 @@ pub const MESH_CAP_REMOTE_REPORT_ATTACHMENTS: &str = "remote_dispatch.report_att
 /// caller may read, from a pinned handle) and `ArtifactPutBegin` / `ArtifactPutChunk` (a file into
 /// a thread's `artifacts/` folder).
 pub const MESH_CAP_REMOTE_ARTIFACTS: &str = "remote_dispatch.artifacts/1";
-pub const MESH_CAPABILITIES: [&str; 54 + cfg!(unix) as usize] = [
+pub const MESH_CAPABILITIES: [&str; 55 + cfg!(unix) as usize] = [
     "cards",
     "host_status",
     "usage",
@@ -229,6 +235,7 @@ pub const MESH_CAPABILITIES: [&str; 54 + cfg!(unix) as usize] = [
     MESH_CAP_UI_REMOTE_VCS_STATUS,
     MESH_CAP_UI_REMOTE_SETTINGS,
     MESH_CAP_UI_REMOTE_PROVIDER_SETUP,
+    MESH_CAP_UI_REMOTE_PROVIDER_FLOWS,
     MESH_CAP_UI_ATTACHMENTS,
     MESH_CAP_OPENCODEX_CHILD_SYNC,
     MESH_CAP_FLEET_UPDATE_REPORT,

@@ -396,7 +396,10 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         | PeerRpcBody::UiAssetOpen { .. }
         | PeerRpcBody::UiAssetRead { .. }
         // A person's Add project on this machine (lane RP): the same trust as starting a thread here.
-        | PeerRpcBody::UiProjects { .. } => PeerCapability::ControlThreads,
+        | PeerRpcBody::UiProjects { .. }
+        // A provider install or sign-in on this machine for a person on another one: the same
+        // trust as starting a thread here.
+        | PeerRpcBody::UiProviderFlow { .. } => PeerCapability::ControlThreads,
         // Machine-scoped settings and provider configuration: owner-trusted full peers only.
         PeerRpcBody::UiSettings { .. } | PeerRpcBody::UiPatchProviderInstance { .. } => {
             PeerCapability::ManageSettings

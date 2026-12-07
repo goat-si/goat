@@ -236,6 +236,7 @@ fn refresh(instance: Option<&str>) -> ClientFrame {
 
 fn search(query: &str) -> ClientFrame {
     ClientFrame::SearchAcpRegistry {
+        machine: None,
         req_id: "r".into(),
         client_request_id: key(),
         query: query.into(),
@@ -245,6 +246,7 @@ fn search(query: &str) -> ClientFrame {
 
 fn prepare(agent_id: &str) -> ClientFrame {
     ClientFrame::PrepareAcpRegistryAgent {
+        machine: None,
         req_id: "r".into(),
         client_request_id: key(),
         agent_id: agent_id.into(),
@@ -269,6 +271,7 @@ fn add_agent(agent_id: &str) -> ClientFrame {
 
 fn accept(instance: &str, elicitation_id: &str) -> ClientFrame {
     ClientFrame::AcceptAcpRegistryUrlAuth {
+        machine: None,
         req_id: "r".into(),
         client_request_id: key(),
         instance_id: instance.into(),
@@ -719,6 +722,7 @@ fn sign_in_scenario(dir: &Path) -> Vec<(&'static str, String)> {
 
 fn auth_start(instance: &str, method: &str) -> ClientFrame {
     ClientFrame::ProviderAuthStart {
+        machine: None,
         req_id: "r".into(),
         client_request_id: key(),
         instance_id: instance.into(),
@@ -728,6 +732,7 @@ fn auth_start(instance: &str, method: &str) -> ClientFrame {
 
 fn auth_cancel(instance: &str, flow_id: &str) -> ClientFrame {
     ClientFrame::ProviderAuthCancel {
+        machine: None,
         req_id: "r".into(),
         client_request_id: key(),
         instance_id: instance.into(),
@@ -737,6 +742,7 @@ fn auth_cancel(instance: &str, flow_id: &str) -> ClientFrame {
 
 fn auth_respond(instance: &str, flow_id: &str, interaction_id: &str, value: &str) -> ClientFrame {
     ClientFrame::ProviderAuthRespond {
+        machine: None,
         req_id: "r".into(),
         client_request_id: key(),
         instance_id: instance.into(),

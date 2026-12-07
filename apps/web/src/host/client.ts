@@ -1,6 +1,6 @@
 import { HostCapabilityFeed, type HostCapabilityField } from "./computerUsePermissions.ts";
 import { publishCardRevision } from "./cardRevisions.ts";
-import { RemoteSettingsFeedRegistry, remoteSettingsOutdatedError, type RemoteSettingsFeedState } from "./remoteSettingsFeeds.ts";
+import { RemoteSettingsFeedRegistry, remoteProviderFlowsOutdatedError, remoteSettingsOutdatedError, type RemoteSettingsFeedState } from "./remoteSettingsFeeds.ts";
 import { HostStatusFeed, type HostStatus } from "./hostStatus.ts";
 import { findThreadCard, threadKey, threadKeyParts } from "./threadIdentity.ts";
 import { effectiveThreadCwd, isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON } from "./threadCwd.ts";
@@ -552,12 +552,24 @@ export class HostClient {
     "provider_install_cancel",
     "provider_auth_logout",
   ]);
+  /** Provider sign-in and ACP registry steps the host runs on another machine when its host_status
+   * says remoteProviderFlows; the owning machine runs them with its own CLI and credential store. */
+  static readonly REMOTE_PROVIDER_FLOW_COMMAND_TYPES: ReadonlySet<string> = new Set<string>([
+    "provider_auth_start",
+    "provider_auth_respond",
+    "provider_auth_cancel",
+    "accept_acp_registry_url_auth",
+    "search_acp_registry",
+    "prepare_acp_registry_agent",
+  ]);
   private remotePanels = false;
   private remotePanelsSupported: boolean | null = null;
   private vcsLiveStatusSupported: boolean | null = null;
   private remoteSettings = false;
   private remoteSettingsSupported: boolean | null = null;
   private remoteProviderSetup = false;
+  /** host_status.remoteProviderFlows: this host runs provider steps on another machine; null until a status. */
+  private remoteProviderFlowsSupported: boolean | null = null;
   private remoteThreadContextSupported: boolean | null = null;
   /** S5c-C1b host_status.botModelPolicy: one-reply overrides, approved fallbacks, actualExecution; null before a status. */
   private botModelPolicySupported: boolean | null = null;
@@ -727,7 +739,7 @@ export class HostClient {
       this.set({ outbox: this.outbox.list() });
     });
     this.hostStatusFeed.watch((status, event) => {
-      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteSettings?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; checkpointRevertMarkers?: boolean; remotePreview?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; remoteSideChatFork?: boolean; remoteMoreThreadCommands?: boolean; softDeleteReceipts?: boolean; vcsLiveStatus?: boolean; decisionFreeText?: boolean }) | null;
+      const typed = status as (HostStatus & { workspaceFilesThreadScope?: boolean; remotePanels?: boolean; remoteSettings?: boolean; remoteProviderFlows?: boolean; remoteMarkRead?: boolean; remoteThreadCommands?: boolean; remoteSecretAnswers?: boolean; remoteAssets?: boolean; remoteSkills?: boolean; checkpointRevertMarkers?: boolean; remotePreview?: boolean; remoteThreadContext?: boolean; remoteDeleteArchive?: boolean; remoteSideChatFork?: boolean; remoteMoreThreadCommands?: boolean; softDeleteReceipts?: boolean; vcsLiveStatus?: boolean; decisionFreeText?: boolean }) | null;
       this.workspaceFilesThreadScope = typed?.workspaceFilesThreadScope === true;
       this.vcsLiveStatusSupported =
         event === "status"
@@ -758,6 +770,12 @@ export class HostClient {
       if (this.remoteSettingsSupported !== prevRemoteSettingsSupported && this.snapshot.connection === "open") {
         this.remoteSettingsFeeds.onCapabilityChanged();
       }
+      this.remoteProviderFlowsSupported =
+        event === "status"
+          ? typed?.remoteProviderFlows === true
+          : event === "error"
+            ? false
+            : null;
       this.remoteMarkReadSupported =
         event === "status" ? typed?.remoteMarkRead === true : null;
       this.remoteThreadCommandsSupported =
@@ -2124,11 +2142,20 @@ export class HostClient {
       const target = (body as { machine?: MachineRef }).machine;
       return target && !this.remoteProviderSetup ? remoteSettingsOutdatedError(target) : null;
     }
-    if (this.remoteSettings) return null;
     const machine = (body as { machine?: MachineRef }).machine;
+    if (machine && HostClient.REMOTE_PROVIDER_FLOW_COMMAND_TYPES.has(body.type) && this.remoteProviderFlowsSupported !== true) {
+      return remoteProviderFlowsOutdatedError(machine);
+    }
+    if (this.remoteSettings) return null;
     if (!machine) return null;
     if (!HostClient.REMOTE_SETTINGS_COMMAND_TYPES.has(body.type)) return null;
     return remoteSettingsOutdatedError(machine);
+  }
+
+  /** This host runs provider sign-in and ACP registry steps on another machine (host_status
+   * remoteProviderFlows); null until a status arrives. */
+  remoteProviderFlowsCapability(): boolean | null {
+    return this.remoteProviderFlowsSupported;
   }
 
   /**

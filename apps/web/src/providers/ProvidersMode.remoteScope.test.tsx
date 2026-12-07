@@ -26,6 +26,7 @@ import { ProvidersContent } from "./ProvidersMode.tsx";
 const MAC_A: MachineRef = { nodeId: "node-mac-a", name: "Mac A" };
 const MAC_B: MachineRef = { nodeId: "node-mac-b", name: "Mac B" };
 const MAC_OFFLINE: MachineRef = { nodeId: "node-mac-off", name: "Mac Offline" };
+const DEVICE_URL = "https://auth.example.invalid/device";
 
 const FLEET_THREE_MACHINES: FleetSnapshot = {
   machines: [
@@ -64,6 +65,7 @@ class MultiMachineProviderTransport implements Transport {
   private localProviders: ServerProviderEntry[];
   private remoteProviders: ServerProviderEntry[];
   private remoteSettings: boolean;
+  private remoteProviderFlows: boolean;
   private fleet: FleetSnapshot;
   private localProvidersSubId: string | null = null;
   private remoteProvidersSubId: string | null = null;
@@ -73,11 +75,13 @@ class MultiMachineProviderTransport implements Transport {
     localProviders: ServerProviderEntry[];
     remoteProviders: ServerProviderEntry[];
     remoteSettings: boolean;
+    remoteProviderFlows?: boolean;
     fleet: FleetSnapshot;
   }) {
     this.localProviders = opts.localProviders;
     this.remoteProviders = opts.remoteProviders;
     this.remoteSettings = opts.remoteSettings;
+    this.remoteProviderFlows = opts.remoteProviderFlows ?? false;
     this.fleet = opts.fleet;
   }
 
@@ -92,6 +96,7 @@ class MultiMachineProviderTransport implements Transport {
           disk: { level: "ok", availableBytes: 100_000_000_000, totalBytes: 500_000_000_000 },
           admission: { running: 0, waiting: 0, maxRuns: null },
           remoteSettings: this.remoteSettings,
+          ...(this.remoteProviderFlows ? { remoteProviderFlows: true, remoteProviderSetup: true } : {}),
         } as unknown as HostFrame),
       );
       return;
@@ -160,6 +165,37 @@ class MultiMachineProviderTransport implements Transport {
         this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: {} });
       });
     }
+    if (frame.type === "provider_auth_start" && frame.machine?.nodeId === MAC_B.nodeId) {
+      // Mac B runs the sign-in; its provider feed shows the device code to the person at home.
+      const authState = {
+        instanceId: frame.instanceId, phase: "waiting", flowId: "flow-b-1", authorizationUrl: DEVICE_URL,
+        expiresAt: null, message: null,
+        interaction: { type: "deviceCode", id: "device-1", url: DEVICE_URL, userCode: "WXYZ-1234" },
+      } as const;
+      this.updateRemote(frame.instanceId, (entry) => ({ ...entry, authFlow: authState as unknown as NonNullable<ServerProviderEntry["authFlow"]> }));
+      queueMicrotask(() => this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { authState } } as unknown as HostFrame));
+      return;
+    }
+    if (frame.type === "provider_install_start" && frame.machine?.nodeId === MAC_B.nodeId) {
+      // Mac B installs the provider, then reports it installed and not signed in yet.
+      const installState = {
+        driver: "codex", operationId: "op-b-1", phase: "succeeded", downloadedBytes: 0, totalBytes: null,
+        version: "0.169.0", installedVersion: "0.169.0", canRemove: false, message: null,
+      } as const;
+      this.updateRemote(frame.instanceId, (entry) => ({
+        ...entry,
+        install: installState as unknown as NonNullable<ServerProviderEntry["install"]>,
+        probe: { ...entry.probe, installed: true, status: "warning", version: "0.169.0", auth: { status: "unauthenticated" } },
+      }));
+      queueMicrotask(() => this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { installState } } as unknown as HostFrame));
+    }
+  }
+
+  private updateRemote(instanceId: string, change: (entry: ServerProviderEntry) => ServerProviderEntry): void {
+    this.remoteProviders = this.remoteProviders.map((entry) => (entry.instanceId === instanceId ? change(entry) : entry));
+    const subId = this.remoteProvidersSubId;
+    const providers = this.remoteProviders;
+    queueMicrotask(() => { if (subId) this.emit({ type: "providers", subId, providers }); });
   }
 
   pushFleet(next: FleetSnapshot): void {
@@ -224,15 +260,18 @@ function makeProviders(suffix: string): ServerProviderEntry[] {
 
 function mountProviders(opts: {
   remoteSettings: boolean;
+  remoteProviderFlows?: boolean;
+  remoteProviders?: ServerProviderEntry[];
   fleet?: FleetSnapshot;
   initialScopeMachine?: string;
 }) {
   const localProviders = makeProviders("Local A");
-  const remoteProviders = makeProviders("Remote B");
+  const remoteProviders = opts.remoteProviders ?? makeProviders("Remote B");
   const transport = new MultiMachineProviderTransport({
     localProviders,
     remoteProviders,
     remoteSettings: opts.remoteSettings,
+    remoteProviderFlows: opts.remoteProviderFlows ?? false,
     fleet: opts.fleet ?? FLEET_THREE_MACHINES,
   });
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
@@ -397,5 +436,76 @@ describe("Settings > Providers machine scope", () => {
     await waitForUi(() => {
       expect(container.textContent).toContain("This environment is no longer available.");
     });
+  });
+});
+
+/** Mac B's providers as Mac A's window sees them: the first one signed out (or not installed), able to sign in and install. */
+function remoteSignedOut(installed: boolean): ServerProviderEntry[] {
+  return makeProviders("Remote B").map((entry, index) => index === 0 ? {
+    ...entry,
+    setup: { canAuthenticate: true, canInstall: true },
+    probe: installed
+      ? { ...entry.probe, status: "warning", auth: { status: "unauthenticated" } }
+      : { ...entry.probe, installed: false, status: "error", version: null, auth: { status: "unknown" } },
+  } as ServerProviderEntry : entry);
+}
+
+describe("Settings > Providers on another machine: sign-in and install run there", () => {
+  it("signs in to Mac B's provider from this window: the step goes to Mac B and its device code and link show here", async () => {
+    const opened: string[] = [];
+    vi.spyOn(window, "open").mockImplementation(((url?: string | URL) => { opened.push(String(url)); return null; }) as typeof window.open);
+    const { container, transport } = mountProviders({
+      remoteSettings: true, remoteProviderFlows: true, remoteProviders: remoteSignedOut(true), initialScopeMachine: MAC_B.nodeId,
+    });
+    const signIn = await waitForUi(() => {
+      expect(container.textContent).toContain("Remote B");
+      const button = [...container.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Sign in");
+      expect(button).toBeTruthy();
+      return button!;
+    });
+    act(() => { signIn.click(); });
+    await waitForUi(() => {
+      const starts = transport.sent.filter((frame) => frame.type === "provider_auth_start");
+      expect(starts).toHaveLength(1);
+      expect(starts[0]).toMatchObject({ type: "provider_auth_start", machine: MAC_B });
+      expect(container.textContent).toContain("WXYZ-1234");
+    });
+    expect(container.textContent).not.toContain("Open GOAT on");
+    expect(opened).toContain(DEVICE_URL);
+  });
+
+  it("installs a provider missing on Mac B from this window, then goes straight on to sign in there", async () => {
+    vi.spyOn(window, "open").mockImplementation((() => null) as typeof window.open);
+    const { container, transport } = mountProviders({
+      remoteSettings: true, remoteProviderFlows: true, remoteProviders: remoteSignedOut(false), initialScopeMachine: MAC_B.nodeId,
+    });
+    const install = await waitForUi(() => {
+      const button = [...container.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Install");
+      expect(button).toBeTruthy();
+      return button!;
+    });
+    act(() => { install.click(); });
+    await waitForUi(() => {
+      expect(transport.sent.find((frame) => frame.type === "provider_install_start")).toMatchObject({ machine: MAC_B });
+      expect(transport.sent.find((frame) => frame.type === "provider_auth_start")).toMatchObject({ machine: MAC_B });
+      expect(container.textContent).toContain("WXYZ-1234");
+    });
+    expect(container.textContent).not.toContain("Open GOAT on");
+  });
+
+  it("says this machine needs an update when its host cannot run provider steps on another machine", async () => {
+    const { container, transport } = mountProviders({
+      remoteSettings: true, remoteProviderFlows: false, remoteProviders: remoteSignedOut(true), initialScopeMachine: MAC_B.nodeId,
+    });
+    const signIn = await waitForUi(() => {
+      const button = [...container.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Sign in");
+      expect(button).toBeTruthy();
+      return button!;
+    });
+    act(() => { signIn.click(); });
+    await waitForUi(() => {
+      expect(container.textContent).toContain("Update GOAT 2 on this machine to install or sign in to providers on Mac B from here.");
+    });
+    expect(transport.sent.some((frame) => frame.type === "provider_auth_start")).toBe(false);
   });
 });

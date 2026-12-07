@@ -22,7 +22,9 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
-use goat2_host_peer::remote_settings::settings_machine;
+use goat2_host_peer::remote_settings::{
+    is_provider_flow_frame, provider_flow_machine, settings_machine,
+};
 
 use crate::api::{Reason, command_error};
 use crate::mcp::remote_dispatch::PeerDialer;
@@ -187,7 +189,7 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::ProviderInstallStart { .. }
             | ClientFrame::ProviderInstallCancel { .. }
             | ClientFrame::ProviderAuthLogout { .. }
-    )
+    ) || is_provider_flow_frame(frame)
 }
 
 /// Intercepts remote-addressed settings and provider frames on the UI socket.
@@ -204,7 +206,10 @@ pub(in crate::ws) fn handle_ui_frame(
         conn.unsubscribe(sub_id);
         return Some(frame);
     }
-    let Some(machine) = settings_machine(&frame).cloned() else {
+    let Some(machine) = settings_machine(&frame)
+        .or_else(|| provider_flow_machine(&frame))
+        .cloned()
+    else {
         clear_reused_local_sub(conn, &frame);
         return Some(frame);
     };
@@ -320,9 +325,17 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::SetProviderInstance { req_id, .. }
                 | ClientFrame::DeleteProviderInstance { req_id, .. }
                 | ClientFrame::RefreshProviders { req_id, .. }
+                // Provider steps (install, sign-in, sign-out, registry) run on the owning machine
+                // (`PeerRpcBody::UiProviderFlow`); the providers feed shows their progress.
                 | ClientFrame::ProviderInstallStart { req_id, .. }
                 | ClientFrame::ProviderInstallCancel { req_id, .. }
-                | ClientFrame::ProviderAuthLogout { req_id, .. } => req_id.clone(),
+                | ClientFrame::ProviderAuthStart { req_id, .. }
+                | ClientFrame::ProviderAuthRespond { req_id, .. }
+                | ClientFrame::ProviderAuthCancel { req_id, .. }
+                | ClientFrame::ProviderAuthLogout { req_id, .. }
+                | ClientFrame::AcceptAcpRegistryUrlAuth { req_id, .. }
+                | ClientFrame::SearchAcpRegistry { req_id, .. }
+                | ClientFrame::PrepareAcpRegistryAgent { req_id, .. } => req_id.clone(),
                 _ => return Some(other),
             };
             let refresh_subs = matches!(other, ClientFrame::RefreshProviders { .. })
