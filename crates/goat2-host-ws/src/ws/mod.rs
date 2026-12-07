@@ -11354,6 +11354,7 @@ mod tests {
         write(&mut ws, json!({"type":"unsubscribe","subId":"w1"})).await;
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn local_thread_guard_refuses_remote_terminal_before_start() {
         use crate::terminal::fake_core::FakeCore;
@@ -11405,6 +11406,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn terminal_frames_open_stream_type_list_and_close_and_refuse_foreign_terminals() {
         use crate::terminal::fake_core::{FakeCore, record};
@@ -11561,6 +11563,7 @@ mod tests {
         id
     }
 
+    #[cfg(unix)]
     async fn terminal_setup() -> (
         crate::terminal::fake_core::FakeCore,
         tempfile::TempDir,
@@ -11580,6 +11583,7 @@ mod tests {
         (core, dir, url)
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_terminal_that_loses_goats_labels_ends_its_stream_with_not_owned() {
         let (core, _dir, url) = terminal_setup().await;
@@ -11590,6 +11594,7 @@ mod tests {
         assert_eq!(exited["reason"], "not_owned");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn output_split_inside_a_character_arrives_whole() {
         let (core, _dir, url) = terminal_setup().await;
@@ -11608,6 +11613,7 @@ mod tests {
         assert_eq!(shown, "가!");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_kept_terminal_reports_its_loss_once_then_follows_the_new_shell() {
         let (core, _dir, url) = terminal_setup().await;
@@ -11644,6 +11650,7 @@ mod tests {
         assert_eq!(echo["data"], "echo:pwd\r");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_kept_terminal_the_core_gives_up_on_reports_its_final_reason() {
         let (core, _dir, url) = terminal_setup().await;
@@ -11663,6 +11670,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn subscribe_with_a_zero_size_is_refused() {
         let (_core, _dir, url) = terminal_setup().await;
@@ -11676,6 +11684,7 @@ mod tests {
         assert_eq!(err["subId"], "s9");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn out_of_bounds_input_and_resize_are_refused_naming_only_the_terminal() {
         let (_core, _dir, url) = terminal_setup().await;
@@ -11725,6 +11734,7 @@ mod tests {
         assert_eq!(echo["data"], "echo:pwd\r");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_message_over_the_size_cap_closes_the_connection() {
         let (_core, _dir, url) = terminal_setup().await;
@@ -11746,6 +11756,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_takeover_while_the_shell_restarts_ends_with_not_owned_at_once() {
         let (core, _dir, url) = terminal_setup().await;
@@ -11772,6 +11783,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_core_finishing_a_restarting_terminal_reports_the_final_reason_at_once() {
         let (core, _dir, url) = terminal_setup().await;
@@ -11798,6 +11810,7 @@ mod tests {
         assert_eq!(last["reason"], "killed");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_repeated_terminal_open_says_deduped() {
         let (_core, _dir, url) = terminal_setup().await;
@@ -13061,6 +13074,7 @@ mod tests {
     // v1 Manager.ts:2699-2707: a write to an exited session returns quietly; an unknown one fails, and so does
     // one to a session a person closed (v1 closeSession deletes it, Manager.ts:1912; S13 follow-up 1: the host
     // removes a closed terminal from the core).
+    #[cfg(unix)]
     #[tokio::test]
     async fn typing_into_an_ended_terminal_is_ignored_but_an_unknown_terminal_is_refused() {
         let (core, _dir, url) = terminal_setup().await;
@@ -13111,6 +13125,7 @@ mod tests {
 
     // v1 Manager.ts:1401-1413 (assertValidCwd, run first by every open, :2162) and its messages
     // (contracts terminal.ts:415-417, 426-428).
+    #[cfg(unix)]
     #[tokio::test]
     async fn terminal_open_refuses_a_missing_folder_or_a_file_with_v1s_message() {
         let (core, dir, url) = terminal_setup().await;
@@ -13159,6 +13174,7 @@ mod tests {
     // v1 projectScriptRuntimeEnv (packages/shared/src/projectScripts.ts:96-108, legacy names
     // legacyT3Names.ts) on every drawer terminal (useThreadTerminalActions.ts:110): the host derives
     // it from the thread's workspace, so a terminal_open carries no environment.
+    #[cfg(unix)]
     #[tokio::test]
     async fn terminal_open_sets_v1s_project_env_from_the_threads_workspace() {
         let core = crate::terminal::fake_core::FakeCore::start(vec![]).await;
@@ -14288,6 +14304,7 @@ mod tests {
 
     /// A replaced terminal subscription's queued output (on the connection's terminal channel) is
     /// never written: the terminal's first screen reaches "s" once, from the new subscription.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_replaced_terminal_subscription_sends_nothing_it_had_queued() {
         use crate::terminal::fake_core::{FakeCore, record};
