@@ -52,6 +52,7 @@ import {
   collectPendingQueuedInputIds,
   createGoat2QueueTracker,
   emptyFold,
+  foldResendRequests,
   resolveCaughtUpFoldSeq,
   seedQueueTrackerFromFold,
   type Goat2InputDraft,
@@ -989,6 +990,7 @@ export function projectGoat2Thread(
   const acceptedRuns = new Set<string>();
   const inputs = new Map<string, Goat2InputDraft>();
   const requests = new Map<string, RequestDraft>();
+  const foldOpenedRequests = new Set<string>();
   const completedByKey = new Map<string, { readonly seq: number; readonly runId: string; readonly item: TurnItem }>();
   const coveredUserInputIds = new Set<string>();
   // Bot threads: completed assistant messages met after their run's delivered result (threadProjectionUserNotified.ts).
@@ -1218,7 +1220,8 @@ export function projectGoat2Thread(
         break;
       }
       case "request.opened":
-        requests.set(line.requestId, { opened: line, createdAt: parseDate(line.openedAt) ?? at, status: "pending", resolvedAt: null });
+        // A request the queue fold opened first (below) keeps its first time, as fold.rs keeps openedAt.
+        requests.set(line.requestId, { opened: line, createdAt: (foldOpenedRequests.delete(line.requestId) ? requests.get(line.requestId)?.createdAt : undefined) ?? parseDate(line.openedAt) ?? at, status: "pending", resolvedAt: null });
         break;
       case "request.resolved": {
         const req = requests.get(line.requestId);
@@ -1324,6 +1327,14 @@ export function projectGoat2Thread(
       at,
       queueInputFactory,
     );
+    // The queue fold's own resend request (fold.rs ensure_resend: an unknown run or delivery, steers still sending when
+    // a run ends) has no request.opened line; it is the resend/drop prompt for the inputs it holds.
+    for (const opened of foldResendRequests(queueTracker)) {
+      // Open here and settled in the list: the fold opened the id again (a run's resend:<runId> after an earlier one).
+      if (requests.get(opened.requestId)?.status === "pending") continue;
+      requests.set(opened.requestId, { opened, createdAt: parseDate(opened.openedAt) ?? at, status: "pending", resolvedAt: null });
+      foldOpenedRequests.add(opened.requestId);
+    }
   }
   if (caughtUpFoldSeq !== null && !caughtUpFoldApplied) {
     applyCaughtUpFold();

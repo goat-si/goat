@@ -1,13 +1,10 @@
-// Id-level client queue tracker: which inputs of a GOAT 2 thread are queued, starting, steering, held behind a resend
-// request or carried by the active run, folded line by line. Moved from the phone
-// (packages/v1/client-runtime/src/goat2/threadProjectionQueue.ts), which projects its rows from it. Generic over the
-// platform's input draft and timestamp type: the core mutates only the queue fields of a draft, the platform builds
-// drafts (factory) and parses timestamps.
-//
-// This is the phone's queue policy, not a byte-for-byte port of crates/goat2-thread-store/src/fold.rs: the web's
-// deriveThread (apps/web/src/host/deriveThread.ts) and fold.rs differ in some arms (devlog
-// docs/design/devlog/2026-12-07-goat2-client-s2.md, "Queue divergences"); queueTracker.test.ts pins them.
+// Id-level client queue tracker for platforms that render each input as a draft (the phone): the queue itself is the
+// shared fold (queueFold.ts, a port of crates/goat2-thread-store/src/fold.rs), and each line's effect on an input's
+// place in that fold (queued, carried by the active run, steering, steered, held, gone) is written into the input's
+// draft, so a draft never disagrees with the fold. Generic over the platform's draft and timestamp type: the core
+// mutates only the queue fields of a draft, the platform builds drafts (factory) and parses timestamps.
 import type { Fold, LogLine, QueuedInput } from "@goat2/contracts-rs";
+import { applyQueueFoldLine, emptyFold, queueRows } from "./queueFold.ts";
 
 /** The queue fields of a platform input draft the tracker reads and writes. 'At' is the platform's timestamp type. */
 export interface QueueInputDraft<At> {
@@ -31,60 +28,39 @@ export interface QueueInputFactory<At, D extends QueueInputDraft<At>> {
 export type ParseQueueTime<At> = (value: string) => At | null;
 
 export interface QueueTracker {
-  readonly queuedOrder: Array<string>;
-  /** The run the host has started and not finished: an admitted start waits behind it. */
-  activeRunId: string | null;
-  readonly activeRunInputIds: Set<string>;
-  activeRunReachedEngine: boolean;
-  readonly startingInputIds: Set<string>;
-  /**
-   * Admitted starts that are still waiting for their run: admitted while another run was active,
-   * or restored from a fold. They stay queued through that run's end until their own run.started.
-   */
-  readonly waitingStartIds: Set<string>;
-  readonly steeredInputIds: Set<string>;
-  readonly pendingSteerIds: Set<string>;
-  readonly heldByRequest: Map<string, Array<string>>;
+  /** The queue fields of the thread's fold so far (fold.rs semantics). */
+  fold: Fold;
+  /** The fold's startingInputIds: inputs the host admitted to start the next run that no run carries yet. */
+  readonly startingInputIds: ReadonlySet<string>;
 }
 
 export function createQueueTracker(): QueueTracker {
   return {
-    queuedOrder: [],
-    activeRunId: null,
-    activeRunInputIds: new Set(),
-    activeRunReachedEngine: false,
-    startingInputIds: new Set(),
-    waitingStartIds: new Set(),
-    steeredInputIds: new Set(),
-    pendingSteerIds: new Set(),
-    heldByRequest: new Map(),
+    fold: emptyFold(),
+    get startingInputIds(): ReadonlySet<string> {
+      return new Set(this.fold.startingInputIds ?? []);
+    },
   };
 }
 
-function removeFromList(list: Array<string>, id: string): boolean {
-  const index = list.indexOf(id);
-  if (index < 0) return false;
-  list.splice(index, 1);
-  return true;
+/** Where an input is in a fold. An input carried by the active run counts as carried whether or not it is still queued. */
+type Place = "held" | "pending" | "steered" | "carried" | "queued" | "none";
+
+function placeOf(fold: Fold, inputId: string): Place {
+  if (fold.heldInputs.some((h) => h.inputs.some((q) => q.inputId === inputId))) return "held";
+  if ((fold.pendingSteers ?? []).some((q) => q.inputId === inputId)) return "pending";
+  if ((fold.steeredInputs ?? []).some((q) => q.inputId === inputId)) return "steered";
+  if (fold.activeRunInputIds.includes(inputId)) return "carried";
+  if (fold.queuedInputs.some((q) => q.inputId === inputId)) return "queued";
+  return "none";
 }
 
-function prependMissing(list: Array<string>, ids: ReadonlyArray<string>): void {
-  const toAdd = ids.filter((id) => !list.includes(id));
-  if (toAdd.length > 0) list.unshift(...toAdd);
-}
-
-function pushMissing(list: Array<string>, id: string): void {
-  if (!list.includes(id)) list.push(id);
-}
-
-function holdInput(tracker: QueueTracker, runId: string, inputId: string): void {
-  const key = `resend:${runId}`;
-  const existing = tracker.heldByRequest.get(key);
-  if (existing !== undefined) {
-    pushMissing(existing, inputId);
-  } else {
-    tracker.heldByRequest.set(key, [inputId]);
-  }
+function foldInputIds(fold: Fold, into: Set<string>): void {
+  for (const q of fold.queuedInputs) into.add(q.inputId);
+  for (const id of fold.activeRunInputIds) into.add(id);
+  for (const q of fold.pendingSteers ?? []) into.add(q.inputId);
+  for (const q of fold.steeredInputs ?? []) into.add(q.inputId);
+  for (const h of fold.heldInputs) for (const q of h.inputs) into.add(q.inputId);
 }
 
 function upsertFromQueued<At, D extends QueueInputDraft<At>>(
@@ -114,25 +90,14 @@ export function seedQueueTrackerFromFold<At, D extends QueueInputDraft<At>>(
   factory: QueueInputFactory<At, D>,
   parseTime: ParseQueueTime<At>,
 ): void {
-  tracker.queuedOrder.length = 0;
-  tracker.activeRunId = fold.activeRunId;
-  tracker.activeRunInputIds.clear();
-  for (const id of fold.activeRunInputIds) tracker.activeRunInputIds.add(id);
-  tracker.activeRunReachedEngine = fold.activeRunReachedEngine;
-  tracker.startingInputIds.clear();
-  for (const id of fold.startingInputIds ?? []) tracker.startingInputIds.add(id);
-  tracker.waitingStartIds.clear();
-  for (const id of fold.startingInputIds ?? []) tracker.waitingStartIds.add(id);
-  tracker.steeredInputIds.clear();
-  tracker.pendingSteerIds.clear();
-  tracker.heldByRequest.clear();
-
+  tracker.fold = fold;
+  const active = new Set(fold.activeRunInputIds);
   const foldRunAt = (fold.activeRunStartedAt == null ? null : parseTime(fold.activeRunStartedAt)) ?? at;
 
   for (const q of fold.queuedInputs) {
     const draft = upsertFromQueued(inputs, q, at, seq, factory);
     draft.held = false;
-    if (tracker.activeRunInputIds.has(q.inputId) && fold.activeRunId !== null) {
+    if (active.has(q.inputId) && fold.activeRunId !== null) {
       draft.runId = fold.activeRunId;
       draft.readAt = draft.readAt ?? foldRunAt;
       draft.deliveredAs = "turn";
@@ -141,7 +106,6 @@ export function seedQueueTrackerFromFold<At, D extends QueueInputDraft<At>>(
       draft.readAt = null;
       delete draft.deliveredAs;
     }
-    pushMissing(tracker.queuedOrder, q.inputId);
   }
 
   if (fold.activeRunId !== null) {
@@ -164,7 +128,6 @@ export function seedQueueTrackerFromFold<At, D extends QueueInputDraft<At>>(
       draft.readAt = draft.readAt ?? foldRunAt;
     }
     draft.deliveredAs = "steer";
-    tracker.steeredInputIds.add(q.inputId);
   }
 
   for (const q of fold.pendingSteers ?? []) {
@@ -172,20 +135,75 @@ export function seedQueueTrackerFromFold<At, D extends QueueInputDraft<At>>(
     draft.held = false;
     if (fold.activeRunId !== null) draft.runId = fold.activeRunId;
     draft.deliveredAs = "steer";
-    tracker.pendingSteerIds.add(q.inputId);
   }
 
   for (const held of fold.heldInputs) {
-    const ids: Array<string> = [];
     for (const q of held.inputs) {
       const draft = upsertFromQueued(inputs, q, at, seq, factory);
       draft.held = true;
       draft.runId = null;
       draft.readAt = null;
       delete draft.deliveredAs;
-      pushMissing(ids, q.inputId);
     }
-    tracker.heldByRequest.set(held.requestId, ids);
+  }
+}
+
+function clearDelivery<At>(draft: QueueInputDraft<At>): void {
+  draft.runId = null;
+  draft.readAt = null;
+  delete draft.deliveredAs;
+}
+
+/** Writes an input's move between two folds (one line) into its draft. An input the fold holds anywhere is live
+ * again (not cancelled): a run, a steer, a hold or the queue carries it. */
+function moveDraft<At>(draft: QueueInputDraft<At>, to: Place, line: LogLine, after: Fold, at: At): void {
+  switch (to) {
+    case "queued":
+      // Back in (or still in) the queue, waiting: a declined or resent input, a run that never reached the engine.
+      draft.held = false;
+      draft.cancelled = false;
+      clearDelivery(draft);
+      return;
+    case "carried":
+      draft.held = false;
+      draft.cancelled = false;
+      draft.runId = after.activeRunId;
+      draft.readAt = draft.readAt ?? at;
+      draft.deliveredAs = "turn";
+      return;
+    case "pending":
+      draft.held = false;
+      draft.cancelled = false;
+      draft.runId = line.type === "input.steering" ? line.runId : (after.activeRunId ?? draft.runId);
+      draft.deliveredAs = "steer";
+      return;
+    case "steered":
+      draft.held = false;
+      draft.cancelled = false;
+      if (line.type === "input.delivered") draft.runId = line.runId;
+      draft.readAt = draft.readAt ?? at;
+      draft.deliveredAs = "steer";
+      return;
+    case "held":
+      draft.held = true;
+      draft.cancelled = false;
+      clearDelivery(draft);
+      return;
+    case "none":
+      if (line.type === "input.delivered" && line.outcome === "accepted") {
+        // Delivered as a turn: it left the queue into the engine.
+        draft.held = false;
+        draft.runId = line.runId;
+        draft.readAt = draft.readAt ?? at;
+        draft.deliveredAs = "turn";
+      } else if (line.type === "run.finished" || line.type === "run.started" || line.type === "input.steer_read") {
+        // A run that reached the engine ends, an earlier run's steers expire, a steer was read: history, kept as is.
+      } else {
+        // Refused, cancelled, or dropped from its hold: gone for good.
+        draft.held = false;
+        draft.cancelled = true;
+      }
+      return;
   }
 }
 
@@ -193,271 +211,54 @@ export function applyQueueTrackerLine<At, D extends QueueInputDraft<At>>(
   tracker: QueueTracker,
   line: LogLine,
   inputs: Map<string, D>,
-  currentRunId: string | null,
-  hasPendingRequest: (requestId: string) => boolean,
   at: At,
   factory: QueueInputFactory<At, D>,
   parseTime: ParseQueueTime<At>,
 ): void {
-  switch (line.type) {
-    case "checkpoint":
-      seedQueueTrackerFromFold(tracker, line.fold, inputs, at, line.seq, factory, parseTime);
-      return;
-    case "input.accepted": {
-      const draft = factory.fromAcceptedLine(line, at);
-      inputs.set(line.inputId, draft);
-      pushMissing(tracker.queuedOrder, line.inputId);
-      if (line.startsRun === true) {
-        tracker.startingInputIds.add(line.inputId);
-        if (tracker.activeRunId !== null) tracker.waitingStartIds.add(line.inputId);
-      }
-      return;
-    }
-    case "input.changed": {
-      if (line.startsRun === false || line.cancelled === true) {
-        tracker.startingInputIds.delete(line.inputId);
-        tracker.waitingStartIds.delete(line.inputId);
-      }
-      const inp = inputs.get(line.inputId);
-      if (line.cancelled === true) {
-        removeFromList(tracker.queuedOrder, line.inputId);
-        tracker.activeRunInputIds.delete(line.inputId);
-        tracker.pendingSteerIds.delete(line.inputId);
-        tracker.steeredInputIds.delete(line.inputId);
-        if (inp !== undefined) inp.cancelled = true;
-        return;
-      }
-      if (inp !== undefined && line.text !== undefined) {
-        inp.text = line.text;
-      }
-      if (line.position !== undefined) {
-        const currentIndex = tracker.queuedOrder.indexOf(line.inputId);
-        if (currentIndex >= 0) {
-          tracker.queuedOrder.splice(currentIndex, 1);
-          const pos = Math.max(0, Math.min(line.position, tracker.queuedOrder.length));
-          tracker.queuedOrder.splice(pos, 0, line.inputId);
-        }
-      }
-      return;
-    }
-    case "input.steering": {
-      tracker.startingInputIds.delete(line.inputId);
-      tracker.waitingStartIds.delete(line.inputId);
-      removeFromList(tracker.queuedOrder, line.inputId);
-      tracker.pendingSteerIds.add(line.inputId);
-      const inp = inputs.get(line.inputId);
-      if (inp !== undefined) {
-        inp.runId = line.runId;
-        inp.deliveredAs = "steer";
-        inp.held = false;
-      }
-      return;
-    }
-    case "input.steer_read": {
-      tracker.steeredInputIds.delete(line.inputId);
-      return;
-    }
-    case "input.delivered": {
-      tracker.startingInputIds.delete(line.inputId);
-      tracker.waitingStartIds.delete(line.inputId);
-      const inp = inputs.get(line.inputId);
-      if (line.outcome === "accepted") {
-        removeFromList(tracker.queuedOrder, line.inputId);
-        tracker.pendingSteerIds.delete(line.inputId);
-        if (line.as === "steer") tracker.steeredInputIds.add(line.inputId);
-        if (line.as !== "steer" && line.runId === currentRunId) {
-          tracker.activeRunReachedEngine = true;
-        }
-        if (inp !== undefined) {
-          inp.runId = line.runId;
-          inp.readAt = inp.readAt ?? at;
-          inp.deliveredAs = line.as === "steer" ? "steer" : "turn";
-          inp.held = false;
-        }
-      } else if (line.outcome === "refused") {
-        removeFromList(tracker.queuedOrder, line.inputId);
-        tracker.activeRunInputIds.delete(line.inputId);
-        tracker.pendingSteerIds.delete(line.inputId);
-        tracker.steeredInputIds.delete(line.inputId);
-        if (inp !== undefined) inp.cancelled = true;
-      } else if (line.outcome === "declined") {
-        const wasActive = tracker.activeRunInputIds.delete(line.inputId);
-        if (line.as === "steer") {
-          if (tracker.pendingSteerIds.delete(line.inputId)) {
-            prependMissing(tracker.queuedOrder, [line.inputId]);
-            if (inp !== undefined) {
-              inp.runId = null;
-              inp.readAt = null;
-              delete inp.deliveredAs;
-            }
-          } else if (tracker.steeredInputIds.delete(line.inputId)) {
-            pushMissing(tracker.queuedOrder, line.inputId);
-            if (inp !== undefined) {
-              inp.runId = null;
-              inp.readAt = null;
-              delete inp.deliveredAs;
-            }
-          }
-        } else if (wasActive) {
-          prependMissing(tracker.queuedOrder, [line.inputId]);
-          if (inp !== undefined) {
-            inp.runId = null;
-            inp.readAt = null;
-            delete inp.deliveredAs;
-          }
-        }
-      } else {
-        removeFromList(tracker.queuedOrder, line.inputId);
-        tracker.activeRunInputIds.delete(line.inputId);
-        tracker.pendingSteerIds.delete(line.inputId);
-        holdInput(tracker, line.runId, line.inputId);
-        if (inp !== undefined) {
-          inp.held = true;
-          inp.runId = null;
-          inp.readAt = null;
-          delete inp.deliveredAs;
-        }
-      }
-      return;
-    }
-    case "run.accepted":
-      if (line.runId === currentRunId) tracker.activeRunReachedEngine = true;
-      return;
-    case "run.started": {
-      tracker.activeRunId = line.runId;
-      tracker.steeredInputIds.clear();
-      tracker.activeRunReachedEngine = false;
-      tracker.activeRunInputIds.clear();
-      for (const id of line.inputIds) {
-        tracker.startingInputIds.delete(id);
-        tracker.waitingStartIds.delete(id);
-        tracker.activeRunInputIds.add(id);
-        const inp = inputs.get(id);
-        if (inp !== undefined) {
-          inp.runId = line.runId;
-          inp.readAt = inp.readAt ?? at;
-          inp.deliveredAs = "turn";
-          inp.held = false;
-        }
-      }
-      return;
-    }
-    case "run.finished": {
-      if (currentRunId !== line.runId) return;
-      if (tracker.activeRunId === line.runId) tracker.activeRunId = null;
-      const resendOpen = hasPendingRequest(`resend:${line.runId}`);
-      const isUnknownOutcome =
-        line.outcome !== "completed" &&
-        line.outcome !== "failed" &&
-        line.outcome !== "interrupted";
-      if (tracker.activeRunReachedEngine || line.outcome === "completed") {
-        for (const id of tracker.activeRunInputIds) {
-          removeFromList(tracker.queuedOrder, id);
-        }
-      } else if (isUnknownOutcome || resendOpen) {
-        for (const id of tracker.activeRunInputIds) {
-          removeFromList(tracker.queuedOrder, id);
-          holdInput(tracker, line.runId, id);
-          const inp = inputs.get(id);
-          if (inp !== undefined) {
-            inp.held = true;
-            inp.runId = null;
-            inp.readAt = null;
-            delete inp.deliveredAs;
-          }
-        }
-      } else if (tracker.activeRunInputIds.size > 0) {
-        const restored = [...tracker.activeRunInputIds];
-        prependMissing(tracker.queuedOrder, restored);
-        for (const id of restored) {
-          const inp = inputs.get(id);
-          if (inp !== undefined) {
-            inp.runId = null;
-            inp.readAt = null;
-            delete inp.deliveredAs;
-          }
-        }
-      }
-      for (const id of tracker.pendingSteerIds) {
-        holdInput(tracker, line.runId, id);
-        const inp = inputs.get(id);
-        if (inp !== undefined) {
-          inp.held = true;
-          inp.runId = null;
-          inp.readAt = null;
-          delete inp.deliveredAs;
-        }
-      }
-      tracker.pendingSteerIds.clear();
-      tracker.activeRunInputIds.clear();
-      tracker.activeRunReachedEngine = false;
-      return;
-    }
-    case "item.completed":
-      if (line.runId === currentRunId) tracker.activeRunReachedEngine = true;
-      return;
-    case "request.opened":
-      if (line.kind !== "resend" && line.runId && line.runId === currentRunId) {
-        tracker.activeRunReachedEngine = true;
-      }
-      return;
-    case "request.resolved": {
-      const heldIds = tracker.heldByRequest.get(line.requestId);
-      if (heldIds === undefined) return;
-      tracker.heldByRequest.delete(line.requestId);
-      if (line.outcome === "resend") {
-        prependMissing(tracker.queuedOrder, heldIds);
-        for (const id of heldIds) {
-          const inp = inputs.get(id);
-          if (inp !== undefined) {
-            inp.held = false;
-            inp.runId = null;
-            inp.readAt = null;
-            delete inp.deliveredAs;
-          }
-        }
-      } else {
-        for (const id of heldIds) {
-          const inp = inputs.get(id);
-          if (inp !== undefined) {
-            inp.held = false;
-            inp.cancelled = true;
-          }
-        }
-      }
-      return;
-    }
-    default:
-      return;
+  if (line.type === "checkpoint") {
+    seedQueueTrackerFromFold(tracker, line.fold, inputs, at, line.seq, factory, parseTime);
+    return;
+  }
+  const before = tracker.fold;
+  const after = applyQueueFoldLine(before, line);
+  tracker.fold = after;
+  if (line.type === "input.accepted" && placeOf(before, line.inputId) === "none") {
+    // fold.rs queues an input.accepted only when the id is in none of its lists; a repeat leaves its draft alone.
+    if (after.queuedInputs.some((q) => q.inputId === line.inputId)) inputs.set(line.inputId, factory.fromAcceptedLine(line, at));
+  }
+  if (line.type === "input.changed" && line.text !== undefined && line.cancelled !== true) {
+    const draft = inputs.get(line.inputId);
+    if (draft !== undefined && before.queuedInputs.some((q) => q.inputId === line.inputId)) draft.text = line.text;
+  }
+  const ids = new Set<string>();
+  foldInputIds(before, ids);
+  foldInputIds(after, ids);
+  for (const id of ids) {
+    const from = placeOf(before, id);
+    const to = placeOf(after, id);
+    // A new run.started can carry an input the previous run carried: same place, new run.
+    if (from === to && !(to === "carried" && line.type === "run.started")) continue;
+    const draft = inputs.get(id);
+    if (draft !== undefined) moveDraft(draft, to, line, after, at);
   }
 }
 
+/**
+ * The queue rows a platform draws, in host order: the fold's waiting queue (queueRows) without inputs the platform
+ * draws another way (a child-completion wake is a notification; an input with its own user_message item is drawn by
+ * that item).
+ */
 export function collectPendingQueuedInputIds<At>(
   tracker: QueueTracker,
   inputs: ReadonlyMap<string, QueueInputDraft<At>>,
   coveredUserInputIds: ReadonlySet<string>,
 ): Array<string> {
   const out: Array<string> = [];
-  for (const id of tracker.queuedOrder) {
-    if (tracker.activeRunInputIds.has(id)) continue;
-    // An admitted start (input.accepted startsRun) heads the next run. Sent on an idle thread it
-    // shows as sent at once. Admitted behind a run that is still going (an interrupt or a send
-    // while it stops, actor.rs admits_start) or restored from a fold, it waits like any queued
-    // input until its own run.started, also after the old run ends (the host starts the next run
-    // only after its permit and process start): v1 queued_turn stays pending until dequeued.
-    if (
-      tracker.startingInputIds.has(id) &&
-      tracker.activeRunId === null &&
-      !tracker.waitingStartIds.has(id)
-    ) {
-      continue;
-    }
-    if (coveredUserInputIds.has(id)) continue;
-    const inp = inputs.get(id);
-    if (inp === undefined || inp.cancelled || inp.held || inp.isChildWake || inp.runId !== null) {
-      continue;
-    }
-    out.push(id);
+  for (const q of queueRows(tracker.fold).queued) {
+    if (coveredUserInputIds.has(q.inputId)) continue;
+    const draft = inputs.get(q.inputId);
+    if (draft === undefined || draft.isChildWake) continue;
+    out.push(q.inputId);
   }
   return out;
 }
