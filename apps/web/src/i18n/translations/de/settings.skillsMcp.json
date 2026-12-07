@@ -33,6 +33,7 @@
   "settings.skillsMcp.dialog.headersLabel": "Header",
   "settings.skillsMcp.dialog.keyAria": "Schlüssel {index}",
   "settings.skillsMcp.dialog.nameLabel": "Name",
+  "settings.skillsMcp.dialog.remoteSecretsNote": "Befehl, Argumente, URL und geheime Werte bleiben auf {host}; ändere sie in GOAT auf {host}. Hier kannst du diesen Server ein- oder ausschalten und gespeicherte Schlüssel entfernen.",
   "settings.skillsMcp.dialog.secretPlaceholder": "Geheimer Wert",
   "settings.skillsMcp.dialog.transportHttp": "HTTP",
   "settings.skillsMcp.dialog.transportLabel": "Transport",

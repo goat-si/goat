@@ -1705,6 +1705,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_remote_provider_setup: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_FLOWS].
     supports_ui_remote_provider_flows: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP].
+    supports_ui_remote_skills_mcp: bool,
     supports_ui_mark_read: bool,
     supports_ui_attachments: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_THREAD_COMMANDS].
@@ -2067,6 +2069,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_FLOWS),
+        supports_ui_remote_skills_mcp: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP),
         supports_ui_mark_read,
         supports_ui_attachments,
         supports_ui_thread_commands,
@@ -9678,7 +9685,27 @@ pub(crate) async fn ui_remote_settings(
         return Box::pin(ui_remote_provider_flow(host, machine, frame)).await;
     }
     let mutating = crate::ws::remote_settings::is_mutating_settings_frame(&frame);
-    let provider_setup = goat2_host_peer::remote_settings::is_provider_setup_frame(&frame);
+    let surface = if goat2_host_peer::remote_settings::is_provider_setup_frame(&frame) {
+        RemoteMachineSurface::ProviderSetup
+    } else if goat2_host_peer::remote_settings::is_skills_mcp_frame(&frame) {
+        RemoteMachineSurface::SkillsMcp
+    } else {
+        RemoteMachineSurface::Settings
+    };
+    // A rescan for another machine names only that machine's own roots: refused before dialing.
+    if let Some(refusal) = goat2_host_peer::remote_settings::skills_mcp_refusal(&frame) {
+        let label = if machine.name.trim().is_empty() {
+            machine.node_id.as_str()
+        } else {
+            machine.name.trim()
+        };
+        let mut error = crate::api::command_error(
+            crate::api::Reason::InvalidRequest,
+            format!("{refusal}; open its skills on {label}"),
+        );
+        error.reason = "local_only".into();
+        return Err(error);
+    }
     if !crate::ws::remote_settings::clear_settings_machine(&mut frame) {
         return Err(crate::api::command_error(
             crate::api::Reason::InvalidRequest,
@@ -9692,7 +9719,7 @@ pub(crate) async fn ui_remote_settings(
             frame: Box::new(frame),
         },
         mutating,
-        provider_setup,
+        surface,
     )
     .await
 }
@@ -9840,7 +9867,7 @@ pub(crate) async fn ui_remote_patch_provider_instance(
             code_mode,
         },
         true,
-        false,
+        RemoteMachineSurface::Settings,
     )
     .await
 }
@@ -9850,20 +9877,9 @@ async fn ui_remote_settings_rpc(
     machine: &MachineRef,
     body: PeerRpcBody,
     mutating: bool,
-    provider_setup: bool,
+    surface: RemoteMachineSurface,
 ) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
-    ui_remote_machine_rpc(
-        host,
-        machine,
-        body,
-        mutating,
-        if provider_setup {
-            RemoteMachineSurface::ProviderSetup
-        } else {
-            RemoteMachineSurface::Settings
-        },
-    )
-    .await
+    ui_remote_machine_rpc(host, machine, body, mutating, surface).await
 }
 
 /// Route a machine-scoped provider step (`provider_install_*`, `provider_auth_*`, the ACP
@@ -9902,13 +9918,15 @@ enum RemoteMachineSurface {
     Settings,
     /// Install, cancel and sign-out (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_SETUP]).
     ProviderSetup,
+    /// Settings > Skills & MCP (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP]).
+    SkillsMcp,
     ProviderFlows,
 }
 
 impl RemoteMachineSurface {
     fn outdated_message(self, label: &str) -> String {
         match self {
-            Self::Settings | Self::ProviderSetup => {
+            Self::Settings | Self::ProviderSetup | Self::SkillsMcp => {
                 format!("{label} runs an older GOAT 2; update it to change its settings")
             }
             Self::ProviderFlows => format!(
@@ -9922,6 +9940,9 @@ impl RemoteMachineSurface {
             Self::Settings => client.supports_ui_remote_settings,
             Self::ProviderSetup => {
                 client.supports_ui_remote_settings && client.supports_ui_remote_provider_setup
+            }
+            Self::SkillsMcp => {
+                client.supports_ui_remote_settings && client.supports_ui_remote_skills_mcp
             }
             Self::ProviderFlows => client.supports_ui_remote_provider_flows,
         }

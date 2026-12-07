@@ -1679,6 +1679,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::UpdateProject { .. } => 8,
         Command::ClientSettingsUpdate { .. }
         | Command::RemoveMcpServer { .. }
+        | Command::PatchMcpServer { .. }
         | Command::RescanGlobalSkills { .. }
         | Command::UpdateSettings { .. }
         | Command::UpsertMcpServer { .. } => 9,

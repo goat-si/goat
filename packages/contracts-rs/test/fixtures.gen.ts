@@ -1790,6 +1790,17 @@ export const client_frame__opencodex_sync = {
   "type": "opencodex_sync"
 } satisfies ClientFrame;
 
+export const client_frame__patch_mcp_server = {
+  "clientRequestId": "c",
+  "enabled": false,
+  "name": "linear",
+  "removeKeys": [
+    "Authorization"
+  ],
+  "reqId": "r",
+  "type": "patch_mcp_server"
+} satisfies ClientFrame;
+
 export const client_frame__permission_guide_already_granted = {
   "id": "0123456789abcdef0123456789abcdef.host0123456789abcdef-1:7",
   "outcome": {

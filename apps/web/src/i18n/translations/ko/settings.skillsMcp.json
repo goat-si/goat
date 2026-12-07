@@ -33,6 +33,7 @@
   "settings.skillsMcp.dialog.headersLabel": "헤더",
   "settings.skillsMcp.dialog.keyAria": "키 {index}",
   "settings.skillsMcp.dialog.nameLabel": "이름",
+  "settings.skillsMcp.dialog.remoteSecretsNote": "명령, 인수, URL, 시크릿 값은 {host}에만 있어요. 바꾸려면 {host}의 GOAT에서 하세요. 여기서는 이 서버를 켜거나 끄고 저장된 키를 지울 수 있어요.",
   "settings.skillsMcp.dialog.secretPlaceholder": "시크릿 값",
   "settings.skillsMcp.dialog.transportHttp": "HTTP",
   "settings.skillsMcp.dialog.transportLabel": "전송 방식",

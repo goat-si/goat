@@ -333,6 +333,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         remote_settings: false,
         remote_provider_setup: false,
         remote_provider_flows: false,
+        remote_skills_mcp: false,
         checkpoint_revert_markers: false,
         remote_preview: false,
         provider_routes: Vec::new(),

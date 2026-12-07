@@ -33,6 +33,7 @@
   "settings.skillsMcp.dialog.headersLabel": "ヘッダー",
   "settings.skillsMcp.dialog.keyAria": "キー {index}",
   "settings.skillsMcp.dialog.nameLabel": "名前",
+  "settings.skillsMcp.dialog.remoteSecretsNote": "コマンド、引数、URL、シークレットの値は {host} にだけ保存されます。変更は {host} の GOAT で行います。ここではこのサーバーのオン・オフと保存済みキーの削除ができます。",
   "settings.skillsMcp.dialog.secretPlaceholder": "シークレットの値",
   "settings.skillsMcp.dialog.transportHttp": "HTTP",
   "settings.skillsMcp.dialog.transportLabel": "トランスポート",

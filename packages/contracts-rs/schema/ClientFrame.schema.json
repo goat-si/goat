@@ -6244,7 +6244,7 @@
       "type": "object"
     },
     {
-      "description": "Create or update an external MCP server (W4-3). Secret `env`/`headers` values are write-only,\npersisted in `FileSecretStore` only, digested in the command dedupe cache, and never stored in\n`settings.json` or echoed on `HostFrame::Settings`.",
+      "description": "Create or update an external MCP server (W4-3). Secret `env`/`headers` values are write-only,\npersisted in `FileSecretStore` only, digested in the command dedupe cache, and never stored in\n`settings.json` or echoed on `HostFrame::Settings`. This host only: its command, arguments,\nURL and secret values can hold credentials, which never cross Pen 2 (another machine's\nservers change through `patch_mcp_server`).",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
@@ -6277,12 +6277,61 @@
       "type": "object"
     },
     {
+      "description": "Turn an existing external MCP server on or off and drop stored keys (`env` names or header\nnames), keeping everything else as stored. Carries no command, argument, URL or secret text,\nso it is the one MCP server edit that may target another machine (`machine`, host status\n`remoteSkillsMcp`). Answered with an empty value; the settings feed shows the result.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "enabled": {
+          "description": "New `enabled` value. Absent leaves it as it is; null is invalid.",
+          "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is true)."
+        },
+        "name": {
+          "type": "string"
+        },
+        "removeKeys": {
+          "description": "Stored keys to delete with their secrets. A name the server does not have is ignored.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "patch_mcp_server",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "name"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Remove an external MCP server and delete all of its stored secrets from `FileSecretStore`.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is true)."
         },
         "name": {
           "type": "string"
@@ -6325,7 +6374,7 @@
         },
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef",
-          "description": "The thread's machine when it runs on another one: this host asks that machine for the\nthread's skills (its global and workspace skill roots; `cwd` is not sent) (host status\n`remoteSkills`). A host before it refuses the field."
+          "description": "The thread's machine when it runs on another one: this host asks that machine for the\nthread's skills (its global and workspace skill roots; `cwd` is not sent) (host status\n`remoteSkills`). A host before it refuses the field. Without `threadId`: that machine's\nown global skill inventory (Settings > Skills & MCP, host status `remoteSkillsMcp`)."
         },
         "reqId": {
           "maxLength": 256,
@@ -6355,6 +6404,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target another Pen-linked machine (only sent when `host_status.remoteSkillsMcp` is true)."
         },
         "name": {
           "type": "string"

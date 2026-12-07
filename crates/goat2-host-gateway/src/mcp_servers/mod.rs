@@ -210,6 +210,45 @@ pub enum McpServerError {
     SecretStore(#[from] StoreError),
 }
 
+/// The upsert input of `patch_mcp_server`: the stored server with `enabled` replaced (when given)
+/// and the named keys dropped; every other key is kept and command, arguments and URL stay as
+/// stored. Use with [McpServerStore::upsert_derived] so it reads the config it writes.
+pub fn patch_input(
+    existing: &McpServerConfig,
+    enabled: Option<bool>,
+    remove_keys: &[String],
+) -> McpServerInput {
+    let keep = |slots: &BTreeMap<String, McpSecretSlot>| -> BTreeMap<String, McpSecretInput> {
+        slots
+            .keys()
+            .filter(|key| !remove_keys.contains(key))
+            .map(|key| (key.clone(), McpSecretInput::Keep))
+            .collect()
+    };
+    match existing {
+        McpServerConfig::Stdio {
+            enabled: was,
+            command,
+            args,
+            env,
+        } => McpServerInput::Stdio {
+            enabled: enabled.unwrap_or(*was),
+            command: command.clone(),
+            args: args.clone(),
+            env: keep(env),
+        },
+        McpServerConfig::Http {
+            enabled: was,
+            url,
+            headers,
+        } => McpServerInput::Http {
+            enabled: enabled.unwrap_or(*was),
+            url: url.clone(),
+            headers: keep(headers),
+        },
+    }
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut out = String::with_capacity(digest.len() * 2);
@@ -643,12 +682,26 @@ impl McpServerStore {
         input: McpServerInput,
     ) -> Result<McpServerConfig, McpServerError> {
         validate_server_input(name, &input).map_err(McpServerError::InvalidInput)?;
+        self.upsert_derived(settings, name, |_| Ok(input))
+    }
 
+    /// Like [Self::upsert], with the input derived from the server's current config under the
+    /// same lock that serializes every MCP server write: nothing changes between reading the stored
+    /// config and writing the next one (a person on another machine edits from a redacted copy;
+    /// the owning host maps it back onto what it stores).
+    pub fn upsert_derived(
+        &self,
+        settings: &SettingsStore,
+        name: &str,
+        derive: impl FnOnce(Option<&McpServerConfig>) -> Result<McpServerInput, McpServerError>,
+    ) -> Result<McpServerConfig, McpServerError> {
         let lock = self.secrets.consume_lock();
         let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
 
         let current_settings = settings.get();
         let existing = current_settings.mcp_servers.get(name);
+        let input = derive(existing)?;
+        validate_server_input(name, &input).map_err(McpServerError::InvalidInput)?;
 
         // Phase 1: pre-validate ALL Keep / SECRET_REDACTED entries and build the write plan BEFORE
         // writing a single byte to FileSecretStore.
