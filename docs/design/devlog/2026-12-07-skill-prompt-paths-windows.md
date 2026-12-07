@@ -32,5 +32,10 @@ that failed on Windows pass there.
 
 - Linux: `cargo test -p goat2-host-skills` 53 passed; clippy `-D warnings` and fmt clean.
 - The new `windows_prompt_paths_use_forward_slashes_on_every_os` drives the Windows branch on every OS.
+- Windows (lane Windows desktop, review worktree, `cargo test -p goat2-host-skills`): base
+  `fb6fe139a9` 46 passed, 2 failed (the two tests; the first got
+  `alpha (~/.goat2/skills/alpha\\SKILL.md)`, the second missed its `Guide:` path); fix
+  `e65a9da02c` 49 passed, 0 failed.
 
-NOT RUN (yet): the Windows run of the two tests before and after (task on the Windows desktop).
+NOT RUN: `scripts/disk-preflight.sh` on the Windows desktop (it stops with `HOME: unbound variable`
+in that agent's bash; free space was checked directly, 946 GB). That script crash needs its own fix.
