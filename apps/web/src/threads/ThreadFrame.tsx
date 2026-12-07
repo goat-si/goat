@@ -50,7 +50,7 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
         </div>
         <div data-workspace-row="" ref={rowRef} style={{ bottom: '0px', boxSizing: 'border-box', display: 'flex', left: mainLeft, position: 'absolute', right: '0px', top: '0px' }}>
           <div {...workspaceAreaProps("conversation", 1, t("workspace.conversation"))} data-chat-column="" data-chat-column-maximized-away={chatAway ? 'true' : 'false'} inert={chatAway} style={{ boxSizing: 'border-box', flex: chatAway ? 'none' : '1 1 0%', minWidth: 0, overflow: 'clip', position: 'relative', width: chatAway ? 0 : undefined }}>
-            <div data-main-well="" style={{ backgroundColor: 'var(--surface-well)', borderColor: 'var(--well-rim)', borderRadius: '14px', borderStyle: 'solid', borderWidth: '1px', bottom: '8px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', left: '0px', overflow: 'clip', position: 'absolute', right: '8px', top: '40px' }}>
+            <div data-main-well="" style={{ backgroundColor: 'var(--surface-well)', borderBottomLeftRadius: '14px', borderLeftColor: 'var(--well-rim)', borderLeftStyle: 'solid', borderLeftWidth: '1px', borderTopColor: 'var(--well-rim)', borderTopLeftRadius: '14px', borderTopStyle: 'solid', borderTopWidth: '1px', bottom: '0px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', left: '0px', overflow: 'clip', position: 'absolute', right: '0px', top: '40px' }}>
               {main}
             </div>
             <div data-topbar="" data-chat-header="" style={{ alignItems: 'center', backgroundColor: 'var(--surface-shell)', color: 'var(--fg-primary)', boxSizing: 'border-box', display: 'flex', height: '40px', left: '0px', paddingLeft: '20px', paddingRight: '13px', ...(headerInset !== undefined ? { paddingLeft: `${headerInset}px` } : {}), position: 'absolute', right: '0px', top: '0px' }}>
@@ -91,7 +91,10 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
         {sidebarOverlay ? (
           <div data-sidebar-scrim="" aria-hidden="true" onClick={onDismissOverlay} style={{ backgroundColor: 'var(--goat2-backdrop)', bottom: '0px', left: '44px', opacity: 0.65, position: 'absolute', right: '0px', top: '40px', zIndex: 35 }} />
         ) : null}
-        <div {...workspaceAreaProps("sidebar", 0, t("nav.threads"))} data-workspace-unavailable={!(inlineOpen || sidebarOverlay) ? "true" : undefined} data-sidebar-col="" data-sidebar-overlay={sidebarOverlay ? 'true' : undefined} style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', height: '100%', left: '44px', position: 'absolute', top: '0px', width: sidebarColWidth, ...(sidebarOverlay ? { backgroundColor: 'var(--surface-shell)', boxShadow: 'var(--goat2-shadow-dialog)', maxWidth: 'calc(100% - 44px)', zIndex: 40 } : {}) }}>
+        <div {...workspaceAreaProps("sidebar", 0, t("nav.threads"))} data-workspace-unavailable={!(inlineOpen || sidebarOverlay) ? "true" : undefined} data-sidebar-col="" data-sidebar-overlay={sidebarOverlay ? 'true' : undefined} style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', height: '100%', left: '44px', position: 'absolute', top: '0px', width: sidebarColWidth, ...(sidebarOverlay ? { backgroundColor: 'var(--surface-sidebar)', boxShadow: 'var(--goat2-shadow-dialog)', maxWidth: 'calc(100% - 44px)', zIndex: 40 } : {}) }}>
+          {(inlineOpen || sidebarOverlay) ? (
+            <div data-workspace-bg="" style={{ backgroundColor: 'var(--surface-sidebar)', borderBottomLeftRadius: '14px', borderLeftColor: 'var(--shell-rim)', borderLeftStyle: 'solid', borderLeftWidth: '1px', borderTopColor: 'var(--shell-rim)', borderTopLeftRadius: '14px', borderTopStyle: 'solid', borderTopWidth: '1px', bottom: '0px', boxSizing: 'border-box', left: '0px', pointerEvents: 'none', position: 'absolute', right: '0px', top: '40px' }} />
+          ) : null}
           {sidebar}
           {inlineOpen ? sidebarResizeHandle : null}
         </div>

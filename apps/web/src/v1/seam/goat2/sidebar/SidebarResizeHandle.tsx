@@ -27,6 +27,21 @@ function resolveCssVarTarget(handle: HTMLElement, explicit?: HTMLElement | null)
   );
 }
 
+function resolveAdjacentMainWell(handle: HTMLElement): HTMLElement | null {
+  const frame = handle.closest<HTMLElement>("[data-card]") ?? handle.closest<HTMLElement>("[data-frame]");
+  return frame?.querySelector<HTMLElement>("[data-main-well]") ?? null;
+}
+
+function setAdjacentMainWellHover(handle: HTMLElement, active: boolean): void {
+  const well = resolveAdjacentMainWell(handle);
+  if (!well) return;
+  if (active) {
+    well.setAttribute("data-edge-hover", "true");
+  } else if (handle.getAttribute("data-dragging") !== "true") {
+    well.removeAttribute("data-edge-hover");
+  }
+}
+
 export function SidebarResizeHandle({
   width,
   minWidth,
@@ -41,6 +56,7 @@ export function SidebarResizeHandle({
     const target = resolveCssVarTarget(handleEl, cssVarTarget);
     const startWidth = Math.round(width);
     handleEl.setAttribute("data-dragging", "true");
+    setAdjacentMainWellHover(handleEl, true);
     return {
       width: startWidth,
       edge: "right",
@@ -53,6 +69,9 @@ export function SidebarResizeHandle({
       },
       cleanup(committed) {
         handleEl.removeAttribute("data-dragging");
+        if (!handleEl.matches(":hover") && document.activeElement !== handleEl) {
+          setAdjacentMainWellHover(handleEl, false);
+        }
         if (!committed) {
           target.style.setProperty("--goat2-sidebar-width", `${startWidth}px`);
           handleEl.setAttribute("aria-valuenow", String(startWidth));
@@ -97,6 +116,12 @@ export function SidebarResizeHandle({
       data-sidebar-resize-handle=""
       data-resize-handle="vertical"
       title={t("sidebar.resize.title")}
+      onPointerEnter={(event) => setAdjacentMainWellHover(event.currentTarget, true)}
+      onPointerLeave={(event) => setAdjacentMainWellHover(event.currentTarget, false)}
+      onMouseEnter={(event) => setAdjacentMainWellHover(event.currentTarget, true)}
+      onMouseLeave={(event) => setAdjacentMainWellHover(event.currentTarget, false)}
+      onFocus={(event) => setAdjacentMainWellHover(event.currentTarget, true)}
+      onBlur={(event) => setAdjacentMainWellHover(event.currentTarget, false)}
       onPointerDown={drag.onPointerDown}
       onPointerMove={drag.onPointerMove}
       onPointerUp={drag.onPointerUp}
@@ -109,7 +134,7 @@ export function SidebarResizeHandle({
       }}
       onKeyDown={handleKeyDown}
       style={{
-        bottom: "var(--sidebar-resize-bottom, 22px)",
+        bottom: "var(--sidebar-resize-bottom, 14px)",
         boxSizing: "border-box",
         cursor: "col-resize",
         position: "absolute",
