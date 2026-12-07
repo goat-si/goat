@@ -1,0 +1,298 @@
+//! Sending a tab call over the relay and unwrapping its outcome, including the bounded `listTabs` retry.
+
+use super::*;
+
+pub(super) struct OkReply {
+    pub(super) tab_ref: Option<ScreenTabRef>,
+    pub(super) value: Value,
+    pub(super) truncated: bool,
+}
+
+pub(super) async fn send_and_unwrap(
+    port: &dyn TabPort,
+    thread: &goat2_contracts::ThreadId,
+    request: ScreenTabRequest,
+    deadline: Instant,
+    effecting: bool,
+) -> Result<OkReply, (Value, bool)> {
+    send_and_unwrap_with_upload_roots(port, thread, request, deadline, effecting, &[]).await
+}
+
+pub(super) fn unwrap_tab_outcome(
+    outcome: ScreenTabOutcome,
+    effecting: bool,
+) -> Result<OkReply, (Value, bool)> {
+    match outcome {
+        // A refusal whose receipt says the request was dispatched (or is unknown) contradicts
+        // itself: never nothing-sent.
+        ScreenTabOutcome::Refused {
+            receipt: Some(receipt),
+            ..
+        } if !matches!(receipt.kind, ScreenTabReceiptKind::Refused) => Err(if effecting {
+            (
+                possibly_landed(
+                    "unknown_outcome",
+                    "The desktop's refusal carried a receipt that says the request was sent; it may have taken effect.",
+                    "Observe the tab before retrying; never resend blindly.",
+                ),
+                true,
+            )
+        } else {
+            (
+                refused(
+                    "no_answer",
+                    "The desktop could not answer this read.",
+                    "Read the tab again.",
+                ),
+                false,
+            )
+        }),
+        ScreenTabOutcome::Refused { reason, .. } => {
+            let reason = serde_json::to_value(&reason)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_else(|| "refused".into());
+            let message =
+                format!("The desktop refused the tab request ({reason}); nothing was sent.");
+            Err((refused(&reason, &message, refusal_step(&reason)), false))
+        }
+        ScreenTabOutcome::Ok {
+            tab_ref,
+            value,
+            truncated,
+            ..
+        } => Ok(OkReply {
+            tab_ref,
+            value: value.map(|v| v.as_value().clone()).unwrap_or(Value::Null),
+            truncated,
+        }),
+        ScreenTabOutcome::Unknown { reason, .. } => {
+            let reason_str = serde_json::to_value(&reason)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned));
+            match reason_str.as_deref() {
+                Some("evaluation_failed") => Err((
+                    possibly_landed(
+                        "evaluation_failed",
+                        "The JavaScript expression threw an exception in the page; earlier statements may have taken effect.",
+                        "Inspect the page with observe() or fix the expression before retrying.",
+                    ),
+                    true,
+                )),
+                Some("redaction_refused") => Err((
+                    possibly_landed(
+                        "redaction_refused",
+                        "The tab action ran, but sensitive page content or secret coverage blocked returning its result; earlier statements may have taken effect.",
+                        refusal_step("redaction_refused"),
+                    ),
+                    true,
+                )),
+                Some("redaction_history_lost") => Err((
+                    possibly_landed(
+                        "redaction_history_lost",
+                        "The tab action ran, but the tab's redaction history was reset and its result was withheld; earlier statements may have taken effect.",
+                        refusal_step("redaction_history_lost"),
+                    ),
+                    true,
+                )),
+                _ => Err(if effecting {
+                    (
+                        possibly_landed(
+                            "unknown_outcome",
+                            "The desktop cannot tell whether the tab request took effect.",
+                            "Observe the tab before retrying; never resend blindly.",
+                        ),
+                        true,
+                    )
+                } else {
+                    (
+                        refused(
+                            "no_answer",
+                            "The desktop could not answer this read.",
+                            "Read the tab again.",
+                        ),
+                        false,
+                    )
+                }),
+            }
+        }
+        ScreenTabOutcome::Other(_) => Err(if effecting {
+            (
+                possibly_landed(
+                    "unknown_outcome",
+                    "The desktop cannot tell whether the tab request took effect.",
+                    "Observe the tab before retrying; never resend blindly.",
+                ),
+                true,
+            )
+        } else {
+            (
+                refused(
+                    "no_answer",
+                    "The desktop could not answer this read.",
+                    "Read the tab again.",
+                ),
+                false,
+            )
+        }),
+    }
+}
+
+pub(super) async fn send_list_tabs_bounded(
+    port: &dyn TabPort,
+    thread: &goat2_contracts::ThreadId,
+    deadline: Instant,
+) -> Result<OkReply, (Value, bool)> {
+    for attempt in 0..LIST_TABS_MAX_ATTEMPTS {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(if attempt == 0 {
+                (
+                    refused(
+                        "not_sent",
+                        "The tab request was not sent: the cell's deadline passed before sending; nothing was sent.",
+                        "Run the step again if the cell has time left.",
+                    ),
+                    false,
+                )
+            } else {
+                (
+                    refused(
+                        "no_answer",
+                        "The desktop preview relay did not answer list_tabs within the bounded response timeout.",
+                        "Check that the GOAT desktop app is responsive, then retry listTabs().",
+                    ),
+                    false,
+                )
+            });
+        }
+        let attempt_deadline = deadline.min(now + LIST_TABS_ATTEMPT_TIMEOUT);
+        let send_result = match tokio::time::timeout_at(
+            attempt_deadline + RELAY_TIMEOUT_GRACE,
+            port.send_with_upload_roots(
+                thread,
+                ScreenTabRequest::ListTabs {},
+                attempt_deadline,
+                &[],
+            ),
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(_) => TabSend::NoAnswer,
+        };
+        match send_result {
+            TabSend::Unavailable => return Err((unavailable(), false)),
+            TabSend::Answered(outcome) => return unwrap_tab_outcome(outcome, false),
+            TabSend::NotSent => {
+                let can_retry = attempt + 1 < LIST_TABS_MAX_ATTEMPTS
+                    && deadline.saturating_duration_since(Instant::now())
+                        >= LIST_TABS_RETRY_MIN_REMAINING;
+                if can_retry {
+                    continue;
+                }
+                return Err(if attempt == 0 {
+                    (
+                        refused(
+                            "not_sent",
+                            "The tab request was not sent: the cell's deadline passed or the desktop reattached first; nothing was sent.",
+                            "Run the step again if the cell has time left.",
+                        ),
+                        false,
+                    )
+                } else {
+                    (
+                        refused(
+                            "no_answer",
+                            "The desktop preview relay stopped answering list_tabs within the bounded response timeout.",
+                            "Check that the GOAT desktop app is responsive, then retry listTabs().",
+                        ),
+                        false,
+                    )
+                });
+            }
+            TabSend::NoAnswer => {
+                let can_retry = attempt + 1 < LIST_TABS_MAX_ATTEMPTS
+                    && deadline.saturating_duration_since(Instant::now())
+                        >= LIST_TABS_RETRY_MIN_REMAINING;
+                if can_retry {
+                    continue;
+                }
+                return Err((
+                    refused(
+                        "no_answer",
+                        "The desktop preview relay did not answer list_tabs within the bounded response timeout.",
+                        "Check that the GOAT desktop app is responsive, then retry listTabs().",
+                    ),
+                    false,
+                ));
+            }
+        }
+    }
+    Err((
+        refused(
+            "no_answer",
+            "The desktop preview relay did not answer list_tabs within the bounded response timeout.",
+            "Check that the GOAT desktop app is responsive, then retry listTabs().",
+        ),
+        false,
+    ))
+}
+
+pub(super) async fn send_and_unwrap_with_upload_roots(
+    port: &dyn TabPort,
+    thread: &goat2_contracts::ThreadId,
+    request: ScreenTabRequest,
+    deadline: Instant,
+    effecting: bool,
+    upload_roots: &[std::path::PathBuf],
+) -> Result<OkReply, (Value, bool)> {
+    if matches!(request, ScreenTabRequest::ListTabs {}) {
+        return send_list_tabs_bounded(port, thread, deadline).await;
+    }
+    let send_result = match tokio::time::timeout_at(
+        deadline + RELAY_TIMEOUT_GRACE,
+        port.send_with_upload_roots(thread, request, deadline, upload_roots),
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(_) => TabSend::NoAnswer,
+    };
+    let outcome = match send_result {
+        TabSend::Unavailable => return Err((unavailable(), false)),
+        TabSend::NotSent => {
+            return Err((
+                refused(
+                    "not_sent",
+                    "The tab request was not sent: the cell's deadline passed or the desktop reattached first; nothing was sent.",
+                    "Run the step again if the cell has time left.",
+                ),
+                false,
+            ));
+        }
+        TabSend::NoAnswer => {
+            return Err(if effecting {
+                (
+                    possibly_landed(
+                        "unknown_outcome",
+                        "The desktop did not answer; the tab request may have taken effect.",
+                        "Observe the tab before retrying; never resend blindly.",
+                    ),
+                    true,
+                )
+            } else {
+                (
+                    refused(
+                        "no_answer",
+                        "The desktop did not answer this read.",
+                        "Read the tab again.",
+                    ),
+                    false,
+                )
+            });
+        }
+        TabSend::Answered(outcome) => outcome,
+    };
+    unwrap_tab_outcome(outcome, effecting)
+}

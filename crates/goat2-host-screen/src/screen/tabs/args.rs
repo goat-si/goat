@@ -1,0 +1,337 @@
+//! Refusal replies and the argument parsers for tab calls (coordinates, targets, drags, modifiers, wait conditions).
+
+use super::*;
+
+pub(super) fn refused(code: &str, message: &str, next_step: &str) -> Value {
+    json!({"error":{"code":code,"message":message,"nextStep":next_step,"effectStarted":false}})
+}
+
+pub(super) fn invalid_arg(message: &str, next_step: &str) -> Value {
+    refused("invalid_argument", message, next_step)
+}
+
+pub(super) fn possibly_landed(code: &str, message: &str, next_step: &str) -> Value {
+    json!({"error":{"code":code,"message":message,"nextStep":next_step,"effectStarted":true,"safety":{"possibleCommit":true}}})
+}
+
+pub(super) fn unavailable() -> Value {
+    refused(
+        "browser_unavailable",
+        "No GOAT desktop browser is attached to this host; nothing was sent.",
+        "Open the GOAT desktop app on this machine; its browser attaches to the host by itself. Then run the cell again.",
+    )
+}
+
+pub(super) fn refusal_step(reason: &str) -> &'static str {
+    match reason {
+        "user_in_control" | "not_in_control" => {
+            "The person controls this tab; wait until they hand it back, then observe it again."
+        }
+        "tab_closed" => "The tab is closed; open a new one with screen.openTab({url}).",
+        "stale_generation" => {
+            "The tab's page changed or requires a fresh observation; call tab.observe() first (or rebind with screen.tab(...) if the tab's guest was replaced) before acting on it."
+        }
+        "tab_limit" => "Close a tab this thread no longer needs, then open the new one.",
+        "no_history_entry" => "There is no page to go to in that direction.",
+        "browser_not_installed" => crate::screen::browser_helper::INSTALL_HINT,
+        "capture_timeout" => {
+            "The browser tab did not produce a painted frame in time; observe the tab and try screenshot() again."
+        }
+        "capture_surface_unavailable" => {
+            "The browser tab's display surface was unavailable for capture; verify the window is open and try again."
+        }
+        "image_too_large" => {
+            "The screenshot exceeded the image transfer limit; use observe() or read() instead."
+        }
+        "redaction_refused" => {
+            "Sensitive page content or secret coverage blocked this observation; inspect non-sensitive tab.status() or a narrower non-sensitive scope, or ask the person to handle this page directly."
+        }
+        "redaction_history_lost" => {
+            "The tab's redaction history was reset; check tab.status() or open a fresh non-sensitive view, or ask the person if sensitive content blocks observation."
+        }
+        "evaluation_failed" => {
+            "The JavaScript expression failed to parse and did not run; fix the expression syntax and retry."
+        }
+        _ => "Nothing was sent; check the tab with observe() before trying again.",
+    }
+}
+
+pub(super) fn parse_i32_coord(val: &Value) -> Option<i32> {
+    let n = val.as_f64()?;
+    if !n.is_finite() {
+        return None;
+    }
+    let rounded = n.round();
+    if rounded < f64::from(i32::MIN) || rounded > f64::from(i32::MAX) {
+        return None;
+    }
+    Some(rounded as i32)
+}
+
+pub(super) fn parse_u32_opt(val: Option<&Value>) -> Result<Option<u32>, ()> {
+    match val {
+        None => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .map(Some)
+            .ok_or(()),
+    }
+}
+
+pub(super) fn parse_i32_opt(val: Option<&Value>) -> Result<Option<i32>, ()> {
+    match val {
+        None => Ok(None),
+        Some(v) => parse_i32_coord(v).map(Some).ok_or(()),
+    }
+}
+
+pub(super) fn parse_bool_opt(val: Option<&Value>) -> Result<Option<bool>, ()> {
+    match val {
+        None => Ok(None),
+        Some(v) => v.as_bool().map(Some).ok_or(()),
+    }
+}
+
+pub(super) fn parse_element_ref(val: &Value) -> Option<ScreenTabElementRef> {
+    let obj = val.as_object()?;
+    let backend_node_id = obj
+        .get("backendNodeId")?
+        .as_u64()
+        .filter(|n| *n <= goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER)?;
+    let frame_id = match obj.get("frameId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(ScreenRelayShortText::new(s)?),
+        Some(_) => return None,
+    };
+    Some(ScreenTabElementRef {
+        frame_id,
+        backend_node_id,
+    })
+}
+
+pub(super) fn parse_point(val: &Value) -> Option<ScreenTabPoint> {
+    let obj = val.as_object()?;
+    let x = parse_i32_coord(obj.get("x")?)?;
+    let y = parse_i32_coord(obj.get("y")?)?;
+    Some(ScreenTabPoint { x, y })
+}
+
+pub(super) fn parse_target(args: &Value) -> Result<Option<ScreenTabTarget>, ()> {
+    let has_ref = args.get("ref").is_some();
+    let has_selector = args.get("selector").is_some();
+    let has_point = args.get("point").is_some();
+    let has_xy = args.get("x").is_some() || args.get("y").is_some();
+    let target_kinds = usize::from(has_ref)
+        + usize::from(has_selector)
+        + usize::from(has_point)
+        + usize::from(has_xy);
+    if target_kinds > 1 {
+        return Err(());
+    }
+    if let Some(v) = args.get("ref") {
+        return parse_element_ref(v)
+            .map(|element_ref| Some(ScreenTabTarget::Ref { element_ref }))
+            .ok_or(());
+    }
+    if let Some(v) = args.get("selector") {
+        return v
+            .as_str()
+            .and_then(ScreenRelaySelector::new)
+            .map(|selector| Some(ScreenTabTarget::Selector { selector }))
+            .ok_or(());
+    }
+    if let Some(v) = args.get("point") {
+        return parse_point(v)
+            .map(|point| Some(ScreenTabTarget::Point { point }))
+            .ok_or(());
+    }
+    if has_xy {
+        return parse_point(args)
+            .map(|point| Some(ScreenTabTarget::Point { point }))
+            .ok_or(());
+    }
+    Ok(None)
+}
+
+pub(super) fn parse_drag_path(val: Option<&Value>) -> Result<Option<Vec<ScreenTabPoint>>, ()> {
+    let Some(v) = val else {
+        return Ok(None);
+    };
+    let arr = v.as_array().ok_or(())?;
+    if !(2..=64).contains(&arr.len()) {
+        return Err(());
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        out.push(parse_point(item).ok_or(())?);
+    }
+    Ok(Some(out))
+}
+
+pub(super) fn parse_drag_steps(val: Option<&Value>) -> Result<Option<u32>, ()> {
+    match val {
+        None => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=64).contains(n))
+            .map(|n| Some(n as u32))
+            .ok_or(()),
+    }
+}
+
+pub(super) fn parse_scroll_delta(
+    args: &Value,
+    primary: &str,
+    alias: &str,
+) -> Result<Option<i32>, ()> {
+    let p = parse_i32_opt(args.get(primary))?;
+    let a = parse_i32_opt(args.get(alias))?;
+    match (p, a) {
+        (Some(pv), Some(av)) if pv != av => Err(()),
+        (Some(pv), _) | (None, Some(pv)) => Ok(Some(pv)),
+        (None, None) => Ok(None),
+    }
+}
+
+pub(super) fn parse_drag_end(
+    args: &Value,
+    ref_key: &str,
+    sel_key: &str,
+    pt_key: &str,
+    alt_pt_key: Option<&str>,
+) -> Option<ScreenTabTarget> {
+    if let Some(v) = args.get(ref_key) {
+        return parse_element_ref(v).map(|element_ref| ScreenTabTarget::Ref { element_ref });
+    }
+    if let Some(v) = args.get(sel_key) {
+        return v
+            .as_str()
+            .and_then(ScreenRelaySelector::new)
+            .map(|selector| ScreenTabTarget::Selector { selector });
+    }
+    if let Some(v) = args.get(pt_key) {
+        return parse_point(v).map(|point| ScreenTabTarget::Point { point });
+    }
+    if let Some(alt) = alt_pt_key
+        && let Some(v) = args.get(alt)
+    {
+        return parse_point(v).map(|point| ScreenTabTarget::Point { point });
+    }
+    None
+}
+
+pub(super) fn parse_modifiers(val: Option<&Value>) -> Result<Option<Vec<ScreenTabModifier>>, ()> {
+    let Some(v) = val else {
+        return Ok(None);
+    };
+    let arr = v.as_array().ok_or(())?;
+    if arr.len() > 8 {
+        return Err(());
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let s = item.as_str().ok_or(())?;
+        let modifier = match s {
+            "Meta" | "meta" | "cmd" | "command" => ScreenTabModifier::Meta,
+            "Control" | "control" | "ctrl" => ScreenTabModifier::Control,
+            "Alt" | "alt" | "option" => ScreenTabModifier::Alt,
+            "Shift" | "shift" => ScreenTabModifier::Shift,
+            _ => return Err(()),
+        };
+        out.push(modifier);
+    }
+    Ok((!out.is_empty()).then_some(out))
+}
+
+pub(super) enum ConditionParseError {
+    Invalid,
+    Unsupported(&'static str, &'static str),
+}
+
+pub(super) fn parse_condition(args: &Value) -> Result<ScreenTabCondition, ConditionParseError> {
+    let src = args
+        .get("condition")
+        .filter(|v| v.is_object())
+        .unwrap_or(args);
+    if src.get("download").is_some() {
+        return Err(ConditionParseError::Unsupported(
+            "Waiting on downloads is not supported on tabs yet; nothing was sent.",
+            "Wait on text, url, load, value, or target instead.",
+        ));
+    }
+    let text = match src.get("text") {
+        None => None,
+        Some(v) => Some(
+            v.as_str()
+                .and_then(ScreenRelayText::new)
+                .ok_or(ConditionParseError::Invalid)?,
+        ),
+    };
+    let url_includes = match src.get("urlIncludes") {
+        None => None,
+        Some(v) => Some(
+            v.as_str()
+                .and_then(ScreenRelayUrl::new)
+                .ok_or(ConditionParseError::Invalid)?,
+        ),
+    };
+    let url_glob = match src.get("urlGlob") {
+        None => None,
+        Some(v) => Some(
+            v.as_str()
+                .and_then(ScreenRelayUrl::new)
+                .ok_or(ConditionParseError::Invalid)?,
+        ),
+    };
+    let load_state = match src.get("loadState") {
+        None => None,
+        Some(v) => {
+            let parsed = serde_json::from_value::<ScreenTabLoadState>(v.clone())
+                .map_err(|_| ConditionParseError::Invalid)?;
+            if !parsed.is_known() {
+                return Err(ConditionParseError::Invalid);
+            }
+            Some(parsed)
+        }
+    };
+    let value = match src.get("value") {
+        None => None,
+        Some(v) => Some(
+            v.as_str()
+                .and_then(ScreenRelayText::new)
+                .ok_or(ConditionParseError::Invalid)?,
+        ),
+    };
+    let target = match src.get("target") {
+        Some(v) => match serde_json::from_value::<ScreenTabTarget>(v.clone()) {
+            Ok(parsed) => Some(parsed),
+            Err(_) => parse_target(v).map_err(|()| ConditionParseError::Invalid)?,
+        },
+        None => parse_target(src).map_err(|()| ConditionParseError::Invalid)?,
+    };
+    let enabled = parse_bool_opt(src.get("enabled")).map_err(|()| ConditionParseError::Invalid)?;
+    let checked = parse_bool_opt(src.get("checked")).map_err(|()| ConditionParseError::Invalid)?;
+    let selected =
+        parse_bool_opt(src.get("selected")).map_err(|()| ConditionParseError::Invalid)?;
+    let state = match src.get("state") {
+        None => None,
+        Some(v) => Some(
+            v.as_str()
+                .and_then(ScreenRelayShortText::new)
+                .ok_or(ConditionParseError::Invalid)?,
+        ),
+    };
+    Ok(ScreenTabCondition {
+        text,
+        url_includes,
+        url_glob,
+        load_state,
+        value,
+        target,
+        enabled,
+        checked,
+        selected,
+        state,
+    })
+}
