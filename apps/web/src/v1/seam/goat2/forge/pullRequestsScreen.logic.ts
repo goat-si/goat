@@ -464,6 +464,16 @@ export function filterPullRequests(
   });
 }
 
+/** Missing label data cannot prove a non-match unless the provider applied this filter. */
+export function hasUnavailableLabelFilter(entries: ReadonlyArray<ListedPullRequest>, filters: PullRequestScreenFilters): boolean {
+  const labels = labelFilterValues(filters.label);
+  if (!labels?.length) return false;
+  const requested = JSON.stringify(labels);
+  return filterPullRequests(entries, { ...filters, label: "" }).some((entry) =>
+    entry.labels === undefined && JSON.stringify(entry.serverFilters?.labels) !== requested,
+  );
+}
+
 function readinessScore(summary: PullRequestSummary): number {
   let score = 0;
   if (summary.state === "open") score += 100;

@@ -32,6 +32,7 @@
   "pulls.filter.label": "ラベル",
   "pulls.filter.labelHint": "1行に1つ、最大10個。",
   "pulls.filter.labelInvalid": "引用符とバックスラッシュを除き、各100文字以内で最大10個入力してください。",
+  "pulls.filter.labelUnavailable": "一部のプルリクエストでは、ここでラベルによる絞り込みを利用できません。",
   "pulls.filter.project": "プロジェクト",
   "pulls.filter.review": "レビューの状態",
   "pulls.filter.reviewApproved": "承認済み",

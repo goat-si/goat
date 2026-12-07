@@ -32,6 +32,7 @@
   "pulls.filter.label": "Метки",
   "pulls.filter.labelHint": "По одной метке в строке, не более 10.",
   "pulls.filter.labelInvalid": "До 10 меток по 100 символов, без кавычек и обратной косой черты.",
+  "pulls.filter.labelUnavailable": "Фильтрация по меткам здесь недоступна для некоторых запросов на слияние.",
   "pulls.filter.project": "Проект",
   "pulls.filter.review": "Статус ревью",
   "pulls.filter.reviewApproved": "Одобрено",

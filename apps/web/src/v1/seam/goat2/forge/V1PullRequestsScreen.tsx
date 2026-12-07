@@ -38,7 +38,7 @@ import {
   extractPullRequestHosts,
   filterPullRequests,
   groupPullRequests,
-  hasAnyNonDefaultFilter,
+  hasAnyNonDefaultFilter, hasUnavailableLabelFilter,
   isNoRepositoryError,
   mergeExternalPullRequestFilters,
   mergeListedPullRequests,
@@ -96,8 +96,6 @@ const INVOLVEMENT_GROUP_LABEL_KEYS = {
 } as const satisfies Record<PullRequestInvolvementGroupKey, string>;
 
 type PartitionPage = ProjectPullRequestPageState & { involvement: "authored" | "reviewing" };
-
-
 export interface V1PullRequestsScreenProps {
   readonly projects: ReadonlyArray<Pick<Project, "id" | "title" | "workspaceRoot" | "archivedAt" | "deletedAt">>;
   readonly projectsUnavailable: string | null;
@@ -664,6 +662,7 @@ export function V1PullRequestsScreen({
   });
   // GitHub already matched the typed text, and search rows belong to no project.
   const listFilters = search.active ? { ...scopedFilters, query: "", projectId: "" } : scopedFilters;
+  const labelsUnavailable = hasUnavailableLabelFilter(enrichedEntries, listFilters);
   const visibleEntries = sortPullRequests(filterPullRequests(enrichedEntries, listFilters), filters.sort);
   const displayGroups =
     involvementKeys !== null && filters.involvement === "all"
@@ -735,6 +734,7 @@ export function V1PullRequestsScreen({
               scope={search.scope}
               onScopeChange={search.setScope}
             />
+            {labelsUnavailable ? <p data-pulls-label-unavailable="" role="status" className="text-sm text-muted-foreground">{webT("pulls.filter.labelUnavailable")}</p> : null}
             {search.unresolved.length > 0 ? (
               <p data-pulls-search-unresolved="" className="text-xs text-muted-foreground">
                 {webT("pulls.search.unresolved", { repositories: search.unresolved.join(", ") })}
@@ -802,7 +802,7 @@ export function V1PullRequestsScreen({
                   </Button>
                 </EmptyContent>
               </Empty>
-            ) : visibleEntries.length === 0 ? (
+            ) : visibleEntries.length === 0 && labelsUnavailable ? null : visibleEntries.length === 0 ? (
               <Empty data-pulls-empty="">
                 <EmptyMedia variant="icon">
                   <PullRequestGlyph.pullRequest />
