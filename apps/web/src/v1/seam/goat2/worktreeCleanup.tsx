@@ -22,12 +22,17 @@ export function writeStorageCleanupSettings(patch: typeof StorageCleanupSettings
   return settingsWrite(patch);
 }
 const NO_FEED: CleanupFeed = { ready: false, report: null };
+// Previews whose "Clean up now" is running here: the host answers once the whole run is done. Kept outside the panel so
+// leaving and reopening Settings still shows the run and still offers no second one.
+const confirming = new Set<string>();
 let port: CleanupPort | null = null;
 let feed: CleanupFeed = NO_FEED;
 let stopFeed = () => {};
 const listeners = new Set<() => void>();
 const notify = () => { for (const listener of listeners) listener(); };
 export function installCleanupPort(next: CleanupPort | null) {
+  // A replaced or closed client may never answer a pending confirm; the new port starts with nothing running.
+  confirming.clear();
   stopFeed();
   stopFeed = () => {};
   port = next;
@@ -45,9 +50,6 @@ export const cleanupReadyAtom = Atom.make((get) => {
   get.addFinalizer(() => listeners.delete(refresh));
   return feed.ready;
 });
-// Previews whose "Clean up now" is running here: the host answers once the whole run is done. Kept outside the panel so
-// leaving and reopening Settings still shows the run and still offers no second one.
-const confirming = new Set<string>();
 export const cleanupConfirmingAtom = Atom.family((previewId: string) => Atom.make((get) => {
   const refresh = () => get.setSelf(confirming.has(previewId));
   listeners.add(refresh);
