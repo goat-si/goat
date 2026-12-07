@@ -6,7 +6,9 @@
 //!
 //! <data dir> holds models/bekko-embedding-v1-a8m/<rev>/ as the host installs it (a copy of a host's
 //! data dir; the model files must be regular files); <text dir> is any folder of text/JSONL files
-//! (e.g. thread logs) whose string values become chunks. Linux only (reads /proc/self/status).
+//! (e.g. thread logs) whose string values become chunks. Linux reads /proc/<pid>/status; elsewhere
+//! RSS comes from `ps` (no peak), and macOS also prints the worker's physical footprint (vmmap),
+//! which leaves out pages malloc freed but the kernel has not taken back.
 //! PROBE_TRIM=1 calls malloc_trim(0) before every reading (live set instead of RSS).
 //! PROBE_HELPER=<path to goat2-host> runs the session in `goat2-host --memory-embed-worker` (the host's
 //! default, PERF-P1-02) and also prints the worker's RSS; unload stops the worker.
@@ -21,12 +23,51 @@ use goat2_memory::semantic::BekkoInferenceBackend;
 use goat2_memory::semantic::OrtBekkoInferenceBackend;
 
 fn status_kb(pid: &str, key: &str) -> u64 {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
-    status
-        .lines()
-        .find_map(|l| l.strip_prefix(key))
-        .and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
+    if let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) {
+        return status
+            .lines()
+            .find_map(|l| l.strip_prefix(key))
+            .and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
+            .unwrap_or(0);
+    }
+    if key != "VmRSS:" {
+        return 0;
+    }
+    let pid = if pid == "self" {
+        std::process::id().to_string()
+    } else {
+        pid.to_owned()
+    };
+    command_stdout("ps", &["-o", "rss=", "-p", &pid])
+        .trim()
+        .parse()
         .unwrap_or(0)
+}
+
+fn command_stdout(program: &str, args: &[&str]) -> String {
+    std::process::Command::new(program)
+        .args(args)
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .unwrap_or_default()
+}
+
+fn footprint(pid: &str) -> String {
+    if !cfg!(target_os = "macos") {
+        return String::new();
+    }
+    let out = command_stdout("vmmap", &["--summary", pid]);
+    let field = |key: &str| {
+        out.lines()
+            .find_map(|l| l.strip_prefix(key))
+            .map_or("?".to_owned(), |v| v.trim().to_owned())
+    };
+    format!(
+        " (footprint {}, peak {})",
+        field("Physical footprint:"),
+        field("Physical footprint (peak):")
+    )
 }
 
 fn report(step: &str, helper: Option<&HelperBekkoInferenceBackend>) {
@@ -35,8 +76,9 @@ fn report(step: &str, helper: Option<&HelperBekkoInferenceBackend>) {
     }
     let worker = helper.map_or(String::new(), |h| match h.worker_pid() {
         Some(pid) => format!(
-            "  worker {:>8.1} MB rss",
-            status_kb(&pid.to_string(), "VmRSS:") as f64 / 1024.0
+            "  worker {:>8.1} MB rss{}",
+            status_kb(&pid.to_string(), "VmRSS:") as f64 / 1024.0,
+            footprint(&pid.to_string())
         ),
         None => "  worker   (none)".to_owned(),
     });

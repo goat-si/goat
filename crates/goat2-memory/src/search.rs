@@ -379,10 +379,11 @@ fn is_all_hangul(s: &str) -> bool {
 
 /// Strips Korean honorifics (`님`, `씨`) and/or grammatical particles respecting 받침 rules
 /// (including the ㄹ exception for `로`/`으로`), requiring a Hangul stem of at least 2 syllables.
+/// A word in another script followed by a whole particle (`api를`, `goat2에서`) loses the particle.
 pub fn strip_hangul_suffix(token: &str) -> String {
     let nfc: String = token.nfc().collect();
     if !is_all_hangul(&nfc) {
-        return nfc;
+        return strip_particle_after_word(&nfc).unwrap_or(nfc);
     }
 
     // Step 1: Try stripping a grammatical particle while keeping stem >= 2 Hangul syllables.
@@ -422,6 +423,27 @@ pub fn strip_hangul_suffix(token: &str) -> String {
     }
 
     stem.to_owned()
+}
+
+/// `api를` -> `api`, `goat2에서는` -> `goat2`: the Hangul tail must be exactly one particle, so
+/// `goat2앱` or `api문서를` stay whole. The syllable before the particle is not Hangul, so its 받침
+/// cannot pick the allomorph and every form is accepted (`API를`, `rust로`). Like the Hangul rule's
+/// two-syllable stem, the word must keep 3 characters, the shortest non-Hangul search term, so
+/// `PR이` stays a searchable token instead of becoming the too-short `pr`.
+fn strip_particle_after_word(token: &str) -> Option<String> {
+    let (split, _) = token
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| is_hangul_syllable(c))
+        .last()?;
+    let (word, tail) = token.split_at(split);
+    if word.chars().count() < 3 || !word.chars().last().is_some_and(char::is_alphanumeric) {
+        return None;
+    }
+    KOREAN_PARTICLES
+        .iter()
+        .any(|&(particle, _)| particle == tail)
+        .then(|| word.to_owned())
 }
 
 fn is_word_char(c: char) -> bool {
@@ -1451,6 +1473,13 @@ fn token_matches_substantive(doc_tokens: &[String], query_tok: &str) -> bool {
     let query_is_hangul = is_all_hangul(query_tok);
     for doc_tok in doc_tokens {
         if doc_tok == query_tok {
+            return true;
+        }
+        // `macmini에서` in the document matches the query `macmini`.
+        if doc_tok.len() > query_tok.len()
+            && doc_tok.starts_with(query_tok)
+            && strip_hangul_suffix(doc_tok) == query_tok
+        {
             return true;
         }
         if query_is_hangul && is_all_hangul(doc_tok) {

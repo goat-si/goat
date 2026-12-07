@@ -22,10 +22,13 @@ mod windows;
 use crate::MemoryError;
 use crate::semantic::{BEKKO_EMBEDDING_DIM, BekkoInferenceBackend, l2_normalize};
 
-/// Windows per ONNX run. Each run pads to its longest window and attention grows with
-/// batch x seq^2, so 16 x 512-token windows peaked at 818 MB; 4 peaks at 461 MB and indexes as fast
-/// on CPU (600 chunks: 25 s vs 23 s; PERF-P0-01, docs/lanes/goat2_perf_host_memory.md).
-const EMBED_MICRO_BATCH_SIZE: usize = 4;
+/// ONNX Runtime's CPU memory arena, on macOS only. Linux: the arena keeps its high-water mark until
+/// the session is dropped (+354 MB after indexing 600 chunks) while glibc returns freed tensors at
+/// once (PERF-P0-01, docs/lanes/goat2_perf_host_memory.md). macOS: malloc keeps freed large blocks
+/// dirty in its caches, so without the arena every run's tensors stayed in the footprint (690 MB
+/// after 600 chunks); with it runs reuse one set of blocks (515 MB, same speed;
+/// docs/design/devlog/2026-12-08-bekko-worker-perf-opt.md).
+const CPU_MEMORY_ARENA: bool = cfg!(target_os = "macos");
 const ONE_MIB: u64 = 1024 * 1024;
 const RUNTIME_OVERHEAD_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -264,13 +267,12 @@ impl BekkoInferenceBackend for OrtBekkoInferenceBackend {
                     "failed to configure ONNX Runtime intra-op threads: {err}"
                 ))
             })?
-            // No CPU memory arena: ONNX Runtime's arena keeps its high-water mark until the
-            // session is dropped (+354 MB after indexing 600 chunks); without it each run frees
-            // its tensors (PERF-P0-01).
-            .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])
+            .with_execution_providers([ort::ep::CPU::default()
+                .with_arena_allocator(CPU_MEMORY_ARENA)
+                .build()])
             .map_err(|err| {
                 MemoryError::IndexUnavailable(format!(
-                    "failed to disable the ONNX Runtime CPU memory arena: {err}"
+                    "failed to configure the ONNX Runtime CPU memory arena: {err}"
                 ))
             })?
             .commit_from_file(model_path)
@@ -331,198 +333,196 @@ impl BekkoInferenceBackend for OrtBekkoInferenceBackend {
             ));
         };
 
-        let mut all_embeddings = Vec::with_capacity(texts.len());
-
-        for chunk in texts.chunks(EMBED_MICRO_BATCH_SIZE) {
-            let mut window_batch = Vec::new();
-            for (input_idx, text) in chunk.iter().enumerate() {
-                let encoding = loaded
-                    .tokenizer
-                    .encode(text.as_str(), true)
-                    .map_err(|err| {
-                        MemoryError::IndexUnavailable(format!("bekko tokenization failed: {err}"))
-                    })?;
-                window_batch.extend(windows::split(&encoding, input_idx)?);
-            }
-            let mut combined = windows::Accumulator::new(chunk.len());
-            for encodings in window_batch.chunks(EMBED_MICRO_BATCH_SIZE) {
-                let batch_len = encodings.len();
-                let seq_len = encodings.iter().map(|enc| enc.ids.len()).max().unwrap_or(0);
-                if seq_len == 0 {
-                    return Err(MemoryError::IndexUnavailable(
-                        "bekko tokenizer produced zero tokens for input batch".to_owned(),
-                    ));
-                }
-
-                let total_tokens = batch_len.checked_mul(seq_len).ok_or_else(|| {
-                    MemoryError::IndexUnavailable("bekko token batch size overflow".to_owned())
+        let mut windows = Vec::new();
+        for (input_idx, text) in texts.iter().enumerate() {
+            let encoding = loaded
+                .tokenizer
+                .encode(text.as_str(), true)
+                .map_err(|err| {
+                    MemoryError::IndexUnavailable(format!("bekko tokenization failed: {err}"))
                 })?;
-                let mut input_ids = vec![i64::from(loaded.pad_id); total_tokens];
-                let mut attention_mask = vec![0i64; total_tokens];
-                let mut token_type_ids = loaded
-                    .token_type_ids_name
-                    .as_ref()
-                    .map(|_| vec![i64::from(loaded.pad_type_id); total_tokens]);
-
-                for (row_idx, enc) in encodings.iter().enumerate() {
-                    let row_offset = row_idx * seq_len;
-                    let ids = &enc.ids;
-                    let mask = &enc.mask;
-                    let type_ids = &enc.type_ids;
-                    for col_idx in 0..ids.len().min(seq_len) {
-                        input_ids[row_offset + col_idx] = i64::from(ids[col_idx]);
-                        attention_mask[row_offset + col_idx] =
-                            i64::from(mask.get(col_idx).copied().unwrap_or(1));
-                        if let Some(ref mut tt) = token_type_ids {
-                            tt[row_offset + col_idx] =
-                                i64::from(type_ids.get(col_idx).copied().unwrap_or(0));
-                        }
-                    }
-                }
-
-                let input_ids_tensor = Tensor::from_array(([batch_len, seq_len], input_ids))
-                    .map_err(|err| {
-                        MemoryError::IndexUnavailable(format!(
-                            "failed to build `input_ids` tensor: {err}"
-                        ))
-                    })?;
-
-                let mut inputs: Vec<(Cow<'_, str>, SessionInputValue<'_>)> = Vec::with_capacity(3);
-                inputs.push((
-                    Cow::Borrowed(loaded.input_ids_name.as_str()),
-                    input_ids_tensor.into(),
-                ));
-
-                if let Some(ref mask_name) = loaded.attention_mask_name {
-                    let mask_tensor =
-                        Tensor::from_array(([batch_len, seq_len], attention_mask.clone()))
-                            .map_err(|err| {
-                                MemoryError::IndexUnavailable(format!(
-                                    "failed to build `attention_mask` tensor: {err}"
-                                ))
-                            })?;
-                    inputs.push((Cow::Borrowed(mask_name.as_str()), mask_tensor.into()));
-                }
-
-                if let (Some(type_name), Some(type_ids_vec)) =
-                    (loaded.token_type_ids_name.as_ref(), token_type_ids)
-                {
-                    let type_tensor = Tensor::from_array(([batch_len, seq_len], type_ids_vec))
-                        .map_err(|err| {
-                            MemoryError::IndexUnavailable(format!(
-                                "failed to build `token_type_ids` tensor: {err}"
-                            ))
-                        })?;
-                    inputs.push((Cow::Borrowed(type_name.as_str()), type_tensor.into()));
-                }
-
-                let outputs = loaded
-                    .session
-                    .run(SessionInputs::<0>::ValueMap(inputs))
-                    .map_err(|err| {
-                        MemoryError::IndexUnavailable(format!("bekko ONNX inference failed: {err}"))
-                    })?;
-
-                let output_val = outputs.get(&loaded.output_name).ok_or_else(|| {
-                    MemoryError::IndexUnavailable(format!(
-                        "bekko ONNX output `{}` missing from session results",
-                        loaded.output_name
-                    ))
-                })?;
-
-                let (shape, data) = output_val.try_extract_tensor::<f32>().map_err(|err| {
-                    MemoryError::IndexUnavailable(format!(
-                        "failed to extract float32 tensor from bekko output `{}`: {err}",
-                        loaded.output_name
-                    ))
-                })?;
-
-                let dims: &[i64] = shape;
-                match dims {
-                    [b_i64, s_i64, h_i64]
-                        if usize::try_from(*b_i64).ok() == Some(batch_len)
-                            && usize::try_from(*s_i64).ok() == Some(seq_len)
-                            && usize::try_from(*h_i64).ok() == Some(BEKKO_EMBEDDING_DIM) =>
-                    {
-                        let hidden = BEKKO_EMBEDDING_DIM;
-                        let required = batch_len
-                            .checked_mul(seq_len)
-                            .and_then(|n| n.checked_mul(hidden))
-                            .ok_or_else(|| {
-                                MemoryError::IndexUnavailable(
-                                    "bekko 3D output tensor size overflow".to_owned(),
-                                )
-                            })?;
-                        if data.len() < required {
-                            return Err(MemoryError::IndexUnavailable(format!(
-                                "bekko 3D output tensor truncated: got {} floats, expected {required}",
-                                data.len()
-                            )));
-                        }
-
-                        for (item_idx, encoding) in encodings.iter().enumerate() {
-                            let mut pooled = vec![0.0f32; BEKKO_EMBEDDING_DIM];
-                            let mut mask_sum = 0.0f32;
-                            for tok_idx in 0..seq_len {
-                                let weight = attention_mask[item_idx * seq_len + tok_idx] as f32;
-                                if weight <= 0.0 {
-                                    continue;
-                                }
-                                mask_sum += weight;
-                                let base = (item_idx * seq_len + tok_idx) * hidden;
-                                for (d, slot) in pooled.iter_mut().enumerate() {
-                                    *slot += data[base + d] * weight;
-                                }
-                            }
-                            let denom = mask_sum.max(1.0);
-                            for slot in &mut pooled {
-                                *slot /= denom;
-                            }
-                            l2_normalize(&mut pooled);
-                            combined.add(encoding, &pooled);
-                        }
-                    }
-                    [b_i64, h_i64]
-                        if usize::try_from(*b_i64).ok() == Some(batch_len)
-                            && usize::try_from(*h_i64).ok().is_some_and(|h| {
-                                h == BEKKO_EMBEDDING_DIM
-                                    || (loaded.output_name == "sentence_embedding"
-                                        && h >= BEKKO_EMBEDDING_DIM)
-                            }) =>
-                    {
-                        let hidden = *h_i64 as usize;
-                        let required = batch_len.checked_mul(hidden).ok_or_else(|| {
-                            MemoryError::IndexUnavailable(
-                                "bekko 2D output tensor size overflow".to_owned(),
-                            )
-                        })?;
-                        if data.len() < required {
-                            return Err(MemoryError::IndexUnavailable(format!(
-                                "bekko 2D output tensor truncated: got {} floats, expected {required}",
-                                data.len()
-                            )));
-                        }
-
-                        for (item_idx, encoding) in encodings.iter().enumerate() {
-                            let base = item_idx * hidden;
-                            let mut vec = data[base..base + BEKKO_EMBEDDING_DIM].to_vec();
-                            l2_normalize(&mut vec);
-                            combined.add(encoding, &vec);
-                        }
-                    }
-                    _ => {
-                        return Err(MemoryError::IndexUnavailable(format!(
-                            "unexpected bekko ONNX output `{}` shape {:?} (expected [{batch_len}, {seq_len}, {BEKKO_EMBEDDING_DIM}] or [{batch_len}, {BEKKO_EMBEDDING_DIM}])",
-                            loaded.output_name, dims
-                        )));
-                    }
-                }
-            }
-            all_embeddings.extend(combined.finish());
+            windows.extend(windows::split(&encoding, input_idx)?);
         }
-
-        Ok(all_embeddings)
+        let mut combined = windows::Accumulator::new(texts.len());
+        for batch in windows::batches(&windows) {
+            let vectors = run_windows(loaded, &batch)?;
+            for (window, vector) in batch.iter().zip(&vectors) {
+                combined.add(window, vector);
+            }
+        }
+        Ok(combined.finish())
     }
+}
+
+/// Runs one padded batch of windows and returns each window's pooled, L2-normalized vector.
+fn run_windows(
+    loaded: &mut LoadedOrtSession,
+    encodings: &[&windows::Window],
+) -> Result<Vec<Vec<f32>>, MemoryError> {
+    let batch_len = encodings.len();
+    let seq_len = encodings.iter().map(|enc| enc.ids.len()).max().unwrap_or(0);
+    if seq_len == 0 {
+        return Err(MemoryError::IndexUnavailable(
+            "bekko tokenizer produced zero tokens for input batch".to_owned(),
+        ));
+    }
+
+    let total_tokens = batch_len.checked_mul(seq_len).ok_or_else(|| {
+        MemoryError::IndexUnavailable("bekko token batch size overflow".to_owned())
+    })?;
+    let mut input_ids = vec![i64::from(loaded.pad_id); total_tokens];
+    let mut attention_mask = vec![0i64; total_tokens];
+    let mut token_type_ids = loaded
+        .token_type_ids_name
+        .as_ref()
+        .map(|_| vec![i64::from(loaded.pad_type_id); total_tokens]);
+
+    for (row_idx, enc) in encodings.iter().enumerate() {
+        let row_offset = row_idx * seq_len;
+        let ids = &enc.ids;
+        let mask = &enc.mask;
+        let type_ids = &enc.type_ids;
+        for col_idx in 0..ids.len().min(seq_len) {
+            input_ids[row_offset + col_idx] = i64::from(ids[col_idx]);
+            attention_mask[row_offset + col_idx] =
+                i64::from(mask.get(col_idx).copied().unwrap_or(1));
+            if let Some(ref mut tt) = token_type_ids {
+                tt[row_offset + col_idx] = i64::from(type_ids.get(col_idx).copied().unwrap_or(0));
+            }
+        }
+    }
+
+    let input_ids_tensor =
+        Tensor::from_array(([batch_len, seq_len], input_ids)).map_err(|err| {
+            MemoryError::IndexUnavailable(format!("failed to build `input_ids` tensor: {err}"))
+        })?;
+
+    let mut inputs: Vec<(Cow<'_, str>, SessionInputValue<'_>)> = Vec::with_capacity(3);
+    inputs.push((
+        Cow::Borrowed(loaded.input_ids_name.as_str()),
+        input_ids_tensor.into(),
+    ));
+
+    if let Some(ref mask_name) = loaded.attention_mask_name {
+        let mask_tensor = Tensor::from_array(([batch_len, seq_len], attention_mask.clone()))
+            .map_err(|err| {
+                MemoryError::IndexUnavailable(format!(
+                    "failed to build `attention_mask` tensor: {err}"
+                ))
+            })?;
+        inputs.push((Cow::Borrowed(mask_name.as_str()), mask_tensor.into()));
+    }
+
+    if let (Some(type_name), Some(type_ids_vec)) =
+        (loaded.token_type_ids_name.as_ref(), token_type_ids)
+    {
+        let type_tensor =
+            Tensor::from_array(([batch_len, seq_len], type_ids_vec)).map_err(|err| {
+                MemoryError::IndexUnavailable(format!(
+                    "failed to build `token_type_ids` tensor: {err}"
+                ))
+            })?;
+        inputs.push((Cow::Borrowed(type_name.as_str()), type_tensor.into()));
+    }
+
+    let outputs = loaded
+        .session
+        .run(SessionInputs::<0>::ValueMap(inputs))
+        .map_err(|err| {
+            MemoryError::IndexUnavailable(format!("bekko ONNX inference failed: {err}"))
+        })?;
+
+    let output_val = outputs.get(&loaded.output_name).ok_or_else(|| {
+        MemoryError::IndexUnavailable(format!(
+            "bekko ONNX output `{}` missing from session results",
+            loaded.output_name
+        ))
+    })?;
+
+    let (shape, data) = output_val.try_extract_tensor::<f32>().map_err(|err| {
+        MemoryError::IndexUnavailable(format!(
+            "failed to extract float32 tensor from bekko output `{}`: {err}",
+            loaded.output_name
+        ))
+    })?;
+
+    let dims: &[i64] = shape;
+    let mut pooled_rows = Vec::with_capacity(batch_len);
+    match dims {
+        [b_i64, s_i64, h_i64]
+            if usize::try_from(*b_i64).ok() == Some(batch_len)
+                && usize::try_from(*s_i64).ok() == Some(seq_len)
+                && usize::try_from(*h_i64).ok() == Some(BEKKO_EMBEDDING_DIM) =>
+        {
+            let hidden = BEKKO_EMBEDDING_DIM;
+            let required = batch_len
+                .checked_mul(seq_len)
+                .and_then(|n| n.checked_mul(hidden))
+                .ok_or_else(|| {
+                    MemoryError::IndexUnavailable("bekko 3D output tensor size overflow".to_owned())
+                })?;
+            if data.len() < required {
+                return Err(MemoryError::IndexUnavailable(format!(
+                    "bekko 3D output tensor truncated: got {} floats, expected {required}",
+                    data.len()
+                )));
+            }
+
+            for item_idx in 0..batch_len {
+                let mut pooled = vec![0.0f32; BEKKO_EMBEDDING_DIM];
+                let mut mask_sum = 0.0f32;
+                for tok_idx in 0..seq_len {
+                    let weight = attention_mask[item_idx * seq_len + tok_idx] as f32;
+                    if weight <= 0.0 {
+                        continue;
+                    }
+                    mask_sum += weight;
+                    let base = (item_idx * seq_len + tok_idx) * hidden;
+                    for (d, slot) in pooled.iter_mut().enumerate() {
+                        *slot += data[base + d] * weight;
+                    }
+                }
+                let denom = mask_sum.max(1.0);
+                for slot in &mut pooled {
+                    *slot /= denom;
+                }
+                l2_normalize(&mut pooled);
+                pooled_rows.push(pooled);
+            }
+        }
+        [b_i64, h_i64]
+            if usize::try_from(*b_i64).ok() == Some(batch_len)
+                && usize::try_from(*h_i64).ok().is_some_and(|h| {
+                    h == BEKKO_EMBEDDING_DIM
+                        || (loaded.output_name == "sentence_embedding" && h >= BEKKO_EMBEDDING_DIM)
+                }) =>
+        {
+            let hidden = *h_i64 as usize;
+            let required = batch_len.checked_mul(hidden).ok_or_else(|| {
+                MemoryError::IndexUnavailable("bekko 2D output tensor size overflow".to_owned())
+            })?;
+            if data.len() < required {
+                return Err(MemoryError::IndexUnavailable(format!(
+                    "bekko 2D output tensor truncated: got {} floats, expected {required}",
+                    data.len()
+                )));
+            }
+
+            for item_idx in 0..batch_len {
+                let base = item_idx * hidden;
+                let mut vec = data[base..base + BEKKO_EMBEDDING_DIM].to_vec();
+                l2_normalize(&mut vec);
+                pooled_rows.push(vec);
+            }
+        }
+        _ => {
+            return Err(MemoryError::IndexUnavailable(format!(
+                "unexpected bekko ONNX output `{}` shape {:?} (expected [{batch_len}, {seq_len}, {BEKKO_EMBEDDING_DIM}] or [{batch_len}, {BEKKO_EMBEDDING_DIM}])",
+                loaded.output_name, dims
+            )));
+        }
+    }
+    Ok(pooled_rows)
 }
 
 #[cfg(test)]
