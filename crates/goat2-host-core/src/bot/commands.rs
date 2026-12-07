@@ -421,6 +421,8 @@ pub(crate) async fn update_bot_with_memory_isolation(
     let before_caps = super::capabilities::effective_bot_capabilities(&candidate);
     let before_explicit = candidate.capabilities.is_some();
     apply_memory_capabilities(&mut candidate, change.capabilities, exclude_shared_memory);
+    let after_caps = super::capabilities::effective_bot_capabilities(&candidate);
+    let caps_narrowed = !before_caps.is_subset_of(after_caps);
     let caps_changed = before_caps != super::capabilities::effective_bot_capabilities(&candidate)
         || before_explicit != candidate.capabilities.is_some();
     if caps_changed {
@@ -465,7 +467,11 @@ pub(crate) async fn update_bot_with_memory_isolation(
     drop(policy_fence);
     // v1 ChannelBotMembers.ts:693-704: the bot's running work stops once the narrower tools are
     // saved; its session is replaced on its next start (brief::SessionRecord::tools).
-    if tools_narrowed {
+    if caps_narrowed {
+        super::tools::stop_for_capabilities(host, &updated)
+            .await
+            .map_err(|message| command_error(Reason::NotAvailable, message))?;
+    } else if tools_narrowed {
         super::tools::stop_running(host, &updated).await;
     }
     Ok(CommandValue {

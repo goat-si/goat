@@ -1098,6 +1098,27 @@ pub fn worker_prefix_with_notes(
     } else {
         notes::NotesSnapshot::default()
     };
+    worker_prefix_from_snapshot(bot, task, worker, &snap)
+}
+
+/// The worker brief for a thread without personal context: identity and worker rules, never the
+/// bot's notes.
+pub fn restricted_worker_prefix(
+    bot: &BotProfile,
+    task: &str,
+    worker: &ThreadId,
+) -> (String, std::ops::Range<usize>) {
+    let (prefix, _, range) =
+        worker_prefix_from_snapshot(bot, task, worker, &notes::NotesSnapshot::default());
+    (prefix, range)
+}
+
+fn worker_prefix_from_snapshot(
+    bot: &BotProfile,
+    task: &str,
+    worker: &ThreadId,
+    snap: &notes::NotesSnapshot,
+) -> (String, Option<String>, std::ops::Range<usize>) {
     let notes_rule = if snap.section().is_empty() {
         String::new()
     } else {

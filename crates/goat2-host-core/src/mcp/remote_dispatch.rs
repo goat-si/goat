@@ -10147,6 +10147,21 @@ async fn handle_remote_cancel(
             return SurfaceResult::err(e.code, e.reason, e.message, e.retryable);
         }
     };
+    if stopped_by == Some(goat2_contracts::StoppedBy::CapabilitiesChanged) {
+        if let Err(r) = ask(host, &card.id, |tx| {
+            Msg::StopForCapabilityChange(
+                reason
+                    .clone()
+                    .unwrap_or_else(|| "Stopped: bot capabilities changed".into()),
+                tx,
+            )
+        })
+        .await
+        {
+            let e = crate::api::command_error(r.code, r.message);
+            return SurfaceResult::err(e.code, e.reason, e.message, e.retryable);
+        }
+    }
     // Its own work on this machine goes too: the threads it started or launched here, and theirs
     // (GOAT 1 asks for stopCascade, ChannelRemoteWorkers.ts:2673-2686).
     let descendants = descendants_here(host, &card.id);
@@ -10157,6 +10172,21 @@ async fn handle_remote_cancel(
             reply: tx,
         })
         .await;
+        if stopped_by == Some(goat2_contracts::StoppedBy::CapabilitiesChanged) {
+            if let Err(r) = ask(host, child, |tx| {
+                Msg::StopForCapabilityChange(
+                    reason
+                        .clone()
+                        .unwrap_or_else(|| "Stopped: bot capabilities changed".into()),
+                    tx,
+                )
+            })
+            .await
+            {
+                let e = crate::api::command_error(r.code, r.message);
+                return SurfaceResult::err(e.code, e.reason, e.message, e.retryable);
+            }
+        }
     }
     SurfaceResult::ok(json!({
         "threadId": card.id,

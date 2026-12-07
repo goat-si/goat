@@ -984,6 +984,7 @@ pub enum Msg {
     /// Interrupt any active run, hold queued follow-ups, and tear down the live engine process so
     /// a provider sign-out cannot race with an in-flight token refresh.
     StopForProviderLogout(oneshot::Sender<bool>),
+    StopForCapabilityChange(String, Reply<()>),
     /// One run, fenced ([Host::interrupt_thread] or internal cascading `stop_agents`):
     /// interrupts the active run when it is `run_id` (or any active run when `run_id` is none);
     /// with `cascade` = false (MCP `thread.interrupt`), wait-mode children are released rather than
@@ -1225,6 +1226,7 @@ impl std::fmt::Debug for Msg {
             Msg::RestartIfStale(_) => "restart_if_stale",
             Msg::StopIdleForWorkspace(_, _) => "stop_idle_for_workspace",
             Msg::StopForProviderLogout(_) => "stop_for_provider_logout",
+            Msg::StopForCapabilityChange(..) => "stop_for_capability_change",
             Msg::Settled => "settled",
             Msg::MemoryLimit { .. } => "memory_limit",
             Msg::WithdrawMemory => "withdraw_memory",
@@ -1679,6 +1681,7 @@ pub struct StartedSessionCapabilities {
     initial_caps: crate::skills::builtin::SessionCapabilityMask,
     /// The servers this session was given, for MCP telemetry; published once it registers.
     mcp_config: Option<crate::diagnostics::McpSessionConfig>,
+    policy: Option<(u64, goat2_contracts::bot::BotSessionCapabilities)>,
 }
 
 /// Reduces a session's MCP servers to a telemetry config (names and keyed digests only).
@@ -1731,6 +1734,7 @@ struct Session {
     /// Approval-redaction guards for resolved external MCP server secrets injected into this
     /// engine process; dropped automatically in [Actor::drop_session].
     _secret_guards: Vec<crate::secrets::approval_values::ApprovalValueRegistration>,
+    capability_policy: Option<(u64, goat2_contracts::bot::BotSessionCapabilities)>,
     /// Frozen session-start L1 snapshot (`l1_hash` immutable for the lifetime of this session).
     frozen_l1: Option<crate::memory::context::FrozenL1Context>,
     /// P0-01.8 (v1 #3973): the memory policy (generation, ceiling) `frozen_l1` was built under.
@@ -2074,6 +2078,7 @@ fn msg_part(msg: &Msg) -> u8 {
         | Msg::CancelTask { .. }
         | Msg::StopIdleForWorkspace(..)
         | Msg::StopForProviderLogout(..)
+        | Msg::StopForCapabilityChange(..)
         | Msg::RestartIfStale(..)
         | Msg::MemoryLimit { .. }
         | Msg::WithdrawMemory
@@ -2349,6 +2354,7 @@ fn refuse_deleted(msg: Msg) {
         Msg::ArmSettleAfter { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::Delete(reply) => drop(reply.send(Err(gone()))),
         Msg::StopForProviderLogout(reply) => drop(reply.send(false)),
+        Msg::StopForCapabilityChange(_, reply) => drop(reply.send(Err(gone()))),
         Msg::StartQueued(_, reply) => drop(reply.send(Err(gone()))),
         _ => {}
     }
@@ -3250,6 +3256,23 @@ impl Actor {
                     }
                     let _ = reply.send(had_session);
                 }
+                Msg::StopForCapabilityChange(reason, reply) => {
+                    let result = self
+                        .cancel_task(
+                            Some(reason.clone()),
+                            Some(goat2_contracts::StoppedBy::CapabilitiesChanged),
+                        )
+                        .await;
+                    if result.is_ok() {
+                        if matches!(self.phase, Phase::Running(_)) {
+                            self.finish_run(RunOutcome::Interrupted, Some(reason)).await;
+                        }
+                        if self.session.is_some() {
+                            self.stop_session("bot capabilities changed").await;
+                        }
+                    }
+                    let _ = reply.send(result.map(|_| ()));
+                }
                 Msg::RestartIfStale(reply) => {
                     // Busy threads are skipped: the check in on_permit catches them before their
                     // next turn. An ask read after its deadline (the asker gave up and counted it
@@ -3598,26 +3621,28 @@ impl Actor {
                             Reason::NotAllowed,
                             "this approval requires a person in the local app",
                         ))
-                    } else { match self.host.inner.store.card(&self.id) {
-                        None => Err(Refusal::new(Reason::ThreadNotFound, "thread not found")),
-                        Some(card)
-                            if crate::bot::routing::exceeds(
-                                &ceiling,
-                                &card.engine.runtime_mode,
-                            ) =>
-                        {
-                            Err(Refusal::new(
-                                Reason::RuntimeModeEscalationDenied,
-                                format!(
-                                    "Thread {} runs in {} mode, above the caller's {} mode; nothing was changed.",
-                                    card.id,
-                                    card.engine.runtime_mode.as_str(),
-                                    ceiling.as_str()
-                                ),
-                            ))
+                    } else {
+                        match self.host.inner.store.card(&self.id) {
+                            None => Err(Refusal::new(Reason::ThreadNotFound, "thread not found")),
+                            Some(card)
+                                if crate::bot::routing::exceeds(
+                                    &ceiling,
+                                    &card.engine.runtime_mode,
+                                ) =>
+                            {
+                                Err(Refusal::new(
+                                    Reason::RuntimeModeEscalationDenied,
+                                    format!(
+                                        "Thread {} runs in {} mode, above the caller's {} mode; nothing was changed.",
+                                        card.id,
+                                        card.engine.runtime_mode.as_str(),
+                                        ceiling.as_str()
+                                    ),
+                                ))
+                            }
+                            Some(_) => self.resolve(resolution).await,
                         }
-                        Some(_) => self.resolve(resolution).await,
-                    } };
+                    };
                     let _ = reply.send(result);
                     self.apply_deferred_bot_switch().await;
                     self.maybe_start();
@@ -7145,11 +7170,16 @@ impl Actor {
                         .then(|| std::path::PathBuf::from(&spec.engine.cwd));
                     let disabled_built_in = settings.disabled_built_in_skills.clone();
                     let active_source = crate::skills::skill_source_for_driver(&driver);
-                    let personal_skills = crate::bot::capabilities::effective_thread_capabilities(
+                    let capability_fence = host.inner.memory.send_fence_read().await;
+                    let policy_generation =
+                        host.inner.memory.policy_generation_for(&spec.thread_id);
+                    let session_caps = crate::bot::capabilities::effective_thread_capabilities(
                         &host,
                         &spec.thread_id,
-                    )
-                    .personal_skills;
+                    );
+                    started_caps.policy = Some((policy_generation, session_caps));
+                    drop(capability_fence);
+                    let personal_skills = session_caps.personal_skills;
                     let session_skills = tokio::task::spawn_blocking(move || {
                         let extra_dirs = if personal_skills {
                             crate::skills::discover_skill_roots_for_driver(
@@ -7298,11 +7328,7 @@ impl Actor {
                     // User-configured MCP servers may carry stored credentials or reach an
                     // already-authenticated account. Do not resolve or attach them to a session
                     // whose capability ceiling excludes personal vaults.
-                    if crate::bot::capabilities::effective_thread_capabilities(
-                        &host,
-                        &spec.thread_id,
-                    )
-                    .personal_vaults
+                    if session_caps.personal_vaults
                         && let Ok(store) = &host.inner.mcp_servers
                     {
                         let resolved = store
@@ -7431,11 +7457,16 @@ impl Actor {
                             Err(crate::engine::EngineError::StartFailed(
                                 "resource pressure held this start".to_owned(),
                             ))
-                        } else if frozen_l1.is_some() && factory.send_gate_support() {
+                        } else if factory.send_gate_support() {
                             let gate: Arc<dyn crate::engine::SendGate> = Arc::new(MemorySendGate {
                                 host: host.clone(),
                                 thread: spec.thread_id.clone(),
-                                policies: vec![(memory_generation, memory_ceiling_at_build)],
+                                policies: if frozen_l1.is_some() {
+                                    vec![(memory_generation, memory_ceiling_at_build)]
+                                } else {
+                                    vec![]
+                                },
+                                capability_policy: started_caps.policy,
                             });
                             match factory.start_gated(spec.clone(), Some(gate)).await {
                                 // P0-01.8: memory was turned off after the check above, before the
@@ -7457,19 +7488,69 @@ impl Actor {
                                         ),
                                         first_message_preamble: None,
                                     });
+                                    // Rebuild the external-server selection under the current
+                                    // capability policy; never retry with the refused spec.
+                                    spec.external_mcp_servers.clear();
+                                    approval_guards.clear();
+                                    let generation =
+                                        host.inner.memory.policy_generation_for(&spec.thread_id);
+                                    let caps =
+                                        crate::bot::capabilities::effective_thread_capabilities(
+                                            &host,
+                                            &spec.thread_id,
+                                        );
+                                    started_caps.policy = Some((generation, caps));
+                                    if !caps.personal_skills {
+                                        spec.skills = crate::engine::SessionSkills::default();
+                                    }
+                                    if caps.personal_vaults
+                                        && let Ok(store) = &host.inner.mcp_servers
+                                    {
+                                        let resolved = store
+                                            .resolve_for_driver_kind(
+                                                &driver,
+                                                &host.inner.settings.get(),
+                                                Some(host.inner.secret_reader.as_ref()),
+                                                &host.inner.approval_values,
+                                            )
+                                            .await;
+                                        spec.external_mcp_servers = resolved.servers;
+                                        approval_guards = resolved.approval_guards;
+                                    }
                                     if host.new_run_pressure_held() {
                                         let _ = tx.send(Msg::OverflowDuringStart { pgen });
                                         Err(crate::engine::EngineError::StartFailed(
                                             "resource pressure held this start".to_owned(),
                                         ))
                                     } else {
-                                        factory.start(spec).await
+                                        let retry_gate: Arc<dyn crate::engine::SendGate> =
+                                            Arc::new(MemorySendGate {
+                                                host: host.clone(),
+                                                thread: spec.thread_id.clone(),
+                                                policies: vec![],
+                                                capability_policy: started_caps.policy,
+                                            });
+                                        factory.start_gated(spec, Some(retry_gate)).await
                                     }
                                 }
                                 other => other,
                             }
                         } else {
-                            factory.start(spec).await
+                            let fence = host.inner.memory.send_fence_read().await;
+                            if !capability_policy_current(
+                                &host,
+                                &spec.thread_id,
+                                started_caps.policy,
+                            ) {
+                                drop(fence);
+                                Err(crate::engine::EngineError::NotAllowed(
+                                    "capability policy changed during start".into(),
+                                ))
+                            } else {
+                                let result = factory.start(spec).await;
+                                drop(fence);
+                                result
+                            }
                         }
                         .map_err(|e| start_failure(&e));
                         if started.is_err() {
@@ -7570,14 +7651,22 @@ impl Actor {
         }
         match result {
             Ok(handle) => {
+                // Provider start may finish after the policy changed, even if it had no L1
+                // memory. Do not admit a session built for an earlier capability generation.
+                let policy_fence = self.host.inner.memory.send_fence_read().await;
+                if !capability_policy_current(&self.host, &self.id, capabilities.policy) {
+                    handle.session.shutdown().await;
+                    drop(policy_fence);
+                    drop(permit);
+                    self.maybe_start();
+                    return;
+                }
                 // Durable: a brief whose turn never ran is sent again, also after a restart.
-                if self
-                    .host
-                    .inner
-                    .store
-                    .card(&self.id)
-                    .is_some_and(|c| crate::bot::brief_needed(&self.host, &c, &handle.engine_ref))
-                {
+                if self.host.inner.store.card(&self.id).is_some_and(|c| {
+                    crate::bot::brief_needed(&self.host, &c, &handle.engine_ref)
+                        || (!crate::bot::capabilities::personal_memory_access(&self.host, &c.id)
+                            && resolve_owning_bot(&self.host, &c).is_some())
+                }) {
                     self.brief_due = Some(handle.engine_ref.clone());
                 }
                 let session: Arc<dyn EngineSession> = Arc::from(handle.session);
@@ -7644,6 +7733,7 @@ impl Actor {
                         provider_instance_id: capabilities.provider_instance_id,
                         injected_caps: capabilities.initial_caps,
                         _secret_guards: approval_guards,
+                        capability_policy: capabilities.policy,
                         memory_policy: memory_policy.filter(|_| frozen_l1.is_some()),
                         memory_free_instructions: memory_free_instructions
                             .filter(|_| frozen_l1.is_some()),
@@ -7688,6 +7778,7 @@ impl Actor {
                     .inner
                     .memory_withdrawals
                     .session_started(&self.id, pgen);
+                drop(policy_fence);
                 if let Some(pending) = self.pending_goal_control.take() {
                     self.finish_goal_control(
                         pending.action,
@@ -8756,18 +8847,22 @@ impl Actor {
         let turn_memory_ceiling = self.host.inner.memory.thread_ceiling(&self.id);
         let personal_memory_allowed =
             crate::bot::capabilities::personal_memory_access(&self.host, &self.id);
-        let mut brief = (!native_compact && personal_memory_allowed)
+        let mut brief = (!native_compact)
             .then(|| self.brief_due.take())
             .flatten()
             .and_then(|engine_ref| {
-                crate::bot::apply_brief(
-                    &self.host,
-                    &card,
-                    &engine_ref,
-                    &mut inputs,
-                    raw_user_query.as_deref(),
-                    bot_handoff_ctx.as_ref(),
-                )
+                if personal_memory_allowed {
+                    crate::bot::apply_brief(
+                        &self.host,
+                        &card,
+                        &engine_ref,
+                        &mut inputs,
+                        raw_user_query.as_deref(),
+                        bot_handoff_ctx.as_ref(),
+                    )
+                } else {
+                    crate::bot::apply_restricted_brief(&self.host, &card, &engine_ref, &mut inputs)
+                }
                 .map(|b| (engine_ref, b))
             });
         if !crate::bot::capabilities::personal_memory_access(&self.host, &self.id)
@@ -9078,17 +9173,23 @@ impl Actor {
         // After the turn's check: a change that lands between the two is seen here, and one
         // after this by the gate below (whatever the turn check found, the session's own memory
         // is gated on its own policy).
-        let mut withdraw_session = self.session_memory_withdrawn();
+        let session_capability_policy = self.session.as_ref().and_then(|s| s.capability_policy);
+        let mut withdraw_session = self.session_memory_withdrawn()
+            || !capability_policy_current(&self.host, &self.id, session_capability_policy);
         let mut policies: Vec<MemoryPolicy> = Vec::new();
         if turn_memory_allowed && (recall_fence.is_some() || brief.is_some()) {
             policies.push((turn_memory_generation, turn_memory_ceiling));
         }
         policies.extend(session_policy);
-        if session.send_gate_support() && !policies.is_empty() && !withdraw_session {
+        if session.send_gate_support()
+            && (!policies.is_empty() || session_capability_policy.is_some())
+            && !withdraw_session
+        {
             memory_gate = Some(Arc::new(MemorySendGate {
                 host: self.host.clone(),
                 thread: self.id.clone(),
                 policies,
+                capability_policy: session_capability_policy,
             }));
         }
         let current = self.host.inner.store.card(&self.id);
@@ -9188,7 +9289,8 @@ impl Actor {
                         TurnStartResult::Declined { reason }
                             if memory_gate.is_some()
                                 && crate::engine::is_send_refused(&reason)
-                                && self.session_memory_withdrawn() =>
+                                && (self.session_memory_withdrawn()
+                                    || !capability_policy_current(&self.host, &self.id, session_capability_policy)) =>
                         {
                             withdraw_session = true;
                             TurnStartResult::Declined { reason }
@@ -9246,7 +9348,8 @@ impl Actor {
                                 // hold.
                                 TurnStartResult::Declined { reason }
                                     if crate::engine::is_send_refused(&reason)
-                                        && self.session_memory_withdrawn() =>
+                                        && (self.session_memory_withdrawn()
+                                            || !capability_policy_current(&self.host, &self.id, session_capability_policy)) =>
                                 {
                                     withdraw_session = true;
                                     TurnStartResult::Declined { reason }
@@ -13304,20 +13407,34 @@ struct MemorySendGate {
     thread: ThreadId,
     /// Every policy the write's memory was gathered under (the turn's, the session's).
     policies: Vec<MemoryPolicy>,
+    capability_policy: Option<(u64, goat2_contracts::bot::BotSessionCapabilities)>,
 }
 
 #[async_trait::async_trait]
 impl crate::engine::SendGate for MemorySendGate {
     async fn acquire(&self) -> Result<crate::engine::SendPermit, crate::engine::SendRefused> {
         let fence = self.host.inner.memory.send_fence_read().await;
-        if self.policies.iter().all(|&(generation, ceiling)| {
-            memory_send_allowed(&self.host, &self.thread, generation, ceiling)
-        }) {
+        if capability_policy_current(&self.host, &self.thread, self.capability_policy)
+            && self.policies.iter().all(|&(generation, ceiling)| {
+                memory_send_allowed(&self.host, &self.thread, generation, ceiling)
+            })
+        {
             Ok(crate::engine::SendPermit::new(fence))
         } else {
             Err(crate::engine::SendRefused)
         }
     }
+}
+
+fn capability_policy_current(
+    host: &Host,
+    thread: &ThreadId,
+    policy: Option<(u64, goat2_contracts::bot::BotSessionCapabilities)>,
+) -> bool {
+    policy.is_none_or(|(generation, caps)| {
+        host.inner.memory.policy_generation_for(thread) == generation
+            && crate::bot::capabilities::effective_thread_capabilities(host, thread) == caps
+    })
 }
 
 /// P0-01.8: the memory policy (generation, ceiling) some memory was gathered under.
@@ -14869,6 +14986,183 @@ mod external_mcp_session_tests {
         value: String,
     }
 
+    async fn revocation_host() -> (
+        tempfile::TempDir,
+        Host,
+        FakeEngine,
+        goat2_contracts::BotProfile,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let fake = FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        });
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(fake.clone()),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        host.inner.memory.update_settings(false, false);
+        host.inner
+            .mcp_servers
+            .as_ref()
+            .unwrap()
+            .upsert(
+                &host.inner.settings,
+                "private-server",
+                McpServerInput::Stdio {
+                    enabled: true,
+                    command: "private-server".into(),
+                    args: vec![],
+                    env: BTreeMap::from([(
+                        "API_KEY".into(),
+                        McpSecretInput::Value {
+                            value: "VAULT_REVOCATION_SENTINEL".into(),
+                        },
+                    )]),
+                },
+            )
+            .unwrap();
+        let bot = host
+            .bots_snapshot()
+            .into_iter()
+            .find(|bot| bot.bot_id.as_str() == "goat")
+            .unwrap();
+        (dir, host, fake, bot)
+    }
+
+    async fn send_test_input(host: &Host, thread: &ThreadId, key: &str) {
+        let frame = serde_json::from_value(serde_json::json!({"type":"send_input", "reqId":key, "clientRequestId":key, "threadId":thread, "text":"work", "mode":"followup"})).unwrap();
+        host.command(frame).await.unwrap();
+    }
+
+    async fn revoke_vault(host: &Host, bot: &goat2_contracts::BotProfile) {
+        let mut caps = goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES;
+        caps.personal_vaults = false;
+        host.command(goat2_contracts::ClientFrame::UpdateBot {
+            req_id: "revoke-vault".into(),
+            client_request_id: "revoke-vault".into(),
+            bot_id: bot.bot_id.clone(),
+            name: None,
+            purpose: None,
+            face: None,
+            default_model_selection: None,
+            instructions: None,
+            exclude_shared_memory: None,
+            capabilities: Some(caps),
+            tools: None,
+            approved_fallbacks: None,
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn sota7a_r2_revocation_stops_bot_and_child_sessions() {
+        let (_dir, host, fake, bot) = revocation_host().await;
+        let parent = bot.session_thread_id.clone();
+        let card = host.inner.store.card(&parent).unwrap();
+        let child = super::super::commands::create_thread(
+            &host,
+            None,
+            super::super::commands::NewThread {
+                project_id: None,
+                kind: ThreadKind::Worker,
+                side_chat_of: None,
+                title: "child".into(),
+                bot_id: None,
+                parent: Some(goat2_contracts::ParentRef {
+                    thread_id: parent.clone(),
+                    by_item_id: ItemId::new("child-item"),
+                }),
+                launched_by: None,
+                engine: card.engine,
+                bot_work_kind: None,
+            },
+        )
+        .unwrap()
+        .id;
+        send_test_input(&host, &parent, "parent-input").await;
+        send_test_input(&host, &child, "child-input").await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.active_turn(&parent).is_none() || fake.active_turn(&child).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            fake.start_external_mcp_servers()
+                .iter()
+                .filter(|servers| !servers.is_empty())
+                .count()
+                >= 2
+        );
+        revoke_vault(&host, &bot).await;
+        tokio::time::timeout(Duration::from_secs(5), async { loop { let calls = fake.calls(); let stopped = |thread: &ThreadId| calls.iter().any(|call| matches!(call, crate::engine::fake::FakeCall::Shutdown { thread_id } if thread_id == thread)); if stopped(&parent) && stopped(&child) { break; } tokio::time::sleep(Duration::from_millis(10)).await; } }).await.expect("revoking vault access must stop both sessions");
+        for thread in [&parent, &child] {
+            let lines = host.inner.store.read_after(thread, 0).unwrap();
+            assert!(lines.iter().any(|line| matches!(&line.event, LogEvent::RunFinished(done) if done.stopped_by == Some(goat2_contracts::StoppedBy::CapabilitiesChanged) && done.reason.as_deref().is_some_and(|reason| reason.contains("capabilities changed")))), "capability stop must retain its distinct reason");
+        }
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn sota7a_r2_revocation_during_gated_start_never_delivers_server() {
+        let (_dir, host, fake, bot) = revocation_host().await;
+        fake.hold_starts(true);
+        send_test_input(&host, &bot.session_thread_id, "held-input").await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.starts_in_flight() == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let updating_host = host.clone();
+        let updating_bot = bot.clone();
+        let update = tokio::spawn(async move { revoke_vault(&updating_host, &updating_bot).await });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while host
+                .bot(&bot.bot_id)
+                .unwrap()
+                .capabilities
+                .is_none_or(|caps| caps.personal_vaults)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        fake.hold_starts(false);
+        tokio::time::timeout(Duration::from_secs(10), update)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.starts_in_flight() != 0
+                || fake.refused_sends() == 0
+                || fake.start_external_mcp_servers().is_empty()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            fake.start_external_mcp_servers()
+                .iter()
+                .all(|servers| servers.is_empty()),
+            "revoked server reached a provider start"
+        );
+        host.shutdown().await;
+    }
+
     #[async_trait::async_trait]
     impl ReferenceReader for StaticRefReader {
         async fn read(&self, reference: &SecretReference) -> Result<SecretValue, ()> {
@@ -16135,31 +16429,84 @@ mod switch_blocker_tests {
         );
         let mut caps = goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES;
         caps.personal_memory = false;
-        host.command(ClientFrame::UpdateBot {
-            req_id: "cap-update".into(),
-            client_request_id: "cap-update".into(),
-            bot_id: main.bot_id,
-            name: None,
-            purpose: None,
-            face: None,
-            default_model_selection: None,
-            instructions: None,
-            exclude_shared_memory: None,
-            capabilities: Some(caps),
-            tools: None,
-            approved_fallbacks: None,
-        })
-        .await
-        .unwrap();
-        release_tx.send(()).unwrap();
+        let bot_id = main.bot_id.clone();
+        let updating_host = host.clone();
+        let update = tokio::spawn(async move {
+            updating_host
+                .command(ClientFrame::UpdateBot {
+                    req_id: "cap-update".into(),
+                    client_request_id: "cap-update".into(),
+                    bot_id,
+                    name: None,
+                    purpose: None,
+                    face: None,
+                    default_model_selection: None,
+                    instructions: None,
+                    exclude_shared_memory: None,
+                    capabilities: Some(caps),
+                    tools: None,
+                    approved_fallbacks: None,
+                })
+                .await
+        });
         tokio::time::timeout(Duration::from_secs(10), async {
-            while fake.active_turn(&tid).is_none() {
+            while host
+                .bot(&main.bot_id)
+                .unwrap()
+                .capabilities
+                .is_none_or(|caps| caps.personal_memory)
+            {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .expect("turn started");
-        let turn = fake.turn_texts(&tid)[0].clone();
+        .unwrap();
+        release_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), update)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        host.command(ClientFrame::ResumeQueue {
+            machine: None,
+            req_id: "resume-after-cap".into(),
+            client_request_id: "resume-after-cap".into(),
+            thread_id: tid.clone(),
+        })
+        .await
+        .unwrap();
+        host.command(ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "after-cap".into(),
+            client_request_id: "after-cap".into(),
+            thread_id: tid.clone(),
+            text: "deploy after revocation".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+            model_override: None,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !fake
+                .turn_texts(&tid)
+                .iter()
+                .any(|text| text.contains("deploy after revocation"))
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("fresh turn started");
+        let turns = fake.turn_texts(&tid);
+        assert!(
+            turns
+                .iter()
+                .all(|turn| !turn.contains("SHARED_CAPABILITY_FENCE"))
+        );
+        let turn = turns.last().unwrap().clone();
         let current = fake
             .start_instructions()
             .last()
@@ -16176,7 +16523,7 @@ mod switch_blocker_tests {
             current.contains("NOTE_CAPABILITY_FENCE") || turn.contains("NOTE_CAPABILITY_FENCE"),
             "bot-local note should remain available"
         );
-        assert!(turn.contains("deploy now please"));
+        assert!(turn.contains("deploy after revocation"));
         host.shutdown().await;
     }
 
