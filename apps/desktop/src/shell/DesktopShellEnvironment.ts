@@ -75,6 +75,30 @@ const LAUNCHCTL_TIMEOUT_MS = 2_000;
 const PATCH_ENV_NAMES: ReadonlyArray<string> = Array.from(new Set<string>([...LOGIN_SHELL_ENV_NAMES]));
 
 type Env = NodeJS.ProcessEnv;
+
+/**
+ * Variables an SSH login sets. On macOS an app opened from an SSH session (`open -a`) runs in the
+ * local GUI session but keeps them, and its children then act as if they ran over SSH: a provider
+ * CLI moved its token storage and refused browser sign-in (corpus
+ * macos-open-over-ssh-inherits-ssh-environment, goat-si/goat#3710). SSH_AUTH_SOCK stays: it may be
+ * the local agent. Linux keeps all of them: an app started over SSH there may be shown remotely.
+ * A provider adapter that sets one of them on purpose for its own child still does so.
+ */
+export const SSH_SESSION_ENV_NAMES = ["SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY"] as const;
+
+/** Removes the SSH session variables from env on macOS; returns the names it removed (never values). */
+export function dropSshSessionEnvironment(env: Env, platform: NodeJS.Platform): string[] {
+  if (platform !== "darwin") return [];
+  const removed: string[] = [];
+  for (const name of SSH_SESSION_ENV_NAMES) {
+    if (name in env) {
+      delete env[name];
+      removed.push(name);
+    }
+  }
+  return removed;
+}
+
 export type CommandRunner = (
   command: string,
   args: ReadonlyArray<string>,
@@ -363,6 +387,8 @@ export class DesktopShellEnvironment {
   constructor(inherited: Env, options: ShellEnvironmentOptions) {
     this.#options = { ...options, probes: options.probes ?? this.#probes };
     this.#inherited = { ...inherited };
+    // The login shell probe, every published env and the cache start without an SSH session.
+    dropSshSessionEnvironment(this.#inherited, options.platform);
     this.#key = JSON.stringify([options.platform, options.homeDirectory, inherited.SHELL ?? "", inherited.ZDOTDIR ?? ""]);
   }
 
@@ -469,8 +495,12 @@ export class DesktopShellEnvironment {
     return prepared;
   }
 
-  /** Writes the shell-owned names of source into target (absent ones removed); PATH gets the well-known CLI folders. */
+  /**
+   * Writes the shell-owned names of source into target (absent ones removed); PATH gets the
+   * well-known CLI folders. On macOS the SSH session variables are removed from target too.
+   */
   #publish(target: Env, source: Env): void {
+    dropSshSessionEnvironment(target, this.#options.platform);
     for (const name of PATCH_ENV_NAMES) {
       const value = source[name];
       if (value === undefined) delete target[name];
