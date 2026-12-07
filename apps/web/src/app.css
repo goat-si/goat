@@ -4,7 +4,7 @@
 :root {
   /* Semantic 3-step pure carbon Light tokens (PRD §4.1-4.2) */
   --surface-shell: #F5F5F5;
-  --surface-sidebar: #FAFAFA;
+  --surface-sidebar: #F8F8F9;
   --surface-well: #FFFFFF;
   --surface-code-well: #F7F7F8;
   --surface-bevel-outer: #F4F4F5;
@@ -13,7 +13,9 @@
   --surface-row-hover: rgb(0 0 0 / 3.8%);
   --surface-row-selected: #EFEFF0;
   --surface-popover: #FFFFFF;
-  --well-rim: rgb(0 0 0 / 6.5%);
+  --shell-rim: rgb(0 0 0 / 4.8%);
+  --well-rim: rgb(0 0 0 / 5.5%);
+  --well-rim-hover: rgb(0 0 0 / 24%);
   --border-subtle: rgb(0 0 0 / 6.8%);
   --border-bevel-outer: rgb(0 0 0 / 6.8%);
   --border-bevel-inner: rgb(0 0 0 / 9.2%);
@@ -108,7 +110,7 @@
 /* Dark OLED deep black palette (PRD §1.2 & §4.1-4.2): Shell #0B0B0C -> Sidebar #070708 -> Well #020203. */
 html.dark {
   --surface-shell: #0B0B0C;
-  --surface-sidebar: #070708;
+  --surface-sidebar: #08080A;
   --surface-well: #020203;
   --surface-code-well: #0A0A0B;
   --surface-bevel-outer: #0E0E10;
@@ -117,7 +119,9 @@ html.dark {
   --surface-row-hover: rgb(255 255 255 / 4.5%);
   --surface-row-selected: rgb(255 255 255 / 6.8%);
   --surface-popover: #141416;
-  --well-rim: rgb(255 255 255 / 6.8%);
+  --shell-rim: rgb(255 255 255 / 5.2%);
+  --well-rim: rgb(255 255 255 / 6%);
+  --well-rim-hover: rgb(255 255 255 / 26%);
   --border-subtle: rgb(255 255 255 / 7.2%);
   --border-bevel-outer: rgb(255 255 255 / 7.2%);
   --border-bevel-inner: rgb(255 255 255 / 9.5%);
@@ -385,14 +389,20 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
 }
 
 /* Unified 55ms Resize Handles (PRD §2.2 YES 4 & §7.1): 8-10px hitzone, 55ms intent delay, 90ms ease-out scale rail, 0ms drag. */
-/* Keep the sidebar resize hitzone and hairline strictly bounded to the straight vertical edge of the 14px rounded well. */
+/* Keep the sidebar resize hitzone and hairline strictly bounded to the straight vertical edge of the 14px left-rounded docked well. */
 [data-resizable-sidebar=""] > [data-sidebar-resize-handle=""] {
   --sidebar-resize-top: 14px;
-  --sidebar-resize-bottom: 22px;
+  --sidebar-resize-bottom: 14px;
 }
 [data-thread-frame] [data-sidebar-resize-handle=""] {
   --sidebar-resize-top: 54px;
-  --sidebar-resize-bottom: 22px;
+  --sidebar-resize-bottom: 14px;
+}
+[data-main-well=""] {
+  transition: border-color 140ms ease;
+}
+[data-main-well=""][data-edge-hover="true"] {
+  --well-rim: var(--well-rim-hover);
 }
 [data-sidebar-resize-handle=""] > [data-sidebar-resize-hairline=""],
 [data-resize-handle="vertical"] > [data-resize-rail=""] {
@@ -463,6 +473,7 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   outline: none;
 }
 @media (prefers-reduced-motion: reduce) {
+  [data-main-well=""],
   [data-sidebar-resize-handle=""] > [data-sidebar-resize-hairline=""],
   [data-resize-handle] > [data-resize-rail=""] {
     transition: none;
@@ -936,4 +947,81 @@ select:not([aria-hidden="true"]):not([hidden]):disabled,
 .goat2-select:disabled {
   opacity: 0.52;
   cursor: not-allowed;
+}
+
+/* Settings list/detail pages (Providers, Machines): UX audit R4 / R10, SettingsListDetail.tsx. Under ~900 px the page
+   drills down: the list fills the width until a row is picked, then the detail does, under a Back control. Under
+   ~520 px of detail each label sits above its value. !important: the pages style these elements inline. */
+[data-settings-list-detail] {
+  container: settings-list-detail / inline-size;
+}
+
+[data-settings-ld-detail] {
+  container: settings-detail / inline-size;
+}
+
+[data-settings-ld-back-bar] {
+  display: none;
+}
+
+[data-settings-ld-back] {
+  align-items: center;
+  background: none;
+  border: none;
+  border-radius: 8px;
+  color: var(--goat2-ink);
+  cursor: pointer;
+  display: flex;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  gap: 4px;
+  height: 32px;
+  line-height: 18px;
+  margin-inline-start: -6px;
+  padding-inline: 2px 10px;
+}
+
+[data-settings-ld-back]:hover {
+  background-color: var(--surface-row-hover);
+}
+
+[data-settings-ld-back]:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: 2px;
+}
+
+@container settings-list-detail (max-width: 899.98px) {
+  [data-settings-ld-list] {
+    border-right: none !important;
+    flex: 1 1 0% !important;
+    width: auto !important;
+  }
+  [data-settings-detail-open="true"] > [data-settings-ld-list],
+  [data-settings-detail-open="false"] > [data-settings-ld-detail] {
+    display: none !important;
+  }
+  [data-settings-ld-back-bar] {
+    display: flex;
+  }
+}
+
+@container settings-list-detail (max-width: 519.98px) {
+  [data-settings-ld-pad] {
+    padding-inline: 16px !important;
+  }
+}
+
+@container settings-detail (max-width: 519.98px) {
+  [data-settings-field] {
+    align-items: flex-start !important;
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  [data-settings-field-label] {
+    width: 100% !important;
+  }
+  [data-settings-field-value] {
+    flex: 1 1 12rem !important;
+  }
 }

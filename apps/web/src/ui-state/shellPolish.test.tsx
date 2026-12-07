@@ -716,7 +716,7 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     expect(host.querySelector("[data-topbar-left-drag]")).not.toBeNull();
   });
 
-  it("renders a floating 4-corner 14px rounded main well inside a seamless shell on ThreadFrame and P.Frame with bounded resize handles", () => {
+  it("renders docked left-rounded 14px nested sheets (zero right/bottom floating gap) with whisper-quiet rims and hover-reveal resize borders on ThreadFrame and P.Frame", () => {
     const threadHost = render(
       createElement(ThreadFrame, {
         rail: createElement("div"),
@@ -741,22 +741,44 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
 
     const threadWell = threadHost.querySelector<HTMLDivElement>("[data-main-well]");
     expect(threadWell).not.toBeNull();
-    expect(threadWell?.style.borderRadius).toBe("14px");
-    expect(threadWell?.style.borderWidth).toBe("1px");
-    expect(threadWell?.style.borderStyle).toBe("solid");
-    expect(threadWell?.style.borderColor).toBe("var(--well-rim)");
+    expect(threadWell?.style.borderTopLeftRadius).toBe("14px");
+    expect(threadWell?.style.borderBottomLeftRadius).toBe("14px");
+    expect(threadWell?.style.borderTopRightRadius).toBe("");
+    expect(threadWell?.style.borderBottomRightRadius).toBe("");
+    expect(threadWell?.style.borderLeftWidth).toBe("1px");
+    expect(threadWell?.style.borderTopWidth).toBe("1px");
+    expect(threadWell?.style.borderLeftColor).toBe("var(--well-rim)");
+    expect(threadWell?.style.borderTopColor).toBe("var(--well-rim)");
     expect(threadWell?.style.top).toBe("40px");
-    expect(threadWell?.style.bottom).toBe("8px");
-    expect(threadWell?.style.right).toBe("8px");
+    expect(threadWell?.style.bottom).toBe("0px");
+    expect(threadWell?.style.right).toBe("0px");
     expect(threadWell?.style.left).toBe("0px");
     expect(threadWell?.style.overflow).toBe("clip");
     expect(threadWell?.style.boxShadow).toBe("");
-    expect(threadHost.querySelector("[data-workspace-bg]")).toBeNull();
+
+    const workspaceBg = threadHost.querySelector<HTMLDivElement>("[data-workspace-bg]");
+    expect(workspaceBg).not.toBeNull();
+    expect(workspaceBg?.style.backgroundColor).toBe("var(--surface-sidebar)");
+    expect(workspaceBg?.style.borderTopLeftRadius).toBe("14px");
+    expect(workspaceBg?.style.borderBottomLeftRadius).toBe("14px");
+    expect(workspaceBg?.style.borderLeftColor).toBe("var(--shell-rim)");
+    expect(workspaceBg?.style.borderTopColor).toBe("var(--shell-rim)");
+    expect(workspaceBg?.style.bottom).toBe("0px");
     expect(threadHost.querySelector("[data-bottom-merge-fade]")).toBeNull();
 
     const handle = threadHost.querySelector<HTMLDivElement>("[data-sidebar-resize-handle]");
     expect(handle?.style.top).toBe("var(--sidebar-resize-top, 14px)");
-    expect(handle?.style.bottom).toBe("var(--sidebar-resize-bottom, 22px)");
+    expect(handle?.style.bottom).toBe("var(--sidebar-resize-bottom, 14px)");
+
+    // Hovering the resize handle illuminates the docked main well's curved left rim.
+    act(() => {
+      handle?.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    expect(threadWell?.getAttribute("data-edge-hover")).toBe("true");
+    act(() => {
+      handle?.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
+    });
+    expect(threadWell?.getAttribute("data-edge-hover")).toBeNull();
 
     cleanup?.();
     cleanup = null;
@@ -772,24 +794,27 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
 
     const card = frameHost.querySelector<HTMLDivElement>("[data-card]");
     expect(card).not.toBeNull();
-    expect(card?.style.backgroundColor).toBe("var(--surface-shell)");
-    expect(card?.style.borderRadius).toBe("");
-    expect(card?.style.borderLeftWidth).toBe("");
-    expect(card?.style.borderTopWidth).toBe("");
+    expect(card?.style.backgroundColor).toBe("var(--surface-sidebar)");
+    expect(card?.style.borderTopLeftRadius).toBe("14px");
+    expect(card?.style.borderBottomLeftRadius).toBe("14px");
+    expect(card?.style.borderLeftWidth).toBe("1px");
+    expect(card?.style.borderTopWidth).toBe("1px");
+    expect(card?.style.borderLeftColor).toBe("var(--shell-rim)");
 
     const sidebar = frameHost.querySelector<HTMLDivElement>("[data-sidebar]");
     expect(sidebar).not.toBeNull();
-    expect(sidebar?.style.backgroundColor).toBe("var(--surface-shell)");
+    expect(sidebar?.style.backgroundColor).toBe("var(--surface-sidebar)");
     expect(sidebar?.style.borderRightWidth).toBe("");
 
     const frameWell = frameHost.querySelector<HTMLDivElement>("[data-main-well]");
     expect(frameWell).not.toBeNull();
     expect(frameWell?.style.backgroundColor).toBe("var(--surface-well)");
-    expect(frameWell?.style.borderRadius).toBe("14px");
-    expect(frameWell?.style.borderWidth).toBe("1px");
-    expect(frameWell?.style.borderStyle).toBe("solid");
-    expect(frameWell?.style.borderColor).toBe("var(--well-rim)");
-    expect(frameWell?.style.margin).toBe("0px 8px 8px 0px");
+    expect(frameWell?.style.borderTopLeftRadius).toBe("14px");
+    expect(frameWell?.style.borderBottomLeftRadius).toBe("14px");
+    expect(frameWell?.style.borderLeftWidth).toBe("1px");
+    expect(frameWell?.style.borderTopWidth).toBe("1px");
+    expect(frameWell?.style.borderLeftColor).toBe("var(--well-rim)");
+    expect(frameWell?.style.margin).toBe("0px");
     expect(frameWell?.style.overflow).toBe("clip");
     expect(frameWell?.style.boxShadow).toBe("");
     expect(frameHost.querySelector("[data-bottom-merge-fade]")).toBeNull();
@@ -801,7 +826,8 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     expect(appCss).toContain("--sidebar-resize-top: 14px;");
     expect(appCss).toContain('[data-thread-frame] [data-sidebar-resize-handle=""]');
     expect(appCss).toContain("--sidebar-resize-top: 54px;");
-    expect(appCss).toContain("--sidebar-resize-bottom: 22px;");
+    expect(appCss).toContain("--sidebar-resize-bottom: 14px;");
+    expect(appCss).toContain('[data-main-well=""][data-edge-hover="true"]');
 
     const settingsNavSrc = fs.readFileSync(path.join(srcRoot, "settings/SettingsNav.tsx"), "utf8");
     expect(settingsNavSrc).not.toMatch(/data-settings-nav=""[\s\S]{0,240}borderRight/);

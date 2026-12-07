@@ -157,7 +157,7 @@ export function UsageSidebar({
       data-usage-sidebar=""
       style={{
         alignSelf: "stretch",
-        backgroundColor: "var(--surface-shell)",
+        backgroundColor: "var(--surface-sidebar)",
         boxSizing: "border-box",
         display: "flex",
         flexDirection: "column",
