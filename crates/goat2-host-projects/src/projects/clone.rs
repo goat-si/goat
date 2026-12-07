@@ -784,7 +784,10 @@ impl PinnedFolder {
                 .collect()
         };
         let (argv_ptrs, env_ptrs) = (pointers(&argv), pointers(&env));
-        let (reader, writer) = std::io::pipe()?;
+        // macOS has no pipe2: std makes the pipe and marks each end close-on-exec in later calls. Made under the
+        // host's spawn lock, so no guarded spawn on another thread inherits the write end (our reader would then wait
+        // for that unrelated child to exit) (fuck-powershell macos-nonatomic-cloexec-spawn-race).
+        let (reader, writer) = goat2_engine_api::spawn_guard::create_locked(std::io::pipe)?;
         let spawn = |path: &CString, pid: &mut libc::pid_t| -> libc::c_int {
             #[cfg(target_os = "macos")]
             {
@@ -840,7 +843,10 @@ impl PinnedFolder {
         let mut refused = None;
         for candidate in &candidates {
             let mut pid: libc::pid_t = 0;
-            let rc = spawn(&c(candidate.as_os_str())?, &mut pid);
+            let path = c(candidate.as_os_str())?;
+            // Each attempt spawns under the spawn lock: git never inherits a descriptor another guarded site has made
+            // but not yet marked close-on-exec, and the fork fallback's own pipe is made inside it.
+            let rc = goat2_engine_api::spawn_guard::spawn_locked(|| spawn(&path, &mut pid));
             if rc == 0 {
                 drop(writer);
                 return Ok((GitChild(pid as u32), reader));
@@ -872,7 +878,8 @@ impl PinnedFolder {
         args: &[&std::ffi::OsStr],
     ) -> std::io::Result<(GitChild, std::process::ChildStderr)> {
         use goat2_engine_api::spawn_guard::NoConsoleWindow;
-        let mut child = std::process::Command::new(program)
+        let mut command = std::process::Command::new(program);
+        command
             .no_console_window()
             .args(args)
             .current_dir(&self.path)
@@ -880,8 +887,8 @@ impl PinnedFolder {
             .envs(build_clone_env(std::env::vars_os()))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
-            .spawn()?;
+            .stderr(std::process::Stdio::piped());
+        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())?;
         let stderr = child.stderr.take().expect("stderr is piped");
         Ok((child, stderr))
     }
@@ -963,7 +970,17 @@ unsafe fn spawn_with_posix_spawn(
             if rc == 0 {
                 libc::sigemptyset(&mut defaults);
                 libc::sigaddset(&mut defaults, libc::SIGPIPE);
-                let flags = (libc::POSIX_SPAWN_SETPGROUP | libc::POSIX_SPAWN_SETSIGDEF) as _;
+                #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+                let mut flags = libc::POSIX_SPAWN_SETPGROUP | libc::POSIX_SPAWN_SETSIGDEF;
+                // macOS: git inherits only what the file actions set up (stdin, stdout, stderr), never a descriptor
+                // another thread made with pipe()/socketpair() and has not marked close-on-exec yet; the actions
+                // themselves (dup2 of the stderr pipe, fchdir to the pinned folder) still run first
+                // (fuck-powershell macos-nonatomic-cloexec-spawn-race).
+                #[cfg(target_os = "macos")]
+                {
+                    flags |= libc::POSIX_SPAWN_CLOEXEC_DEFAULT;
+                }
+                let flags = flags as _;
                 rc = [
                     libc::posix_spawn_file_actions_addopen(
                         &mut actions,
@@ -2070,7 +2087,12 @@ async fn execute_clone_inner(
         ProjectText::parse(&s).map_err(|_| CloneError::unknown("Invalid clone result."))
     };
     Ok(ProjectCloneResult {
-        cwd: text(destination.to_string_lossy().into_owned())?,
+        // Plain on Windows (canonicalize-verbatim-path): the client registers and shows this folder.
+        cwd: text(
+            goat2_engine_api::verbatim::plain_path(&destination)
+                .to_string_lossy()
+                .into_owned(),
+        )?,
         remote_url: text(redact_remote_url(&cloned_url))?,
         repository: None,
     })
@@ -2887,5 +2909,109 @@ mod spawn_tests {
         drop(writer2);
         assert_eq!(rc, libc::ENOENT);
         assert_eq!(missing_pid, 0);
+    }
+
+    /// R-FP-8a macos-nonatomic-cloexec-spawn-race: git's stderr pipe is made and git is spawned under the host's
+    /// spawn lock, so on macOS (pipe + a separate FD_CLOEXEC) no other guarded spawn can inherit the pipe's write end
+    /// (our reader would wait for that unrelated child) and git cannot inherit another site's half-made pipe.
+    #[test]
+    fn spawn_git_waits_for_the_spawn_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("dest");
+        std::fs::create_dir(&destination).unwrap();
+        let (folder, _) = PinnedFolder::open(&destination).unwrap();
+        let git = dir.path().join("fake-git");
+        std::fs::write(&git, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            goat2_engine_api::spawn_guard::spawn_locked(|| {
+                held_tx.send(()).unwrap();
+                let _ = release_rx.recv_timeout(Duration::from_secs(30));
+            });
+        });
+        held_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the holder takes the spawn lock");
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let spawner = std::thread::spawn(move || {
+            let mut attempts = 0u64;
+            let result = loop {
+                match folder.spawn_git(&git, &[]) {
+                    Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && attempts < 10 => {
+                        attempts += 1;
+                        std::thread::sleep(Duration::from_millis(20 * attempts));
+                    }
+                    other => break other,
+                }
+            };
+            done_tx.send(result.map(|(child, _)| child.0)).unwrap();
+        });
+        // While another thread holds the lock, spawn_git must not get past its pipe or its spawn.
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(500)).is_err(),
+            "spawn_git made its pipe or spawned git while another thread held the spawn lock"
+        );
+        release_tx.send(()).unwrap();
+        let pid = done_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("spawn_git finishes once the lock is free")
+            .expect("fake git starts");
+        holder.join().unwrap();
+        spawner.join().unwrap();
+        let mut status = 0;
+        // SAFETY: `pid` is our own unreaped child.
+        assert_eq!(
+            unsafe { libc::waitpid(pid as libc::pid_t, &mut status, 0) },
+            pid as libc::pid_t
+        );
+    }
+
+    /// R-FP-8a: on macOS posix_spawn runs git with POSIX_SPAWN_CLOEXEC_DEFAULT, so a descriptor another host thread
+    /// made without close-on-exec (or has not marked yet) never reaches git; only stdin, stdout and stderr do.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn git_inherits_only_stdio_descriptors_on_macos() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("dest");
+        std::fs::create_dir(&destination).unwrap();
+        let (folder, _) = PinnedFolder::open(&destination).unwrap();
+        let mut fds = [-1 as libc::c_int; 2];
+        // SAFETY: `fds` is a valid 2-element array; plain pipe() leaves both ends inheritable on purpose.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let leaked = fds[1];
+        let git = dir.path().join("fake-git");
+        let script = format!(
+            "#!/bin/sh\nif [ -e /dev/fd/{leaked} ]; then echo inherited > report; else echo closed > report; fi\nexit 0\n"
+        );
+        std::fs::write(&git, script).unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let options = CloneOptions {
+            timeout: None,
+            stall_timeout: None,
+            git: Some(git),
+            on_progress: None,
+            stall_arm: None,
+        };
+        let claim = std::sync::Arc::new(Claim(u64::MAX - 20));
+        let mut process = GitProcess { child: None, claim };
+        let _ = run_clone(
+            &folder,
+            "https://example.com/o/r.git",
+            &options,
+            &mut process,
+            None,
+        )
+        .await;
+        // SAFETY: both ends are ours and still open.
+        unsafe {
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+        }
+        let report = std::fs::read_to_string(destination.join("report")).unwrap();
+        assert_eq!(report, "closed\n");
     }
 }
