@@ -492,7 +492,8 @@ test("real driver normalizes summary and detail, including nullable author and h
     assert.equal(detail.headSha, undefined); assert.equal(detail.body, ""); assert.deepEqual(detail.reviewers, []);
     assert.deepEqual(detail.assignees, [{ login: "alice", name: "Alice", avatarUrl: "https://avatars.example/alice" }]);
     assert.deepEqual(detail.mergeCapabilities, { merge: true, squash: false, rebase: true });
-    assert.equal(h.requests.length, 6);
+    assert.equal(h.requests.length, 7);
+    assert.equal(h.requests.filter((r) => r.query.includes("RequiredCheckContexts")).length, 1);
     assert.ok(h.requests.every((r) => r.authorization === "Bearer synthetic-one"));
     assert.deepEqual(detail.milestone, { current: null });
     const detailRead = h.requests.find((r) => r.query.includes("PullRequestAssignees"))!;
@@ -780,7 +781,8 @@ test("concurrent detail reads and rotation remain isolated on the same PR", asyn
     assert.equal(a.summary.title, "Bearer synthetic-detail-a"); assert.equal(b.summary.title, "Bearer synthetic-detail-b");
     const rotated = await adapter.getPullRequestDetail(key, credential("synthetic-detail-c", "same"), signal());
     assert.equal(rotated.summary.title, "Bearer synthetic-detail-c");
-    assert.deepEqual(h.requests.map((r) => r.authorization).sort(), ["a", "b", "c"].flatMap((suffix) => Array(5).fill(`Bearer synthetic-detail-${suffix}`)).sort());
+    assert.equal(h.requests.filter((r) => r.query.includes("RequiredCheckContexts")).length, 3);
+    assert.deepEqual(h.requests.map((r) => r.authorization).sort(), ["a", "b", "c"].flatMap((suffix) => Array(6).fill(`Bearer synthetic-detail-${suffix}`)).sort());
   } finally { await h.runtime.dispose(); }
 });
 
