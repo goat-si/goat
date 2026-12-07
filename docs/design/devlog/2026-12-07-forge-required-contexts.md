@@ -20,3 +20,5 @@ The optional policy read adds one request per detail read. The existing GitHub a
 
 ## Integration gate on 2026-12-08
 On base `9670363a95833968952bdd32eeac5ebe9db8d703`, the required contract generation passed 6 tests; the fake-host unit suite passed 29; v1-lift reported 0 problems; the policy helper tests passed 3 including a cancelled stalled read. `cargo check -p goat2-host-core -p goat2-host --tests` failed in unchanged `crates/goat2-host-peer/src/peer.rs:196`: `MESH_CAPABILITIES` declares 57 entries but has 59. The integration lane was asked to repair the base. NOT RUN: host forge_wiring and full final gates pending base repair.
+
+The full forge suite on `9670363a95833968952bdd32eeac5ebe9db8d703` completed with 394 passes and three VCS watcher timeouts; each of those three tests subsequently passed individually. Integration fixed the separate peer capability-count failure in `d2b4ac46cf`; validation on that repaired base is pending. NOT RUN: repaired-base gates and host forge_wiring.
