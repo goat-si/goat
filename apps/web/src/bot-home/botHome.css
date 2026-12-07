@@ -206,6 +206,7 @@
 .bh-row:hover, .bh-row:focus-within { background: var(--goat2-surface-muted, #F3F3F3); }
 .bh-row[data-selected="true"] { background: var(--goat2-selected-strong, #E8E8E8); }
 .bh-row-main {
+  container: bh-row / inline-size;
   align-items: center;
   border-radius: 8px;
   box-sizing: border-box;
@@ -244,6 +245,23 @@
   white-space: nowrap;
 }
 .bh-row-meta[data-tone="strong"] { color: var(--goat2-ink, #0D0D0D); font-weight: 500; }
+/* UX audit R5: in a narrow row the bot's name wins; its Needs you / Working chip keeps only its dot or icon, with the
+   word in the tooltip and in the row's accessible name. */
+@container bh-row (max-width: 279.98px) {
+  .bh-row-meta.bh-chip {
+    justify-content: center;
+    min-width: 22px;
+    padding-inline: 6px;
+  }
+  .bh-row-meta .bh-chip-label {
+    clip-path: inset(50%);
+    height: 1px;
+    overflow: hidden;
+    position: absolute;
+    white-space: nowrap;
+    width: 1px;
+  }
+}
 
 /* Pin / Unpin: always in the accessibility tree and the tab order, shown on hover or keyboard focus. */
 .bh-pin-action {

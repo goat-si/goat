@@ -3,7 +3,7 @@ apps/web/src/components/sidebar/HistoryNavigationButtons.tsx
 apps/web/src/navigationHistory.ts
 adapted:apps/web/src/components/threadSidebarWidth.ts 46aaabf11d1fc39859336c145f6e2c5ab209277f367495beafc5d1af3de067dc  # GOAT 2 desktop redesign adaptation
 # docs/structure/72 thread sidebar (owner 2026-11-29: v1 two-line rows, launch fold, priority ranks, settled shelf, motion)
-adapted:apps/web/src/components/sidebar/SidebarThreadRow.tsx 98d288be3d9f79ab84e911166c61437472636ffb44010f1d024eacc642b3e978  # GOAT 2 UX audit: neutral approval and composer primary controls
+adapted:apps/web/src/components/sidebar/SidebarThreadRow.tsx ea0c5e0aef5042ec90ba880ef78c0d621853442c74c71d4770bde1075ca32814  # GOAT 2 UX audit: neutral approval and composer primary controls; R5 status word collapses to its icon in a narrow row
 apps/web/src/components/sidebar/SidebarLaunchGroup.tsx
 apps/web/src/components/sidebar/settledLaunchShelf.ts
 apps/web/src/components/Sidebar.motion.ts
