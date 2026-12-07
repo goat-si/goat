@@ -1055,47 +1055,22 @@ impl ForgeHost {
                     ));
                 }
             }
-            let known_gitlab = normalized == "gitlab.com"
+            // GitLab hosts are gitlab.com and the host GITLAB_HOST names (never a GitHub host); everything
+            // else goes to the GitHub login, whose typed problem is returned as is.
+            let gitlab_host = normalized == "gitlab.com"
                 || self
                     .cli_credentials
                     .as_ref()
                     .is_some_and(|cli| cli.is_gitlab_host(&normalized));
-            let known_github = self
-                .cli_credentials
-                .as_ref()
-                .is_some_and(|cli| cli.is_github_host(&normalized))
-                || normalized == "github.com";
-            let github = if known_gitlab {
-                None
-            } else {
-                Some(self.cli_credential_source(&normalized).await)
-            };
-            if let Some(Ok(source)) = &github {
-                return Ok((source.clone(), Some(normalized)));
+            if !gitlab_host {
+                return Ok((
+                    self.cli_credential_source(&normalized).await?,
+                    Some(normalized),
+                ));
             }
-            if known_github && let Some(Err(error)) = github {
-                return Err(error);
-            }
-            if let Some(cli) = &self.cli_credentials
-                && cli.gitlab_environment_token(&normalized).is_some()
-            {
-                if let Err(problem) = cli.resolve_gitlab_env(&normalized).await {
-                    let message = if matches!(problem, CliCredentialProblem::GhMissing { .. }) {
-                        format!(
-                            "GitLab CLI (glab) was not found. Install glab to verify the token for {normalized}, then retry."
-                        )
-                    } else {
-                        format!(
-                            "Could not verify the GitLab token for {normalized}. Check the token and connectivity, then retry."
-                        )
-                    };
-                    return Err(ForgeHostError::Unavailable(message).into());
-                }
-                return Ok((Arc::new(cli.gitlab_source(&normalized)), Some(normalized)));
-            }
-            // glab (and its redirect probe) only for GitLab hosts: gitlab.com or GITLAB_HOST, never a host a
-            // repository remote merely names.
-            if known_gitlab && let Some(helper) = &self.helper {
+            // The glab login through the forge helper, which proves the glab binary refuses cross-origin
+            // redirects and checks the account before any token is used (apps/forge-helper/src/drivers/gitlab.ts).
+            if let Some(helper) = &self.helper {
                 let source = Arc::new(GitLabCliCredentialSource::new(
                     helper.clone(),
                     self.data_dir.clone(),
@@ -1106,12 +1081,10 @@ impl ForgeHost {
                     return Ok((source, Some(normalized)));
                 }
             }
-            if known_gitlab {
-                return Err(ForgeHostError::Unavailable(format!(
-                    "No forge credential is configured for {normalized}. Run `glab auth login --hostname {normalized}`, then retry."
-                )).into());
-            }
-            return Err(ForgeHostError::Unavailable(format!("No forge credential is configured for {normalized}. Sign in with `gh auth login --hostname {normalized}` or `glab auth login --hostname {normalized}`, then retry.")).into());
+            return Err(ForgeHostError::Unavailable(format!(
+                "No forge credential is configured for {normalized}. Run `glab auth login --hostname {normalized}`, then retry."
+            ))
+            .into());
         }
         let stored = match store {
             Some(store) => store.find_any().map_err(|_| {
@@ -3595,22 +3568,75 @@ mod host_config_tests {
     use super::*;
     use std::ffi::OsString;
 
+    fn isolated_cli(env: &[(&str, &str)]) -> ForgeHostConfig {
+        ForgeHostConfig {
+            cli_credentials: Some(CliCredentialConfig {
+                gh_program: None,
+                env: Some(
+                    env.iter()
+                        .map(|(key, value)| ((*key).to_owned(), std::ffi::OsString::from(*value)))
+                        .collect(),
+                ),
+                search_dirs: Some(Vec::new()),
+                timeout: None,
+            }),
+            ..Default::default()
+        }
+    }
+
+    async fn credential_error(host: &ForgeHost, name: &str) -> String {
+        match host.resolve_credential_source(Some(name)).await {
+            Ok(_) => panic!("expected no credential for {name}"),
+            Err(error) => error.to_string(),
+        }
+    }
+
     #[tokio::test]
-    async fn gitlab_missing_login_reports_gitlab_command() {
+    async fn gitlab_and_github_hosts_get_their_own_sign_in_hint() {
         let dir = tempfile::tempdir().unwrap();
+        // No gh or glab anywhere: an empty PATH and no install folders.
         let host = ForgeHost::open(
             dir.path().to_owned(),
-            Some(ForgeHostConfig::default()),
+            Some(isolated_cli(&[
+                ("PATH", "/nonexistent-goat-test-path"),
+                ("GITLAB_HOST", "Git.Acme.Example"),
+            ])),
             None,
         );
-        let error = match host.resolve_credential_source(Some("gitlab.com")).await {
-            Ok(_) => panic!("expected missing credential"),
-            Err(error) => error.to_string(),
-        };
+        for gitlab in ["gitlab.com", "git.acme.example"] {
+            let error = credential_error(&host, gitlab).await;
+            assert!(
+                error.contains(&format!("glab auth login --hostname {gitlab}")),
+                "{error}"
+            );
+            assert!(!error.contains("gh auth login"), "{error}");
+        }
+        let error = credential_error(&host, "github.com").await;
+        assert!(error.contains("GitHub CLI (gh) was not found"), "{error}");
         assert!(
-            error.contains("glab auth login --hostname gitlab.com"),
+            !error.contains("glab auth login --hostname github.com"),
             "{error}"
         );
+    }
+
+    #[tokio::test]
+    async fn gitlab_host_cannot_claim_a_github_host() {
+        let dir = tempfile::tempdir().unwrap();
+        for (gitlab_host, github_host) in [
+            ("github.com", "github.com"),
+            ("tenant.ghe.com", "tenant.ghe.com"),
+        ] {
+            let host = ForgeHost::open(
+                dir.path().to_owned(),
+                Some(isolated_cli(&[
+                    ("PATH", "/nonexistent-goat-test-path"),
+                    ("GITLAB_HOST", gitlab_host),
+                ])),
+                None,
+            );
+            let error = credential_error(&host, github_host).await;
+            assert!(!error.contains("glab auth login"), "{error}");
+        }
     }
 
     #[test]

@@ -122,7 +122,7 @@ impl CliCredentialProblem {
             ),
             Self::NotSignedIn { host } if host == "github.com" => "GitHub CLI is not signed in to github.com on this host. Run `gh auth login --hostname github.com`, then retry.".to_owned(),
             Self::NotSignedIn { host } => format!(
-                "No forge credential is configured for {host}. For GitHub Enterprise, run `gh auth login --hostname {host}` on this host, then retry."
+                "No forge credential is configured for {host}. For GitHub Enterprise, run `gh auth login --hostname {host}` on this host; for a self-hosted GitLab, set GITLAB_HOST={host} and run `glab auth login --hostname {host}`. Then retry."
             ),
             Self::Rejected { host } => format!(
                 "GitHub rejected the login for {host}. Run `gh auth refresh --hostname {host}` (or `gh auth login --hostname {host}`), then retry."
@@ -152,121 +152,6 @@ impl std::fmt::Debug for CliCredentials {
 }
 
 impl CliCredentials {
-    pub(super) fn is_github_host(&self, host: &str) -> bool {
-        host == "github.com"
-            || host.ends_with(".ghe.com")
-            || self
-                .var("GH_HOST")
-                .and_then(|v| v.into_string().ok())
-                .and_then(|v| normalize_host(&v))
-                .is_some_and(|v| v == host)
-    }
-
-    pub(super) fn gitlab_environment_token(&self, host: &str) -> Option<String> {
-        if host != "gitlab.com" && !self.is_gitlab_host(host) {
-            return None;
-        }
-        ["GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"]
-            .iter()
-            .find_map(|key| {
-                let value = self.var(key)?.into_string().ok()?;
-                let value = value.trim();
-                valid_token(value).then(|| value.to_owned())
-            })
-    }
-
-    pub(super) fn gitlab_source(self: &Arc<Self>, host: &str) -> GitLabEnvSource {
-        GitLabEnvSource {
-            credentials: self.clone(),
-            host: host.to_owned(),
-        }
-    }
-
-    pub(super) async fn resolve_gitlab_env(&self, host: &str) -> Resolution {
-        let host = normalize_host(host).ok_or(CliCredentialProblem::InvalidHost)?;
-        let token = self
-            .gitlab_environment_token(&host)
-            .ok_or_else(|| CliCredentialProblem::NotSignedIn { host: host.clone() })?;
-        let program = self
-            .find_program("glab")
-            .ok_or_else(|| CliCredentialProblem::GhMissing { host: host.clone() })?;
-        let key: [u8; 32] = Sha256::new()
-            .chain_update(b"gitlab\0")
-            .chain_update(host.as_bytes())
-            .chain_update([0])
-            .chain_update(token.as_bytes())
-            .finalize()
-            .into();
-        let cached = self
-            .accounts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&key)
-            .cloned();
-        let account = if let Some(account) = cached {
-            account
-        } else {
-            let dir = tempfile::Builder::new()
-                .prefix("goat2-glab-account-")
-                .tempdir()
-                .map_err(|_| CliCredentialProblem::Failed { host: host.clone() })?;
-            let mut env = self.base_env(&program);
-            env.retain(|(k, _)| !matches!(k.as_str(), "HOME" | "USERPROFILE" | "XDG_CONFIG_HOME"));
-            for name in [
-                "HOME",
-                "USERPROFILE",
-                "XDG_CONFIG_HOME",
-                "GLAB_CONFIG_DIR",
-                "GITLAB_CONFIG_DIR",
-            ] {
-                env.push((name.to_owned(), dir.path().into()));
-            }
-            env.push(("GITLAB_HOST".into(), host.clone().into()));
-            env.push(("GITLAB_TOKEN".into(), token.clone().into()));
-            let output = run(
-                &program,
-                &["api", "user", "--hostname", &host],
-                env,
-                self.timeout(),
-            )
-            .await
-            .map_err(|e| e.problem(&host))?;
-            if !output.success {
-                return Err(CliCredentialProblem::Rejected { host });
-            }
-            let value: serde_json::Value = serde_json::from_slice(&output.stdout)
-                .map_err(|_| CliCredentialProblem::Failed { host: host.clone() })?;
-            let account = value
-                .get("username")
-                .and_then(|v| v.as_str())
-                .filter(|v| valid_account(v) && !v.contains(&token))
-                .ok_or_else(|| CliCredentialProblem::Failed { host: host.clone() })?
-                .to_owned();
-            let mut accounts = self.accounts.lock().unwrap_or_else(|e| e.into_inner());
-            if accounts.len() >= ACCOUNT_CACHE_CAP {
-                accounts.clear();
-            }
-            accounts.insert(key, account.clone());
-            account
-        };
-        CredentialSnapshot::external(
-            CredentialMetadata {
-                provider: "gitlab".into(),
-                origin: format!("https://{host}"),
-                account: Some(account),
-                secret_kind: None,
-            },
-            SecretValue::new(token),
-        )
-        .map_err(|_| CliCredentialProblem::Failed { host })
-    }
-    pub(super) fn is_gitlab_host(&self, host: &str) -> bool {
-        self.var("GITLAB_HOST")
-            .and_then(|value| value.into_string().ok())
-            .and_then(|value| normalize_host(&value))
-            .is_some_and(|configured| configured == host)
-    }
-
     pub fn new(config: CliCredentialConfig) -> Arc<Self> {
         Arc::new(Self {
             config,
@@ -321,6 +206,23 @@ impl CliCredentials {
         self.config.timeout.unwrap_or(CLI_TIMEOUT)
     }
 
+    /// A GitLab host for the glab login: gitlab.com, or the host GITLAB_HOST names unless that is a
+    /// GitHub host (github.com, *.ghe.com or the host GH_HOST names).
+    pub(super) fn is_gitlab_host(&self, host: &str) -> bool {
+        if host == "gitlab.com" {
+            return true;
+        }
+        let named = |key: &str| {
+            self.var(key)
+                .and_then(|value| value.into_string().ok())
+                .and_then(|value| normalize_host(&value))
+        };
+        let github = host == "github.com"
+            || host.ends_with(".ghe.com")
+            || named("GH_HOST").as_deref() == Some(host);
+        !github && named("GITLAB_HOST").as_deref() == Some(host)
+    }
+
     fn var(&self, key: &str) -> Option<OsString> {
         match &self.config.env {
             Some(env) => env.get(key).cloned(),
@@ -351,10 +253,6 @@ impl CliCredentials {
         if let Some(program) = &self.config.gh_program {
             return Some(program.clone());
         }
-        self.find_program("gh")
-    }
-
-    fn find_program(&self, program: &str) -> Option<PathBuf> {
         let mut dirs: Vec<PathBuf> = self
             .var("PATH")
             .map(|path| goat2_engine_api::path_env::executable_folders(&path).collect())
@@ -363,14 +261,10 @@ impl CliCredentials {
             Some(extra) => dirs.extend(extra.iter().cloned()),
             None => dirs.extend(default_install_dirs(|key| self.var(key))),
         }
-        let name = if cfg!(windows) {
-            format!("{program}.exe")
-        } else {
-            program.to_owned()
-        };
+        let name = if cfg!(windows) { "gh.exe" } else { "gh" };
         dirs.into_iter()
             .filter(|dir| dir.is_absolute())
-            .map(|dir| dir.join(&name))
+            .map(|dir| dir.join(name))
             .find(|candidate| is_executable(candidate))
     }
 
@@ -492,21 +386,6 @@ impl CliCredentials {
         }
         accounts.insert(key, account.clone());
         Ok(account)
-    }
-}
-
-pub(super) struct GitLabEnvSource {
-    credentials: Arc<CliCredentials>,
-    host: String,
-}
-
-#[async_trait]
-impl CredentialSource for GitLabEnvSource {
-    async fn snapshot(&self) -> Result<CredentialSnapshot, CredentialError> {
-        self.credentials
-            .resolve_gitlab_env(&self.host)
-            .await
-            .map_err(|_| CredentialError::Unavailable)
     }
 }
 
