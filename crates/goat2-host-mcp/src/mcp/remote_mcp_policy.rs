@@ -372,7 +372,7 @@ impl RemoteMcpDispatcher {
                                     &caller,
                                     false,
                                     false,
-                                    self.service.host.bot_proposals_enabled(),
+                                    crate::mcp::describe::Switches::of(self.service.host.as_ref()),
                                 ),
                                 false,
                             )),

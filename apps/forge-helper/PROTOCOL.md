@@ -81,11 +81,11 @@ GitHub detail may include `closingIssues`: a bounded list (at most ten) and its 
 | `pr.capabilities` | PR identity and credential | `{capabilities, viewerPermissions, accountId?, autoMergeEnabled?, autoMergeMethod?, workflowApprovalsRequired?}` |
 | `pr.routing_identity` | PR identity and credential | `{accountId, viewer}` when the provider can verify a routing identity |
 | `pr.merge_hold` | PR identity and credential | `{reason: null \| "draft" \| "label" \| "description"}` |
-| `pr.run_action`, `pr.update`, `pr.comment`, `pr.update_comment` | PR identity, credential and the v1 input fields | `{}` or `{summary}` for an action |
+| `pr.run_action`, `pr.update`, `pr.comment`, `pr.update_comment` | PR identity, credential and the v1 input fields; `cancel-workflow-run` also requires `headSha` and positive `runId` | `{}` or `{summary}` for an action; an indeterminate cancellation returns `result_unknown` |
 | `pr.submit_review`, `pr.reply_thread`, `pr.set_thread_resolution`, `pr.set_reaction`, `pr.set_file_viewed` | PR identity, credential and the v1 input fields | `{}`; viewed writes accept `{path, viewed}` and require that the path occurs in the bounded PR file read |
 | `pr.reviewer_candidates`, `pr.label_candidates` | PR identity, credential and optional reviewer query | candidate list |
 | `pr.request_reviewers`, `pr.set_labels` | PR identity, credential and the v1 input fields | `{}` |
-| `pr.check_log` | `{cwd, host, repository, number, credential?, pauses?, checkUrl}` | `{log: string | null, detail: string | null}`; GitHub Actions job on the PR head only, bounded to 4 MiB and 200 lines |
+| `pr.check_log` | `{cwd, host, repository, number, credential?, pauses?, checkUrl}` | `{log: string | null, detail: string | null}`; GitHub Actions job on the PR head only, log bounded to 4 MiB and 200 lines. Missing logs may contain bounded plain-text check output and up to 50 annotations. |
 | `pr.workflow_runs` | `{cwd, host, repository, number, credential?, pauses?, runId?}` | `{runs, jobs, truncated}`; GitHub Actions runs for the current PR head (at most 30), or jobs for an admitted run (at most 50); `truncated` says more results exist |
 | `pr.timeline` | `{cwd, host, repository, number, credential?, pauses?}` | v1 `PullRequestActivity` |
 | `pr.viewed_files` | `{cwd, host, repository, number, credential?, pauses?}` | `{files: [{path, state: "viewed" \| "unviewed" \| "dismissed"}], truncated: boolean}`; GitHub viewer state, bounded to five pages |

@@ -1869,13 +1869,19 @@ fn service_is_current(
     }
     #[cfg(not(unix))]
     let _ = prefix;
+    // A Windows task on its stable path names the version folder it starts in versionExe
+    // (service/windows_stable.rs).
+    let registered = status["versionExe"].as_str().unwrap_or(registered);
     let host = target.join(if cfg!(windows) {
         "goat2-host.exe"
     } else {
         "goat2-host"
     });
+    // Windows canonical paths are verbatim (\\?\C:\...) while task commands are plain: compare
+    // both in their plain form (an identity on Unix).
+    let plain = crate::service::task::plain_windows_path;
     match (fs::canonicalize(registered), fs::canonicalize(host)) {
-        (Ok(a), Ok(b)) => a == b && Path::new(registered) == a,
+        (Ok(a), Ok(b)) => a == b && plain(Path::new(registered)) == plain(&a),
         _ => false,
     }
 }
@@ -2693,6 +2699,32 @@ mod tests {
             .into();
         status["running"] = false.into();
         assert!(!service_is_current(&status, prefix, &version, "1"));
+    }
+
+    /// A Windows task on its stable path (#4263) reports the version folder its junction points at
+    /// as versionExe, in the plain form task commands use: current when that is the installed
+    /// version, whatever the stable path itself resolves to.
+    #[test]
+    fn update_current_reads_the_version_a_stable_task_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, two) = (dir.path().join("versions/1"), dir.path().join("versions/2"));
+        let name = if cfg!(windows) {
+            "goat2-host.exe"
+        } else {
+            "goat2-host"
+        };
+        for (folder, body) in [(&one, "one"), (&two, "two")] {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join(name), body).unwrap();
+        }
+        let plain =
+            |p: &Path| crate::service::task::plain_windows_path(&fs::canonicalize(p).unwrap());
+        let mut status = serde_json::json!({"running":true,"server":{"version":"1"},
+            "registeredExe": dir.path().join("current/goat2-host").join(name),
+            "versionExe": plain(&one.join(name))});
+        assert!(service_is_current(&status, dir.path(), &one, "1"));
+        status["versionExe"] = plain(&two.join(name)).to_string_lossy().to_string().into();
+        assert!(!service_is_current(&status, dir.path(), &one, "1"));
     }
 
     /// A macOS service runs its version from the stable `current/<label>` copy (TCC keeps its grants

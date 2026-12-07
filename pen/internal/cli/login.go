@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -25,9 +26,13 @@ const (
 	loginRetry = 5 * time.Second
 	// loginPatience is how long a queued request waits for approval.
 	loginPatience = 30 * time.Minute
+	// memberSyncWait bounds one fetch of the member list from one member: a member bounds a mesh session by 2
+	// minutes, so one that stalls after its handshake does not hold the login.
+	memberSyncWait = 2 * time.Minute
 )
 
-// Seams for tests: how goat2-pen login starts the daemon, builds its login client and waits between retries.
+// Seams for tests: how goat2-pen login starts the daemon, builds its login client, waits between retries and
+// gets the context that Ctrl-C or SIGTERM ends.
 var (
 	startDaemon = func(st *state.Store, noService bool, stderr io.Writer) error {
 		args := []string{}
@@ -42,6 +47,9 @@ var (
 	newLoginClient = login.New
 	retryAfter     = time.After
 	nowFn          = time.Now
+	loginContext   = func() (context.Context, context.CancelFunc) {
+		return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	}
 )
 
 // loginState is login.json: the account this node last signed in with.
@@ -118,7 +126,7 @@ func RunLogin(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, cancel := loginContext()
 	defer cancel()
 	l := &loginRun{st: st, id: id, name: cfg.Name, relays: cfg.RelayList(), owner: *owner, ownerSet: ownerSet, noService: *noService, yes: *yes,
 		lc: newLoginClient(*loginURL), stdout: stdout, stderr: stderr}
@@ -310,14 +318,18 @@ func (l *loginRun) saveLogin(meshID string) error {
 }
 
 func (l *loginRun) relayContext(ctx context.Context) context.Context {
-	tok := ""
+	fresh := ""
 	if l.tok != nil {
-		tok = strings.TrimSpace(l.tok.Entitlement)
+		fresh = l.tok.Entitlement
 	}
-	if tok == "" {
-		tok = daemon.LoadEntitlementToken(l.st)
+	// The sign-in's entitlement first, then the stored one; one that turns relaying off is never sent, since a
+	// relay that checks it refuses the socket that a relay letting anonymous sockets in would carry.
+	for _, tok := range []string{fresh, daemon.LoadEntitlementToken(l.st)} {
+		if tok = strings.TrimSpace(tok); tok != "" && !daemon.EntitlementRefusesRelay(tok) {
+			return relay.WithEntitlement(ctx, tok)
+		}
 	}
-	return relay.WithEntitlement(ctx, tok)
+	return ctx
 }
 
 // join asks, joins the offered mesh through the first member to answer, syncs and starts the node.
@@ -391,12 +403,10 @@ func (l *loginRun) joinLoop(ctx context.Context, offer *login.OfferedMesh) (*mes
 				said = true
 			}
 		case errors.As(err, &refused) && refused.Reason == "already a member":
-			for _, m := range offer.Members {
-				if s, err := daemon.SyncApproved(dialCtx, l.relays, l.id, m, offer.MeshID); err == nil {
-					return s, nil
-				}
-			}
-			return nil, err
+			// A member approved this machine and an earlier login ended before it synced: the join is done, and
+			// what is left is the member list (issue #4252).
+			fmt.Fprintf(l.stdout, "this machine is already a member of mesh %s; fetching the member list\n", offer.MeshID)
+			return l.syncAsMember(dialCtx, by, offer)
 		case err != nil:
 			return nil, err
 		case out.MeshID != offer.MeshID:
@@ -425,7 +435,7 @@ func (l *loginRun) waitApproval(ctx context.Context, out mesh.AccountOutcome, by
 			return nil, ctx.Err()
 		case <-retryAfter(loginRetry):
 		}
-		s, err := daemon.SyncApproved(dialCtx, l.relays, l.id, by, out.MeshID)
+		s, err := l.syncFrom(dialCtx, by, out.MeshID)
 		if err == nil {
 			return s, nil
 		}
@@ -434,6 +444,58 @@ func (l *loginRun) waitApproval(ctx context.Context, out mesh.AccountOutcome, by
 		}
 	}
 	return nil, errors.New("no member approved this machine within 30 minutes; run goat2-pen login again")
+}
+
+// syncFrom fetches the mesh from member m once, within memberSyncWait.
+func (l *loginRun) syncFrom(ctx context.Context, m login.OfferedMember, meshID string) (*mesh.Store, error) {
+	sctx, cancel := context.WithTimeout(ctx, memberSyncWait)
+	defer cancel()
+	return daemon.SyncApproved(sctx, l.relays, l.id, m, meshID)
+}
+
+// syncAsMember fetches the mesh as a member: from by (the member that said this machine is one), then from every
+// other offered machine, again every 5 s for up to 30 minutes while none serves it (a member that has not heard of
+// the approval yet still refuses).
+func (l *loginRun) syncAsMember(ctx context.Context, by login.OfferedMember, offer *login.OfferedMesh) (*mesh.Store, error) {
+	order := []login.OfferedMember{by}
+	for _, m := range offer.Members {
+		if m.NodeID != by.NodeID {
+			order = append(order, m)
+		}
+	}
+	self := l.id.NodeID()
+	order = slices.DeleteFunc(order, func(m login.OfferedMember) bool { return m.NodeID == "" || m.NodeID == self })
+	if len(order) == 0 {
+		return nil, l.noMembers(offer.MeshID, "lists no other machine to fetch the member list from")
+	}
+	pctx, cancel := context.WithTimeout(ctx, loginPatience)
+	defer cancel()
+	var last error
+	for {
+		for _, m := range order {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if pctx.Err() != nil {
+				break
+			}
+			s, err := l.syncFrom(pctx, m, offer.MeshID)
+			if err == nil {
+				return s, nil
+			}
+			last = err
+			if !errors.Is(err, daemon.ErrNotApproved) {
+				fmt.Fprintf(l.stderr, "pen: %s: %v; retrying\n", safe(m.Name), err)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-pctx.Done():
+			return nil, fmt.Errorf("this machine is a member of mesh %s, but no member served the member list within 30 minutes (last: %v); run goat2-pen login again", offer.MeshID, last)
+		case <-retryAfter(loginRetry):
+		}
+	}
 }
 
 // install saves the joined set: a running daemon adopts it, otherwise it becomes mesh.json and the

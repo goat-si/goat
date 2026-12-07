@@ -1435,13 +1435,17 @@ impl RemoteDispatchService {
                     );
                 }
             }
-            if binding.notify_on_completion && binding.report_delivery == ReportDeliveryMode::Wake {
-                let mut binding = binding;
-                if binding.completion_seq.is_none() {
-                    binding.completion_seq = legacy_resume_seq(host, &binding.thread_id);
-                }
-                spawn_remote_completion_watcher(host.clone(), binding);
+            // Every launch is watched: one that turned completion wakes off is still woken by
+            // failures, questions and failed preparations (Defect C of #4182). Such a binding
+            // saved before it was watched has no position and starts at the log's end, so its
+            // old run ends are not replayed.
+            let mut binding = binding;
+            if binding.completion_seq.is_none()
+                && completion_wakes(binding.notify_on_completion, binding.report_delivery)
+            {
+                binding.completion_seq = legacy_resume_seq(host, &binding.thread_id);
             }
+            spawn_remote_completion_watcher(host.clone(), binding);
         }
         for binding in local_bindings {
             let Some(card) = host.inner.store.card(&binding.thread_id) else {
@@ -1476,18 +1480,21 @@ impl RemoteDispatchService {
                     );
                 }
             }
-            if binding.notify_on_completion
-                && binding.report_delivery == ReportDeliveryMode::Wake
-                && launcher_card.is_some()
-            {
-                let resume = binding
-                    .completion_seq
-                    .or_else(|| legacy_resume_seq(host, &binding.thread_id));
+            if launcher_card.is_some() {
+                let wakes = completion_wakes(binding.notify_on_completion, binding.report_delivery);
+                // As for a remote origin: an opted-out binding with no saved position starts at
+                // the log's end.
+                let resume = binding.completion_seq.or_else(|| {
+                    wakes
+                        .then(|| legacy_resume_seq(host, &binding.thread_id))
+                        .flatten()
+                });
                 spawn_local_completion_watcher(
                     host.clone(),
                     binding.thread_id,
                     binding.launcher_thread_id,
                     binding.correlation_id,
+                    wakes,
                     resume,
                 );
             }
@@ -1618,6 +1625,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_list_refs: bool,
     supports_ui_thread_control: bool,
     supports_ui_remote_panels: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PR_WORKTREE].
+    supports_ui_remote_pr_worktree: bool,
     supports_ui_remote_settings: bool,
     supports_ui_mark_read: bool,
     supports_ui_attachments: bool,
@@ -1946,6 +1955,11 @@ async fn open_and_handshake_peer_rpc(
         supports_ui_list_refs,
         supports_ui_thread_control,
         supports_ui_remote_panels,
+        supports_ui_remote_pr_worktree: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PR_WORKTREE),
         supports_ui_remote_settings,
         supports_ui_mark_read,
         supports_ui_attachments,
@@ -2323,6 +2337,9 @@ pub(crate) async fn ui_new_thread_options(
             ),
         ));
     }
+    // The PR panel offers a worktree checkout on this machine only when the owner prepares one there.
+    let supports_pr_worktree =
+        client.supports_ui_remote_panels && client.supports_ui_remote_pr_worktree;
     let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiNewThreadOptions {})
         .await
         .map_err(|_| {
@@ -2341,12 +2358,17 @@ pub(crate) async fn ui_new_thread_options(
             format!("Cannot load new thread options from {name}: {detail}"),
         ));
     }
-    serde_json::from_value(response.value.unwrap_or_default()).map_err(|_| {
-        Refused::passing(
-            Reason::NotAvailable,
-            format!("{name} returned invalid new thread options"),
-        )
-    })
+    let mut options: goat2_contracts::MachineNewThreadOptions =
+        serde_json::from_value(response.value.unwrap_or_default()).map_err(|_| {
+            Refused::passing(
+                Reason::NotAvailable,
+                format!("{name} returned invalid new thread options"),
+            )
+        })?;
+    // This host's answer from the owner's hello in this handshake; whatever the owner's reply says is
+    // replaced (owners never send it: an older origin's MachineNewThreadOptions denies unknown fields).
+    options.pr_worktree_checkout = supports_pr_worktree;
+    Ok(options)
 }
 
 /// UI peer ref listing (`list_refs` with `machine`): lists a remote machine's Git refs through
@@ -3327,15 +3349,16 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 .scheduled_tasks
                 .mark_scheduled_descendant(card.id.clone());
         }
-        if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
-            spawn_local_completion_watcher(
-                host.clone(),
-                card.id.clone(),
-                caller.thread_id.clone(),
-                correlation_id.clone(),
-                None,
-            );
-        }
+        // Watched whatever the launch asked: completion wakes are its choice, failures,
+        // questions and failed preparations always wake it (Defect C of #4182).
+        spawn_local_completion_watcher(
+            host.clone(),
+            card.id.clone(),
+            caller.thread_id.clone(),
+            correlation_id.clone(),
+            completion_wakes(notify_on_completion, report_delivery),
+            None,
+        );
     }
 
     let mut run_id: Option<RunId> = None;
@@ -6200,7 +6223,9 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
         if !resp.ok {
             return resp.into_surface();
         }
-        if is_terminal_report(args.status) {
+        // A report the origin did not take (reportDelivery none) settles nothing: a failed run
+        // end after it still wakes the origin.
+        if is_terminal_report(args.status) && binding.report_delivery == ReportDeliveryMode::Wake {
             host.inner
                 .remote_dispatch
                 .record_terminal_report(&caller.thread_id, &caller.run_id);
@@ -6379,9 +6404,12 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
             }
         }
         if is_terminal_report(args.status) {
-            host.inner
-                .remote_dispatch
-                .record_terminal_report(&caller.thread_id, &caller.run_id);
+            // As for a remote origin: only a report the launcher received settles its run.
+            if binding.report_delivery == ReportDeliveryMode::Wake {
+                host.inner
+                    .remote_dispatch
+                    .record_terminal_report(&caller.thread_id, &caller.run_id);
+            }
             host.inner
                 .remote_dispatch
                 .settle_awaited(host, &binding.correlation_id);
@@ -7480,6 +7508,7 @@ async fn handle_peer_rpc_body(
                 host,
                 frame,
                 allow_guard,
+                &peer.node_id,
             ))
             .await;
             return match serde_json::to_value(reply) {
@@ -9145,6 +9174,26 @@ pub(crate) async fn ui_thread_panel(
             details: None,
         });
     }
+    // An owner without MESH_CAP_UI_REMOTE_PR_WORKTREE refuses a worktree checkout; it is never sent one.
+    if matches!(
+        frame,
+        goat2_contracts::ClientFrame::GitPreparePullRequestThread {
+            mode: goat2_contracts::GitPreparePullRequestThreadMode::Worktree,
+            ..
+        }
+    ) && !client.supports_ui_remote_pr_worktree
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!(
+                "Update GOAT 2 on {label} to check out pull requests into a worktree there"
+            ),
+            retryable: false,
+            details: None,
+        });
+    }
     let actual_machine = client.peer_machine.clone();
     let mutating = crate::ws::remote_panel::is_mutating_panel_frame(&frame);
     let forge_write = crate::ws::remote_panel::is_forge_write_panel_frame(&frame);
@@ -9754,6 +9803,42 @@ async fn handle_remote_launch(
     .await
 }
 
+/// The refusal of a worktree launch without cwd or projectId, unless this host's default folder
+/// is inside a Git repository. A default folder that cannot be read (an unmounted or stalled
+/// volume, a privacy refusal) is named as such with its retryable folder reason, never as "not a
+/// Git repository" (#4106).
+async fn default_folder_refusal(default_cwd: &std::path::Path) -> Option<SurfaceResult> {
+    if let Err(problem) = goat2_host_worktree::folder_access::probe_folder(default_cwd).await {
+        use goat2_host_worktree::folder_access::FolderProblem;
+        let code = match problem.problem {
+            FolderProblem::Missing => ErrorCode::FailedPrecondition,
+            FolderProblem::PermissionDenied => ErrorCode::PermissionDenied,
+            FolderProblem::Io => ErrorCode::Unavailable,
+        };
+        return Some(SurfaceResult::err(
+            code,
+            problem.problem.reason_code(),
+            format!(
+                "A worktree launch without cwd or projectId uses this host's default folder. {}",
+                problem.describe(&format!("That folder ({})", default_cwd.display()))
+            ),
+            true,
+        ));
+    }
+    if default_cwd.ancestors().any(|d| d.join(".git").exists()) {
+        return None;
+    }
+    Some(SurfaceResult::err(
+        ErrorCode::InvalidRequest,
+        "target_required",
+        format!(
+            "A worktree launch on this host needs cwd or projectId: its default folder {} is not a Git repository.",
+            default_cwd.display()
+        ),
+        false,
+    ))
+}
+
 /// A launch result's `cwd` (MCP-T3 S6): where the thread works, absent while its worktree is still
 /// being prepared or failed.
 async fn launch_cwds(host: &Host, card: &goat2_contracts::ThreadCard, out: &mut Value) {
@@ -9846,17 +9931,9 @@ async fn execute_remote_launch(
     if wants_worktree
         && bound_project_id.is_none()
         && cwd.is_none()
-        && !default_cwd.ancestors().any(|d| d.join(".git").exists())
+        && let Some(refusal) = default_folder_refusal(default_cwd).await
     {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "target_required",
-            format!(
-                "A worktree launch on this host needs cwd or projectId: its default folder {} is not a Git repository.",
-                default_cwd.display()
-            ),
-            false,
-        );
+        return refusal;
     }
     let mut resolved_cwd = cwd;
     if let Some(pid) = &bound_project_id
@@ -10111,9 +10188,8 @@ async fn execute_remote_launch(
         }
 
         // Subscribe to thread completion BEFORE dispatching initial input so fast runs are never missed.
-        if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
-            spawn_remote_completion_watcher(host.clone(), binding);
-        }
+        // Every launch is watched; the binding says whether completed run ends wake the origin.
+        spawn_remote_completion_watcher(host.clone(), binding);
     }
 
     let mut run_id: Option<RunId> = None;
@@ -11863,7 +11939,9 @@ async fn handle_deliver_origin_report(
             false,
         );
     }
-    if dispatched.report_delivery != ReportDeliveryMode::Wake {
+    if dispatched.report_delivery != ReportDeliveryMode::Wake
+        && !wakes_without_delivery(source, status)
+    {
         return SurfaceResult::ok(json!({
             "delivered": false,
             "suppressed": true,
@@ -11984,12 +12062,14 @@ async fn handle_deliver_origin_report(
 #[path = "completion_gate.rs"]
 mod completion_gate;
 use completion_gate::{
-    AwaitedResult, CompletionGate, RunEndDecision, due_held_completion, gate_run_end,
-    is_terminal_report, recheck_after,
+    AwaitedResult, CompletionGate, RunEndDecision, completion_wakes, due_held_completion,
+    gate_run_end, is_terminal_report, recheck_after, wakes_without_delivery,
 };
 
 fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding) {
     let thread_id = binding.thread_id.clone();
+    let wakes_on_completion =
+        completion_wakes(binding.notify_on_completion, binding.report_delivery);
     // Subscribe synchronously BEFORE returning so we never miss a fast completion.
     let (mut rx, _) = host.watch_thread(&thread_id);
     let now_seq = host.inner.store.last_seq(&thread_id).unwrap_or(0);
@@ -12043,6 +12123,12 @@ fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding) {
                 }
                 last_seq = line.seq;
                 let handled = match &line.event {
+                    // The origin turned completion wakes off: a completed run end is not sent.
+                    LogEvent::RunFinished(finished)
+                        if !wakes_on_completion && finished.outcome == RunOutcome::Completed =>
+                    {
+                        true
+                    }
                     LogEvent::RunFinished(finished)
                         if seen_runs.insert(finished.run_id.clone()) =>
                     {
@@ -12078,14 +12164,17 @@ fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding) {
                     // it (GOAT 1 PR #4031, `preparationAttempt`).
                     LogEvent::ItemCompleted(completed) => match &completed.item.body {
                         TurnItemBody::WorkspacePreparation {
-                            error, can_retry, ..
+                            error,
+                            can_retry,
+                            reason,
+                            ..
                         } => {
                             deliver_remote_wake(
                                 &watched_host,
                                 &binding,
                                 Some(completed.run_id.clone()),
                                 OriginReportStatus::Failed,
-                                preparation_failure_summary(error, *can_retry),
+                                preparation_failure_summary(error, *can_retry, reason.as_ref()),
                                 Some(format!("preparation:{}", completed.run_id)),
                                 None,
                             )
@@ -12211,16 +12300,26 @@ fn legacy_resume_seq(host: &Host, thread_id: &ThreadId) -> Option<u64> {
     })
 }
 
-/// What the origin reads when a delegated task's workspace preparation failed on this machine.
-fn preparation_failure_summary(error: &str, can_retry: bool) -> String {
+/// What the origin reads when a delegated task's workspace preparation failed on this machine: the
+/// reason (`folder_io_error` for a stalled volume, #4106), the error and whether Retry can help.
+fn preparation_failure_summary(
+    error: &str,
+    can_retry: bool,
+    reason: Option<&goat2_contracts::PreparationFailureReason>,
+) -> String {
+    let failed = match reason {
+        Some(reason) => format!(
+            "Workspace preparation failed ({}): {error}",
+            reason.as_str()
+        ),
+        None => format!("Workspace preparation failed: {error}"),
+    };
     if can_retry {
         format!(
-            "Workspace preparation failed: {error}\nNothing was sent to the agent. Retry on this machine prepares it again and runs the same task; its run end is reported then."
+            "{failed}\nNothing was sent to the agent. Retry on this machine prepares it again and runs the same task; its run end is reported then."
         )
     } else {
-        format!(
-            "Workspace preparation failed: {error}\nNothing was sent to the agent, and this preparation cannot be retried."
-        )
+        format!("{failed}\nNothing was sent to the agent, and this preparation cannot be retried.")
     }
 }
 
@@ -12319,6 +12418,7 @@ fn spawn_local_completion_watcher(
     thread_id: ThreadId,
     launcher_thread_id: ThreadId,
     correlation_id: String,
+    wakes_on_completion: bool,
     completion_seq: Option<u64>,
 ) {
     let (mut rx, _) = host.watch_thread(&thread_id);
@@ -12375,6 +12475,12 @@ fn spawn_local_completion_watcher(
                 }
                 last_seq = line.seq;
                 let delivered = match &line.event {
+                    // The launcher turned completion wakes off: a completed run end is not sent.
+                    LogEvent::RunFinished(finished)
+                        if !wakes_on_completion && finished.outcome == RunOutcome::Completed =>
+                    {
+                        true
+                    }
                     LogEvent::RunFinished(finished)
                         if seen_runs.insert(finished.run_id.clone()) =>
                     {
@@ -12403,6 +12509,28 @@ fn spawn_local_completion_watcher(
                         )
                         .await
                     }
+                    // A failed workspace preparation ends no run, so it wakes the launcher by
+                    // itself, once per attempt, as it wakes a remote origin.
+                    LogEvent::ItemCompleted(completed) => match &completed.item.body {
+                        TurnItemBody::WorkspacePreparation {
+                            error,
+                            can_retry,
+                            reason,
+                            ..
+                        } => {
+                            deliver_local_wake(
+                                &watched_host,
+                                &watched,
+                                &launcher_thread_id,
+                                &correlation_id,
+                                OriginReportStatus::Failed,
+                                &preparation_failure_summary(error, *can_retry, reason.as_ref()),
+                                format!("local-preparation:{correlation_id}:{}", completed.run_id),
+                            )
+                            .await
+                        }
+                        _ => continue,
+                    },
                     _ => continue,
                 };
                 position_held |= !delivered;
@@ -12721,6 +12849,107 @@ fn status_json(host: &Host, card: ThreadCard) -> Value {
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    /// #4106: the origin of a remote worktree launch reads which folder problem stopped the
+    /// preparation and that Retry on that machine can still run the task.
+    #[test]
+    fn a_remote_preparation_failure_names_its_reason_and_whether_retry_helps() {
+        use goat2_contracts::PreparationFailureReason as R;
+        let error = "Project \"goat2\" (/Volumes/SSD/goat2) could not be read (git: Unable to read current working directory: Interrupted system call).";
+        let summary = preparation_failure_summary(error, true, Some(&R::FolderIoError));
+        assert!(
+            summary.starts_with(&format!(
+                "Workspace preparation failed (folder_io_error): {error}\n"
+            )),
+            "{summary}"
+        );
+        assert!(summary.contains("Retry on this machine"), "{summary}");
+        assert!(!summary.contains("cannot be retried"), "{summary}");
+        for (reason, code) in [
+            (R::FolderMissing, "folder_missing"),
+            (R::FolderPermissionDenied, "folder_permission_denied"),
+        ] {
+            let summary = preparation_failure_summary("x", true, Some(&reason));
+            assert!(
+                summary.starts_with(&format!("Workspace preparation failed ({code}): x\n")),
+                "{summary}"
+            );
+        }
+        let summary = preparation_failure_summary(
+            "Project \"p\" (/p) is not a Git repository.",
+            false,
+            Some(&R::InvalidInput),
+        );
+        assert!(
+            summary.starts_with("Workspace preparation failed (invalid_input): Project"),
+            "{summary}"
+        );
+        assert!(summary.ends_with("cannot be retried."), "{summary}");
+        // An item without a reason (an older host wrote it) reads as before.
+        assert!(
+            preparation_failure_summary("x", true, None)
+                .starts_with("Workspace preparation failed: x\n")
+        );
+    }
+
+    /// #4106: a worktree launch without cwd or projectId on a host whose default folder cannot be
+    /// read says so, instead of calling that folder "not a Git repository".
+    #[tokio::test]
+    async fn a_default_folder_that_cannot_be_read_is_not_called_a_non_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("Volumes/SSD/home");
+        let refusal = default_folder_refusal(&missing).await.expect("refused");
+        assert_eq!(refusal_reason(&refusal), "folder_missing");
+        assert!(
+            refusal_retryable(&refusal),
+            "retryable once the volume is back"
+        );
+        let text = refusal_message(&refusal);
+        assert!(text.contains("cannot be found"), "{text}");
+        assert!(!text.contains("is not a Git repository"), "{text}");
+
+        let plain = dir.path().join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        let refusal = default_folder_refusal(&plain).await.expect("refused");
+        assert_eq!(refusal_reason(&refusal), "target_required");
+        assert!(!refusal_retryable(&refusal));
+        assert!(refusal_message(&refusal).contains("is not a Git repository"));
+
+        let checkout = dir.path().join("checkout");
+        std::fs::create_dir_all(checkout.join(".git")).unwrap();
+        assert!(
+            default_folder_refusal(&checkout.join("sub"))
+                .await
+                .is_some()
+        );
+        std::fs::create_dir(checkout.join("sub")).unwrap();
+        assert!(
+            default_folder_refusal(&checkout.join("sub"))
+                .await
+                .is_none()
+        );
+    }
+
+    fn refusal_reason(result: &SurfaceResult) -> String {
+        match result {
+            SurfaceResult::Error { error } => error.reason.clone(),
+            other => panic!("expected an error, got {other:?}"),
+        }
+    }
+
+    fn refusal_retryable(result: &SurfaceResult) -> bool {
+        match result {
+            SurfaceResult::Error { error } => error.retryable,
+            other => panic!("expected an error, got {other:?}"),
+        }
+    }
+
+    fn refusal_message(result: &SurfaceResult) -> String {
+        match result {
+            SurfaceResult::Error { error } => error.message.clone(),
+            other => panic!("expected an error, got {other:?}"),
+        }
+    }
 
     /// S1b: the pending-cancel book a narrowed bot's remote work goes through.
     #[test]

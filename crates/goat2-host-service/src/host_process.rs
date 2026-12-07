@@ -510,6 +510,57 @@ pub fn process_gone(pid: u32) -> Option<bool> {
     }
 }
 
+/// Identity of a process: its start time and executable (`ps -o lstart= -o comm=`, locale C,
+/// UTC). The same text `goat2_host::server::process_identity` records in `host.json`
+/// (`identity`, of the host's group leader); `None` when it cannot be read (no such process).
+#[cfg(unix)]
+pub fn process_identity(pid: u32) -> Option<String> {
+    let out = locked_output(
+        std::process::Command::new("ps")
+            .args(["-o", "lstart=", "-o", "comm=", "-p", &pid.to_string()])
+            .env("LC_ALL", "C")
+            .env("TZ", "UTC"),
+    )
+    .ok()?;
+    let line = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!line.is_empty()).then_some(line)
+}
+
+#[cfg(not(unix))]
+pub fn process_identity(_pid: u32) -> Option<String> {
+    None
+}
+
+/// Whether the process that had `identity` as `pid` is gone. A pid can be reused by an unrelated
+/// process after the recorded one exited; a live pid whose identity now reads differently is that
+/// case, so it counts as gone. Without a recorded identity this is [process_gone].
+pub fn process_gone_since(pid: u32, identity: Option<&str>) -> Option<bool> {
+    let gone = process_gone(pid);
+    if gone == Some(true) {
+        return gone;
+    }
+    let Some(expected) = identity.filter(|s| !s.is_empty()) else {
+        return gone;
+    };
+    match process_identity(pid) {
+        Some(now) if now != expected => Some(true),
+        Some(_) => Some(false),
+        // It may have exited between the two probes.
+        None => process_gone(pid),
+    }
+}
+
+/// Whether the server a `host.json` record names is gone, its start time and executable included:
+/// the record's identity is that of its process group leader, so it proves the pid only when the
+/// host leads its own group (a service always does).
+pub fn record_gone(record: &HostJson) -> bool {
+    let identity = record
+        .identity
+        .as_deref()
+        .filter(|_| i64::from(record.pgid) == i64::from(record.pid));
+    process_gone_since(record.pid, identity) == Some(true)
+}
+
 /// A handle to a process, held before the stop is sent, so its exit can be waited on (Windows has
 /// no pid probe that survives reuse).
 #[cfg(windows)]
@@ -652,7 +703,7 @@ pub fn ensure_host_absent(data_dir: &Path) -> Result<(), String> {
         _ => return Err("host record cannot be safely inspected".into()),
     }
     let record = read_host_json(&path).ok_or("host record cannot be read")?;
-    if process_gone(record.pid) == Some(true) {
+    if record_gone(&record) {
         Ok(())
     } else {
         Err("host record names a process that may still be running".into())
@@ -698,7 +749,7 @@ fn request_stop_inner(
         );
     }
     let not_answering = || {
-        if process_gone(record.pid) == Some(true) {
+        if record_gone(&record) {
             Ok(
                 json!({ "stopped": false, "reason": "the recorded server is not running", "pid": record.pid }),
             )
@@ -756,7 +807,7 @@ fn request_stop_inner(
     let exited = {
         let deadline = std::time::Instant::now() + budget;
         loop {
-            if process_gone(record.pid) == Some(true) {
+            if record_gone(&record) {
                 break true;
             }
             if std::time::Instant::now() >= deadline {
@@ -829,4 +880,90 @@ pub fn service_host(data_dir: &Path, timeout: std::time::Duration) -> serde_json
         None
     };
     json!({"running": answering, "owner": owner, "pid": record.pid, "dataDir": record.data_dir, "version": version})
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A `sleep` child whose identity has been read (so it has started), killed and reaped on drop.
+    struct Sleeper(std::process::Child, String);
+    impl Sleeper {
+        fn start() -> Self {
+            // Owned by the guard at once: a failed wait below still kills and reaps it.
+            let mut sleeper = Self(
+                std::process::Command::new("sleep")
+                    .arg("30")
+                    .spawn()
+                    .expect("sleep starts"),
+                String::new(),
+            );
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                if let Some(identity) = process_identity(sleeper.0.id()) {
+                    sleeper.1 = identity;
+                    return sleeper;
+                }
+                assert!(std::time::Instant::now() < deadline, "sleep never started");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+    }
+    impl Drop for Sleeper {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn record_for(pid: u32, identity: Option<String>) -> HostJson {
+        HostJson {
+            pid,
+            pgid: pid as i32,
+            identity,
+            owner: HostOwner::Service,
+            instance: "i".into(),
+            ..HostJson::default()
+        }
+    }
+
+    #[test]
+    fn a_live_pid_with_another_identity_is_a_reused_pid_and_counts_as_gone() {
+        let sleeper = Sleeper::start();
+        let pid = sleeper.0.id();
+        assert_eq!(process_gone(pid), Some(false), "the pid alone looks alive");
+        assert_eq!(process_gone_since(pid, Some(&sleeper.1)), Some(false));
+        let other = "Mon Jan  1 00:00:00 2001 goat2-host";
+        assert_eq!(process_gone_since(pid, Some(other)), Some(true));
+        assert!(!record_gone(&record_for(pid, Some(sleeper.1.clone()))));
+        assert!(record_gone(&record_for(pid, Some(other.into()))));
+        // No identity, or one of a different group leader, proves nothing beyond the pid.
+        assert!(!record_gone(&record_for(pid, None)));
+        let mut led_elsewhere = record_for(pid, Some(other.into()));
+        led_elsewhere.pgid = 1;
+        assert!(!record_gone(&led_elsewhere));
+    }
+
+    #[test]
+    fn ensure_host_absent_accepts_a_record_whose_pid_was_reused() {
+        let sleeper = Sleeper::start();
+        let dir = tempfile::tempdir().unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let path = dir.path().join("host.json");
+        let stale = record_for(
+            sleeper.0.id(),
+            Some("Mon Jan  1 00:00:00 2001 goat2-host".into()),
+        );
+        write_host_json(&path, &stale).unwrap();
+        ensure_host_absent(dir.path()).expect("a reused pid is not the recorded host");
+        let live = record_for(sleeper.0.id(), Some(sleeper.1.clone()));
+        write_host_json(&path, &live).unwrap();
+        assert!(
+            ensure_host_absent(dir.path()).is_err(),
+            "the recorded process still runs"
+        );
+    }
 }

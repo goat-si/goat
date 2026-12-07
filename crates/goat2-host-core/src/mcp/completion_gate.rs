@@ -137,6 +137,27 @@ pub(super) fn is_terminal_report(status: OriginReportStatus) -> bool {
     )
 }
 
+/// Whether a launch asked to be woken by its completed run ends. Without that (Defect C of
+/// #4182) its watcher still wakes it for failed, interrupted and unknown run ends, questions and
+/// failed workspace preparations, and drops only the completed run ends.
+pub(super) fn completion_wakes(notify_on_completion: bool, delivery: ReportDeliveryMode) -> bool {
+    notify_on_completion && delivery == ReportDeliveryMode::Wake
+}
+
+/// Whether the origin takes a report although the launch asked for no report delivery: only
+/// what GOAT observed going wrong (a failed run end or preparation, an open question), never the
+/// agent's own reports or a completed run end.
+pub(super) fn wakes_without_delivery(
+    source: OriginReportSource,
+    status: OriginReportStatus,
+) -> bool {
+    source == OriginReportSource::Runtime
+        && matches!(
+            status,
+            OriginReportStatus::Failed | OriginReportStatus::NeedsInput
+        )
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -498,6 +519,10 @@ mod restart_tests {
     }
 
     fn run(host: &Host, tid: &ThreadId, run_id: &RunId) {
+        run_ending(host, tid, run_id, RunOutcome::Completed);
+    }
+
+    fn run_ending(host: &Host, tid: &ThreadId, run_id: &RunId, outcome: RunOutcome) {
         host.append(
             tid,
             vec![LogEvent::RunStarted(RunStarted {
@@ -512,7 +537,7 @@ mod restart_tests {
             tid,
             vec![LogEvent::RunFinished(RunFinished {
                 run_id: run_id.clone(),
-                outcome: RunOutcome::Completed,
+                outcome,
                 stopped_by: None,
                 reason: Some(format!("{run_id} ended")),
                 token_usage: None,
@@ -585,6 +610,10 @@ mod restart_tests {
     }
 
     fn bind(host: &Host, launcher: &ThreadId, lane: &ThreadId) {
+        bind_with(host, launcher, lane, true);
+    }
+
+    fn bind_with(host: &Host, launcher: &ThreadId, lane: &ThreadId, notify_on_completion: bool) {
         let mut state = host.inner.remote_dispatch.state.lock().unwrap();
         state.persisted.local_launches.insert(
             lane.to_string(),
@@ -592,7 +621,7 @@ mod restart_tests {
                 thread_id: lane.clone(),
                 launcher_thread_id: launcher.clone(),
                 correlation_id: CORRELATION.into(),
-                notify_on_completion: true,
+                notify_on_completion,
                 report_delivery: ReportDeliveryMode::Wake,
                 next_report_seq: 0,
                 report_receipts: Default::default(),
@@ -601,6 +630,40 @@ mod restart_tests {
             },
         );
         host.inner.remote_dispatch.persist_locked(&state.persisted);
+    }
+
+    /// Defect C of #4182: a launch with `notifyOnCompletion: false` is watched after a restart too.
+    /// A completed run end sends nothing, a failed one wakes the launcher, and a run that failed
+    /// before this host watched such launches (no saved position) is not replayed.
+    #[tokio::test]
+    async fn an_opted_out_launch_is_watched_after_a_restart_for_failures_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = open_host(&dir).await;
+        let launcher = thread(&host, &dir, "launcher");
+        let lane = thread(&host, &dir, "lane");
+        bind_with(&host, &launcher, &lane, false);
+        run_ending(&host, &lane, &RunId::new("run-oo-old"), RunOutcome::Failed);
+        host.shutdown().await;
+        drop(host);
+
+        let host = open_host(&dir).await;
+        until("the restored watcher saved where it starts", || {
+            saved_seq(&host, &lane).is_some()
+        })
+        .await;
+        run(&host, &lane, &RunId::new("run-oo-done"));
+        let failed = RunId::new("run-oo-failed");
+        run_ending(&host, &lane, &failed, RunOutcome::Failed);
+        until("the failure wakes the launcher", || {
+            !completion_wakes(&host, &launcher).is_empty()
+        })
+        .await;
+        // Run ends are decided in order, so a wake for the completed run would already be here.
+        assert_eq!(
+            completion_wakes(&host, &launcher),
+            vec![format!("local-complete:{CORRELATION}:{failed}")]
+        );
+        host.shutdown().await;
     }
 
     #[tokio::test]
@@ -615,6 +678,7 @@ mod restart_tests {
             lane.clone(),
             launcher.clone(),
             CORRELATION.into(),
+            true,
             None,
         );
 
@@ -670,6 +734,7 @@ mod restart_tests {
             lane.clone(),
             launcher.clone(),
             CORRELATION.into(),
+            true,
             None,
         );
         // The lane waits on a remote worker's result.
@@ -745,6 +810,7 @@ mod restart_tests {
             lane.clone(),
             launcher.clone(),
             CORRELATION.into(),
+            true,
             Some(start),
         );
         until("the lane's last run end sent", || {
@@ -787,6 +853,7 @@ mod restart_tests {
             lane.clone(),
             launcher.clone(),
             CORRELATION.into(),
+            true,
             Some(start),
         );
         until("the unreported run end sent", || {

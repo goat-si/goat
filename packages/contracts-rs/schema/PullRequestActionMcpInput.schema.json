@@ -1,0 +1,128 @@
+{
+  "$defs": {
+    "PullRequestMcpAction": {
+      "description": "One state change. `merge` needs the exact head and a named target; `approve`,\n`request_changes` and `rerun_failed_checks` need the head; `request_changes` and `comment`\nneed a body. Field rules: `docs/design/forge-pr-action.md` \"Contract\".",
+      "enum": [
+        "merge",
+        "approve",
+        "request_changes",
+        "comment",
+        "rerun_failed_checks",
+        "ready",
+        "draft",
+        "close",
+        "reopen",
+        "add_labels",
+        "remove_labels",
+        "request_reviewers",
+        "remove_reviewers"
+      ],
+      "type": "string"
+    },
+    "PullRequestMcpReviewer": {
+      "additionalProperties": false,
+      "description": "A reviewer to request or withdraw. On GitHub `id` is a login or a team slug.",
+      "properties": {
+        "id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/PullRequestReviewerKind"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "PullRequestMergeMethod": {
+      "enum": [
+        "merge",
+        "squash",
+        "rebase",
+        "fast-forward"
+      ],
+      "type": "string"
+    },
+    "PullRequestReviewerKind": {
+      "enum": [
+        "user",
+        "team"
+      ],
+      "type": "string"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`pull_request.action` arguments.",
+  "properties": {
+    "action": {
+      "$ref": "#/$defs/PullRequestMcpAction"
+    },
+    "body": {
+      "maxLength": 65536,
+      "minLength": 1,
+      "type": "string"
+    },
+    "clientRequestId": {
+      "maxLength": 256,
+      "minLength": 1,
+      "type": "string"
+    },
+    "headSha": {
+      "description": "Full 40- or 64-hex head from `pull_request.read`.",
+      "pattern": "^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$",
+      "type": "string"
+    },
+    "labels": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 25,
+      "minItems": 1,
+      "type": "array"
+    },
+    "mergeMethod": {
+      "$ref": "#/$defs/PullRequestMergeMethod"
+    },
+    "number": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "repository": {
+      "maxLength": 512,
+      "minLength": 1,
+      "type": "string"
+    },
+    "reviewers": {
+      "items": {
+        "$ref": "#/$defs/PullRequestMcpReviewer"
+      },
+      "maxItems": 25,
+      "minItems": 1,
+      "type": "array"
+    },
+    "threadId": {
+      "$ref": "#/$defs/ThreadId"
+    },
+    "url": {
+      "maxLength": 2048,
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "action",
+    "clientRequestId"
+  ],
+  "title": "PullRequestActionMcpInput",
+  "type": "object"
+}
