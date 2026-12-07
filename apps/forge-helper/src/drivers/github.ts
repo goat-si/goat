@@ -492,7 +492,9 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       const started = Date.now();
       const result = await read(pr.getChangeRequest(key), key, credential, signal);
       verifyUrl(key, result.url);
-      const detail = toDetail(key, result, new Date().toISOString());
+      const detail = { ...toDetail(key, result, new Date().toISOString()),
+        ...(result.maintainerCanModify === undefined ? {} : { maintainerCanModify: result.maintainerCanModify }),
+        ...(result.viewerPermissions.maintainerEdits === undefined ? {} : { canEditMaintainerEdits: result.viewerPermissions.maintainerEdits }) };
       // The optional read shares the host's deadline: it starts only with time left and never delays the core detail past it.
       const budget = closingIssuesBudgetMs(Date.now() - started);
       if (budget === 0) return detail;

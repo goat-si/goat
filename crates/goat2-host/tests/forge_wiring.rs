@@ -576,6 +576,8 @@ fn sample_detail(checks_state: PullRequestChecksState, check_status: &str) -> Pr
     ProtoDetail {
         merge_queue_removal: None,
         closing_issues: None,
+        maintainer_can_modify: None,
+        can_edit_maintainer_edits: None,
         summary: PullRequestSummary {
             host: "github.com".into(),
             repository: "owner/repo".into(),
@@ -2499,6 +2501,8 @@ async fn forge_providers_and_pull_request_get_reads_and_conflicts() {
     let workspace = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
     let mut detail = sample_detail(PullRequestChecksState::Passing, "success");
+    detail.maintainer_can_modify = Some(false);
+    detail.can_edit_maintainer_edits = Some(true);
     detail.merge_state_status = Some(goat2_host::forge::protocol::MergeStateStatus::Blocked);
     detail.behind_by = Some(3);
     let backend = MockForgeBackend::with_detail(detail);
@@ -2605,6 +2609,14 @@ async fn forge_providers_and_pull_request_get_reads_and_conflicts() {
     let pg4 = recv_until(&mut ws, |v| v["reqId"] == "pg4").await;
     assert_eq!(pg4["ok"], true, "{pg4}");
     assert_eq!(pg4["value"]["pullRequestDetail"]["headSha"], "deadbeef");
+    assert_eq!(
+        pg4["value"]["pullRequestDetail"]["maintainerCanModify"],
+        false
+    );
+    assert_eq!(
+        pg4["value"]["pullRequestDetail"]["canEditMaintainerEdits"],
+        true
+    );
     assert_eq!(
         pg4["value"]["pullRequestDetail"]["mergeStateStatus"],
         "BLOCKED"

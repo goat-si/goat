@@ -351,7 +351,7 @@ export function V1PullRequestDetailSurface({
                 <ExternalLinkIcon aria-hidden className="size-3.5" />
               </a>
             ) : null}
-            {summary ? <V1PullRequestDetailMenu summary={summary} actions={activeDetail && prActions.permissions ? <PrActionMenu key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} selected={mergeMethod} onDelete={() => setDeleteScope(confirmScopeKey)} /> : undefined} /> : null}
+            {summary ? <V1PullRequestDetailMenu summary={summary} actions={activeDetail && prActions.permissions ? <PrActionMenu key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} selected={mergeMethod} onDelete={() => setDeleteScope(confirmScopeKey)} canWrite={canWriteSource} onRefresh={() => setRefreshTick((value) => value + 1)} /> : undefined} /> : null}
             <Tooltip>
               <TooltipTrigger
                 render={

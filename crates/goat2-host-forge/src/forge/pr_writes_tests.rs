@@ -897,6 +897,8 @@ impl ScopedForgeBackend for HeldMerge {
         Ok(async move {
             Ok(crate::forge::ForgeRead::Detail(
                 crate::forge::protocol::PullRequestDetail {
+                    maintainer_can_modify: None,
+                    can_edit_maintainer_edits: None,
                     merge_queue_removal: None,
                     closing_issues: None,
                     summary: future.await?,
@@ -1011,6 +1013,8 @@ impl ScopedForgeBackend for AllWrites {
         Ok(async move {
             Ok(crate::forge::ForgeRead::Detail(
                 crate::forge::protocol::PullRequestDetail {
+                    maintainer_can_modify: None,
+                    can_edit_maintainer_edits: None,
                     merge_queue_removal: None,
                     closing_issues: None,
                     summary: future.await?,
@@ -1397,4 +1401,31 @@ async fn workflow_runs_travel_through_scoped_service() {
         .unwrap();
     assert!(result.runs.is_empty() && result.jobs.is_empty());
     assert_eq!(backend.reads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn maintainer_update_requires_explicit_author_eligibility() {
+    let caps = serde_json::from_value(json!({"diff":true,"comment":true,"actions":[],"mergeMethods":[],"search":false,"edit":{"changeRequest":true,"comment":true,"maintainerEdits":true},"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}})).unwrap();
+    let mut viewer = serde_json::from_value(json!({"actions":[],"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false,"editChangeRequest":true,"maintainerEdits":false})).unwrap();
+    assert!(
+        authorize(
+            "pr.update",
+            &json!({"maintainerCanModify":true}),
+            &caps,
+            &viewer,
+            None
+        )
+        .is_err()
+    );
+    viewer.maintainer_edits = Some(true);
+    assert!(
+        authorize(
+            "pr.update",
+            &json!({"maintainerCanModify":true}),
+            &caps,
+            &viewer,
+            None
+        )
+        .is_ok()
+    );
 }

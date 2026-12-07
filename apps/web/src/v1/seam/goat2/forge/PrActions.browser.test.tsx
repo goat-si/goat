@@ -101,6 +101,28 @@ it("merges with the selected supported method and expected head", async () => {
   await page.getByRole("button", { name: "Confirm merge?" }).click();
   expect(action).toHaveBeenCalledWith(expect.objectContaining({ input: expect.objectContaining({ action: "merge", mergeMethod: "squash", headSha: "deadbeef1234" }) }), expect.any(String));
 });
+it("lets an eligible author update maintainer edits", async () => {
+  const caps = { ...permissions, capabilities: { ...permissions.capabilities, edit: { ...permissions.capabilities.edit, maintainerEdits: true } }, viewerPermissions: { ...permissions.viewerPermissions, maintainerEdits: true } };
+  const { update } = show({ caps, detail: { ...PR_DETAIL, maintainerCanModify: false, canEditMaintainerEdits: true } });
+  await page.getByRole("button", { name: "More pull request actions" }).click();
+  await page.getByRole("menuitemcheckbox", { name: /Allow edits by maintainers/ }).click();
+  await expect.poll(() => update.mock.calls.length).toBe(1);
+  expect(update.mock.calls[0]?.[0]).toMatchObject({ input: { maintainerCanModify: true } });
+});
+it("hides maintainer edits when the author is ineligible", async () => {
+  show({ detail: { ...PR_DETAIL, maintainerCanModify: true, canEditMaintainerEdits: false } });
+  await page.getByRole("button", { name: "More pull request actions" }).click();
+  expect(document.body.textContent).not.toContain("Allow edits by maintainers");
+});
+it("does not resend a maintainer edit with unknown outcome", async () => {
+  const update = vi.fn(async () => { throw Object.assign(new Error("lost"), { code: "unknown_outcome" }); });
+  const caps = { ...permissions, capabilities: { ...permissions.capabilities, edit: { ...permissions.capabilities.edit, maintainerEdits: true } }, viewerPermissions: { ...permissions.viewerPermissions, maintainerEdits: true } };
+  show({ update, caps, detail: { ...PR_DETAIL, maintainerCanModify: false, canEditMaintainerEdits: true } });
+  await page.getByRole("button", { name: "More pull request actions" }).click();
+  await page.getByRole("menuitemcheckbox", { name: /Allow edits by maintainers/ }).click();
+  await expect.element(page.getByText(/may have applied/i)).toBeVisible();
+  expect(update).toHaveBeenCalledTimes(1);
+});
 it("only offers actions supported by method, capability and permission", async () => {
   show({ caps: { ...permissions, viewerPermissions: { ...permissions.viewerPermissions, actions: ["close"] } } });
   await page.getByRole("button", { name: "More pull request actions" }).click();

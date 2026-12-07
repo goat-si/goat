@@ -73,6 +73,8 @@
   "pullRequestPanel.laterQueuedNotSent": "대기열의 후속 변경 사항은 전송되지 않았어요.",
   "pullRequestPanel.loadingPeople": "사용자를 불러오는 중",
   "pullRequestPanel.loadingTimeline": "타임라인을 불러오는 중…",
+  "pullRequestPanel.maintainerEdits": "관리자의 수정 허용",
+  "pullRequestPanel.maintainerEditsHint": "관리자가 이 브랜치에 푸시할 수 있습니다. 분기에 워크플로가 있으면 비밀 정보에도 접근할 수 있습니다.",
   "pullRequestPanel.mergeMethod": "병합 방식",
   "pullRequestPanel.mergePr": "풀 리퀘스트 병합",
   "pullRequestPanel.mergeUnavailable": "병합 가능 여부, 검사, 헤드 및 병합 방식이 확인되고 준비될 때까지 병합할 수 없습니다.",
