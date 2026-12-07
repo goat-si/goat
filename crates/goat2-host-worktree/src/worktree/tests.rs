@@ -1101,8 +1101,9 @@ async fn setup_script_runs_in_the_worktree_with_v1_env() {
     assert_eq!(got, ["done", "oops"]);
 }
 
-/// A project folder missing on this machine is named as missing; spawning git there fails with
-/// ENOENT, which used to read "Failed to spawn Git process: No such file or directory".
+/// A project folder missing on this machine is named as missing (preflight's folder probe, #4298);
+/// any other git call there names the folder too, since spawning git in it fails with ENOENT,
+/// which used to read "Failed to spawn Git process: No such file or directory".
 #[tokio::test]
 async fn preflight_names_a_missing_project_folder() {
     let dir = tempfile::tempdir().unwrap();
@@ -1119,9 +1120,9 @@ async fn preflight_names_a_missing_project_folder() {
     )
     .await
     .unwrap_err();
-    assert!(matches!(e, PreflightError::MissingFolder { .. }), "{e}");
+    assert!(matches!(e, PreflightError::FolderUnavailable { .. }), "{e}");
     let text = e.to_string();
-    assert!(text.contains("does not exist on this machine"), "{text}");
+    assert!(text.contains("cannot be found"), "{text}");
     assert!(text.contains(&missing.display().to_string()), "{text}");
     assert!(!text.contains("Failed to spawn"), "{text}");
     // Any other git call in that folder says the same instead of blaming git.

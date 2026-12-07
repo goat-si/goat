@@ -455,6 +455,15 @@ crate::open_enum! {
         DiskSpace => "disk_space",
         BranchConflict => "branch_conflict",
         InvalidInput => "invalid_input",
+        /// The project folder is not there: a path that no longer exists, or a drive or share
+        /// that is not mounted (#4106). Retryable once it is back.
+        FolderMissing => "folder_missing",
+        /// The project folder cannot be read for lack of permission, on macOS usually a privacy
+        /// (TCC) grant for a removable or network volume (#4106).
+        FolderPermissionDenied => "folder_permission_denied",
+        /// Reading the project folder failed or did not answer: I/O error, interrupted or stale
+        /// handle, a disconnected device (#4106).
+        FolderIoError => "folder_io_error",
     }
 }
 

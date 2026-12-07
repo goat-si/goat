@@ -7778,6 +7778,11 @@ pub struct MachineNewThreadOptions {
     pub providers: Vec<ServerProviderEntry>,
     /// Projects whose folders are inside a Git working tree.
     pub worktree_project_ids: Vec<crate::ProjectId>,
+    /// The machine prepares a pull request checkout in a new worktree of its own for a person on
+    /// another machine. Set by the host that asked, from the machine's own capability; omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub pr_worktree_checkout: bool,
 }
 
 /// Outcome of `stop_held_turn` (GOAT 1 `OrchestrationV2StopHeldTurnResult.outcome`).

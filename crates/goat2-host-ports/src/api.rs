@@ -792,6 +792,11 @@ pub trait McpHost: Send + Sync + 'static {
     fn bot_proposals_enabled(&self) -> bool {
         false
     }
+    /// Whether the durable artifact store is open, which turns the `artifact.*` tools on (GOAT
+    /// Artifacts P1-B; switch `GOAT2_ARTIFACTS_STORE`).
+    fn artifacts_enabled(&self) -> bool {
+        false
+    }
     /// Resolve a bearer token. `None` = unknown or revoked token (HTTP 401).
     fn grant(&self, token: &str) -> Option<McpGrant>;
     /// Where keyed call outcomes are kept across restarts (`<dataDir>/mcp-keys/mcp-keys.sqlite`); None

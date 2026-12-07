@@ -2798,7 +2798,10 @@
             "worktree_hook",
             "disk_space",
             "branch_conflict",
-            "invalid_input"
+            "invalid_input",
+            "folder_missing",
+            "folder_permission_denied",
+            "folder_io_error"
           ],
           "type": "string"
         },
