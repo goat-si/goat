@@ -1,0 +1,650 @@
+//! Tests for the SQLite-backed usage ledger (PERF-P1-02): parity with the in-memory ledger, the legacy
+//! cursor file import and checkpoint, recovery, and concurrency.
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Duration, Utc};
+use tempfile::TempDir;
+
+use super::UsageLedger;
+use super::archive::dedup_evicted;
+use super::cursor::{CursorStore, FileCursor};
+use super::ledger_db::{LedgerDb, Placement, db_path_for, write_cursor};
+use super::ledger_db_query::{Grouping, visit_deduped};
+use super::types::{TokenCounts, UsageEvent, UsageLedgerConfig, UsageProvider, UsageWindow};
+
+fn now() -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339("2026-12-01T12:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc)
+}
+
+fn ts(offset_secs: i64) -> String {
+    (now() - Duration::seconds(offset_secs)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+fn claude_path(home: &Path, f: usize) -> PathBuf {
+    home.join(".claude/projects")
+        .join(format!("p{}", f % 7))
+        .join(format!("sess-{f:04}.jsonl"))
+}
+
+fn codex_path(home: &Path, f: usize) -> PathBuf {
+    home.join(".codex/sessions/2026/11")
+        .join(format!("rollout-{f:04}.jsonl"))
+}
+
+/// Claude lines for file `f`, events `from..to`. Every fifth file resumes the previous one (its first
+/// three message ids again, with more output), every seventh starts with a model-less line, and every
+/// event streams as two lines with the same id.
+fn claude_lines(f: usize, from: usize, to: usize) -> String {
+    let mut out = String::new();
+    for e in from..to {
+        let (mid, rid, extra) = if f % 5 == 1 && e < 3 {
+            (format!("m{}-{e}", f - 1), format!("r{}-{e}", f - 1), 7)
+        } else {
+            (format!("m{f}-{e}"), format!("r{f}-{e}"), 0)
+        };
+        let model = if f.is_multiple_of(7) && e == 0 {
+            String::new()
+        } else {
+            format!(
+                r#""model":"{}","#,
+                ["claude-sonnet-4-6", "claude-opus-4-6"][(f + e) % 2]
+            )
+        };
+        let t = ts(((f * 977 + e * 3_301) % (110 * 86_400)) as i64);
+        for (block, out_tok) in [(0, 10 + e), (1, 40 + e + extra)] {
+            let cost = if block == 1 && e % 4 == 0 {
+                format!(r#""costUSD":0.{:03}1,"#, (f + e) % 997)
+            } else {
+                String::new()
+            };
+            let _ = writeln!(
+                out,
+                r#"{{"type":"assistant","sessionId":"s{f}","requestId":"{rid}",{cost}"timestamp":"{t}","message":{{"id":"{mid}",{model}"role":"assistant","usage":{{"input_tokens":{},"cache_read_input_tokens":{},"cache_creation_input_tokens":{},"output_tokens":{out_tok}}}}}}}"#,
+                100 + f,
+                1_000 + e * 13,
+                (f * 31) % 500
+            );
+        }
+    }
+    out
+}
+
+fn codex_lines(f: usize, events: usize) -> String {
+    let mut out = format!(
+        "{{\"type\":\"turn_context\",\"timestamp\":\"{}\",\"payload\":{{\"model\":\"gpt-5.4\"}}}}\n",
+        ts(f as i64 * 600)
+    );
+    for e in 0..events {
+        let (i, o) = (300 + e * 7, 20 + f);
+        let _ = writeln!(
+            out,
+            "{{\"type\":\"event_msg\",\"timestamp\":\"{}\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"last_token_usage\":{{\"input_tokens\":{i},\"cached_input_tokens\":{},\"output_tokens\":{o},\"reasoning_output_tokens\":3,\"total_tokens\":{}}}}}}}}}",
+            ts((f * 600 + e * 61) as i64),
+            i / 3,
+            i + o
+        );
+    }
+    out
+}
+
+fn write_file(path: &Path, body: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, body).unwrap();
+}
+
+fn append(path: &Path, body: &str) {
+    use std::io::Write;
+    let mut f = fs::OpenOptions::new().append(true).open(path).unwrap();
+    f.write_all(body.as_bytes()).unwrap();
+}
+
+fn fixture(home: &Path, claude: usize, codex: usize, per_file: usize) {
+    for f in 0..claude {
+        write_file(&claude_path(home, f), &claude_lines(f, 0, per_file));
+    }
+    for f in 0..codex {
+        write_file(&codex_path(home, f), &codex_lines(f, per_file));
+    }
+}
+
+fn config(home: &Path, data: Option<&Path>) -> UsageLedgerConfig {
+    UsageLedgerConfig::new(home, data.map(Path::to_path_buf))
+}
+
+fn assert_same(mem: &UsageLedger, db: &UsageLedger, step: &str) {
+    let n = now();
+    assert_eq!(
+        mem.snapshot_at(n),
+        db.snapshot_at(n),
+        "snapshot differs after {step}"
+    );
+    let start = n - Duration::hours(9);
+    assert_eq!(
+        mem.snapshot_at_with_day_start(n, start),
+        db.snapshot_at_with_day_start(n, start),
+        "day-start snapshot differs after {step}"
+    );
+    for window in [UsageWindow::Today, UsageWindow::Week7d, UsageWindow::All] {
+        assert_eq!(
+            mem.bucket_at(window, n),
+            db.bucket_at(window, n),
+            "{window:?} after {step}"
+        );
+    }
+    let raw_mem: Vec<UsageEvent> = mem.raw_events().cloned().collect();
+    let raw_db: Vec<UsageEvent> = db.raw_events().cloned().collect();
+    assert_eq!(raw_mem, raw_db, "raw events differ after {step}");
+    assert_eq!(
+        mem.events(),
+        db.events(),
+        "deduplicated events differ after {step}"
+    );
+    assert_eq!(
+        mem.cursor_store().archived_files.len(),
+        db.cursor_store().archived_files.len(),
+        "archive differs after {step}"
+    );
+}
+
+fn resident_events(ledger: &UsageLedger) -> usize {
+    let store = ledger.cursor_store();
+    store
+        .files
+        .values()
+        .chain(store.archived_files.iter())
+        .map(|c| c.events.len())
+        .sum()
+}
+
+#[test]
+fn sqlite_ledger_matches_the_in_memory_ledger_through_appends_deletions_and_eviction() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    fixture(&home, 300, 12, 6);
+
+    let mut mem = UsageLedger::in_memory(config(&home, None));
+    let mut db = UsageLedger::open(config(&home, Some(&data)));
+    assert!(db.uses_database());
+
+    mem.scan().unwrap();
+    db.scan().unwrap();
+    assert_eq!(
+        resident_events(&db),
+        0,
+        "a database ledger keeps no events after a scan"
+    );
+    assert_same(&mem, &db, "first scan");
+
+    // Appends (new lines, a growing streamed message) and a brand-new file.
+    for f in [3, 10, 11, 299] {
+        append(&claude_path(&home, f), &claude_lines(f, 6, 9));
+    }
+    write_file(&codex_path(&home, 50), &codex_lines(50, 4));
+    mem.scan().unwrap();
+    db.scan().unwrap();
+    assert_same(&mem, &db, "appends");
+
+    // A reopened database ledger serves the same history.
+    let mut db = UsageLedger::open(config(&home, Some(&data)));
+    assert_same(&mem, &db, "reopen");
+
+    // Delete 280 files: they are archived and 24 of them evicted into the rollup, with resumed
+    // transcripts split between deleted and kept files.
+    for f in 20..300 {
+        fs::remove_file(claude_path(&home, f)).unwrap();
+    }
+    mem.scan().unwrap();
+    db.scan().unwrap();
+    assert!(mem.cursor_store().archived_files.len() > 200);
+    assert_eq!(resident_events(&db), 0);
+    assert_same(&mem, &db, "deletion and eviction");
+
+    // More deletions fold an existing rollup again.
+    for f in 10..20 {
+        fs::remove_file(claude_path(&home, f)).unwrap();
+    }
+    mem.scan().unwrap();
+    db.scan().unwrap();
+    assert_same(&mem, &db, "second eviction");
+
+    // Direct events join stored dedup groups or stand alone.
+    for ledger in [&mut mem, &mut db] {
+        let mut keyed = ledger.events()[0].clone().into_owned();
+        keyed.tokens.output_tokens += 1_000;
+        if keyed.dedup_key.is_none() {
+            keyed.dedup_key = Some("direct-only".to_owned());
+        }
+        ledger.record_event(keyed);
+        ledger.record_event(UsageEvent {
+            provider: UsageProvider::Other,
+            model: "direct-model".to_owned(),
+            session_id: "direct".to_owned(),
+            dedup_key: None,
+            timestamp: Some(now()),
+            tokens: TokenCounts {
+                input_tokens: 5,
+                ..TokenCounts::default()
+            },
+            reported_cost_usd: Some(0.25),
+        });
+    }
+    assert_same(&mem, &db, "direct events");
+}
+
+fn event(
+    provider: UsageProvider,
+    key: Option<&str>,
+    model: &str,
+    out: u64,
+    ts_secs: i64,
+) -> UsageEvent {
+    UsageEvent {
+        provider,
+        model: model.to_owned(),
+        session_id: format!("s-{out}"),
+        dedup_key: key.map(str::to_owned),
+        timestamp: DateTime::from_timestamp(ts_secs, 123_456_789),
+        tokens: TokenCounts {
+            input_tokens: out * 3,
+            cache_read_tokens: u64::MAX - out,
+            cache_write_tokens: 1,
+            cache_write_5m_tokens: out.is_multiple_of(2).then_some(out),
+            cache_write_1h_tokens: None,
+            output_tokens: out,
+            reasoning_tokens: 0,
+        },
+        reported_cost_usd: out.is_multiple_of(3).then_some(out as f64 / 7.0),
+    }
+}
+
+/// Archive compaction merges evicted events by dedup key alone (across providers) and skips keys
+/// still held by survivors; the SQL path must do exactly what `dedup_evicted` does.
+#[test]
+fn evicted_events_dedup_by_key_alone_like_the_in_memory_compaction() {
+    let tmp = TempDir::new().unwrap();
+    let (db, _) = LedgerDb::open(&tmp.path().join("usage-ledger-cursor.json")).unwrap();
+    let conn = db.connection();
+    let evicted_a = vec![
+        event(UsageProvider::Claude, Some("k1"), "unknown", 5, 100),
+        event(UsageProvider::Codex, None, "gpt", 6, 101),
+        event(UsageProvider::Claude, Some("kept"), "m", 7, 102),
+    ];
+    let evicted_b = vec![
+        event(UsageProvider::Gemini, Some("k1"), "gemini-pro", 9, 90),
+        event(UsageProvider::Claude, Some("k2"), "m2", 3, 103),
+        event(UsageProvider::Claude, Some("k2"), "m3", 4, 99),
+    ];
+    let survivor = vec![event(UsageProvider::Pi, Some("kept"), "x", 1, 1)];
+    let mut ids = Vec::new();
+    for (ord, events) in [&evicted_a, &evicted_b, &survivor].into_iter().enumerate() {
+        let mut cursor = FileCursor {
+            events: events.clone(),
+            ..FileCursor::default()
+        };
+        write_cursor(conn, Placement::Archived(ord), &mut cursor, true).unwrap();
+        ids.push(cursor.slot.id.unwrap());
+    }
+    super::ledger_db::fill_id_table(conn, "usage_kept", &ids[2..]).unwrap();
+    let mut from_sql = Vec::new();
+    visit_deduped(
+        conn,
+        Some(&ids[..2]),
+        &[],
+        Grouping::KeyOnly,
+        true,
+        &mut |ev| from_sql.push(ev.clone()),
+    )
+    .unwrap();
+    let mut all = evicted_a.clone();
+    all.extend(evicted_b.clone());
+    let expected = dedup_evicted(all, |key| key == "kept");
+    assert_eq!(from_sql, expected);
+    assert_eq!(
+        from_sql[0].model, "gemini-pro",
+        "first non-unknown model wins across providers"
+    );
+}
+
+fn legacy_path(data: &Path) -> PathBuf {
+    data.join("usage-ledger-cursor.json")
+}
+
+#[test]
+fn legacy_cursor_file_import_is_lossless_idempotent_and_bom_tolerant() {
+    for bom in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let data = tmp.path().join("data");
+        fixture(&home, 40, 5, 5);
+        let mut mem = UsageLedger::in_memory(config(&home, None));
+        mem.scan().unwrap();
+        for f in 30..40 {
+            fs::remove_file(claude_path(&home, f)).unwrap();
+        }
+        mem.scan().unwrap();
+        // The cursor file an older build wrote.
+        let mut legacy = serde_json::to_vec(mem.cursor_store()).unwrap();
+        if bom {
+            legacy.splice(0..0, [0xEF, 0xBB, 0xBF]);
+        }
+        fs::create_dir_all(&data).unwrap();
+        fs::write(legacy_path(&data), &legacy).unwrap();
+        // With every source log gone, the history can only come from the import.
+        fs::remove_dir_all(&home).unwrap();
+
+        let db = UsageLedger::open(config(&home, Some(&data)));
+        assert!(db.uses_database());
+        assert_eq!(mem.snapshot_at(now()), db.snapshot_at(now()), "bom={bom}");
+        let raw_mem: Vec<UsageEvent> = mem.raw_events().cloned().collect();
+        let raw_db: Vec<UsageEvent> = db.raw_events().cloned().collect();
+        assert_eq!(raw_mem, raw_db);
+        drop(db);
+
+        let db = UsageLedger::open(config(&home, Some(&data)));
+        assert_eq!(
+            mem.snapshot_at(now()),
+            db.snapshot_at(now()),
+            "reopen imports nothing twice"
+        );
+        let rows: i64 = rusqlite::Connection::open(db_path_for(&legacy_path(&data)))
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM cursors", [], |r| r.get(0))
+            .unwrap();
+        let store = mem.cursor_store();
+        assert_eq!(
+            rows as usize,
+            store.files.len() + store.archived_files.len()
+        );
+        assert_eq!(
+            fs::read(legacy_path(&data)).unwrap(),
+            legacy,
+            "legacy file untouched"
+        );
+    }
+}
+
+#[test]
+fn checkpoint_export_matches_the_legacy_format_and_an_older_builds_rewrite_is_imported() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    fixture(&home, 30, 4, 4);
+    let mut mem = UsageLedger::in_memory(config(&home, None));
+    let mut db = UsageLedger::open(config(&home, Some(&data)));
+    mem.scan().unwrap();
+    db.scan().unwrap();
+    assert!(
+        !legacy_path(&data).exists(),
+        "no archive change, no checkpoint yet"
+    );
+
+    for f in 0..12 {
+        fs::remove_file(claude_path(&home, f)).unwrap();
+    }
+    mem.scan().unwrap();
+    db.scan().unwrap();
+    // An archive change re-exports the checkpoint, byte for byte what the old code wrote.
+    assert_eq!(
+        fs::read(legacy_path(&data)).unwrap(),
+        serde_json::to_vec(mem.cursor_store()).unwrap()
+    );
+    assert_eq!(
+        CursorStore::load(&legacy_path(&data)).files.len(),
+        mem.cursor_store().files.len()
+    );
+    drop(db);
+
+    // An older build (rollback) scans a new session and rewrites the cursor file.
+    write_file(&claude_path(&home, 77), &claude_lines(77, 0, 3));
+    let mut old_build = UsageLedger::in_memory(config(&home, None));
+    let mut old_store = CursorStore::load(&legacy_path(&data));
+    super::scanner::scan_all_with_pricing(&old_build.config, &mut old_store, None);
+    old_store.save_atomic(&legacy_path(&data)).unwrap();
+    old_build.store = old_store;
+    mem.scan().unwrap();
+
+    let db = UsageLedger::open(config(&home, Some(&data)));
+    assert_eq!(old_build.snapshot_at(now()), db.snapshot_at(now()));
+    assert_eq!(mem.snapshot_at(now()), db.snapshot_at(now()));
+}
+
+#[test]
+fn a_corrupt_database_is_kept_aside_and_rebuilt() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    fixture(&home, 10, 3, 4);
+    let mut mem = UsageLedger::in_memory(config(&home, None));
+    mem.scan().unwrap();
+    let mut db = UsageLedger::open(config(&home, Some(&data)));
+    db.scan().unwrap();
+    drop(db);
+    let db_path = db_path_for(&legacy_path(&data));
+    let garbage = b"definitely not an sqlite database, just bytes".repeat(200);
+    fs::write(&db_path, &garbage).unwrap();
+
+    let mut db = UsageLedger::open(config(&home, Some(&data)));
+    assert!(db.uses_database());
+    let kept: Vec<_> = fs::read_dir(&data)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
+        .collect();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        fs::read(kept[0].path()).unwrap(),
+        garbage,
+        "the corrupt file is kept intact"
+    );
+    db.scan().unwrap();
+    assert_eq!(mem.snapshot_at(now()), db.snapshot_at(now()));
+}
+
+#[test]
+fn an_archive_change_commits_only_with_its_checkpoint() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    fixture(&home, 6, 1, 3);
+    let mut mem = UsageLedger::in_memory(config(&home, None));
+    mem.scan().unwrap();
+    let mut db = UsageLedger::open(config(&home, Some(&data)));
+    db.scan().unwrap();
+    let before = db.snapshot_at(now());
+    // The checkpoint cannot be written (a directory holds its name) when a source log is deleted.
+    fs::create_dir_all(legacy_path(&data).join("blocker")).unwrap();
+    fs::remove_file(claude_path(&home, 2)).unwrap();
+    assert!(
+        db.scan().is_err(),
+        "the archive change must not commit without a checkpoint"
+    );
+    assert_eq!(
+        db.cursor_store().archived_files.len(),
+        0,
+        "state reloaded from the database"
+    );
+    assert!(db.snapshot_at(now()) == before, "nothing changed");
+    drop(db);
+    let archived: i64 = rusqlite::Connection::open(db_path_for(&legacy_path(&data)))
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM cursors WHERE active = 0", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(archived, 0, "nothing was committed");
+    // Once the checkpoint can be written the archive change commits with it.
+    fs::remove_dir_all(legacy_path(&data)).unwrap();
+    let mut db = UsageLedger::open(config(&home, Some(&data)));
+    db.scan().unwrap();
+    assert_eq!(db.cursor_store().archived_files.len(), 1);
+    mem.scan().unwrap();
+    assert!(
+        db.snapshot_at(now()) == mem.snapshot_at(now()),
+        "the deleted log's usage is kept exactly as the in-memory ledger keeps it"
+    );
+    assert_eq!(
+        db.snapshot_at(now()).all.totals.total_tokens,
+        before.all.totals.total_tokens
+    );
+    let checkpoint = CursorStore::load(&legacy_path(&data));
+    assert_eq!(checkpoint.archived_files.len(), 1);
+    assert_eq!(
+        checkpoint.archived_files[0].events.len(),
+        3,
+        "the checkpoint holds its events"
+    );
+}
+
+#[test]
+fn scan_without_save_then_reopen_keeps_the_scan() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    fixture(&home, 4, 1, 3);
+    let mut db = UsageLedger::open(config(&home, Some(&data)));
+    let stats = db.scan_without_save();
+    assert!(stats.events_added > 0);
+    db.save_cursor().unwrap();
+    let snap = db.snapshot_at(now());
+    drop(db);
+    let reopened = UsageLedger::open(config(&home, Some(&data)));
+    assert_eq!(reopened.snapshot_at(now()), snap);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_read_only_ledger_keeps_its_scans_and_the_next_open_uses_the_database() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    fixture(&home, 4, 1, 3);
+    fs::create_dir_all(&data).unwrap();
+    let link = db_path_for(&legacy_path(&data));
+    std::os::unix::fs::symlink(tmp.path().join("elsewhere"), &link).unwrap();
+    // The legacy file is a symlink too: read-only mode never reads through it.
+    let secret = tmp.path().join("not-a-cursor-file.json");
+    fs::write(&secret, br#"{"version":3,"files":{"x":{"events":[]}}}"#).unwrap();
+    std::os::unix::fs::symlink(&secret, legacy_path(&data)).unwrap();
+
+    let mut ledger = UsageLedger::open(config(&home, Some(&data)));
+    assert!(ledger.is_read_only());
+    assert!(
+        ledger.cursor_store().files.is_empty(),
+        "the symlinked cursor file is not read"
+    );
+    ledger.scan().unwrap();
+    assert!(ledger.is_read_only());
+    // Its scans exist only in memory: it stays read-only (and resident) even once the database is
+    // usable, because switching could drop scans of logs deleted meanwhile. A new open uses it.
+    fs::remove_file(&link).unwrap();
+    fs::remove_file(claude_path(&home, 0)).unwrap();
+    ledger.scan().unwrap();
+    assert!(ledger.is_read_only());
+    let mut mem = UsageLedger::in_memory(config(&home, None));
+    write_file(&claude_path(&home, 0), &claude_lines(0, 0, 3));
+    mem.scan().unwrap();
+    fs::remove_file(claude_path(&home, 0)).unwrap();
+    mem.scan().unwrap();
+    assert!(
+        ledger.snapshot_at(now()) == mem.snapshot_at(now()),
+        "the deleted log's usage is kept"
+    );
+    assert!(UsageLedger::open(config(&home, Some(&data))).uses_database());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_database_runs_read_only_and_writes_nothing() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    fixture(&home, 5, 2, 3);
+    fs::create_dir_all(&data).unwrap();
+    let target = tmp.path().join("elsewhere.sqlite3");
+    std::os::unix::fs::symlink(&target, db_path_for(&legacy_path(&data))).unwrap();
+
+    let mut ledger = UsageLedger::open(config(&home, Some(&data)));
+    assert!(!ledger.uses_database());
+    assert!(ledger.is_read_only());
+    ledger.scan().unwrap();
+    assert!(ledger.snapshot_at(now()).all.totals.event_count > 0);
+    assert!(!target.exists(), "never writes through the link");
+    assert!(
+        !legacy_path(&data).exists(),
+        "read-only mode writes no cursor file"
+    );
+}
+
+#[test]
+fn concurrent_connections_append_and_query_without_double_counting() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    fixture(&home, 8, 2, 3);
+    let mut writer = UsageLedger::open(config(&home, Some(&data)));
+    let mut reader = UsageLedger::open(config(&home, Some(&data)));
+    writer.scan().unwrap();
+
+    let home_w = home.clone();
+    let handle = std::thread::spawn(move || {
+        for round in 0..15 {
+            append(
+                &claude_path(&home_w, round % 8),
+                &claude_lines(round % 8, 10 + round, 11 + round),
+            );
+            write_file(
+                &codex_path(&home_w, 100 + round),
+                &codex_lines(100 + round, 2),
+            );
+            writer.scan().unwrap();
+        }
+        writer
+    });
+    let mut last = 0;
+    for _ in 0..40 {
+        let snap = reader.try_snapshot_local().expect("concurrent snapshot");
+        assert!(
+            snap.all.totals.event_count >= last,
+            "history never goes backwards"
+        );
+        last = snap.all.totals.event_count;
+    }
+    let writer = handle.join().unwrap();
+    // The reader's metadata is stale: its scan reloads it first and adds nothing twice.
+    reader.scan().unwrap();
+    let mut mem = UsageLedger::in_memory(config(&home, None));
+    mem.scan().unwrap();
+    assert_eq!(writer.snapshot_at(now()), reader.snapshot_at(now()));
+    assert_eq!(mem.snapshot_at(now()), reader.snapshot_at(now()));
+}
+
+#[test]
+fn fifty_thousand_events_keep_nothing_resident_and_total_like_the_in_memory_ledger() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    // 250 Claude files x 100 events x 2 streamed lines and 50 Codex files x 500 events: 50,000 events.
+    fixture(&home, 250, 0, 100);
+    for f in 0..50 {
+        write_file(&codex_path(&home, f), &codex_lines(f, 500));
+    }
+    let mut mem = UsageLedger::in_memory(config(&home, None));
+    let mut db = UsageLedger::open(config(&home, Some(&data)));
+    mem.scan().unwrap();
+    db.scan().unwrap();
+    assert_eq!(mem.raw_events().count(), 50_000);
+    assert_eq!(resident_events(&db), 0);
+    let n = now();
+    assert_eq!(mem.snapshot_at(n), db.snapshot_at(n));
+    assert_eq!(
+        resident_events(&db),
+        0,
+        "a snapshot loads nothing into the store"
+    );
+}
