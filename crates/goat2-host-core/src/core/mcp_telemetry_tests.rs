@@ -103,6 +103,7 @@ async fn diagnostics_show_a_sessions_servers_processes_and_calls() {
         .create(
             &thread_id,
             goat2_contracts::ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "mcp telemetry".into(),
                 project_id: None,

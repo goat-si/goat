@@ -347,6 +347,7 @@ mod tests {
             .create(
                 &target,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: "target".into(),
                     project_id: None,

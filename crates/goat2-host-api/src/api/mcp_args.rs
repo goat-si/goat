@@ -78,6 +78,7 @@ pub use goat2_contracts::{ThreadStartMcpInput, ThreadStartMcpOptions, ThreadStar
 /// A `thread.start` input with only the task set.
 pub fn thread_start_input(task: impl Into<String>) -> ThreadStartMcpInput {
     ThreadStartMcpInput {
+        capabilities: None,
         interaction_mode: None,
         task: task.into(),
         title: None,
@@ -199,6 +200,9 @@ pub enum ReportDeliveryMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadLaunchArgs {
+    /// Optional per-spawn ceiling, intersected with the launcher's ceiling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<goat2_contracts::bot::BotSessionCapabilities>,
     pub title: String,
     #[serde(default)]
     pub host: Option<String>,
@@ -248,6 +252,9 @@ pub struct ThreadLaunchArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TaskCreateArgs {
+    /// Optional per-spawn ceiling, intersected with the parent's ceiling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<goat2_contracts::bot::BotSessionCapabilities>,
     pub task: String,
     #[serde(default)]
     pub title: Option<String>,

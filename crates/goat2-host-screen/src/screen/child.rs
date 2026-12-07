@@ -1389,6 +1389,7 @@ impl ScreenChild {
             tab_port,
             cursor_phases,
             None,
+            None,
             bindings,
             landed,
             images,
@@ -1406,6 +1407,7 @@ impl ScreenChild {
         tab_port: Option<std::sync::Arc<dyn super::relay::TabPort>>,
         cursor_phases: Option<crate::cursor::ScreenCursorPhases>,
         secret_requests: Option<std::sync::Arc<crate::secrets::SecretRequests>>,
+        vault_policy: Option<super::supervisor::VaultPolicy>,
         bindings: std::sync::Arc<std::sync::Mutex<Bindings>>,
         landed: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<u64>>>,
         images: std::sync::Arc<std::sync::Mutex<Vec<super::app_port::AppImage>>>,
@@ -1419,6 +1421,7 @@ impl ScreenChild {
             cursor_phases,
             secret_requests,
             SecretVaultPolicy::Allowed,
+            vault_policy,
             bindings,
             landed,
             images,
@@ -1437,6 +1440,7 @@ impl ScreenChild {
         cursor_phases: Option<crate::cursor::ScreenCursorPhases>,
         secret_requests: Option<std::sync::Arc<crate::secrets::SecretRequests>>,
         secret_policy: SecretVaultPolicy,
+        vault_policy: Option<super::supervisor::VaultPolicy>,
         bindings: std::sync::Arc<std::sync::Mutex<Bindings>>,
         landed: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<u64>>>,
         images: std::sync::Arc<std::sync::Mutex<Vec<super::app_port::AppImage>>>,
@@ -2252,6 +2256,33 @@ impl ScreenChild {
                                 if let Some(method) =
                                     super::tabs::TabMethod::route(method_name, tab_target)
                                 {
+                                    let vault_permit = if matches!(
+                                        method,
+                                        super::tabs::TabMethod::FillSecret
+                                            | super::tabs::TabMethod::FillLogin
+                                            | super::tabs::TabMethod::FillCard
+                                            | super::tabs::TabMethod::FillOneTimeCode
+                                    ) {
+                                        if let Some(policy) = vault_policy.as_ref() {
+                                            match policy(thread) {
+                                                super::supervisor::VaultAccess::Granted(permit) => {
+                                                    Some(permit)
+                                                }
+                                                super::supervisor::VaultAccess::Denied => {
+                                                    send_frame(input, &json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"], "error":{"code":"capability_denied", "message":"This thread cannot access personal vaults.", "effectStarted":false, "nothingSent":true}})).await?;
+                                                    continue;
+                                                }
+                                                super::supervisor::VaultAccess::Busy => {
+                                                    send_frame(input, &json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"], "error":{"code":"policy_busy", "message":"A capability update is in progress; retry after it finishes.", "effectStarted":false, "nothingSent":true, "retryable":true}})).await?;
+                                                    continue;
+                                                }
+                                            }
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        None
+                                    };
                                     let call_id =
                                         frame["callId"].as_u64().ok_or(ChildError::Protocol)?;
                                     // Only a call that can change the tab can have landed; a read that is
@@ -2284,6 +2315,7 @@ impl ScreenChild {
                                         &images,
                                     )
                                     .await;
+                                    drop(vault_permit);
                                     let body = reply_outcome.body;
                                     let may_have_landed = reply_outcome.may_have_landed;
                                     let mut delivery_guard = DeliveryGuard {
@@ -4131,6 +4163,7 @@ read reply
                 return GoatCallOutcome::NeedsHuman {
                     handoff: crate::api::Handoff {
                         handoff_id: "req_code_approval".to_owned(),
+                        approval: None,
                         kind: "approval".to_owned(),
                         title: format!("Approve {path}"),
                         state: "pending".to_owned(),

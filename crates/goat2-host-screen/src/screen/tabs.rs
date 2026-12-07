@@ -6327,6 +6327,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn vault_policy_refuses_all_secret_fill_methods_before_dispatch() {
+        let relay = relay();
+        let _desktop = FakeDesktop::attach(&relay, desktop);
+        let s = supervisor(&relay, None);
+        s.set_vault_policy(Arc::new(|_| crate::screen::supervisor::VaultAccess::Denied));
+        let res = cell(
+            &s,
+            "turn-denied",
+            "c-denied",
+            r#"
+            const t = await screen.openTab({url: 'https://app.example/login'});
+            const out = [];
+            for (const step of [
+                () => t.fillSecret('#pw', 'secret-ref:0123456789abcdef0123456789abcdef'),
+                () => t.fillLogin('secret-ref:0123456789abcdef0123456789abcdef'),
+                () => t.fillCard('secret-ref:0123456789abcdef0123456789abcdef'),
+                () => t.fillOneTimeCode('secret-ref:0123456789abcdef0123456789abcdef'),
+            ]) {
+                try { await step(); out.push('ok'); } catch (e) { out.push(e.code); }
+            }
+            return out;
+        "#,
+        )
+        .await;
+        assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        assert_eq!(
+            res.frame["value"],
+            json!([
+                "capability_denied",
+                "capability_denied",
+                "capability_denied",
+                "capability_denied"
+            ])
+        );
+        assert_eq!(res.possibly_landed_call_ids, vec![1]);
+        s.set_vault_policy(Arc::new(|_| crate::screen::supervisor::VaultAccess::Busy));
+        let busy = cell(
+            &s,
+            "turn-busy",
+            "c-busy",
+            r#"
+            const t = await screen.openTab({url: 'https://app.example/login'});
+            try { await t.fillSecret('#pw', 'secret-ref:0123456789abcdef0123456789abcdef'); }
+            catch (e) { return {code:e.code, nothingSent:e.nothingSent}; }
+        "#,
+        )
+        .await;
+        assert_eq!(
+            busy.frame["value"],
+            json!({"code":"policy_busy", "nothingSent":true})
+        );
+    }
+
+    #[tokio::test]
     async fn tab_secret_fills_without_store_return_credential_unavailable() {
         let relay = relay();
         let desktop = FakeDesktop::attach(&relay, desktop);

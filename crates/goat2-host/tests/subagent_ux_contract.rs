@@ -177,6 +177,7 @@ async fn a_parent_admits_32_children_and_refuses_the_33rd_with_a_message_naming_
             .thread_start(
                 &caller,
                 ThreadStartMcpInput {
+                    capabilities: None,
                     interaction_mode: None,
                     task: format!("worker task {i}"),
                     ..thread_start_input("")
@@ -195,6 +196,7 @@ async fn a_parent_admits_32_children_and_refuses_the_33rd_with_a_message_naming_
         .thread_start(
             &caller,
             ThreadStartMcpInput {
+                capabilities: None,
                 interaction_mode: None,
                 task: "worker task 33".into(),
                 ..thread_start_input("")
@@ -276,6 +278,7 @@ async fn a_parent_admits_32_children_and_refuses_the_33rd_with_a_message_naming_
             .thread_start(
                 &caller,
                 ThreadStartMcpInput {
+                    capabilities: None,
                     interaction_mode: None,
                     task: "worker task 33 after slot freed".into(),
                     ..thread_start_input("")
@@ -323,6 +326,7 @@ async fn the_web_contract_for_child_rows_holds() {
         .thread_start(
             &caller,
             ThreadStartMcpInput {
+                capabilities: None,
                 interaction_mode: None,
                 task: task.into(),
                 ..thread_start_input("")

@@ -1,5 +1,37 @@
 {
   "$defs": {
+    "BotSessionCapabilities": {
+      "description": "Personal resources available within a bot session.",
+      "properties": {
+        "chats": {
+          "type": "boolean"
+        },
+        "contextAwareness": {
+          "type": "boolean"
+        },
+        "history": {
+          "type": "boolean"
+        },
+        "personalMemory": {
+          "type": "boolean"
+        },
+        "personalSkills": {
+          "type": "boolean"
+        },
+        "personalVaults": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "personalMemory",
+        "history",
+        "contextAwareness",
+        "personalSkills",
+        "personalVaults",
+        "chats"
+      ],
+      "type": "object"
+    },
     "BotWorkKindKnown": {
       "enum": [
         "coding",
@@ -187,6 +219,10 @@
     "botWorkKind": {
       "$ref": "#/$defs/BotWorkKindKnown",
       "description": "What this work is for ([crate::BotWorkKind]); only a bot's thread (its session thread, or\na thread that carries a kind) may set it. The host records it on the new thread's card as `botWorkKind`. Absent: the\nhost records GOAT 1's rule for a bot (a worktree outside Scratch is coding, anything else\ngeneral) and nothing for other callers. Null is invalid."
+    },
+    "capabilities": {
+      "$ref": "#/$defs/BotSessionCapabilities",
+      "description": "Optional per-spawn ceiling; it can only narrow the caller's capabilities."
     },
     "clientRequestId": {
       "default": null,

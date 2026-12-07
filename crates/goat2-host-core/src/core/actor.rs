@@ -905,6 +905,13 @@ pub struct Resolution {
     pub answered_by: Option<String>,
 }
 
+/// The host's one-use delivery after a person approves a pending escalation.
+pub struct ApprovedDelivery {
+    pub(crate) input: NewInput,
+    pub(crate) pending: Box<crate::bot::escalation::Pending>,
+    pub(crate) grant: crate::bot::escalation::Grant,
+}
+
 /// Result of `task.cancel` on an actor across running, starting, slot-wait, preparing, and idle phases.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CancelTaskOutcome {
@@ -931,10 +938,14 @@ pub enum Msg {
     /// Like [`Msg::Input`], enforcing `runtime_mode_ceiling` atomically against the target card's
     /// live `runtime_mode` under the card's write lock at admission time.
     InputWithCeiling(NewInput, goat2_contracts::RuntimeMode, Reply<InputAck>),
+    /// Internal delivery of a specific person-approved message.
+    ApprovedInput(Box<ApprovedDelivery>, Reply<InputAck>),
     /// Like [`Msg::Resolve`], refused when the thread's live `runtime_mode` is above the ceiling:
     /// checked here, so a runtime-mode change ([`Msg::ChangeThread`]) cannot race it
     /// (`thread.resend`).
     ResolveWithCeiling(Resolution, goat2_contracts::RuntimeMode, Reply<()>),
+    /// Host-only settlement after a person has decided a pending escalation.
+    ResolveEscalation(Resolution, Reply<()>),
     TracedInput(NewInput, Reply<InputAck>, crate::send_trace::SendTrace),
     /// A host-internal wake (a lost child result found at restart): queued like a child's
     /// report, also while the session's terminal UI holds the thread, so it is never lost.
@@ -1168,7 +1179,10 @@ impl std::fmt::Debug for Msg {
         f.write_str(match self {
             Msg::AcquireForkHead { .. } => "acquire_fork_head",
             Msg::ReleaseForkHead { .. } => "release_fork_head",
-            Msg::Input(..) | Msg::InputWithCeiling(..) | Msg::TracedInput(..) => "input",
+            Msg::Input(..)
+            | Msg::InputWithCeiling(..)
+            | Msg::ApprovedInput(..)
+            | Msg::TracedInput(..) => "input",
             Msg::Fenced(_, inner) => return std::fmt::Debug::fmt(inner.as_ref(), f),
             Msg::Wake(..) => "wake",
             Msg::CancelWatchWakes(..) => "cancel_watch_wakes",
@@ -1182,7 +1196,7 @@ impl std::fmt::Debug for Msg {
             Msg::Interrupt { .. } | Msg::InterruptWithCeiling { .. } => "interrupt",
             Msg::ResumeQueue(_) => "resume_queue",
             Msg::StartQueued(..) => "start_queued",
-            Msg::Resolve(..) => "resolve",
+            Msg::Resolve(..) | Msg::ResolveEscalation(..) => "resolve",
             Msg::ResolveWithCeiling(..) => "resolve",
             Msg::Queue(..) => "queue",
             Msg::Organize(..) | Msg::OrganizeWithCeiling(..) => "organize",
@@ -2067,6 +2081,7 @@ fn msg_part(msg: &Msg) -> u8 {
         Msg::Input(..)
         | Msg::TracedInput(..)
         | Msg::InputWithCeiling(..)
+        | Msg::ApprovedInput(..)
         | Msg::Wake(..)
         | Msg::CancelWatchWakes(..)
         | Msg::TuiReleased
@@ -2081,6 +2096,7 @@ fn msg_part(msg: &Msg) -> u8 {
         | Msg::ChangeThread(..)
         | Msg::GoalControl { .. }
         | Msg::Resolve(..)
+        | Msg::ResolveEscalation(..)
         | Msg::ResolveWithCeiling(..)
         | Msg::Organize(..)
         | Msg::OrganizeWithCeiling(..)
@@ -2307,6 +2323,7 @@ fn refuse_deleted(msg: Msg) {
         Msg::Fenced(_, inner) => refuse_deleted(*inner),
         Msg::Input(_, reply)
         | Msg::InputWithCeiling(_, _, reply)
+        | Msg::ApprovedInput(_, reply)
         | Msg::TracedInput(_, reply, _) => drop(reply.send(Err(gone()))),
         Msg::Interrupt { reply, .. } | Msg::InterruptWithCeiling { reply, .. } => {
             drop(reply.send(Err(gone())))
@@ -2321,6 +2338,7 @@ fn refuse_deleted(msg: Msg) {
         Msg::CancelTask { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::ResumeQueue(reply) => drop(reply.send(Err(gone()))),
         Msg::Resolve(_, reply) => drop(reply.send(Err(gone()))),
+        Msg::ResolveEscalation(_, reply) => drop(reply.send(Err(gone()))),
         Msg::ResolveWithCeiling(_, _, reply) => drop(reply.send(Err(gone()))),
         Msg::Queue(_, reply) => drop(reply.send(Err(gone()))),
         Msg::Organize(_, reply) | Msg::OrganizeWithCeiling(_, _, reply) => {
@@ -3367,11 +3385,22 @@ impl Actor {
                 Msg::InputWithCeiling(input, ceiling, reply) => {
                     let result = match self.check_tui_free().await {
                         Ok(()) => {
-                            self.accept_with_ceiling(input, Vec::new(), false, Some(ceiling), None)
-                                .await
+                            self.accept_with_ceiling(
+                                input,
+                                Vec::new(),
+                                false,
+                                Some(ceiling),
+                                None,
+                                None,
+                            )
+                            .await
                         }
                         Err(refusal) => Err(refusal),
                     };
+                    let _ = reply.send(result);
+                }
+                Msg::ApprovedInput(delivery, reply) => {
+                    let result = self.accept_approved(delivery).await;
                     let _ = reply.send(result);
                 }
                 Msg::Wake(input, reply) => {
@@ -3538,13 +3567,38 @@ impl Actor {
                     }
                 }
                 Msg::Resolve(resolution, reply) => {
-                    let result = self.resolve(resolution).await;
+                    let result = if crate::bot::escalation::is_request(&resolution.request_id) {
+                        Err(Refusal::new(
+                            Reason::NotAllowed,
+                            "this approval requires a person in the local app",
+                        ))
+                    } else {
+                        self.resolve(resolution).await
+                    };
+                    let _ = reply.send(result);
+                    self.apply_deferred_bot_switch().await;
+                    self.maybe_start();
+                }
+                Msg::ResolveEscalation(resolution, reply) => {
+                    let result = if crate::bot::escalation::is_request(&resolution.request_id) {
+                        self.resolve(resolution).await
+                    } else {
+                        Err(Refusal::new(
+                            Reason::NotAllowed,
+                            "invalid escalation approval",
+                        ))
+                    };
                     let _ = reply.send(result);
                     self.apply_deferred_bot_switch().await;
                     self.maybe_start();
                 }
                 Msg::ResolveWithCeiling(resolution, ceiling, reply) => {
-                    let result = match self.host.inner.store.card(&self.id) {
+                    let result = if crate::bot::escalation::is_request(&resolution.request_id) {
+                        Err(Refusal::new(
+                            Reason::NotAllowed,
+                            "this approval requires a person in the local app",
+                        ))
+                    } else { match self.host.inner.store.card(&self.id) {
                         None => Err(Refusal::new(Reason::ThreadNotFound, "thread not found")),
                         Some(card)
                             if crate::bot::routing::exceeds(
@@ -3563,7 +3617,7 @@ impl Actor {
                             ))
                         }
                         Some(_) => self.resolve(resolution).await,
-                    };
+                    } };
                     let _ = reply.send(result);
                     self.apply_deferred_bot_switch().await;
                     self.maybe_start();
@@ -4166,6 +4220,149 @@ impl Actor {
     // ------------------------------------------------------------------ inputs
 
     #[inline(never)]
+    async fn accept_approved(
+        &mut self,
+        delivery: Box<ApprovedDelivery>,
+    ) -> Result<InputAck, Refusal> {
+        let ApprovedDelivery {
+            input,
+            pending,
+            grant,
+        } = *delivery;
+        if !crate::bot::escalation::consume_grant(&grant, &pending.digest) {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "the approval grant is invalid or already consumed",
+            ));
+        }
+        let prior =
+            self.host.inner.store.read_after(&self.id, 0).map_err(|_| {
+                Refusal::new(Reason::Internal, "cannot verify approved input history")
+            })?;
+        if let Some(ack) = prior.into_iter().find_map(|line| match line.event {
+            LogEvent::InputAccepted(accepted)
+                if accepted.client_request_id == input.client_request_id =>
+            {
+                Some(InputAck {
+                    input_id: accepted.input_id,
+                    run_id: None,
+                })
+            }
+            _ => None,
+        }) {
+            return Ok(ack);
+        }
+        self.check_tui_free().await?;
+        self.accept_with_ceiling(
+            input,
+            Vec::new(),
+            false,
+            Some(pending.recipient_mode()),
+            None,
+            Some(pending.as_ref()),
+        )
+        .await
+    }
+
+    #[inline(never)]
+    fn validate_message_policy(
+        &self,
+        input: &NewInput,
+        card: &ThreadCard,
+        sender_id: &ThreadId,
+        approved: Option<&crate::bot::escalation::Pending>,
+    ) -> Result<(), Refusal> {
+        let sender = self
+            .host
+            .inner
+            .store
+            .card(sender_id)
+            .ok_or_else(|| Refusal::new(Reason::NotAllowed, "calling thread not found"))?;
+        let sender_caps =
+            crate::bot::capabilities::effective_thread_capabilities(&self.host, sender_id);
+        let recipient_caps =
+            crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id);
+        let sender_bot = resolve_owning_bot(&self.host, &sender);
+        let recipient_bot = resolve_owning_bot(&self.host, card);
+        let run_id = approved
+            .map(|p| p.run.clone())
+            .or_else(|| {
+                input
+                    .caller_run
+                    .as_ref()
+                    .map(|run| run.run_id.clone())
+                    .or_else(|| self.host.runtime_of(sender_id).and_then(|rt| rt.active_run))
+            })
+            .unwrap_or_else(|| RunId::new("admission"));
+        let verdict = crate::bot::capabilities::evaluate_message_escalation(
+            &sender,
+            card,
+            &run_id,
+            &input.text,
+            sender_caps,
+            recipient_caps,
+            sender_bot.as_ref().and_then(|bot| bot.tools.as_ref()),
+            recipient_bot.as_ref().and_then(|bot| bot.tools.as_ref()),
+            self.host.supplied_card_in_plan_mode(&sender),
+            approved.is_some(),
+        );
+        let runtime_escalated =
+            crate::bot::routing::exceeds(&sender.engine.runtime_mode, &card.engine.runtime_mode);
+        if approved.is_some_and(|pending| {
+            !crate::bot::escalation::approval_matches(
+                &self.host,
+                pending,
+                sender_id,
+                &self.id,
+                &input.text,
+                &verdict,
+            )
+        }) {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "approved message or policy has changed",
+            ));
+        }
+        if runtime_escalated && approved.is_none() {
+            return Err(Refusal::new(
+                Reason::RuntimeModeEscalationDenied,
+                "recipient runtime mode exceeds the sender's current mode",
+            ));
+        }
+        match verdict {
+            crate::bot::capabilities::EscalationVerdict::Allow => {}
+            crate::bot::capabilities::EscalationVerdict::HardBlock { reason, message } => {
+                let code = if reason == "read_only_worker_parent_only" {
+                    Reason::ReadOnlyWorkerParentOnly
+                } else {
+                    Reason::CrossContextCapabilityDenied
+                };
+                return Err(Refusal::new(code, message));
+            }
+            crate::bot::capabilities::EscalationVerdict::NeedsHumanApproval(_)
+                if approved.is_some() => {}
+            crate::bot::capabilities::EscalationVerdict::NeedsHumanApproval(_) => {
+                return Err(Refusal::new(
+                    Reason::CrossContextCapabilityDenied,
+                    "message escalation requires human approval",
+                ));
+            }
+        }
+        let direct_parent = sender.kind == ThreadKind::Worker
+            && sender
+                .parent
+                .as_ref()
+                .is_some_and(|parent| parent.thread_id == card.id);
+        if !sender_caps.chats && !direct_parent {
+            return Err(Refusal::new(
+                Reason::CapabilityDenied,
+                "message capability was denied at admission",
+            ));
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
     fn accept(&mut self, input: NewInput) -> BoxFuture<'_, Result<InputAck, Refusal>> {
         self.accept_with(input, Vec::new(), false)
     }
@@ -4322,7 +4519,7 @@ impl Actor {
         pre: Vec<LogEvent>,
         automatic: bool,
     ) -> BoxFuture<'_, Result<InputAck, Refusal>> {
-        self.accept_with_ceiling(input, pre, automatic, None, None)
+        self.accept_with_ceiling(input, pre, automatic, None, None, None)
     }
 
     #[inline(never)]
@@ -4333,6 +4530,7 @@ impl Actor {
         automatic: bool,
         runtime_mode_ceiling: Option<goat2_contracts::RuntimeMode>,
         child_report: Option<(&'a ChildOutcome, &'a str)>,
+        approved: Option<&'a crate::bot::escalation::Pending>,
     ) -> BoxFuture<'a, Result<InputAck, Refusal>> {
         Box::pin(self.accept_with_ceiling_inner(
             input,
@@ -4340,6 +4538,7 @@ impl Actor {
             automatic,
             runtime_mode_ceiling,
             child_report,
+            approved,
         ))
     }
 
@@ -4350,6 +4549,7 @@ impl Actor {
         automatic: bool,
         runtime_mode_ceiling: Option<goat2_contracts::RuntimeMode>,
         child_report: Option<(&ChildOutcome, &str)>,
+        approved: Option<&crate::bot::escalation::Pending>,
     ) -> Result<InputAck, Refusal> {
         if matches!(input.from, InputSource::System)
             && let Some(origin) = input
@@ -4383,12 +4583,30 @@ impl Actor {
         if matches!(self.phase, Phase::Idle) && self.deferred_bot_switch.is_some() {
             self.apply_deferred_bot_switch().await;
         }
+        // Capability and tool profile writes hold this fence exclusively. Keep it through the
+        // admission write so a policy cannot change after the recheck but before the input lands.
+        let capability_fence = if runtime_mode_ceiling.is_some()
+            && matches!(input.created_by, Some(goat2_contracts::Actor::Agent))
+            && input.sender_thread_id.is_some()
+            && matches!(
+                input.creation_source,
+                Some(goat2_contracts::CreationSource::Mcp)
+            ) {
+            Some(self.host.inner.memory.send_fence_read().await)
+        } else {
+            None
+        };
         let card = self
             .host
             .inner
             .store
             .card(&self.id)
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
+        if capability_fence.is_some()
+            && let Some(sender_id) = input.sender_thread_id.as_ref()
+        {
+            self.validate_message_policy(&input, &card, sender_id, approved)?;
+        }
         // After the last wait before the input is written: inside a fenced message, the Pool
         // brain deadline still holds.
         if let Some(refused) = brain_refusal() {
@@ -4418,6 +4636,13 @@ impl Actor {
             && sender != &self.id
             && self.host.is_thread_in_plan_mode(sender)
             && !self.host.is_thread_in_plan_mode(&self.id)
+            && !self.host.inner.store.card(sender).is_some_and(|card| {
+                card.kind == goat2_contracts::ThreadKind::Worker
+                    && card
+                        .parent
+                        .as_ref()
+                        .is_some_and(|parent| parent.thread_id == self.id)
+            })
         {
             return Err(Refusal::new(
                 Reason::InteractionModeEscalationDenied,
@@ -4445,6 +4670,15 @@ impl Actor {
             && let Some(reason) = unsupported_plan_reason_now(&self.host, &card)
         {
             return Err(Refusal::passing(Reason::NotAllowed, reason));
+        }
+        if !input.context_records.is_empty()
+            && !crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id)
+                .context_awareness
+        {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "This thread cannot receive personal context.",
+            ));
         }
         let mut mode = if is_agent_or_mcp_input(&input) {
             match input.mode {
@@ -4741,6 +4975,7 @@ impl Actor {
                 &self.host, &self.id, outcome, title, &input_id, None,
             );
         }
+        drop(capability_fence);
         // A message reached the thread while a run waits on its model (a child's report, a
         // person's or agent's follow-up): thread activity, as any thread event is in v1's stall
         // watch (ProviderRetryStallWatch.ts:34-53).
@@ -4886,7 +5121,11 @@ impl Actor {
         crate::bot::inputs_bound(&self.host, &run_id, one);
         // Merge trusted steer hints before calling `session.steer` so the engine cannot observe
         // a race where `screen.tab({ mentionId })` arrives before `SteerResult::Accepted` returns.
-        if is_trusted_context_input(q) && !q.context_records.is_empty() {
+        if crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id)
+            .context_awareness
+            && is_trusted_context_input(q)
+            && !q.context_records.is_empty()
+        {
             let steer_hints =
                 crate::screen::ScreenBindingHints::from_context_records(&q.context_records);
             if !steer_hints.is_empty() {
@@ -6906,17 +7145,26 @@ impl Actor {
                         .then(|| std::path::PathBuf::from(&spec.engine.cwd));
                     let disabled_built_in = settings.disabled_built_in_skills.clone();
                     let active_source = crate::skills::skill_source_for_driver(&driver);
+                    let personal_skills = crate::bot::capabilities::effective_thread_capabilities(
+                        &host,
+                        &spec.thread_id,
+                    )
+                    .personal_skills;
                     let session_skills = tokio::task::spawn_blocking(move || {
-                        let extra_dirs = crate::skills::discover_skill_roots_for_driver(
-                            &data_dir,
-                            cwd_path.as_deref(),
-                            home_dir.as_deref(),
-                            active_source,
-                            true,
-                        )
-                        .into_iter()
-                        .map(|r| r.path)
-                        .collect();
+                        let extra_dirs = if personal_skills {
+                            crate::skills::discover_skill_roots_for_driver(
+                                &data_dir,
+                                cwd_path.as_deref(),
+                                home_dir.as_deref(),
+                                active_source,
+                                true,
+                            )
+                            .into_iter()
+                            .map(|r| r.path)
+                            .collect()
+                        } else {
+                            Vec::new()
+                        };
                         crate::skills::builtin::build_session_skills(
                             &data_dir,
                             &skill_caps,
@@ -6938,11 +7186,18 @@ impl Actor {
                             is_bot_thread = card.kind == goat2_contracts::ThreadKind::Bot;
                             let memory_ceiling = host.inner.memory.thread_ceiling(&spec.thread_id);
                             let bot_profile = resolve_owning_bot(&host, &card);
-                            let exclude_shared_memory = bot_profile
-                                .as_ref()
-                                .is_some_and(|b| b.exclude_shared_memory);
-                            let effective =
-                                memory_ceiling.resolve(settings.memory_enabled, &card.kind);
+                            let exclude_shared_memory =
+                                !crate::bot::capabilities::effective_thread_capabilities(
+                                    &host,
+                                    &spec.thread_id,
+                                )
+                                .personal_memory;
+                            let no_personal = !crate::bot::capabilities::personal_memory_access(
+                                &host,
+                                &spec.thread_id,
+                            );
+                            let effective = memory_ceiling
+                                .resolve(settings.memory_enabled && !no_personal, &card.kind);
                             // If resuming an existing provider conversation (`spec.resume`), reuse
                             // its persisted frozen L1 + dedup state so prompt cache & `l1_hash`
                             // stay immutable across idle stops and restarts (Invariant #6, §2 #4).
@@ -6963,7 +7218,7 @@ impl Actor {
                                 reused_l1
                             } else {
                                 let opts = crate::memory::context::SessionMemoryOptions {
-                                    memory_enabled: settings.memory_enabled,
+                                    memory_enabled: settings.memory_enabled && !no_personal,
                                     thread_kind: card.kind.clone(),
                                     ceiling: memory_ceiling,
                                     bot_id: bot_profile
@@ -7040,7 +7295,16 @@ impl Actor {
                         first_message_preamble: None,
                     });
                     spec.skills = session_skills;
-                    if let Ok(store) = &host.inner.mcp_servers {
+                    // User-configured MCP servers may carry stored credentials or reach an
+                    // already-authenticated account. Do not resolve or attach them to a session
+                    // whose capability ceiling excludes personal vaults.
+                    if crate::bot::capabilities::effective_thread_capabilities(
+                        &host,
+                        &spec.thread_id,
+                    )
+                    .personal_vaults
+                        && let Ok(store) = &host.inner.mcp_servers
+                    {
                         let resolved = store
                             .resolve_for_driver_kind(
                                 &driver,
@@ -7072,6 +7336,15 @@ impl Actor {
                         }
                         spec.external_mcp_servers = resolved.servers;
                         approval_guards = resolved.approval_guards;
+                    }
+                    if !crate::bot::capabilities::effective_thread_capabilities(
+                        &host,
+                        &spec.thread_id,
+                    )
+                    .personal_vaults
+                    {
+                        spec.external_mcp_servers.clear();
+                        approval_guards.clear();
                     }
                     started_caps.mcp_config = Some(mcp_telemetry_config(
                         &host.inner.mcp_telemetry,
@@ -7967,7 +8240,10 @@ impl Actor {
         }
         // Capture the trusted original before skill bodies, sender notes, screen context, or
         // side-chat/fork material can be interpreted as part of the author's message.
-        let snapshot = if let Some(session) = self.session.as_ref() {
+        let personal_skills =
+            crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id)
+                .personal_skills;
+        let snapshot = if let Some(session) = self.session.as_ref().filter(|_| personal_skills) {
             // Discovery failing or stalling (a hung network folder) leaves the input as written,
             // with no native dispatch: the turn never waits on it past the deadline.
             tokio::time::timeout(
@@ -8015,11 +8291,14 @@ impl Actor {
         let active_source = active_driver
             .as_deref()
             .and_then(crate::skills::skill_source_for_driver);
+        let context_awareness =
+            crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id)
+                .context_awareness;
         let trusted_record_slices: Vec<&[goat2_contracts::ComposerContextRecord]> = batch
             .iter()
             .zip(inputs.iter())
             .map(|(q, _)| {
-                if is_trusted_context_input(q) {
+                if context_awareness && is_trusted_context_input(q) {
                     q.context_records.as_slice()
                 } else {
                     &[]
@@ -8042,13 +8321,17 @@ impl Actor {
         let transformed = tokio::task::spawn_blocking(move || {
             let effective_cwd =
                 crate::skills::effective_workspace_cwd(cwd_path.as_deref(), home_dir.as_deref());
-            let discovered_roots = crate::skills::discover_skill_roots_for_driver(
-                &data_dir,
-                cwd_path.as_deref(),
-                home_dir.as_deref(),
-                active_source,
-                true,
-            );
+            let discovered_roots = if personal_skills {
+                crate::skills::discover_skill_roots_for_driver(
+                    &data_dir,
+                    cwd_path.as_deref(),
+                    home_dir.as_deref(),
+                    active_source,
+                    true,
+                )
+            } else {
+                Vec::new()
+            };
             let ctx = crate::skills::TurnSkillContext {
                 disabled_global_skills: &disabled_global,
                 disabled_built_in_skills: &disabled_builtin,
@@ -8068,13 +8351,15 @@ impl Actor {
                         })
                         .map(|(_, name)| name.to_owned())
                         .collect();
-                    let skill_text = if allow {
+                    let skill_text = if allow && personal_skills {
                         skills.turn_skill_prefix_excluding(
                             &q.text,
                             &ctx,
                             crate::mcp::listed,
                             &eligible,
                         )
+                    } else if allow {
+                        skills.turn_builtin_skill_prefix(&q.text, &ctx, crate::mcp::listed)
                     } else {
                         String::new()
                     };
@@ -8100,6 +8385,7 @@ impl Actor {
                     eng.source_range =
                         range.map(|range| range.start + added.len()..range.end + added.len());
                     if allow
+                        && context_awareness
                         && !q.context_records.is_empty()
                         && let Some(block) =
                             crate::screen::format_context_records_for_prompt_with_threads(
@@ -8353,6 +8639,9 @@ impl Actor {
         // provider instance (v1 ContextHandoffDelivery / ProviderTurnDeliverySession). Deferred on
         // bare `/compact` so the slash command reaches the engine unchanged and the handoff waits
         // for the next regular turn.
+        let context_awareness =
+            crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id)
+                .context_awareness;
         let pending_handoff = if continuation.is_none()
             && portable.is_ok()
             && !native_compact
@@ -8422,7 +8711,8 @@ impl Actor {
                             covered_runs: ready.covered_run_ordinals,
                         });
                         fallback_handoff_prompt = ready.prompt_context.clone();
-                    } else if let Some(prompt_context) = &ready.prompt_context {
+                    } else if context_awareness && let Some(prompt_context) = &ready.prompt_context
+                    {
                         super::handoff::prepend_handoff_context(prompt_context, &mut inputs);
                     }
                     Some(super::handoff::completed_handoff_item(
@@ -8464,7 +8754,9 @@ impl Actor {
         // block) is gathered under; checked again right before the send.
         let turn_memory_generation = self.host.inner.memory.policy_generation_for(&self.id);
         let turn_memory_ceiling = self.host.inner.memory.thread_ceiling(&self.id);
-        let mut brief = (!native_compact)
+        let personal_memory_allowed =
+            crate::bot::capabilities::personal_memory_access(&self.host, &self.id);
+        let mut brief = (!native_compact && personal_memory_allowed)
             .then(|| self.brief_due.take())
             .flatten()
             .and_then(|engine_ref| {
@@ -8478,7 +8770,14 @@ impl Actor {
                 )
                 .map(|b| (engine_ref, b))
             });
+        if !crate::bot::capabilities::personal_memory_access(&self.host, &self.id)
+            && let Some((_, pending)) = brief.as_mut()
+            && let Some(first) = inputs.first_mut()
+        {
+            pending.withhold_notes_in(first);
+        }
         if brief.is_none()
+            && context_awareness
             && let Some(prompt_context) = &fallback_handoff_prompt
         {
             super::handoff::prepend_handoff_context(prompt_context, &mut inputs);
@@ -8548,7 +8847,11 @@ impl Actor {
         crate::bot::inputs_bound(&self.host, &run_id, &input_ids);
         let mut binding_hints = crate::screen::ScreenBindingHints::default();
         for q in &batch {
-            if is_trusted_context_input(q) && !q.context_records.is_empty() {
+            if crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id)
+                .context_awareness
+                && is_trusted_context_input(q)
+                && !q.context_records.is_empty()
+            {
                 binding_hints.merge(crate::screen::ScreenBindingHints::from_context_records(
                     &q.context_records,
                 ));
@@ -8663,16 +8966,19 @@ impl Actor {
                 let recall_req = crate::memory::recall::TurnRecallRequest {
                     thread_id: self.id.clone(),
                     turn_id: Some(run_id.as_str().to_owned()),
-                    memory_enabled: memory_settings.memory_enabled,
+                    memory_enabled: memory_settings.memory_enabled
+                        && crate::bot::capabilities::personal_memory_access(&self.host, &self.id),
                     thread_kind: card.kind.clone(),
                     ceiling: self.host.inner.memory.thread_ceiling(&self.id),
                     incognito: false,
                     is_continuation: false,
                     is_bare_slash_command: is_slash,
                     bot_id: bot_profile.as_ref().map(|b| b.bot_id.as_str().to_owned()),
-                    exclude_shared_memory: bot_profile
-                        .as_ref()
-                        .is_some_and(|b| b.exclude_shared_memory),
+                    exclude_shared_memory:
+                        !crate::bot::capabilities::effective_thread_capabilities(
+                            &self.host, &self.id,
+                        )
+                        .personal_memory,
                     current_user_message: current_msg.to_owned(),
                     previous_user_message: prev_user_msg,
                     project_key: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
@@ -10955,12 +11261,14 @@ impl Actor {
                 // answer, touched paths — zero raw tool dumps!) for post-session extraction.
                 if let Some(card) = self.host.inner.store.card(&self.id) {
                     let settings = self.host.inner.settings.get();
+                    let memory_enabled = settings.memory_enabled
+                        && crate::bot::capabilities::personal_memory_access(&self.host, &self.id);
                     let ceiling = self
                         .host
                         .inner
                         .memory
                         .thread_ceiling(&self.id)
-                        .resolve(settings.memory_enabled, &card.kind);
+                        .resolve(memory_enabled, &card.kind);
                     let bot_profile = resolve_owning_bot(&self.host, &card);
                     let final_answer = self
                         .host
@@ -10978,9 +11286,11 @@ impl Actor {
                         run_id: run.run_id.as_str().to_owned(),
                         project_key: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
                         bot_id: bot_profile.as_ref().map(|b| b.bot_id.as_str().to_owned()),
-                        exclude_shared_memory: bot_profile
-                            .as_ref()
-                            .is_some_and(|b| b.exclude_shared_memory),
+                        exclude_shared_memory:
+                            !crate::bot::capabilities::effective_thread_capabilities(
+                                &self.host, &self.id,
+                            )
+                            .personal_memory,
                         is_incognito: false,
                         access_ceiling: ceiling,
                         user_messages: run.digest_capture.user_messages.clone(),
@@ -10994,7 +11304,7 @@ impl Actor {
                     };
                     // Enqueues onto M3's extraction queue with `try_send`: never awaits or blocks
                     // `finish_run`; the extractor applies the incognito/ceiling/zero-signal guards.
-                    if settings.memory_enabled {
+                    if memory_enabled {
                         self.host.inner.memory.on_session_run_completed(digest);
                     }
                 }
@@ -11285,6 +11595,7 @@ impl Actor {
                     false,
                     None,
                     Some((&outcome, &child_title)),
+                    None,
                 )
                 .await;
             return;
@@ -11306,6 +11617,7 @@ impl Actor {
                 false,
                 None,
                 Some((&outcome, &child_title)),
+                None,
             )
             .await;
     }
@@ -11820,6 +12132,12 @@ impl Actor {
     }
 
     async fn resolve_inner(&mut self, r: Resolution) -> Result<(), Refusal> {
+        if crate::bot::escalation::is_request(&r.request_id) && r.answered_by.is_some() {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "this approval requires a person in the local app",
+            ));
+        }
         let fold = self
             .host
             .inner
@@ -11838,7 +12156,8 @@ impl Actor {
         // An agent's own ask past its expiresAt takes no answer (v1 DecisionInbox answers only
         // "expires_at > now"): it closes as expired now, then the answer is refused.
         if r.outcome != RequestOutcome::Expired
-            && crate::bot::asks::is_agent_ask(&request)
+            && (crate::bot::asks::is_agent_ask(&request)
+                || crate::bot::escalation::is_request(&request.request_id))
             && crate::bot::asks::expired(&request)
         {
             let expire = Resolution {
@@ -11858,7 +12177,8 @@ impl Actor {
         // An agent's own ask closes `expired` only once its expiresAt passed (the host's
         // expiry timer, v1 DecisionInbox.expire); nobody answers it that way early.
         let expiring = r.outcome == RequestOutcome::Expired
-            && crate::bot::asks::is_agent_ask(&request)
+            && (crate::bot::asks::is_agent_ask(&request)
+                || crate::bot::escalation::is_request(&request.request_id))
             && crate::bot::asks::expired(&request);
         let allowed = expiring
             || match &request.kind {
@@ -13037,6 +13357,7 @@ fn memory_send_allowed(
     memory.policy_generation_for(thread) == generation
         && memory.is_enabled()
         && host.inner.settings.get().memory_enabled
+        && crate::bot::capabilities::personal_memory_access(host, thread)
         && memory.thread_ceiling(thread) == ceiling
 }
 
@@ -13413,6 +13734,7 @@ mod preparation_fence_tests {
             .create(
                 id,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: "preparation".into(),
                     project_id: None,
@@ -13770,6 +14092,7 @@ mod fork_guard_tests {
             .create(
                 &id,
                 goat2_contracts::ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: "plan".into(),
                     project_id: None,
@@ -13988,6 +14311,7 @@ mod fork_guard_tests {
                 .create(
                     &id,
                     goat2_contracts::ThreadCreated {
+                        capability_ceiling: None,
                         kind: ThreadKind::User,
                         title: format!("stored {provider}"),
                         project_id: None,
@@ -14215,6 +14539,7 @@ mod fork_guard_tests {
             .create(
                 &id,
                 goat2_contracts::ThreadCreated {
+                    capability_ceiling: None,
                     kind: goat2_contracts::ThreadKind::User,
                     title: "merge target".into(),
                     project_id: None,
@@ -14438,6 +14763,7 @@ mod fork_guard_tests {
             .create(
                 &source,
                 goat2_contracts::ThreadCreated {
+                    capability_ceiling: None,
                     kind: goat2_contracts::ThreadKind::User,
                     title: "source".into(),
                     project_id: None,
@@ -14568,6 +14894,7 @@ mod external_mcp_session_tests {
             .create(
                 &thread_id,
                 goat2_contracts::ThreadCreated {
+                    capability_ceiling: None,
                     kind: goat2_contracts::ThreadKind::User,
                     title: "external mcp test".into(),
                     project_id: None,
@@ -15443,6 +15770,7 @@ mod switch_blocker_tests {
             }),
             instructions: None,
             exclude_shared_memory: None,
+            capabilities: None,
             approved_fallbacks: None,
         })
         .await
@@ -15554,6 +15882,7 @@ mod switch_blocker_tests {
         host.create(
             &tid,
             goat2_contracts::ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "Engine Scratch".into(),
                 project_id: None,
@@ -15728,6 +16057,126 @@ mod switch_blocker_tests {
         );
         assert!(turn.contains("## Standing notes\n(none)"), "{turn}");
         assert!(turn.contains("deploy now please"), "{turn}");
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn personal_memory_revocation_during_a_running_turn_withholds_shared_memory() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::FakeEngine;
+        use goat2_contracts::{ClientFrame, InputMode};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("memory")).unwrap();
+        std::fs::write(
+            dir.path().join("memory/USER.md"),
+            "- SHARED_CAPABILITY_FENCE\n",
+        )
+        .unwrap();
+        let fake = Arc::new(FakeEngine::new(Default::default()));
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            fake.clone(),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let main = host.bots_snapshot()[0].clone();
+        let legacy = crate::bot::notes::legacy_notes_path(dir.path(), main.bot_id.as_str());
+        crate::bot::notes::append(&legacy, "NOTE_CAPABILITY_FENCE", "2026-12-01", None, None)
+            .unwrap();
+        let tid = main.session_thread_id.clone();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        super::super::commands::MEMORY_TEST_PAUSE
+            .lock()
+            .unwrap()
+            .insert(
+                format!("recall-pause:{tid}"),
+                super::super::commands::MergeTestPause {
+                    entered: entered_tx,
+                    release: release_rx,
+                },
+            );
+        host.command(ClientFrame::SendInput {
+            machine: None,
+            context_records: None,
+            req_id: "r".into(),
+            client_request_id: "cap-fence-send".into(),
+            thread_id: tid.clone(),
+            text: "deploy now please".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+            model_override: None,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), entered_rx)
+            .await
+            .expect("turn prepared")
+            .unwrap();
+        let initial = fake
+            .start_instructions()
+            .last()
+            .cloned()
+            .flatten()
+            .unwrap()
+            .append_system_prompt
+            .unwrap();
+        assert!(
+            initial.contains("SHARED_CAPABILITY_FENCE"),
+            "the initial session must carry the shared memory"
+        );
+        let mut caps = goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES;
+        caps.personal_memory = false;
+        host.command(ClientFrame::UpdateBot {
+            req_id: "cap-update".into(),
+            client_request_id: "cap-update".into(),
+            bot_id: main.bot_id,
+            name: None,
+            purpose: None,
+            face: None,
+            default_model_selection: None,
+            instructions: None,
+            exclude_shared_memory: None,
+            capabilities: Some(caps),
+            tools: None,
+            approved_fallbacks: None,
+        })
+        .await
+        .unwrap();
+        release_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.active_turn(&tid).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("turn started");
+        let turn = fake.turn_texts(&tid)[0].clone();
+        let current = fake
+            .start_instructions()
+            .last()
+            .cloned()
+            .flatten()
+            .unwrap()
+            .append_system_prompt
+            .unwrap();
+        assert!(
+            !current.contains("SHARED_CAPABILITY_FENCE"),
+            "revoked shared memory remained in the current session"
+        );
+        assert!(
+            current.contains("NOTE_CAPABILITY_FENCE") || turn.contains("NOTE_CAPABILITY_FENCE"),
+            "bot-local note should remain available"
+        );
+        assert!(turn.contains("deploy now please"));
         host.shutdown().await;
     }
 

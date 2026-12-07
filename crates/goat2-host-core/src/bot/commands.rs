@@ -148,10 +148,40 @@ pub(crate) struct BotChange {
     pub face: Option<BotFace>,
     pub default_model_selection: Option<ModelSelection>,
     pub instructions: Option<String>,
+    pub capabilities: Option<goat2_contracts::bot::BotSessionCapabilities>,
     /// `update_bot.tools` ([super::tools]); None = unchanged.
     pub tools: Option<goat2_contracts::BotTools>,
     /// Replaces `BotProfile.approved_fallbacks` when present.
     pub approved_fallbacks: Option<Vec<goat2_contracts::ApprovedFallback>>,
+}
+
+fn apply_memory_capabilities(
+    bot: &mut goat2_contracts::BotProfile,
+    capabilities: Option<goat2_contracts::bot::BotSessionCapabilities>,
+    exclude_shared_memory: Option<bool>,
+) {
+    if let Some(capabilities) = capabilities {
+        bot.capabilities = Some(capabilities);
+        bot.exclude_shared_memory = !capabilities.personal_memory;
+    }
+    if let Some(exclude) = exclude_shared_memory {
+        bot.exclude_shared_memory = exclude;
+        if let Some(caps) = bot.capabilities.as_mut() {
+            if exclude {
+                caps.personal_memory = false;
+            } else if capabilities.is_none() {
+                caps.personal_memory = true;
+            }
+        }
+    }
+    if bot.capabilities.is_some_and(|caps| !caps.personal_memory)
+        || !super::capabilities::effective_bot_capabilities(bot).personal_memory
+    {
+        bot.exclude_shared_memory = true;
+        if let Some(caps) = bot.capabilities.as_mut() {
+            caps.personal_memory = false;
+        }
+    }
 }
 /// Validate and apply a bot's model/provider selection on its session thread:
 /// - Validates the target provider exists & is enabled (when changing provider) and that the
@@ -290,6 +320,7 @@ pub async fn set_bot_exclude_shared_memory(
             face: None,
             default_model_selection: None,
             instructions: None,
+            capabilities: None,
             tools: None,
             approved_fallbacks: None,
         },
@@ -369,6 +400,35 @@ pub(crate) async fn update_bot_with_memory_isolation(
         None => None,
     };
     let mut tools_narrowed = false;
+    // The same fence protects provider memory sends and recipient admission checks. Holding it
+    // across profile persistence prevents either seam from seeing a partially changed policy.
+    let policy_fence = if change.capabilities.is_some()
+        || exclude_shared_memory.is_some()
+        || change.tools.is_some()
+    {
+        Some(host.inner.memory.send_fence_pause().await.ok_or_else(|| {
+            command_error(
+                Reason::NotAvailable,
+                "a policy-protected send is still in progress",
+            )
+        })?)
+    } else {
+        None
+    };
+    let mut candidate = host
+        .bot(bot_id)
+        .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
+    let before_caps = super::capabilities::effective_bot_capabilities(&candidate);
+    let before_explicit = candidate.capabilities.is_some();
+    apply_memory_capabilities(&mut candidate, change.capabilities, exclude_shared_memory);
+    let caps_changed = before_caps != super::capabilities::effective_bot_capabilities(&candidate)
+        || before_explicit != candidate.capabilities.is_some();
+    if caps_changed {
+        host.inner
+            .memory
+            .invalidate_capability_policy()
+            .map_err(|e| command_error(Reason::Internal, e))?;
+    }
     // A model sent here is the person's choice, even one equal to the host's own pick.
     let model_selected = applied_selection.is_some();
     let updated = registry::update_bot_selecting(host, bot_id, model_selected, |b| {
@@ -387,9 +447,7 @@ pub(crate) async fn update_bot_with_memory_isolation(
         if let Some(text) = change.instructions {
             b.instructions = (!text.trim().is_empty()).then_some(text);
         }
-        if let Some(exclude) = exclude_shared_memory {
-            b.exclude_shared_memory = exclude;
-        }
+        apply_memory_capabilities(b, change.capabilities, exclude_shared_memory);
         if let Some(tools) = change.tools {
             // v1 ChannelBotProfiles.ts:326: narrowed against the stored profile, under the write.
             tools_narrowed = goat2_contracts::BotTools::narrowed(b.tools.as_ref(), Some(&tools));
@@ -401,6 +459,10 @@ pub(crate) async fn update_bot_with_memory_isolation(
     })
     .map_err(|e| command_error(Reason::Internal, e.to_string()))?
     .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
+    if caps_changed {
+        host.withdraw_live_memory(None);
+    }
+    drop(policy_fence);
     // v1 ChannelBotMembers.ts:693-704: the bot's running work stops once the narrower tools are
     // saved; its session is replaced on its next start (brief::SessionRecord::tools).
     if tools_narrowed {
@@ -1112,6 +1174,7 @@ mod tests {
                     default_model_selection: None,
                     instructions: None,
                     exclude_shared_memory: None,
+                    capabilities: None,
                     approved_fallbacks: None,
                 },
             ),
@@ -1366,6 +1429,7 @@ mod tests {
                     default_model_selection: None,
                     instructions: None,
                     exclude_shared_memory: None,
+                    capabilities: None,
                     approved_fallbacks: None,
                 },
             ),
@@ -1879,6 +1943,7 @@ mod tests {
                 default_model_selection: None,
                 instructions: None,
                 exclude_shared_memory: Some(true),
+                capabilities: None,
                 approved_fallbacks: None,
             })
             .await
@@ -1890,6 +1955,53 @@ mod tests {
         assert!(isolated.exclude_shared_memory);
         assert!(!isolated.rendered.contains("SHARED_USER_FACT_WIRE"));
         assert!(isolated.rendered.contains("BOT_ONLY_FACT_WIRE"));
+        let mut caps = goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES;
+        caps.personal_memory = false;
+        let generation_before = host
+            .inner
+            .memory
+            .policy_generation_for(&member.session_thread_id);
+        let updated = host
+            .command(goat2_contracts::ClientFrame::UpdateBot {
+                tools: None,
+                req_id: "ub-caps".into(),
+                client_request_id: "ub-caps".into(),
+                bot_id: member.bot_id.clone(),
+                name: None,
+                purpose: None,
+                face: None,
+                default_model_selection: None,
+                instructions: None,
+                exclude_shared_memory: None,
+                capabilities: Some(caps),
+                approved_fallbacks: None,
+            })
+            .await
+            .unwrap()
+            .bot
+            .unwrap();
+        assert!(updated.exclude_shared_memory);
+        assert_eq!(updated.capabilities, Some(caps));
+        let explicit = preview(&host, 3).await;
+        assert_eq!(
+            explicit.exclude_shared_memory,
+            isolated.exclude_shared_memory
+        );
+        assert!(!explicit.rendered.contains("SHARED_USER_FACT_WIRE"));
+        assert!(explicit.rendered.contains("BOT_ONLY_FACT_WIRE"));
+        assert_ne!(
+            host.inner
+                .memory
+                .policy_generation_for(&member.session_thread_id),
+            generation_before
+        );
+        let restored = super::set_bot_exclude_shared_memory(&host, &member.bot_id, false)
+            .await
+            .unwrap()
+            .bot
+            .unwrap();
+        assert!(!restored.exclude_shared_memory);
+        assert!(restored.capabilities.unwrap().personal_memory);
     }
 
     #[tokio::test]

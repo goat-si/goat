@@ -558,6 +558,7 @@ async fn other_targets_and_ended_runs_change_nothing() {
         .create(
             &child,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::Worker,
                 title: "child".into(),
                 project_id: None,

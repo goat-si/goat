@@ -255,6 +255,7 @@ async fn setup_two_hosts_seeded(config: PenLinksConfig, seed_run: bool) -> TwoHo
         .create(
             &remote_thread,
             ThreadCreated {
+                capability_ceiling: None,
                 title: "Remote build lane".into(),
                 kind: ThreadKind::User,
                 bot_id: None,

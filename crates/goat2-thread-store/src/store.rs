@@ -1233,6 +1233,7 @@ mod rc2_machine_tests {
         ))
         .unwrap();
         let created = ThreadCreated {
+            capability_ceiling: None,
             kind: ThreadKind::User,
             title: "test".into(),
             project_id: None,
@@ -1337,6 +1338,7 @@ mod rc2_machine_tests {
         ))
         .unwrap();
         let created = ThreadCreated {
+            capability_ceiling: None,
             kind: ThreadKind::User,
             title: "test".into(),
             project_id: None,
@@ -6141,6 +6143,7 @@ mod tests {
 
     fn test_created(title: &str) -> ThreadCreated {
         ThreadCreated {
+            capability_ceiling: None,
             kind: ThreadKind::User,
             title: title.into(),
             project_id: Some(ProjectId::new("proj-1")),

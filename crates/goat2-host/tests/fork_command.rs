@@ -213,6 +213,7 @@ async fn harness_with_store(
         .create(
             &source,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "source".into(),
                 project_id: None,
@@ -391,6 +392,7 @@ async fn fork_runtime_mode_respects_parent_ceiling() {
             .create(
                 &parent,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: "parent".into(),
                     project_id: None,
@@ -504,6 +506,7 @@ async fn fork_replay_after_parent_deletion_returns_existing_child() {
         .create(
             &parent,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "parent".into(),
                 project_id: None,
@@ -599,6 +602,7 @@ async fn pre_parent_fork_creation_receipt_still_replays() {
         .create(
             &target,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "legacy fork".into(),
                 project_id: None,
@@ -1720,6 +1724,7 @@ async fn fork_unavailable_refusals_are_retried_with_same_key() {
     let side = ThreadId::new("side-source");
     let source_card = t.host.store().card(&t.source).unwrap();
     let create = |side_chat_of| ThreadCreated {
+        capability_ceiling: None,
         kind: ThreadKind::User,
         title: "test".into(),
         project_id: None,

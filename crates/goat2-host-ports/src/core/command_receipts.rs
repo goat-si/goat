@@ -706,6 +706,7 @@ mod tests {
         let common = || ("req".to_owned(), "key".to_owned(), "thread".into());
         let (req_id, client_request_id, thread_id) = common();
         assert!(is_durable_receipt_command(&Command::ForkThread {
+            capabilities: None,
             req_id,
             client_request_id,
             thread_id,

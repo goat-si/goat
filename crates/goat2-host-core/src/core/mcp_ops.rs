@@ -20,7 +20,7 @@ use goat2_contracts::{
 use serde_json::json;
 
 use super::actor::{InputAck, Msg, NewInput};
-use super::commands::{NewThread, ask, create_thread_with_workspace};
+use super::commands::{NewThread, ask};
 use super::{ChildOutcome, Host};
 use crate::api::{
     AskKind, Caller, DecisionRequestArgs, ErrorCode, Handoff, HandoffObservation,
@@ -106,7 +106,8 @@ fn caller_bot_memory_scope(host: &Host, caller: &Caller) -> crate::memory::acces
         super::actor::OwningBotResolution::Found(bot) => {
             crate::memory::access::BotMemoryScope::for_bot(
                 bot.bot_id.as_str(),
-                bot.exclude_shared_memory,
+                !crate::bot::capabilities::effective_thread_capabilities(host, &caller.thread_id)
+                    .personal_memory,
             )
         }
         super::actor::OwningBotResolution::OrphanedBot => {
@@ -121,6 +122,31 @@ fn caller_bot_memory_scope(host: &Host, caller: &Caller) -> crate::memory::acces
             crate::memory::access::BotMemoryScope::default()
         }
     }
+}
+
+fn isolated_memory_denial(host: &Host, caller: &Caller) -> Option<SurfaceResult> {
+    (!crate::bot::capabilities::personal_memory_access(host, &caller.thread_id)).then(|| {
+        err(
+            ErrorCode::PermissionDenied,
+            "capability_denied",
+            "This thread cannot access personal memory.",
+        )
+    })
+}
+
+fn history_denial(host: &Host, caller: &Caller, target: &ThreadId) -> Option<SurfaceError> {
+    (outside_client_for_caller(caller).is_none()
+        && &caller.thread_id != target
+        && !crate::bot::capabilities::effective_thread_capabilities(host, &caller.thread_id)
+            .history)
+        .then(|| {
+            SurfaceError::new(
+                ErrorCode::PermissionDenied,
+                "capability_denied",
+                "This thread cannot read other conversation history.",
+                false,
+            )
+        })
 }
 
 fn command_surface(reply: crate::api::CommandReply) -> SurfaceResult {
@@ -918,11 +944,28 @@ impl Host {
 
     async fn finish_secret_handoff(
         &self,
-        thread_id: &ThreadId,
+        caller: &Caller,
         request_id: &RequestId,
         delivery: Option<SecretDelivery>,
         outcome: &RequestOutcome,
     ) -> SurfaceResult {
+        let thread_id = &caller.thread_id;
+        let _vault_fence =
+            if *outcome == RequestOutcome::Saved && outside_client_for_caller(caller).is_none() {
+                let permit = self.inner.memory.send_fence_read().await;
+                if !crate::bot::capabilities::effective_thread_capabilities(self, thread_id)
+                    .personal_vaults
+                {
+                    return err(
+                        ErrorCode::PermissionDenied,
+                        "capability_denied",
+                        "This thread cannot access personal vaults.",
+                    );
+                }
+                Some(permit)
+            } else {
+                None
+            };
         match outcome {
             RequestOutcome::Saved => {
                 let Some(secrets) = self.secret_requests() else {
@@ -1372,6 +1415,9 @@ impl Host {
 
     /// `thread.wait` in reply mode: local, or on the peer that holds the thread.
     async fn thread_wait_reply(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult {
+        if let Some(denied) = history_denial(self, caller, &args.thread_id) {
+            return denied.into();
+        }
         let remote_host =
             match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
                 Ok(h) => h,
@@ -2856,6 +2902,13 @@ impl Host {
         continue_from: goat2_contracts::ProjectText,
     ) -> SurfaceResult {
         use goat2_contracts::{ThreadEnvMode, ThreadStartMcpIsolation, ThreadStartMcpRole};
+        if args.capabilities.is_some() {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "continueFrom cannot change capabilities",
+            );
+        }
         if args.interaction_mode.is_some() {
             return err(
                 ErrorCode::InvalidRequest,
@@ -3343,6 +3396,7 @@ impl Host {
             .unwrap_or(goat2_contracts::SCREEN_CELL_WALL_MS);
         let limits =
             serde_json::to_value(args.limits.unwrap_or_default()).expect("screen limits serialize");
+        crate::bot::capabilities::install_vault_policy(self);
         if let Some(secrets) = self.secret_requests() {
             self.inner.screen.set_secret_requests(secrets.clone());
         }
@@ -3772,6 +3826,7 @@ impl Host {
                 return SurfaceResult::NeedsHuman {
                     handoff: crate::api::Handoff {
                         handoff_id: request.to_string(),
+                        approval: None,
                         kind: "approval".to_owned(),
                         title: PERMISSION_PENDING_TITLE.to_owned(),
                         state: "pending".to_owned(),
@@ -3956,6 +4011,301 @@ fn redact_provider_value(value: &mut serde_json::Value, secrets: &[String]) {
             .values_mut()
             .for_each(|v| redact_provider_value(v, secrets)),
         _ => {}
+    }
+}
+
+impl Host {
+    /// List implementation for a peer whose identity and scope were already checked.
+    pub(crate) async fn thread_list_peer_authorized(
+        &self,
+        caller: &Caller,
+        args: ThreadListArgs,
+    ) -> SurfaceResult {
+        if args.all_hosts == Some(true) {
+            return crate::mcp::remote_dispatch::thread_list_everywhere(self, caller, args).await;
+        }
+        let remote_host =
+            match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
+                Ok(h) => h,
+                Err(e) => return e,
+            };
+        if let Some(peer_host) = remote_host {
+            return crate::mcp::remote_dispatch::thread_list_remote(self, caller, &peer_host, args)
+                .await;
+        }
+        if args.project_id.is_some() && args.all_projects == Some(true) {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "Cannot pass both projectId and allProjects: true",
+            );
+        }
+        let detail = args.detail.unwrap_or_default();
+        let include_finished = args.include_finished.unwrap_or(true);
+        let limit = args
+            .limit
+            .unwrap_or(THREAD_LIST_DEFAULT_LIMIT)
+            .clamp(1, THREAD_LIST_MAX_LIMIT) as usize;
+        let after = match args.cursor.as_deref() {
+            Some(raw) => match serde_json::from_str::<ThreadListCursor>(raw) {
+                Ok(cursor) if !cursor.id.is_empty() => Some(cursor),
+                _ => {
+                    return err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_params",
+                        "Invalid cursor",
+                    );
+                }
+            },
+            None => None,
+        };
+
+        let title_needle = args.title_contains.as_deref().map(str::to_lowercase);
+        let status_filters: Option<Vec<String>> = {
+            let mut norm = Vec::new();
+            if let Some(single) = args.status.as_deref() {
+                let s = single.trim().to_ascii_lowercase();
+                if !s.is_empty() {
+                    norm.push(s);
+                }
+            }
+            if let Some(list) = args.statuses.as_ref() {
+                for raw in list {
+                    let s = raw.trim().to_ascii_lowercase();
+                    if !s.is_empty() && !norm.contains(&s) {
+                        norm.push(s);
+                    }
+                }
+            }
+            (!norm.is_empty()).then_some(norm)
+        };
+        let has_workspace_filters = args.title_contains.is_some()
+            || status_filters.is_some()
+            || args.settled.is_some()
+            || args.snoozed.is_some()
+            || args.include_subagents.is_some();
+
+        let caller_card = self.inner.store.card(&caller.thread_id);
+        let caller_project = caller_card.as_ref().and_then(|c| c.project_id.clone());
+        let is_bot_caller = caller.kind == ThreadKind::Bot
+            || caller_card
+                .as_ref()
+                .is_some_and(|c| c.kind == ThreadKind::Bot);
+        let is_unbound_caller = caller_project.is_none();
+
+        // Scope resolution:
+        // - Explicit `allProjects: true` => "all_projects"
+        // - Explicit `projectId` => "project"
+        // - Explicit `allProjects: false` => "project" (if bound) else "launched_by_self"
+        // - Implicit (neither `projectId` nor `allProjects` passed):
+        //   - Bot or unbound/scratch threads default to "all_projects"
+        //   - Repo-bound non-bot threads keep "project" when workspace filters are present,
+        //     otherwise "launched_by_self" (preserving existing repo-bound parent defaults).
+        let (scope, target_project, include_own_children_in_all) =
+            if args.all_projects == Some(true) {
+                ("all_projects", None, false)
+            } else if args.project_id.is_some() {
+                ("project", args.project_id.as_ref(), false)
+            } else if args.all_projects == Some(false) {
+                if caller_project.is_some() {
+                    ("project", caller_project.as_ref(), false)
+                } else {
+                    ("launched_by_self", None, true)
+                }
+            } else if is_bot_caller || is_unbound_caller {
+                ("all_projects", None, !has_workspace_filters)
+            } else if has_workspace_filters {
+                ("project", caller_project.as_ref(), false)
+            } else {
+                ("launched_by_self", None, true)
+            };
+
+        let all_cards = self.inner.store.cards();
+        let running = all_cards
+            .iter()
+            .filter(|c| {
+                self.is_owned_child_or_launch(&caller.thread_id, c)
+                    && self.runtime_of(&c.id).is_some_and(|rt| rt.busy)
+            })
+            .count();
+
+        let matches_content = |c: &ThreadCard| -> bool {
+            let title_ok = title_needle
+                .as_deref()
+                .is_none_or(|needle| c.title.to_lowercase().contains(needle));
+            if !title_ok {
+                return false;
+            }
+            if args
+                .settled
+                .is_some_and(|want| c.settled_at.is_some() != want)
+            {
+                return false;
+            }
+            if args
+                .snoozed
+                .is_some_and(|want| c.snoozed_until.is_some() != want)
+            {
+                return false;
+            }
+            let busy = self.runtime_of(&c.id).is_some_and(|rt| rt.busy);
+            if !include_finished && !busy {
+                return false;
+            }
+            status_filters
+                .as_deref()
+                .is_none_or(|wanted| card_matches_statuses(c, busy, wanted))
+        };
+
+        let visible_in_all_projects = |c: &ThreadCard| -> bool {
+            match args.include_subagents {
+                Some(true) => true,
+                Some(false) => c.kind != ThreadKind::Worker,
+                None => {
+                    c.kind != ThreadKind::Worker
+                        || (include_own_children_in_all
+                            && self.is_owned_child_or_launch(&caller.thread_id, c))
+                }
+            }
+        };
+
+        let total_all_projects = all_cards
+            .iter()
+            .filter(|c| visible_in_all_projects(c) && matches_content(c))
+            .count();
+
+        let matching: Vec<ThreadCard> = match scope {
+            "all_projects" => all_cards
+                .into_iter()
+                .filter(|c| visible_in_all_projects(c) && matches_content(c))
+                .collect(),
+            "project" => all_cards
+                .into_iter()
+                .filter(|c| {
+                    target_project.is_none_or(|pid| c.project_id.as_ref() == Some(pid))
+                        && visible_in_all_projects(c)
+                        && matches_content(c)
+                })
+                .collect(),
+            _ => all_cards
+                .into_iter()
+                .filter(|c| {
+                    self.is_owned_child_or_launch(&caller.thread_id, c) && matches_content(c)
+                })
+                .collect(),
+        };
+
+        let total = matching.len();
+        let hint: Option<String> = if scope != "all_projects" && total_all_projects > total {
+            let unit = |n: usize| if n == 1 { "thread" } else { "threads" };
+            let message = match scope {
+                "project" => {
+                    if let Some(pid) = args.project_id.as_ref() {
+                        format!(
+                            "Showing project '{pid}' only ({total} {}). Pass allProjects: true to list all {total_all_projects} {} across projects.",
+                            unit(total),
+                            unit(total_all_projects),
+                        )
+                    } else {
+                        format!(
+                            "Showing current project only ({total} {}). Pass allProjects: true to list all {total_all_projects} {} across projects.",
+                            unit(total),
+                            unit(total_all_projects),
+                        )
+                    }
+                }
+                _ => format!(
+                    "Showing threads launched by this thread only ({total} {}). Pass allProjects: true to list all {total_all_projects} {} across projects.",
+                    unit(total),
+                    unit(total_all_projects),
+                ),
+            };
+            Some(message)
+        } else {
+            None
+        };
+
+        let remaining = sort_and_filter_thread_cards(matching, after.as_ref());
+        let remaining_after_cursor = remaining.len();
+        let candidates: Vec<ThreadCard> = remaining.into_iter().take(limit).collect();
+        let candidate_count = candidates.len();
+
+        let build_payload = |packed: &[(ThreadCard, serde_json::Value, bool)]| {
+            let returned = packed.len();
+            let has_more = returned < remaining_after_cursor;
+            let truncated_by_budget = returned < candidate_count;
+            let next_cursor = has_more
+                .then(|| {
+                    packed.last().map(|(card, _, _)| {
+                        serde_json::to_string(&ThreadListCursor {
+                            updated_at: card.updated_at.clone(),
+                            id: card.id.as_str().to_owned(),
+                        })
+                        .expect("thread list cursor serialization")
+                    })
+                })
+                .flatten();
+            let threads: Vec<serde_json::Value> =
+                packed.iter().map(|(_, item, _)| item.clone()).collect();
+            let children: Vec<serde_json::Value> = packed
+                .iter()
+                .filter(|(_, _, owned)| *owned)
+                .map(|(_, item, _)| item.clone())
+                .collect();
+            let mut value = json!({
+                "scope": scope,
+                "detail": detail.as_str(),
+                "children": children,
+                "threads": threads,
+                "running": running,
+                "returned": returned,
+                "total": total,
+                "totalAllProjects": total_all_projects,
+                "hasMore": has_more,
+                "truncated": has_more,
+                "truncatedByBudget": truncated_by_budget,
+                "nextCursor": next_cursor,
+            });
+            if let Some(ref h) = hint {
+                value["hint"] = json!(h);
+            }
+            value
+        };
+
+        let mut packed: Vec<(ThreadCard, serde_json::Value, bool)> =
+            Vec::with_capacity(candidate_count);
+        // Reserve empty-envelope bytes plus cursor/counter headroom for O(N) packing.
+        let mut used_bytes = build_payload(&[]).to_string().len() + 192;
+        let mut children_count = 0usize;
+        for card in candidates {
+            let busy = self.runtime_of(&card.id).is_some_and(|rt| rt.busy);
+            let owned = self.is_owned_child_or_launch(&caller.thread_id, &card);
+            let fenced_card = self.with_fence(card);
+            let item = match detail {
+                ListDetail::Summary => thread_summary_json(&fenced_card, busy),
+                ListDetail::Full => thread_full_json(&fenced_card, busy),
+            };
+            let item_bytes = item.to_string().len();
+            let mut added = item_bytes + usize::from(!packed.is_empty());
+            if owned {
+                added += item_bytes + usize::from(children_count > 0);
+            }
+            if !packed.is_empty() && used_bytes + added > MCP_LIST_PAGE_MAX_BYTES {
+                break;
+            }
+            used_bytes += added;
+            if owned {
+                children_count += 1;
+            }
+            packed.push((fenced_card, item, owned));
+        }
+
+        let mut payload = build_payload(&packed);
+        while packed.len() > 1 && payload.to_string().len() > MCP_LIST_PAGE_MAX_BYTES {
+            packed.pop();
+            payload = build_payload(&packed);
+        }
+        SurfaceResult::ok(payload)
     }
 }
 
@@ -5914,6 +6264,7 @@ impl McpHost for Host {
                 self,
                 caller,
                 crate::api::TaskCreateArgs {
+                    capabilities: args.capabilities,
                     interaction_mode: args.interaction_mode,
                     task: args.task,
                     title: args.title,
@@ -5957,6 +6308,17 @@ impl McpHost for Host {
             ))
         });
         if let Some(existing) = child_id.as_ref().and_then(|id| self.inner.store.card(id)) {
+            if let Some(requested) = args.capabilities {
+                let saved = crate::bot::capabilities::stored_spawn_ceiling(self, &existing.id)
+                    .unwrap_or(goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES);
+                if !saved.is_subset_of(requested) {
+                    return err(
+                        ErrorCode::Conflict,
+                        "idempotency_conflict",
+                        "The existing child has a wider capability ceiling than this request.",
+                    );
+                }
+            }
             let Some(parent) = self.inner.store.card(&caller.thread_id) else {
                 return internal("caller thread missing");
             };
@@ -6253,7 +6615,8 @@ impl McpHost for Host {
         let child_strategy = (args.isolation
             == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree))
         .then(|| (child_root.as_path(), child_worktree_strategy(Some(&parent))));
-        let child = match create_thread_with_workspace(
+        let capability_fence = self.inner.memory.send_fence_read().await;
+        let child = match crate::core::commands::create_thread_with_workspace_and_capabilities(
             self,
             child_id,
             NewThread {
@@ -6280,10 +6643,12 @@ impl McpHost for Host {
                 bot_work_kind,
             },
             child_strategy,
+            args.capabilities,
         ) {
             Ok(card) => card,
             Err(e) => return internal(e),
         };
+        drop(capability_fence);
         if let Some(lane) = lane.as_mut() {
             lane.bind(&child.id);
         }
@@ -6430,6 +6795,26 @@ impl McpHost for Host {
                 Err(e) => return e,
             };
         if let Some(peer_host) = remote_host {
+            if outside_client_for_caller(caller).is_none() {
+                if self.is_thread_in_plan_mode(&caller.thread_id)
+                    && caller.kind == ThreadKind::Worker
+                {
+                    return err(
+                        ErrorCode::PermissionDenied,
+                        "read_only_worker_parent_only",
+                        "A worker in Plan mode may only message its direct parent.",
+                    );
+                }
+                if crate::bot::capabilities::effective_thread_capabilities(self, &caller.thread_id)
+                    != goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES
+                {
+                    return err(
+                        ErrorCode::PermissionDenied,
+                        "cross_context_capability_denied",
+                        "A restricted context cannot verify a remote recipient's capability ceiling.",
+                    );
+                }
+            }
             return crate::mcp::remote_dispatch::thread_send_remote(self, caller, &peer_host, args)
                 .await;
         }
@@ -6466,6 +6851,161 @@ impl McpHost for Host {
         } else {
             None
         };
+        if outside_client.is_none() {
+            let Some(sender) = self.inner.store.card(&caller.thread_id) else {
+                return err(
+                    ErrorCode::NotFound,
+                    "thread_not_found",
+                    "calling thread not found",
+                );
+            };
+            // Only a run directly started by a local person counts as interactive.
+            let interactive = matches!(sender.kind, ThreadKind::User | ThreadKind::Bot)
+                && self
+                    .inner
+                    .store
+                    .read_after(&sender.id, 0)
+                    .ok()
+                    .is_some_and(|lines| {
+                        let ids = lines.iter().find_map(|line| match &line.event {
+                            LogEvent::RunStarted(start) if start.run_id == caller.run_id => {
+                                Some(&start.input_ids)
+                            }
+                            _ => None,
+                        });
+                        ids.is_some_and(|ids| {
+                            !ids.is_empty()
+                                && ids.iter().all(|id| {
+                                    lines.iter().any(|line| match &line.event {
+                                        LogEvent::InputAccepted(input) => {
+                                            id == &input.input_id
+                                                && matches!(input.from, InputSource::User)
+                                                && !matches!(
+                                                    input.created_by,
+                                                    Some(
+                                                        goat2_contracts::Actor::Agent
+                                                            | goat2_contracts::Actor::System
+                                                    )
+                                                )
+                                                && !matches!(
+                                            input.creation_source,
+                                            Some(
+                                                goat2_contracts::CreationSource::Mcp
+                                                    | goat2_contracts::CreationSource::Server
+                                            )
+                                        )
+                                        }
+                                        _ => false,
+                                    })
+                                })
+                        })
+                    })
+                && !self
+                    .inner
+                    .scheduled_tasks
+                    .is_scheduled_task_origin(self, &sender.id, &caller.run_id)
+                    .await
+                    .unwrap_or(true);
+            let sender_caps =
+                crate::bot::capabilities::effective_thread_capabilities(self, &sender.id);
+            let recipient_caps =
+                crate::bot::capabilities::effective_thread_capabilities(self, &child.id);
+            let sender_bot = super::actor::resolve_owning_bot(self, &sender);
+            let recipient_bot = super::actor::resolve_owning_bot(self, &child);
+            let verdict = crate::bot::capabilities::evaluate_message_escalation(
+                &sender,
+                &child,
+                &caller.run_id,
+                &args.text,
+                sender_caps,
+                recipient_caps,
+                sender_bot.as_ref().and_then(|b| b.tools.as_ref()),
+                recipient_bot.as_ref().and_then(|b| b.tools.as_ref()),
+                self.supplied_card_in_plan_mode(&sender),
+                interactive,
+            );
+            match verdict {
+                crate::bot::capabilities::EscalationVerdict::Allow => {}
+                crate::bot::capabilities::EscalationVerdict::HardBlock { reason, message } => {
+                    if reason != "cross_context_capability_denied"
+                        || !crate::bot::routing::exceeds(
+                            &sender.engine.runtime_mode,
+                            &child.engine.runtime_mode,
+                        )
+                    {
+                        return err(ErrorCode::PermissionDenied, reason, message);
+                    }
+                }
+                crate::bot::capabilities::EscalationVerdict::NeedsHumanApproval(request) => {
+                    if !sender_caps.chats {
+                        return err(
+                            ErrorCode::PermissionDenied,
+                            "capability_denied",
+                            "This thread cannot send chats.",
+                        );
+                    }
+                    if args.text.len() > BLOB_THRESHOLD_BYTES {
+                        return err(
+                            ErrorCode::InvalidRequest,
+                            "payload_too_large",
+                            "text is larger than 64 KB",
+                        );
+                    }
+                    let _approval_lock = crate::bot::escalation::transaction().await;
+                    let _fenced = match self.fence(caller).await {
+                        Ok(guard) => guard,
+                        Err(error) => return *error,
+                    };
+                    let _policy_fence = self.inner.memory.send_fence_read().await;
+                    if !crate::bot::capabilities::effective_thread_capabilities(self, &sender.id)
+                        .chats
+                    {
+                        return err(
+                            ErrorCode::PermissionDenied,
+                            "capability_denied",
+                            "This thread cannot send chats.",
+                        );
+                    }
+                    return match crate::bot::escalation::open(
+                        self,
+                        caller,
+                        &child.id,
+                        &args.text,
+                        args.mode.clone(),
+                        request.escalated_axes,
+                        request.approval_digest,
+                    ) {
+                        Ok(result) => result,
+                        Err(message) => err(
+                            ErrorCode::PermissionDenied,
+                            "escalation_approval_unavailable",
+                            message,
+                        ),
+                    };
+                }
+            }
+            let direct_parent = sender.kind == ThreadKind::Worker
+                && sender
+                    .parent
+                    .as_ref()
+                    .is_some_and(|parent| parent.thread_id == child.id);
+            if !sender_caps.chats
+                && !direct_parent
+                && !crate::bot::routing::exceeds(
+                    &sender.engine.runtime_mode,
+                    &child.engine.runtime_mode,
+                )
+            {
+                return err(
+                    ErrorCode::PermissionDenied,
+                    "capability_denied",
+                    "This thread cannot send chats.",
+                );
+            }
+        }
+        #[cfg(test)]
+        super::commands::pause_test_memory(&format!("send-capability-pause:{}", caller.thread_id))
+            .await;
         // Any thread on this host takes a message from a thread whose runtime mode covers its own
         // (GOAT 1 OrchestratorMcpService.ts:3428-3433, docs/lanes/MCP-T3.md section 1); the parent
         // path (child budget, child round, scheduled mark) stays for the caller's own children.
@@ -6824,11 +7364,29 @@ impl McpHost for Host {
                     false,
                 )
             }
+            Err(r)
+                if matches!(
+                    r.code,
+                    crate::api::Reason::CrossContextCapabilityDenied
+                        | crate::api::Reason::ReadOnlyWorkerParentOnly
+                        | crate::api::Reason::CapabilityDenied
+                ) =>
+            {
+                SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    r.code.as_str(),
+                    r.message,
+                    false,
+                )
+            }
             Err(r) => thread_send_refusal(r),
         }
     }
 
-    async fn thread_replies_read(&self, _caller: &Caller, thread_id: ThreadId) -> SurfaceResult {
+    async fn thread_replies_read(&self, caller: &Caller, thread_id: ThreadId) -> SurfaceResult {
+        if let Some(denied) = history_denial(self, caller, &thread_id) {
+            return denied.into();
+        }
         // thread.read's authorization: any thread of this machine (readable_local_thread); the MCP
         // edge checks a client token's scope.
         let card = match self.readable_local_thread(&thread_id) {
@@ -6852,9 +7410,12 @@ impl McpHost for Host {
 
     fn thread_replies_watch(
         &self,
-        _caller: &Caller,
+        caller: &Caller,
         thread_id: &ThreadId,
     ) -> Result<tokio::sync::mpsc::Receiver<()>, Box<SurfaceError>> {
+        if let Some(denied) = history_denial(self, caller, thread_id) {
+            return Err(Box::new(denied));
+        }
         use tokio::sync::broadcast::error::RecvError;
         if self.is_shutting_down() {
             return Err(Box::new(SurfaceError::new(
@@ -7235,9 +7796,12 @@ impl McpHost for Host {
     // v1 `ThreadDiffMcpService.ts:38-56`: authorize before checking the range.
     async fn thread_turn_diff(
         &self,
-        _caller: &Caller,
+        caller: &Caller,
         args: crate::api::ThreadTurnDiffArgs,
     ) -> SurfaceResult {
+        if let Some(denied) = history_denial(self, caller, &args.thread_id) {
+            return denied.into();
+        }
         let card = match self.readable_local_thread(&args.thread_id) {
             Ok(card) => card,
             Err(e) => return *e,
@@ -7298,6 +7862,17 @@ impl McpHost for Host {
     }
 
     async fn thread_read(&self, caller: &Caller, args: ThreadReadArgs) -> SurfaceResult {
+        if outside_client_for_caller(caller).is_none()
+            && (args.thread_id != caller.thread_id || args.host.is_some())
+            && !crate::bot::capabilities::effective_thread_capabilities(self, &caller.thread_id)
+                .history
+        {
+            return err(
+                ErrorCode::PermissionDenied,
+                "capability_denied",
+                "This thread cannot read other conversation history.",
+            );
+        }
         let view = match args.view.as_deref().map(str::trim) {
             None => ThreadReadView::Default,
             Some("messages") => ThreadReadView::Messages,
@@ -7442,294 +8017,34 @@ impl McpHost for Host {
     }
 
     async fn thread_list(&self, caller: &Caller, args: ThreadListArgs) -> SurfaceResult {
-        if args.all_hosts == Some(true) {
-            return crate::mcp::remote_dispatch::thread_list_everywhere(self, caller, args).await;
-        }
-        let remote_host =
-            match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
-                Ok(h) => h,
-                Err(e) => return e,
-            };
-        if let Some(peer_host) = remote_host {
-            return crate::mcp::remote_dispatch::thread_list_remote(self, caller, &peer_host, args)
-                .await;
-        }
-        if args.project_id.is_some() && args.all_projects == Some(true) {
+        if outside_client_for_caller(caller).is_none()
+            && !crate::bot::capabilities::effective_thread_capabilities(self, &caller.thread_id)
+                .history
+        {
             return err(
-                ErrorCode::InvalidRequest,
-                "invalid_params",
-                "Cannot pass both projectId and allProjects: true",
+                ErrorCode::PermissionDenied,
+                "capability_denied",
+                "This thread cannot list conversation history.",
             );
         }
-        let detail = args.detail.unwrap_or_default();
-        let include_finished = args.include_finished.unwrap_or(true);
-        let limit = args
-            .limit
-            .unwrap_or(THREAD_LIST_DEFAULT_LIMIT)
-            .clamp(1, THREAD_LIST_MAX_LIMIT) as usize;
-        let after = match args.cursor.as_deref() {
-            Some(raw) => match serde_json::from_str::<ThreadListCursor>(raw) {
-                Ok(cursor) if !cursor.id.is_empty() => Some(cursor),
-                _ => {
-                    return err(
-                        ErrorCode::InvalidRequest,
-                        "invalid_params",
-                        "Invalid cursor",
-                    );
-                }
-            },
-            None => None,
-        };
-
-        let title_needle = args.title_contains.as_deref().map(str::to_lowercase);
-        let status_filters: Option<Vec<String>> = {
-            let mut norm = Vec::new();
-            if let Some(single) = args.status.as_deref() {
-                let s = single.trim().to_ascii_lowercase();
-                if !s.is_empty() {
-                    norm.push(s);
-                }
-            }
-            if let Some(list) = args.statuses.as_ref() {
-                for raw in list {
-                    let s = raw.trim().to_ascii_lowercase();
-                    if !s.is_empty() && !norm.contains(&s) {
-                        norm.push(s);
-                    }
-                }
-            }
-            (!norm.is_empty()).then_some(norm)
-        };
-        let has_workspace_filters = args.title_contains.is_some()
-            || status_filters.is_some()
-            || args.settled.is_some()
-            || args.snoozed.is_some()
-            || args.include_subagents.is_some();
-
-        let caller_card = self.inner.store.card(&caller.thread_id);
-        let caller_project = caller_card.as_ref().and_then(|c| c.project_id.clone());
-        let is_bot_caller = caller.kind == ThreadKind::Bot
-            || caller_card
-                .as_ref()
-                .is_some_and(|c| c.kind == ThreadKind::Bot);
-        let is_unbound_caller = caller_project.is_none();
-
-        // Scope resolution:
-        // - Explicit `allProjects: true` => "all_projects"
-        // - Explicit `projectId` => "project"
-        // - Explicit `allProjects: false` => "project" (if bound) else "launched_by_self"
-        // - Implicit (neither `projectId` nor `allProjects` passed):
-        //   - Bot or unbound/scratch threads default to "all_projects"
-        //   - Repo-bound non-bot threads keep "project" when workspace filters are present,
-        //     otherwise "launched_by_self" (preserving existing repo-bound parent defaults).
-        let (scope, target_project, include_own_children_in_all) =
-            if args.all_projects == Some(true) {
-                ("all_projects", None, false)
-            } else if args.project_id.is_some() {
-                ("project", args.project_id.as_ref(), false)
-            } else if args.all_projects == Some(false) {
-                if caller_project.is_some() {
-                    ("project", caller_project.as_ref(), false)
-                } else {
-                    ("launched_by_self", None, true)
-                }
-            } else if is_bot_caller || is_unbound_caller {
-                ("all_projects", None, !has_workspace_filters)
-            } else if has_workspace_filters {
-                ("project", caller_project.as_ref(), false)
-            } else {
-                ("launched_by_self", None, true)
-            };
-
-        let all_cards = self.inner.store.cards();
-        let running = all_cards
-            .iter()
-            .filter(|c| {
-                self.is_owned_child_or_launch(&caller.thread_id, c)
-                    && self.runtime_of(&c.id).is_some_and(|rt| rt.busy)
-            })
-            .count();
-
-        let matches_content = |c: &ThreadCard| -> bool {
-            let title_ok = title_needle
-                .as_deref()
-                .is_none_or(|needle| c.title.to_lowercase().contains(needle));
-            if !title_ok {
-                return false;
-            }
-            if args
-                .settled
-                .is_some_and(|want| c.settled_at.is_some() != want)
-            {
-                return false;
-            }
-            if args
-                .snoozed
-                .is_some_and(|want| c.snoozed_until.is_some() != want)
-            {
-                return false;
-            }
-            let busy = self.runtime_of(&c.id).is_some_and(|rt| rt.busy);
-            if !include_finished && !busy {
-                return false;
-            }
-            status_filters
-                .as_deref()
-                .is_none_or(|wanted| card_matches_statuses(c, busy, wanted))
-        };
-
-        let visible_in_all_projects = |c: &ThreadCard| -> bool {
-            match args.include_subagents {
-                Some(true) => true,
-                Some(false) => c.kind != ThreadKind::Worker,
-                None => {
-                    c.kind != ThreadKind::Worker
-                        || (include_own_children_in_all
-                            && self.is_owned_child_or_launch(&caller.thread_id, c))
-                }
-            }
-        };
-
-        let total_all_projects = all_cards
-            .iter()
-            .filter(|c| visible_in_all_projects(c) && matches_content(c))
-            .count();
-
-        let matching: Vec<ThreadCard> = match scope {
-            "all_projects" => all_cards
-                .into_iter()
-                .filter(|c| visible_in_all_projects(c) && matches_content(c))
-                .collect(),
-            "project" => all_cards
-                .into_iter()
-                .filter(|c| {
-                    target_project.is_none_or(|pid| c.project_id.as_ref() == Some(pid))
-                        && visible_in_all_projects(c)
-                        && matches_content(c)
-                })
-                .collect(),
-            _ => all_cards
-                .into_iter()
-                .filter(|c| {
-                    self.is_owned_child_or_launch(&caller.thread_id, c) && matches_content(c)
-                })
-                .collect(),
-        };
-
-        let total = matching.len();
-        let hint: Option<String> = if scope != "all_projects" && total_all_projects > total {
-            let unit = |n: usize| if n == 1 { "thread" } else { "threads" };
-            let message = match scope {
-                "project" => {
-                    if let Some(pid) = args.project_id.as_ref() {
-                        format!(
-                            "Showing project '{pid}' only ({total} {}). Pass allProjects: true to list all {total_all_projects} {} across projects.",
-                            unit(total),
-                            unit(total_all_projects),
-                        )
-                    } else {
-                        format!(
-                            "Showing current project only ({total} {}). Pass allProjects: true to list all {total_all_projects} {} across projects.",
-                            unit(total),
-                            unit(total_all_projects),
-                        )
-                    }
-                }
-                _ => format!(
-                    "Showing threads launched by this thread only ({total} {}). Pass allProjects: true to list all {total_all_projects} {} across projects.",
-                    unit(total),
-                    unit(total_all_projects),
-                ),
-            };
-            Some(message)
-        } else {
-            None
-        };
-
-        let remaining = sort_and_filter_thread_cards(matching, after.as_ref());
-        let remaining_after_cursor = remaining.len();
-        let candidates: Vec<ThreadCard> = remaining.into_iter().take(limit).collect();
-        let candidate_count = candidates.len();
-
-        let build_payload = |packed: &[(ThreadCard, serde_json::Value, bool)]| {
-            let returned = packed.len();
-            let has_more = returned < remaining_after_cursor;
-            let truncated_by_budget = returned < candidate_count;
-            let next_cursor = has_more
-                .then(|| {
-                    packed.last().map(|(card, _, _)| {
-                        serde_json::to_string(&ThreadListCursor {
-                            updated_at: card.updated_at.clone(),
-                            id: card.id.as_str().to_owned(),
-                        })
-                        .expect("thread list cursor serialization")
-                    })
-                })
-                .flatten();
-            let threads: Vec<serde_json::Value> =
-                packed.iter().map(|(_, item, _)| item.clone()).collect();
-            let children: Vec<serde_json::Value> = packed
-                .iter()
-                .filter(|(_, _, owned)| *owned)
-                .map(|(_, item, _)| item.clone())
-                .collect();
-            let mut value = json!({
-                "scope": scope,
-                "detail": detail.as_str(),
-                "children": children,
-                "threads": threads,
-                "running": running,
-                "returned": returned,
-                "total": total,
-                "totalAllProjects": total_all_projects,
-                "hasMore": has_more,
-                "truncated": has_more,
-                "truncatedByBudget": truncated_by_budget,
-                "nextCursor": next_cursor,
-            });
-            if let Some(ref h) = hint {
-                value["hint"] = json!(h);
-            }
-            value
-        };
-
-        let mut packed: Vec<(ThreadCard, serde_json::Value, bool)> =
-            Vec::with_capacity(candidate_count);
-        // Reserve empty-envelope bytes plus cursor/counter headroom for O(N) packing.
-        let mut used_bytes = build_payload(&[]).to_string().len() + 192;
-        let mut children_count = 0usize;
-        for card in candidates {
-            let busy = self.runtime_of(&card.id).is_some_and(|rt| rt.busy);
-            let owned = self.is_owned_child_or_launch(&caller.thread_id, &card);
-            let fenced_card = self.with_fence(card);
-            let item = match detail {
-                ListDetail::Summary => thread_summary_json(&fenced_card, busy),
-                ListDetail::Full => thread_full_json(&fenced_card, busy),
-            };
-            let item_bytes = item.to_string().len();
-            let mut added = item_bytes + usize::from(!packed.is_empty());
-            if owned {
-                added += item_bytes + usize::from(children_count > 0);
-            }
-            if !packed.is_empty() && used_bytes + added > MCP_LIST_PAGE_MAX_BYTES {
-                break;
-            }
-            used_bytes += added;
-            if owned {
-                children_count += 1;
-            }
-            packed.push((fenced_card, item, owned));
-        }
-
-        let mut payload = build_payload(&packed);
-        while packed.len() > 1 && payload.to_string().len() > MCP_LIST_PAGE_MAX_BYTES {
-            packed.pop();
-            payload = build_payload(&packed);
-        }
-        SurfaceResult::ok(payload)
+        self.thread_list_peer_authorized(caller, args).await
     }
 
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult {
+        if args.host.is_some()
+            && outside_client_for_caller(caller).is_none()
+            && !crate::bot::capabilities::effective_thread_capabilities(self, &caller.thread_id)
+                .history
+        {
+            return err(
+                ErrorCode::PermissionDenied,
+                "capability_denied",
+                "This thread cannot read remote conversation history.",
+            );
+        }
+        if let Some(denied) = history_denial(self, caller, &args.thread_id) {
+            return denied.into();
+        }
         if let Some(ref run_id) = args.run_id
             && run_id.as_str().trim().is_empty()
         {
@@ -8240,6 +8555,20 @@ impl McpHost for Host {
         caller: &Caller,
         args: crate::api::ThreadStatusArgs,
     ) -> SurfaceResult {
+        if args.host.is_some()
+            && outside_client_for_caller(caller).is_none()
+            && !crate::bot::capabilities::effective_thread_capabilities(self, &caller.thread_id)
+                .history
+        {
+            return err(
+                ErrorCode::PermissionDenied,
+                "capability_denied",
+                "This thread cannot read remote conversation history.",
+            );
+        }
+        if let Some(denied) = history_denial(self, caller, &args.thread_id) {
+            return denied.into();
+        }
         crate::mcp::remote_dispatch::thread_status(self, caller, args).await
     }
 
@@ -8256,6 +8585,9 @@ impl McpHost for Host {
         caller: &Caller,
         args: crate::api::MemorySearchArgs,
     ) -> SurfaceResult {
+        if let Some(denied) = isolated_memory_denial(self, caller) {
+            return denied;
+        }
         let bot_scope = caller_bot_memory_scope(self, caller);
         crate::memory::mcp::handle_search_with_scope(&self.inner.memory, caller, args, &bot_scope)
             .await
@@ -8266,6 +8598,9 @@ impl McpHost for Host {
         caller: &Caller,
         args: crate::api::MemoryReadArgs,
     ) -> SurfaceResult {
+        if let Some(denied) = isolated_memory_denial(self, caller) {
+            return denied;
+        }
         let bot_scope = caller_bot_memory_scope(self, caller);
         crate::memory::mcp::handle_read_with_scope(&self.inner.memory, caller, args, &bot_scope)
             .await
@@ -8276,6 +8611,9 @@ impl McpHost for Host {
         caller: &Caller,
         args: crate::api::MemoryEditArgs,
     ) -> SurfaceResult {
+        if let Some(denied) = isolated_memory_denial(self, caller) {
+            return denied;
+        }
         let bot_scope = caller_bot_memory_scope(self, caller);
         crate::memory::mcp::handle_edit_with_scope(&self.inner.memory, caller, args, &bot_scope)
             .await
@@ -8286,6 +8624,9 @@ impl McpHost for Host {
         caller: &Caller,
         args: crate::api::MemoryRememberArgs,
     ) -> SurfaceResult {
+        if let Some(denied) = isolated_memory_denial(self, caller) {
+            return denied;
+        }
         let card = self.inner.store.card(&caller.thread_id);
         let default_project = Some(crate::memory::mcp::derive_project_key(
             card.as_ref()
@@ -8309,6 +8650,9 @@ impl McpHost for Host {
         caller: &Caller,
         args: crate::api::MemoryForgetArgs,
     ) -> SurfaceResult {
+        if let Some(denied) = isolated_memory_denial(self, caller) {
+            return denied;
+        }
         let bot_scope = caller_bot_memory_scope(self, caller);
         crate::memory::mcp::handle_forget_with_scope(&self.inner.memory, caller, args, &bot_scope)
             .await
@@ -8319,6 +8663,9 @@ impl McpHost for Host {
         caller: &Caller,
         args: crate::api::MemorySourceArgs,
     ) -> SurfaceResult {
+        if let Some(denied) = isolated_memory_denial(self, caller) {
+            return denied;
+        }
         let bot_scope = caller_bot_memory_scope(self, caller);
         crate::memory::mcp::handle_source_with_scope(&self.inner.memory, caller, args, &bot_scope)
             .await
@@ -8329,6 +8676,9 @@ impl McpHost for Host {
         caller: &Caller,
         _args: crate::api::MemoryStatusArgs,
     ) -> SurfaceResult {
+        if let Some(denied) = isolated_memory_denial(self, caller) {
+            return denied;
+        }
         let bot_scope = caller_bot_memory_scope(self, caller);
         crate::memory::mcp::handle_status_with_scope(&self.inner.memory, caller, &bot_scope).await
     }
@@ -8958,6 +9308,7 @@ impl McpHost for Host {
         };
         let worktree = fork_worktree_options(args.workspace);
         let command = crate::api::Command::ForkThread {
+            capabilities: args.capabilities,
             req_id: "mcp".into(),
             client_request_id: mcp_command_key(caller, "thread.fork", &args.client_request_id),
             thread_id: args.thread_id.unwrap_or_else(|| caller.thread_id.clone()),
@@ -9494,6 +9845,7 @@ impl McpHost for Host {
         let handoff = |request_id: &RequestId, state: &str| SurfaceResult::NeedsHuman {
             handoff: Handoff {
                 handoff_id: request_id.to_string(),
+                approval: None,
                 kind: format!("{kind:?}").to_lowercase(),
                 title: summary.clone(),
                 state: state.to_owned(),
@@ -9625,6 +9977,9 @@ impl McpHost for Host {
         caller: &Caller,
         args: crate::api::BotNotesReadArgs,
     ) -> SurfaceResult {
+        if let Some(denied) = isolated_memory_denial(self, caller) {
+            return denied;
+        }
         crate::bot::mcp::notes_read(self, caller, args).await
     }
 
@@ -9711,6 +10066,9 @@ impl McpHost for Host {
         caller: &Caller,
         args: crate::api::BotNotesChangeArgs,
     ) -> SurfaceResult {
+        if let Some(denied) = isolated_memory_denial(self, caller) {
+            return denied;
+        }
         let _fenced = match self.fence(caller).await {
             Ok(guard) => guard,
             Err(e) => return *e,
@@ -10059,6 +10417,16 @@ impl McpHost for Host {
     /// status of an existing card named by `clientRequestId`. No secret value is ever stored in
     /// the log or returned here.
     async fn handoff_create(&self, caller: &Caller, args: RequestSecretInput) -> SurfaceResult {
+        if outside_client_for_caller(caller).is_none()
+            && !crate::bot::capabilities::effective_thread_capabilities(self, &caller.thread_id)
+                .personal_vaults
+        {
+            return err(
+                ErrorCode::PermissionDenied,
+                "capability_denied",
+                "This thread cannot access personal vaults.",
+            );
+        }
         // Cross-field checks from GOAT v1 `SecretRequestTool.ts:56-73`.
         if args.wait == Some(false) && args.client_request_id.is_none() {
             return err(
@@ -10136,6 +10504,7 @@ impl McpHost for Host {
             |id: &RequestId, title: String, expires_at: Option<String>| SurfaceResult::NeedsHuman {
                 handoff: Handoff {
                     handoff_id: id.to_string(),
+                    approval: None,
                     kind: "secret".to_owned(),
                     title,
                     state: "open".to_owned(),
@@ -10191,7 +10560,7 @@ impl McpHost for Host {
                         Err(e) => return *e,
                     };
                     return self
-                        .finish_secret_handoff(&caller.thread_id, &request_id, delivery, &outcome)
+                        .finish_secret_handoff(caller, &request_id, delivery, &outcome)
                         .await;
                 }
                 if args.wait == Some(false) {
@@ -10237,12 +10606,7 @@ impl McpHost for Host {
                         .await;
                     }
                     return self
-                        .finish_secret_handoff(
-                            &caller.thread_id,
-                            &request_id,
-                            delivery,
-                            &resolved.outcome,
-                        )
+                        .finish_secret_handoff(caller, &request_id, delivery, &resolved.outcome)
                         .await;
                 }
             }
@@ -10396,7 +10760,7 @@ impl McpHost for Host {
             }
         };
         close_on_drop.armed = false;
-        self.finish_secret_handoff(&caller.thread_id, &request_id, delivery, &outcome)
+        self.finish_secret_handoff(caller, &request_id, delivery, &outcome)
             .await
     }
 
@@ -11679,6 +12043,16 @@ impl McpHost for Host {
     }
 
     async fn thread_search(&self, caller: &Caller, args: ThreadSearchArgs) -> SurfaceResult {
+        if outside_client_for_caller(caller).is_none()
+            && !crate::bot::capabilities::effective_thread_capabilities(self, &caller.thread_id)
+                .history
+        {
+            return err(
+                ErrorCode::PermissionDenied,
+                "capability_denied",
+                "This thread cannot search conversation history.",
+            );
+        }
         match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
             Ok(Some(peer_host)) => {
                 return err(
@@ -14537,6 +14911,17 @@ mod mcp3b_contract_tests {
         make_host_with_faults(goat2_thread_store::Faults::default())
     }
 
+    fn register_bot_fixture(host: &Host, thread: &ThreadId) {
+        let bot: goat2_contracts::BotProfile = serde_json::from_value(json!({
+            "botId":"bot-test", "name":"Test bot", "purpose":"test",
+            "face":{"shape":"circle","color":"blue","goat":false},
+            "role":"member", "sessionThreadId":thread,
+            "defaultModelSelection":{"instanceId":"codex","model":"gpt-5"}
+        }))
+        .unwrap();
+        host.inner.bots.lock().unwrap().push(bot);
+    }
+
     #[tokio::test]
     async fn host_completion_wake_is_not_fenced_by_the_wait_call_deadline() {
         use goat2_host_ports::brain_deadline::{BrainDeadline, CALL_BRAIN_DEADLINE};
@@ -15855,6 +16240,14 @@ mod mcp3b_contract_tests {
         dir: tempfile::TempDir,
         faults: goat2_thread_store::Faults,
     ) -> (tempfile::TempDir, Host, ThreadId, Caller) {
+        make_host_with_plan(dir, faults, false)
+    }
+
+    fn make_host_with_plan(
+        dir: tempfile::TempDir,
+        faults: goat2_thread_store::Faults,
+        plan: bool,
+    ) -> (tempfile::TempDir, Host, ThreadId, Caller) {
         let store: Arc<dyn ThreadStore> = Arc::new(
             LaneAStore::open_with_options(
                 dir.path(),
@@ -15866,12 +16259,13 @@ mod mcp3b_contract_tests {
             .unwrap()
             .0,
         );
-        let opts = HostOptions::new(
+        let mut opts = HostOptions::new(
             dir.path().to_path_buf(),
             1,
             "ui-token".into(),
             dir.path().display().to_string(),
         );
+        opts.plan_mode_enabled = plan;
         let fake = Arc::new(FakeEngine::new(FakeScript::default()));
         let stall = StallRecorder::open(dir.path()).unwrap();
         let host = Host::open(opts, store, fake, stall).unwrap();
@@ -16129,6 +16523,1485 @@ mod mcp3b_contract_tests {
         host.shutdown().await;
     }
 
+    async fn escalation_fixture() -> (tempfile::TempDir, Host, ThreadId, ThreadId, Caller, String) {
+        let (dir, host, sender, caller) = make_host();
+        let recipient = create_thread(
+            &host,
+            None,
+            NewThread {
+                project_id: None,
+                kind: ThreadKind::User,
+                side_chat_of: None,
+                title: "recipient".into(),
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                engine: EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: "codex".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "gpt-5".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::Auto,
+                    cwd: dir.path().display().to_string(),
+                },
+                bot_work_kind: None,
+            },
+        )
+        .unwrap()
+        .id;
+        let input: goat2_contracts::InputAccepted = serde_json::from_value(json!({
+            "inputId":"human-input", "from":{"kind":"user"}, "mode":"followup",
+            "text":"please send", "clientRequestId":"human-input"
+        }))
+        .unwrap();
+        host.append(
+            &sender,
+            vec![
+                LogEvent::ThreadChanged(Box::new(goat2_contracts::ThreadChanged {
+                    runtime_mode: Some(RuntimeMode::ApprovalRequired),
+                    ..Default::default()
+                })),
+                LogEvent::InputAccepted(input),
+                LogEvent::RunStarted(goat2_contracts::RunStarted {
+                    run_id: caller.run_id.clone(),
+                    input_ids: vec![goat2_contracts::InputId::new("human-input")],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+            ],
+        )
+        .unwrap();
+        let args: ThreadSendArgs =
+            serde_json::from_value(json!({"threadId":recipient,"text":"approval message"}))
+                .unwrap();
+        let result = host.thread_send(&caller, args).await;
+        let SurfaceResult::NeedsHuman { handoff, next, .. } = result else {
+            panic!("interactive escalation must open a human approval: {result:?}");
+        };
+        assert!(next.is_none());
+        let approval = handoff.approval.as_ref().expect("approval binding");
+        assert_eq!(approval.request_id, handoff.handoff_id);
+        assert_eq!(
+            Some(approval.approval_digest.as_str()),
+            handoff.handoff_id.strip_prefix("escalation_")
+        );
+        let fold = host.inner.store.fold(&sender).unwrap();
+        assert!(fold.open_requests.iter().any(|request| {
+            request.request_id.as_str() == handoff.handoff_id
+                && request.kind == goat2_contracts::RequestKind::Approval
+        }));
+        (dir, host, sender, recipient, caller, handoff.handoff_id)
+    }
+
+    async fn resolve_escalation(
+        host: &Host,
+        sender: &ThreadId,
+        request: &str,
+        outcome: &str,
+        key: &str,
+    ) -> crate::api::CommandReply {
+        use crate::api::WsHost;
+        let frame = serde_json::from_value(json!({"type":"resolve_request", "reqId":key, "clientRequestId":key, "threadId":sender, "requestId":request, "outcome":outcome})).unwrap();
+        host.command_from_connection(1, Arc::new(std::sync::atomic::AtomicBool::new(true)), frame)
+            .await
+    }
+
+    fn delivered(host: &Host, recipient: &ThreadId) -> usize {
+        host.inner.store.read_after(recipient, 0).unwrap().iter().filter(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.text == "approval message")).count()
+    }
+
+    #[tokio::test]
+    async fn sota7a_approval_request_never_persists_message_text() {
+        let (_dir, host, sender, _recipient, _caller, request) = escalation_fixture().await;
+        let log = host.inner.store.read_after(&sender, 0).unwrap();
+        let opened = log
+            .iter()
+            .find_map(|line| match &line.event {
+                LogEvent::RequestOpened(opened) if opened.request_id.as_str() == request => {
+                    Some(opened)
+                }
+                _ => None,
+            })
+            .unwrap();
+        let serialized = serde_json::to_string(opened).unwrap();
+        assert!(
+            !serialized.contains("approval message"),
+            "approval request leaked the message body"
+        );
+        assert!(
+            !serde_json::to_string(&log)
+                .unwrap()
+                .contains("approval message"),
+            "the sender log leaked the pending message body"
+        );
+        assert!(serialized.contains("Message SHA-256"));
+        assert!(serialized.contains("Message length:"));
+        resolve_escalation(&host, &sender, &request, "decline", "privacy-decline")
+            .await
+            .unwrap();
+        let declined_log = host.inner.store.read_after(&sender, 0).unwrap();
+        assert!(
+            !serde_json::to_string(&declined_log)
+                .unwrap()
+                .contains("approval message"),
+            "the declined request left message text in the log"
+        );
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn sota7a_chats_disabled_never_opens_escalation_approval() {
+        use goat2_contracts::bot::BotSessionCapabilities as Caps;
+        let (_dir, host, _sender, recipient, _caller, _request) = escalation_fixture().await;
+        let bot = crate::bot::registry::create_bot(
+            &host,
+            "no chats".into(),
+            "test".into(),
+            goat2_contracts::BotFace {
+                shape: "circle".into(),
+                color: "blue".into(),
+                goat: false,
+            },
+            ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-5".into(),
+                options: None,
+            },
+            goat2_contracts::BotRole::Member,
+        )
+        .unwrap();
+        crate::bot::registry::update_bot(&host, &bot.bot_id, |profile| {
+            profile.capabilities = Some(Caps {
+                chats: false,
+                ..Caps::PERSONAL_CAPABILITIES
+            });
+        })
+        .unwrap();
+        let thread = bot.session_thread_id;
+        let run_id = RunId::new("no-chats-run");
+        let input: goat2_contracts::InputAccepted = serde_json::from_value(json!({
+            "inputId":"no-chats-human", "from":{"kind":"user"}, "mode":"followup",
+            "text":"please send", "clientRequestId":"no-chats-human"
+        }))
+        .unwrap();
+        host.append(
+            &thread,
+            vec![
+                LogEvent::ThreadChanged(Box::new(goat2_contracts::ThreadChanged {
+                    runtime_mode: Some(RuntimeMode::ApprovalRequired),
+                    ..Default::default()
+                })),
+                LogEvent::InputAccepted(input),
+                LogEvent::RunStarted(goat2_contracts::RunStarted {
+                    run_id: run_id.clone(),
+                    input_ids: vec![goat2_contracts::InputId::new("no-chats-human")],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+            ],
+        )
+        .unwrap();
+        host.runtime_update(&thread, |rt| {
+            rt.kind = Some(ThreadKind::Bot);
+            rt.active_run = Some(run_id.clone());
+            rt.process_generation = 1;
+            rt.session_alive = true;
+        });
+        let caller = Caller {
+            thread_id: thread.clone(),
+            run_id,
+            process_generation: 1,
+            kind: ThreadKind::Bot,
+        };
+        let args: ThreadSendArgs =
+            serde_json::from_value(json!({"threadId":recipient,"text":"hello"})).unwrap();
+        let result = host.thread_send(&caller, args).await;
+        assert_eq!(
+            result.error().map(|e| e.reason.as_str()),
+            Some("capability_denied")
+        );
+        assert!(
+            !host
+                .inner
+                .store
+                .fold(&thread)
+                .unwrap()
+                .open_requests
+                .iter()
+                .any(|r| r.kind == goat2_contracts::RequestKind::Approval)
+        );
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn interactive_escalation_opens_human_approval() {
+        let (_dir, host, _sender, recipient, caller, request) = escalation_fixture().await;
+        assert_eq!(delivered(&host, &recipient), 0);
+        let args: ThreadSendArgs =
+            serde_json::from_value(json!({"threadId":recipient,"text":"approval message"}))
+                .unwrap();
+        let SurfaceResult::NeedsHuman { handoff, .. } = host.thread_send(&caller, args).await
+        else {
+            panic!("deduplicated request should remain pending")
+        };
+        assert_eq!(handoff.handoff_id, request);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = _dir.path().join("bot/pending_escalations").join(format!(
+                "{}.json",
+                request.strip_prefix("escalation_").unwrap()
+            ));
+            assert_eq!(
+                std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn escalation_person_approval_delivers_once_and_replay_is_refused() {
+        let (_dir, host, sender, recipient, _caller, request) = escalation_fixture().await;
+        resolve_escalation(&host, &sender, &request, "accept", "approve-one")
+            .await
+            .unwrap();
+        assert_eq!(delivered(&host, &recipient), 1);
+        assert!(
+            resolve_escalation(&host, &sender, &request, "accept", "approve-one")
+                .await
+                .is_err()
+        );
+        assert!(
+            resolve_escalation(&host, &sender, &request, "accept", "approve-two")
+                .await
+                .is_err()
+        );
+        assert_eq!(delivered(&host, &recipient), 1);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn escalation_agent_resolution_is_refused() {
+        let (_dir, host, sender, recipient, _caller, request) = escalation_fixture().await;
+        let resolution = super::super::actor::Resolution {
+            request_id: goat2_contracts::RequestId::new(request.clone()),
+            outcome: goat2_contracts::RequestOutcome::Accept,
+            option_id: None,
+            text: None,
+            answers: None,
+            answered_by: Some("agent".into()),
+        };
+        let result = super::super::commands::ask(&host, &sender, |tx| {
+            super::super::actor::Msg::Resolve(resolution, tx)
+        })
+        .await;
+        assert!(result.is_err());
+        let resolution = super::super::actor::Resolution {
+            request_id: goat2_contracts::RequestId::new(request.clone()),
+            outcome: goat2_contracts::RequestOutcome::Accept,
+            option_id: None,
+            text: None,
+            answers: None,
+            answered_by: None,
+        };
+        let result = super::super::commands::ask(&host, &sender, |tx| {
+            super::super::actor::Msg::ResolveWithCeiling(resolution, RuntimeMode::FullAccess, tx)
+        })
+        .await;
+        assert!(
+            result.is_err(),
+            "an MCP resolver cannot impersonate a person"
+        );
+        use crate::api::WsHost;
+        let frame = serde_json::from_value(json!({"type":"resolve_request", "reqId":"outside", "clientRequestId":"outside", "threadId":sender, "requestId":request, "outcome":"accept"})).unwrap();
+        assert!(
+            host.command(frame).await.is_err(),
+            "an outside caller must not impersonate the person"
+        );
+        assert_eq!(delivered(&host, &recipient), 0);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn escalation_digest_cannot_overwrite_another_senders_pending_message() {
+        let (dir, host, sender, recipient, caller, request) = escalation_fixture().await;
+        let other = make_top_level(&host, &dir, "other sender", None);
+        let other_caller = Caller {
+            thread_id: other,
+            ..caller
+        };
+        let digest = request.strip_prefix("escalation_").unwrap().to_string();
+        let result = crate::bot::escalation::open(
+            &host,
+            &other_caller,
+            &recipient,
+            "approval message",
+            None,
+            vec!["runtimeMode".into()],
+            digest,
+        );
+        assert!(result.is_err());
+        let pending =
+            crate::bot::escalation::load(&host, &goat2_contracts::RequestId::new(request)).unwrap();
+        assert_eq!(pending.sender, sender);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn escalation_decline_does_not_deliver() {
+        let (_dir, host, sender, recipient, _caller, request) = escalation_fixture().await;
+        resolve_escalation(&host, &sender, &request, "decline", "decline")
+            .await
+            .unwrap();
+        assert_eq!(delivered(&host, &recipient), 0);
+        assert!(
+            resolve_escalation(&host, &sender, &request, "accept", "after-decline")
+                .await
+                .is_err()
+        );
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn escalation_widened_recipient_requires_new_approval() {
+        let (_dir, host, sender, recipient, caller, request) = escalation_fixture().await;
+        host.append(
+            &recipient,
+            vec![LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    runtime_mode: Some(RuntimeMode::FullAccess),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .unwrap();
+        assert!(
+            resolve_escalation(&host, &sender, &request, "accept", "widened")
+                .await
+                .is_err()
+        );
+        assert_eq!(delivered(&host, &recipient), 0);
+        // This fixture records a person-started run without a real engine turn. Let the sender
+        // actor finish its resolution message, then restore that simulated run for the retry.
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if host
+                    .runtime_of(&sender)
+                    .is_none_or(|runtime| runtime.active_run.is_none())
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        host.runtime_update(&sender, |runtime| {
+            runtime.kind = Some(ThreadKind::User);
+            runtime.active_run = Some(caller.run_id.clone());
+            runtime.process_generation = caller.process_generation;
+            runtime.session_alive = true;
+        });
+        let args: ThreadSendArgs =
+            serde_json::from_value(json!({"threadId":recipient,"text":"approval message"}))
+                .unwrap();
+        let result = host.thread_send(&caller, args).await;
+        let SurfaceResult::NeedsHuman { handoff, .. } = result else {
+            panic!("the changed policy must permit a fresh approval: {result:?}")
+        };
+        assert_ne!(handoff.handoff_id, request);
+        assert!(
+            resolve_escalation(&host, &sender, &request, "accept", "old-card")
+                .await
+                .is_err()
+        );
+        assert_eq!(delivered(&host, &recipient), 0);
+        resolve_escalation(
+            &host,
+            &sender,
+            &handoff.handoff_id,
+            "accept",
+            "fresh-approval",
+        )
+        .await
+        .unwrap();
+        assert_eq!(delivered(&host, &recipient), 1);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn escalation_recipient_capability_widening_is_rechecked_at_admission() {
+        use goat2_contracts::bot::BotSessionCapabilities as Caps;
+        let (_dir, host, sender, _recipient, caller, _request) = escalation_fixture().await;
+        let bot = crate::bot::registry::create_bot(
+            &host,
+            "approval recipient".into(),
+            "test".into(),
+            goat2_contracts::BotFace {
+                shape: "circle".into(),
+                color: "blue".into(),
+                goat: false,
+            },
+            ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-5".into(),
+                options: None,
+            },
+            goat2_contracts::BotRole::Member,
+        )
+        .unwrap();
+        crate::bot::registry::update_bot(&host, &bot.bot_id, |profile| {
+            profile.capabilities = Some(Caps {
+                personal_memory: false,
+                ..Caps::PERSONAL_CAPABILITIES
+            });
+        })
+        .unwrap();
+        let recipient = bot.session_thread_id;
+        host.append(
+            &recipient,
+            vec![LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    runtime_mode: Some(RuntimeMode::Auto),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .unwrap();
+        let args: ThreadSendArgs =
+            serde_json::from_value(json!({"threadId":recipient,"text":"approval message"}))
+                .unwrap();
+        let SurfaceResult::NeedsHuman { handoff, .. } = host.thread_send(&caller, args).await
+        else {
+            panic!("approval was not opened")
+        };
+        let pending = crate::bot::escalation::load(
+            &host,
+            &goat2_contracts::RequestId::new(handoff.handoff_id),
+        )
+        .unwrap();
+        assert!(crate::bot::escalation::valid_now(&host, &pending));
+        crate::bot::registry::update_bot(&host, &bot.bot_id, |profile| {
+            profile.capabilities = Some(Caps::PERSONAL_CAPABILITIES)
+        })
+        .unwrap();
+        let input = super::super::actor::NewInput {
+            caller_run: None,
+            from: goat2_contracts::InputSource::System,
+            created_by: Some(goat2_contracts::Actor::Agent),
+            sender_thread_id: Some(sender),
+            creation_source: Some(goat2_contracts::CreationSource::Mcp),
+            text: pending.text.clone(),
+            attachments: vec![],
+            context_records: vec![],
+            mode: Some(goat2_contracts::InputMode::Steer),
+            client_request_id: format!("approved-escalation:{}", pending.digest),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            model_override: None,
+        };
+        let grant = crate::bot::escalation::grant(&pending.digest);
+        let result = super::super::commands::ask(&host, &recipient, |tx| {
+            super::super::actor::Msg::ApprovedInput(
+                Box::new(super::super::actor::ApprovedDelivery {
+                    input,
+                    pending: Box::new(pending),
+                    grant,
+                }),
+                tx,
+            )
+        })
+        .await;
+        assert!(
+            result.is_err(),
+            "recipient capability widening must invalidate the grant"
+        );
+        assert_eq!(delivered(&host, &recipient), 0);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn escalation_admission_rechecks_policy_after_approval_precheck() {
+        let (_dir, host, sender, recipient, _caller, request) = escalation_fixture().await;
+        let pending =
+            crate::bot::escalation::load(&host, &goat2_contracts::RequestId::new(request)).unwrap();
+        assert!(crate::bot::escalation::valid_now(&host, &pending));
+        host.append(
+            &recipient,
+            vec![LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    runtime_mode: Some(RuntimeMode::FullAccess),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .unwrap();
+        let input = super::super::actor::NewInput {
+            caller_run: None,
+            from: goat2_contracts::InputSource::System,
+            created_by: Some(goat2_contracts::Actor::Agent),
+            sender_thread_id: Some(sender),
+            creation_source: Some(goat2_contracts::CreationSource::Mcp),
+            text: pending.text.clone(),
+            attachments: vec![],
+            context_records: vec![],
+            mode: Some(goat2_contracts::InputMode::Steer),
+            client_request_id: format!("approved-escalation:{}", pending.digest),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            model_override: None,
+        };
+        let grant = crate::bot::escalation::grant(&pending.digest);
+        let result = super::super::commands::ask(&host, &recipient, |tx| {
+            super::super::actor::Msg::ApprovedInput(
+                Box::new(super::super::actor::ApprovedDelivery {
+                    input,
+                    pending: Box::new(pending),
+                    grant,
+                }),
+                tx,
+            )
+        })
+        .await;
+        assert!(
+            result.is_err(),
+            "the actor must refuse policy changes after precheck"
+        );
+        assert_eq!(delivered(&host, &recipient), 0);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn escalation_consumed_grant_cannot_deliver() {
+        let (_dir, host, sender, recipient, _caller, request) = escalation_fixture().await;
+        let pending =
+            crate::bot::escalation::load(&host, &goat2_contracts::RequestId::new(request)).unwrap();
+        let grant = crate::bot::escalation::grant(&pending.digest);
+        assert!(crate::bot::escalation::consume_grant(
+            &grant,
+            &pending.digest
+        ));
+        let input = super::super::actor::NewInput {
+            caller_run: None,
+            from: goat2_contracts::InputSource::System,
+            created_by: Some(goat2_contracts::Actor::Agent),
+            sender_thread_id: Some(sender),
+            creation_source: Some(goat2_contracts::CreationSource::Mcp),
+            text: pending.text.clone(),
+            attachments: vec![],
+            context_records: vec![],
+            mode: Some(goat2_contracts::InputMode::Steer),
+            client_request_id: format!("approved-escalation:{}", pending.digest),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            model_override: None,
+        };
+        let result = super::super::commands::ask(&host, &recipient, |tx| {
+            super::super::actor::Msg::ApprovedInput(
+                Box::new(super::super::actor::ApprovedDelivery {
+                    input,
+                    pending: Box::new(pending),
+                    grant,
+                }),
+                tx,
+            )
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(delivered(&host, &recipient), 0);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn escalation_recovers_when_delivery_precedes_resolution() {
+        let (_dir, host, sender, recipient, _caller, request) = escalation_fixture().await;
+        let pending =
+            crate::bot::escalation::load(&host, &goat2_contracts::RequestId::new(request.clone()))
+                .unwrap();
+        let input = super::super::actor::NewInput {
+            caller_run: None,
+            from: goat2_contracts::InputSource::System,
+            created_by: Some(goat2_contracts::Actor::Agent),
+            sender_thread_id: Some(sender.clone()),
+            creation_source: Some(goat2_contracts::CreationSource::Mcp),
+            text: pending.text.clone(),
+            attachments: vec![],
+            context_records: vec![],
+            mode: Some(goat2_contracts::InputMode::Steer),
+            client_request_id: format!("approved-escalation:{}", pending.digest),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            model_override: None,
+        };
+        let grant = crate::bot::escalation::grant(&pending.digest);
+        super::super::commands::ask(&host, &recipient, |tx| {
+            super::super::actor::Msg::ApprovedInput(
+                Box::new(super::super::actor::ApprovedDelivery {
+                    input,
+                    pending: Box::new(pending),
+                    grant,
+                }),
+                tx,
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(delivered(&host, &recipient), 1);
+        resolve_escalation(&host, &sender, &request, "accept", "recover-approved")
+            .await
+            .unwrap();
+        assert_eq!(delivered(&host, &recipient), 1);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn escalation_expiration_closes_request_and_removes_body() {
+        let (dir, host, sender, recipient, _caller, request) = escalation_fixture().await;
+        let id = goat2_contracts::RequestId::new(request.clone());
+        let mut opened = host
+            .inner
+            .store
+            .fold(&sender)
+            .unwrap()
+            .open_requests
+            .into_iter()
+            .find(|r| r.request_id == id)
+            .unwrap();
+        opened.expires_at = Some("2000-01-01T00:00:00Z".into());
+        host.append(
+            &sender,
+            vec![
+                LogEvent::RequestResolved(goat2_contracts::RequestResolved {
+                    request_id: id.clone(),
+                    outcome: goat2_contracts::RequestOutcome::Cancel,
+                    option_id: None,
+                    text: None,
+                    answers: None,
+                }),
+                LogEvent::RequestOpened(opened),
+            ],
+        )
+        .unwrap();
+        let path = dir.path().join("bot/pending_escalations").join(format!(
+            "{}.json",
+            request.strip_prefix("escalation_").unwrap()
+        ));
+        let mut pending: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        pending["expires_ms"] = json!(1);
+        std::fs::write(&path, serde_json::to_vec(&pending).unwrap()).unwrap();
+        crate::bot::escalation::sweep(&host).await;
+        assert!(!path.exists());
+        assert!(
+            !host
+                .inner
+                .store
+                .fold(&sender)
+                .unwrap()
+                .open_requests
+                .iter()
+                .any(|r| r.request_id == id)
+        );
+        assert_eq!(delivered(&host, &recipient), 0);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn escalation_approval_survives_host_restart() {
+        let (dir, host, sender, recipient, _caller, request) = escalation_fixture().await;
+        host.shutdown().await;
+        drop(host);
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let reopened = Host::open(
+            HostOptions::new(
+                dir.path().to_path_buf(),
+                1,
+                "ui-token".into(),
+                dir.path().display().to_string(),
+            ),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        reopened.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        reopened.start(&[]).await.unwrap();
+        resolve_escalation(&reopened, &sender, &request, "accept", "restart-approve")
+            .await
+            .unwrap();
+        assert_eq!(delivered(&reopened, &recipient), 1);
+        reopened.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn isolated_bot_cannot_send_to_personal_bot() {
+        let (_dir, host, _, _) = make_host();
+        let face = goat2_contracts::BotFace {
+            shape: "circle".into(),
+            color: "blue".into(),
+            goat: false,
+        };
+        let model = ModelSelection {
+            instance_id: "codex".into(),
+            model: "gpt-5".into(),
+            options: None,
+        };
+        let main = crate::bot::registry::create_bot(
+            &host,
+            "main".into(),
+            "test".into(),
+            face.clone(),
+            model.clone(),
+            goat2_contracts::BotRole::Main,
+        )
+        .unwrap();
+        let isolated = crate::bot::registry::create_bot(
+            &host,
+            "isolated".into(),
+            "test".into(),
+            face.clone(),
+            model.clone(),
+            goat2_contracts::BotRole::Member,
+        )
+        .unwrap();
+        crate::bot::registry::update_bot(&host, &isolated.bot_id, |b| {
+            b.capabilities =
+                Some(goat2_contracts::bot::BotSessionCapabilities::NO_PERSONAL_CAPABILITIES)
+        })
+        .unwrap();
+        let run_id = RunId::new("run_isolated");
+        host.runtime_update(&isolated.session_thread_id, |rt| {
+            rt.kind = Some(ThreadKind::Bot);
+            rt.active_run = Some(run_id.clone());
+            rt.process_generation = 1;
+            rt.session_alive = true;
+        });
+        let caller = Caller {
+            thread_id: isolated.session_thread_id,
+            run_id,
+            process_generation: 1,
+            kind: ThreadKind::Bot,
+        };
+        let args: ThreadSendArgs =
+            serde_json::from_value(json!({"threadId": main.session_thread_id, "text":"hello"}))
+                .unwrap();
+        let result = host.thread_send(&caller, args).await;
+        assert_eq!(
+            result.error().map(|e| e.reason.as_str()),
+            Some("cross_context_capability_denied")
+        );
+        let sibling = crate::bot::registry::create_bot(
+            &host,
+            "other isolated".into(),
+            "test".into(),
+            face,
+            model,
+            goat2_contracts::BotRole::Member,
+        )
+        .unwrap();
+        crate::bot::registry::update_bot(&host, &sibling.bot_id, |bot| {
+            bot.capabilities =
+                Some(goat2_contracts::bot::BotSessionCapabilities::NO_PERSONAL_CAPABILITIES);
+        })
+        .unwrap();
+        let args: ThreadSendArgs =
+            serde_json::from_value(json!({"threadId": sibling.session_thread_id, "text":"hello"}))
+                .unwrap();
+        let chat = host.thread_send(&caller, args).await;
+        assert_eq!(
+            chat.error().map(|e| e.reason.as_str()),
+            Some("capability_denied")
+        );
+        let memory = host
+            .memory_status(&caller, crate::api::MemoryStatusArgs {})
+            .await;
+        assert!(memory.is_ok());
+        let scope = super::caller_bot_memory_scope(&host, &caller);
+        assert!(scope.exclude_shared_memory);
+        assert!(
+            crate::memory::access::authorize_bot_path(&caller.thread_id, &scope, "USER.md")
+                .is_err()
+        );
+        let read_args: ThreadReadArgs =
+            serde_json::from_value(json!({"threadId": main.session_thread_id})).unwrap();
+        let read = host.thread_read(&caller, read_args).await;
+        assert_eq!(
+            read.error().map(|e| e.reason.as_str()),
+            Some("capability_denied")
+        );
+        let remote_list = host
+            .thread_list(
+                &caller,
+                ThreadListArgs {
+                    host: Some("peer".into()),
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert_eq!(
+            remote_list.error().map(|error| error.reason.as_str()),
+            Some("capability_denied")
+        );
+        let replies = host
+            .thread_replies_read(&caller, main.session_thread_id.clone())
+            .await;
+        assert_eq!(
+            replies.error().map(|e| e.reason.as_str()),
+            Some("capability_denied")
+        );
+        assert_eq!(
+            host.thread_replies_watch(&caller, &main.session_thread_id)
+                .err()
+                .map(|e| e.reason),
+            Some("capability_denied".into())
+        );
+        let wait: ThreadWaitArgs = serde_json::from_value(
+            json!({"threadId": main.session_thread_id, "returnReply": true}),
+        )
+        .unwrap();
+        let waited = host.thread_wait(&caller, wait).await;
+        assert_eq!(
+            waited.error().map(|e| e.reason.as_str()),
+            Some("capability_denied")
+        );
+        let diff: crate::api::ThreadTurnDiffArgs = serde_json::from_value(
+            json!({"threadId": main.session_thread_id, "fromTurnCount": 0, "toTurnCount": 0}),
+        )
+        .unwrap();
+        let diff = host.thread_turn_diff(&caller, diff).await;
+        assert_eq!(
+            diff.error().map(|e| e.reason.as_str()),
+            Some("capability_denied")
+        );
+        for (path, args) in [
+            ("skill.list", json!({"scope":"global"})),
+            ("secret.list", json!({})),
+        ] {
+            let result = crate::mcp::control_extended::handle_host(&host, &caller, path, args)
+                .await
+                .unwrap();
+            assert_eq!(
+                result.error().map(|e| e.reason.as_str()),
+                Some("capability_denied")
+            );
+        }
+        let builtins = crate::mcp::control_extended::handle_host(
+            &host,
+            &caller,
+            "skill.list",
+            json!({"scope":"built_in"}),
+        )
+        .await
+        .unwrap();
+        assert!(builtins.is_ok());
+        use crate::api::WsHost;
+        let frame = serde_json::from_value(json!({
+            "type":"send_input", "reqId":"context-check", "clientRequestId":"context-check",
+            "threadId":caller.thread_id, "text":"hello", "mode":"followup",
+            "contextRecords":[{"kind":"tab","mentionId":"tab-check","tabId":"tab-check"}]
+        }))
+        .unwrap();
+        let refused = host.command(frame).await.unwrap_err();
+        assert!(refused.message.contains("cannot receive personal context"));
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn recipient_rechecks_capabilities_after_precheck() {
+        use crate::bot::capabilities::{EscalationVerdict, evaluate_message_escalation};
+        use crate::core::actor::{Msg, NewInput};
+        use crate::core::commands::ask;
+        use goat2_contracts::bot::BotSessionCapabilities as Caps;
+        use goat2_contracts::{InputMode, InputSource};
+        let (_dir, host, _, _) = make_host();
+        let face = goat2_contracts::BotFace {
+            shape: "circle".into(),
+            color: "blue".into(),
+            goat: false,
+        };
+        let model = ModelSelection {
+            instance_id: "codex".into(),
+            model: "gpt-5".into(),
+            options: None,
+        };
+        let sender = crate::bot::registry::create_bot(
+            &host,
+            "sender".into(),
+            "test".into(),
+            face.clone(),
+            model.clone(),
+            goat2_contracts::BotRole::Member,
+        )
+        .unwrap();
+        let recipient = crate::bot::registry::create_bot(
+            &host,
+            "recipient".into(),
+            "test".into(),
+            face,
+            model,
+            goat2_contracts::BotRole::Main,
+        )
+        .unwrap();
+        let sender_card = host.inner.store.card(&sender.session_thread_id).unwrap();
+        let recipient_card = host.inner.store.card(&recipient.session_thread_id).unwrap();
+        let run = RunId::new("race-run");
+        assert_eq!(
+            evaluate_message_escalation(
+                &sender_card,
+                &recipient_card,
+                &run,
+                "hello",
+                Caps::PERSONAL_CAPABILITIES,
+                Caps::PERSONAL_CAPABILITIES,
+                None,
+                None,
+                false,
+                false
+            ),
+            EscalationVerdict::Allow
+        );
+        crate::bot::registry::update_bot(&host, &sender.bot_id, |b| {
+            b.capabilities = Some(Caps::NO_PERSONAL_CAPABILITIES)
+        })
+        .unwrap();
+        let input = NewInput {
+            context_records: Vec::new(),
+            caller_run: None,
+            from: InputSource::System,
+            created_by: Some(goat2_contracts::Actor::Agent),
+            sender_thread_id: Some(sender.session_thread_id),
+            creation_source: Some(goat2_contracts::CreationSource::Mcp),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+            text: "hello".into(),
+            attachments: Vec::new(),
+            mode: Some(InputMode::Followup),
+            client_request_id: "capability-race".into(),
+            model_override: None,
+        };
+        let admitted = ask(&host, &recipient.session_thread_id, |tx| {
+            Msg::InputWithCeiling(input, recipient_card.engine.runtime_mode.clone(), tx)
+        })
+        .await;
+        assert_eq!(
+            admitted.unwrap_err().code,
+            crate::api::Reason::CrossContextCapabilityDenied
+        );
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn thread_send_refuses_capability_change_before_admission() {
+        use crate::api::WsHost;
+        use goat2_contracts::bot::BotSessionCapabilities as Caps;
+        use std::time::Duration;
+        let (_dir, host, _, _) = make_host();
+        let face = goat2_contracts::BotFace {
+            shape: "circle".into(),
+            color: "blue".into(),
+            goat: false,
+        };
+        let model = ModelSelection {
+            instance_id: "codex".into(),
+            model: "gpt-5".into(),
+            options: None,
+        };
+        let sender = crate::bot::registry::create_bot(
+            &host,
+            "sender".into(),
+            "test".into(),
+            face.clone(),
+            model.clone(),
+            goat2_contracts::BotRole::Member,
+        )
+        .unwrap();
+        let recipient = crate::bot::registry::create_bot(
+            &host,
+            "recipient".into(),
+            "test".into(),
+            face,
+            model,
+            goat2_contracts::BotRole::Main,
+        )
+        .unwrap();
+        let run_id = RunId::new("real-send-race");
+        host.runtime_update(&sender.session_thread_id, |rt| {
+            rt.kind = Some(ThreadKind::Bot);
+            rt.active_run = Some(run_id.clone());
+            rt.process_generation = 1;
+            rt.session_alive = true;
+        });
+        let caller = Caller {
+            thread_id: sender.session_thread_id.clone(),
+            run_id,
+            process_generation: 1,
+            kind: ThreadKind::Bot,
+        };
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        super::super::commands::MEMORY_TEST_PAUSE
+            .lock()
+            .unwrap()
+            .insert(
+                format!("send-capability-pause:{}", caller.thread_id),
+                super::super::commands::MergeTestPause {
+                    entered: entered_tx,
+                    release: release_rx,
+                },
+            );
+        let sending_host = host.clone();
+        let target = recipient.session_thread_id.clone();
+        let send = tokio::spawn(async move {
+            let args: ThreadSendArgs =
+                serde_json::from_value(json!({"threadId": target, "text":"race message"})).unwrap();
+            sending_host.thread_send(&caller, args).await
+        });
+        tokio::time::timeout(Duration::from_secs(10), entered_rx)
+            .await
+            .expect("send reached precheck")
+            .unwrap();
+        host.command(goat2_contracts::ClientFrame::UpdateBot {
+            capabilities: Some(Caps::NO_PERSONAL_CAPABILITIES),
+            req_id: "race-update".into(),
+            client_request_id: "race-update".into(),
+            bot_id: sender.bot_id,
+            name: None,
+            purpose: None,
+            face: None,
+            default_model_selection: None,
+            instructions: None,
+            exclude_shared_memory: None,
+            tools: None,
+            approved_fallbacks: None,
+        })
+        .await
+        .unwrap();
+        release_tx.send(()).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(10), send)
+            .await
+            .expect("send finished")
+            .unwrap();
+        assert_eq!(
+            result.error().map(|e| e.reason.as_str()),
+            Some("cross_context_capability_denied")
+        );
+        assert!(host.inner.store.read_after(&recipient.session_thread_id, 0).unwrap().iter().all(|line| !matches!(&line.event, LogEvent::InputAccepted(input) if input.text == "race message")));
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn vault_access_serializes_with_capability_revocation() {
+        use crate::api::WsHost;
+        use goat2_contracts::bot::BotSessionCapabilities as Caps;
+        use std::time::Duration;
+        let (_dir, host, _, _) = make_host();
+        let bot = crate::bot::registry::create_bot(
+            &host,
+            "vault".into(),
+            "test".into(),
+            goat2_contracts::BotFace {
+                shape: "circle".into(),
+                color: "blue".into(),
+                goat: false,
+            },
+            ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-5".into(),
+                options: None,
+            },
+            goat2_contracts::BotRole::Member,
+        )
+        .unwrap();
+        let crate::screen::supervisor::VaultAccess::Granted(permit) =
+            crate::bot::capabilities::try_vault_access(&host, &bot.session_thread_id)
+        else {
+            panic!("vault initially allowed");
+        };
+        let mut caps = Caps::PERSONAL_CAPABILITIES;
+        caps.personal_vaults = false;
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(100),
+                host.inner.memory.send_fence_pause()
+            )
+            .await
+            .is_err(),
+            "a vault operation did not hold the policy fence"
+        );
+        drop(permit);
+        let policy_update = host.inner.memory.send_fence_pause().await.unwrap();
+        assert!(matches!(
+            crate::bot::capabilities::try_vault_access(&host, &bot.session_thread_id),
+            crate::screen::supervisor::VaultAccess::Busy
+        ));
+        drop(policy_update);
+        host.command(goat2_contracts::ClientFrame::UpdateBot {
+            capabilities: Some(caps),
+            req_id: "vault-revoke".into(),
+            client_request_id: "vault-revoke".into(),
+            bot_id: bot.bot_id,
+            name: None,
+            purpose: None,
+            face: None,
+            default_model_selection: None,
+            instructions: None,
+            exclude_shared_memory: None,
+            tools: None,
+            approved_fallbacks: None,
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            crate::bot::capabilities::try_vault_access(&host, &bot.session_thread_id),
+            crate::screen::supervisor::VaultAccess::Denied
+        ));
+        let caller = Caller {
+            thread_id: bot.session_thread_id.clone(),
+            run_id: RunId::new("vault-run"),
+            process_generation: 1,
+            kind: ThreadKind::Bot,
+        };
+        let result = host
+            .finish_secret_handoff(
+                &caller,
+                &goat2_contracts::RequestId::new("saved-secret"),
+                Some(goat2_contracts::SecretDelivery::File),
+                &goat2_contracts::RequestOutcome::Saved,
+            )
+            .await;
+        assert_eq!(
+            result.error().map(|error| error.reason.as_str()),
+            Some("capability_denied")
+        );
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn child_inherits_the_parent_capability_ceiling() {
+        let (dir, host, _, _) = make_host();
+        let bot = crate::bot::registry::create_bot(
+            &host,
+            "isolated".into(),
+            "test".into(),
+            goat2_contracts::BotFace {
+                shape: "circle".into(),
+                color: "blue".into(),
+                goat: false,
+            },
+            ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-5".into(),
+                options: None,
+            },
+            goat2_contracts::BotRole::Member,
+        )
+        .unwrap();
+        crate::bot::registry::update_bot(&host, &bot.bot_id, |b| {
+            b.capabilities =
+                Some(goat2_contracts::bot::BotSessionCapabilities::NO_PERSONAL_CAPABILITIES)
+        })
+        .unwrap();
+        let child = make_child(&host, &dir, &bot.session_thread_id, "child", None);
+        let grandchild = make_child(&host, &dir, &child, "grandchild", None);
+        assert_eq!(
+            crate::bot::capabilities::effective_thread_capabilities(&host, &child),
+            goat2_contracts::bot::BotSessionCapabilities::NO_PERSONAL_CAPABILITIES
+        );
+        assert_eq!(
+            crate::bot::capabilities::effective_thread_capabilities(&host, &grandchild),
+            goat2_contracts::bot::BotSessionCapabilities::NO_PERSONAL_CAPABILITIES
+        );
+        crate::bot::registry::update_bot(&host, &bot.bot_id, |b| {
+            b.capabilities =
+                Some(goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES)
+        })
+        .unwrap();
+        assert_eq!(
+            crate::bot::capabilities::effective_thread_capabilities(&host, &bot.session_thread_id),
+            goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES,
+            "the parent really did widen"
+        );
+        assert_eq!(
+            crate::bot::capabilities::effective_thread_capabilities(&host, &child),
+            goat2_contracts::bot::BotSessionCapabilities::NO_PERSONAL_CAPABILITIES,
+            "a child keeps its spawn ceiling when its parent is widened"
+        );
+        host.shutdown().await;
+        drop(host);
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let reopened = Host::open(
+            HostOptions::new(
+                dir.path().to_path_buf(),
+                1,
+                "ui-token".into(),
+                dir.path().display().to_string(),
+            ),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        reopened.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        reopened.start(&[]).await.unwrap();
+        assert_eq!(
+            crate::bot::capabilities::effective_thread_capabilities(&reopened, &child),
+            goat2_contracts::bot::BotSessionCapabilities::NO_PERSONAL_CAPABILITIES,
+            "the captured ceiling survives a host restart"
+        );
+        reopened.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn explicit_and_legacy_memory_isolation_have_the_same_scope() {
+        use goat2_contracts::bot::BotSessionCapabilities as Caps;
+        let (_dir, host, _, _) = make_host();
+        let bot = crate::bot::registry::create_bot(
+            &host,
+            "legacy".into(),
+            "test".into(),
+            goat2_contracts::BotFace {
+                shape: "circle".into(),
+                color: "blue".into(),
+                goat: false,
+            },
+            ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-5".into(),
+                options: None,
+            },
+            goat2_contracts::BotRole::Member,
+        )
+        .unwrap();
+        crate::bot::registry::update_bot(&host, &bot.bot_id, |b| b.exclude_shared_memory = true)
+            .unwrap();
+        assert!(
+            !crate::bot::capabilities::effective_thread_capabilities(&host, &bot.session_thread_id)
+                .personal_memory
+        );
+        let caller = Caller {
+            thread_id: bot.session_thread_id.clone(),
+            run_id: RunId::new("scope"),
+            process_generation: 1,
+            kind: ThreadKind::Bot,
+        };
+        let legacy_scope = super::caller_bot_memory_scope(&host, &caller);
+        assert!(legacy_scope.exclude_shared_memory);
+        let own = format!("bots/{}/MEMORY.md", bot.bot_id);
+        let own_path = host.inner.memory.memory_root().join(&own);
+        std::fs::create_dir_all(own_path.parent().unwrap()).unwrap();
+        std::fs::write(&own_path, "- BOT_LOCAL_SCOPE_TEST\n").unwrap();
+        assert!(
+            crate::memory::access::authorize_bot_path(&caller.thread_id, &legacy_scope, &own)
+                .is_ok()
+        );
+        assert!(
+            crate::memory::access::authorize_bot_path(&caller.thread_id, &legacy_scope, "USER.md")
+                .is_err()
+        );
+        let legacy_read = host
+            .memory_read(
+                &caller,
+                crate::api::MemoryReadArgs {
+                    path: own.clone(),
+                    include_history: None,
+                },
+            )
+            .await;
+        assert!(
+            legacy_read.is_ok(),
+            "legacy bot-local memory should be readable: {legacy_read:?}"
+        );
+        let edit = |path: String, content: &str| crate::api::MemoryEditArgs {
+            path,
+            content: content.into(),
+            base_revision: None,
+            allow_shrink: None,
+            source_id: None,
+            client_request_id: None,
+        };
+        let legacy_write = host
+            .memory_edit(&caller, edit(own.clone(), "- legacy bot-local note\n"))
+            .await;
+        assert!(
+            legacy_write.is_ok(),
+            "legacy bot-local memory should be writable: {legacy_write:?}"
+        );
+        let caps = Caps {
+            personal_memory: false,
+            ..Caps::PERSONAL_CAPABILITIES
+        };
+        crate::bot::registry::update_bot(&host, &bot.bot_id, |b| {
+            b.exclude_shared_memory = false;
+            b.capabilities = Some(caps);
+        })
+        .unwrap();
+        let explicit_scope = super::caller_bot_memory_scope(&host, &caller);
+        assert_eq!(legacy_scope, explicit_scope);
+        assert!(
+            crate::memory::access::authorize_bot_path(&caller.thread_id, &explicit_scope, &own)
+                .is_ok()
+        );
+        assert!(
+            crate::memory::access::authorize_bot_path(
+                &caller.thread_id,
+                &explicit_scope,
+                "USER.md"
+            )
+            .is_err()
+        );
+        let explicit_read = host
+            .memory_read(
+                &caller,
+                crate::api::MemoryReadArgs {
+                    path: own.clone(),
+                    include_history: None,
+                },
+            )
+            .await;
+        assert!(
+            explicit_read.is_ok(),
+            "explicit isolation should preserve bot-local memory: {explicit_read:?}"
+        );
+        let explicit_write = host
+            .memory_edit(&caller, edit(own, "- explicit bot-local note\n"))
+            .await;
+        assert!(
+            explicit_write.is_ok(),
+            "explicit isolation should permit bot-local writes: {explicit_write:?}"
+        );
+        let shared_write = host
+            .memory_edit(&caller, edit("USER.md".into(), "- forbidden shared note\n"))
+            .await;
+        assert_eq!(
+            shared_write.error().map(|e| e.reason.as_str()),
+            Some("capability_denied")
+        );
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn escalation_digest_binds_run_recipient_and_message() {
+        use crate::bot::capabilities::{EscalationVerdict, evaluate_message_escalation};
+        use goat2_contracts::bot::{BotSessionCapabilities as Caps, BotToolAllowlist, BotTools};
+        let (dir, host, parent, caller) = make_host();
+        let child = make_child(&host, &dir, &parent, "child", None);
+        let sender = host.inner.store.card(&parent).unwrap();
+        let mut recipient = host.inner.store.card(&child).unwrap();
+        recipient.engine.runtime_mode = RuntimeMode::FullAccess;
+        let tools = BotTools {
+            mcp_servers: BotToolAllowlist::Only(vec![]),
+            skills: BotToolAllowlist::Only(vec![]),
+        };
+        let evaluate = |message: &str| {
+            evaluate_message_escalation(
+                &sender,
+                &recipient,
+                &caller.run_id,
+                message,
+                Caps::NO_PERSONAL_CAPABILITIES,
+                Caps::PERSONAL_CAPABILITIES,
+                Some(&tools),
+                None,
+                false,
+                true,
+            )
+        };
+        let EscalationVerdict::NeedsHumanApproval(first) = evaluate("hello") else {
+            panic!("expected approval")
+        };
+        let EscalationVerdict::NeedsHumanApproval(repeat) = evaluate("hello") else {
+            panic!("expected approval")
+        };
+        let EscalationVerdict::NeedsHumanApproval(changed) = evaluate("changed") else {
+            panic!("expected approval")
+        };
+        assert_eq!(first.approval_digest, repeat.approval_digest);
+        assert_ne!(first.approval_digest, changed.approval_digest);
+        assert_eq!(first.approval_digest.len(), 64);
+        assert!(first.escalated_axes.contains(&"runtimeMode".to_owned()));
+        assert!(first.escalated_axes.contains(&"personalMemory".to_owned()));
+        assert!(first.escalated_axes.contains(&"tools".to_owned()));
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn plan_worker_can_only_send_to_direct_parent() {
+        let (dir, host, parent, _) =
+            make_host_with_plan(tempfile::tempdir().unwrap(), Default::default(), true);
+        let worker = create_thread(
+            &host,
+            None,
+            NewThread {
+                project_id: None,
+                kind: ThreadKind::Worker,
+                side_chat_of: None,
+                title: "plan worker".into(),
+                bot_id: None,
+                parent: Some(ParentRef {
+                    thread_id: parent.clone(),
+                    by_item_id: ItemId::new("plan-item"),
+                }),
+                launched_by: None,
+                engine: EngineConfig {
+                    interaction_mode: Some(goat2_contracts::ProviderInteractionMode::Plan),
+                    provider_instance_id: "codex".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "gpt-5".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::Auto,
+                    cwd: dir.path().display().to_string(),
+                },
+                bot_work_kind: None,
+            },
+        )
+        .unwrap()
+        .id;
+        let sibling = make_child(&host, &dir, &parent, "sibling", None);
+        let run_id = RunId::new("plan-worker-run");
+        host.runtime_update(&worker, |rt| {
+            rt.kind = Some(ThreadKind::Worker);
+            rt.active_run = Some(run_id.clone());
+            rt.process_generation = 1;
+            rt.session_alive = true;
+        });
+        let caller = Caller {
+            thread_id: worker,
+            run_id,
+            process_generation: 1,
+            kind: ThreadKind::Worker,
+        };
+        let send = |id: &ThreadId| {
+            serde_json::from_value::<ThreadSendArgs>(json!({"threadId":id,"text":"hello"})).unwrap()
+        };
+        let rejected = host.thread_send(&caller, send(&sibling)).await;
+        assert_eq!(
+            rejected.error().map(|e| e.reason.as_str()),
+            Some("read_only_worker_parent_only")
+        );
+        let parent_result = host.thread_send(&caller, send(&parent)).await;
+        assert!(
+            parent_result.is_ok(),
+            "parent send failed: {parent_result:?}"
+        );
+        host.shutdown().await;
+    }
+
     #[tokio::test]
     async fn thread_list_returns_both_threads_and_children_includes_launched_and_filters() {
         let (dir, host, parent_id, caller) = make_host();
@@ -16151,6 +18024,7 @@ mod mcp3b_contract_tests {
             .thread_launch(
                 &caller,
                 ThreadLaunchArgs {
+                    capabilities: None,
                     interaction_mode: None,
                     title: "Launched Local Thread".into(),
                     host: None,
@@ -17435,6 +19309,7 @@ mod mcp3b_contract_tests {
             run_id: RunId::new("run_bot_1"),
             kind: ThreadKind::Bot,
         };
+        register_bot_fixture(&host, &bot_id);
         let SurfaceResult::Ok {
             value: bot_default, ..
         } = host
@@ -17682,6 +19557,7 @@ mod mcp3b_contract_tests {
             None,
             None,
         );
+        register_bot_fixture(&host, &bot_id);
         let bot_caller = Caller {
             process_generation: 1,
             thread_id: bot_id,
@@ -18658,6 +20534,7 @@ mod mcp3b_contract_tests {
                     SurfaceResult::NeedsHuman {
                         handoff: crate::api::Handoff {
                             handoff_id: "req_1".into(),
+                            approval: None,
                             kind: "approval".into(),
                             title: "approval needed".into(),
                             state: "pending".into(),

@@ -66,6 +66,7 @@ async fn fixture(script: FakeScript, others: &[(&str, &str)]) -> Fixture {
         .unwrap();
         card.engine.cwd = cwd.to_string_lossy().into_owned();
         ThreadCreated {
+            capability_ceiling: None,
             kind: ThreadKind::User,
             title: title.into(),
             project_id: None,

@@ -4,7 +4,7 @@
     "hostRoutable": true,
     "name": "goat_thread_launch",
     "summary": "Launch a top-level thread locally or on a remote Pen 2 host",
-    "description": "Launch a top-level thread locally or on a remote Pen 2 peer with workspace binding before its agent starts. Completion and origin reports wake this thread; do not poll.",
+    "description": "Launch a top-level thread locally or on a remote Pen 2 peer with workspace binding before its agent starts. On supporting peers, remote agent sessions have no personal capabilities; a restricted caller needs such a peer. Completion and origin reports wake this thread; do not poll.",
     "effect": "write",
     "capability": "threads.launch",
     "requires": "thread",
@@ -13,6 +13,20 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "capabilities": {
+          "type": "object",
+          "description": "A per-spawn ceiling; each capability can only narrow the caller.",
+          "properties": {
+            "personalMemory": { "type": "boolean" },
+            "history": { "type": "boolean" },
+            "contextAwareness": { "type": "boolean" },
+            "personalSkills": { "type": "boolean" },
+            "personalVaults": { "type": "boolean" },
+            "chats": { "type": "boolean" }
+          },
+          "required": ["personalMemory", "history", "contextAwareness", "personalSkills", "personalVaults", "chats"],
+          "additionalProperties": false
+        },
         "title": { "type": "string" },
         "host": { "type": "string" },
         "projectId": { "type": "string" },
@@ -107,7 +121,7 @@
     "hostRoutable": true,
     "name": "goat_task_create",
     "summary": "Delegate a bounded task locally or to a remote Pen 2 host",
-    "description": "Delegate a bounded task locally (via thread.start) or to a remote Pen 2 peer via target.host. Pick the child's provider and model with target:{providerInstanceId, model, options}. Completion wakes this thread; do not poll.",
+    "description": "Delegate a bounded task locally (via thread.start) or to a remote Pen 2 peer via target.host. On supporting peers, remote agent sessions have no personal capabilities; a restricted caller needs such a peer. Pick the child's provider and model with target:{providerInstanceId, model, options}. Completion wakes this thread; do not poll.",
     "effect": "write",
     "capability": "threads.launch",
     "requires": "thread",
@@ -116,6 +130,20 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "capabilities": {
+          "type": "object",
+          "description": "A per-spawn ceiling; each capability can only narrow the caller.",
+          "properties": {
+            "personalMemory": { "type": "boolean" },
+            "history": { "type": "boolean" },
+            "contextAwareness": { "type": "boolean" },
+            "personalSkills": { "type": "boolean" },
+            "personalVaults": { "type": "boolean" },
+            "chats": { "type": "boolean" }
+          },
+          "required": ["personalMemory", "history", "contextAwareness", "personalSkills", "personalVaults", "chats"],
+          "additionalProperties": false
+        },
         "task": { "type": "string" },
         "title": { "type": "string" },
         "cwd": { "type": "string" },
