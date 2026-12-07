@@ -12,5 +12,6 @@ describe("suggestion original lines", () => {
     expect(suggestionOriginal({ diffHunk: hunk.replace("+new", "?new"), originalStartLine: 5, originalLine: 6 }, true)).toBeUndefined();
     expect(suggestionOriginal({ diffHunk: hunk, originalStartLine: 5, originalLine: 6 }, false)).toBeUndefined();
     expect(suggestionOriginal({ diffHunk: hunk.replace("+5,3", "+5,4"), originalStartLine: 5, originalLine: 6 }, true)).toBeUndefined();
+    expect(suggestionOriginal({ diffHunk: hunk.replace("\n context", "\n\\ No newline at end of file\n context"), originalStartLine: 5, originalLine: 6 }, true)).toBeUndefined();
   });
 });
