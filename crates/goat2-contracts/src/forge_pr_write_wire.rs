@@ -59,6 +59,10 @@ payload!(PullRequestThreadResolutionWireInput {
     thread_id: String,
     resolved: bool
 });
+payload!(PullRequestFileViewedWireInput {
+    path: String,
+    viewed: bool
+});
 payload!(PullRequestReactionWireInput {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] subject_id: Option<String>,
     content: PullRequestReactionContent, reacted: bool,

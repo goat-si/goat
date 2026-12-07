@@ -1,0 +1,10 @@
+{
+  "composerTasks.countOne": "{completed}/{total} 件のタスク",
+  "composerTasks.countOther": "{completed}/{total} 件のタスク",
+  "composerTasks.hideAria": "タスクを非表示：{count} 件。現在：{current}",
+  "composerTasks.panelAria": "タスクのチェックリスト（{count}）",
+  "composerTasks.showAria": "タスクを表示：{count} 件。現在：{current}",
+  "composerTasks.status.completed": "完了",
+  "composerTasks.status.in_progress": "進行中",
+  "composerTasks.status.pending": "保留中"
+}

@@ -151,6 +151,7 @@ class CiSelectRustCratesTests(unittest.TestCase):
                 "apps/mobile/src/App.tsx",
                 "apps/desktop/src/main.ts",
                 "packages/v1/shared/src/index.ts",
+                "packages/goat2-client/src/index.ts",
             ]
         )
         proc = self.run_cached("--changed-stdin", stdin_text=paths + "\n")

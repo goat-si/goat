@@ -1,0 +1,8 @@
+{
+  "relay.deviceWarning": "デバイス警告：24時間のリレー通信が{threshold}に到達。通信は停止しません。",
+  "relay.fleetWarning": "フリート警告：24時間のリレー通信が{threshold}に到達。通信は停止しません。",
+  "relay.scope": "このホストに紐付くデバイスの24時間",
+  "relay.summary": "リレー: {used}",
+  "relay.warningLabel": "フリートの警告しきい値",
+  "relay.warningShort": "警告"
+}

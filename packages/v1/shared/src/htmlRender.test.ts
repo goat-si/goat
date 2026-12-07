@@ -218,7 +218,7 @@ describe("readHtmlRenderLinkRequest", () => {
 });
 
 describe("readHtmlRenderImageRequest", () => {
-  it("accepts http(s) and inline image URLs in goat/notifications/open-image only", () => {
+  it("accepts inline image URLs in goat/notifications/open-image only", () => {
     const image = (params: unknown) => ({
       jsonrpc: "2.0",
       method: "goat/notifications/open-image",
@@ -227,8 +227,8 @@ describe("readHtmlRenderImageRequest", () => {
     expect(
       readHtmlRenderImageRequest(image({ src: "data:image/png;base64,AA", name: " Chart " })),
     ).toEqual({ images: [{ src: "data:image/png;base64,AA", name: "Chart" }], index: 0 });
-    expect(readHtmlRenderImageRequest(image({ src: "https://example.com/a.png" }))).toEqual({
-      images: [{ src: "https://example.com/a.png", name: "Image" }],
+    expect(readHtmlRenderImageRequest(image({ src: "data:image/svg+xml;base64,AA" }))).toEqual({
+      images: [{ src: "data:image/svg+xml;base64,AA", name: "Image" }],
       index: 0,
     });
     // Legacy t3/ namespace is rejected (Clean-Slate)
@@ -236,11 +236,11 @@ describe("readHtmlRenderImageRequest", () => {
       readHtmlRenderImageRequest({
         jsonrpc: "2.0",
         method: "t3/notifications/open-image",
-        params: { src: "https://example.com/a.png" },
+        params: { src: "data:image/png;base64,AA" },
       }),
     ).toBeUndefined();
     const boundaryImage = readHtmlRenderImageRequest(
-      image({ src: "https://example.com/a.png", name: "a".repeat(199) + "😀" }),
+      image({ src: "data:image/png;base64,AA", name: "a".repeat(199) + "😀" }),
     );
     expect(boundaryImage?.images[0]?.name.isWellFormed()).toBe(true);
     expect(boundaryImage?.images[0]?.name).toBe("a".repeat(199));
@@ -249,11 +249,37 @@ describe("readHtmlRenderImageRequest", () => {
     expect(readHtmlRenderImageRequest(image({ src: "blob:null/1" }))).toBeUndefined();
   });
 
+  it("never lets a page make the app fetch a remote image", () => {
+    const image = (params: unknown) => ({
+      jsonrpc: "2.0",
+      method: "goat/notifications/open-image",
+      params,
+    });
+    for (const src of [
+      "https://example.com/a.png",
+      "http://example.com/a.png",
+      "HTTPS://example.com/a.png",
+      "//example.com/a.png",
+      " https://example.com/a.png",
+      "http://127.0.0.1:1/a.png",
+    ]) {
+      expect(readHtmlRenderImageRequest(image({ src }))).toBeUndefined();
+      expect(readHtmlRenderImageRequest({ type: "goat/open-image", src })).toBeUndefined();
+    }
+    // A remote gallery entry is dropped even when the clicked image is inline.
+    const inline = { src: "data:image/png;base64,AA", name: "Inline" };
+    expect(
+      readHtmlRenderImageRequest(
+        image({ ...inline, images: [{ src: "https://example.com/a.png", name: "A" }, inline], index: 1 }),
+      ),
+    ).toEqual({ images: [inline], index: 0 });
+  });
+
   it("keeps the page's other images, dropping unsafe ones, around the clicked image", () => {
-    const b = { src: "https://example.com/b.png", name: "B" };
+    const b = { src: "data:image/png;base64,Qg==", name: "B" };
     const params = {
       ...b,
-      images: [{ src: "https://example.com/a.png", name: "A" }, { src: "blob:null/1" }, b, null],
+      images: [{ src: "data:image/png;base64,QQ==", name: "A" }, { src: "blob:null/1" }, b, null],
       index: 2,
     };
     const request = (overrides: object) =>
@@ -263,7 +289,7 @@ describe("readHtmlRenderImageRequest", () => {
         params: { ...params, ...overrides },
       });
     expect(request({})).toEqual({
-      images: [{ src: "https://example.com/a.png", name: "A" }, b],
+      images: [{ src: "data:image/png;base64,QQ==", name: "A" }, b],
       index: 1,
     });
     expect(request({ index: 0 })).toEqual({ images: [b], index: 0 });

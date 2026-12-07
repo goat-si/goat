@@ -75,25 +75,10 @@ impl Run {
 
     pub fn spec(&self, model: &str, mode: RuntimeMode, resume: Option<&str>) -> SessionSpec {
         SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: ThreadId::from("thread-1"),
-            engine: EngineConfig {
-                interaction_mode: None,
-                provider_instance_id: ProviderInstanceId::from("claudeAgent"),
-                model_selection: selection(model),
-                runtime_mode: mode,
-                cwd: self.dir.display().to_string(),
-            },
             resume: resume.map(|id| EngineRef {
                 driver: EngineDriver::ClaudeAgent,
                 id: id.to_string(),
             }),
-            mcp: McpEndpoint {
-                url: "http://127.0.0.1:4555/mcp".into(),
-                bearer_token: MCP_TOKEN.into(),
-            },
-            host_generation: 1,
-            process_generation: 1,
             instructions: Some(Instructions {
                 append_system_prompt: Some("GOAT bot brief".into()),
                 first_message_preamble: None,
@@ -110,9 +95,20 @@ impl Run {
                 server_url: None,
                 server_password: None,
             }),
-            external_mcp_servers: Vec::new(),
-            native_subagent_limit: None,
-            skills: Default::default(),
+            ..SessionSpec::new(
+                ThreadId::from("thread-1"),
+                EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: ProviderInstanceId::from("claudeAgent"),
+                    model_selection: selection(model),
+                    runtime_mode: mode,
+                    cwd: self.dir.display().to_string(),
+                },
+                McpEndpoint {
+                    url: "http://127.0.0.1:4555/mcp".into(),
+                    bearer_token: MCP_TOKEN.into(),
+                },
+            )
         }
     }
 
@@ -222,12 +218,7 @@ pub fn selection(model: &str) -> ModelSelection {
 }
 
 pub fn settings(model: &str, mode: RuntimeMode) -> TurnSettings {
-    TurnSettings {
-        interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-        run_id: None,
-        model_selection: selection(model),
-        runtime_mode: mode,
-    }
+    TurnSettings::new(selection(model), mode)
 }
 
 pub async fn next(handle: &mut EngineHandle) -> EngineEvent {

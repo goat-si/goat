@@ -1,0 +1,13 @@
+{
+  "childApprovals.defaultTitle": "Conversa de subagente",
+  "childApprovals.open": "Abrir",
+  "childApprovals.openAria": "Abrir {title} para responder",
+  "childApprovals.regionAria": "Solicitações de subagentes aguardando resposta",
+  "childApprovals.summary.approval": "Aguardando aprovação",
+  "childApprovals.summary.decision": "Aguardando uma decisão",
+  "childApprovals.summary.default": "Aguardando resposta",
+  "childApprovals.summary.question": "Aguardando uma resposta",
+  "childApprovals.summary.signin": "Login necessário",
+  "childApprovals.waitingOne": "1 subagente aguardando resposta",
+  "childApprovals.waitingOther": "{count} subagentes aguardando resposta"
+}

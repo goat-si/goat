@@ -1,0 +1,9 @@
+{
+  "outbox.copyToComposer": "Copy to composer",
+  "outbox.delete": "Delete",
+  "outbox.failedPrefix": "Not sent",
+  "outbox.retry": "Retry",
+  "outbox.sending": "Sending",
+  "outbox.unconfirmed": "Not confirmed",
+  "outbox.waitingForHost": "Waiting for the host"
+}

@@ -1,0 +1,22 @@
+{
+  "modelChip.deferred.cancel": "Отмена",
+  "modelChip.deferred.cancelAria": "Отменить отложенное переключение на {model}",
+  "modelChip.deferred.notice": "Переключение на {model} в следующем ходе",
+  "modelChip.deferred.switchNow": "Переключить сейчас",
+  "modelChip.deferred.switchNowAria": "Прервать текущий ход и переключиться на {model} сейчас",
+  "modelChip.effort.fast": "Быстрый",
+  "modelChip.effort.fastMode": "Быстрый режим",
+  "modelChip.effort.high": "Высокий",
+  "modelChip.effort.low": "Низкий",
+  "modelChip.effort.medium": "Средний",
+  "modelChip.effort.minimal": "Минимальный",
+  "modelChip.effort.normal": "Обычный",
+  "modelChip.effort.pending": "Применение смены модели…",
+  "modelChip.effort.reasoning": "Уровень рассуждений",
+  "modelChip.effort.serviceTier": "Тариф обслуживания",
+  "modelChip.effort.standard": "Стандартные",
+  "modelChip.effort.ultrafast": "Сверхбыстрый",
+  "modelChip.effort.xhigh": "Очень высокий",
+  "modelChip.error.changeFailed": "Не удалось сменить модель.",
+  "modelChip.remoteLocked": "Этот тред выполняется на {machine}. Меняйте его модель на той машине."
+}

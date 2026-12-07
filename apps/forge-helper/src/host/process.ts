@@ -12,14 +12,30 @@ import type { ChildProcessSpawner } from "effect/process";
 
 // Adapted from v1 apps/server/src/vcs/VcsProcess.ts:91-190, 209-430 at 25cd07b7.
 const selectors = new Set(["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_QUARANTINE_PATH", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]);
+// GOAT 1 apps/server/src/vcs/statusRefreshEnvironment.ts:1: git never opens a credential
+// prompt, a Git Credential Manager window or an askpass dialog; it fails instead.
+const nonInteractive: Readonly<Record<string, string>> = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_ASKPASS: "", SSH_ASKPASS: "", SSH_ASKPASS_REQUIRE: "never" };
 export function processEnvironment(input: SourceControlProcessInput, inherited: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env = { ...inherited };
   if (input.command === "git") {
-    for (const key of Object.keys(env)) if (selectors.has(process.platform === "win32" ? key.toUpperCase() : key)) delete env[key];
+    for (const key of Object.keys(env)) {
+      const name = process.platform === "win32" ? key.toUpperCase() : key;
+      if (selectors.has(name) || Object.hasOwn(nonInteractive, name)) delete env[key];
+    }
     env.LANGUAGE = "C";
     env.GIT_OPTIONAL_LOCKS = "0";
+    Object.assign(env, nonInteractive);
   }
   Object.assign(env, input.env);
+  // Windows keys are case-insensitive: a caller's spelling replaces every variant it did not set
+  // itself, so the child never sees an inherited or default value next to the override (e.g.
+  // GIT_ASKPASS and git_askpass). Spellings the caller passes together (NO_PROXY, no_proxy) stay.
+  if (process.platform === "win32") {
+    const overrides = input.env ?? {};
+    for (const key of Object.keys(overrides)) {
+      for (const other of Object.keys(env)) if (!Object.hasOwn(overrides, other) && other.toUpperCase() === key.toUpperCase()) delete env[other];
+    }
+  }
   const countKeys = Object.keys(env).filter((k) => process.platform === "win32" ? k.toUpperCase() === "GIT_CONFIG_COUNT" : k === "GIT_CONFIG_COUNT");
   const existing = env[countKeys.at(-1) ?? "GIT_CONFIG_COUNT"];
   if (existing !== undefined && existing !== "" && !/^[\s]*(?:\+?\d+|-0+)$/.test(existing)) return env;

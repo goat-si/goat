@@ -3447,16 +3447,14 @@ mod dialog_lifecycle_tests {
             session.steer("turn", compact_input("compact-steer")).await,
             SteerResult::Accepted
         );
-        let settings = TurnSettings {
-            interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-            model_selection: goat2_contracts::ModelSelection {
+        let settings = TurnSettings::new(
+            goat2_contracts::ModelSelection {
                 instance_id: goat2_contracts::ProviderInstanceId::from("pi"),
                 model: "default".into(),
                 options: None,
             },
-            runtime_mode: RuntimeMode::FullAccess,
-            run_id: None,
-        };
+            RuntimeMode::FullAccess,
+        );
         assert!(session.set_config(&settings).await.is_err());
         let seen = drain(&mut events);
         assert!(settled_before_end(&seen, "compact-steer"), "{seen:?}");

@@ -5,8 +5,8 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import de from "./translations/de.json";
-import ko from "./translations/ko.json";
+import de from "./translations/de.ts";
+import ko from "./translations/ko.ts";
 import {
   getWebLocale,
   resetWebCatalogsForTest,

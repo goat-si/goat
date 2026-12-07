@@ -1324,6 +1324,42 @@ impl Drop for Inner {
     }
 }
 
+/// Names memory files after the host's projects, threads and bots (MEM-V25-P1). Holds the host
+/// weakly: the memory service it is installed on lives inside it.
+struct HostMemoryLabels(std::sync::Weak<Inner>);
+
+impl crate::memory::MemoryLabelResolver for HostMemoryLabels {
+    fn project_names(&self) -> Vec<(String, String)> {
+        let Some(inner) = self.0.upgrade() else {
+            return Vec::new();
+        };
+        let Ok(projects) = &inner.projects else {
+            return Vec::new();
+        };
+        projects
+            .list(false)
+            .into_iter()
+            .map(|p| (p.id.as_str().to_owned(), p.title.as_str().to_owned()))
+            .collect()
+    }
+
+    fn thread_title(&self, thread_id: &str) -> Option<String> {
+        let inner = self.0.upgrade()?;
+        inner
+            .store
+            .card(&ThreadId::new(thread_id))
+            .map(|card| card.title)
+    }
+
+    fn bot_name(&self, bot_id: &str) -> Option<String> {
+        let inner = self.0.upgrade()?;
+        let bots = inner.bots.lock().unwrap_or_else(|p| p.into_inner());
+        bots.iter()
+            .find(|bot| bot.bot_id.as_str() == bot_id)
+            .map(|bot| bot.name.clone())
+    }
+}
+
 /// The host. Cheap to clone.
 #[derive(Clone)]
 pub struct Host {
@@ -1645,6 +1681,14 @@ impl Host {
                 settings.clone(),
             ))),
         );
+        let forge_settings = settings.clone();
+        forge.set_github_account_choices_getter(Arc::new(move || {
+            forge_settings
+                .get()
+                .github_account_choices
+                .into_iter()
+                .collect()
+        }));
         forge.set_automatic_git_fetch_interval(initial_settings.automatic_git_fetch_interval);
         let usage_ledger_config = opts.usage_ledger_config.clone().unwrap_or_else(|| {
             let home = opts
@@ -1996,6 +2040,11 @@ impl Host {
                 dev_import_lock: Mutex::new(()),
             }),
         };
+        // MEM-V25-P1: Settings > Memory shows project names, thread titles and bot names for
+        // `projects/<id>.md`, `threads/<id>.md` and `bots/<id>/...` (display only).
+        host.inner
+            .memory
+            .set_label_resolver(Arc::new(HostMemoryLabels(Arc::downgrade(&host.inner))));
         if let Some(desk) = &host.inner.opts.cua_desk {
             desk.attach(&host);
         }

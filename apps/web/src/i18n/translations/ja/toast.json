@@ -1,0 +1,20 @@
+{
+  "toast.checkpointCancelled": "チェックポイント要求がキャンセルされました",
+  "toast.checkpointConnectionUnavailable": "チェックポイントへの接続を利用できません",
+  "toast.checkpointHistoryFailed": "チェックポイント履歴を読み込めませんでした。",
+  "toast.checkpointSafetyUnavailable": "チェックポイントの安全情報を利用できません",
+  "toast.copiedThreadId": "コピーされたスレッドID",
+  "toast.copyThreadId": "スレッドIDをコピーする",
+  "toast.copyThreadIdFailed": "スレッドIDをコピーできませんでした",
+  "toast.openFileFailed": "ファイルを開けませんでした",
+  "toast.openInFailed": "{editor} で開けませんでした",
+  "toast.revealFileFailed": "ファイルを公開できません",
+  "toast.rollbackFailed": "チェックポイントをロールバックできませんでした。",
+  "toast.rollbackInProgress": "ロールバックは既に進行中です。",
+  "toast.rollbackTurnUnknown": "このチェックポイントの対象ターンを特定できませんでした。",
+  "toast.saveFailed": "保存に失敗しました。",
+  "toast.settingDeviceFailed": "このデバイスに設定を保存できませんでした。もう一度やり直してください。",
+  "toast.settingMacFailed": "この{machineMid}に保存できませんでした: {error}",
+  "toast.themeAppearanceHint": "設定 › 外観で、システム、ライト、ダークを切り替えます。",
+  "toast.themeUnavailable": "テーマエディターはまだ利用できません"
+}

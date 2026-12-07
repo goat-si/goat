@@ -1,0 +1,16 @@
+{
+  "routines.sidebar.allRoutines": "Todas las rutinas",
+  "routines.sidebar.aria": "Navegación de rutinas",
+  "routines.sidebar.clearSearch": "Limpiar búsqueda",
+  "routines.sidebar.emptyTitle": "Aún no hay rutinas",
+  "routines.sidebar.filteredEmptyTitle": "No hay rutinas coincidentes",
+  "routines.sidebar.listAria": "Lista de rutinas",
+  "routines.sidebar.listHeading": "Rutinas",
+  "routines.sidebar.loadingLabel": "Cargando rutinas…",
+  "routines.sidebar.newRoutineAria": "Nueva rutina",
+  "routines.sidebar.searchAria": "Buscar rutinas",
+  "routines.sidebar.searchPlaceholder": "Buscar",
+  "routines.sidebar.stateOff": "OFF",
+  "routines.sidebar.stateOn": "ON",
+  "routines.sidebar.statusHeading": "Estado"
+}

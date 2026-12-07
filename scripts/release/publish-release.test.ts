@@ -15,6 +15,7 @@ import {
   readAndVerifyLocalReleaseAssets,
   requiredAssetNames,
   sha256Hex,
+  SHA256SUMS_MLDSA65_SIG_FILE,
   writePublishOutputs,
   type GitHubRelease,
   type GitHubReleaseAsset,
@@ -29,6 +30,7 @@ const NIGHTLY_VERSION = "0.1.0-nightly.20261203.1";
 const STABLE_VERSION = "0.1.0";
 const EXPECTED_BASE_ASSETS = 18; // 17 required files + SHA256SUMS
 const EXPECTED_TOTAL_ASSETS = 19; // 17 required files + SHA256SUMS + SHA256SUMS.sig
+const EXPECTED_STABLE_TOTAL_ASSETS = 20; // + SHA256SUMS.mldsa65.sig, which stable requires
 
 function makeTempReleaseDir(
   t: NodeTest.TestContext,
@@ -36,7 +38,7 @@ function makeTempReleaseDir(
   version: string,
   sha = TEST_SHA,
   extraFiles: Record<string, string> = {},
-  options: { readonly includeSig?: boolean } = {},
+  options: { readonly includeSig?: boolean; readonly includeMldsaSig?: boolean } = {},
 ): string {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-publish-test-"));
   t.after(() => {
@@ -63,6 +65,14 @@ function makeTempReleaseDir(
     NodeFS.writeFileSync(
       NodePath.join(dir, "SHA256SUMS.sig"),
       `${Buffer.alloc(64, 0xab).toString("base64")}\n`,
+      "utf8",
+    );
+  }
+  // Stable releases must carry the ML-DSA-65 signature (R4-PQ-1); nightlies only once the key is committed.
+  if (options.includeMldsaSig ?? channel === "stable") {
+    NodeFS.writeFileSync(
+      NodePath.join(dir, SHA256SUMS_MLDSA65_SIG_FILE),
+      `${Buffer.alloc(3309, 0xcd).toString("base64")}\n`,
       "utf8",
     );
   }
@@ -274,7 +284,7 @@ NodeTest.test("readAndVerifyLocalReleaseAssets validates all 5 platform desktop+
     channel: "stable",
     sha: TEST_SHA,
   });
-  NodeAssert.equal(stableAssets.length, EXPECTED_TOTAL_ASSETS);
+  NodeAssert.equal(stableAssets.length, EXPECTED_STABLE_TOTAL_ASSETS);
   NodeAssert.ok(stableAssets.some((a) => a.name === "latest.json"));
   NodeAssert.ok(stableAssets.some((a) => a.name === "host-latest.json"));
   NodeAssert.ok(stableAssets.some((a) => a.name === "latest"));
@@ -407,7 +417,7 @@ NodeTest.test("publishRelease dry-run renders ### Highlights, allows missing SHA
   });
   const result = await publishRelease({ options });
   NodeAssert.equal(result.outcome, "dry-run");
-  NodeAssert.equal(result.assetCount, EXPECTED_TOTAL_ASSETS);
+  NodeAssert.equal(result.assetCount, EXPECTED_STABLE_TOTAL_ASSETS);
   NodeAssert.match(result.notes, /### Highlights\n\n- Cross-platform installers\n- Ed25519 signed update feeds/);
   NodeAssert.match(result.notes, /goat2-host-linux-x64\.tar\.gz/);
   NodeAssert.match(result.notes, /goat2-host-windows-arm64\.zip/);
@@ -418,7 +428,7 @@ NodeTest.test("publishRelease dry-run renders ### Highlights, allows missing SHA
     options: makeOptions(unsignedDryDir, "stable", STABLE_VERSION, { dryRun: true }),
   });
   NodeAssert.equal(unsignedDryResult.outcome, "dry-run");
-  NodeAssert.equal(unsignedDryResult.assetCount, EXPECTED_BASE_ASSETS);
+  NodeAssert.equal(unsignedDryResult.assetCount, EXPECTED_BASE_ASSETS + 1);
 });
 
 NodeTest.test("publishRelease fails closed on production publish when SHA256SUMS.sig is missing", async (t) => {
@@ -546,7 +556,7 @@ NodeTest.test("publishRelease reconciles draft, syncs stable latest+host feeds, 
   NodeAssert.equal(client.createDraftCalls.length, 0);
   NodeAssert.deepEqual(client.deleteCalls.sort((a, b) => a - b), [badAsset.id, strayAsset.id]);
   NodeAssert.ok(!client.uploadCalls.includes(keptAsset.name));
-  NodeAssert.equal(client.uploadCalls.length, EXPECTED_TOTAL_ASSETS - 1);
+  NodeAssert.equal(client.uploadCalls.length, EXPECTED_STABLE_TOTAL_ASSETS - 1);
   NodeAssert.deepEqual(
     client.putContentsCalls.map((c) => c.repoPath),
     [
@@ -676,4 +686,79 @@ NodeTest.test("writePublishOutputs appends release_url and outcome to GITHUB_OUT
     written,
     "release_url=https://github.com/goat-si/goat2-releases/releases/tag/goat2-v0.1.0\noutcome=published\n",
   );
+});
+
+NodeTest.test("ML-DSA-65 SHA256SUMS signature: required for stable, never inside SHA256SUMS, bounded", (t) => {
+  const missing = makeTempReleaseDir(t, "stable", STABLE_VERSION, TEST_SHA, {}, { includeMldsaSig: false });
+  NodeAssert.throws(
+    () => readAndVerifyLocalReleaseAssets({ dir: missing, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, requireSha256SumsSig: true, requireMldsa65Sig: true }),
+    /Missing required SHA256SUMS\.mldsa65\.sig/,
+  );
+  // A nightly may still ship without it (before the release key is committed), and is published as-is.
+  const nightly = makeTempReleaseDir(t, "nightly", NIGHTLY_VERSION);
+  const nightlyAssets = readAndVerifyLocalReleaseAssets({ dir: nightly, version: NIGHTLY_VERSION, channel: "nightly", sha: TEST_SHA, requireSha256SumsSig: true });
+  NodeAssert.ok(!nightlyAssets.some((a) => a.name === SHA256SUMS_MLDSA65_SIG_FILE));
+  const signedNightly = makeTempReleaseDir(t, "nightly", NIGHTLY_VERSION, TEST_SHA, {}, { includeMldsaSig: true });
+  const signedAssets = readAndVerifyLocalReleaseAssets({ dir: signedNightly, version: NIGHTLY_VERSION, channel: "nightly", sha: TEST_SHA, requireSha256SumsSig: true });
+  NodeAssert.ok(signedAssets.some((a) => a.name === SHA256SUMS_MLDSA65_SIG_FILE));
+
+  const listed = makeTempReleaseDir(t, "stable", STABLE_VERSION);
+  NodeFS.appendFileSync(NodePath.join(listed, "SHA256SUMS"), `${"c".repeat(64)}  ${SHA256SUMS_MLDSA65_SIG_FILE}\n`);
+  NodeAssert.throws(
+    () => readAndVerifyLocalReleaseAssets({ dir: listed, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA }),
+    /Invalid or duplicate SHA256SUMS entry/,
+  );
+  const big = makeTempReleaseDir(t, "stable", STABLE_VERSION);
+  NodeFS.writeFileSync(NodePath.join(big, SHA256SUMS_MLDSA65_SIG_FILE), "A".repeat(8 * 1024 + 1));
+  NodeAssert.throws(
+    () => readAndVerifyLocalReleaseAssets({ dir: big, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA }),
+    /Invalid SHA256SUMS\.mldsa65\.sig/,
+  );
+});
+
+NodeTest.test("publishRelease refuses a stable release without the ML-DSA-65 signature", async (t) => {
+  const dir = makeTempReleaseDir(t, "stable", STABLE_VERSION, TEST_SHA, {}, { includeMldsaSig: false });
+  const client = new FakeGitHubClient();
+  await NodeAssert.rejects(
+    () => publishRelease({ options: makeOptions(dir, "stable", STABLE_VERSION), client }),
+    /Missing required SHA256SUMS\.mldsa65\.sig/,
+  );
+  NodeAssert.equal(client.createDraftCalls.length + client.uploadCalls.length + client.publishCalls.length, 0);
+});
+
+NodeTest.test("publishRelease never drops the ML-DSA-65 signature once a channel shipped one", async (t) => {
+  const previous = (client: FakeGitHubClient, withMldsa: boolean): void => {
+    client.releases.push({
+      id: 7,
+      tag_name: "goat2-v0.1.0-nightly.20261202.1",
+      draft: false,
+      prerelease: true,
+      name: `GOAT 2 Nightly 0.1.0-nightly.20261202.1 (${TEST_SHORT_SHA})`,
+    });
+    client.assetsByRelease.set(7, [
+      { id: 70, name: "SHA256SUMS", size: 1 },
+      ...(withMldsa ? [{ id: 71, name: SHA256SUMS_MLDSA65_SIG_FILE, size: 1 }] : []),
+    ]);
+  };
+  // The previous nightly had it: one without it is refused before any mutation.
+  const unsigned = makeTempReleaseDir(t, "nightly", NIGHTLY_VERSION);
+  const strict = new FakeGitHubClient();
+  previous(strict, true);
+  await NodeAssert.rejects(
+    () => publishRelease({ options: makeOptions(unsigned, "nightly", NIGHTLY_VERSION), client: strict }),
+    /Refusing to publish without SHA256SUMS\.mldsa65\.sig: the previous nightly release goat2-v0\.1\.0-nightly\.20261202\.1 has one/,
+  );
+  NodeAssert.equal(strict.createDraftCalls.length + strict.uploadCalls.length + strict.publishCalls.length + strict.putContentsCalls.length, 0);
+
+  // With it, the same release publishes and uploads it.
+  const signed = makeTempReleaseDir(t, "nightly", NIGHTLY_VERSION, TEST_SHA, {}, { includeMldsaSig: true });
+  const ok = new FakeGitHubClient();
+  previous(ok, true);
+  NodeAssert.equal((await publishRelease({ options: makeOptions(signed, "nightly", NIGHTLY_VERSION), client: ok })).outcome, "published");
+  NodeAssert.ok(ok.uploadCalls.includes(SHA256SUMS_MLDSA65_SIG_FILE));
+
+  // Before the channel ever shipped one, a nightly without it still publishes (the transition).
+  const transitional = new FakeGitHubClient();
+  previous(transitional, false);
+  NodeAssert.equal((await publishRelease({ options: makeOptions(unsigned, "nightly", NIGHTLY_VERSION), client: transitional })).outcome, "published");
 });

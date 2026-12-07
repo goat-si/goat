@@ -2,7 +2,7 @@
 // "computer" on Linux, in every language, with the language's own grammar (Korean particles, French "cet", Russian
 // cases, CJK spacing). These read the shipped catalogs through t(), the way the UI shows them.
 import { afterEach, describe, expect, it } from "vitest";
-import en from "./translations/en.json";
+import en from "./translations/en.ts";
 import { loadWebLocale, t, type WebLocale, type WebTranslationKey } from "./index.ts";
 import { MACHINE_PLACEHOLDER, machineKind, namesMachine } from "./machine.ts";
 

@@ -117,6 +117,7 @@ function makeHostSettings(overrides?: Partial<HostSettings>): HostSettings {
     newWorktreesStartFromOrigin: true,
     textGenerationModelSelection: { instanceId: "codex", model: "default" },
     sourceControlWritingStyle: "repo_conventions",
+    githubAccountChoices: {},
     sourceControlCustomInstructions: "",
     followChangeRequestTemplates: true,
     threadTitleInstructions: "",
@@ -640,7 +641,10 @@ describe("Settings › Machines", () => {
               version: "2.60.0",
               installHint: "brew install gh",
               detail: null,
-              auth: { status: "authenticated", account: "octocat", host: "github.com", detail: null },
+              auth: { status: "authenticated", account: "octocat", host: "github.com", detail: null, accounts: [
+                { host: "github.com", account: "octocat", active: true, authenticated: true },
+                { host: "github.com", account: "other", active: false, authenticated: true },
+              ] },
             },
           ],
         },
@@ -657,6 +661,12 @@ describe("Settings › Machines", () => {
 
     expect(container.querySelector('[data-forge-provider="github"]')?.textContent).toContain("octocat");
     expect(container.querySelector('[data-forge-provider="github"]')?.textContent).toContain("Authenticated");
+    const accountPicker = container.querySelector<HTMLSelectElement>('[data-github-account-host="github.com"]')!;
+    expect(Array.from(accountPicker.options).map((option) => option.value)).toEqual(["", "octocat", "other"]);
+    transport.sent = [];
+    act(() => { accountPicker.value = "other"; accountPicker.dispatchEvent(new Event("change", { bubbles: true })); });
+    const accountUpdate = transport.sent.find((frame): frame is Extract<ClientFrame, { type: "update_settings" }> => frame.type === "update_settings");
+    expect(accountUpdate?.githubAccountChoicePatch).toEqual({ "github.com": "other" });
 
     transport.sent = [];
     const originSwitch = container.querySelector<HTMLButtonElement>(

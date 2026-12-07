@@ -6,7 +6,7 @@ import type { FleetSnapshot, HostSample, MachineInterest, MachineRef } from "@go
 import { HostClient } from "./client.ts";
 import { blankCard } from "./fakeHost.ts";
 import { HostProvider, useThread } from "./HostProvider.tsx";
-import { MachineInterestCoordinator } from "./machineInterest.ts";
+import { MachineInterestCoordinator } from "@goat2/client";
 import { threadKey } from "./threadIdentity.ts";
 import type { OutboxEntry } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
@@ -8,6 +8,13 @@ import { trayMenuTemplate } from "./tray/trayMenu.ts";
 import { quitDialogText } from "./quitPrompt.ts";
 import { checkForUpdatesFromMenu } from "./updates/menuUpdateCheck.ts";
 import { initialState } from "./updates/updateMachine.ts";
+
+// A language's web catalog: the domain files in apps/web/src/i18n/translations/<locale>/ merged (as <locale>.ts does).
+function webCatalog(locale: string): Record<string, string> {
+  const dir = new URL(`../../web/src/i18n/translations/${locale}/`, import.meta.url);
+  const files = readdirSync(dir).filter((file) => file.endsWith(".json")).sort();
+  return Object.assign({}, ...files.map((file) => JSON.parse(readFileSync(new URL(file, dir), "utf8")) as Record<string, string>));
+}
 
 const korean: Record<string, string> = {
   file: "파일", trayNeedsYouOther: "확인이 필요해요 {count}", quitCountOther: "이 Mac에서 실행 중인 스레드 {count}개가 중단돼요",
@@ -109,7 +116,7 @@ test("all nine catalogs produce payloads accepted by the native validator", asyn
   const machineWord = /\{(machineNoun|machineObj|machineSubj|machinePrep|machineGen|machineMid|machineEnd|thisMachine|ThisMachine)\}/g;
   try {
     for (const locale of ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"]) {
-      const catalog = JSON.parse(readFileSync(new URL(`../../web/src/i18n/translations/${locale}.json`, import.meta.url), "utf8")) as Record<string, string>;
+      const catalog = webCatalog(locale);
       const strings = Object.fromEntries(Object.keys(DESKTOP_TEXT_EN).map((id) => [id, catalog[`desktop.${id}`]?.replace(machineWord, "PC")]));
       assert.equal(setDesktopUiStrings({ locale, strings }), true, locale);
     }
@@ -142,7 +149,7 @@ test("relocalizing retained diagnostics preserves dynamic error details", async 
 test("desktop menu headings use standard words for each selected locale", () => {
   const locales = { de: ["Bearbeiten", "Ansicht", "Fenster"], ja: ["編集", "表示", "ウインドウ"], fr: ["Édition", "Présentation", "Fenêtre"], es: ["Edición", "Visualización", "Ventana"], zh: ["编辑", "显示", "窗口"], ko: ["편집", "보기", "윈도우"], ru: ["Правка", "Вид", "Окно"], "pt-BR": ["Editar", "Visualizar", "Janela"] };
   for (const [locale, expected] of Object.entries(locales)) {
-    const catalog = JSON.parse(readFileSync(new URL(`../../web/src/i18n/translations/${locale}.json`, import.meta.url), "utf8")) as Record<string, string>;
+    const catalog = webCatalog(locale);
     assert.deepEqual([catalog["desktop.edit"], catalog["desktop.view"], catalog["desktop.windowMenu"]], expected, locale);
   }
 });

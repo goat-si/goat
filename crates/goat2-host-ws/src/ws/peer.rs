@@ -1129,7 +1129,7 @@ async fn panel_stream_connection(
                 last_seen = Instant::now();
                 match msg {
                     Message::Text(text) => match serde_json::from_str::<ClientFrame>(&text) {
-                        Ok(ClientFrame::SubscribeTerminal { sub_id, terminal_id, after, cols, rows, thread_id: Some(tid), machine: None }) => {
+                        Ok(ClientFrame::SubscribeTerminal { sub_id, terminal_id, after, cols, rows, thread_id: Some(tid), machine: None, resize_notifications }) => {
                             if !panel_peer_allowed(&app, &peer, &device_id) {
                                 error(&tx, Some(sub_id), None, "not_allowed", "Peer is not permitted to access thread panels on this machine");
                                 continue;
@@ -1150,7 +1150,7 @@ async fn panel_stream_connection(
                                 subs.insert(id, (super::Sub::new(handle, None, live), PeerCapability::ControlThreads));
                             };
                             let _ = crate::terminal::ws::handle(
-                                ClientFrame::SubscribeTerminal { sub_id, terminal_id, after, cols, rows, thread_id: None, machine: None },
+                                ClientFrame::SubscribeTerminal { sub_id, terminal_id, after, cols, rows, thread_id: None, machine: None, resize_notifications },
                                 &app.host,
                                 &terminal_ctrl_tx,
                                 &mut terminal_conn,
@@ -2240,6 +2240,8 @@ fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBody) -> bool
         // so the transfer it belongs to ends with its PUT, never left waiting for its idle timeout
         // by a stream that closed under it.
         | PeerRpcBody::UiAttachmentChunk { .. }
+        // An agent's chunk, likewise (lane AT).
+        | PeerRpcBody::AgentAttachmentChunk { .. }
         // Holds this machine's admission until OpenCodex ends: never cut by a closing stream.
         | PeerRpcBody::OpencodexChildSync { .. } => true,
         PeerRpcBody::UiThreadPanel { frame } => super::remote_panel::is_mutating_panel_frame(frame),
@@ -2249,6 +2251,8 @@ fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBody) -> bool
         PeerRpcBody::UiNewThreadOptions {}
         | PeerRpcBody::UiListRefs { .. }
         | PeerRpcBody::UiAttachmentOffer { .. }
+        | PeerRpcBody::AgentAttachmentPrepare { .. }
+        | PeerRpcBody::AgentAttachmentOffer { .. }
         | PeerRpcBody::UiAssetOpen { .. }
         | PeerRpcBody::UiAssetRead { .. }
         | PeerRpcBody::LaunchThread { .. }

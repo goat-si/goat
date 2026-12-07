@@ -70,6 +70,10 @@ closed_write!(
 );
 closed_write!(closed_pr_set_reaction, crate::PullRequestReactionWireInput);
 closed_write!(
+    closed_pr_set_file_viewed,
+    crate::PullRequestFileViewedWireInput
+);
+closed_write!(
     closed_pr_request_reviewers,
     crate::PullRequestReviewerRequestWireInput
 );

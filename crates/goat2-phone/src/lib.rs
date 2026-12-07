@@ -24,7 +24,7 @@ pub use adapter::{
 };
 pub use engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
 pub use guards::{
-    ControlLockDenied, ControlLockLease, ControlLockState, ControlLockTable,
+    ControlLockDenied, ControlLockLease, ControlLockState, ControlLockTable, CurtainSnapshot,
     EmergencyStopDeviceError, EmergencyStopReport, InMemorySecretProvider, InMemoryVault,
     NeutralPolicyGuard, PixelGuard, PixelGuardConfig, PrivacyCurtainGate, PrivacyCurtainHold,
     ResumeToken, SecretScopePolicy, TaintState, TaintTracker, WaitAuthChallenge,
@@ -42,7 +42,7 @@ pub use protocol::{
     LockStateReport, Observation, ObservationMedia, ObserveCapture, ObservedElement, Orientation,
     PhoneCommand, PhoneDriver, PhoneError, Platform, PolicyContext, PolicyDecision, PolicyGuard,
     SecretAccessScope, SecretAliasMeta, SecretHandle, SecretProvider, SecretValue, SnapshotId,
-    SwipeMotion,
+    SwipeMotion, redact_secure_element_values,
 };
 pub use provision::{
     ANDROID_DEX_ENV, AUTO_INSTALL_ENV, DEV_BIN_ENV, LEGACY_DEV_BIN_ENV, ProvisionError,
