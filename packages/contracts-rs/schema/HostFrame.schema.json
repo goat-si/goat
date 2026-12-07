@@ -27212,6 +27212,10 @@
           "description": "This host relays the live preview frames of a thread on another machine\n(`subscribe_preview_frames` with `machine`). Clients send `machine` on it only when\nthis is true. Omitted when false.",
           "type": "boolean"
         },
+        "remoteProviderSetup": {
+          "description": "This host also routes machine-targeted `provider_install_start`,\n`provider_install_cancel` and `provider_auth_logout` to the named Pen peer. Clients send\nthose frames with `machine` only when this is true: an older host drops the unknown\n`machine` and would install or sign out on itself. Omitted when false.",
+          "type": "boolean"
+        },
         "remoteRemoveWorktree": {
           "description": "This host forwards thread-targeted worktree removal to its owning machine.",
           "type": "boolean"

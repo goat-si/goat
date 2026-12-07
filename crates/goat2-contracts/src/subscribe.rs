@@ -2299,6 +2299,15 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         instance_id: ProviderInstanceId,
+        /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     ProviderInstallCancel {
         #[serde(deserialize_with = "client_frame_id")]
@@ -2309,6 +2318,15 @@ pub enum ClientFrame {
         client_request_id: String,
         instance_id: ProviderInstanceId,
         operation_id: String,
+        /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     ProviderAuthStart {
         #[serde(deserialize_with = "client_frame_id")]
@@ -2359,6 +2377,15 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         instance_id: ProviderInstanceId,
+        /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     AcceptAcpRegistryUrlAuth {
         #[serde(deserialize_with = "client_frame_id")]
@@ -9256,6 +9283,13 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_settings: bool,
+        /// This host also routes machine-targeted `provider_install_start`,
+        /// `provider_install_cancel` and `provider_auth_logout` to the named Pen peer. Clients send
+        /// those frames with `machine` only when this is true: an older host drops the unknown
+        /// `machine` and would install or sign out on itself. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_provider_setup: bool,
         /// This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,
         /// `keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to
         /// `<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted

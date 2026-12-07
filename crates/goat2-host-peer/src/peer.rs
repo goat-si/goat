@@ -133,6 +133,10 @@ pub const MESH_CAP_UI_REMOTE_GIT_ACTION_STREAM: &str = "ui_remote_git_action_str
 pub const MESH_CAP_UI_REMOTE_VCS_STATUS: &str = "ui_remote_vcs_status/1";
 /// Peer serves remote settings and provider instance reads, subscriptions and mutations.
 pub const MESH_CAP_UI_REMOTE_SETTINGS: &str = "ui_remote_settings/1";
+/// Peer runs provider install, reinstall, install cancel and sign-out for a person on another
+/// machine (`provider_install_start`, `provider_install_cancel`, `provider_auth_logout` in
+/// `PeerRpcBody::UiSettings`, same `ManageSettings` gate). Progress rides the providers feed.
+pub const MESH_CAP_UI_REMOTE_PROVIDER_SETUP: &str = "ui_remote_settings.provider_setup/1";
 /// Peer takes a person's attachments for its own threads (`ui_attachment_offer` and
 /// `ui_attachment_chunk` on `/mesh/rpc`), then a `send_input` naming them through
 /// [MESH_CAP_UI_THREAD_CONTROL].
@@ -219,6 +223,7 @@ pub const MESH_CAPABILITIES: [&str; 52 + cfg!(unix) as usize] = [
     MESH_CAP_UI_REMOTE_GIT_ACTION_STREAM,
     MESH_CAP_UI_REMOTE_VCS_STATUS,
     MESH_CAP_UI_REMOTE_SETTINGS,
+    MESH_CAP_UI_REMOTE_PROVIDER_SETUP,
     MESH_CAP_UI_ATTACHMENTS,
     MESH_CAP_OPENCODEX_CHILD_SYNC,
     MESH_CAP_FLEET_UPDATE_REPORT,
