@@ -39,29 +39,20 @@ fn selection() -> ModelSelection {
 }
 
 fn spec(cwd: &Path, mode: RuntimeMode) -> SessionSpec {
-    SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: ThreadId::new("thread-1"),
-        engine: EngineConfig {
+    SessionSpec::new(
+        ThreadId::new("thread-1"),
+        EngineConfig {
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::new("registry"),
             model_selection: selection(),
             runtime_mode: mode,
             cwd: cwd.to_string_lossy().into_owned(),
         },
-        resume: None,
-        mcp: McpEndpoint {
+        McpEndpoint {
             url: "http://127.0.0.1:9/mcp".into(),
             bearer_token: "test-token".into(),
         },
-        host_generation: 1,
-        process_generation: 1,
-        instructions: None,
-        instance: None,
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
-    }
+    )
 }
 
 struct Agent {
@@ -123,12 +114,7 @@ async fn turn(
                 text: "go".into(),
                 attachments: vec![],
             }],
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: selection(),
-                runtime_mode: mode,
-            },
+            &TurnSettings::new(selection(), mode),
         )
         .await;
     let mut events = Vec::new();
@@ -418,12 +404,7 @@ async fn an_agent_that_exits_takes_its_terminals_along() {
                 text: "go".into(),
                 attachments: vec![],
             }],
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: selection(),
-                runtime_mode: RuntimeMode::FullAccess,
-            },
+            &TurnSettings::new(selection(), RuntimeMode::FullAccess),
         )
         .await;
     // The command proves it started (bounded), then the agent's whole group is killed.
