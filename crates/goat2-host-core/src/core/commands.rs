@@ -6488,16 +6488,13 @@ async fn execute_1(
 async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -> Executed {
     let store = host.inner.store.clone();
     match frame {
-        // P5-W A2b: one cleanup run now (v1 runNow); the report is the answer and is published.
-        Command::RunStorageCleanup { .. } => {
-            match Box::pin(crate::worktree::cleanup_run::run(
-                host,
-                goat2_contracts::storage_cleanup::StorageCleanupTrigger::Manual,
-            ))
-            .await
-            {
-                Ok(report) => Ok(CommandValue {
-                    storage_cleanup_report: Some(report),
+        // P5-W A2b: one cleanup run now (v1 runNow), or the active one joined (lane WC). Without
+        // `background` the answer is that run's report; with it, the run as soon as it is accepted.
+        Command::RunStorageCleanup { background, .. } => {
+            match Box::pin(crate::worktree::cleanup_run::run_command(host, background)).await {
+                Ok((report, run)) => Ok(CommandValue {
+                    storage_cleanup_report: report,
+                    storage_cleanup_run: run.map(Box::new),
                     ..CommandValue::default()
                 }),
                 Err(e) => Err(Refused::passing(Reason::Internal, e)),
@@ -6508,17 +6505,20 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         Command::RespondWorktreeCleanupPreview {
             preview_id,
             response,
+            background,
             ..
         } => {
             match Box::pin(crate::worktree::cleanup_run::respond_and_publish(
                 host,
                 preview_id.0.clone(),
                 response,
+                background,
             ))
             .await
             {
-                Ok(report) => Ok(CommandValue {
+                Ok((report, run)) => Ok(CommandValue {
                     storage_cleanup_report: report,
+                    storage_cleanup_run: run.map(Box::new),
                     ..CommandValue::default()
                 }),
                 Err(e) => Err(Refused::passing(Reason::Internal, e)),
@@ -11610,6 +11610,16 @@ impl WsHost for Host {
         >,
     > {
         Some(Host::watch_storage_cleanup(self))
+    }
+
+    fn watch_storage_cleanup_run(
+        &self,
+    ) -> Option<
+        tokio::sync::watch::Receiver<
+            Option<Arc<goat2_contracts::storage_cleanup::StorageCleanupRun>>,
+        >,
+    > {
+        Some(self.inner.storage_cleanup.watch_run())
     }
 
     fn this_machine(&self) -> Option<goat2_contracts::MachineRef> {

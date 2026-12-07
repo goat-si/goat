@@ -2691,8 +2691,9 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 subs.remove(&sub_id);
                                 match app.host.watch_storage_cleanup() {
                                     Some(rx) => {
+                                        let runs = app.host.watch_storage_cleanup_run();
                                         let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
-                                        let handle=tokio::spawn(async move { storage_cleanup_feed(rx,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+                                        let handle=tokio::spawn(async move { storage_cleanup_feed(rx,runs,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                                     }
                                     None => error(&tx,Some(sub_id),None,"not_available","storage cleanup is not available on this host yet"),
                                 }
@@ -3894,6 +3895,9 @@ async fn host_status(
                         remote_more_thread_commands: true,
                         remote_thread_workspace: true,
                         remote_remove_worktree: true,
+                        // Lane WC: background cleanup answers and storage_cleanup_run frames, on a host
+                        // that publishes run state (the same hook the cleanup feed uses).
+                        storage_cleanup_background: host.watch_storage_cleanup_run().is_some(),
                         remote_merge_and_receipts: true,
                         soft_delete_receipts: host.soft_delete_receipts(),
                         remote_settings: true,
@@ -4022,15 +4026,24 @@ async fn host_status(
 }
 
 /// C5-37 storage cleanup (v1 `server.getStorageCleanupReport`, a stream of the latest report or
-/// null): the report on subscribe (absent until a run finishes) and again on every change.
+/// null): the report on subscribe (absent until a run finishes) and again on every change. Lane WC:
+/// then the latest run (once one started on this host) and every change of it, each frame type
+/// only when its own value changed, so progress ticks never resend a report.
 async fn storage_cleanup_feed(
     mut rx: tokio::sync::watch::Receiver<
         Option<std::sync::Arc<goat2_contracts::storage_cleanup::StorageCleanupReport>>,
     >,
+    mut runs: Option<
+        tokio::sync::watch::Receiver<
+            Option<std::sync::Arc<goat2_contracts::storage_cleanup::StorageCleanupRun>>,
+        >,
+    >,
     tx: Tx,
     sub_id: String,
 ) {
-    loop {
+    let send_report = |rx: &mut tokio::sync::watch::Receiver<
+        Option<std::sync::Arc<goat2_contracts::storage_cleanup::StorageCleanupReport>>,
+    >| {
         let report = rx.borrow_and_update().clone();
         send(
             &tx,
@@ -4039,8 +4052,45 @@ async fn storage_cleanup_feed(
                 report: report.map(|r| (*r).clone()),
             },
         );
-        if rx.changed().await.is_err() {
-            return;
+    };
+    let send_run = |runs: &mut tokio::sync::watch::Receiver<
+        Option<std::sync::Arc<goat2_contracts::storage_cleanup::StorageCleanupRun>>,
+    >| {
+        if let Some(run) = runs.borrow_and_update().clone() {
+            send(
+                &tx,
+                HostFrame::StorageCleanupRun {
+                    sub_id: sub_id.clone(),
+                    run: (*run).clone(),
+                },
+            );
+        }
+    };
+    send_report(&mut rx);
+    if let Some(runs) = runs.as_mut() {
+        send_run(runs);
+    }
+    loop {
+        // `changed()` marks what it waited for as seen, so remember which one woke.
+        let (report_woke, run_woke) = match runs.as_mut() {
+            Some(runs) => tokio::select! {
+                changed = rx.changed() => match changed { Ok(()) => (true, false), Err(_) => return },
+                changed = runs.changed() => match changed { Ok(()) => (false, true), Err(_) => return },
+            },
+            None => match rx.changed().await {
+                Ok(()) => (true, false),
+                Err(_) => return,
+            },
+        };
+        // A run's end publishes its report before its end state, so whichever wake came first,
+        // the report goes out before the run that produced it.
+        if report_woke || rx.has_changed().unwrap_or(false) {
+            send_report(&mut rx);
+        }
+        if let Some(runs) = runs.as_mut()
+            && (run_woke || runs.has_changed().unwrap_or(false))
+        {
+            send_run(runs);
         }
     }
 }

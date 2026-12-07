@@ -5,18 +5,91 @@
 //! stream behind `server.getStorageCleanupReport`. As in v1 the report lives in memory only: a
 //! restarted host has no report until its next cleanup run, and subscribers see "no report yet".
 //! The run that publishes reports, the preview gate and restore are the next slices.
+//!
+//! Lane WC (PRD `docs/design/worktree-cleanup-async.md` R1-R3): the host's one cleanup run (the
+//! flight), its progress feed and the preview file's lock. A request while a run is active joins
+//! it; a preview response that changed the preview while a pass ran asks that run for one more pass
+//! (the pass may have read the preview before the change). Whether a run makes another pass or ends
+//! is decided in one section under the flight lock, so a late request either lands before that
+//! decision or finds no run and starts one.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use goat2_contracts::storage_cleanup::StorageCleanupReport;
+use goat2_contracts::storage_cleanup::{StorageCleanupReport, StorageCleanupRun};
 use tokio::sync::{Notify, watch};
+
+/// How a run ended: its report, or why it has none.
+pub type RunOutcome = Result<Arc<StorageCleanupReport>, String>;
+
+/// A request for one more pass of the active run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FollowUp {
+    /// The preview generation the request saw; another pass runs when it is newer than the one
+    /// the current pass gated with.
+    pub generation: u64,
+    /// A person asked (confirm): the next pass is a manual one.
+    pub manual: bool,
+    /// Another pass runs whatever the generation (a sweep request: a thread was deleted).
+    pub force: bool,
+}
+
+impl FollowUp {
+    fn merge(self, other: FollowUp) -> FollowUp {
+        FollowUp {
+            generation: self.generation.max(other.generation),
+            manual: self.manual || other.manual,
+            force: self.force || other.force,
+        }
+    }
+}
+
+/// What [StorageCleanup::begin] did.
+pub enum Begin {
+    /// A new run with this id; the caller must drive it and end it with [StorageCleanup::finish].
+    Started {
+        id: String,
+        done: watch::Receiver<Option<RunOutcome>>,
+        done_tx: watch::Sender<Option<RunOutcome>>,
+    },
+    /// The active run, joined.
+    Joined {
+        id: String,
+        done: watch::Receiver<Option<RunOutcome>>,
+    },
+    /// A run is active and the caller asked to skip then.
+    Skipped,
+}
+
+/// How [StorageCleanup::begin] treats an active run.
+#[derive(Debug, Clone, Copy)]
+pub enum WhenActive {
+    /// Join it, asking for one more pass when `Some`.
+    Join(Option<FollowUp>),
+    /// Leave it alone and start nothing (a scheduled tick).
+    Skip,
+}
+
+struct Flight {
+    id: String,
+    follow_up: Option<FollowUp>,
+    done: watch::Receiver<Option<RunOutcome>>,
+}
 
 /// The latest report (`None` until a run finishes), shared by every subscriber.
 pub struct StorageCleanup {
     report: watch::Sender<Option<Arc<StorageCleanupReport>>>,
-    /// One cleanup run at a time on this host, and no preview response while one runs: no
-    /// duplicate scans, no folder removed twice, no lost seen/confirm (worktree/cleanup_run.rs).
+    /// The latest run and its progress (`None` until a run starts on this host).
+    run: watch::Sender<Option<Arc<StorageCleanupRun>>>,
+    /// One cleanup pass at a time on this host: no duplicate scans, no folder removed twice.
     run_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Every read-modify-write of the preview file (the pass's gate and a response) holds it, and
+    /// never takes the flight lock while held.
+    preview_lock: Arc<std::sync::Mutex<()>>,
+    /// Bumped under `preview_lock` each time a response changed the preview.
+    preview_generation: Arc<AtomicU64>,
+    flight: std::sync::Mutex<Option<Flight>>,
+    next_run: AtomicU64,
     /// Coalesced wake for the automatic cleanup schedule (v1 `makeStorageCleanupWorker` capacity 1).
     wake: Arc<Notify>,
 }
@@ -25,16 +98,141 @@ impl Default for StorageCleanup {
     fn default() -> Self {
         Self {
             report: watch::channel(None).0,
+            run: watch::channel(None).0,
             run_lock: Arc::default(),
+            preview_lock: Arc::default(),
+            preview_generation: Arc::default(),
+            flight: std::sync::Mutex::new(None),
+            next_run: AtomicU64::new(1),
             wake: Arc::new(Notify::new()),
         }
     }
 }
 
 impl StorageCleanup {
-    /// This host's cleanup lock (held by a run, and by a preview response's file update).
+    /// This host's pass lock (held by each cleanup pass).
     pub fn run_lock(&self) -> Arc<tokio::sync::Mutex<()>> {
         self.run_lock.clone()
+    }
+
+    /// The preview file's lock (the gate and a response).
+    pub fn preview_lock(&self) -> Arc<std::sync::Mutex<()>> {
+        self.preview_lock.clone()
+    }
+
+    /// The preview generation counter (read and bumped under [Self::preview_lock]).
+    pub fn preview_generation(&self) -> Arc<AtomicU64> {
+        self.preview_generation.clone()
+    }
+
+    /// A fresh run id (unique within this host process).
+    pub fn next_run_id(&self, started_ms: i64) -> String {
+        let n = self.next_run.fetch_add(1, Ordering::Relaxed);
+        format!("run-{started_ms}-{n}")
+    }
+
+    /// Starts a run, joins the active one, or skips. A started run's first state (`first`, made
+    /// with the new id) is published before the flight lock is released, so a request that joins
+    /// it right after always finds that run in [Self::latest_run].
+    pub fn begin(
+        &self,
+        when_active: WhenActive,
+        first: impl FnOnce(&str) -> StorageCleanupRun,
+    ) -> Begin {
+        let mut slot = self.flight.lock().expect("cleanup flight");
+        if let Some(flight) = slot.as_mut() {
+            return match when_active {
+                WhenActive::Skip => Begin::Skipped,
+                WhenActive::Join(follow_up) => {
+                    if let Some(f) = follow_up {
+                        flight.follow_up = Some(flight.follow_up.map_or(f, |old| old.merge(f)));
+                    }
+                    Begin::Joined {
+                        id: flight.id.clone(),
+                        done: flight.done.clone(),
+                    }
+                }
+            };
+        }
+        let id = self.next_run_id(super::snapshot::now_ms());
+        let (done_tx, done) = watch::channel(None);
+        self.run.send_replace(Some(Arc::new(first(&id))));
+        *slot = Some(Flight {
+            id: id.clone(),
+            follow_up: None,
+            done: done.clone(),
+        });
+        Begin::Started { id, done, done_tx }
+    }
+
+    /// After a pass of run `id` that gated with preview generation `pass_generation`: the follow-up
+    /// to run now, or `None` after `finish` ran (still under the flight lock) and the slot was
+    /// cleared. A follow-up asked before the pass gated (generation not newer) is dropped, as that
+    /// pass already saw it. Another run's id leaves its slot alone and finishes nothing.
+    pub fn next_pass_or_finish(
+        &self,
+        id: &str,
+        pass_generation: u64,
+        finish: impl FnOnce(&Self),
+    ) -> Option<FollowUp> {
+        let mut slot = self.flight.lock().expect("cleanup flight");
+        let Some(flight) = slot.as_mut().filter(|f| f.id == id) else {
+            return None;
+        };
+        if let Some(f) = flight.follow_up.take()
+            && (f.force || f.generation > pass_generation)
+        {
+            return Some(f);
+        }
+        finish(self);
+        *slot = None;
+        None
+    }
+
+    /// Clears run `id`'s slot if it still holds it (a run that stopped without finishing).
+    pub fn abandon(&self, id: &str, finish: impl FnOnce(&Self)) {
+        let mut slot = self.flight.lock().expect("cleanup flight");
+        if slot.as_ref().is_some_and(|f| f.id == id) {
+            finish(self);
+            *slot = None;
+        }
+    }
+
+    /// The id of the active run, if any.
+    pub fn active_run(&self) -> Option<String> {
+        self.flight
+            .lock()
+            .expect("cleanup flight")
+            .as_ref()
+            .map(|f| f.id.clone())
+    }
+
+    /// How many runs this host started so far.
+    pub fn runs_started(&self) -> u64 {
+        self.next_run.load(Ordering::Relaxed) - 1
+    }
+
+    /// Whether the active run has a follow-up request pending.
+    pub fn follow_up_pending(&self) -> bool {
+        self.flight
+            .lock()
+            .expect("cleanup flight")
+            .as_ref()
+            .is_some_and(|f| f.follow_up.is_some())
+    }
+
+    /// Publishes run state (progress or the end).
+    pub fn publish_run(&self, run: StorageCleanupRun) {
+        self.run.send_replace(Some(Arc::new(run)));
+    }
+
+    /// The latest run now and on every change.
+    pub fn watch_run(&self) -> watch::Receiver<Option<Arc<StorageCleanupRun>>> {
+        self.run.subscribe()
+    }
+
+    pub fn latest_run(&self) -> Option<Arc<StorageCleanupRun>> {
+        self.run.borrow().clone()
     }
 
     /// Ask the automatic cleanup schedule for a sweep (coalesced: at most one queued wake).
@@ -65,6 +263,97 @@ impl StorageCleanup {
 mod tests {
     use super::*;
     use goat2_contracts::storage_cleanup::StorageCleanupReport;
+
+    fn running(id: &str) -> StorageCleanupRun {
+        serde_json::from_value(serde_json::json!({
+            "runId": id, "state": "running", "trigger": "manual",
+            "startedAt": "2026-12-07T00:00:00.000Z", "checked": 0, "total": 0,
+            "counts": {"removed": 0, "kept": 0, "failed": 0}
+        }))
+        .unwrap()
+    }
+
+    fn started(b: Begin) -> String {
+        match b {
+            Begin::Started { id, .. } => id,
+            _ => panic!("expected a new run"),
+        }
+    }
+
+    // Lane WC R2: one flight; joiners share it; a skip starts nothing; the first state is
+    // published before anyone can join.
+    #[test]
+    fn one_flight_joined_or_skipped_while_active() {
+        let c = StorageCleanup::default();
+        let id = started(c.begin(WhenActive::Skip, running));
+        assert_eq!(c.latest_run().unwrap().run_id.0, id);
+        assert!(matches!(c.begin(WhenActive::Skip, running), Begin::Skipped));
+        match c.begin(WhenActive::Join(None), running) {
+            Begin::Joined { id: joined, .. } => assert_eq!(joined, id),
+            _ => panic!("expected a join"),
+        }
+        assert_eq!(c.runs_started(), 1);
+        assert!(!c.follow_up_pending());
+    }
+
+    // Plan review P1/P2: a follow-up runs only when its generation is newer than the one the pass
+    // gated with (or it is forced); the decision and the slot's end happen together; another run's
+    // id neither finishes nor clears the slot.
+    #[test]
+    fn follow_ups_are_generation_scoped_and_finish_clears_only_its_own_run() {
+        let c = StorageCleanup::default();
+        let id = started(c.begin(WhenActive::Skip, running));
+        let seen = FollowUp {
+            generation: 3,
+            manual: true,
+            force: false,
+        };
+        let _ = c.begin(WhenActive::Join(Some(seen)), running);
+        // The pass gated with generation 3: it already saw that confirm.
+        let mut finished = 0;
+        assert_eq!(c.next_pass_or_finish("other", 3, |_| finished += 1), None);
+        assert_eq!(finished, 0);
+        assert!(c.active_run().is_some());
+        assert_eq!(c.next_pass_or_finish(&id, 3, |_| finished += 1), None);
+        assert_eq!(finished, 1);
+        assert!(c.active_run().is_none());
+
+        // A newer generation (or a forced sweep request) gets one more pass, merged.
+        let id = started(c.begin(WhenActive::Skip, running));
+        let _ = c.begin(
+            WhenActive::Join(Some(FollowUp {
+                generation: 4,
+                ..FollowUp::default()
+            })),
+            running,
+        );
+        let _ = c.begin(
+            WhenActive::Join(Some(FollowUp {
+                generation: 2,
+                manual: true,
+                force: true,
+            })),
+            running,
+        );
+        let next = c.next_pass_or_finish(&id, 3, |_| panic!("not finished"));
+        assert_eq!(
+            next,
+            Some(FollowUp {
+                generation: 4,
+                manual: true,
+                force: true
+            })
+        );
+        assert_eq!(c.active_run().as_deref(), Some(id.as_str()));
+        assert_eq!(c.next_pass_or_finish(&id, 4, |_| {}), None);
+
+        // A stopped run's guard clears only its own slot.
+        let id = started(c.begin(WhenActive::Skip, running));
+        c.abandon("run-old", |_| panic!("not this run"));
+        assert_eq!(c.active_run().as_deref(), Some(id.as_str()));
+        c.abandon(&id, |_| {});
+        assert!(c.active_run().is_none());
+    }
 
     #[tokio::test]
     async fn subscribers_see_none_then_every_published_report() {

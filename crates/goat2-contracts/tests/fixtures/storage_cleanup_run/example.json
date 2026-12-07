@@ -1,0 +1,13 @@
+{
+  "runId": "run-1",
+  "state": "running",
+  "trigger": "manual",
+  "startedAt": "2026-12-07T00:00:00.000Z",
+  "checked": 3,
+  "total": 150,
+  "counts": {
+    "removed": 1,
+    "kept": 2,
+    "failed": 0
+  }
+}

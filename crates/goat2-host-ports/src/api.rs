@@ -336,6 +336,19 @@ pub trait WsHost: Send + Sync + 'static {
     > {
         None
     }
+    /// The latest storage cleanup run and its progress, now and on every change (lane WC); None =
+    /// this host answers cleanup commands only after the run (no `storage_cleanup_run` frames, and
+    /// `host_status.storageCleanupBackground` stays false).
+    #[allow(clippy::type_complexity)]
+    fn watch_storage_cleanup_run(
+        &self,
+    ) -> Option<
+        tokio::sync::watch::Receiver<
+            Option<std::sync::Arc<goat2_contracts::storage_cleanup::StorageCleanupRun>>,
+        >,
+    > {
+        None
+    }
     /// Wakes whenever [WsHost::host_status] may have changed.
     fn watch_host_status(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         None

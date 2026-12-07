@@ -19,13 +19,14 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use goat2_contracts::storage_cleanup::{
-    CleanupPath, CleanupPreviewId, CleanupPreviewResponse, CleanupText, StorageCleanupCounts,
-    StorageCleanupKind, StorageCleanupOutcome, StorageCleanupReport, StorageCleanupReportEntry,
-    StorageCleanupTrigger, WorktreeCleanup, WorktreeCleanupPreview, WorktreeCleanupRules,
-    WorktreeKeepWhen,
+    CleanupPath, CleanupPreviewId, CleanupPreviewResponse, CleanupRunId, CleanupText,
+    StorageCleanupCounts, StorageCleanupKind, StorageCleanupOutcome, StorageCleanupReport,
+    StorageCleanupReportEntry, StorageCleanupRun, StorageCleanupRunState, StorageCleanupTrigger,
+    WorktreeCleanup, WorktreeCleanupPreview, WorktreeCleanupRules, WorktreeKeepWhen,
 };
 use goat2_contracts::{IsoDateTime, ThreadCard};
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,7 @@ use super::inventory::{
     threads_within, with_ahead,
 };
 use super::removal::{RemovalInput, RemovalOutcome, remove};
+use super::storage::{Begin, FollowUp, RunOutcome, WhenActive};
 
 const DAY_MS: i64 = 86_400_000;
 const HOUR_MS: i64 = 3_600_000;
@@ -43,6 +45,138 @@ const HOUR_MS: i64 = 3_600_000;
 const MAX_ENTRIES: usize = 200;
 /// Retained trash is kept 7 days, never removed younger than 1 hour (owner, removal decision).
 const TRASH_DAYS_MS: i64 = 7 * DAY_MS;
+/// Run progress is published at most this often (PRD R3: about twice a second).
+const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
+/// What a run that stopped without finishing (aborted at shutdown, or a panic) reports.
+const STOPPED: &str = "the cleanup stopped before it finished";
+
+/// One run's progress on the `storage_cleanup_run` feed (lane WC R3). `checked` and `total`
+/// add up over the run's passes; removed and failed are summed, kept is the current pass's. A
+/// change is published at once when the last publish is older than [PROGRESS_EVERY], otherwise by
+/// the run's ticker; nothing is published after the run's end state.
+pub(crate) struct Progress {
+    host: crate::core::Host,
+    state: std::sync::Mutex<ProgressState>,
+}
+
+struct ProgressState {
+    run: StorageCleanupRun,
+    dirty: bool,
+    last: Option<std::time::Instant>,
+    ended: bool,
+}
+
+impl Progress {
+    fn new(host: crate::core::Host, run: StorageCleanupRun) -> Self {
+        Self {
+            host,
+            state: std::sync::Mutex::new(ProgressState {
+                run,
+                dirty: false,
+                last: Some(std::time::Instant::now()),
+                ended: false,
+            }),
+        }
+    }
+
+    fn publish(&self, s: &mut ProgressState, force: bool) {
+        if s.ended || !(s.dirty || force) {
+            return;
+        }
+        if !force && s.last.is_some_and(|t| t.elapsed() < PROGRESS_EVERY) {
+            return;
+        }
+        s.dirty = false;
+        s.last = Some(std::time::Instant::now());
+        self.host.inner.storage_cleanup.publish_run(s.run.clone());
+    }
+
+    fn update(&self, change: impl FnOnce(&mut StorageCleanupRun)) {
+        let mut s = self.state.lock().expect("cleanup progress");
+        change(&mut s.run);
+        s.dirty = true;
+        self.publish(&mut s, false);
+    }
+
+    /// Publishes a pending change (the ticker), or now whatever the interval (`force`).
+    fn flush(&self, force: bool) {
+        let mut s = self.state.lock().expect("cleanup progress");
+        self.publish(&mut s, force);
+    }
+
+    fn add_total(&self, n: usize) {
+        self.update(|r| r.total = r.total.saturating_add(n as u64));
+    }
+
+    fn new_pass(&self, trigger: StorageCleanupTrigger) {
+        self.update(|r| {
+            r.trigger = trigger;
+            r.counts.kept = 0;
+        });
+    }
+
+    fn checked(&self, outcome: &StorageCleanupOutcome) {
+        self.update(|r| {
+            r.checked = r.checked.saturating_add(1);
+            match outcome {
+                StorageCleanupOutcome::Removed => r.counts.removed += 1,
+                StorageCleanupOutcome::Kept => r.counts.kept += 1,
+                _ => r.counts.failed += 1,
+            }
+        });
+    }
+
+    /// The run's end state; after it nothing more is published. Its counts are the report's.
+    fn finished(
+        &self,
+        report: Option<&StorageCleanupReport>,
+        error: Option<&str>,
+    ) -> StorageCleanupRun {
+        let mut s = self.state.lock().expect("cleanup progress");
+        s.ended = true;
+        s.run.state = StorageCleanupRunState::Finished;
+        s.run.finished_at = Some(iso(now_ms()));
+        if let Some(report) = report {
+            s.run.counts = report.counts.clone();
+        }
+        s.run.error = error.map(text);
+        s.run.clone()
+    }
+}
+
+fn first_run(id: &str, trigger: StorageCleanupTrigger, started: i64) -> StorageCleanupRun {
+    StorageCleanupRun {
+        run_id: CleanupRunId(id.to_string()),
+        state: StorageCleanupRunState::Running,
+        trigger,
+        started_at: iso(started),
+        finished_at: None,
+        checked: 0,
+        total: 0,
+        counts: StorageCleanupCounts {
+            removed: 0,
+            kept: 0,
+            failed: 0,
+        },
+        error: None,
+    }
+}
+
+/// Tests: per data dir, a one-shot pause right after a pass's gate (`reached` is notified, then the
+/// pass waits for `release`), and how many passes ran.
+#[cfg(test)]
+#[allow(clippy::type_complexity)]
+pub(crate) static AFTER_GATE: std::sync::LazyLock<
+    std::sync::Mutex<HashMap<PathBuf, (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+> = std::sync::LazyLock::new(Default::default);
+#[cfg(test)]
+pub(crate) static PASSES: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, usize>>> =
+    std::sync::LazyLock::new(Default::default);
+/// Tests: every run's end state, per data dir.
+#[cfg(test)]
+pub(crate) static FINISHED: std::sync::LazyLock<
+    std::sync::Mutex<HashMap<PathBuf, Vec<StorageCleanupRun>>>,
+> = std::sync::LazyLock::new(Default::default);
 
 /// How a preview response landed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -360,6 +494,8 @@ pub(crate) async fn last_used_times(
 
 /// Plans every managed linked worktree in `facts` (v1 `cleanWorktrees`'s decision part) without
 /// re-scanning git: used by both [`plan`] and `inventory::host_list_worktrees`.
+/// With `progress` (a cleanup run) the candidates join the run's total and each kept decision
+/// counts as checked as soon as it is made.
 pub(crate) async fn plan_facts(
     host: &crate::core::Host,
     git: &Git,
@@ -367,6 +503,7 @@ pub(crate) async fn plan_facts(
     facts: &[WorktreeFacts],
     rules: &WorktreeCleanupRules,
     now: i64,
+    progress: Option<&Progress>,
 ) -> Vec<Decision> {
     let cards = host.inner.store.cards();
     let by_id: HashMap<&str, &ThreadCard> = cards.iter().map(|c| (c.id.as_str(), c)).collect();
@@ -375,6 +512,20 @@ pub(crate) async fn plan_facts(
         .iter()
         .filter(|f| !f.entry.main && f.entry.managed && !f.entry.missing)
         .collect();
+    if let Some(p) = progress {
+        p.add_total(candidates.len());
+    }
+    let mut noted = 0;
+    let note_kept = |out: &[Decision], noted: &mut usize| {
+        if let Some(p) = progress {
+            for d in &out[*noted..] {
+                if d.remove.is_none() {
+                    p.checked(&StorageCleanupOutcome::Kept);
+                }
+            }
+        }
+        *noted = out.len();
+    };
     let ownerless_paths: Vec<PathBuf> = candidates
         .iter()
         .filter(|f| {
@@ -409,6 +560,7 @@ pub(crate) async fn plan_facts(
         rules.worktree_snapshot_changes && !keep_any_local_files(&rules.worktree_keep_when);
     let mut out = Vec::new();
     for facts in candidates {
+        note_kept(&out, &mut noted);
         let holders = threads_within(&ctx.threads, &facts.entry.path);
         let owners: Vec<&ThreadCard> = holders
             .iter()
@@ -546,6 +698,7 @@ pub(crate) async fn plan_facts(
             keep: String::new(),
         });
     }
+    note_kept(&out, &mut noted);
     out
 }
 
@@ -558,12 +711,21 @@ pub async fn plan(
     rules: &WorktreeCleanupRules,
     now: i64,
 ) -> Result<Vec<Decision>, String> {
+    plan_with(host, rules, now, None).await
+}
+
+async fn plan_with(
+    host: &crate::core::Host,
+    rules: &WorktreeCleanupRules,
+    now: i64,
+    progress: Option<&Progress>,
+) -> Result<Vec<Decision>, String> {
     let git = Git::default();
     let ctx = host_context(host).map_err(|e| e.to_string())?;
     let facts = scan_with(&git, &ctx, None, false)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(plan_facts(host, &git, &ctx, &facts, rules, now).await)
+    Ok(plan_facts(host, &git, &ctx, &facts, rules, now, progress).await)
 }
 
 /// The first-run preview's state (v1 WorktreeCleanupPreviewState), kept in
@@ -656,38 +818,50 @@ fn gate(
 }
 
 /// v1 `respondPreview`: "seen" starts the one-day wait, "confirm" allows removal now. A response
-/// for another preview id is ignored (the planned set changed since). Holds the host's cleanup
-/// lock (`run_lock`) while it reads and writes the preview file; call it on a blocking thread.
+/// for another preview id is ignored (the planned set changed since). Holds the preview file's
+/// lock while it reads and writes the file (never the pass lock, so a running pass does not delay
+/// the answer) and bumps `generation` when it changed the preview; returns the generation after
+/// the response. Call it on a blocking thread.
 pub fn respond(
     data_dir: &Path,
-    run_lock: &tokio::sync::Mutex<()>,
+    preview_lock: &std::sync::Mutex<()>,
+    generation: &AtomicU64,
     preview_id: &str,
     response: &CleanupPreviewResponse,
-) -> Result<Answer, String> {
-    let _run = run_lock.blocking_lock();
+) -> Result<(Answer, u64), String> {
+    let _preview = preview_lock
+        .lock()
+        .map_err(|_| "cleanup preview lock".to_string())?;
+    let current = generation.load(Ordering::SeqCst);
     let Some(mut state) = read_preview(data_dir) else {
-        return Ok(Answer::Stale);
+        return Ok((Answer::Stale, current));
     };
     if state.id != preview_id {
-        return Ok(Answer::Stale);
+        return Ok((Answer::Stale, current));
     }
     match response {
         CleanupPreviewResponse::Seen => {
             if state.seen_at.is_some() {
-                return Ok(Answer::Repeat);
+                return Ok((Answer::Repeat, current));
             }
             state.seen_at = Some(now_ms());
         }
         CleanupPreviewResponse::Confirm => {
             if state.confirmed {
-                return Ok(Answer::Repeat);
+                return Ok((Answer::Repeat, current));
             }
             state.confirmed = true;
         }
     }
     write_preview(data_dir, &state)?;
-    Ok(Answer::Changed)
+    Ok((
+        Answer::Changed,
+        generation.fetch_add(1, Ordering::SeqCst) + 1,
+    ))
 }
+
+/// What a cleanup command answers: the latest finished report and the run it started or joined.
+pub type CommandAnswer = (Option<StorageCleanupReport>, Option<StorageCleanupRun>);
 
 /// The `respond_worktree_cleanup_preview` command (v1 StorageCleanup.respondPreview,
 /// storageCleanup.ts:1078-1096 @916b5ccc1b2). While the preview setting is off a response changes
@@ -695,12 +869,16 @@ pub fn respond(
 /// "confirm" runs now (a repeated one too: the person asked for the run). A first "seen" runs a
 /// sweep that republishes the preview with its new start time (it removes nothing unless the
 /// preview already allows it, as v1's requestSweep); a repeated "seen" changes nothing and runs
-/// nothing (lane E P3: no extra scans). The answer is the latest report.
+/// nothing (lane E P3: no extra scans). A run already going is joined; a response that changed
+/// the preview asks it for one more pass (lane WC). With `background` the answer comes as soon
+/// as the run is accepted (the latest finished report and the run); without it, after that run
+/// with its report (a seen's failed sweep answers the latest report, as before).
 pub async fn respond_and_publish(
     host: &crate::core::Host,
     preview_id: String,
     response: CleanupPreviewResponse,
-) -> Result<Option<StorageCleanupReport>, String> {
+    background: bool,
+) -> Result<CommandAnswer, String> {
     let latest = || host.inner.storage_cleanup.latest().map(|r| (*r).clone());
     if !host
         .inner
@@ -709,31 +887,76 @@ pub async fn respond_and_publish(
         .storage_cleanup
         .worktree_cleanup_preview
     {
-        return Ok(latest());
+        return Ok((latest(), None));
     }
     let confirm = matches!(response, CleanupPreviewResponse::Confirm);
     let data_dir = host.inner.opts.data_dir.clone();
-    let lock = host.inner.storage_cleanup.run_lock();
-    let answer =
-        tokio::task::spawn_blocking(move || respond(&data_dir, &lock, &preview_id, &response))
-            .await
-            .map_err(|e| e.to_string())??;
+    let lock = host.inner.storage_cleanup.preview_lock();
+    let generation = host.inner.storage_cleanup.preview_generation();
+    let (answer, generation) = tokio::task::spawn_blocking(move || {
+        respond(&data_dir, &lock, &generation, &preview_id, &response)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     if answer == Answer::Stale || (answer == Answer::Repeat && !confirm) {
-        return Ok(latest());
+        return Ok((latest(), None));
     }
-    if confirm {
-        return Box::pin(run(host, StorageCleanupTrigger::Manual))
-            .await
-            .map(Some);
+    let follow_up = (answer == Answer::Changed).then_some(FollowUp {
+        generation,
+        manual: confirm,
+        force: false,
+    });
+    let trigger = if confirm {
+        StorageCleanupTrigger::Manual
+    } else {
+        StorageCleanupTrigger::Automatic
+    };
+    let Some((run, done)) = accept(host, trigger, WhenActive::Join(follow_up)) else {
+        return Ok((latest(), None));
+    };
+    if background {
+        return Ok((latest(), Some(run)));
     }
-    // "seen" is saved; a failed republish only leaves the older report showing.
-    match Box::pin(run(host, StorageCleanupTrigger::Automatic)).await {
-        Ok(report) => Ok(Some(report)),
-        Err(e) => {
+    match wait_for(done).await {
+        Ok(report) => Ok((Some((*report).clone()), finished_run(host, &run))),
+        // "seen" is saved; a failed republish only leaves the older report showing.
+        Err(e) if !confirm => {
             tracing::warn!(error = %e, "cleanup sweep after a seen preview failed");
-            Ok(latest())
+            Ok((latest(), finished_run(host, &run)))
         }
+        Err(e) => Err(e),
     }
+}
+
+/// The `run_storage_cleanup` command (v1 runNow): starts a run or joins the active one. With
+/// `background` it answers at once (the latest finished report and the run); without it, after
+/// that run with its report or its error (the meaning older clients rely on).
+pub async fn run_command(
+    host: &crate::core::Host,
+    background: bool,
+) -> Result<CommandAnswer, String> {
+    let latest = || host.inner.storage_cleanup.latest().map(|r| (*r).clone());
+    let Some((run, done)) = accept(host, StorageCleanupTrigger::Manual, WhenActive::Join(None))
+    else {
+        return Ok((latest(), None));
+    };
+    if background {
+        return Ok((latest(), Some(run)));
+    }
+    let report = wait_for(done).await?;
+    Ok((Some((*report).clone()), finished_run(host, &run)))
+}
+
+/// The run's latest published state when it is still the latest run, else what the caller had.
+fn finished_run(host: &crate::core::Host, run: &StorageCleanupRun) -> Option<StorageCleanupRun> {
+    Some(
+        host.inner
+            .storage_cleanup
+            .latest_run()
+            .filter(|r| r.run_id == run.run_id)
+            .map(|r| (*r).clone())
+            .unwrap_or_else(|| run.clone()),
+    )
 }
 
 /// Retained trash older than 7 days goes (never younger than 1 hour).
@@ -821,7 +1044,11 @@ pub(crate) fn start_schedule(host: &crate::core::Host) {
             interval
         });
         loop {
-            tokio::select! {
+            // An interval tick while a run is active is skipped (PRD G2: never a queued second
+            // run); a sweep request (a thread was deleted or archived) asks the active run for one
+            // more pass (GOAT 1 capacity-1 requestSweep). The loop never waits for a run, so no
+            // tick or wake piles up behind one.
+            let requested = tokio::select! {
                 _ = async {
                     match tick.as_mut() {
                         Some(interval) => {
@@ -829,9 +1056,9 @@ pub(crate) fn start_schedule(host: &crate::core::Host) {
                         }
                         None => std::future::pending::<()>().await,
                     }
-                } => {}
-                _ = wake.notified() => {}
-            }
+                } => false,
+                _ = wake.notified() => true,
+            };
             let Some(inner) = weak.upgrade() else {
                 return;
             };
@@ -842,8 +1069,16 @@ pub(crate) fn start_schedule(host: &crate::core::Host) {
             let settings = host.inner.settings.get();
             let active = rules(&settings).is_some()
                 || settings.storage_cleanup.worktree_snapshot_days.is_some();
-            if active && let Err(e) = run(&host, StorageCleanupTrigger::Automatic).await {
-                tracing::warn!(error = %e, "scheduled storage cleanup sweep failed");
+            if active {
+                let when_active = if requested {
+                    WhenActive::Join(Some(FollowUp {
+                        force: true,
+                        ..FollowUp::default()
+                    }))
+                } else {
+                    WhenActive::Skip
+                };
+                let _ = accept(&host, StorageCleanupTrigger::Automatic, when_active);
             }
             drop(host);
         }
@@ -851,12 +1086,283 @@ pub(crate) fn start_schedule(host: &crate::core::Host) {
     host.track(&task);
 }
 
-/// One cleanup run: plan, then (when the preview allows) remove each planned worktree with the
-/// snapshot + rename-to-trash core, and publish the report.
+/// Starts a run in the background, or joins (or skips, per `when_active`) the active one: the
+/// run's state now and a receiver for how it ends. `None` when skipped.
+pub(crate) fn accept(
+    host: &crate::core::Host,
+    trigger: StorageCleanupTrigger,
+    when_active: WhenActive,
+) -> Option<(
+    StorageCleanupRun,
+    tokio::sync::watch::Receiver<Option<RunOutcome>>,
+)> {
+    let started = now_ms();
+    let mut first = None;
+    let begun = host.inner.storage_cleanup.begin(when_active, |id| {
+        let run = first_run(id, trigger.clone(), started);
+        first = Some(run.clone());
+        run
+    });
+    match begun {
+        Begin::Skipped => None,
+        Begin::Joined { id, done } => {
+            let run = host
+                .inner
+                .storage_cleanup
+                .latest_run()
+                .filter(|r| r.run_id.0 == id)
+                .map(|r| (*r).clone())
+                .unwrap_or_else(|| first_run(&id, trigger, started));
+            Some((run, done))
+        }
+        Begin::Started { id, done, done_tx } => {
+            let run = first.unwrap_or_else(|| first_run(&id, trigger.clone(), started));
+            let progress = Arc::new(Progress::new(host.clone(), run.clone()));
+            let task = tokio::spawn(Box::pin(drive(
+                host.clone(),
+                id,
+                trigger,
+                started,
+                progress,
+                done_tx,
+            )));
+            host.track(&task);
+            Some((run, done))
+        }
+    }
+}
+
+/// How the run behind `done` ended; an error when it stopped without an outcome.
+async fn wait_for(mut done: tokio::sync::watch::Receiver<Option<RunOutcome>>) -> RunOutcome {
+    loop {
+        if let Some(outcome) = done.borrow_and_update().clone() {
+            return outcome;
+        }
+        if done.changed().await.is_err() {
+            return done.borrow().clone().unwrap_or_else(|| Err(STOPPED.into()));
+        }
+    }
+}
+
+/// One cleanup run, started or joined, waited for: its report (tests, internal callers).
 pub async fn run(
     host: &crate::core::Host,
     trigger: StorageCleanupTrigger,
 ) -> Result<StorageCleanupReport, String> {
+    let Some((_, done)) = accept(host, trigger, WhenActive::Join(None)) else {
+        return Err("no cleanup run".into());
+    };
+    wait_for(done).await.map(|r| (*r).clone())
+}
+
+/// Clears the flight and ends the run's state if its task stops without finishing (aborted at
+/// host shutdown, or a panic); dropping `done` with it tells every waiter.
+struct FlightGuard {
+    host: crate::core::Host,
+    id: String,
+    progress: Arc<Progress>,
+    armed: bool,
+}
+
+impl Drop for FlightGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let progress = self.progress.clone();
+        self.host.inner.storage_cleanup.abandon(&self.id, |s| {
+            s.publish_run(progress.finished(None, Some(STOPPED)))
+        });
+    }
+}
+
+/// Aborts the progress ticker when the run ends (or its task is dropped).
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// The run task: passes until no follow-up is pending, then one merged report and the end state,
+/// published together under the flight lock.
+async fn drive(
+    host: crate::core::Host,
+    id: String,
+    mut trigger: StorageCleanupTrigger,
+    started: i64,
+    progress: Arc<Progress>,
+    done_tx: tokio::sync::watch::Sender<Option<RunOutcome>>,
+) {
+    let mut guard = FlightGuard {
+        host: host.clone(),
+        id: id.clone(),
+        progress: progress.clone(),
+        armed: true,
+    };
+    let ticker = {
+        let progress = Arc::downgrade(&progress);
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(PROGRESS_EVERY);
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                every.tick().await;
+                let Some(progress) = progress.upgrade() else {
+                    return;
+                };
+                progress.flush(false);
+            }
+        })
+    };
+    let _ticker = AbortOnDrop(ticker.abort_handle());
+    let mut merged: Option<Pass> = None;
+    let mut outcome: Option<RunOutcome> = None;
+    loop {
+        progress.new_pass(trigger.clone());
+        let (result, generation) = Box::pin(run_pass(&host, trigger.clone(), &progress)).await;
+        let failed = match result {
+            Ok(pass) => {
+                merged = Some(match merged.take() {
+                    Some(earlier) => earlier.then(pass),
+                    None => pass,
+                });
+                None
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "storage cleanup pass failed");
+                Some(e)
+            }
+        };
+        let next = host
+            .inner
+            .storage_cleanup
+            .next_pass_or_finish(&id, generation, |storage| {
+                let report = merged.as_ref().map(|m| m.report(started));
+                if let Some(report) = &report {
+                    storage.publish(report.clone());
+                }
+                let end = progress.finished(report.as_ref(), failed.as_deref());
+                #[cfg(test)]
+                FINISHED
+                    .lock()
+                    .unwrap()
+                    .entry(host.inner.opts.data_dir.clone())
+                    .or_default()
+                    .push(end.clone());
+                storage.publish_run(end);
+                outcome = Some(match (failed.clone(), report) {
+                    (Some(e), _) => Err(e),
+                    (None, Some(report)) => Ok(Arc::new(report)),
+                    (None, None) => Err(STOPPED.into()),
+                });
+            });
+        match next {
+            Some(follow_up) => {
+                if follow_up.manual {
+                    trigger = StorageCleanupTrigger::Manual;
+                }
+            }
+            None => break,
+        }
+    }
+    guard.armed = outcome.is_none();
+    drop(guard);
+    done_tx.send_replace(Some(outcome.unwrap_or_else(|| Err(STOPPED.into()))));
+}
+
+/// One pass's result before the run's report is made: every entry (not yet cut to
+/// [MAX_ENTRIES]) and the preview it showed.
+struct Pass {
+    trigger: StorageCleanupTrigger,
+    entries: Vec<StorageCleanupReportEntry>,
+    preview: Option<WorktreeCleanupPreview>,
+}
+
+impl Pass {
+    /// This pass after `self`, an earlier pass of the same run: the later pass decides every
+    /// worktree it saw again (one entry per path, the later one wins); removals and failures of the
+    /// earlier pass for worktrees it did not see again stay (a removed worktree is gone).
+    fn then(self, later: Pass) -> Pass {
+        let key = |e: &StorageCleanupReportEntry| e.path.as_ref().map(|p| p.0.clone());
+        let seen: std::collections::HashSet<Option<String>> =
+            later.entries.iter().map(key).collect();
+        let mut entries: Vec<StorageCleanupReportEntry> = self
+            .entries
+            .into_iter()
+            .filter(|e| e.outcome != StorageCleanupOutcome::Kept && !seen.contains(&key(e)))
+            .collect();
+        entries.extend(later.entries);
+        Pass {
+            trigger: later.trigger,
+            entries,
+            preview: later.preview,
+        }
+    }
+
+    /// The run's report: counts from every entry, then the entries ordered and cut.
+    fn report(&self, started: i64) -> StorageCleanupReport {
+        let mut counts = StorageCleanupCounts {
+            removed: 0,
+            kept: 0,
+            failed: 0,
+        };
+        for e in &self.entries {
+            match e.outcome {
+                StorageCleanupOutcome::Removed => counts.removed += 1,
+                StorageCleanupOutcome::Kept => counts.kept += 1,
+                _ => counts.failed += 1,
+            }
+        }
+        let mut entries = self.entries.clone();
+        entries.sort_by_key(entry_priority);
+        let omitted = entries.len().saturating_sub(MAX_ENTRIES) as u64;
+        entries.truncate(MAX_ENTRIES);
+        StorageCleanupReport {
+            trigger: self.trigger.clone(),
+            started_at: iso(started),
+            finished_at: iso(now_ms()),
+            entries,
+            counts,
+            omitted_count: omitted,
+            bytes_freed: 0,
+            worktree_preview: self.preview.clone(),
+        }
+    }
+}
+
+/// One cleanup pass: plan, then (when the preview allows) remove each planned worktree with the
+/// snapshot + rename-to-trash core. Returns the pass and the preview generation it gated with.
+async fn run_pass(
+    host: &crate::core::Host,
+    trigger: StorageCleanupTrigger,
+    progress: &Progress,
+) -> (Result<Pass, String>, u64) {
+    let generation_now = || {
+        host.inner
+            .storage_cleanup
+            .preview_generation()
+            .load(Ordering::SeqCst)
+    };
+    let mut generation = generation_now();
+    #[cfg(test)]
+    {
+        *PASSES
+            .lock()
+            .unwrap()
+            .entry(host.inner.opts.data_dir.clone())
+            .or_default() += 1;
+    }
+    let result = run_pass_inner(host, trigger, progress, &mut generation).await;
+    (result, generation)
+}
+
+async fn run_pass_inner(
+    host: &crate::core::Host,
+    trigger: StorageCleanupTrigger,
+    progress: &Progress,
+    generation: &mut u64,
+) -> Result<Pass, String> {
     let lock = host.inner.storage_cleanup.run_lock();
     let _run = lock.lock().await;
     let started = now_ms();
@@ -874,30 +1380,48 @@ pub async fn run(
     let trash_for_expire = trash_root.clone();
     let _ = tokio::task::spawn_blocking(move || expire_trash(&trash_for_expire, started)).await;
     let mut entries = Vec::new();
-    let mut counts = StorageCleanupCounts {
-        removed: 0,
-        kept: 0,
-        failed: 0,
-    };
     let mut preview = None;
     if let Some(rules) = rules(&settings) {
         let snapshot_covers =
             rules.worktree_snapshot_changes && !keep_any_local_files(&rules.worktree_keep_when);
-        let decisions = plan(host, &rules, started).await?;
+        let decisions = plan_with(host, &rules, started, Some(progress)).await?;
         let planned: Vec<String> = decisions
             .iter()
             .filter(|d| d.remove.is_some())
             .map(|d| d.facts.entry.path.to_string_lossy().into_owned())
             .collect();
-        preview = if preview_setting && !planned.is_empty() {
-            let dir = data_dir.clone();
-            let p = planned.clone();
-            tokio::task::spawn_blocking(move || gate(&dir, &p, started))
-                .await
-                .map_err(|e| e.to_string())??
-        } else {
-            None
-        };
+        // The gate reads and writes the preview file under the preview lock, and the generation
+        // read in the same section says which responses this pass saw (later ones ask the run for
+        // another pass).
+        let gating = preview_setting && !planned.is_empty();
+        let dir = data_dir.clone();
+        let p = planned.clone();
+        let lock = host.inner.storage_cleanup.preview_lock();
+        let counter = host.inner.storage_cleanup.preview_generation();
+        let (gated, seen) = tokio::task::spawn_blocking(move || {
+            let _preview = lock
+                .lock()
+                .map_err(|_| "cleanup preview lock".to_string())?;
+            let seen = counter.load(Ordering::SeqCst);
+            let gated = if gating {
+                gate(&dir, &p, started)?
+            } else {
+                None
+            };
+            Ok::<_, String>((gated, seen))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        *generation = seen;
+        preview = gated;
+        #[cfg(test)]
+        {
+            let hook = AFTER_GATE.lock().unwrap().remove(&data_dir);
+            if let Some((reached, release)) = hook {
+                reached.notify_one();
+                release.notified().await;
+            }
+        }
         for d in decisions {
             let entry =
                 |outcome: StorageCleanupOutcome, reason: String| StorageCleanupReportEntry {
@@ -918,12 +1442,11 @@ pub async fn run(
                     planned: None,
                 };
             let Some(reason) = d.remove.clone() else {
-                counts.kept += 1;
                 entries.push(entry(StorageCleanupOutcome::Kept, d.keep.clone()));
                 continue;
             };
             if preview.is_some() {
-                counts.kept += 1;
+                progress.checked(&StorageCleanupOutcome::Kept);
                 let mut e = entry(
                     StorageCleanupOutcome::Kept,
                     format!("Will be cleaned up once cleanup starts: {reason}"),
@@ -938,7 +1461,7 @@ pub async fn run(
                     .into_iter()
                     .find(|r| super::managed_record::matches_path(r, &path)),
                 Err(_) => {
-                    counts.kept += 1;
+                    progress.checked(&StorageCleanupOutcome::Kept);
                     entries.push(entry(
                         StorageCleanupOutcome::Kept,
                         "cannot read managed worktree ownership".into(),
@@ -1063,13 +1586,11 @@ pub async fn run(
                     {
                         tracing::warn!(%error, "could not retire managed worktree ownership");
                     }
-                    counts.removed += 1;
                     let mut e = entry(StorageCleanupOutcome::Removed, reason);
                     e.snapshot_ref = Some(text(snapshot_ref));
                     entries.push(e);
                 }
                 RemovalOutcome::Kept { reason } => {
-                    counts.kept += 1;
                     entries.push(entry(StorageCleanupOutcome::Kept, reason));
                 }
                 RemovalOutcome::Retained {
@@ -1078,7 +1599,6 @@ pub async fn run(
                     reason,
                     ..
                 } => {
-                    counts.failed += 1;
                     let mut e = entry(
                         StorageCleanupOutcome::Failed,
                         format!("{reason}; it is at {}", recoverable_path.display()),
@@ -1087,27 +1607,19 @@ pub async fn run(
                     entries.push(e);
                 }
                 RemovalOutcome::Unknown { reason, .. } => {
-                    counts.failed += 1;
                     entries.push(entry(StorageCleanupOutcome::Failed, reason));
                 }
             }
+            if let Some(last) = entries.last() {
+                progress.checked(&last.outcome);
+            }
         }
     }
-    entries.sort_by_key(entry_priority);
-    let omitted = entries.len().saturating_sub(MAX_ENTRIES) as u64;
-    entries.truncate(MAX_ENTRIES);
-    let report = StorageCleanupReport {
+    Ok(Pass {
         trigger,
-        started_at: iso(started),
-        finished_at: iso(now_ms()),
         entries,
-        counts,
-        omitted_count: omitted,
-        bytes_freed: 0,
-        worktree_preview: preview,
-    };
-    host.inner.storage_cleanup.publish(report.clone());
-    Ok(report)
+        preview,
+    })
 }
 
 #[cfg(test)]

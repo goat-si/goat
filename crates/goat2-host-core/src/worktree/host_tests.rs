@@ -2676,6 +2676,14 @@ mod removal_tests {
 
     /// A Host with the fixture's repository as its one project and no threads.
     async fn project_host(f: &Fixture) -> crate::core::Host {
+        project_host_with(f, |_| {}).await
+    }
+
+    /// [project_host] with its options changed first.
+    async fn project_host_with(
+        f: &Fixture,
+        tweak: impl FnOnce(&mut crate::core::HostOptions),
+    ) -> crate::core::Host {
         use goat2_contracts::{ProjectId, ProjectText};
 
         use crate::core::{Host, HostOptions};
@@ -2697,12 +2705,13 @@ mod removal_tests {
             .unwrap();
         drop(projects);
         let (store, _) = LaneAStore::open(&f.data).unwrap();
-        let opts = HostOptions::new(
+        let mut opts = HostOptions::new(
             f.data.clone(),
             1,
             "token".into(),
             f.root.display().to_string(),
         );
+        tweak(&mut opts);
         let host = Host::open(
             opts,
             Arc::new(store),
@@ -2715,6 +2724,314 @@ mod removal_tests {
     }
 
     // ---- A thread's start restores its missing worktree (goat2_resend_missing_worktree_mcp S1) ----
+
+    // ---- Lane WC: cleanup answers at once, one run at a time, with progress ----
+
+    /// Sets `path` and everything under it to an mtime far in the past.
+    fn age_tree(path: &Path) {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_735_689_600);
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        if meta.file_type().is_symlink() {
+            return;
+        }
+        if meta.is_dir() {
+            for entry in std::fs::read_dir(path).unwrap() {
+                age_tree(&entry.unwrap().path());
+            }
+        }
+        std::fs::File::open(path)
+            .and_then(|f| f.set_modified(at))
+            .unwrap_or_else(|e| panic!("set mtime of {}: {e}", path.display()));
+    }
+
+    /// A worktree no thread used for a long time: the folder and its Git admin files are old.
+    fn age_worktree(wt: &Path) {
+        let text = std::fs::read_to_string(wt.join(".git")).unwrap();
+        let admin = wt.join(text.trim().strip_prefix("gitdir:").unwrap().trim());
+        age_tree(&admin);
+        age_tree(wt);
+    }
+
+    /// Worktree cleanup on with "no thread uses it" as its one rule, preview as given.
+    fn cleanup_rules(host: &crate::core::Host, preview: bool) {
+        use goat2_contracts::storage_cleanup::{WorktreeCleanup, WorktreeCleanupRules};
+        let _ = host.inner.settings.update(|s| {
+            let mut rules = WorktreeCleanupRules::from(&s.storage_cleanup);
+            rules.worktree_on_delete = true;
+            s.worktree_cleanup = Some(WorktreeCleanup::Custom { rules });
+            s.storage_cleanup.worktree_cleanup_preview = preview;
+        });
+        let settings = host.inner.settings.get();
+        assert!(
+            crate::worktree::cleanup_run::rules(&settings).is_some_and(|r| r.worktree_on_delete)
+        );
+        assert_eq!(settings.storage_cleanup.worktree_cleanup_preview, preview);
+    }
+
+    async fn cleanup_command(
+        host: &crate::core::Host,
+        frame: serde_json::Value,
+    ) -> goat2_contracts::CommandValue {
+        use crate::api::WsHost;
+        host.command(serde_json::from_value(frame).unwrap())
+            .await
+            .expect("cleanup command")
+    }
+
+    fn confirm(key: &str, preview_id: &str, background: bool) -> serde_json::Value {
+        let mut frame = serde_json::json!({"type": "respond_worktree_cleanup_preview", "reqId": key,
+            "clientRequestId": key, "previewId": preview_id, "response": "confirm"});
+        if background {
+            frame["background"] = true.into();
+        }
+        frame
+    }
+
+    fn passes(f: &Fixture) -> usize {
+        crate::worktree::cleanup_run::PASSES
+            .lock()
+            .unwrap()
+            .get(&f.data)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Two old worktrees no thread uses, cleanup with preview on, and the first run's preview.
+    async fn previewed(
+        name: &str,
+    ) -> (
+        Fixture,
+        [PathBuf; 2],
+        crate::core::Host,
+        goat2_contracts::storage_cleanup::StorageCleanupReport,
+    ) {
+        let f = fixture().await;
+        let a = worktree(&f, &format!("r/{name}-a")).await;
+        let b = worktree(&f, &format!("r/{name}-b")).await;
+        age_worktree(&a);
+        age_worktree(&b);
+        let host = project_host(&f).await;
+        cleanup_rules(&host, true);
+        let first = cleanup_command(
+            &host,
+            serde_json::json!({"type": "run_storage_cleanup", "reqId": "wc-first", "clientRequestId": "wc-first"}),
+        )
+        .await
+        .storage_cleanup_report
+        .expect("the first run's report");
+        let preview = first.worktree_preview.clone().expect("a first-run preview");
+        assert_eq!(preview.planned_count, 2, "{first:?}");
+        assert!(a.exists() && b.exists());
+        (f, [a, b], host, first)
+    }
+
+    // PRD A3 on the old wire (no `background`): five confirms while a pass runs make one run and
+    // all five answer with its report. At the base each repeated confirm ran a whole run of its own
+    // after the one before, so four answers had other reports (nothing left to remove).
+    #[tokio::test]
+    async fn five_confirms_while_a_pass_runs_join_one_run() {
+        let (_f, [a, b], host, first) = previewed("wc-join").await;
+        let preview = first.worktree_preview.unwrap();
+        let held = host.inner.storage_cleanup.run_lock().lock_owned().await;
+        let mut answers = Vec::new();
+        for i in 0..5 {
+            let host = host.clone();
+            let frame = confirm(&format!("wc-join-{i}"), &preview.id.0, false);
+            answers.push(tokio::spawn(
+                async move { cleanup_command(&host, frame).await },
+            ));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        drop(held);
+        let mut reports = Vec::new();
+        for answer in answers {
+            reports.push(
+                answer
+                    .await
+                    .unwrap()
+                    .storage_cleanup_report
+                    .expect("the run's report"),
+            );
+        }
+        for r in &reports {
+            assert_eq!(r.counts.removed, 2, "{reports:#?}");
+            assert_eq!(r.started_at, reports[0].started_at, "{reports:#?}");
+        }
+        assert!(!a.exists() && !b.exists());
+        host.shutdown().await;
+    }
+
+    // PRD A1/A3/A4 (R1-R3): background confirms answer while the pass waits, all with one run id
+    // and the latest finished report; progress follows to a finished state whose counts are the
+    // run's report's; confirms before the pass gated need no second pass.
+    #[tokio::test]
+    async fn background_confirms_answer_at_once_and_progress_ends_with_the_report() {
+        use goat2_contracts::storage_cleanup::StorageCleanupRunState;
+
+        let (f, [a, b], host, first) = previewed("wc-bg").await;
+        let preview = first.worktree_preview.clone().unwrap();
+        let mut feed = host.inner.storage_cleanup.watch_run();
+        let started_before = host.inner.storage_cleanup.runs_started();
+        let held = host.inner.storage_cleanup.run_lock().lock_owned().await;
+        let mut ids = std::collections::HashSet::new();
+        for i in 0..5 {
+            let asked = std::time::Instant::now();
+            let value = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                cleanup_command(&host, confirm(&format!("wc-bg-{i}"), &preview.id.0, true)),
+            )
+            .await
+            .expect("answered while the pass waits");
+            let answered = asked.elapsed();
+            assert!(
+                answered < std::time::Duration::from_secs(1),
+                "answer {i} took {answered:?}"
+            );
+            let run = value.storage_cleanup_run.expect("the accepted run");
+            assert_eq!(run.state, StorageCleanupRunState::Running, "{run:?}");
+            ids.insert(run.run_id.0.clone());
+            assert_eq!(
+                value.storage_cleanup_report.map(|r| r.started_at),
+                Some(first.started_at.clone()),
+                "the latest finished report"
+            );
+        }
+        assert_eq!(ids.len(), 1, "{ids:?}");
+        let id = ids.into_iter().next().unwrap();
+        assert_eq!(
+            host.inner.storage_cleanup.runs_started(),
+            started_before + 1
+        );
+        drop(held);
+        let mut states = Vec::new();
+        loop {
+            let latest = feed.borrow_and_update().clone();
+            if let Some(run) = latest.filter(|r| r.run_id.0 == id) {
+                if states.last() != Some(&*run) {
+                    states.push((*run).clone());
+                }
+                if run.state == StorageCleanupRunState::Finished {
+                    break;
+                }
+            }
+            tokio::time::timeout(std::time::Duration::from_secs(60), feed.changed())
+                .await
+                .expect("the run ends")
+                .unwrap();
+        }
+        let end = states.last().unwrap();
+        let report = host.inner.storage_cleanup.latest().unwrap();
+        assert_eq!(report.counts.removed, 2, "{report:?}");
+        assert!(report.worktree_preview.is_none(), "{report:?}");
+        assert_eq!(end.counts, report.counts, "{states:#?}");
+        assert!(end.error.is_none() && end.finished_at.is_some(), "{end:?}");
+        assert_eq!((end.checked, end.total), (2, 2), "{states:#?}");
+        assert!(
+            states.iter().all(|s| s.checked <= s.total || s.total == 0),
+            "{states:#?}"
+        );
+        assert!(
+            states.windows(2).all(|w| w[0].checked <= w[1].checked),
+            "{states:#?}"
+        );
+        assert!(!a.exists() && !b.exists());
+        assert_eq!(passes(&f), 2, "the preview run and one pass");
+        assert!(host.inner.storage_cleanup.active_run().is_none());
+        host.shutdown().await;
+    }
+
+    // R2 + plan review: a confirm that lands after a pass read the (unconfirmed) preview joins that
+    // run and gets one more pass, which removes; nothing is lost and no second run starts.
+    #[tokio::test]
+    async fn a_confirm_after_the_gate_gets_one_more_pass_of_the_same_run() {
+        use crate::worktree::cleanup_run::{AFTER_GATE, run};
+        use goat2_contracts::storage_cleanup::StorageCleanupTrigger;
+
+        let (f, [a, b], host, first) = previewed("wc-late").await;
+        let preview = first.worktree_preview.unwrap();
+        let reached = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        AFTER_GATE
+            .lock()
+            .unwrap()
+            .insert(f.data.clone(), (reached.clone(), release.clone()));
+        let auto = {
+            let host = host.clone();
+            tokio::spawn(async move { run(&host, StorageCleanupTrigger::Automatic).await })
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(60), reached.notified())
+            .await
+            .expect("the automatic pass gated");
+        let active = host.inner.storage_cleanup.active_run().expect("a run");
+        let value = cleanup_command(&host, confirm("wc-late", &preview.id.0, true)).await;
+        assert_eq!(value.storage_cleanup_run.unwrap().run_id.0, active);
+        assert!(host.inner.storage_cleanup.follow_up_pending());
+        release.notify_one();
+        let report = auto.await.unwrap().expect("the run's report");
+        assert_eq!(report.counts.removed, 2, "{report:?}");
+        assert!(report.worktree_preview.is_none(), "{report:?}");
+        assert_eq!(report.trigger, StorageCleanupTrigger::Manual, "{report:?}");
+        assert!(!a.exists() && !b.exists());
+        assert_eq!(
+            passes(&f),
+            3,
+            "the preview run, the gated pass and its follow-up"
+        );
+        host.shutdown().await;
+    }
+
+    // G2/R2: a scheduled tick while a run is active starts nothing; a sweep request (a thread was
+    // deleted) asks the active run for one more pass instead of queueing another run.
+    #[tokio::test]
+    async fn a_tick_during_a_run_is_skipped_and_a_sweep_request_adds_one_pass() {
+        use goat2_contracts::storage_cleanup::StorageCleanupRunState;
+
+        let f = fixture().await;
+        // A fresh worktree: kept by every pass, so the run's total counts its passes.
+        let _fresh = worktree(&f, "r/wc-tick").await;
+        let host = project_host_with(&f, |o| {
+            o.storage_cleanup_sweep = Some(std::time::Duration::from_millis(40));
+        })
+        .await;
+        let held = host.inner.storage_cleanup.run_lock().lock_owned().await;
+        cleanup_rules(&host, false);
+        eventually_true("a scheduled run started", || {
+            host.inner.storage_cleanup.active_run().is_some()
+        })
+        .await;
+        let id = host.inner.storage_cleanup.active_run().unwrap();
+        let started = host.inner.storage_cleanup.runs_started();
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        assert_eq!(
+            host.inner.storage_cleanup.runs_started(),
+            started,
+            "ticks start nothing"
+        );
+        assert!(!host.inner.storage_cleanup.follow_up_pending());
+        host.inner.storage_cleanup.request_sweep();
+        eventually_true("the sweep request reached the run", || {
+            host.inner.storage_cleanup.follow_up_pending()
+        })
+        .await;
+        drop(held);
+        let ended = || {
+            crate::worktree::cleanup_run::FINISHED
+                .lock()
+                .unwrap()
+                .get(&f.data)
+                .and_then(|runs| runs.iter().find(|r| r.run_id.0 == id).cloned())
+        };
+        eventually_true("the run ended", || ended().is_some()).await;
+        let end = ended().unwrap();
+        assert_eq!(end.state, StorageCleanupRunState::Finished, "{end:?}");
+        assert_eq!(
+            (end.checked, end.total),
+            (2, 2),
+            "two passes over one worktree: {end:?}"
+        );
+        assert_eq!(end.counts.kept, 1, "{end:?}");
+        host.shutdown().await;
+    }
 
     async fn eventually_true(what: &str, f: impl Fn() -> bool) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
