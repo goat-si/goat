@@ -11,7 +11,6 @@
   "settings.nav.noMatches": "Подходящих настроек нет.",
   "settings.nav.resultsAria": "Результаты поиска по настройкам",
   "settings.nav.searchPlaceholder": "Поиск по настройкам",
-  "settings.planned.description": "Эта часть настроек появится в одном из следующих релизов GOAT 2.",
   "settings.securitySystem.osPermissionsTitle": "Системные разрешения",
   "settings.securitySystem.osPermissionsUnavailable": "Проверка системных разрешений доступна в настольном приложении.",
   "settings.subpage.backTo": "Назад к {page}",

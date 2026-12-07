@@ -1229,6 +1229,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         soft_delete_receipts: None,
         remote_settings: false,
         remote_provider_setup: false,
+        remote_provider_flows: false,
         keybindings: false,
         storage_measure: false,
         keep_awake_while_agents_work: false,

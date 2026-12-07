@@ -585,7 +585,10 @@ pub fn antigravity_environment(
     set.push(("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "true".to_owned()));
     set.push(("BROWSER".to_owned(), profile.browser_command.clone()));
     set.push(("PYTHONUNBUFFERED".to_owned(), "1".to_owned()));
-    set.push(("ELECTRON_RUN_AS_NODE".to_owned(), "1".to_owned()));
+    // v1 also set ELECTRON_RUN_AS_NODE=1 here, for a `BROWSER` helper on GOAT 1's own Electron
+    // binary. GOAT 2's helper is the real `node` and `agy` is native, so nothing needs it, and
+    // every shell `agy` opens would inherit it: `code`, Cursor or Slack started there run as Node
+    // and exit. It stays in REMOVED_ENVIRONMENT_KEYS so an inherited one is dropped too.
     let temp = runtime_temp_directory
         .unwrap_or(&profile.temp_directory)
         .display()
@@ -840,6 +843,8 @@ mod tests {
         assert_eq!(set["TMPDIR"], "/t");
         assert_eq!(set["AGY_CLI_DISABLE_AUTO_UPDATE"], "true");
         assert!(!set.contains_key("SSH_CONNECTION"));
+        assert!(!set.contains_key("ELECTRON_RUN_AS_NODE"));
+        assert!(env.remove.contains(&"ELECTRON_RUN_AS_NODE".to_owned()));
         assert_eq!(
             spawn_args(None, &profile),
             [

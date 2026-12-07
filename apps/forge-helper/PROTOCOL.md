@@ -84,7 +84,10 @@ GitHub detail may include `closingIssues`: a bounded list (at most ten) and its 
 | `pr.run_action`, `pr.update`, `pr.comment`, `pr.update_comment` | PR identity, credential and the v1 input fields; `cancel-workflow-run` also requires `headSha` and positive `runId` | `{}` or `{summary}` for an action; an indeterminate cancellation returns `result_unknown` |
 | `pr.submit_review`, `pr.reply_thread`, `pr.set_thread_resolution`, `pr.set_reaction`, `pr.set_file_viewed` | PR identity, credential and the v1 input fields | `{}`; viewed writes accept `{path, viewed}` and require that the path occurs in the bounded PR file read |
 | `pr.reviewer_candidates`, `pr.label_candidates` | PR identity, credential and optional reviewer query | candidate list |
+| `pr.base_candidates` | GitHub PR identity and credential | `{candidates: string[], truncated: boolean}`; at most 100 base repository branch names |
 | `pr.request_reviewers`, `pr.set_labels` | PR identity, credential and the v1 input fields | `{}` |
+| `pr.assignee_candidates` | PR identity, credential, optional `query` | `{candidates: [{id, login, name, avatarUrl, isAssigned}], truncated}` |
+| `pr.set_assignees` | PR identity, credential, `{assignees: string[], assigned: boolean}` | `{}` |
 | `pr.search` | `{cwd, host, scopeId, relation, state, repositories?, organizations?, query?, limit, cursor?, credential?, pauses?}` | `{scopeId, host, query, items, truncated, unresolved?, nextCursor?}`; GitHub only, cross-repository search bounded to one page (docs/design/forge-cross-repo-search.md) |
 | `pr.check_log` | `{cwd, host, repository, number, credential?, pauses?, checkUrl}` | `{log: string | null, detail: string | null}`; GitHub Actions job on the PR head only, log bounded to 4 MiB and 200 lines. Missing logs may contain bounded plain-text check output and up to 50 annotations. |
 | `pr.workflow_runs` | `{cwd, host, repository, number, credential?, pauses?, runId?}` | `{runs, jobs, truncated}`; GitHub Actions runs for the current PR head (at most 30), or jobs for an admitted run (at most 50); `truncated` says more results exist |
@@ -95,6 +98,8 @@ GitHub detail may include `closingIssues`: a bounded list (at most ten) and its 
 | `pr.checkout_info` | `{cwd, host, repository, number, credential?, pauses?}` | Checkout identity, head branch and SHA, fork repository and provider head ref; optional values are null when unknown |
 | `cancel` | `{targetId}` | `{}` |
 | `shutdown` | `{}` or omitted | `{}`, then exit |
+
+GitHub assignee candidate IDs are opaque GraphQL user node IDs; submit those IDs unchanged when assigning or removing users.
 
 GitHub comment deletion uses `pr.update_comment` with kind `delete-issue-comment` or
 `delete-review-comment`, the comment node ID, and an empty body. GitHub review dismissal uses

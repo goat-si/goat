@@ -1,8 +1,10 @@
 //! Pure-Rust physical iOS backend backed by [`goat2_phone::Goat2PhoneAdapter`].
 //!
-//! Compiled by default (`native-rust-ios` feature); selected at runtime only with
-//! `GOAT2_NATIVE_RUST_IOS=1`. It stays opt-in until the pinned `agent-iphone` can start iOS
-//! live video (v0.1.0-alpha.1 only subscribes `/stream` viewers, it never starts the pump).
+//! The runtime default on Unix hosts (see [`super::native_rust_ios_enabled`]). Production
+//! instances supervise their own `agent-iphone serve` daemon ([`super::native_daemon`]) and attach
+//! the adapter to its socket; live video is its loopback `/stream` WebSocket, live input its
+//! `/input` WebSocket ([`super::native_input`]), and the newer UDS methods live in
+//! [`super::native_backend_uds`].
 //! Zero `idevice::*` wire types appear anywhere in this module.
 
 use std::collections::{HashMap, HashSet};
@@ -16,22 +18,24 @@ use base64::Engine as _;
 use goat2_phone::{
     CommandTarget, CommandVerdict, DeviceDescriptor, DigitizerEdge, Goat2PhoneAdapter,
     Goat2PhoneConfig, LiveInputEvent, LockStateReport, PhoneCommand, PhoneDriver, PhoneError,
-    Platform, SnapshotId, SwipeMotion, SwipeRequest,
+    Platform, SidecarConfig, SnapshotId, SwipeMotion, SwipeRequest,
 };
 use serde_json::{Value, json};
 
 use super::native_backend_map::{
     CachedViewport, classify_descriptor, descriptor_to_info, edge_swipe_request,
-    elements_from_detail, foreground_from_detail, lock_known_unlocked, map_live_effect,
-    map_phone_error, map_receipt_error, orientation_from_detail, to_live_input_event,
+    elements_from_detail, lock_known_unlocked, map_live_effect, map_phone_error, map_receipt_error,
+    orientation_from_detail, to_live_input_event,
 };
+use super::native_daemon::{DaemonConfig, DaemonWsEndpoint, NativeDaemon};
+use super::native_input::DaemonInputChannels;
 use super::{
     DeviceClass, ForegroundState, InstalledAppInfo, ObserveOptions, ObserveResult, Orientation,
     PairWifiResult, PhysicalDeviceInfo, PhysicalInputCommand, PhysicalIosBackend, PhysicalIosError,
     PhysicalLiveTouchEvent, ScreenDiff, ScreenGeometry, SidecarWsEndpoint, SpringBoardIconState,
     WaitAuthOptions, WaitAuthResult, WaitStableOptions, WaitStableResult,
     normalize_physical_button_name, normalize_physical_input_command, transform_hid_point,
-    validate_bundle_id, validate_lan_wifi_host, validate_udid,
+    validate_bundle_id,
 };
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -58,8 +62,18 @@ struct NativeState {
     viewports: HashMap<String, CachedViewport>,
     last_snapshots: HashMap<String, SnapshotId>,
     keep_awake: HashSet<String>,
+    fingerprints: HashMap<String, super::native_backend_uds::ScreenFingerprint>,
     #[cfg(test)]
     test_observe_capture: Option<TestCaptureHook>,
+}
+
+/// Where the agent-iphone daemon's loopback WebSocket comes from.
+pub(super) enum DaemonLink {
+    /// Production: this backend's own supervised daemon.
+    Supervised(Arc<NativeDaemon>),
+    /// Tests: a fixed endpoint served by an in-process fake.
+    #[cfg(test)]
+    Fixed(DaemonWsEndpoint),
 }
 
 /// [`PhysicalIosBackend`] implementation backed by [`Goat2PhoneAdapter`].
@@ -71,6 +85,11 @@ pub struct NativeRustIosBackend {
     adapter: Arc<Goat2PhoneAdapter>,
     auto_discover: bool,
     direct_ios_driver: bool,
+    /// The adapter talks to an agent-iphone daemon over UDS (supervised or attached), so the
+    /// daemon-only methods (lock state, keep-awake, wait_auth, apps, pairing, video) are used.
+    uds: bool,
+    pub(super) link: Option<DaemonLink>,
+    pub(super) input: DaemonInputChannels,
     state: StdMutex<NativeState>,
     block_sensitive_apps: AtomicBool,
     shutting_down: AtomicBool,
@@ -84,15 +103,20 @@ impl Default for NativeRustIosBackend {
 }
 
 impl NativeRustIosBackend {
-    fn build(
+    pub(super) fn build(
         adapter: Arc<Goat2PhoneAdapter>,
         auto_discover: bool,
         direct_ios_driver: bool,
+        uds: bool,
+        link: Option<DaemonLink>,
     ) -> Self {
         Self {
             adapter,
             auto_discover,
             direct_ios_driver,
+            uds,
+            link,
+            input: DaemonInputChannels::default(),
             state: StdMutex::new(NativeState::default()),
             block_sensitive_apps: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
@@ -104,12 +128,142 @@ impl NativeRustIosBackend {
         Self::with_config(Goat2PhoneConfig::default())
     }
 
-    pub fn with_config(config: Goat2PhoneConfig) -> Self {
-        Self::build(Arc::new(Goat2PhoneAdapter::new(config)), true, true)
+    /// Production backend whose provisioning cache lives under `data_dir`
+    /// (`<data_dir>/tools/agent-iphone/...`).
+    pub fn with_data_dir(data_dir: std::path::PathBuf) -> Self {
+        let mut config = Goat2PhoneConfig::default();
+        config.sidecar.data_dir = Some(data_dir);
+        Self::with_config(config)
+    }
+
+    /// Attaches to `config.sidecar`'s socket when it names an existing daemon; otherwise
+    /// supervises a private daemon and attaches to that.
+    pub fn with_config(mut config: Goat2PhoneConfig) -> Self {
+        if config.sidecar.attach_existing_socket {
+            return Self::build(
+                Arc::new(Goat2PhoneAdapter::new(config)),
+                true,
+                true,
+                true,
+                None,
+            );
+        }
+        let daemon = Arc::new(NativeDaemon::new(DaemonConfig::from_sidecar(
+            &config.sidecar,
+        )));
+        config.sidecar = SidecarConfig {
+            socket_path: Some(daemon.socket_path().to_path_buf()),
+            attach_existing_socket: true,
+            ..config.sidecar
+        };
+        Self::build(
+            Arc::new(Goat2PhoneAdapter::new(config)),
+            true,
+            true,
+            true,
+            Some(DaemonLink::Supervised(daemon)),
+        )
     }
 
     pub fn from_adapter(adapter: Arc<Goat2PhoneAdapter>) -> Self {
-        Self::build(adapter, false, false)
+        Self::build(adapter, false, false, false, None)
+    }
+
+    /// Change against this device's previous observation, from the AX layout and foreground app
+    /// (1.0 for a first observation).
+    fn screen_diff(
+        &self,
+        dev_id: &str,
+        detail: &Value,
+        h: f64,
+        prev: Option<String>,
+    ) -> ScreenDiff {
+        let fp = super::native_backend_uds::screen_fingerprint(detail, h, 0.0);
+        let before = self
+            .lock_state()
+            .fingerprints
+            .insert(dev_id.to_owned(), fp.clone());
+        let diff_ratio = before.map_or(1.0, |b| {
+            super::native_backend_uds::fingerprint_diff(&b, &fp)
+        });
+        ScreenDiff {
+            changed: diff_ratio > 0.0,
+            diff_ratio,
+            previous_observation_id: prev,
+        }
+    }
+
+    pub(crate) fn uses_daemon_uds(&self) -> bool {
+        self.uds
+    }
+
+    /// Ready to serve a request: not shutting down, and the supervised daemon (if any) running.
+    pub(super) async fn ready(&self) -> Result<(), PhysicalIosError> {
+        self.ensure_not_shutting_down()?;
+        if let Some(DaemonLink::Supervised(daemon)) = &self.link {
+            daemon.ensure_running().await?;
+        }
+        Ok(())
+    }
+
+    /// `false` only when a supervised daemon is not running: cleanup then has nothing to undo
+    /// and must not start one.
+    async fn daemon_alive(&self) -> bool {
+        match &self.link {
+            Some(DaemonLink::Supervised(daemon)) => daemon.current().await.is_some(),
+            _ => true,
+        }
+    }
+
+    pub(super) async fn ws_endpoint(&self) -> Result<Option<DaemonWsEndpoint>, PhysicalIosError> {
+        match &self.link {
+            Some(DaemonLink::Supervised(daemon)) => {
+                self.ensure_not_shutting_down()?;
+                daemon.ensure_running().await.map(Some)
+            }
+            #[cfg(test)]
+            Some(DaemonLink::Fixed(ep)) => Ok(Some(ep.clone())),
+            None => Ok(None),
+        }
+    }
+
+    /// One live input event: the daemon's `/input` WebSocket when there is one (the daemon has
+    /// no UDS `live_input`), else the adapter (in-process drivers).
+    async fn send_live(
+        &self,
+        dev_id: &str,
+        adapter_epoch: u64,
+        event: LiveInputEvent,
+    ) -> Result<(), PhysicalIosError> {
+        if self.adapter.privacy_curtain().is_active(dev_id) {
+            return Err(PhysicalIosError::ControlDisabled);
+        }
+        match self.ws_endpoint().await? {
+            Some(ep) => map_live_effect(self.input.send(&ep, dev_id, adapter_epoch, &event).await),
+            None => map_live_effect(
+                self.adapter
+                    .send_live_input(dev_id, adapter_epoch, event)
+                    .await,
+            ),
+        }
+    }
+
+    /// Without an attached device, a supervised daemon that is not running yet stays down:
+    /// listing must not provision (download) or spawn agent-iphone on hosts with no iPhone.
+    /// An unreachable usbmuxd is an error, not "no iPhone".
+    async fn should_list_from_daemon(&self) -> Result<bool, PhysicalIosError> {
+        match &self.link {
+            Some(DaemonLink::Supervised(daemon)) if daemon.current().await.is_none() => {
+                crate::device::usbmuxd_attached_ios_devices()
+                    .await
+                    .ok_or_else(|| {
+                        PhysicalIosError::SidecarUnavailable(
+                            "usbmuxd is not reachable, so attached iPhones cannot be seen".into(),
+                        )
+                    })
+            }
+            _ => Ok(true),
+        }
     }
 
     pub async fn with_driver(descriptor: DeviceDescriptor, driver: Arc<dyn PhoneDriver>) -> Self {
@@ -151,7 +305,7 @@ impl NativeRustIosBackend {
         }
     }
 
-    async fn resolve_device_id(&self, udid: &str) -> String {
+    pub(super) async fn resolve_device_id(&self, udid: &str) -> String {
         let upper = udid.to_ascii_uppercase();
         if let Some(found) = self.lock_state().udid_map.get(&upper).cloned() {
             return found;
@@ -165,7 +319,7 @@ impl NativeRustIosBackend {
             .unwrap_or_else(|| udid.to_owned())
     }
 
-    fn viewport_for(&self, dev_id: &str) -> CachedViewport {
+    pub(super) fn viewport_for(&self, dev_id: &str) -> CachedViewport {
         self.lock_state()
             .viewports
             .get(dev_id)
@@ -178,8 +332,18 @@ impl NativeRustIosBackend {
         udid: &str,
         service_epoch: u64,
     ) -> Result<(String, u64), PhysicalIosError> {
-        self.ensure_not_shutting_down()?;
+        self.ready().await?;
         let dev_id = self.resolve_device_id(udid).await;
+        // After a live input with an unknown outcome every mutation waits for recovery (HID
+        // released, fresh observation); the action that triggers it is itself refused.
+        if self.auth_refuses_mutation(&dev_id) {
+            return Err(PhysicalIosError::ControlDisabled);
+        }
+        if self.input.is_tainted(&dev_id) {
+            self.recover_live_input(&dev_id).await?;
+            self.input.clear_taint(&dev_id);
+            return Err(PhysicalIosError::StaleScreen);
+        }
         let cached = self
             .lock_state()
             .epochs
@@ -217,7 +381,7 @@ impl NativeRustIosBackend {
 
     /// Curtain epoch to compare after a capture, or `None` when pixels must not be taken now
     /// (curtain active or shutting down).
-    fn pixel_epoch(&self, dev_id: &str) -> Option<u64> {
+    pub(super) fn pixel_epoch(&self, dev_id: &str) -> Option<u64> {
         let snap = self.adapter.privacy_curtain().snapshot(dev_id);
         (!self.shutting_down.load(Ordering::Acquire) && !snap.active).then_some(snap.epoch)
     }
@@ -243,6 +407,9 @@ impl NativeRustIosBackend {
             return Some(hook(dev_id))
                 .filter(|c| !c.secure_screen_detected && c.lock_state == LockStateReport::Unlocked)
                 .and_then(|c| c.screenshot_png);
+        }
+        if self.uds {
+            return self.daemon_capture_png(dev_id).await.ok();
         }
         if !self.direct_ios_driver {
             return None;
@@ -289,10 +456,21 @@ impl NativeRustIosBackend {
 impl PhysicalIosBackend for NativeRustIosBackend {
     async fn list_devices(&self) -> Result<Vec<PhysicalDeviceInfo>, PhysicalIosError> {
         self.ensure_not_shutting_down()?;
+        if !self.should_list_from_daemon().await? {
+            return Ok(Vec::new());
+        }
+        self.ready().await?;
         let raw = if self.auto_discover {
-            self.adapter
-                .discover_devices()
-                .await
+            let report = self.adapter.discover_devices().await;
+            // A daemon that cannot answer is an error, not "no iPhone attached".
+            if let Some(err) = report
+                .errors
+                .iter()
+                .find(|e| e.platform == Platform::PhysicalIos)
+            {
+                return Err(PhysicalIosError::SidecarUnavailable(err.error.clone()));
+            }
+            report
                 .devices
                 .into_iter()
                 .filter(|d| d.platform == Platform::PhysicalIos)
@@ -310,22 +488,32 @@ impl PhysicalIosBackend for NativeRustIosBackend {
     }
 
     async fn foreground_state(&self, udid: &str) -> Result<ForegroundState, PhysicalIosError> {
-        self.ensure_not_shutting_down()?;
+        self.ready().await?;
         let dev_id = self.resolve_device_id(udid).await;
         let receipt = self.adapter.observe(CommandTarget::new(&dev_id)).await;
         map_receipt_error(&receipt)?;
         if let Some(snap) = receipt.snapshot_id.clone() {
-            self.lock_state().last_snapshots.insert(dev_id, snap);
+            self.lock_state()
+                .last_snapshots
+                .insert(dev_id.clone(), snap);
         }
-        Ok(foreground_from_detail(&receipt.detail))
+        Ok(self.foreground_fail_closed(&dev_id, &receipt.detail).await)
     }
 
     async fn screenshot_png(&self, udid: &str) -> Result<Vec<u8>, PhysicalIosError> {
-        self.ensure_not_shutting_down()?;
+        self.ready().await?;
         let dev_id = self.resolve_device_id(udid).await;
         let Some(epoch) = self.pixel_epoch(&dev_id) else {
             return Err(PhysicalIosError::ControlDisabled);
         };
+        if self.uds {
+            let png = self.daemon_capture_png(&dev_id).await?;
+            // The curtain may have moved while the capture was in flight: never release it then.
+            if !self.pixels_still_allowed(&dev_id, epoch) {
+                return Err(PhysicalIosError::ControlDisabled);
+            }
+            return Ok(png);
+        }
         if self.direct_ios_driver {
             let cap = self
                 .adapter
@@ -363,7 +551,7 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         udid: &str,
         options: ObserveOptions,
     ) -> Result<ObserveResult, PhysicalIosError> {
-        self.ensure_not_shutting_down()?;
+        self.ready().await?;
         let dev_id = self.resolve_device_id(udid).await;
         let receipt = self.adapter.observe(CommandTarget::new(&dev_id)).await;
         map_receipt_error(&receipt)?;
@@ -385,7 +573,7 @@ impl PhysicalIosBackend for NativeRustIosBackend {
             };
             (prev, obs_id)
         };
-        let fg = foreground_from_detail(&receipt.detail);
+        let fg = self.foreground_fail_closed(&dev_id, &receipt.detail).await;
         let orientation = orientation_from_detail(&receipt.detail);
         let viewport = self.viewport_for(&dev_id);
         let (point_width, point_height) = viewport.oriented_points(orientation);
@@ -418,11 +606,7 @@ impl PhysicalIosBackend for NativeRustIosBackend {
                 orientation,
                 device_class: viewport.device_class,
             },
-            screen_diff: ScreenDiff {
-                changed: true,
-                diff_ratio: 0.0,
-                previous_observation_id: prev_obs,
-            },
+            screen_diff: self.screen_diff(&dev_id, &receipt.detail, point_height, prev_obs),
             elements: elements_from_detail(&receipt.detail, point_width, point_height),
             ocr_available: true,
             incoming_call_detected: fg.incoming_call_detected,
@@ -438,8 +622,16 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         udid: &str,
         options: WaitStableOptions,
     ) -> Result<WaitStableResult, PhysicalIosError> {
-        self.ensure_not_shutting_down()?;
+        self.ready().await?;
         let dev_id = self.resolve_device_id(udid).await;
+        if self.uds {
+            let (_, point_height) = self
+                .viewport_for(&dev_id)
+                .oriented_points(Orientation::Portrait);
+            return self
+                .daemon_wait_stable(&dev_id, point_height, options)
+                .await;
+        }
         let started = std::time::Instant::now();
         let receipt = self
             .adapter
@@ -464,8 +656,14 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         udid: &str,
         options: WaitAuthOptions,
     ) -> Result<WaitAuthResult, PhysicalIosError> {
-        self.ensure_not_shutting_down()?;
+        self.ready().await?;
         let dev_id = self.resolve_device_id(udid).await;
+        if self.uds {
+            let (_, point_height) = self
+                .viewport_for(&dev_id)
+                .oriented_points(Orientation::Portrait);
+            return self.daemon_wait_auth(&dev_id, point_height, options).await;
+        }
         let _ = self
             .adapter
             .begin_wait_auth(
@@ -489,32 +687,18 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         udid: &str,
         wifi_host: Option<&str>,
     ) -> Result<PairWifiResult, PhysicalIosError> {
-        self.ensure_not_shutting_down()?;
-        let canonical = validate_udid(udid)?;
-        let validated = wifi_host.map(validate_lan_wifi_host).transpose()?;
-        Ok(PairWifiResult {
-            udid: canonical,
-            paired: true,
-            address: validated,
-        })
+        self.native_pair_wifi(udid, wifi_host).await
     }
 
     async fn list_apps(&self, udid: &str) -> Result<Vec<InstalledAppInfo>, PhysicalIosError> {
-        self.ensure_not_shutting_down()?;
-        let _ = validate_udid(udid)?;
-        Ok(Vec::new())
+        self.native_list_apps(udid).await
     }
 
     async fn springboard_icons(
         &self,
         udid: &str,
     ) -> Result<SpringBoardIconState, PhysicalIosError> {
-        self.ensure_not_shutting_down()?;
-        let _ = validate_udid(udid)?;
-        Ok(SpringBoardIconState {
-            pages: json!([]),
-            dock: json!([]),
-        })
+        self.native_springboard_icons(udid).await
     }
 
     async fn send_input(
@@ -544,16 +728,8 @@ impl PhysicalIosBackend for NativeRustIosBackend {
                     x: lx,
                     y: ly,
                 };
-                map_live_effect(
-                    self.adapter
-                        .send_live_input(&dev_id, adapter_epoch, begin)
-                        .await,
-                )?;
-                map_live_effect(
-                    self.adapter
-                        .send_live_input(&dev_id, adapter_epoch, end)
-                        .await,
-                )
+                self.send_live(&dev_id, adapter_epoch, begin).await?;
+                self.send_live(&dev_id, adapter_epoch, end).await
             }
             PhysicalInputCommand::TapRef { ref_id } => {
                 let cmd = PhoneCommand::Tap {
@@ -582,11 +758,10 @@ impl PhysicalIosBackend for NativeRustIosBackend {
                 };
                 map_receipt_error(&self.adapter.swipe_with_options(target, req).await)
             }
-            PhysicalInputCommand::TypeText { text, .. } => map_live_effect(
-                self.adapter
-                    .send_live_input(&dev_id, adapter_epoch, LiveInputEvent::Text { text })
-                    .await,
-            ),
+            PhysicalInputCommand::TypeText { text, .. } => {
+                self.send_live(&dev_id, adapter_epoch, LiveInputEvent::Text { text })
+                    .await
+            }
             PhysicalInputCommand::KeyPress { key, .. } => map_receipt_error(
                 &self
                     .adapter
@@ -636,11 +811,7 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         let (dev_id, adapter_epoch) = self.ensure_adapter_control(udid, control_epoch).await?;
         let (w, h) = self.viewport_for(&dev_id).oriented_points(orientation);
         let live_event = to_live_input_event(event, w, h)?;
-        map_live_effect(
-            self.adapter
-                .send_live_input(&dev_id, adapter_epoch, live_event)
-                .await,
-        )
+        self.send_live(&dev_id, adapter_epoch, live_event).await
     }
 
     async fn launch_app(
@@ -666,6 +837,9 @@ impl PhysicalIosBackend for NativeRustIosBackend {
             entry.revoked_service_epoch = entry.revoked_service_epoch.max(epoch);
             entry.granted_service_epoch = None;
         }
+        if !self.daemon_alive().await {
+            return Ok(());
+        }
         match self.adapter.revoke_control(&dev_id).await {
             Ok(_) | Err(PhoneError::DeviceNotFound(_)) => Ok(()),
             Err(err) => Err(map_phone_error(err)),
@@ -673,7 +847,7 @@ impl PhysicalIosBackend for NativeRustIosBackend {
     }
 
     async fn ax_elements(&self, udid: &str) -> Result<Value, PhysicalIosError> {
-        self.ensure_not_shutting_down()?;
+        self.ready().await?;
         let dev_id = self.resolve_device_id(udid).await;
         let receipt = self.adapter.observe(CommandTarget::new(&dev_id)).await;
         map_receipt_error(&receipt)?;
@@ -682,6 +856,9 @@ impl PhysicalIosBackend for NativeRustIosBackend {
     }
 
     async fn release_hid(&self, udid: &str) -> Result<(), PhysicalIosError> {
+        if !self.daemon_alive().await {
+            return Ok(());
+        }
         let dev_id = self.resolve_device_id(udid).await;
         let receipt = self
             .adapter
@@ -697,17 +874,31 @@ impl PhysicalIosBackend for NativeRustIosBackend {
     }
 
     async fn stop_media_stream(&self, udid: &str, stop_all: bool) -> Result<(), PhysicalIosError> {
+        if !self.daemon_alive().await {
+            return Ok(());
+        }
         let dev_id = self.resolve_device_id(udid).await;
         let target = (!stop_all).then_some(dev_id.as_str());
         match self.adapter.stop_streams(target).await {
-            Ok(_) | Err(PhoneError::DeviceNotFound(_)) => Ok(()),
-            Err(err) => Err(map_phone_error(err)),
+            Ok(_) | Err(PhoneError::DeviceNotFound(_)) => {}
+            Err(err) => return Err(map_phone_error(err)),
         }
+        // The daemon's DisplayService video for this device (every viewer of it).
+        if self.uds {
+            self.daemon_stop_video(&dev_id).await?;
+        }
+        Ok(())
     }
 
     async fn close_tunnel(&self, udid: &str) -> Result<(), PhysicalIosError> {
+        if !self.daemon_alive().await {
+            return Ok(());
+        }
         let dev_id = self.resolve_device_id(udid).await;
-        if self.direct_ios_driver {
+        if self.uds {
+            let _ = self.daemon_keep_awake(&dev_id, false).await;
+            let _ = self.daemon_stop_video(&dev_id).await;
+        } else if self.direct_ios_driver {
             let _ = self
                 .adapter
                 .physical_ios_driver()
@@ -731,19 +922,27 @@ impl PhysicalIosBackend for NativeRustIosBackend {
 
     async fn stop_sidecar(&self) -> Result<(), PhysicalIosError> {
         let _ = self.adapter.stop_streams(None).await;
+        self.input.clear();
+        if let Some(DaemonLink::Supervised(daemon)) = &self.link {
+            if self.shutting_down.load(Ordering::Acquire) {
+                daemon.shutdown().await;
+            } else {
+                daemon.stop().await;
+            }
+        }
         Ok(())
     }
 
-    async fn stream_ws_endpoint(&self, _udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError> {
-        Err(native_live_video_unavailable())
+    async fn stream_ws_endpoint(&self, udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError> {
+        self.stream_ws_endpoint_for_format(udid, "hvcc").await
     }
 
     async fn stream_ws_endpoint_for_format(
         &self,
-        _udid: &str,
-        _format: &'static str,
+        udid: &str,
+        format: &'static str,
     ) -> Result<SidecarWsEndpoint, PhysicalIosError> {
-        Err(native_live_video_unavailable())
+        self.native_stream_endpoint(udid, format).await
     }
 
     async fn input_ws_endpoint(&self, _udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError> {
@@ -753,6 +952,17 @@ impl PhysicalIosBackend for NativeRustIosBackend {
     }
 
     async fn set_keep_awake(&self, udid: &str, enabled: bool) -> Result<bool, PhysicalIosError> {
+        if self.uds {
+            if !enabled && !self.daemon_alive().await {
+                // A stopped daemon already dropped every power assertion it held.
+                return Ok(false);
+            }
+            if enabled {
+                self.ready().await?;
+            }
+            let dev_id = self.resolve_device_id(udid).await;
+            return self.daemon_keep_awake(&dev_id, enabled).await;
+        }
         self.ensure_not_shutting_down()?;
         let dev_id = self.resolve_device_id(udid).await;
         if self.direct_ios_driver {
@@ -779,12 +989,9 @@ impl PhysicalIosBackend for NativeRustIosBackend {
     }
 }
 
-/// The pinned agent-iphone (v0.1.0-alpha.1) only subscribes `/stream` viewers to a frame channel
-/// and never starts the iOS DisplayService video pump, so a native stream would stay black.
-fn native_live_video_unavailable() -> PhysicalIosError {
-    PhysicalIosError::SidecarUnavailable(
-        "native-rust-ios: the pinned agent-iphone cannot start iOS live video yet; \
-         unset GOAT2_NATIVE_RUST_IOS to use the default sidecar"
-            .into(),
-    )
+/// A capability that needs the agent-iphone daemon, asked of an in-process driver backend.
+pub(super) fn native_unavailable(what: &str) -> PhysicalIosError {
+    PhysicalIosError::SidecarUnavailable(format!(
+        "{what} needs the agent-iphone daemon, which this backend does not run"
+    ))
 }

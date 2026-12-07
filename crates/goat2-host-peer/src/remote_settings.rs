@@ -108,6 +108,128 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
     )
 }
 
+/// Provider steps a person on another machine runs on this one
+/// ([crate::peer::MESH_CAP_UI_REMOTE_PROVIDER_FLOWS], `PeerRpcBody::UiProviderFlow`): sign-in
+/// (start, answer, cancel) and the ACP registry. Install, cancel and sign-out ride `UiSettings`
+/// ([crate::peer::MESH_CAP_UI_REMOTE_PROVIDER_SETUP]). The owning machine runs each with its own CLI,
+/// credential store and install folder.
+const ALLOWED_PROVIDER_FLOW_TYPES: &[&str] = &[
+    "provider_auth_start",
+    "provider_auth_respond",
+    "provider_auth_cancel",
+    "accept_acp_registry_url_auth",
+    "search_acp_registry",
+    "prepare_acp_registry_agent",
+];
+
+/// Closed deserializer for `PeerRpcBody::UiProviderFlow`: accepts only the provider step frames
+/// and refuses any frame carrying `machine` (no two-hop forwarding). A refusal never quotes the
+/// frame: `provider_auth_respond` carries what the person typed (an API key, terminal input).
+pub fn deserialize_ui_provider_flow<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Box<ClientFrame>, D::Error> {
+    use serde::Deserialize;
+    use serde::de::Error;
+    let value = Value::deserialize(d)?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| D::Error::custom("expected provider step frame"))?;
+    let kind = object
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or_else(|| D::Error::custom("missing provider step frame type"))?;
+    if !ALLOWED_PROVIDER_FLOW_TYPES.contains(&kind) {
+        return Err(D::Error::custom("unsupported provider step frame"));
+    }
+    if object.contains_key("machine") {
+        return Err(D::Error::custom(
+            "peer provider step frame must not carry machine",
+        ));
+    }
+    let frame: ClientFrame = serde_json::from_value(value)
+        .map_err(|_| D::Error::custom("invalid provider step frame"))?;
+    if !is_provider_flow_frame(&frame) {
+        return Err(D::Error::custom("unsupported provider step frame"));
+    }
+    Ok(Box::new(frame))
+}
+
+/// True for the provider step frames [deserialize_ui_provider_flow] accepts.
+pub fn is_provider_flow_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::ProviderAuthStart { .. }
+            | ClientFrame::ProviderAuthRespond { .. }
+            | ClientFrame::ProviderAuthCancel { .. }
+            | ClientFrame::AcceptAcpRegistryUrlAuth { .. }
+            | ClientFrame::SearchAcpRegistry { .. }
+            | ClientFrame::PrepareAcpRegistryAgent { .. }
+    )
+}
+
+/// The target `machine` of a provider step frame, if present.
+pub fn provider_flow_machine(frame: &ClientFrame) -> Option<&MachineRef> {
+    match frame {
+        ClientFrame::ProviderAuthStart { machine, .. }
+        | ClientFrame::ProviderAuthRespond { machine, .. }
+        | ClientFrame::ProviderAuthCancel { machine, .. }
+        | ClientFrame::AcceptAcpRegistryUrlAuth { machine, .. }
+        | ClientFrame::SearchAcpRegistry { machine, .. }
+        | ClientFrame::PrepareAcpRegistryAgent { machine, .. } => machine.as_ref(),
+        _ => None,
+    }
+}
+
+/// Clears `machine` on a provider step frame before it is sent to the owning peer. Returns
+/// `false` for any other frame.
+pub fn clear_provider_flow_machine(frame: &mut ClientFrame) -> bool {
+    match frame {
+        ClientFrame::ProviderAuthStart { machine, .. }
+        | ClientFrame::ProviderAuthRespond { machine, .. }
+        | ClientFrame::ProviderAuthCancel { machine, .. }
+        | ClientFrame::AcceptAcpRegistryUrlAuth { machine, .. }
+        | ClientFrame::SearchAcpRegistry { machine, .. }
+        | ClientFrame::PrepareAcpRegistryAgent { machine, .. } => {
+            *machine = None;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The `clientRequestId` of a provider step frame, for the owner to scope it to the sending
+/// machine.
+pub fn provider_flow_request_id_mut(frame: &mut ClientFrame) -> Option<&mut String> {
+    match frame {
+        ClientFrame::ProviderAuthStart {
+            client_request_id, ..
+        }
+        | ClientFrame::ProviderAuthRespond {
+            client_request_id, ..
+        }
+        | ClientFrame::ProviderAuthCancel {
+            client_request_id, ..
+        }
+        | ClientFrame::AcceptAcpRegistryUrlAuth {
+            client_request_id, ..
+        }
+        | ClientFrame::SearchAcpRegistry {
+            client_request_id, ..
+        }
+        | ClientFrame::PrepareAcpRegistryAgent {
+            client_request_id, ..
+        } => Some(client_request_id),
+        _ => None,
+    }
+}
+
+/// True for provider steps that change the owning machine (a sign-in, a prepared registry agent):
+/// a transport drop mid-flight reports `unknown_outcome`, and the owning peer finishes the step
+/// even if the stream closes. A registry search only reads.
+pub fn is_mutating_provider_flow_frame(frame: &ClientFrame) -> bool {
+    is_provider_flow_frame(frame) && !matches!(frame, ClientFrame::SearchAcpRegistry { .. })
+}
+
 #[cfg(test)]
 #[path = "remote_settings_tests.rs"]
 mod tests;

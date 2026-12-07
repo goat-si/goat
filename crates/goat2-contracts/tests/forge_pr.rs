@@ -4,6 +4,18 @@ use goat2_contracts::{
 use serde_json::json;
 
 #[test]
+fn detail_assignees_are_additive_and_round_trip() {
+    let mut value: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/pull_request_detail/full.json")).unwrap();
+    value["assignees"] = value["reviewers"].clone();
+    let detail: goat2_contracts::PullRequestDetail = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(detail).unwrap(), value);
+    value.as_object_mut().unwrap().remove("assignees");
+    let detail: goat2_contracts::PullRequestDetail = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(detail).unwrap(), value);
+}
+
+#[test]
 fn summary_label_requires_nullable_valid_color() {
     use goat2_contracts::PullRequestSummaryLabel;
     let schema = goat2_contracts::codegen::schema_value::<PullRequestSummaryLabel>();

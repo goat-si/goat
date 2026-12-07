@@ -314,10 +314,14 @@ impl DeviceService {
         idle_config: DeviceIdleConfig,
     ) -> Arc<Self> {
         let dir = data_dir.join("device/physical-ios");
+        #[cfg(feature = "native-rust-ios")]
+        let native_data_dir = data_dir.clone();
         let factory: PhysicalIosFactory = Arc::new(move || {
             #[cfg(feature = "native-rust-ios")]
             if crate::physical_ios::native_rust_ios_enabled() {
-                let backend = crate::physical_ios::NativeRustIosBackend::new();
+                let backend = crate::physical_ios::NativeRustIosBackend::with_data_dir(
+                    native_data_dir.clone(),
+                );
                 return Ok(Arc::new(crate::physical_ios::PhysicalIosService::new(
                     Arc::new(backend),
                 )));
@@ -2862,9 +2866,14 @@ pub(crate) fn parse_usbmuxd_list_has_devices(xml: &str) -> bool {
 }
 
 async fn has_attached_usb_ios_devices() -> bool {
+    usbmuxd_attached_ios_devices().await == Some(true)
+}
+
+/// Whether usbmuxd lists an attached iPhone, or `None` when usbmuxd cannot be reached.
+pub(crate) async fn usbmuxd_attached_ios_devices() -> Option<bool> {
     usbmuxd_list_xml()
         .await
-        .is_some_and(|xml| parse_usbmuxd_list_has_devices(&xml))
+        .map(|xml| parse_usbmuxd_list_has_devices(&xml))
 }
 
 /// Raw usbmuxd `ListDevices` plist (300 ms bound), or None when usbmuxd is not reachable.

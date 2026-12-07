@@ -2400,6 +2400,17 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         method_id: Option<String>,
+        /// Run this step on another Pen-linked machine (only sent when
+        /// `host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,
+        /// credential store and install folder; this host only relays the frame.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Contains secrets: never log or persist this frame, including goat.jsonl and tracing.
     ProviderAuthRespond {
@@ -2419,6 +2430,17 @@ pub enum ClientFrame {
         #[schemars(with = "String", length(min = 1, max = 128), regex(pattern = r"\S"))]
         interaction_id: String,
         response: ProviderAuthResponse,
+        /// Run this step on another Pen-linked machine (only sent when
+        /// `host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,
+        /// credential store and install folder; this host only relays the frame.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     ProviderAuthCancel {
         #[serde(deserialize_with = "client_frame_id")]
@@ -2429,6 +2451,17 @@ pub enum ClientFrame {
         client_request_id: String,
         instance_id: ProviderInstanceId,
         flow_id: String,
+        /// Run this step on another Pen-linked machine (only sent when
+        /// `host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,
+        /// credential store and install folder; this host only relays the frame.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     ProviderAuthLogout {
         #[serde(deserialize_with = "client_frame_id")]
@@ -2457,6 +2490,17 @@ pub enum ClientFrame {
         client_request_id: String,
         instance_id: ProviderInstanceId,
         elicitation_id: String,
+        /// Run this step on another Pen-linked machine (only sent when
+        /// `host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,
+        /// credential store and install folder; this host only relays the frame.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     SearchAcpRegistry {
         #[serde(deserialize_with = "client_frame_id")]
@@ -2469,6 +2513,17 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         limit: Option<u32>,
+        /// Run this step on another Pen-linked machine (only sent when
+        /// `host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,
+        /// credential store and install folder; this host only relays the frame.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     PrepareAcpRegistryAgent {
         #[serde(deserialize_with = "client_frame_id")]
@@ -2478,6 +2533,17 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         agent_id: String,
+        /// Run this step on another Pen-linked machine (only sent when
+        /// `host_status.remoteProviderFlows` is true): that machine runs the flow with its own CLI,
+        /// credential store and install folder; this host only relays the frame.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     SetProviderInstance {
         #[serde(deserialize_with = "client_frame_id")]
@@ -7021,6 +7087,35 @@ pub enum ClientFrame {
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
     },
+    #[serde(deserialize_with = "closed_pr_label_candidates")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestBaseCandidates {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        input: crate::PullRequestLabelCandidatesWireInput,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
     #[serde(deserialize_with = "closed_pr_capabilities")]
     #[schemars(extend("additionalProperties" = false))]
     PullRequestCapabilities {
@@ -7324,6 +7419,64 @@ pub enum ClientFrame {
             deserialize_with = "crate::serde_util::present_nonnull"
         )]
         #[ts(optional)]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    #[serde(deserialize_with = "closed_pr_set_assignees")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestSetAssignees {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        input: crate::PullRequestAssigneeChangeWireInput,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
+    #[serde(deserialize_with = "closed_pr_assignee_candidates")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestAssigneeCandidates {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        input: crate::PullRequestAssigneeCandidatesWireInput,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
         thread_id: Option<ThreadId>,
         #[serde(
             default,
@@ -7731,6 +7884,15 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::PullRequestLabelCandidates {
+                client_request_id, ..
+            }
+            | Self::PullRequestBaseCandidates {
+                client_request_id, ..
+            }
+            | Self::PullRequestAssigneeCandidates {
+                client_request_id, ..
+            }
+            | Self::PullRequestSetAssignees {
                 client_request_id, ..
             }
             | Self::PullRequestCapabilities {
@@ -8968,6 +9130,22 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::PullRequestLabelCandidateList")]
     pub pull_request_label_candidates: Option<Box<crate::PullRequestLabelCandidateList>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<String>")]
+    pub pull_request_base_candidates: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::PullRequestAssigneeCandidateList")]
+    pub pull_request_assignee_candidates: Option<Box<crate::PullRequestAssigneeCandidateList>>,
 
     #[serde(
         default,
@@ -9384,6 +9562,15 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_provider_setup: bool,
+        /// This host runs a machine-targeted sign-in or ACP registry step (`provider_auth_start`,
+        /// `provider_auth_respond`, `provider_auth_cancel`, `accept_acp_registry_url_auth`,
+        /// `search_acp_registry`, `prepare_acp_registry_agent` with `machine`) on the named Pen peer,
+        /// which runs it with its own CLI and credential store. Clients send `machine` on those
+        /// frames only when this is true. Omitted when false (older hosts drop unknown `machine`
+        /// fields and would run them locally).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_provider_flows: bool,
         /// This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,
         /// `keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to
         /// `<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted

@@ -309,6 +309,13 @@ impl ForgeHost {
                 "This host cannot submit a review at the selected revision.".into(),
             ));
         }
+        if (input.get("baseRefName").is_some() || method == "pr.base_candidates")
+            && snapshot.identity().provider() != "github"
+        {
+            return Err(ForgeHostError::Precondition(
+                "Changing the base is unavailable on this provider.".into(),
+            ));
+        }
         if let Some(expected) = expected_account {
             verify_expected_account(service, &request, &snapshot, &expected).await?;
         }
@@ -322,7 +329,10 @@ impl ForgeHost {
             .await?;
         let permissions: PullRequestPermissionsResult = serde_json::from_value(raw)
             .map_err(|_| ForgeHostError::Failed("Invalid forge capability response.".into()))?;
-        let detail = if method == "pr.run_action" || method == "pr.submit_review" {
+        let detail = if method == "pr.run_action"
+            || method == "pr.submit_review"
+            || input.get("baseRefName").is_some()
+        {
             match service
                 .read_fresh_scoped(
                     request.clone(),
@@ -335,6 +345,7 @@ impl ForgeHost {
                 .await?
             {
                 ForgeRead::Detail(detail) => Some(detail),
+                ForgeRead::DetailWithAssignees(detail) => Some(detail.detail),
                 _ => {
                     return Err(ForgeHostError::Failed(
                         "Invalid forge detail response.".into(),
@@ -344,6 +355,15 @@ impl ForgeHost {
         } else {
             None
         };
+        if input.get("baseRefName").is_some()
+            && !detail
+                .as_ref()
+                .is_some_and(|d| d.summary.state == goat2_contracts::PullRequestState::Open)
+        {
+            return Err(ForgeHostError::Precondition(
+                "Pull request is not open.".into(),
+            ));
+        }
         let merge = detail
             .as_ref()
             .and_then(|d| d.merge_capabilities.clone())
@@ -362,6 +382,29 @@ impl ForgeHost {
             &permissions.viewer_permissions,
             merge.as_ref(),
         )?;
+        if let Some(base) = input.get("baseRefName").and_then(Value::as_str) {
+            let candidates = service
+                .dispatch_pr_write(
+                    &request,
+                    &snapshot,
+                    "pr.base_candidates",
+                    &serde_json::json!({}),
+                )
+                .await
+                .map_err(|_| {
+                    ForgeHostError::Precondition("Base branches are unavailable.".into())
+                })?;
+            if !valid_response("pr.base_candidates", &candidates, &request)
+                || !candidates
+                    .get("candidates")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(base)))
+            {
+                return Err(ForgeHostError::Precondition(
+                    "Base branch is not an available candidate.".into(),
+                ));
+            }
+        }
         if method == "pr.run_action"
             && matches!(
                 input.get("action").and_then(Value::as_str),
@@ -429,7 +472,13 @@ impl ForgeHost {
                 "Forge credential changed.".into(),
             ));
         }
-        let mutation = !matches!(method, "pr.reviewer_candidates" | "pr.label_candidates");
+        let mutation = !matches!(
+            method,
+            "pr.reviewer_candidates"
+                | "pr.label_candidates"
+                | "pr.base_candidates"
+                | "pr.assignee_candidates"
+        );
         let _invalidate = mutation.then(|| InvalidateAfterDispatch {
             host: self,
             request: &request,
@@ -573,10 +622,32 @@ fn valid_response(method: &str, value: &Value, request: &PullRequestRef) -> bool
             goat2_contracts::PullRequestReviewerCandidateList,
         >(value.clone())
         .is_ok(),
+        "pr.base_candidates" => {
+            object.len() == 2
+                && value.get("truncated").is_some_and(Value::is_boolean)
+                && value
+                    .get("candidates")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| {
+                        items.len() <= 100
+                            && items.iter().all(|v| {
+                                v.as_str().is_some_and(|s| {
+                                    !s.is_empty()
+                                        && s.trim() == s
+                                        && s.len() <= 255
+                                        && !s.chars().any(|c| c.is_control() || c == ' ')
+                                })
+                            })
+                    })
+        }
         "pr.label_candidates" => {
             serde_json::from_value::<goat2_contracts::PullRequestLabelCandidateList>(value.clone())
                 .is_ok()
         }
+        "pr.assignee_candidates" => serde_json::from_value::<
+            goat2_contracts::PullRequestAssigneeCandidateList,
+        >(value.clone())
+        .is_ok(),
         _ => object.is_empty(),
     }
 }
@@ -594,7 +665,9 @@ host_methods! {
     pull_request_submit_review => "pr.submit_review", pull_request_reply_thread => "pr.reply_thread",
     pull_request_set_thread_resolution => "pr.set_thread_resolution", pull_request_set_reaction => "pr.set_reaction", pull_request_set_file_viewed => "pr.set_file_viewed",
     pull_request_reviewer_candidates => "pr.reviewer_candidates", pull_request_request_reviewers => "pr.request_reviewers",
+    pull_request_base_candidates => "pr.base_candidates",
     pull_request_label_candidates => "pr.label_candidates", pull_request_set_labels => "pr.set_labels",
+    pull_request_assignee_candidates => "pr.assignee_candidates", pull_request_set_assignees => "pr.set_assignees",
 }
 
 fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
@@ -611,7 +684,7 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
             "reviewId",
             "message",
         ],
-        "pr.update" => &["title", "body", "maintainerCanModify"],
+        "pr.update" => &["title", "body", "maintainerCanModify", "baseRefName"],
         "pr.comment" => &["body"],
         "pr.update_comment" => &["commentId", "kind", "body"],
         "pr.submit_review" => &["expectedHeadSha", "verdict", "body", "comments", "revision"],
@@ -622,7 +695,10 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
         "pr.reviewer_candidates" => &["query"],
         "pr.request_reviewers" => &["reviewers", "requested"],
         "pr.label_candidates" => &[],
+        "pr.base_candidates" => &[],
         "pr.set_labels" => &["labels", "applied"],
+        "pr.assignee_candidates" => &["query"],
+        "pr.set_assignees" => &["assignees", "assigned"],
         _ => {
             return Err(ForgeHostError::InvalidRequest(
                 "Unknown pull request operation.".into(),
@@ -671,7 +747,15 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
         }
         "pr.update" => {
             let v = parse!(goat2_contracts::PullRequestUpdateInput);
-            (v.title.is_some() || v.body.is_some() || v.maintainer_can_modify.is_some())
+            (v.title.is_some()
+                || v.body.is_some()
+                || v.maintainer_can_modify.is_some()
+                || v.base_ref_name.is_some())
+                && v.base_ref_name.as_deref().is_none_or(|s| {
+                    nonempty(s) && s.len() <= 255 && !s.chars().any(|c| c.is_control() || c == ' ')
+                })
+                && (v.base_ref_name.is_none()
+                    || (v.title.is_none() && v.body.is_none() && v.maintainer_can_modify.is_none()))
                 && v.title
                     .as_deref()
                     .is_none_or(|s| nonempty(s) && s.encode_utf16().count() <= 1024)
@@ -726,10 +810,18 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
             let v = parse!(goat2_contracts::PullRequestReviewerRequestInput);
             (1..=25).contains(&v.reviewers.len()) && v.reviewers.iter().all(|r| nonempty(&r.id))
         }
-        "pr.label_candidates" => true,
+        "pr.label_candidates" | "pr.base_candidates" => true,
         "pr.set_labels" => {
             let v = parse!(goat2_contracts::PullRequestLabelChangeInput);
             (1..=25).contains(&v.labels.len()) && v.labels.iter().all(|s| nonempty(s))
+        }
+        "pr.assignee_candidates" => parse!(goat2_contracts::PullRequestAssigneeCandidatesInput)
+            .query
+            .as_deref()
+            .is_none_or(|s| nonempty(s) && s.encode_utf16().count() <= 100),
+        "pr.set_assignees" => {
+            let v = parse!(goat2_contracts::PullRequestAssigneeChangeInput);
+            (1..=25).contains(&v.assignees.len()) && v.assignees.iter().all(|s| nonempty(s))
         }
         _ => false,
     };
@@ -853,6 +945,8 @@ fn authorize(
         "pr.update" => {
             caps.edit.as_ref().is_some_and(|e| e.change_request)
                 && viewer.edit_change_request == Some(true)
+                && (!input.contains_key("baseRefName")
+                    || includes(&viewer.actions, "approve-workflows"))
                 && (!input.contains_key("maintainerCanModify")
                     || (caps.edit.as_ref().and_then(|e| e.maintainer_edits) == Some(true)
                         && viewer.maintainer_edits == Some(true)))
@@ -895,8 +989,16 @@ fn authorize(
         "pr.set_file_viewed" => caps.viewed_files.as_deref() == Some("host"),
         "pr.reviewer_candidates" => caps.reviewers.list_candidates && viewer.request_reviewers,
         "pr.request_reviewers" => caps.reviewers.request && viewer.request_reviewers,
+        "pr.base_candidates" => {
+            caps.edit.as_ref().is_some_and(|e| e.change_request)
+                && viewer.edit_change_request == Some(true)
+                && includes(&viewer.actions, "approve-workflows")
+        }
         "pr.label_candidates" | "pr.set_labels" => {
             caps.labels == Some(true) && viewer.labels == Some(true)
+        }
+        "pr.assignee_candidates" | "pr.set_assignees" => {
+            caps.assignees == Some(true) && viewer.assignees == Some(true)
         }
         _ => return Err(invalid()),
     };

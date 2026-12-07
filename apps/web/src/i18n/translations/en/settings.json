@@ -11,7 +11,6 @@
   "settings.nav.noMatches": "No setting matches.",
   "settings.nav.resultsAria": "Settings search results",
   "settings.nav.searchPlaceholder": "Search settings",
-  "settings.planned.description": "This part of Settings comes in a later GOAT 2 release.",
   "settings.securitySystem.osPermissionsTitle": "OS Permissions",
   "settings.securitySystem.osPermissionsUnavailable": "OS permission checks are available in the desktop app.",
   "settings.subpage.backTo": "Back to {page}",

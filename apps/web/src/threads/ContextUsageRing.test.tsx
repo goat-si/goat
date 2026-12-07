@@ -13,7 +13,6 @@ import {
 } from "./ContextUsageRing.tsx";
 import {
   COMPOSER_USAGE_THRESHOLD_PERCENT,
-  ComposerUsageChip,
   deriveComposerUsageThreshold,
   deriveStatusBanners,
   detectRunRateLimitMessage,
@@ -476,47 +475,6 @@ describe("U-17 composer usage threshold & 1-click recovery", () => {
     expect(invalidResetExhausted?.resetsAt).toBeNull();
     expect(invalidResetExhausted?.detail).not.toContain("Invalid Date");
     expect(invalidResetExhausted?.detail).toBe("5-hour window is exhausted. Switch models to continue.");
-  });
-
-  it("ComposerUsageChip stays absent below 80%, renders warning/exhausted chips above threshold, and dispatches model switch", () => {
-    // Silent below 80%
-    const silentHost = render(createElement(ComposerUsageChip, { usage: makeUsage({ remainingPercent: 21 }) }));
-    expect(silentHost.innerHTML).toBe("");
-    expect(document.querySelector("[data-composer-usage-chip]")).toBeNull();
-    clearRendered();
-
-    // Warning at 80% with explicit onSwitchModel callback
-    const onSwitchModel = vi.fn();
-    render(createElement(ComposerUsageChip, { usage: makeUsage({ remainingPercent: 20 }), onSwitchModel }));
-    const warnBtn = document.querySelector<HTMLButtonElement>('[data-composer-usage-chip="warning"]');
-    expect(warnBtn).not.toBeNull();
-    expect(warnBtn?.textContent).toBe("80% quota");
-    expect(warnBtn?.getAttribute("aria-label")).toContain("80% used (20% left)");
-    expect(warnBtn?.getAttribute("title")).toBeNull();
-    const warnDot = warnBtn?.querySelector<HTMLSpanElement>('span[aria-hidden="true"]');
-    expect(warnDot?.style.backgroundColor).toBe("var(--goat2-muted, #5E5E64)");
-
-    act(() => warnBtn!.click());
-    expect(onSwitchModel).toHaveBeenCalledTimes(1);
-    clearRendered();
-
-    // Exhausted without onSwitchModel -> falls back to requestToggleModelPicker()
-    const pickerListener = vi.fn(() => true);
-    const unsub = subscribeModelPickerToggle(pickerListener);
-    try {
-      render(createElement(ComposerUsageChip, { usage: makeUsage({ exhausted: true, remainingPercent: 0 }) }));
-      const exhaustedBtn = document.querySelector<HTMLButtonElement>('[data-composer-usage-chip="exhausted"]');
-      expect(exhaustedBtn).not.toBeNull();
-      expect(exhaustedBtn?.textContent).toBe("Quota reached");
-      const exhaustedDot = exhaustedBtn?.querySelector<HTMLSpanElement>('span[aria-hidden="true"]');
-      expect(exhaustedDot?.style.backgroundColor).toBe("var(--goat2-danger, #D83A3A)");
-
-      act(() => exhaustedBtn!.click());
-      expect(pickerListener).toHaveBeenCalledTimes(1);
-      expect(pickerListener).toHaveBeenCalledWith({ inSideChat: false });
-    } finally {
-      unsub();
-    }
   });
 
   it("StatusBanners provides 1-click switch-model and retry recovery on rate-limit banners and none on non-rate-limit banners", () => {

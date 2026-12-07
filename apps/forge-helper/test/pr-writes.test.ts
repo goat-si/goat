@@ -24,6 +24,21 @@ test("comment deletion only accepts GitHub and a typed comment without a body", 
   }
 });
 
+test("base candidate RPC is a bounded read and propagates failure", async () => {
+  const responses: Array<Record<string, unknown>> = [];
+  let fail = false;
+  const server = createServer({ makeDriver: () => ({ getPullRequest: async () => { throw new Error(); }, writePullRequest: async () => { if (fail) throw new Error("failed"); return { candidates: ["main", "release"], truncated: false }; } }), write: (line, done) => { responses.push(JSON.parse(line)); done(); }, diagnostic: () => {}, exit: () => {} });
+  const send = async (id: number, method: string, params: unknown) => { server.handleLine(JSON.stringify({ id, method, params })); await new Promise((resolve) => setImmediate(resolve)); };
+  await send(1, "initialize", { protocol: 1, driver: "fixture" });
+  await send(2, "pr.base_candidates", { ...key, credential });
+  assert.deepEqual(responses.find((frame) => frame.id === 2)?.result, { candidates: ["main", "release"], truncated: false });
+  fail = true;
+  await send(3, "pr.base_candidates", { ...key, credential });
+  assert.equal((responses.find((frame) => frame.id === 3)?.error as { code: string }).code, "transport");
+  assert.equal(isWriteResult("pr.base_candidates", { candidates: Array(101).fill("a"), truncated: true }), false);
+  await server.close();
+});
+
 test("viewed mutation reports unknown outcomes and is never retried", async () => {
   const responses: Array<Record<string, unknown>> = [];
   let calls = 0;
@@ -56,6 +71,17 @@ test("capability and candidate replies must have complete typed shapes", () => {
   assert.equal(isWriteResult("pr.label_candidates", { candidates: [{}], truncated: false }), false);
   assert.equal(isWriteResult("pr.reviewer_candidates", { candidates: [{}], truncated: false }), false);
   assert.equal(isWriteResult("pr.capabilities", { capabilities: { diff: true, comment: true, actions: ["merge"], mergeMethods: ["merge"], search: false, review: { inlineComment: true, reply: true, resolve: true, verdicts: ["approve"] }, reviewers: { request: true, listCandidates: true } }, viewerPermissions: { actions: ["merge"], comment: true, resolve: true, verdicts: ["approve"], requestReviewers: true } }), true);
+});
+
+test("assignee, comment deletion and workflow capabilities coexist and require boolean values", () => {
+  const capabilities = { diff: true, comment: true, actions: [], mergeMethods: [], search: false,
+    review: { inlineComment: true, reply: true, resolve: true, verdicts: [] },
+    reviewers: { request: true, listCandidates: true }, assignees: true, deleteComment: true, workflowRuns: true };
+  const viewerPermissions = { actions: [], comment: true, resolve: true, verdicts: [], requestReviewers: true, assignees: false };
+  assert.equal(isWriteResult("pr.capabilities", { capabilities, viewerPermissions }), true);
+  for (const field of ["assignees", "deleteComment", "workflowRuns"] as const) {
+    assert.equal(isWriteResult("pr.capabilities", { capabilities: { ...capabilities, [field]: "true" }, viewerPermissions }), false);
+  }
 });
 
 test("unreported write permissions are explicitly false", () => {

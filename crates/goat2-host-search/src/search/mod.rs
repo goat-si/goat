@@ -271,6 +271,17 @@ struct Tickets {
 }
 
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
+/// Bytes of the index SQLite reads through a memory map instead of read() into each connection's
+/// page cache; the write and read connections share the mapped pages. The index is a cache the
+/// catch-up rebuilds, so a file damaged under the map costs a rebuild.
+const SQLITE_MMAP_SIZE_BYTES: i64 = 64 * 1024 * 1024;
+
+/// Per-connection settings for both connections: ranking sorts and temporary b-trees stay in
+/// memory, and reads come through the map.
+fn configure_connection(conn: &Connection) -> rusqlite::Result<()> {
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    conn.pragma_update(None, "mmap_size", SQLITE_MMAP_SIZE_BYTES)
+}
 const SQLITE_WAL_AUTOCHECKPOINT_PAGES: u32 = 1000;
 const SQLITE_INCREMENTAL_VACUUM_PAGES: u32 = 256;
 const SEARCH_MAINTENANCE_WRITE_INTERVAL: u64 = 128;
@@ -463,6 +474,7 @@ impl SearchIndex {
         // A cache: a crash may lose the last writes, and the catch-up at the next start repairs
         // them from appliedSeq. No fsync on the append path.
         write.pragma_update(None, "synchronous", "OFF")?;
+        configure_connection(&write)?;
         // A file that has the meta table but lost another table is not trusted: recreating
         // only the lost table would leave `complete` set over an empty one.
         let tables: HashSet<String> = {
@@ -548,6 +560,7 @@ impl SearchIndex {
         let needs_auto_vacuum_migration = legacy_auto_vacuum && migration_attempted.is_none();
         let read = Connection::open(path)?;
         read.busy_timeout(std::time::Duration::from_secs(5))?;
+        configure_connection(&read)?;
         Ok(Self {
             path: path.to_owned(),
             write: Mutex::new(write),

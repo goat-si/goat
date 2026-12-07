@@ -5,6 +5,9 @@
     "allowStale": {
       "type": "boolean"
     },
+    "baseRefName": {
+      "type": "string"
+    },
     "body": {
       "type": "string"
     },

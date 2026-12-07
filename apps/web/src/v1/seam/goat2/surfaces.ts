@@ -2,8 +2,7 @@ import { lazy } from "react";
 import { GeneralSettingsScreen as GeneralScreen } from "./GeneralSettingsScreen";
 import { StorageSettingsScreen as StorageScreen } from "./StorageSettingsScreen";
 import { FleetScreen, FleetSidebar } from "./fleet/FleetScreen.tsx";
-export { DEFAULT_SIDEBAR_ROW_LAYOUT, SIDEBAR_ROW_LAYOUT_STORAGE_KEY, getSidebarRowLayout, setSidebarRowLayout, useSidebarRowLayout, resolveSidebarRowVariant } from "./sidebar/sidebarRowLayout.ts";
-export type { SidebarRowLayout } from "./sidebar/sidebarRowLayout.ts";
+export { DEFAULT_SIDEBAR_ROW_LAYOUT, getSidebarRowLayout, setSidebarRowLayout, useSidebarRowLayout } from "./sidebar/sidebarRowLayout.ts";
 import { DEFAULT_CLIENT_SETTINGS } from "@goat/contracts/settings";
 // @v1/surfaces: every lifted v1 surface GOAT 2 mounts, typed against surfaces.types.ts (see there). Also the typecheck
 // entry of tsconfig.v1.json, so the v1 provider screens are checked even before a GOAT 2 frame mounts them.
@@ -61,17 +60,13 @@ import {
   resolveCommandForKeyboardEvent as resolveKeybindingCommandFn,
 } from "./keybindingsStore";
 import { connectKeybindingsHost as connectKeybindingsHostFn } from "./keybindingsHostSync";
-import { setTheme as setThemeFn, useTheme as useThemeFn } from "../hooks/useTheme";
 import {
   connectAppearanceHost as connectAppearanceHostFn,
   initializeAppearance as initializeAppearanceFn,
 } from "../hooks/useAppearancePrefs";
 import { V1I18n as I18n } from "./i18n.tsx";
 import { TooltipProvider as RawTooltipProvider } from "../../components/ui/tooltip.tsx";
-import {
-  onOpenCommandPalette as onOpenCommandPaletteBus,
-  openCommandPalette as openCommandPaletteBus,
-} from "../../commandPaletteBus";
+import { openCommandPalette as openCommandPaletteBus } from "../../commandPaletteBus";
 import {
   DEFAULT_GENERAL_CLIENT_SETTINGS as GENERAL_CLIENT_DEFAULTS,
   isValidBrowserSearchUrlTemplate as isValidBrowserSearchUrlTemplateFn,
@@ -94,13 +89,11 @@ export {
   openThreadFindQueryForId,
   useThreadFindQueryForId,
 } from "./timeline/openThreadFind.ts";
-import { V1ThreadProjectScripts as ThreadProjectScripts, V1ThreadTerminal as ThreadTerminal, useThreadTerminalDrawer as useTerminalDrawer } from "./V1ThreadTerminal.tsx";
-import { closeThreadRightPanelTab as closeRightPanelTab, openThreadPullRequest as openPrTab, openThreadPullRequestsList as openPrListTab, toggleThreadBrowser as toggleBrowser, toggleThreadDiffPanel as toggleDiffPanel, toggleThreadRightPanel as toggleRightPanel, V1ThreadRightPanel as ThreadRightPanel, useThreadRightPanel as useRightPanel } from "./rightPanel/V1ThreadRightPanel.tsx";
+import { V1ThreadTerminal as ThreadTerminal, useThreadTerminalDrawer as useTerminalDrawer } from "./V1ThreadTerminal.tsx";
+import { closeThreadRightPanelTab as closeRightPanelTab, toggleThreadBrowser as toggleBrowser, toggleThreadDiffPanel as toggleDiffPanel, toggleThreadRightPanel as toggleRightPanel, V1ThreadRightPanel as ThreadRightPanel, useThreadRightPanel as useRightPanel } from "./rightPanel/V1ThreadRightPanel.tsx";
 import { hasClosedRightPanelViews as hasClosedViews, reopenClosedRightPanelView as reopenClosedView } from "./rightPanel/reopenClosedTab.ts";
 import { V1AgentsDetailsSection as AgentsDetailsSection } from "./agents/V1AgentsDetailsSection.tsx";
 import { useV1RequestDock as useRequestDock } from "./dock/useRequestDock.tsx";
-import { GoatWordmark as Wordmark } from "../../components/GoatWordmark.tsx";
-import { ProjectAvatar as Avatar } from "./ProjectAvatar.tsx";
 import { prepareThreadShells as prepareShells } from "./sidebar/cardShell.ts";
 import { RailAccountMenu as AccountMenu } from "./RailAccountMenu.tsx";
 import { ThreadHeaderBreadcrumb as HeaderBreadcrumb } from "./ThreadHeaderBreadcrumb.tsx";
@@ -113,12 +106,8 @@ import { SidebarResizeHandle as ResizeHandle } from "./sidebar/SidebarResizeHand
 import { RailMorePopover as MorePopover } from "./sidebar/RailMorePopover.tsx";
 import { RailDestinationTooltip as RailTooltip } from "./sidebar/RailDestinationTooltip.tsx";
 import {
-  GOAT2_RAIL_DESTINATIONS as RAIL_DESTINATIONS,
   isGoat2RailCustomized as isRailCustomized,
-  moveGoat2RailDestination as moveRailDest,
-  resetGoat2RailPrefs as resetRailPrefsFn,
   resolveGoat2RailDestinations as resolveRailDests,
-  setGoat2RailDestinationShown as setRailDestShown,
 } from "./sidebar/railPrefs.ts";
 import { ThreadSidebarList as SidebarList } from "./sidebar/ThreadSidebarList.tsx";
 import { ThreadSidebarHeader as SidebarHeader } from "./sidebar/ThreadSidebarHeader.tsx";
@@ -133,7 +122,6 @@ import {
 import { ComposerTriggerMenu } from "./composer/ComposerTriggerMenu.tsx";
 import {
   ComposerStashBadge as StashBadge,
-  ComposerStashButton as StashButton,
   ComposerStashMenu as StashMenu,
 } from "./composer/ComposerStashControls.tsx";
 import { useThreadComposerState } from "./composer/useThreadComposerState.ts";
@@ -151,7 +139,7 @@ import { V1BotMarkdown as BotMarkdown } from "./BotMarkdown.tsx";
 import { QRCodeSvg } from "../../components/ui/qr-code";
 import { v1Notifications as notificationKit } from "./notifications.ts";
 import { V1ProviderSubagentRow as ProviderSubagentRow } from "./agents/V1ProviderSubagentRow.tsx";
-import { V1AgentInlineRow as AgentInlineRow, V1AgentProviderIcon as AgentProviderIcon } from "./agents/V1AgentInlineRow.tsx";
+import { V1AgentProviderIcon as AgentProviderIcon } from "./agents/V1AgentInlineRow.tsx";
 import { V1AgentTimeLabel as AgentTimeLabel } from "./agents/V1AgentTimeLabel.tsx";
 import { V1StartedThreadCanvas as StartedThreadCanvas, V1StartedThreadDetailsProvider as StartedThreadDetailsProvider, V1ThreadDetailsPopover as ThreadDetailsPopover } from "./details/V1ThreadDetailsPopover.tsx";
 import { V1AppRootOverlay as AppRootOverlay } from "./V1AppRootOverlay.tsx";
@@ -173,12 +161,9 @@ export const getThreadConfirmations: typeof Api.getThreadConfirmations = () => {
   };
 };
 export const V1ProviderSubagentRow: typeof Api.V1ProviderSubagentRow = ProviderSubagentRow;
-export const V1AgentInlineRow: typeof Api.V1AgentInlineRow = AgentInlineRow;
 export const V1AgentProviderIcon: typeof Api.V1AgentProviderIcon = AgentProviderIcon;
 export const V1AgentTimeLabel: typeof Api.V1AgentTimeLabel = AgentTimeLabel;
 export const V1Fixture: typeof Api.V1Fixture = Fixture;
-export const GoatWordmark: typeof Api.GoatWordmark = Wordmark;
-export const ProjectAvatar: typeof Api.ProjectAvatar = Avatar;
 export const prepareThreadShells: typeof Api.prepareThreadShells = prepareShells;
 export const RailAccountMenu: typeof Api.RailAccountMenu = AccountMenu;
 export const ThreadHeaderBreadcrumb: typeof Api.ThreadHeaderBreadcrumb = HeaderBreadcrumb;
@@ -189,12 +174,8 @@ export const useThreadSidebarWidth: typeof Api.useThreadSidebarWidth = useSideba
 export const SidebarResizeHandle: typeof Api.SidebarResizeHandle = ResizeHandle;
 export const RailMorePopover: typeof Api.RailMorePopover = MorePopover;
 export const RailDestinationTooltip: typeof Api.RailDestinationTooltip = RailTooltip;
-export const GOAT2_RAIL_DESTINATIONS: typeof Api.GOAT2_RAIL_DESTINATIONS = RAIL_DESTINATIONS;
 export const resolveGoat2RailDestinations: typeof Api.resolveGoat2RailDestinations = resolveRailDests;
-export const setGoat2RailDestinationShown: typeof Api.setGoat2RailDestinationShown = setRailDestShown;
-export const moveGoat2RailDestination: typeof Api.moveGoat2RailDestination = moveRailDest;
 export const isGoat2RailCustomized: typeof Api.isGoat2RailCustomized = isRailCustomized;
-export const resetGoat2RailPrefs: typeof Api.resetGoat2RailPrefs = resetRailPrefsFn;
 export const ThreadSidebarList: typeof Api.ThreadSidebarList = SidebarList;
 export const ThreadSidebarHeader: typeof Api.ThreadSidebarHeader = SidebarHeader;
 export const NewThreadHero: typeof Api.NewThreadHero = Hero;
@@ -203,7 +184,6 @@ export { NewThreadCanvas } from "./NewThreadCanvas.tsx";
 export { NewThreadDetailsToggle } from "./NewThreadDetailsToggle.tsx";
 export {
   firstHealthyProviderSelection,
-  readPersistedLastUsedModel,
   resetNewThreadWorkspace,
   setRemoteNewThreadOptions,
   targetNewThreadMachine,
@@ -230,7 +210,6 @@ export const V1ComposerEditor: typeof Api.V1ComposerEditor = ComposerPromptEdito
 export const V1ComposerTriggerMenu: typeof Api.V1ComposerTriggerMenu = ComposerTriggerMenu;
 export const V1ComposerStashBadge: typeof Api.V1ComposerStashBadge = StashBadge;
 export const V1ComposerStashMenu: typeof Api.V1ComposerStashMenu = StashMenu;
-export const V1ComposerStashButton: typeof Api.V1ComposerStashButton = StashButton;
 export const useV1ThreadComposerState: typeof Api.useV1ThreadComposerState = useThreadComposerState;
 export const useV1ComposerTriggers: typeof Api.useV1ComposerTriggers = useComposerTriggers;
 export const useV1ProviderCommands: typeof Api.useV1ProviderCommands = (entry, cwd) => {
@@ -308,16 +287,7 @@ export const resolveKeybindingCommand: typeof Api.resolveKeybindingCommand = (ev
   );
 export const isDefaultKeybindingCommand: typeof Api.isDefaultKeybindingCommand = (command) =>
   isDefaultKeybindingCommandFn(command as never);
-export const useTheme: typeof Api.useTheme = useThemeFn;
-export const setTheme: typeof Api.setTheme = setThemeFn;
 export const openCommandPalette: typeof Api.openCommandPalette = (detail) => openCommandPaletteBus(detail);
-export const onOpenCommandPalette: typeof Api.onOpenCommandPalette = (listener) =>
-  onOpenCommandPaletteBus((detail) => {
-    listener({
-      ...(detail.open !== undefined ? { open: detail.open } : {}),
-      ...(detail.query !== undefined ? { query: detail.query } : {}),
-    });
-  });
 export const initializeAppearance: typeof Api.initializeAppearance = initializeAppearanceFn;
 export const connectAppearanceHost: typeof Api.connectAppearanceHost = connectAppearanceHostFn;
 export const connectKeybindingsHost: typeof Api.connectKeybindingsHost = connectKeybindingsHostFn;
@@ -346,7 +316,6 @@ export const DeviceSettingsScreen: typeof Api.DeviceSettingsScreen = lazy(() => 
 export const StorageSettingsScreen: typeof Api.StorageSettingsScreen = StorageScreen;
 export const V1ThreadTimeline: typeof Api.V1ThreadTimeline = ThreadTimeline;
 export const V1ThreadTerminal: typeof Api.V1ThreadTerminal = ThreadTerminal;
-export const V1ThreadProjectScripts: typeof Api.V1ThreadProjectScripts = ThreadProjectScripts;
 export const useThreadTerminalDrawer: typeof Api.useThreadTerminalDrawer = useTerminalDrawer;
 export const V1ThreadRightPanel: typeof Api.V1ThreadRightPanel = ThreadRightPanel;
 export const V1StartedThreadCanvas: typeof Api.V1StartedThreadCanvas = StartedThreadCanvas;
@@ -381,8 +350,6 @@ export { installCleanupPort, installStorageCleanupSettingsWrite } from "./worktr
 export { connectSnoozeSettings } from "./generalSnoozePrefs";
 export { installWorkspaceRestorePort } from "./workspaceRestore";
 export { WorkspaceRestoreBanner } from "./WorkspaceRestoreBanner";
-export { ThreadWorkspaceBanner } from "../../components/chat/ThreadWorkspaceBanner";
-export { useThreadWorkspaceStatus, workspaceUnavailable } from "../../components/chat/useThreadWorkspaceStatus";
 export { Goat2WorktreeCleanupPreviewPanel as V1WorktreeCleanupPreviewPanel } from "./worktreeCleanup";
 export { WorktreeCleanupNotice as V1WorktreeCleanupNotice } from "../../components/WorktreeCleanupNotice";
 export { V1WorktreeSettingsSection } from "./WorktreeSettingsSection";
@@ -394,35 +361,21 @@ export { V1WorktreeTableSection } from "./WorktreeTableSection";
 
 // P3-G / S12: Forge GitActionsControl, Thread PR chip, and Pull Requests panel tabs.
 export { installForgePort, useForgeCapability } from "./forge/forgePort.ts";
-export { V1GitActionsControl } from "./forge/V1GitActionsControl.tsx";
-import { V1ThreadPrChip } from "./forge/V1ThreadPrChip.tsx";
-export { V1ThreadPrChip };
 // Lane goat2_pr_presentation_parity S3: GOAT 1's work-row pull request chips on the bot home task rows.
 export { BotTaskPullRequestChips as V1BotTaskPullRequestChips, botTaskPullRequestsSpokenLabel } from "./botHome/BotTaskPullRequestChips.tsx";
-export const openThreadPullRequest: typeof Api.openThreadPullRequest = openPrTab;
-export const openThreadPullRequestsList: typeof Api.openThreadPullRequestsList = openPrListTab;
 
 // Computer Use thread status strip, status pill, Esc emergency stop notice/hook, and history receipt rows.
 import {
-  ComputerUseApprovalReceipt as ComputerUseApprovalReceiptComp,
-  ComputerUseEscStopHistoryLine as ComputerUseEscStopHistoryLineComp,
-  ComputerUseStatusPill as ComputerUseStatusPillComp,
   ThreadComputerUseStrip as ThreadComputerUseStripComp,
   hasActiveComputerUseStrip as hasActiveComputerUseStripFn,
-  useEscEmergencyStop as useEscEmergencyStopFn,
 } from "./cua/index.ts";
 export const ThreadComputerUseStrip: typeof Api.ThreadComputerUseStrip = ThreadComputerUseStripComp;
 export const hasActiveComputerUseStrip: typeof Api.hasActiveComputerUseStrip = hasActiveComputerUseStripFn;
-export const ComputerUseStatusPill: typeof Api.ComputerUseStatusPill = ComputerUseStatusPillComp;
-export const ComputerUseApprovalReceipt: typeof Api.ComputerUseApprovalReceipt = ComputerUseApprovalReceiptComp;
-export const ComputerUseEscStopHistoryLine: typeof Api.ComputerUseEscStopHistoryLine = ComputerUseEscStopHistoryLineComp;
-export const useEscEmergencyStop: typeof Api.useEscEmergencyStop = useEscEmergencyStopFn;
 import { DeviceSystemCoordinator as DeviceSystemCoordinatorComp } from "./device/DeviceSystemCoordinator.tsx";
 export const DeviceSystemCoordinator: typeof Api.DeviceSystemCoordinator = DeviceSystemCoordinatorComp;
 import { ComputerUseEmergencyStopCoordinator as ComputerUseEmergencyStopCoordinatorComp } from "./preview-sessions/ComputerUseEmergencyStopCoordinator.tsx";
 export const ComputerUseEmergencyStopCoordinator: typeof Api.ComputerUseEmergencyStopCoordinator = ComputerUseEmergencyStopCoordinatorComp;
 
-import { SetupScriptApprovalCard as SetupScriptApprovalCardComp } from "./worktree/SetupScriptApprovalCard.tsx";
 import { SoftDeletedThreadsShelf as SoftDeletedThreadsShelfComp } from "./sidebar/SoftDeletedThreadsShelf.tsx";
 import {
   notifyDeleteReceiptsChanged as notifyDeleteReceiptsChangedFn,
@@ -430,8 +383,6 @@ import {
   subscribeDeleteReceiptsChanged as subscribeDeleteReceiptsChangedFn,
 } from "./sidebar/threadDeleteUndoToast.ts";
 import { ProviderUpdatesAction as ProviderUpdatesActionComp } from "../components/ProviderUpdatesAction.tsx";
-import { UpdateEverythingDialog as UpdateEverythingDialogComp } from "./updates/UpdateEverythingDialog.tsx";
-export const V1SetupScriptApprovalCard: typeof Api.V1SetupScriptApprovalCard = SetupScriptApprovalCardComp;
 export const V1SoftDeletedThreadsShelf: typeof Api.V1SoftDeletedThreadsShelf = SoftDeletedThreadsShelfComp;
 export const showThreadDeletedUndoToast: typeof Api.showThreadDeletedUndoToast = showThreadDeletedUndoToastFn;
 export const notifyDeleteReceiptsChanged: typeof Api.notifyDeleteReceiptsChanged = notifyDeleteReceiptsChangedFn;
@@ -439,7 +390,6 @@ export const subscribeDeleteReceiptsChanged: typeof Api.subscribeDeleteReceiptsC
 export const ProviderUpdatesAction: typeof Api.ProviderUpdatesAction = ProviderUpdatesActionComp;
 import { RailHostPressureWarning as RailHostPressureWarningComp } from "./RailHostPressureWarning.tsx";
 export const RailHostPressureWarning: typeof Api.RailHostPressureWarning = RailHostPressureWarningComp;
-export const UpdateEverythingDialog: typeof Api.UpdateEverythingDialog = UpdateEverythingDialogComp;
 
 import { ComposerQueuedMessages as ComposerQueuedMessagesComp } from "./composer/ComposerQueuedMessages.tsx";
 import { ThreadComposerBannerStack as ThreadComposerBannerStackComp } from "./composer/ThreadComposerBannerStack.tsx";

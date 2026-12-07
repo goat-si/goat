@@ -336,6 +336,8 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
       }
     }
     else switch (write.method) {
+      case "pr.assignee_candidates":
+      case "pr.set_assignees": throw new ForgeError("unavailable");
       case "pr.capabilities": operation = Effect.all({ viewer: provider.getViewerPermissions({ ...params, includeUpdateBranch: true }), detail: provider.getChangeRequest(params), identity: provider.getRoutingIdentity ? provider.getRoutingIdentity(params) : Effect.succeed(undefined) }); break;
       case "pr.routing_identity": if (!provider.getRoutingIdentity) throw new ForgeError("unavailable"); operation = provider.getRoutingIdentity(params); break;
       case "pr.merge_hold": operation = provider.getChangeRequest(params); break;
@@ -351,6 +353,7 @@ export async function makeGitLabAdapter(runtime: ProviderRuntime, options: GitLa
       case "pr.reviewer_candidates": operation = provider.listReviewerCandidates(args as Parameters<typeof provider.listReviewerCandidates>[0]); break;
       case "pr.request_reviewers": operation = provider.setReviewerRequest(args as Parameters<typeof provider.setReviewerRequest>[0]); break;
       case "pr.label_candidates": if (!provider.listLabelCandidates) throw new ForgeError("unavailable"); operation = provider.listLabelCandidates(args as Parameters<NonNullable<typeof provider.listLabelCandidates>>[0]); break;
+      case "pr.base_candidates": throw new ForgeError("unavailable");
       case "pr.set_labels": if (!provider.setLabels) throw new ForgeError("unavailable"); operation = provider.setLabels(args as Parameters<NonNullable<typeof provider.setLabels>>[0]); break;
     }
     try {

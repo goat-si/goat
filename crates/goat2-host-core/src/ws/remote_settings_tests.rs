@@ -543,3 +543,53 @@ async fn peer_patch_provider_durable_idempotency_survives_restart_lru_eviction_a
     );
     host2.shutdown().await;
 }
+
+#[test]
+fn a_remote_sign_in_never_needs_this_machines_loopback() {
+    assert_eq!(
+        remote_sign_in_method("codex", None),
+        Some("chatgpt-device-code")
+    );
+    assert_eq!(
+        remote_sign_in_method("codex", Some("chatgpt")),
+        Some("chatgpt-device-code")
+    );
+    assert_eq!(
+        remote_sign_in_method("codex", Some("chatgpt-device-code")),
+        None
+    );
+    assert_eq!(remote_sign_in_method("codex", Some("api-key")), None);
+    assert_eq!(remote_sign_in_method("claudeAgent", None), None);
+    assert_eq!(remote_sign_in_method("antigravity", None), None);
+}
+
+#[test]
+fn provider_step_keys_are_scoped_per_sending_machine_and_keyed_by_this_hosts_salt() {
+    let dir = tempfile::tempdir().unwrap();
+    let salt = peer_key_salt(dir.path()).unwrap();
+    assert_eq!(salt.len(), 32);
+    assert_eq!(
+        peer_key_salt(dir.path()).unwrap(),
+        salt,
+        "kept across calls and restarts"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir.path().join(PEER_KEY_SALT_FILE))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0, "private to this user");
+    }
+    let a = peer_scoped_provider_request_id(&salt, "node-a", "k");
+    assert_eq!(a, peer_scoped_provider_request_id(&salt, "node-a", "k"));
+    assert_ne!(a, peer_scoped_provider_request_id(&salt, "node-b", "k"));
+    // Without the salt a local client cannot derive the key.
+    assert_ne!(
+        a,
+        peer_scoped_provider_request_id(&[0u8; 32], "node-a", "k")
+    );
+    assert_ne!(a, "k");
+    assert!(a.len() <= 256);
+}

@@ -39,6 +39,42 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
+fn assignee_operations_require_bounded_inputs_and_triage() {
+    assert!(validate_input("pr.assignee_candidates", &json!({"query":"octo"})).is_ok());
+    assert!(
+        validate_input(
+            "pr.set_assignees",
+            &json!({"assignees":["octo"],"assigned":true})
+        )
+        .is_ok()
+    );
+    assert!(validate_input("pr.set_assignees", &json!({"assignees":[],"assigned":true})).is_err());
+    let caps = serde_json::from_value(json!({"diff":true,"comment":true,"actions":[],"mergeMethods":[],"search":false,"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false},"assignees":true})).unwrap();
+    let viewer: PullRequestViewerPermissions = serde_json::from_value(json!({"actions":[],"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false,"assignees":false})).unwrap();
+    assert!(
+        authorize(
+            "pr.set_assignees",
+            &json!({"assignees":["octo"],"assigned":true}),
+            &caps,
+            &viewer,
+            None
+        )
+        .is_err()
+    );
+    let viewer: PullRequestViewerPermissions = serde_json::from_value(json!({"actions":[],"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false,"assignees":true})).unwrap();
+    assert!(
+        authorize(
+            "pr.set_assignees",
+            &json!({"assignees":["octo"],"assigned":true}),
+            &caps,
+            &viewer,
+            None
+        )
+        .is_ok()
+    );
+}
+
+#[test]
 fn comment_requires_both_provider_and_viewer_permission() {
     let capability = json!({"diff":true,"comment":true,"actions":[],"mergeMethods":[],"search":false,"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}});
     let viewer = json!({"actions":[],"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false});
@@ -97,6 +133,38 @@ fn cancel_run_requires_provider_and_viewer_permission_and_guarded_input() {
             None
         )
         .is_err()
+    );
+}
+
+#[test]
+fn change_base_update_is_accepted_and_bounded() {
+    assert!(validate_input("pr.update", &json!({"baseRefName":"release"})).is_ok());
+    assert!(validate_input("pr.update", &json!({"baseRefName":""})).is_err());
+    assert!(validate_input("pr.update", &json!({"baseRefName":"bad\nname"})).is_err());
+    assert!(validate_input("pr.update", &json!({"baseRefName":"x".repeat(256)})).is_err());
+    assert!(validate_input("pr.update", &json!({"baseRefName":"release", "title":"x"})).is_err());
+    let caps = serde_json::from_value(json!({"diff":true,"comment":true,"actions":[],"mergeMethods":[],"search":false,"edit":{"changeRequest":true,"comment":true},"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}})).unwrap();
+    let mut viewer = serde_json::from_value(json!({"actions":[],"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false,"editChangeRequest":true})).unwrap();
+    assert!(
+        authorize(
+            "pr.update",
+            &json!({"baseRefName":"release"}),
+            &caps,
+            &viewer,
+            None
+        )
+        .is_err()
+    );
+    viewer.actions.push("approve-workflows".into());
+    assert!(
+        authorize(
+            "pr.update",
+            &json!({"baseRefName":"release"}),
+            &caps,
+            &viewer,
+            None
+        )
+        .is_ok()
     );
 }
 
@@ -925,10 +993,10 @@ impl ScopedForgeBackend for HeldMerge {
         Ok(async move {
             Ok(crate::forge::ForgeRead::Detail(
                 crate::forge::protocol::PullRequestDetail {
-                    maintainer_can_modify: None,
-                    can_edit_maintainer_edits: None,
                     merge_queue_removal: None,
                     closing_issues: None,
+                    maintainer_can_modify: None,
+                    can_edit_maintainer_edits: None,
                     summary: future.await?,
                     body: Some("HOLD: wait".into()),
                     head_sha: Some("abcdef123".into()),
@@ -1041,10 +1109,10 @@ impl ScopedForgeBackend for AllWrites {
         Ok(async move {
             Ok(crate::forge::ForgeRead::Detail(
                 crate::forge::protocol::PullRequestDetail {
-                    maintainer_can_modify: None,
-                    can_edit_maintainer_edits: None,
                     merge_queue_removal: None,
                     closing_issues: None,
+                    maintainer_can_modify: None,
+                    can_edit_maintainer_edits: None,
                     summary: future.await?,
                     body: Some("ready".into()),
                     head_sha: Some("abcdef123".into()),
@@ -1073,13 +1141,29 @@ impl ScopedForgeBackend for AllWrites {
         _: DispatchFence,
     ) -> Result<BoxFuture<'static, Result<Value, ForgeBackendError>>, ForgeBackendError> {
         if method == "pr.capabilities" {
-            return Ok(async { Ok(json!({"capabilities":{"diff":true,"comment":true,"deleteComment":true,"actions":["close","dismiss-review"],"mergeMethods":[],"search":false,"reactions":true,"labels":true,"edit":{"changeRequest":true,"comment":true,"maintainerEdits":true},"review":{"inlineComment":true,"rangeComment":true,"reply":true,"resolve":true,"verdicts":["approve"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close","dismiss-review"],"comment":true,"resolve":true,"verdicts":["approve"],"requestReviewers":true,"labels":true,"editChangeRequest":true,"maintainerEdits":true},"accountId":"42","autoMergeEnabled":false,"autoMergeMethod":"squash","workflowApprovalsRequired":0})) }.boxed());
+            return Ok(async { Ok(json!({"capabilities":{"diff":true,"comment":true,"deleteComment":true,"actions":["close","dismiss-review","approve-workflows"],"mergeMethods":[],"search":false,"reactions":true,"labels":true,"assignees":true,"edit":{"changeRequest":true,"comment":true,"maintainerEdits":true},"review":{"inlineComment":true,"rangeComment":true,"reply":true,"resolve":true,"verdicts":["approve"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close","dismiss-review","approve-workflows"],"comment":true,"resolve":true,"verdicts":["approve"],"requestReviewers":true,"labels":true,"assignees":true,"editChangeRequest":true,"maintainerEdits":true},"accountId":"42","autoMergeEnabled":false,"autoMergeMethod":"squash","workflowApprovalsRequired":0})) }.boxed());
         }
         if method == "pr.routing_identity" {
             return Ok(async { Ok(json!({"accountId":"42","viewer":"fixture"})) }.boxed());
         }
+        if method == "pr.base_candidates" {
+            let mode = self.0.lock().unwrap().last().cloned();
+            return match mode.as_deref() {
+                Some("#base-missing") => {
+                    Ok(async { Ok(json!({"candidates":["main"],"truncated":false})) }.boxed())
+                }
+                Some("#base-unavailable") => Err(Box::new(ForgeError::Transport)),
+                _ => Ok(
+                    async { Ok(json!({"candidates":["main","release"],"truncated":false})) }
+                        .boxed(),
+                ),
+            };
+        }
         self.0.lock().unwrap().push(method.to_owned());
-        let candidate = method == "pr.reviewer_candidates" || method == "pr.label_candidates";
+        let candidate = matches!(
+            method,
+            "pr.reviewer_candidates" | "pr.label_candidates" | "pr.assignee_candidates"
+        );
         Ok(async move {
             Ok(if candidate {
                 json!({"candidates":[],"truncated":false})
@@ -1146,6 +1230,34 @@ async fn each_host_write_method_dispatches_the_matching_operation() {
     host.pull_request_update(cwd.clone(), pr.clone(), json!({"title":"title"}))
         .await
         .unwrap();
+    host.pull_request_update(
+        cwd.clone(),
+        pr.clone(),
+        json!({"maintainerCanModify":false}),
+    )
+    .await
+    .unwrap();
+    host.pull_request_update(cwd.clone(), pr.clone(), json!({"baseRefName":"release"}))
+        .await
+        .unwrap();
+    backend.0.lock().unwrap().push("#base-missing".into());
+    assert!(
+        host.pull_request_update(cwd.clone(), pr.clone(), json!({"baseRefName":"release"}))
+            .await
+            .is_err()
+    );
+    *backend.0.lock().unwrap().last_mut().unwrap() = "#base-unavailable".into();
+    assert!(
+        host.pull_request_update(cwd.clone(), pr.clone(), json!({"baseRefName":"release"}))
+            .await
+            .is_err()
+    );
+    backend.0.lock().unwrap().pop();
+    let bases = host
+        .pull_request_base_candidates(cwd.clone(), pr.clone(), json!({}))
+        .await
+        .unwrap();
+    assert_eq!(bases["candidates"], json!(["main", "release"]));
     host.pull_request_comment(cwd.clone(), pr.clone(), json!({"body":"hello"}))
         .await
         .unwrap();
@@ -1204,7 +1316,17 @@ async fn each_host_write_method_dispatches_the_matching_operation() {
     host.pull_request_label_candidates(cwd.clone(), pr.clone(), json!({}))
         .await
         .unwrap();
-    host.pull_request_set_labels(cwd, pr, json!({"labels":["a"],"applied":true}))
+    host.pull_request_set_labels(
+        cwd.clone(),
+        pr.clone(),
+        json!({"labels":["a"],"applied":true}),
+    )
+    .await
+    .unwrap();
+    host.pull_request_assignee_candidates(cwd.clone(), pr.clone(), json!({}))
+        .await
+        .unwrap();
+    host.pull_request_set_assignees(cwd, pr, json!({"assignees":["a"],"assigned":true}))
         .await
         .unwrap();
     assert_eq!(
@@ -1212,6 +1334,8 @@ async fn each_host_write_method_dispatches_the_matching_operation() {
         [
             "pr.run_action",
             "pr.run_action",
+            "pr.update",
+            "pr.update",
             "pr.update",
             "pr.comment",
             "pr.update_comment",
@@ -1223,7 +1347,9 @@ async fn each_host_write_method_dispatches_the_matching_operation() {
             "pr.reviewer_candidates",
             "pr.request_reviewers",
             "pr.label_candidates",
-            "pr.set_labels"
+            "pr.set_labels",
+            "pr.assignee_candidates",
+            "pr.set_assignees"
         ]
     );
 }

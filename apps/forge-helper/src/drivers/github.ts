@@ -28,6 +28,7 @@ import { actionJobId, fetchLogLocation, readCheckLog } from "./github-check-log.
 import { readWorkflowJobs, readWorkflowRuns } from "./github-workflow-runs.ts";
 import { cancelWorkflowRun } from "./github-cancel-run.ts";
 import { failedCheckRunIds, rerunFailedChecks } from "./github-rerun.ts";
+import { listAssigneeCandidates, makeAssigneeGraphql, readAssigneePermission, readAssignees, setAssignees } from "./github-assignees.ts";
 import { makeSearchClient, SearchCoverageCache, searchFailure, searchPullRequestsAcross } from "./github-search.ts";
 import { allCheckRunIds, rerunAllChecks } from "./github-rerun-all.ts";
 import { makeCommentWriteClient } from "./github-comment-graphql.ts";
@@ -179,7 +180,9 @@ export interface GitHubAdapter extends ProviderAdapter {
   }>;
 }
 
-export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHubAdapter> => {
+const OPTIONAL_ASSIGNEE_DEADLINE_MS = 5_000;
+
+export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: AbortSignal, options?: { optionalAssigneeDeadlineMs?: number }): Promise<GitHubAdapter> => {
   // Build the same v1 services once, including its raw reader so we can distinguish incomplete
   // issue/review pages from review-thread tails without bypassing the pinned quota scope.
   const services = GitHubPullRequestApi.layer.pipe(
@@ -191,6 +194,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
     quota: GitHubQuota.GitHubQuota,
     raw: GitHubPullRequestApi.GitHubPullRequestApi,
     rest: GitHubRest.GitHubRest,
+    assigneeGraphql: makeAssigneeGraphql,
     commentClient: makeCommentWriteClient,
     viewed: GraphQLClient.make(GraphQLGroup.make(PullRequestFilesViewed).middleware(GitHubGraphQlClient.GitHubGraphQlAuth)).pipe(Effect.provide(GitHubGraphQlClient.layer)),
     search: makeSearchClient,
@@ -206,12 +210,36 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       return await runtime.run(effect.pipe(
         Effect.provideService(PinnedGitHubCredential, pinned),
         Effect.provideService(SourceControlRateLimit.CredentialScope, pinned.credentialFingerprint),
-        Effect.mapError((error) => mapFailure(error as { reason?: string; retryAt?: number })),
+        Effect.mapError((error) => error instanceof WritePreconditionError ? error : mapFailure(error as { reason?: string; retryAt?: number })),
       ), { signal, credential: requestCredential(snapshot), noWriteReplay });
     } catch (error) {
       if (signal.aborted) throw new ForgeError("cancelled");
+      if (error instanceof WritePreconditionError) throw error;
       if (error instanceof ForgeError) throw error;
       throw new ForgeError("transport");
+    }
+  }
+
+  async function withOptionalAssigneeRead<A, B>(baseline: () => Promise<A>, effect: Effect.Effect<B, unknown>, key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<[A, B | undefined]> {
+    const child = new AbortController();
+    const cancel = () => child.abort();
+    signal.addEventListener("abort", cancel, { once: true });
+    if (signal.aborted) cancel();
+    const deadline = setTimeout(cancel, options?.optionalAssigneeDeadlineMs ?? OPTIONAL_ASSIGNEE_DEADLINE_MS);
+    const optional = read(effect, key, credential, child.signal).catch((error: unknown) => {
+      if (signal.aborted) throw new ForgeError("cancelled");
+      if (error instanceof ForgeError && error.code === "bad_request") throw error;
+      if (error instanceof ForgeError && error.code === "cancelled" && !child.signal.aborted) throw error;
+      return undefined;
+    });
+    try {
+      return await Promise.all([baseline(), optional]);
+    } finally {
+      clearTimeout(deadline);
+      signal.removeEventListener("abort", cancel);
+      child.abort();
+      // A failed baseline must not leave the optional HTTP request running.
+      await optional.catch(() => undefined);
     }
   }
 
@@ -238,18 +266,21 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
     async writePullRequest(method, key, input, credential, signal) {
       const args = { ...key, ...input };
       if (method === "pr.capabilities") {
-        const viewerPermissions = await read(pr.getViewerPermissions({ ...key, includeUpdateBranch: true }), key, credential, signal);
-        const detail = await read(pr.getChangeRequest(key), key, credential, signal);
-        verifyUrl(key, detail.url);
-        const identity = pr.getRoutingIdentity ? await read(pr.getRoutingIdentity(key), key, credential, signal) : undefined;
+        const [{ viewerPermissions, detail, identity }, canAssign] = await withOptionalAssigneeRead(async () => {
+          const viewerPermissions = await read(pr.getViewerPermissions({ ...key, includeUpdateBranch: true }), key, credential, signal);
+          const detail = await read(pr.getChangeRequest(key), key, credential, signal);
+          verifyUrl(key, detail.url);
+          const identity = pr.getRoutingIdentity ? await read(pr.getRoutingIdentity(key), key, credential, signal) : undefined;
+          return { viewerPermissions, detail, identity };
+        }, readAssigneePermission(instance.assigneeGraphql, key), key, credential, signal);
         // v1's gitHubViewerPermissions grants ready/draft exactly when viewerAccess.canUpdate.
-        // Re-running failed jobs needs write access, the same grant as approving workflow runs.
+        // Re-running or cancelling jobs needs write access, the same grant as approving workflow runs.
         const actions = viewerPermissions.actions.includes("approve-workflows")
           ? [...viewerPermissions.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const] : viewerPermissions.actions;
-        return { capabilities: { ...pr.capabilities, deleteComment: true, workflowRuns: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const] },
+        return { capabilities: { ...pr.capabilities, assignees: true, deleteComment: true, workflowRuns: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const] },
           viewerPermissions: { ...failClosedPermissions({ ...viewerPermissions,
           editChangeRequest: viewerPermissions.actions.includes("ready"),
-          maintainerEdits: detail.viewerPermissions.maintainerEdits === true }), actions }, ...capabilityMetadata(detail, identity) };
+          maintainerEdits: detail.viewerPermissions.maintainerEdits === true }), assignees: canAssign === true, actions }, ...capabilityMetadata(detail, identity) };
       }
       if (method === "pr.routing_identity") {
         if (!pr.getRoutingIdentity) throw new ForgeError("unavailable");
@@ -281,6 +312,8 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
         return {};
       };
       switch (method) {
+        case "pr.assignee_candidates": return read(listAssigneeCandidates(instance.assigneeGraphql, args as Parameters<typeof listAssigneeCandidates>[1]), key, credential, signal);
+        case "pr.set_assignees": return invoke(setAssignees(instance.assigneeGraphql, instance.rest.rest, { ...key, assignees: input.assignees as string[], assigned: input.assigned as boolean }));
         case "pr.run_action": {
           if ((args as { action?: unknown }).action === "rerun-all-checks") {
             const { headSha } = args as { headSha?: unknown };
@@ -326,7 +359,18 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
           verifyUrl(key, result.url);
           return { summary: toSummary(key, result, new Date().toISOString()) };
         }
-        case "pr.update": if (!pr.updateChangeRequest) throw new ForgeError("unavailable"); await invoke(pr.updateChangeRequest(args as Parameters<NonNullable<typeof pr.updateChangeRequest>>[0])); break;
+        case "pr.update": {
+          if (typeof input.baseRefName === "string") {
+            const parts = key.repository.split("/");
+            if (parts.length !== 2 || parts.some((part) => !part || part === "." || part === "..")) throw new WritePreconditionError();
+            const result = await invoke(instance.rest.rest({ host: key.host, operation: "changePullRequestBase", method: "PATCH", path: `repos/${parts.map(encodeURIComponent).join("/")}/pulls/${key.number}`, body: { base: input.baseRefName } }));
+            try {
+              const returned: unknown = JSON.parse(result.body);
+              if (result.truncated || result.invalidUtf8 || !returned || typeof returned !== "object" || (returned as { number?: unknown }).number !== key.number || (returned as { base?: { ref?: unknown } }).base?.ref !== input.baseRefName) throw new Error("invalid response");
+            } catch { throw new ForgeError("result_unknown"); }
+          } else { if (!pr.updateChangeRequest) throw new ForgeError("unavailable"); await invoke(pr.updateChangeRequest(args as Parameters<NonNullable<typeof pr.updateChangeRequest>>[0])); }
+          break;
+        }
         case "pr.comment": await invoke(pr.comment(args as Parameters<typeof pr.comment>[0])); break;
         case "pr.update_comment": {
           if (input.kind === "delete-issue-comment" || input.kind === "delete-review-comment") {
@@ -364,6 +408,14 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
         }
         case "pr.reviewer_candidates": return await invoke(pr.listReviewerCandidates(args as Parameters<typeof pr.listReviewerCandidates>[0]));
         case "pr.request_reviewers": await invoke(pr.setReviewerRequest(args as Parameters<typeof pr.setReviewerRequest>[0])); break;
+        case "pr.base_candidates": {
+          const parts = key.repository.split("/");
+          if (parts.length !== 2 || parts.some((part) => !part || part === "." || part === "..")) throw new ForgeError("bad_request");
+          const reply = await read(instance.rest.rest({ host: key.host, operation: "pullRequestBaseBranches", path: `repos/${parts.map(encodeURIComponent).join("/")}/branches?per_page=100` }), key, credential, signal);
+          let rows: unknown; try { rows = JSON.parse(reply.body); } catch { throw new ForgeError("transport"); }
+          if (reply.truncated || reply.invalidUtf8 || !Array.isArray(rows) || rows.length > 100 || !rows.every((row) => row && typeof row.name === "string" && row.name.trim() === row.name && row.name.length > 0 && row.name.length <= 255 && !/[\x00-\x20\x7f]/u.test(row.name))) throw new ForgeError("transport");
+          return { candidates: rows.map((row) => row.name as string), truncated: rows.length === 100 };
+        }
         case "pr.label_candidates": if (!pr.listLabelCandidates) throw new ForgeError("unavailable"); return await invoke(pr.listLabelCandidates(args as Parameters<NonNullable<typeof pr.listLabelCandidates>>[0]));
         case "pr.set_labels": if (!pr.setLabels) throw new ForgeError("unavailable"); await invoke(pr.setLabels(args as Parameters<NonNullable<typeof pr.setLabels>>[0])); break;
       }
@@ -534,23 +586,26 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       }, key, credential, signal);
     },
     async getPullRequestDetail(key, credential, signal) {
-      const started = Date.now();
-      const result = await read(pr.getChangeRequest(key), key, credential, signal);
-      verifyUrl(key, result.url);
-      const detail = { ...toDetail(key, result, new Date().toISOString()),
-        ...(result.maintainerCanModify === undefined ? {} : { maintainerCanModify: result.maintainerCanModify }),
-        ...(result.viewerPermissions.maintainerEdits === undefined ? {} : { canEditMaintainerEdits: result.viewerPermissions.maintainerEdits }) };
-      // The optional read shares the host's deadline: it starts only with time left and never delays the core detail past it.
-      const budget = closingIssuesBudgetMs(Date.now() - started);
-      if (budget === 0) return detail;
-      try {
-        const optionalSignal = AbortSignal.any([signal, AbortSignal.timeout(budget)]);
-        const closingIssues = boundedClosingIssues(await read(instance.raw.getPullRequestClosingIssues(key), key, credential, optionalSignal, fixedFailure, true));
-        return closingIssues === undefined ? detail : { ...detail, closingIssues };
-      } catch {
-        if (signal.aborted) throw new ForgeError("cancelled");
-        return detail;
-      }
+      const [detail, assignees] = await withOptionalAssigneeRead(async () => {
+        const started = Date.now();
+        const result = await read(pr.getChangeRequest(key), key, credential, signal);
+        verifyUrl(key, result.url);
+        const detail = { ...toDetail(key, result, new Date().toISOString()),
+          ...(result.maintainerCanModify === undefined ? {} : { maintainerCanModify: result.maintainerCanModify }),
+          ...(result.viewerPermissions.maintainerEdits === undefined ? {} : { canEditMaintainerEdits: result.viewerPermissions.maintainerEdits }) };
+        // The optional read shares the host's deadline and never delays core detail past it.
+        const budget = closingIssuesBudgetMs(Date.now() - started);
+        if (budget === 0) return detail;
+        try {
+          const optionalSignal = AbortSignal.any([signal, AbortSignal.timeout(budget)]);
+          const closingIssues = boundedClosingIssues(await read(instance.raw.getPullRequestClosingIssues(key), key, credential, optionalSignal, fixedFailure, true));
+          return closingIssues === undefined ? detail : { ...detail, closingIssues };
+        } catch {
+          if (signal.aborted) throw new ForgeError("cancelled");
+          return detail;
+        }
+      }, readAssignees(instance.assigneeGraphql, key), key, credential, signal);
+      return { ...detail, ...(assignees === undefined ? {} : { assignees }) };
     },
     async getPullRequestActivity(key, credential, signal) {
       const [initialActivity, viewer, detail] = await Promise.all([

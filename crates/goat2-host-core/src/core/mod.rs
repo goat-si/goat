@@ -2345,6 +2345,17 @@ impl Host {
     /// instances, and their sign-ins on the providers list (republished when one changes). Set
     /// once, before [Host::start].
     pub fn set_acp_registry(&self, registry: crate::engine::acp::RegistrySource) {
+        self.set_acp_registry_inner(registry);
+    }
+
+    /// Install provider CLIs whose driver does not install itself with their vendor's official
+    /// installer (`crate::providers::install_recipes`). Real engines only: a host with stand-in
+    /// engines (tests) never runs a real installer.
+    pub fn enable_provider_install_recipes(&self) {
+        self.inner.providers.enable_install_recipes();
+    }
+
+    fn set_acp_registry_inner(&self, registry: crate::engine::acp::RegistrySource) {
         if self.inner.acp_registry.set(registry.clone()).is_err() {
             return;
         }

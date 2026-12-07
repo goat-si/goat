@@ -40,7 +40,7 @@ import {
 } from "~/components/solar";
 import { type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 
-import type { DesktopPreviewOverlay } from "~/previewStateStore";
+import type { DesktopPreviewOverlay } from "~/seam/previewStateStore";
 import type { RightPanelSurface } from "~/rightPanelStore";
 import { cn } from "~/lib/utils";
 import { AndroidIcon, AppleIcon } from "~/components/Icons";

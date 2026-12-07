@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +16,7 @@ import {
   type ProcessTreeOps,
 } from "./hostSupervisor.ts";
 import { cleanHostTestEnv } from "./test-fixtures/cleanTestEnv.ts";
+import { applyHostMallocEnv } from "./backend/hostMallocEnv.ts";
 
 const FAKE_HOST = fileURLToPath(new URL("./test-fixtures/fake-host.mjs", import.meta.url));
 
@@ -116,10 +117,11 @@ async function harness(
   const dir = mkdtempSync(join(tmpdir(), "goat2-desktop-test-"));
   const pidsFile = join(dir, "pids");
   const states: HostState[] = [];
+  const env = cleanHostTestEnv({ ...fakeEnv, GOAT2_HOST_PORT: String(port), FAKE_HOST_PIDS: pidsFile, FAKE_HOST_MODE: mode });
   const supervisor = new HostSupervisor({
     command: process.execPath,
     args: [FAKE_HOST],
-    env: cleanHostTestEnv({ ...fakeEnv, GOAT2_HOST_PORT: String(port), FAKE_HOST_PIDS: pidsFile, FAKE_HOST_MODE: mode }),
+    env,
     healthUrl: (announce) => `http://127.0.0.1:${announce.port ?? port}/health`,
     healthIntervalMs: 20,
     stopGraceMs: 300,
@@ -134,8 +136,29 @@ async function harness(
       : [];
   const phases = () => states.map((state) => state.phase);
   const reached = (phase: HostPhase) => until(() => supervisor.state.phase === phase);
-  return { supervisor, pids, phases, reached, port, states };
+  return { supervisor, pids, phases, reached, port, states, env };
 }
+
+test("only the spawned host gets the macOS allocator settings; the shared env other launchers read stays as it is", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "goat2-desktop-test-"));
+  try {
+    const envLog = join(dir, "env.json");
+    const h = await harness("", { prepareSpawnEnv: (env) => applyHostMallocEnv(env, "darwin") }, { FAKE_HOST_ENV_LOG: envLog });
+    const before = { ...h.env };
+    h.supervisor.start();
+    await h.reached("ready");
+    assert.deepEqual(JSON.parse(readFileSync(envLog, "utf8")), {
+      MallocSpaceEfficient: "1",
+      MallocNanoZone: "0",
+      GOAT2_HOST_MALLOC_ENV: "MallocSpaceEfficient,MallocNanoZone",
+    });
+    assert.deepEqual(h.env, before);
+    assert.equal(h.env.MallocNanoZone, undefined);
+    await h.supervisor.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("start line: only a JSON object with wsUrl counts", () => {
   assert.equal(parseAnnounce("booting"), null);

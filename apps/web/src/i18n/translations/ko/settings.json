@@ -11,7 +11,6 @@
   "settings.nav.noMatches": "일치하는 설정이 없어요.",
   "settings.nav.resultsAria": "설정 검색 결과",
   "settings.nav.searchPlaceholder": "설정 검색",
-  "settings.planned.description": "이 설정은 다음 GOAT 2 업데이트에서 지원할 예정이에요.",
   "settings.securitySystem.osPermissionsTitle": "OS 권한",
   "settings.securitySystem.osPermissionsUnavailable": "OS 권한 확인은 데스크톱 앱에서 사용할 수 있습니다.",
   "settings.subpage.backTo": "{page}(으)로 돌아가기",

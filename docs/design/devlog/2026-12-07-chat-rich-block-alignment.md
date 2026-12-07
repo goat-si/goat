@@ -20,8 +20,8 @@ Appearance > Chat width setting stays the reader's lever for more room.
   setting has room. The owner's case needs spare pane width (sidebar collapsed or a wider window).
 - GOAT 1 (v1 apps/web/src/v1/index.css .chat-markdown table): width: 100% inside a ScrollArea, cells capped at 24rem
   (GOAT 2 seam: 22rem with a 4.5rem floor); a table fits its column and wraps cells to their floor before scrolling.
-- References studied by the coordinator: Codex desktop .TableFrame/.TableViewport (frame in the gutters, start gutter
-  padded back, min-width = column, overflow-x: auto); Antigravity (diagrams and charts exactly at column width).
+- Target behaviour set by the coordinator: a table frame may use the gutter while its start stays on the prose edge,
+  table min-width = column, overflow-x: auto; diagrams and charts exactly at column width.
 
 ## Decisions
 - One alignment axis; no symmetric breakout anywhere (coordinator).
@@ -31,7 +31,7 @@ Appearance > Chat width setting stays the reader's lever for more room.
   right gutter, the room the centred lane leaves on its right, so its left edge never moves. Bot replies, full chat
   width, the right panel and panes at most 56rem keep the frame at the column. The rule's conditions sit in :where() so
   those overrides win (the first version lost to them; caught by the right-panel harness test).
-- GOAT 2 keeps v1's bordered frame on the scroll area root, so the Codex start-gutter padding is not needed: the frame
+- GOAT 2 keeps v1's bordered frame on the scroll area root, so separate start-gutter padding is not needed: the frame
   itself starts on the prose edge and the first column stays there at scroll 0.
 - Mermaid: the diagram has no frame, so it starts on the prose edge (CSS override of v1 MermaidDiagram.tsx's
   justify-center, scoped to GOAT 2 timelines; the lifted file is unchanged).

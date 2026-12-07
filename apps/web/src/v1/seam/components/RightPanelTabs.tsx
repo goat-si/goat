@@ -37,7 +37,7 @@ import {
 } from "react";
 
 import { isElectron } from "~/env";
-import type { DesktopPreviewOverlay } from "~/previewStateStore";
+import type { DesktopPreviewOverlay } from "~/seam/previewStateStore";
 import type { RightPanelSurface } from "~/rightPanelStore";
 import { cn } from "~/lib/utils";
 import { shortcutLabelForCommand, type ShortcutMatchContext } from "~/keybindings";

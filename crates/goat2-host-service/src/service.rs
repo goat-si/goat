@@ -274,6 +274,16 @@ fn check(spec: &Spec, forbidden: &[char], what: &str) -> Result<(), String> {
 
 /// launchd property list (v1 `si.goat.pen.plist`).
 pub fn render_plist(spec: &Spec) -> Result<String, String> {
+    render_plist_with(spec, true)
+}
+
+/// The plist the previous build wrote (no allocator settings). The launchd manager still owns it,
+/// and its next install or update rewrites it as [render_plist].
+pub fn render_plist_previous(spec: &Spec) -> Result<String, String> {
+    render_plist_with(spec, false)
+}
+
+fn render_plist_with(spec: &Spec, malloc_env: bool) -> Result<String, String> {
     check(spec, &[], "launchd job")?;
     let label = label(&spec.data_dir);
     let mut program = vec![spec.exe.to_string_lossy().into_owned()];
@@ -292,6 +302,21 @@ pub fn render_plist(spec: &Spec) -> Result<String, String> {
         .ok_or("launchd requires an absolute UTF-8 HOME without control characters")?;
     let working_dir = xml_text(working_dir);
     let unit = xml_text(&format!("{label}.plist"));
+    let malloc_env = if malloc_env {
+        let mut block: String = env::HOST_MALLOC_ENV
+            .iter()
+            .map(|(key, value)| format!("\t\t<key>{key}</key>\n\t\t<string>{value}</string>\n"))
+            .collect();
+        let names: Vec<&str> = env::HOST_MALLOC_ENV.iter().map(|(key, _)| *key).collect();
+        block.push_str(&format!(
+            "\t\t<key>{}</key>\n\t\t<string>{}</string>\n",
+            env::HOST_MALLOC_MARKER,
+            names.join(",")
+        ));
+        block
+    } else {
+        String::new()
+    };
     Ok(format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -311,7 +336,7 @@ pub fn render_plist(spec: &Spec) -> Result<String, String> {
 		<string>service</string>
 		<key>GOAT2_SERVICE_UNIT</key>
 		<string>{unit}</string>
-	</dict>
+{malloc_env}	</dict>
 	<key>WorkingDirectory</key>
 	<string>{working_dir}</string>
 	<key>ProcessType</key>
@@ -578,6 +603,30 @@ mod tests {
         assert!(plist.contains(&format!("<string>{}.plist</string>", label(&spec.data_dir))));
         assert!(plist.contains("<key>WorkingDirectory</key>"));
         assert!(plist.contains("<key>ProcessType</key>\n\t<string>Interactive</string>"));
+        // The host's allocator settings, and the marker that lets the host drop them for its
+        // children (env.rs take_host_malloc_env).
+        assert!(plist.contains("<key>MallocSpaceEfficient</key>\n\t\t<string>1</string>"));
+        assert!(plist.contains("<key>MallocNanoZone</key>\n\t\t<string>0</string>"));
+        assert!(plist.contains(
+            "<key>GOAT2_HOST_MALLOC_ENV</key>\n\t\t<string>MallocSpaceEfficient,MallocNanoZone</string>"
+        ));
+        assert_eq!(
+            env::marked_malloc_keys("MallocSpaceEfficient,MallocNanoZone").len(),
+            env::HOST_MALLOC_ENV.len()
+        );
+        // The previous render is the same job without those three entries.
+        let previous = render_plist_previous(&spec).unwrap();
+        assert!(!previous.contains("Malloc"));
+        assert_eq!(
+            plist
+                .replace("\t\t<key>MallocSpaceEfficient</key>\n\t\t<string>1</string>\n", "")
+                .replace("\t\t<key>MallocNanoZone</key>\n\t\t<string>0</string>\n", "")
+                .replace(
+                    "\t\t<key>GOAT2_HOST_MALLOC_ENV</key>\n\t\t<string>MallocSpaceEfficient,MallocNanoZone</string>\n",
+                    ""
+                ),
+            previous
+        );
     }
     #[test]
     fn service_definitions_quote_paths_and_keep_v1_restart_settings() {

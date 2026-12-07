@@ -1,0 +1,529 @@
+//! Supervisor for the private `agent-iphone serve` daemon behind
+//! [`super::native_backend::NativeRustIosBackend`].
+//!
+//! `goat2-phone`'s own lazy spawn starts the daemon without `--token-file` and drops its
+//! readiness line, so the loopback WebSocket (`/stream` live video, `/input` live touch) would be
+//! unreachable. This supervisor owns the child instead and the adapter attaches to its socket:
+//!
+//! - one private `0700` runtime directory per backend, created atomically and kept short so the
+//!   socket path fits `sockaddr_un` (104 bytes on macOS);
+//! - `agent-iphone serve --socket <dir>/d.sock --token-file <dir>/ws.token --ws-port 0`, spawned under
+//!   the process-wide spawn lock with the host runtime environment scrubbed;
+//! - a bounded (time and bytes) read of the first stdout line, `{"status":"ready","wsAddr":...}`;
+//!   the address must be numeric loopback, the token file a private regular non-symlink file;
+//! - stdout drained afterwards so the daemon never blocks or dies on a full or closed pipe;
+//! - bounded kill + reap on shutdown and drop, failed starts back off instead of re-provisioning on
+//!   every call.
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use goat2_phone::provision::{dev_bin_override_from_env, dev_dex_override_from_env};
+use goat2_phone::{ProvisionRequest, TargetPlatform, provision_sidecar};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::process::Child;
+use tokio::sync::Mutex;
+
+use super::PhysicalIosError;
+
+/// Wait for the daemon's readiness line after spawn.
+pub(crate) const DAEMON_READY_TIMEOUT: Duration = Duration::from_secs(10);
+/// Bounded wait for the daemon to exit after a kill.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+/// A failed start (no binary, offline, bad pin, crash) is not retried sooner than this.
+pub(crate) const START_RETRY_BACKOFF: Duration = Duration::from_secs(15);
+/// Hard cap on the readiness line.
+const MAX_READY_LINE_BYTES: u64 = 64 * 1024;
+/// Hard cap on the WebSocket token file.
+const MAX_TOKEN_BYTES: u64 = 4 * 1024;
+/// `sockaddr_un.sun_path` is 104 bytes on macOS (108 on Linux); stay under the smaller one.
+const MAX_SOCKET_PATH_BYTES: usize = 100;
+
+/// Environment variable that opts out of downloading the pinned `agent-iphone` release.
+pub(crate) const AUTO_INSTALL_ENV: &str = goat2_phone::AUTO_INSTALL_ENV;
+
+/// Native mode needs the binary, and nothing bundles it yet, so auto-install of the SHA-256
+/// pinned public release is on unless `GOAT2_PHONE_AUTO_INSTALL` explicitly says no.
+pub(crate) fn native_auto_install(value: Option<&str>) -> bool {
+    match value.map(|v| v.trim().to_ascii_lowercase()) {
+        None => true,
+        Some(v) if v.is_empty() => true,
+        Some(v) => !matches!(v.as_str(), "0" | "false" | "no" | "off"),
+    }
+}
+
+/// Loopback WebSocket address and bearer token of a running daemon.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct DaemonWsEndpoint {
+    pub(crate) addr: SocketAddr,
+    pub(crate) token: String,
+}
+
+impl std::fmt::Debug for DaemonWsEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DaemonWsEndpoint")
+            .field("addr", &self.addr)
+            .field("token", &"<redacted>")
+            .finish()
+    }
+}
+
+impl DaemonWsEndpoint {
+    /// `/stream?deviceId=`: the daemon starts DisplayService video for the first viewer.
+    pub(crate) fn stream_url(&self, device_id: &str) -> String {
+        let id: String = url::form_urlencoded::byte_serialize(device_id.as_bytes()).collect();
+        format!("ws://{}/stream?deviceId={id}", self.addr)
+    }
+    /// `/input`: `{deviceId, controlEpoch, event}` live input messages. No `deviceId` query: on
+    /// alpha.2 that form also subscribes the socket to video.
+    pub(crate) fn input_url(&self) -> String {
+        format!("ws://{}/input", self.addr)
+    }
+}
+
+/// Where the supervised daemon's binary comes from.
+#[derive(Debug, Clone)]
+pub(crate) struct DaemonConfig {
+    pub(crate) data_dir: PathBuf,
+    pub(crate) host_exe: Option<PathBuf>,
+    pub(crate) dex_path: Option<PathBuf>,
+    pub(crate) auto_install: bool,
+    /// Run this executable directly, skipping provisioning (tests).
+    pub(crate) executable_override: Option<PathBuf>,
+}
+
+impl DaemonConfig {
+    pub(crate) fn from_sidecar(cfg: &goat2_phone::SidecarConfig) -> Self {
+        Self {
+            data_dir: cfg.data_dir.clone().unwrap_or_else(default_data_dir),
+            host_exe: cfg.host_exe.clone(),
+            dex_path: cfg.dex_path.clone(),
+            auto_install: native_auto_install(std::env::var(AUTO_INSTALL_ENV).ok().as_deref()),
+            executable_override: None,
+        }
+    }
+}
+
+fn default_data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("GOAT2_DATA_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|v| !v.is_empty())
+        .map(|home| PathBuf::from(home).join(".goat2"))
+        .unwrap_or_else(|| std::env::temp_dir().join("goat2"))
+}
+
+/// Short private runtime directory path (not created yet).
+pub(crate) fn runtime_dir_path() -> PathBuf {
+    let tag = uuid::Uuid::new_v4().simple().to_string();
+    let name = format!("g2p-{}", &tag[..16]);
+    let preferred = std::env::temp_dir().join(&name);
+    let sock_len = preferred.join("d.sock").as_os_str().len();
+    if cfg!(unix) && sock_len > MAX_SOCKET_PATH_BYTES {
+        PathBuf::from("/tmp").join(name)
+    } else {
+        preferred
+    }
+}
+
+struct Running {
+    child: Child,
+    endpoint: DaemonWsEndpoint,
+    drain: tokio::task::JoinHandle<()>,
+}
+
+#[derive(Default)]
+struct DaemonState {
+    running: Option<Running>,
+    dir_created: bool,
+    sealed: bool,
+    last_failure: Option<(Instant, String)>,
+}
+
+/// Owns one `agent-iphone serve` child and its private runtime directory.
+pub(crate) struct NativeDaemon {
+    /// Bumped on every successful start: state the previous process held (or could still apply)
+    /// cannot exist in a later generation.
+    generation: std::sync::atomic::AtomicU64,
+    config: DaemonConfig,
+    run_dir: PathBuf,
+    socket_path: PathBuf,
+    token_path: PathBuf,
+    state: Mutex<DaemonState>,
+}
+
+impl std::fmt::Debug for NativeDaemon {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeDaemon")
+            .field("socket_path", &self.socket_path)
+            .finish()
+    }
+}
+
+fn unavailable(msg: impl Into<String>) -> PhysicalIosError {
+    PhysicalIosError::SidecarUnavailable(msg.into())
+}
+
+impl NativeDaemon {
+    pub(crate) fn new(config: DaemonConfig) -> Self {
+        Self::with_run_dir(config, runtime_dir_path())
+    }
+
+    pub(crate) fn with_run_dir(config: DaemonConfig, run_dir: PathBuf) -> Self {
+        Self {
+            socket_path: run_dir.join("d.sock"),
+            token_path: run_dir.join("ws.token"),
+            generation: std::sync::atomic::AtomicU64::new(0),
+            run_dir,
+            config,
+            state: Mutex::new(DaemonState::default()),
+        }
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn socket_path(&self) -> &Path {
+        &self.socket_path
+    }
+
+    /// The running daemon's endpoint, without starting one.
+    pub(crate) async fn current(&self) -> Option<DaemonWsEndpoint> {
+        let mut st = self.state.lock().await;
+        let alive = st
+            .running
+            .as_mut()
+            .is_some_and(|r| matches!(r.child.try_wait(), Ok(None)));
+        if alive {
+            return st.running.as_ref().map(|r| r.endpoint.clone());
+        }
+        if let Some(dead) = st.running.take() {
+            dead.drain.abort();
+            self.remove_runtime_files();
+        }
+        None
+    }
+
+    /// Returns the running daemon's endpoint, starting (and if needed provisioning) it first.
+    pub(crate) async fn ensure_running(&self) -> Result<DaemonWsEndpoint, PhysicalIosError> {
+        let mut st = self.state.lock().await;
+        if st.sealed {
+            return Err(unavailable("shutting down"));
+        }
+        if let Some(r) = st.running.as_mut() {
+            if matches!(r.child.try_wait(), Ok(None)) {
+                return Ok(r.endpoint.clone());
+            }
+            if let Some(dead) = st.running.take() {
+                dead.drain.abort();
+            }
+            self.remove_runtime_files();
+        }
+        if let Some((at, msg)) = &st.last_failure
+            && at.elapsed() < START_RETRY_BACKOFF
+        {
+            return Err(unavailable(msg.clone()));
+        }
+        match self.start(&mut st).await {
+            Ok(running) => {
+                let endpoint = running.endpoint.clone();
+                st.running = Some(running);
+                st.last_failure = None;
+                self.generation
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                Ok(endpoint)
+            }
+            Err(err) => {
+                let msg = match &err {
+                    PhysicalIosError::SidecarUnavailable(m) => m.clone(),
+                    other => other.to_string(),
+                };
+                st.last_failure = Some((Instant::now(), msg));
+                Err(err)
+            }
+        }
+    }
+
+    /// Stops a running daemon (idle reclamation); the next call starts a fresh one.
+    pub(crate) async fn stop(&self) {
+        // Held across kill and unlink: a concurrent start must not get its fresh socket removed.
+        let mut st = self.state.lock().await;
+        if let Some(r) = st.running.take() {
+            Self::kill(r).await;
+        }
+        self.remove_runtime_files();
+    }
+
+    async fn kill(mut r: Running) {
+        // agent-iphone ignores SIGINT/SIGTERM (observed on alpha.2): kill and reap, bounded.
+        let _ = r.child.start_kill();
+        let _ = tokio::time::timeout(SHUTDOWN_GRACE, r.child.wait()).await;
+        r.drain.abort();
+    }
+
+    /// Stops the daemon for good (later calls fail with `SidecarUnavailable`).
+    pub(crate) async fn shutdown(&self) {
+        let mut st = self.state.lock().await;
+        st.sealed = true;
+        if let Some(r) = st.running.take() {
+            Self::kill(r).await;
+        }
+        self.remove_runtime_dir();
+    }
+
+    fn create_run_dir(&self, st: &mut DaemonState) -> Result<(), PhysicalIosError> {
+        if st.dir_created {
+            let meta = std::fs::symlink_metadata(&self.run_dir)
+                .map_err(|e| unavailable(format!("agent-iphone runtime dir vanished: {e}")))?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(unavailable(
+                    "agent-iphone runtime dir is not a private directory",
+                ));
+            }
+            return Ok(());
+        }
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        // Non-recursive create: fails if anything already sits at the random path.
+        builder
+            .create(&self.run_dir)
+            .map_err(|e| unavailable(format!("create agent-iphone runtime dir: {e}")))?;
+        st.dir_created = true;
+        Ok(())
+    }
+
+    async fn resolve_executable(&self) -> Result<(PathBuf, Option<PathBuf>), PhysicalIosError> {
+        if let Some(exe) = &self.config.executable_override {
+            return Ok((exe.clone(), self.config.dex_path.clone()));
+        }
+        let platform = TargetPlatform::current().ok_or_else(|| {
+            unavailable(format!(
+                "agent-iphone has no release for {}/{}",
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            ))
+        })?;
+        let req = ProvisionRequest {
+            data_dir: &self.config.data_dir,
+            host_exe: self.config.host_exe.as_deref(),
+            platform,
+            auto_install: self.config.auto_install,
+            dev_bin_override: dev_bin_override_from_env(),
+            dev_dex_override: self
+                .config
+                .dex_path
+                .clone()
+                .or_else(dev_dex_override_from_env),
+            archive_override: None,
+        };
+        let provisioned = provision_sidecar(&req).await.map_err(|e| {
+            let hint = if self.config.auto_install {
+                ""
+            } else {
+                " (download disabled by GOAT2_PHONE_AUTO_INSTALL)"
+            };
+            unavailable(format!("agent-iphone is not available: {e}{hint}"))
+        })?;
+        let dex = self.config.dex_path.clone().or(provisioned.dex_path);
+        Ok((provisioned.executable, dex))
+    }
+
+    async fn start(&self, st: &mut DaemonState) -> Result<Running, PhysicalIosError> {
+        self.create_run_dir(st)?;
+        self.remove_runtime_files();
+        let (exe, dex) = self.resolve_executable().await?;
+
+        let mut std_cmd = std::process::Command::new(&exe);
+        {
+            use goat2_engine_api::spawn_guard::NoConsoleWindow;
+            std_cmd.no_console_window();
+        }
+        goat2_engine_api::process::scrub_host_runtime_env(&mut std_cmd);
+        std_cmd
+            .arg("serve")
+            .arg("--socket")
+            .arg(&self.socket_path)
+            .arg("--token-file")
+            .arg(&self.token_path)
+            .arg("--ws-port")
+            .arg("0");
+        if let Some(dex) = dex {
+            std_cmd.arg("--dex-path").arg(dex);
+        }
+        let mut cmd = tokio::process::Command::from(std_cmd);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+            .map_err(|e| unavailable(format!("failed to start agent-iphone: {e}")))?;
+
+        match self.await_ready(&mut child).await {
+            Ok((endpoint, drain)) => Ok(Running {
+                child,
+                endpoint,
+                drain,
+            }),
+            Err(err) => {
+                let _ = child.start_kill();
+                let _ = tokio::time::timeout(SHUTDOWN_GRACE, child.wait()).await;
+                self.remove_runtime_files();
+                Err(err)
+            }
+        }
+    }
+
+    async fn await_ready(
+        &self,
+        child: &mut Child,
+    ) -> Result<(DaemonWsEndpoint, tokio::task::JoinHandle<()>), PhysicalIosError> {
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| unavailable("agent-iphone stdout unavailable"))?;
+        let mut reader = BufReader::new(stdout);
+        let mut line = Vec::new();
+        let read = tokio::time::timeout(DAEMON_READY_TIMEOUT, async {
+            (&mut reader)
+                .take(MAX_READY_LINE_BYTES)
+                .read_until(b'\n', &mut line)
+                .await
+        })
+        .await;
+        match read {
+            Err(_) => return Err(unavailable("timed out waiting for agent-iphone to start")),
+            Ok(Err(e)) => return Err(unavailable(format!("read agent-iphone readiness: {e}"))),
+            Ok(Ok(0)) => return Err(unavailable("agent-iphone exited before it was ready")),
+            Ok(Ok(_)) if !line.ends_with(b"\n") => {
+                return Err(unavailable("agent-iphone readiness line is malformed"));
+            }
+            Ok(Ok(_)) => {}
+        }
+        let addr = parse_ready_line(&line)?;
+        let token = read_token_file(&self.token_path)?;
+        verify_socket(&self.socket_path)?;
+        // Keep reading stdout so the daemon never blocks on, or dies from, its pipe.
+        let drain = tokio::spawn(async move {
+            let mut buf = vec![0u8; 4096];
+            while let Ok(n) = reader.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+            }
+        });
+        Ok((DaemonWsEndpoint { addr, token }, drain))
+    }
+
+    fn remove_runtime_files(&self) {
+        let mut lock_os = self.socket_path.as_os_str().to_os_string();
+        lock_os.push(".lock");
+        for path in [
+            self.socket_path.clone(),
+            PathBuf::from(lock_os),
+            self.token_path.clone(),
+        ] {
+            if std::fs::symlink_metadata(&path).is_ok() {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+
+    fn remove_runtime_dir(&self) {
+        if let Ok(meta) = std::fs::symlink_metadata(&self.run_dir)
+            && meta.is_dir()
+            && !meta.file_type().is_symlink()
+        {
+            let _ = std::fs::remove_dir_all(&self.run_dir);
+        }
+    }
+}
+
+impl Drop for NativeDaemon {
+    fn drop(&mut self) {
+        if let Some(mut r) = self.state.get_mut().running.take() {
+            let _ = r.child.start_kill();
+            r.drain.abort();
+            // Reap off the dropping thread when a runtime exists; kill_on_drop covers the rest.
+            if !matches!(r.child.try_wait(), Ok(Some(_)))
+                && let Ok(handle) = tokio::runtime::Handle::try_current()
+            {
+                let mut child = r.child;
+                handle.spawn(async move {
+                    let _ = tokio::time::timeout(SHUTDOWN_GRACE, child.wait()).await;
+                });
+            }
+        }
+        self.remove_runtime_dir();
+    }
+}
+
+/// Parses `{"status":"ready","wsAddr":"127.0.0.1:<port>",...}`. The address must be numeric
+/// loopback with a real port: the bearer token is only ever sent there.
+pub(crate) fn parse_ready_line(line: &[u8]) -> Result<SocketAddr, PhysicalIosError> {
+    let value: serde_json::Value = serde_json::from_slice(line)
+        .map_err(|_| unavailable("agent-iphone readiness line is not JSON"))?;
+    if value.get("status").and_then(serde_json::Value::as_str) != Some("ready") {
+        return Err(unavailable("agent-iphone did not report ready"));
+    }
+    let addr: SocketAddr = value
+        .get("wsAddr")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| unavailable("agent-iphone readiness has no numeric wsAddr"))?;
+    if !addr.ip().is_loopback() || addr.port() == 0 {
+        return Err(unavailable("agent-iphone WebSocket is not on loopback"));
+    }
+    Ok(addr)
+}
+
+/// Reads the daemon's WebSocket token: a private regular non-symlink file holding one printable
+/// ASCII token.
+pub(crate) fn read_token_file(path: &Path) -> Result<String, PhysicalIosError> {
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|_| unavailable("agent-iphone did not write its WebSocket token"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_TOKEN_BYTES {
+        return Err(unavailable(
+            "agent-iphone WebSocket token file is not a private file",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.mode() & 0o077 != 0 {
+            return Err(unavailable("agent-iphone WebSocket token file is not 0600"));
+        }
+    }
+    let raw = std::fs::read_to_string(path)
+        .map_err(|_| unavailable("agent-iphone WebSocket token is unreadable"))?;
+    let token = raw.trim();
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(unavailable("agent-iphone WebSocket token is malformed"));
+    }
+    Ok(token.to_owned())
+}
+
+fn verify_socket(path: &Path) -> Result<(), PhysicalIosError> {
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|_| unavailable("agent-iphone did not bind its socket"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        if meta.file_type().is_symlink() || !meta.file_type().is_socket() {
+            return Err(unavailable("agent-iphone socket path is not a socket"));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = meta;
+    Ok(())
+}

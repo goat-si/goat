@@ -36,6 +36,16 @@ pub struct PullRequestDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub merge_capabilities: Option<MergeCapabilities>,
 }
+
+/// Extended helper response, kept separate so legacy detail struct literals remain valid.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestDetailEnvelope {
+    #[serde(flatten)]
+    pub detail: PullRequestDetail,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assignees: Option<Vec<PullRequestActor>>,
+}
 /// GitHub's mergeStateStatus. One byte, so the cached ForgeRead::Detail stays near the other
 /// variants; a value GitHub adds later reads as Unknown, which the panel never treats as mergeable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -318,9 +328,9 @@ pub(super) fn validate_activity(value: Value) -> Result<PullRequestActivity, For
 }
 
 pub(super) fn validate_detail(
-    value: Value,
+    mut value: Value,
     request: &PullRequestRef,
-) -> Result<PullRequestDetail, ForgeError> {
+) -> Result<PullRequestDetailEnvelope, ForgeError> {
     if !object(
         &value,
         &[
@@ -331,6 +341,7 @@ pub(super) fn validate_detail(
             "body",
             "headSha",
             "reviewers",
+            "assignees",
             "checks",
             "mergeCapabilities",
             "mergeStateStatus",
@@ -369,6 +380,7 @@ pub(super) fn validate_detail(
         || !optional(&value, "body", Value::is_string)
         || !optional(&value, "headSha", trimmed)
         || !optional(&value, "reviewers", |v| array(v, actor))
+        || !optional(&value, "assignees", |v| array(v, actor))
         || !optional(&value, "checks", |v| array(v, check))
         || !optional(&value, "mergeCapabilities", merge)
         || !optional(&value, "mergeStateStatus", Value::is_string)
@@ -389,7 +401,14 @@ pub(super) fn validate_detail(
         value.get("summary").cloned().ok_or(ForgeError::Transport)?,
         request,
     )?;
-    serde_json::from_value(value).map_err(|_| ForgeError::Transport)
+    let assignees = value
+        .as_object_mut()
+        .and_then(|object| object.remove("assignees"))
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|_| ForgeError::Transport)?;
+    let detail = serde_json::from_value(value).map_err(|_| ForgeError::Transport)?;
+    Ok(PullRequestDetailEnvelope { detail, assignees })
 }
 fn account(value: &Value) -> bool {
     object(
@@ -516,11 +535,19 @@ impl From<PullRequestDetail> for goat2_contracts::PullRequestDetail {
             body: value.body,
             head_sha: value.head_sha,
             reviewers: value.reviewers,
+            assignees: None,
             checks: value
                 .checks
                 .map(|items| items.into_iter().map(Into::into).collect()),
             merge_capabilities: value.merge_capabilities.map(Into::into),
         }
+    }
+}
+impl From<PullRequestDetailEnvelope> for goat2_contracts::PullRequestDetail {
+    fn from(value: PullRequestDetailEnvelope) -> Self {
+        let mut detail: Self = value.detail.into();
+        detail.assignees = value.assignees;
+        detail
     }
 }
 impl From<ProviderAccount> for goat2_contracts::ProviderAccount {
@@ -587,6 +614,54 @@ impl From<PullRequestRef> for goat2_contracts::PullRequestRef {
 #[cfg(test)]
 mod public_conversion_tests {
     use super::*;
+
+    #[test]
+    fn detail_assignees_are_validated_and_preserved_without_changing_legacy_dto() {
+        let detail: Value = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/pull_request_detail/full.json"
+        ))
+        .unwrap();
+        let request = PullRequestRef {
+            cwd: "/repo".into(),
+            host: "github.com".into(),
+            repository: "goat-si/goat".into(),
+            number: std::num::NonZeroU32::new(7712).unwrap(),
+        };
+        for assignees in [
+            None,
+            Some(serde_json::json!([])),
+            Some(serde_json::json!([
+                {"login":"octo", "name":null, "avatarUrl":null, "isBot":true}
+            ])),
+        ] {
+            let mut input = detail.clone();
+            if let Some(assignees) = &assignees {
+                input["assignees"] = assignees.clone();
+            }
+            let envelope = validate_detail(input.clone(), &request).unwrap();
+            assert_eq!(serde_json::to_value(&envelope).unwrap(), input);
+            let public: goat2_contracts::PullRequestDetail = envelope.into();
+            assert_eq!(serde_json::to_value(public).unwrap(), input);
+        }
+        for invalid in [
+            serde_json::json!(null),
+            serde_json::json!([{}]),
+            serde_json::json!("octo"),
+        ] {
+            let mut input = detail.clone();
+            input["assignees"] = invalid;
+            assert!(matches!(
+                validate_detail(input, &request),
+                Err(ForgeError::Transport)
+            ));
+        }
+        let mut unknown = detail;
+        unknown["unexpected"] = serde_json::json!(true);
+        assert!(matches!(
+            validate_detail(unknown, &request),
+            Err(ForgeError::Transport)
+        ));
+    }
     #[test]
     fn maintainer_edits_are_validated_on_detail() {
         let request = PullRequestRef {
@@ -626,7 +701,10 @@ mod public_conversion_tests {
         assert_eq!(serde_json::to_value(public).unwrap(), detail);
         detail["mergeStateStatus"] = serde_json::json!("blocked");
         let private = validate_detail(detail.clone(), &request).unwrap();
-        assert_eq!(private.merge_state_status, Some(MergeStateStatus::Blocked));
+        assert_eq!(
+            private.detail.merge_state_status,
+            Some(MergeStateStatus::Blocked)
+        );
         for invalid in [
             serde_json::json!(null),
             serde_json::json!(-1),
@@ -668,7 +746,7 @@ mod public_conversion_tests {
         detail["closingIssues"] = serde_json::json!({"totalCount": 12, "issues": [{"number": 5, "title": "Fix", "state": "closed", "url": "https://github.com/other/repo/issues/5", "repository": "other/repo"}]});
         let result = validate_detail(detail.clone(), &request).unwrap();
         assert_eq!(
-            result.closing_issues.unwrap().issues[0].repository,
+            result.detail.closing_issues.unwrap().issues[0].repository,
             "other/repo"
         );
         for bad in [

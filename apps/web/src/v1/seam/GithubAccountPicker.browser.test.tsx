@@ -5,7 +5,11 @@ import { SourceControlSettingsMain } from "../../settings/SourceControlSettingsP
 
 const fixture = vi.hoisted(() => ({ save: vi.fn(async () => ({ ok: true })), all: false }));
 vi.mock("../../host/HostProvider.tsx", () => {
-  const client = { forgeProviders: async () => ({ ok: true, value: { forgeProviders: [{ kind: "github", label: "GitHub", executable: "gh", status: "available", version: null, installHint: "", detail: null, auth: { status: "authenticated", account: "alice", host: "github.com", detail: null, accounts: [{ host: "github.com", account: "alice", active: true, authenticated: true }, { host: "github.com", account: "bob", active: false, authenticated: true }] } }] } }) };
+  const client = {
+    forgeProviders: async () => ({ ok: true, value: { forgeProviders: [{ kind: "github", label: "GitHub", executable: "gh", status: "available", version: null, installHint: "", detail: null, auth: { status: "authenticated", account: "alice", host: "github.com", detail: null, accounts: [{ host: "github.com", account: "alice", active: true, authenticated: true }, { host: "github.com", account: "bob", active: false, authenticated: true }] } }] } }),
+    // The page also mounts GithubAppSignInCard, which reads the GitHub App status on mount.
+    forgeGithubApp: async () => ({ ok: true, value: { forgeGithubApp: { configured: false, unavailableReason: "GitHub App sign-in is not configured.", hosts: [] } } }),
+  };
   return { useClient: () => client };
 });
 vi.mock("../../settings/scopedHostSettings.ts", () => ({ useScopedHostSettingsFeed: () => ({ liveSettings: { githubAccountChoices: { "other.example": "carol" }, newWorktreesStartFromOrigin: true }, setLiveSettings: () => {}, status: "live", unavailableReason: null, isRemoteScope: false, isAllEnvironments: fixture.all, targetLabel: "", scopeGeneration: 0, savePatch: fixture.save }) }));

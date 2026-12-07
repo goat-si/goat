@@ -128,6 +128,15 @@ pub enum PeerRpcBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         code_mode: Option<goat2_contracts::ProviderCodeMode>,
     },
+    /// A person's provider step on this machine from another one
+    /// ([crate::peer::MESH_CAP_UI_REMOTE_PROVIDER_FLOWS]): install, sign-in, sign-out or the ACP
+    /// registry, run here with this machine's own CLI and credential store. Closed allowlist;
+    /// requires [crate::peer::PeerCapability::ControlThreads] (full peers only). A
+    /// `provider_auth_respond` carries what the person typed: never logged or stored.
+    UiProviderFlow {
+        #[serde(deserialize_with = "crate::ws::remote_settings::deserialize_ui_provider_flow")]
+        frame: Box<goat2_contracts::ClientFrame>,
+    },
     /// The Home asks this machine, an OpenCodex Child, for a fenced sync bound to the Home's link to it
     /// ([crate::peer::MESH_CAP_OPENCODEX_CHILD_SYNC], P1-03.1). Needs [crate::peer::PeerCapability::RemoteUpdate] (full
     /// peers only). The answer is a [goat2_contracts::OpenCodexChildSyncOutcome].
@@ -503,6 +512,7 @@ impl PeerRpcBody {
             | Self::UiSettings { .. }
             | Self::UiProjects { .. }
             | Self::UiPatchProviderInstance { .. }
+            | Self::UiProviderFlow { .. }
             | Self::OpencodexChildSync { .. }
             | Self::FleetUpdateReport { .. }
             | Self::UiAttachmentOffer { .. }

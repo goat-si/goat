@@ -175,21 +175,6 @@ export type PortProviderState = ProviderFeedState | (Omit<ProviderFeedState, "st
 
 const closedMessage = () => webT("providers.port.closed");
 
-const REMOTE_ALLOWED_PROVIDER_METHODS = new Set<HostProviderMethod>([
-  "server.refreshProviders",
-  "goat2.setProviderInstance",
-  "goat2.deleteProviderInstance",
-  // Run on the target over Pen 2 (ui_remote_settings.provider_setup/1); progress rides its providers feed.
-  "providerInstall.start",
-  "providerInstall.cancel",
-  "providerAuth.logout",
-]);
-
-function remoteProviderMethodUnsupportedMessage(machine: MachineRef): string {
-  const label = machine.name.trim() || machine.nodeId;
-  return webT("providers.port.remoteOnly", { machine: label });
-}
-
 type CommandAnswer = Awaited<ReturnType<HostClient["providerCommand"]>>;
 /** No answer says whether it ran: a dropped link, a timeout or a lost connection after the command left. */
 const outcomeUnknown = (r: CommandAnswer) => !r.ok && r.error?.code === "unknown_outcome";
@@ -231,8 +216,11 @@ function setupKeysOf(client: HostClient): Map<string, string> {
  * change landed in between. A result with no frame since the request breaks that order and is an error; nothing waits
  * past the result, so no later, unrelated frame can answer it. Other commands resolve from their command_result alone.
  *
- * When `machine` is supplied (another machine in the fleet), subscriptions and allowlisted provider commands route to
- * that machine over `remote_settings`, while local-only interactive install/auth/registry flows refuse cleanly.
+ * When `machine` is supplied (another machine in the fleet), the subscription and every provider command route to that
+ * machine: settings writes over `remote_settings`, and install, sign-in, sign-out and registry steps over
+ * `remoteProviderFlows`, which that machine runs with its own CLI and credential store while this window shows the flow
+ * (its link, device code, terminal and progress) from the machine's provider feed. A host without remoteProviderFlows
+ * refuses those steps in HostClient.command with a sentence naming the update it needs.
  */
 export function hostProviderPort(client: HostClient, machine?: MachineRef | null): HostProviderPort {
   const targetMachine = machine ?? null;
@@ -351,9 +339,6 @@ export function hostProviderPort(client: HostClient, machine?: MachineRef | null
       if (disposed) throw new Error(closedMessage());
       if (isUnservedProviderMethod(method)) {
         throw new ProviderLifecycleUnsupportedError(PROVIDER_LIFECYCLE_CAPABILITIES[method]);
-      }
-      if (targetMachine && !REMOTE_ALLOWED_PROVIDER_METHODS.has(method)) {
-        throw new Error(remoteProviderMethodUnsupportedMessage(targetMachine));
       }
       const body = toCommand(method, payload);
       if (!body) throw new Error(webT("providers.port.notServed", { method }));

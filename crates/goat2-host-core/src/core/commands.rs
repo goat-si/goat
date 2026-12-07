@@ -1733,6 +1733,7 @@ fn box_managed_secret_command<'a>(
 #[inline(never)]
 fn reject_unrouted_remote_settings(host: &Host, frame: &Command) -> Option<CommandError> {
     if let Some(machine) = goat2_host_peer::remote_settings::settings_machine(frame)
+        .or_else(|| goat2_host_peer::remote_settings::provider_flow_machine(frame))
         && crate::api::WsHost::this_machine(host)
             .is_none_or(|local| local.node_id != machine.node_id)
     {
@@ -3417,6 +3418,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
             | Command::PullRequestSetFileViewed { .. }
             | Command::PullRequestRequestReviewers { .. }
             | Command::PullRequestSetLabels { .. }
+            | Command::PullRequestSetAssignees { .. }
             | Command::GitCreateBranch { .. }
             | Command::GitCheckoutBranch { .. }
             | Command::GitPreparePullRequestThread { .. }
@@ -3480,6 +3482,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
                 | Command::PullRequestSetFileViewed { .. }
                 | Command::PullRequestRequestReviewers { .. }
                 | Command::PullRequestSetLabels { .. }
+                | Command::PullRequestSetAssignees { .. }
         ),
         unknown_on_drop: remote_control
             || matches!(
@@ -3496,6 +3499,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
                     | Command::PullRequestSetFileViewed { .. }
                     | Command::PullRequestRequestReviewers { .. }
                     | Command::PullRequestSetLabels { .. }
+                    | Command::PullRequestSetAssignees { .. }
                     | Command::GitPull { .. }
                     | Command::GitCreateBranch { .. }
                     | Command::GitCheckoutBranch { .. }
@@ -5024,6 +5028,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::PullRequestSetReaction { .. }
         | Command::PullRequestSetFileViewed { .. }
         | Command::PullRequestRequestReviewers { .. }
+        | Command::PullRequestSetAssignees { .. }
         | Command::PullRequestSetLabels { .. } => 15,
         Command::RemoveGlobalSkill { .. }
         | Command::SubscribeFleet { .. }
@@ -5090,6 +5095,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::PullRequestCapabilities { .. }
         | Command::PullRequestReviewerCandidates { .. }
         | Command::PullRequestLabelCandidates { .. }
+        | Command::PullRequestBaseCandidates { .. }
+        | Command::PullRequestAssigneeCandidates { .. }
         | Command::PullRequestCheckLog { .. }
         | Command::PullRequestWorkflowRuns { .. }
         | Command::PullRequestTimeline { .. }
@@ -14907,6 +14914,7 @@ mod dedupe_tests {
 
     fn respond(secret: &str) -> Command {
         Command::ProviderAuthRespond {
+            machine: None,
             req_id: "r".into(),
             client_request_id: "k".into(),
             instance_id: "codex".into(),

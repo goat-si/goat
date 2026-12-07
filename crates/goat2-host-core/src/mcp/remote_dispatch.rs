@@ -1702,6 +1702,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_remote_add_project: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_SETUP].
     supports_ui_remote_provider_setup: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_FLOWS].
+    supports_ui_remote_provider_flows: bool,
     supports_ui_mark_read: bool,
     supports_ui_attachments: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_THREAD_COMMANDS].
@@ -2056,6 +2058,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_SETUP),
+        supports_ui_remote_provider_flows: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_FLOWS),
         supports_ui_mark_read,
         supports_ui_attachments,
         supports_ui_thread_commands,
@@ -7074,6 +7081,43 @@ async fn handle_peer_rpc_ui_settings(
     }
 }
 
+/// Owner side of `PeerRpcBody::UiProviderFlow`: a person on the Pen-proved `peer` runs a provider
+/// install, sign-in, sign-out or registry step on this machine. Needs the same trust as starting
+/// a thread here ([PeerCapability::ControlThreads]); the step runs with this machine's own CLI and
+/// credential store, and its request key is scoped to the sending machine.
+#[inline(never)]
+async fn handle_peer_rpc_ui_provider_flow(
+    host: &Host,
+    peer: &Peer,
+    access: Option<&Arc<PeerAccess>>,
+    req_id: String,
+    frame: Box<goat2_contracts::ClientFrame>,
+) -> PeerRpcResponse {
+    if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
+        return PeerRpcResponse::err(
+            req_id,
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "Peer is not permitted to set up providers on this machine",
+            false,
+        );
+    }
+    let reply = Box::pin(
+        crate::ws::remote_settings::execute_peer_provider_flow_frame(host, frame, &peer.node_id),
+    )
+    .await;
+    match serde_json::to_value(reply) {
+        Ok(value) => PeerRpcResponse::ok(req_id, value),
+        Err(_) => PeerRpcResponse::err(
+            req_id,
+            ErrorCode::UnknownOutcome,
+            "unknown_outcome",
+            "The provider step result could not be encoded",
+            true,
+        ),
+    }
+}
+
 /// A person's Add project on this machine from another machine's UI (lane RP): the same trust as
 /// starting a thread here ([PeerCapability::ControlThreads]), refused for every narrower role.
 async fn handle_peer_rpc_ui_projects(
@@ -7714,6 +7758,12 @@ async fn handle_peer_rpc_body(
         }
         PeerRpcBody::UiProjects { frame } => {
             return Box::pin(handle_peer_rpc_ui_projects(
+                host, peer, access, req_id, frame,
+            ))
+            .await;
+        }
+        PeerRpcBody::UiProviderFlow { frame } => {
+            return Box::pin(handle_peer_rpc_ui_provider_flow(
                 host, peer, access, req_id, frame,
             ))
             .await;
@@ -9605,6 +9655,9 @@ pub(crate) async fn ui_remote_settings(
     machine: &MachineRef,
     mut frame: goat2_contracts::ClientFrame,
 ) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
+    if goat2_host_peer::remote_settings::is_provider_flow_frame(&frame) {
+        return Box::pin(ui_remote_provider_flow(host, machine, frame)).await;
+    }
     let mutating = crate::ws::remote_settings::is_mutating_settings_frame(&frame);
     let provider_setup = goat2_host_peer::remote_settings::is_provider_setup_frame(&frame);
     if !crate::ws::remote_settings::clear_settings_machine(&mut frame) {
@@ -9780,6 +9833,89 @@ async fn ui_remote_settings_rpc(
     mutating: bool,
     provider_setup: bool,
 ) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
+    ui_remote_machine_rpc(
+        host,
+        machine,
+        body,
+        mutating,
+        if provider_setup {
+            RemoteMachineSurface::ProviderSetup
+        } else {
+            RemoteMachineSurface::Settings
+        },
+    )
+    .await
+}
+
+/// Route a machine-scoped provider step (`provider_install_*`, `provider_auth_*`, the ACP
+/// registry frames) to the owning peer (`PeerRpcBody::UiProviderFlow`). The owner runs it with its
+/// own CLI, credential store and install folder; only the step's state comes back. An owner without
+/// [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_FLOWS] is refused before anything is sent.
+/// A `provider_auth_respond` carries what the person typed: it is sent once and never logged.
+pub(crate) async fn ui_remote_provider_flow(
+    host: &Host,
+    machine: &MachineRef,
+    mut frame: goat2_contracts::ClientFrame,
+) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
+    let mutating = goat2_host_peer::remote_settings::is_mutating_provider_flow_frame(&frame);
+    if !goat2_host_peer::remote_settings::clear_provider_flow_machine(&mut frame) {
+        return Err(crate::api::command_error(
+            crate::api::Reason::InvalidRequest,
+            "Unsupported remote provider request",
+        ));
+    }
+    ui_remote_machine_rpc(
+        host,
+        machine,
+        PeerRpcBody::UiProviderFlow {
+            frame: Box::new(frame),
+        },
+        mutating,
+        RemoteMachineSurface::ProviderFlows,
+    )
+    .await
+}
+
+/// Which machine-scoped surface a [ui_remote_machine_rpc] call serves: decides the owner capability
+/// it needs and the sentence an older owner gets.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RemoteMachineSurface {
+    Settings,
+    /// Install, cancel and sign-out (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_SETUP]).
+    ProviderSetup,
+    ProviderFlows,
+}
+
+impl RemoteMachineSurface {
+    fn outdated_message(self, label: &str) -> String {
+        match self {
+            Self::Settings | Self::ProviderSetup => {
+                format!("{label} runs an older GOAT 2; update it to change its settings")
+            }
+            Self::ProviderFlows => format!(
+                "{label} runs an older GOAT 2; update it to install or sign in to providers there from this machine"
+            ),
+        }
+    }
+
+    fn supported(self, client: &PeerRpcClient) -> bool {
+        match self {
+            Self::Settings => client.supports_ui_remote_settings,
+            Self::ProviderSetup => {
+                client.supports_ui_remote_settings && client.supports_ui_remote_provider_setup
+            }
+            Self::ProviderFlows => client.supports_ui_remote_provider_flows,
+        }
+    }
+}
+
+async fn ui_remote_machine_rpc(
+    host: &Host,
+    machine: &MachineRef,
+    body: PeerRpcBody,
+    mutating: bool,
+    surface: RemoteMachineSurface,
+) -> Result<(Value, MachineRef), goat2_contracts::CommandError> {
     let label = if machine.name.trim().is_empty() {
         machine.node_id.as_str()
     } else {
@@ -9795,7 +9931,7 @@ async fn ui_remote_settings_rpc(
             let message = if reason == "remote_unreachable" {
                 format!("{label} is offline or unreachable")
             } else if reason == "remote_outdated" {
-                format!("{label} runs an older GOAT 2; update it to change its settings")
+                surface.outdated_message(label)
             } else {
                 error.message
             };
@@ -9819,14 +9955,12 @@ async fn ui_remote_settings_rpc(
             "The remote machine identity changed",
         ));
     }
-    if !client.supports_ui_remote_settings
-        || (provider_setup && !client.supports_ui_remote_provider_setup)
-    {
+    if !surface.supported(&client) {
         let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
         return Err(goat2_contracts::CommandError {
             code: ErrorCode::FailedPrecondition,
             reason: "remote_outdated".into(),
-            message: format!("{label} runs an older GOAT 2; update it to change its settings"),
+            message: surface.outdated_message(label),
             retryable: false,
             details: None,
         });

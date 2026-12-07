@@ -42,6 +42,7 @@ payload!(PullRequestUpdateWireInput {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] body: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "bool")] #[ts(optional)] maintainer_can_modify: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] base_ref_name: Option<String>,
 });
 payload!(PullRequestCommentWireInput { body: String });
 payload!(PullRequestCommentUpdateWireInput {
@@ -76,6 +77,10 @@ payload!(PullRequestReviewerCandidatesWireInput {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] query: Option<String>,
 });
 payload!(PullRequestLabelCandidatesWireInput {});
+payload!(PullRequestAssigneeCandidatesWireInput {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] query: Option<String>,
+});
+payload!(PullRequestAssigneeChangeWireInput { assignees: Vec<String>, assigned: bool });
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PullRequestActionResult {

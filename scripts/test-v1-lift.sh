@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Regression harness for scripts/v1-lift.py. Runs a copy of the script inside a scratch copy of the lift tree (the
+# script's root is the folder above its own scripts/), so the checkout is never written.
+#   1. write mode on a tree that passes --check changes nothing: GOAT 2 source outside apps/web/src/v1/ (the
+#      apps/web/src/i18n/index.ts an adapted pull-request lift imports) is never overwritten with a bridge, and a
+#      direct seam import (~/seam/goat2/...) gets no re-export file under apps/web/src/v1/goat2/;
+#   2. --check fails on an orphan bridge re-export, and write mode removes it (or keeps it and fails when GOAT 2 code
+#      still imports it);
+#   3. --check fails on a missing bridge re-export, and write mode restores it;
+#   4. a non-bridge file at a bridge path is reported and never overwritten;
+#   5. a stale alias map or inventory fails --check and write mode regenerates it.
+# Needs GOAT 1 at V1_REF: GOAT_V1_LIFT_SOURCE=<git dir> or ~/Developer/goat (as scripts/v1-lift.py itself).
+# V1_LIFT_SCRIPT=<path> runs another revision of the script (fail-before proof).
+set -euo pipefail
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+script="${V1_LIFT_SCRIPT:-$repo/scripts/v1-lift.py}"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+tree="$work/tree" out="$work/out" keep="$work/keep"
+
+# The files the script reads or writes: the lift lists, the v1 tree, GOAT 2 files a lift reaches outside it
+# (src/gt.config.json, src/i18n/index.ts), the generated paths map, the lockfile and the inventory.
+mkdir -p "$tree/scripts" "$tree/apps/web/src/i18n" "$tree/docs"
+cp "$script" "$tree/scripts/v1-lift.py"
+cp -R "$repo/scripts/v1-lift.d" "$tree/scripts/"
+cp -R "$repo/apps/web/src/v1" "$tree/apps/web/src/"
+cp "$repo/apps/web/src/gt.config.json" "$tree/apps/web/src/"
+cp "$repo/apps/web/src/i18n/index.ts" "$tree/apps/web/src/i18n/"
+cp "$repo/apps/web/tsconfig.v1.paths.json" "$tree/apps/web/"
+cp "$repo/pnpm-lock.yaml" "$tree/"
+cp "$repo/docs/v1-lift-inventory.md" "$tree/docs/"
+if [ -d "$repo/apps/web/node_modules/@base-ui/react" ]; then
+  mkdir -p "$tree/apps/web/node_modules/@base-ui"
+  ln -s "$repo/apps/web/node_modules/@base-ui/react" "$tree/apps/web/node_modules/@base-ui/react"
+fi
+git -C "$tree" init -q
+git -C "$tree" add -A
+git -C "$tree" -c user.name=t -c user.email=t@example.invalid commit -qm base
+
+lift() { (cd "$tree" && python3 -B scripts/v1-lift.py "$@") >"$out" 2>&1; }
+fails=0
+fail() { echo "FAIL: $1"; tail -20 "$out" | sed 's/^/  | /'; fails=$((fails + 1)); }
+changes() { git -C "$tree" status --porcelain --untracked-files=all; }
+
+lift --check || fail "baseline --check"
+lift || fail "write mode exits 0 on a clean tree"
+[ -z "$(changes)" ] || { changes | sed 's/^/  changed: /'; fail "write mode changed a tree that passes --check"; }
+
+orphan="apps/web/src/v1/goat2/orphan.ts"
+mkdir -p "$tree/apps/web/src/v1/goat2"
+printf '// Bridge: v1 apps/web/src/goat2/orphan.ts is replaced by the GOAT 2 seam (docs/PROVENANCE.md bridge table).\nexport * from "../seam/goat2/orphan.ts";\n' >"$tree/$orphan"
+if lift --check; then fail "--check passes with an orphan bridge re-export"; else grep -q "orphan bridge re-export.*$orphan" "$out" || fail "--check names the orphan"; fi
+lift || fail "write mode with an orphan"
+[ ! -e "$tree/$orphan" ] || fail "write mode keeps the orphan bridge re-export"
+
+# An orphan that GOAT 2 code still imports is reported and kept, so write mode never breaks a live import.
+printf '// Bridge: v1 apps/web/src/goat2/orphan.ts is replaced by the GOAT 2 seam (docs/PROVENANCE.md bridge table).\nexport * from "../seam/goat2/orphan.ts";\n' >"$tree/$orphan"
+mkdir -p "$tree/apps/web/src/v1/seam/goat2"
+printf 'export type { Orphan } from "~/goat2/orphan";\n' >"$tree/apps/web/src/v1/seam/goat2/usesOrphan.ts"
+if lift --check; then fail "--check passes with an imported orphan"; else grep -q "imported by apps/web/src/v1/seam/goat2/usesOrphan.ts" "$out" || fail "--check names the orphan's importer"; fi
+if lift; then fail "write mode exits 0 with an imported orphan"; fi
+[ -e "$tree/$orphan" ] || fail "write mode removed an orphan GOAT 2 code imports"
+rm "$tree/apps/web/src/v1/seam/goat2/usesOrphan.ts"
+# The same from GOAT 2 source outside the v1 tree, and through an import.meta.glob pattern.
+printf 'export type { Orphan } from "./v1/goat2/orphan.ts";\n' >"$tree/apps/web/src/usesOrphan.ts"
+if lift --check; then fail "--check passes with an orphan imported from outside v1"; else grep -q "imported by apps/web/src/usesOrphan.ts" "$out" || fail "--check names the importer outside v1"; fi
+rm "$tree/apps/web/src/usesOrphan.ts"
+printf 'export const all = import.meta.glob("./goat2/*.ts");\n' >"$tree/apps/web/src/v1/globsOrphan.ts"
+if lift; then fail "write mode exits 0 with an orphan a glob reaches"; fi
+[ -e "$tree/$orphan" ] || fail "write mode removed an orphan an import.meta.glob reaches"
+rm "$tree/$orphan" "$tree/apps/web/src/v1/globsOrphan.ts"
+
+# First app bridge in the inventory's bridge table; its re-export lives at apps/web/src/v1/<path under src/>.
+needed="$(sed -n '/^| apps\/web\/src\/components\/[^ ]* | /{s/^| apps\/web\/src\/\([^ ]*\) | .*/\1/p;q;}' "$tree/docs/v1-lift-inventory.md")"
+needed="apps/web/src/v1/$needed"
+[ -f "$tree/$needed" ] || fail "fixture: bridge re-export $needed exists"
+cp "$tree/$needed" "$keep"
+rm "$tree/$needed"
+if lift --check; then fail "--check passes with a missing bridge re-export"; else grep -q "missing or stale: $needed" "$out" || fail "--check names the missing re-export"; fi
+lift || fail "write mode with a missing re-export"
+cmp -s "$tree/$needed" "$keep" || fail "write mode restores the bridge re-export byte for byte"
+
+printf 'export const handWritten = 1;\n' >"$tree/$needed"
+if lift --check; then fail "--check passes with source at a bridge path"; else grep -q "overwrite a non-bridge file: $needed" "$out" || fail "--check names the non-bridge file"; fi
+if lift; then fail "write mode exits 0 when it refuses to overwrite"; fi
+grep -q handWritten "$tree/$needed" || fail "write mode overwrote a non-bridge file"
+
+cp "$keep" "$tree/$needed"
+# Generated files: a hand edit of the alias map or the inventory fails --check and write mode restores it.
+for gen in apps/web/src/v1/aliases.json docs/v1-lift-inventory.md; do
+  cp "$tree/$gen" "$keep"
+  printf '\n' >>"$tree/$gen"
+  if lift --check; then fail "--check passes with a stale $gen"; else grep -q "$gen is stale" "$out" || fail "--check names stale $gen"; fi
+  lift || fail "write mode with a stale $gen"
+  cmp -s "$tree/$gen" "$keep" || fail "write mode restores $gen"
+done
+
+[ "$fails" -eq 0 ] || { echo "test-v1-lift: $fails failure(s)"; exit 1; }
+echo "test-v1-lift: ok"

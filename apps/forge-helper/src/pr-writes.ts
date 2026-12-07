@@ -23,7 +23,7 @@ const fields = {
   "pr.routing_identity": [],
   "pr.merge_hold": [],
   "pr.run_action": ["action", "headSha", "mergeMethod", "updateMethod", "stackNumber", "expectedStackHeads", "replyWithSummary", "runId", "reviewId", "message"],
-  "pr.update": ["title", "body", "maintainerCanModify"],
+  "pr.update": ["title", "body", "maintainerCanModify", "baseRefName"],
   "pr.comment": ["body"],
   "pr.update_comment": ["commentId", "kind", "body"],
   "pr.submit_review": ["expectedHeadSha", "verdict", "body", "comments", "revision"],
@@ -34,14 +34,17 @@ const fields = {
   "pr.reviewer_candidates": ["query"],
   "pr.request_reviewers": ["reviewers", "requested"],
   "pr.label_candidates": [],
+  "pr.base_candidates": [],
   "pr.set_labels": ["labels", "applied"],
+  "pr.assignee_candidates": ["query"],
+  "pr.set_assignees": ["assignees", "assigned"],
 } as const;
 export type WriteMethod = keyof typeof fields;
 /** Refusal proved before a provider mutation is invoked. */
 export class WritePreconditionError extends Error {}
 export function isWriteMethod(method: string): method is WriteMethod { return Object.hasOwn(fields, method); }
 export function isMutationMethod(method: string): boolean {
-  return isWriteMethod(method) && !["pr.capabilities", "pr.routing_identity", "pr.merge_hold", "pr.reviewer_candidates", "pr.label_candidates"].includes(method);
+  return isWriteMethod(method) && !["pr.capabilities", "pr.routing_identity", "pr.merge_hold", "pr.reviewer_candidates", "pr.label_candidates", "pr.base_candidates", "pr.assignee_candidates"].includes(method);
 }
 // Exact mutations lifted from v1 source-control-gitlab/src/server/gitLabRequestChanges.ts:8-16.
 export function isAdmittedGitLabReviewMutation(query: string, variables: unknown, key: { repository: string; number: number }): boolean {
@@ -57,7 +60,9 @@ export function isWriteResult(method: WriteMethod, result: unknown): boolean {
   if (method === "pr.routing_identity") return hasOnlyKeys(result, ["accountId", "viewer"]) && nonempty(result.accountId) && nonempty(result.viewer);
   if (method === "pr.merge_hold") return hasOnlyKeys(result, ["reason"]) && (result.reason === null || oneOf(result.reason, ["draft", "label", "description"]));
   if (method === "pr.capabilities") return hasOnlyKeys(result, ["capabilities", "viewerPermissions", "accountId", "autoMergeEnabled", "autoMergeMethod", "workflowApprovalsRequired"]) && capabilities(result.capabilities) && permissions(result.viewerPermissions) && optional(result, "accountId", (v) => nonempty(v, 512)) && optional(result, "autoMergeEnabled", bool) && optional(result, "autoMergeMethod", (v) => oneOf(v, ["merge", "squash", "rebase", "fast-forward"])) && optional(result, "workflowApprovalsRequired", (v) => Number.isInteger(v) && typeof v === "number" && v >= 0 && v <= 4294967295);
+  if (method === "pr.base_candidates") return hasOnlyKeys(result, ["candidates", "truncated"]) && Array.isArray(result.candidates) && result.candidates.length <= 100 && result.candidates.every((v) => nonempty(v, 255) && !/[\x00-\x20\x7f]/u.test(v)) && bool(result.truncated);
   if (method === "pr.reviewer_candidates" || method === "pr.label_candidates") return hasOnlyKeys(result, ["candidates", "truncated"]) && Array.isArray(result.candidates) && result.candidates.every(method === "pr.reviewer_candidates" ? reviewer : label) && typeof result.truncated === "boolean";
+  if (method === "pr.assignee_candidates") return hasOnlyKeys(result, ["candidates", "truncated"]) && Array.isArray(result.candidates) && result.candidates.every(assignee) && bool(result.truncated);
   if (method === "pr.run_action") return hasOnlyKeys(result, ["summary"]) && (!Object.hasOwn(result, "summary") || isSummary(result.summary));
   return hasOnlyKeys(result, []);
 }
@@ -71,19 +76,22 @@ const bool = (value: unknown) => typeof value === "boolean";
 const strings = (value: unknown) => Array.isArray(value) && value.every((v) => typeof v === "string");
 const nullableString = (value: unknown) => value === null || typeof value === "string";
 function capabilities(v: unknown): boolean {
-  if (!isObject(v) || !hasOnlyKeys(v, ["diff", "comment", "actions", "mergeMethods", "expectedHeadMergeMethods", "deleteBranch", "deleteComment", "updateMethods", "search", "reactions", "viewedFiles", "review", "reviewers", "edit", "stacks", "stackActions", "labels", "mentions", "referenceSigils", "checksAlwaysReport", "withheldFileDiff", "workflowRuns"])) return false;
+  if (!isObject(v) || !hasOnlyKeys(v, ["diff", "comment", "actions", "mergeMethods", "expectedHeadMergeMethods", "deleteBranch", "deleteComment", "updateMethods", "search", "reactions", "viewedFiles", "review", "reviewers", "edit", "stacks", "stackActions", "labels", "assignees", "mentions", "referenceSigils", "checksAlwaysReport", "withheldFileDiff", "workflowRuns"])) return false;
   if (!bool(v.diff) || !bool(v.comment) || !strings(v.actions) || !strings(v.mergeMethods) || !bool(v.search) || !isObject(v.review) || !isObject(v.reviewers)) return false;
   const r = v.review, reviewers = v.reviewers;
   return hasOnlyKeys(r, ["inlineComment", "rangeComment", "reply", "resolve", "verdicts"]) && bool(r.inlineComment) && optional(r, "rangeComment", bool) && bool(r.reply) && bool(r.resolve) && strings(r.verdicts) &&
     hasOnlyKeys(reviewers, ["request", "listCandidates", "searchCandidates"]) && bool(reviewers.request) && bool(reviewers.listCandidates) && optional(reviewers, "searchCandidates", bool) &&
     ["expectedHeadMergeMethods", "updateMethods", "referenceSigils"].every((k) => optional(v, k, strings)) &&
-    ["deleteBranch", "deleteComment", "reactions", "stacks", "stackActions", "labels", "mentions", "checksAlwaysReport", "withheldFileDiff", "workflowRuns"].every((k) => optional(v, k, bool)) &&
+    ["deleteBranch", "deleteComment", "reactions", "stacks", "stackActions", "labels", "assignees", "mentions", "checksAlwaysReport", "withheldFileDiff", "workflowRuns"].every((k) => optional(v, k, bool)) &&
     optional(v, "viewedFiles", (x) => oneOf(x, ["host", "environment"])) && optional(v, "edit", (x) => isObject(x) && hasOnlyKeys(x, ["changeRequest", "comment", "maintainerEdits"]) && bool(x.changeRequest) && bool(x.comment) && optional(x, "maintainerEdits", bool));
 }
 function permissions(v: unknown): boolean {
-  return isObject(v) && hasOnlyKeys(v, ["stackRebase", "actions", "comment", "resolve", "verdicts", "requestReviewers", "updateMethods", "labels", "editChangeRequest", "maintainerEdits"]) &&
+  return isObject(v) && hasOnlyKeys(v, ["stackRebase", "actions", "comment", "resolve", "verdicts", "requestReviewers", "updateMethods", "labels", "assignees", "editChangeRequest", "maintainerEdits"]) &&
     strings(v.actions) && bool(v.comment) && bool(v.resolve) && strings(v.verdicts) && bool(v.requestReviewers) &&
-    ["stackRebase", "labels", "editChangeRequest", "maintainerEdits"].every((k) => optional(v, k, bool)) && optional(v, "updateMethods", strings);
+    ["stackRebase", "labels", "assignees", "editChangeRequest", "maintainerEdits"].every((k) => optional(v, k, bool)) && optional(v, "updateMethods", strings);
+}
+function assignee(v: unknown): boolean {
+  return isObject(v) && hasOnlyKeys(v, ["id", "login", "name", "avatarUrl", "isAssigned"]) && nonempty(v.id) && nonempty(v.login) && Object.hasOwn(v, "name") && nullableString(v.name) && Object.hasOwn(v, "avatarUrl") && nullableString(v.avatarUrl) && bool(v.isAssigned);
 }
 function reviewer(v: unknown): boolean {
   return isObject(v) && hasOnlyKeys(v, ["id", "kind", "isRequested", "login", "name", "avatarUrl", "isBot"]) && nonempty(v.id) && oneOf(v.kind, ["user", "team"]) && bool(v.isRequested) && nonempty(v.login) && Object.hasOwn(v, "name") && nullableString(v.name) && Object.hasOwn(v, "avatarUrl") && nullableString(v.avatarUrl) && optional(v, "isBot", bool);
@@ -121,7 +129,7 @@ export function parseWriteRequest(method: WriteMethod, value: unknown) {
         optional(input, "expectedStackHeads", (v) => Array.isArray(v) && v.every((item) => isObject(item) && hasOnlyKeys(item, ["number", "headSha"]) && positive(item.number) && nonempty(item.headSha))) &&
         optional(input, "replyWithSummary", (v) => v === true) && optional(input, "runId", (v) => typeof v === "number" && Number.isSafeInteger(v) && v > 0) &&
         (input.action === "dismiss-review" ? parsed.context.credential.provider === "github" && nonempty(input.reviewId) && text(input.message, 1024) && input.message.trim().length > 0 && Object.keys(input).every((key) => ["action", "reviewId", "message"].includes(key)) : !Object.hasOwn(input, "reviewId") && !Object.hasOwn(input, "message")); break;
-    case "pr.update": valid = optional(input, "title", (v) => nonempty(v, 1024)) && optional(input, "body", (v) => text(v, 65_536)) && optional(input, "maintainerCanModify", bool) && Object.keys(input).length > 0; break;
+    case "pr.update": valid = optional(input, "title", (v) => nonempty(v, 1024)) && optional(input, "body", (v) => text(v, 65_536)) && optional(input, "maintainerCanModify", bool) && optional(input, "baseRefName", (v) => nonempty(v, 255) && !/[\x00-\x20\x7f]/u.test(v)) && (!Object.hasOwn(input, "baseRefName") || Object.keys(input).length === 1) && Object.keys(input).length > 0; break;
     case "pr.comment": valid = comment(input.body); break;
     case "pr.update_comment": valid = nonempty(input.commentId) && ((oneOf(input.kind, ["issue-comment", "review-comment"]) && comment(input.body)) || (oneOf(input.kind, ["delete-issue-comment", "delete-review-comment"]) && input.body === "" && parsed.context.credential.provider === "github")); break;
     case "pr.submit_review": valid = optional(input, "expectedHeadSha", nonempty) && oneOf(input.verdict, ["comment", "approve", "request-changes"]) && text(input.body, 65_536) && Array.isArray(input.comments) && input.comments.every(draft) && optional(input, "revision", (v) => isObject(v) && hasOnlyKeys(v, ["baseSha", "headSha"]) && nonempty(v.headSha) && optional(v, "baseSha", nonempty)); break;
@@ -132,6 +140,8 @@ export function parseWriteRequest(method: WriteMethod, value: unknown) {
     case "pr.reviewer_candidates": valid = optional(input, "query", (v) => nonempty(v, 100)); break;
     case "pr.request_reviewers": valid = Array.isArray(input.reviewers) && input.reviewers.length >= 1 && input.reviewers.length <= 25 && input.reviewers.every((v) => isObject(v) && hasOnlyKeys(v, ["id", "kind"]) && nonempty(v.id) && oneOf(v.kind, ["user", "team"])) && bool(input.requested); break;
     case "pr.set_labels": valid = Array.isArray(input.labels) && input.labels.length >= 1 && input.labels.length <= 25 && input.labels.every((v) => nonempty(v)) && bool(input.applied); break;
+    case "pr.assignee_candidates": valid = optional(input, "query", (v) => nonempty(v, 100)); break;
+    case "pr.set_assignees": valid = Array.isArray(input.assignees) && input.assignees.length >= 1 && input.assignees.length <= 25 && input.assignees.every((v) => nonempty(v, 512)) && bool(input.assigned); break;
   }
   if (!valid) throw new ForgeError("bad_request");
   if (method === "pr.run_action" && (input.action === "cancel-workflow-run" ? !nonempty(input.headSha) || typeof input.runId !== "number" || Object.keys(input).some((key) => !["action", "headSha", "runId"].includes(key)) : Object.hasOwn(input, "runId"))) throw new ForgeError("bad_request");

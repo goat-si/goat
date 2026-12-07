@@ -2041,9 +2041,12 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 | ClientFrame::PullRequestSetFileViewed { .. }
                                 | ClientFrame::PullRequestRequestReviewers { .. }
                                 | ClientFrame::PullRequestSetLabels { .. }
+                                | ClientFrame::PullRequestSetAssignees { .. }
                                 | ClientFrame::PullRequestCapabilities { .. }
                                 | ClientFrame::PullRequestReviewerCandidates { .. }
                                 | ClientFrame::PullRequestLabelCandidates { .. }
+                                | ClientFrame::PullRequestBaseCandidates { .. }
+                                | ClientFrame::PullRequestAssigneeCandidates { .. }
                                 | ClientFrame::PullRequestCheckLog { .. }
                                 | ClientFrame::PullRequestWorkflowRuns { .. }
                                 | ClientFrame::PullRequestTimeline { .. }
@@ -2072,6 +2075,8 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     | ClientFrame::PullRequestCapabilities { .. }
                                     | ClientFrame::PullRequestReviewerCandidates { .. }
                                     | ClientFrame::PullRequestLabelCandidates { .. }
+                                    | ClientFrame::PullRequestBaseCandidates { .. }
+                                    | ClientFrame::PullRequestAssigneeCandidates { .. }
                                     | ClientFrame::PullRequestCheckLog { .. }
                                     | ClientFrame::PullRequestWorkflowRuns { .. }
                                 | ClientFrame::PullRequestTimeline { .. }
@@ -3927,6 +3932,7 @@ async fn host_status(
                         remote_settings: true,
                         // R2 remote parity S1: provider install, cancel and sign-out for another machine.
                         remote_provider_setup: true,
+                        remote_provider_flows: true,
                         // P6-K: keybindings_get / keybindings_save / keybindings_updated (Settings > Shortcuts).
                         keybindings: host.watch_keybindings().is_some(),
                         storage_measure: local
@@ -4024,7 +4030,10 @@ async fn host_status(
                                 "pull_request_set_file_viewed",
                                 "pull_request_reviewer_candidates",
                                 "pull_request_request_reviewers",
+                                "pull_request_assignee_candidates",
+                                "pull_request_set_assignees",
                                 "pull_request_label_candidates",
+                                "pull_request_base_candidates",
                                 "pull_request_set_labels",
                                 "pull_request_check_log",
                                 "pull_request_workflow_runs",

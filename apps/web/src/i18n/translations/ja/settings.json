@@ -11,7 +11,6 @@
   "settings.nav.noMatches": "一致する設定はありません。",
   "settings.nav.resultsAria": "設定の検索結果",
   "settings.nav.searchPlaceholder": "設定を検索",
-  "settings.planned.description": "設定のこの部分は、GOAT 2 の今後のリリースで追加されます。",
   "settings.securitySystem.osPermissionsTitle": "OS 権限",
   "settings.securitySystem.osPermissionsUnavailable": "OS 権限の確認はデスクトップアプリで利用できます。",
   "settings.subpage.backTo": "{page} に戻る",
