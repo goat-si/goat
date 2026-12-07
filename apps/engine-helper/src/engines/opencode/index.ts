@@ -4,6 +4,7 @@ import type { EngineModule } from "../../engine.ts";
 import { fakeSdkPath } from "../../sdkLoader.ts";
 import { OpenCodeSession } from "./session.ts";
 import { client, externalServerUrl, sdk, startServer, verifyServerVersion, type OpenCodeServerTarget } from "./runtime.ts";
+import { mergePlatformEnv, resolveOpenCodeLaunch } from "./windowsBinary.ts";
 import { variantCapabilities } from "./variant.ts";
 import { HelperError } from "../../protocol.ts";
 import { OpenCode2Session } from "../opencode2/session.ts";
@@ -73,7 +74,16 @@ export async function probeOpenCode1(
     else {
       let result: Awaited<ReturnType<typeof exec>>;
       try {
-        result = await exec(params.launch?.binary || "opencode", [...(params.launch?.args ?? []), "--version"], { cwd: params.cwd ?? undefined, env: { ...process.env, ...params.launch?.env }, timeout: 10_000, maxBuffer: 64 * 1024, windowsHide: true });
+        const probeEnv = mergePlatformEnv(process.env, params.launch?.env);
+        const resolved = resolveOpenCodeLaunch(params.launch?.binary || "opencode", [...(params.launch?.args ?? []), "--version"], probeEnv);
+        result = await exec(resolved.command, [...resolved.args], {
+          cwd: params.cwd ?? undefined,
+          env: probeEnv,
+          timeout: 10_000,
+          maxBuffer: 64 * 1024,
+          windowsHide: true,
+          windowsVerbatimArguments: Boolean(resolved.windowsVerbatimArguments),
+        });
         installed = true;
       } catch (error) {
         installed = (error as NodeJS.ErrnoException).code !== "ENOENT";

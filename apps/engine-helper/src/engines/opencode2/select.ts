@@ -1,6 +1,7 @@
 // Adapted from v1 versionProbe.ts:24-180 and driver.ts:175-230, commit 916b5ccc1b2.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { resolveOpenCodeLaunch } from "../opencode/windowsBinary.ts";
 
 export interface ProbedOpenCode { readonly generation: "v1" | "v2"; readonly version: string }
 const run = promisify(execFile);
@@ -75,7 +76,15 @@ async function readBoundedText(response: Response, maxBytes: number, controller:
 export async function selectOpenCodeRuntime(options: { binary?: string; args?: ReadonlyArray<string>; cwd?: string; environment?: NodeJS.ProcessEnv; serverUrl?: string; serverPassword?: string }): Promise<ProbedOpenCode> {
   if (!options.serverUrl?.trim()) {
     try {
-      const result = await run(options.binary ?? "opencode", [...(options.args ?? []), "--version"], { cwd: options.cwd, env: options.environment, timeout: 10_000, maxBuffer: 64 * 1024, windowsHide: true });
+      const resolved = resolveOpenCodeLaunch(options.binary ?? "opencode", [...(options.args ?? []), "--version"], options.environment ?? process.env);
+      const result = await run(resolved.command, [...resolved.args], {
+        cwd: options.cwd,
+        env: options.environment,
+        timeout: 10_000,
+        maxBuffer: 64 * 1024,
+        windowsHide: true,
+        windowsVerbatimArguments: Boolean(resolved.windowsVerbatimArguments),
+      });
       const found = classifyOpenCodeCliVersion(result.stdout) ?? classifyOpenCodeCliVersion(result.stderr);
       if (found) return found;
     } catch { /* Fixed message avoids leaking launch environment or command output. */ }
