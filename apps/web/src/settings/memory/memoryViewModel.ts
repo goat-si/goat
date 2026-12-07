@@ -26,7 +26,7 @@ import {
   type MemorySyncPeerState,
   type MemorySyncPeerStatus,
 } from "../../host/memory.ts";
-import { utf8ByteLength } from "@goat2/client";
+import { utf8ByteLength as sharedUtf8ByteLength } from "@goat2/client";
 import { getWebLocale, webT, type WebTranslationKey } from "../../i18n/index.ts";
 
 const L1_FILE_SET: ReadonlySet<string> = new Set<string>(MEMORY_L1_FILES);
@@ -163,7 +163,10 @@ function computePercent(usedBytes: number, capBytes: number): number {
   return Math.max(0, Math.min(100, Math.round((usedBytes / capBytes) * 100)));
 }
 
-export { utf8ByteLength };
+/** The whole UTF-8 length (one argument: a second one never caps it). */
+export function utf8ByteLength(text: string): number {
+  return sharedUtf8ByteLength(text);
+}
 
 export function isL1MemoryFile(path: string): boolean {
   return L1_FILE_SET.has(normalizePath(path));

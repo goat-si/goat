@@ -138,6 +138,21 @@ Observed on this branch over base `cb48c6861d5` (2026-12-07).
 NOT RUN: real phone or simulator session; live host / Dev app; Playwright and browser suites; Rust suites (no Rust
 changed); load or flake runs (no timing-dependent test added).
 
+## Code review (C)
+
+Terra C round 1 at `05368f2b1e`: CHANGES, one P3, fixed:
+
+1. P3 export form: the phone flag files had become `const` aliases (`setGitPullCapability.name` read `update`, not
+   constructible) and the web and phone `utf8ByteLength` re-exports took a second argument that now caps the count
+   (`('abc', 0)` was 3, became 1). Fixed: the phone files declare the same named functions (and the same `const`
+   arrows where base had them) forwarding to the store; web `memoryViewModel.ts` and mobile `hot-shell-store.ts` keep
+   a one-argument `utf8ByteLength`. The scratch differential now also compares export names and function kinds
+   (equal) and still gives 1,140,000 checks, 0 mismatches, equal notification counts.
+   Rerun after the fix: client-runtime (`vp test run`) `gitPullCapability`, `gitTextGeneration`, `hermes`, `wire`;
+   web `memoryViewModel`, `hostCapabilityHooks`; mobile `hot-shell-store`, `features/threads/git`,
+   `ThreadRouteScreen.resolved-creation`: all pass; typecheck of web, mobile, client-runtime and the package: exit 0.
+   The full suites, Metro exports and workspace typecheck above ran on `05368f2b1e`.
+
 ## Open Gaps
 
 1. The divergent modules above stay per client; unifying any of them changes what one client does and needs an owner
