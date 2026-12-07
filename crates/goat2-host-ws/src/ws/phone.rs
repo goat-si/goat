@@ -1653,6 +1653,9 @@ mod tests {
             "pull_request_linked_threads",
         ] {
             let mut value = json!({"type":kind,"reqId":"r","clientRequestId":"c","cwd":"/repo","pullRequest":{"host":"github.com","repository":"owner/repo","number":1}});
+            if kind == "pull_request_check_log" {
+                value["checkUrl"] = "https://github.com/owner/repo/actions/runs/1".into();
+            }
             if kind == "pull_request_diff_file_contents" {
                 value["changeType"] = "change".into();
                 value["oldPath"] = "a".into();

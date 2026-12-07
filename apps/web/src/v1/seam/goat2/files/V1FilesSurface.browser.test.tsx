@@ -681,3 +681,53 @@ it("opens outside-repo folders without threadId, opens their files in the viewer
   expect(viewer()?.textContent).not.toContain("Failed to read workspace file");
   expect(viewer()?.textContent).not.toContain("deleted_on_disk");
 });
+
+it("defaults writable Markdown files to Live WYSIWYG, switches Edit/Preview/Source, and falls back to Preview for read-only host Markdown", async () => {
+  const { userEvent } = await import("vitest/browser");
+  const host = new ScriptedHost();
+  const hostMd = "/host/docs/readonly.md";
+  host.entries = [{ path: "docs", kind: "directory" }];
+  host.files.set(
+    "docs/spec.md",
+    "---\ntitle: Spec\n---\n\n# Live Spec\n\n- [ ] Check default mode\n",
+  );
+  host.files.set(hostMd, "# Read-only Host Doc\n");
+
+  const box = mountScripted(host, { initialPath: "docs/spec.md" });
+  const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
+
+  // Writable .md defaults directly to Live WYSIWYG with Edit active in the 3-way switcher.
+  await expect
+    .poll(() => Boolean(viewer()?.querySelector("[data-file-markdown-wysiwyg]")), { timeout: 10_000 })
+    .toBe(true);
+  const wysiwygBtn = () => viewer()?.querySelector<HTMLButtonElement>('[data-markdown-mode-btn="wysiwyg"]');
+  const previewBtn = () => viewer()?.querySelector<HTMLButtonElement>('[data-markdown-mode-btn="preview"]');
+  const sourceBtn = () => viewer()?.querySelector<HTMLButtonElement>('[data-markdown-mode-btn="source"]');
+  await expect.poll(() => wysiwygBtn()?.getAttribute("aria-pressed"), { timeout: 10_000 }).toBe("true");
+  expect(wysiwygBtn()?.disabled).toBe(false);
+
+  // Switch to Preview.
+  await userEvent.click(previewBtn()!);
+  await expect.poll(() => previewBtn()?.getAttribute("aria-pressed")).toBe("true");
+  expect(viewer()?.querySelector("[data-file-markdown-wysiwyg]")).toBeNull();
+  expect(deepText(viewer())).toContain("Live Spec");
+
+  // Switch to Source.
+  await userEvent.click(sourceBtn()!);
+  await expect.poll(() => sourceBtn()?.getAttribute("aria-pressed")).toBe("true");
+  await expect.poll(() => findEditor(viewer()) !== null, { timeout: 10_000 }).toBe(true);
+
+  // Switch back to Live WYSIWYG.
+  await userEvent.click(wysiwygBtn()!);
+  await expect
+    .poll(() => Boolean(viewer()?.querySelector("[data-file-markdown-wysiwyg]")), { timeout: 10_000 })
+    .toBe(true);
+  expect(wysiwygBtn()?.getAttribute("aria-pressed")).toBe("true");
+
+  // Read-only host .md falls back to Preview with Edit disabled.
+  box.rerender({ initialPath: hostMd, initialRevealId: 2 });
+  await expect.poll(() => deepText(viewer()), { timeout: 10_000 }).toContain("Read-only Host Doc");
+  expect(viewer()?.querySelector("[data-file-markdown-wysiwyg]")).toBeNull();
+  expect(wysiwygBtn()?.disabled).toBe(true);
+  expect(previewBtn()?.getAttribute("aria-pressed")).toBe("true");
+});
