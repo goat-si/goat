@@ -466,6 +466,27 @@ func (d *Daemon) refreshMDNS() {
 	}
 }
 
+// startMDNSOnce starts mDNS unless it runs already.
+func (d *Daemon) startMDNSOnce(ctx context.Context) {
+	d.mdnsMu.Lock()
+	running := d.mdns != nil
+	d.mdnsMu.Unlock()
+	if !running {
+		d.startMDNS(ctx)
+	}
+}
+
+// startupMDNS starts mDNS at the start of a run as before, unless a direct.set already took it over: then it runs only
+// with the listener (docs/design/pen-lan-off.md).
+func (d *Daemon) startupMDNS(ctx context.Context) {
+	d.direct.op.Lock()
+	defer d.direct.op.Unlock()
+	if d.directControlled() && d.DirectAddr() == "" {
+		return
+	}
+	d.startMDNSOnce(ctx)
+}
+
 func (d *Daemon) stopMDNS() {
 	d.mdnsMu.Lock()
 	st := d.mdns

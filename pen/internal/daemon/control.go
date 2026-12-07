@@ -36,6 +36,8 @@ type Request struct {
 	// Account is a login-bind's binding; On is a lock's state.
 	Account *mesh.Account `json:"account,omitempty"`
 	On      bool          `json:"on,omitempty"`
+	// LAN is op direct.set's switch: open (true) or close (false) the listener for connections on this network.
+	LAN bool `json:"lan,omitempty"`
 	// Relays is the new relay list of op "relays".
 	Relays []string `json:"relays,omitempty"`
 	// Port and Key are a service.register's loopback port and base64url key.
@@ -304,8 +306,11 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 	switch req.Op {
 	case "join.code.answer":
 		return d.answerCodeJoin(req.ID, req.Accept), nil
+	case "direct.set":
+		return d.setDirect(req.LAN)
 	case "status":
 		s := d.status()
+		s.Direct, s.DirectError = d.directReport()
 		s.Features = Features
 		s.Owner = d.ownerStatus()
 		return s, nil
@@ -493,7 +498,11 @@ type Status struct {
 	PID         int          `json:"pid"`
 	// Features lists what this node supports beyond its version's base (contract "Bound invites"). Only the status op
 	// carries it: name, reconnect, relays, login-bind and account-unbind answer with the same struct and keep their shape.
-	Features []string `json:"features,omitempty"`
+	// Direct is the direct listener: "off", "failed" (DirectError says why) or the address it serves on. Only the
+	// status op carries them, ahead of Features, so every other op keeps its shape (docs/design/pen-lan-off.md).
+	Direct      string   `json:"direct,omitempty"`
+	DirectError string   `json:"directError,omitempty"`
+	Features    []string `json:"features,omitempty"`
 	// Owner is the mesh's owner metadata (Pen 2 meshes, once an owner record exists). Only the status and owner
 	// ops carry it.
 	Owner *OwnerStatus `json:"owner,omitempty"`
@@ -517,8 +526,9 @@ func (d *Daemon) ownerStatus() *OwnerStatus {
 func (d *Daemon) status() Status {
 	v := d.view()
 	name := v.Members[ident.B64.EncodeToString(d.id.SignPub)].Name
-	return Status{NodeID: d.nodeID, Fingerprint: ident.Fingerprint(d.id.NoisePub), Name: name, Relay: d.relayURL(),
+	s := Status{NodeID: d.nodeID, Fingerprint: ident.Fingerprint(d.id.NoisePub), Name: name, Relay: d.relayURL(),
 		Relays: d.relayStates(), Uplink: d.uplinkState(), MeshID: v.MeshID, Members: len(v.Members), PID: os.Getpid()}
+	return s
 }
 
 func (d *Daemon) ls() LsReply {
