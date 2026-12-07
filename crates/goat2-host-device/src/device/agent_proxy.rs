@@ -17,7 +17,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::State;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, Uri};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, oneshot};
@@ -27,7 +27,10 @@ use super::{DeviceError, DevicePlatform, DeviceSession, LOCAL_DEVICE_HOST_ID};
 
 #[path = "agent_proxy_scope.rs"]
 mod scope;
-use scope::{ArtifactGrants, pin_session_request};
+use scope::{
+    ArtifactGrants, ProxyRouteKind, classify_route, extract_header_tokens, normalize_proxy_route,
+    pin_session_request, reconcile_client_token,
+};
 
 const MAX_RPC_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_UPLOAD_PREFLIGHT_BYTES: usize = 256 * 1024;
@@ -388,120 +391,6 @@ impl AgentProxyState {
             .unwrap_or_else(|p| p.into_inner())
             .contains(&(host_id.to_owned(), device_id.to_owned()))
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProxyRouteKind {
-    Health,
-    Rpc,
-    UploadPreflight,
-    UploadBody,
-    Artifact,
-    /// `GET /sessions/<session>/requests/<id>/diagnostics`; the session must be the caller's.
-    Diagnostics,
-}
-
-fn normalize_proxy_route(raw_path: &str) -> Option<&str> {
-    let lower = raw_path.to_ascii_lowercase();
-    if raw_path.contains("..")
-        || raw_path.contains('\\')
-        || raw_path.contains('\0')
-        || lower.contains("%2e")
-        || lower.contains("%2f")
-        || lower.contains("%5c")
-    {
-        return None;
-    }
-    if raw_path == "/agent-device" {
-        return Some("/");
-    }
-    if let Some(rest) = raw_path.strip_prefix("/agent-device/") {
-        return Some(&raw_path[raw_path.len() - rest.len() - 1..]);
-    }
-    Some(raw_path)
-}
-
-fn classify_route(method: &Method, path: &str) -> Option<ProxyRouteKind> {
-    if *method == Method::GET && path == "/health" {
-        return Some(ProxyRouteKind::Health);
-    }
-    if *method == Method::POST && path == "/rpc" {
-        return Some(ProxyRouteKind::Rpc);
-    }
-    if *method == Method::POST && path == "/upload/preflight" {
-        return Some(ProxyRouteKind::UploadPreflight);
-    }
-    if *method == Method::POST && (path == "/upload" || path == "/upload/finalize") {
-        return Some(ProxyRouteKind::UploadBody);
-    }
-    if *method == Method::PUT
-        && let Some(id) = path.strip_prefix("/upload/direct/")
-        && !id.is_empty()
-        && !id.contains('/')
-    {
-        return Some(ProxyRouteKind::UploadBody);
-    }
-    if *method == Method::GET {
-        if path == "/artifacts" || path == "/artifacts/" {
-            return Some(ProxyRouteKind::Artifact);
-        }
-        if let Some(rest) = path.strip_prefix("/artifacts/")
-            && !rest.is_empty()
-            && !rest.contains('/')
-        {
-            return Some(ProxyRouteKind::Artifact);
-        }
-        let segs: Vec<&str> = path.split('/').collect();
-        if segs.len() == 6
-            && segs[1] == "sessions"
-            && !segs[2].is_empty()
-            && segs[3] == "requests"
-            && !segs[4].is_empty()
-            && segs[5] == "diagnostics"
-        {
-            return Some(ProxyRouteKind::Diagnostics);
-        }
-    }
-    None
-}
-
-fn extract_header_tokens(headers: &HeaderMap) -> (Option<&str>, Option<&str>) {
-    let bearer = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|raw| {
-            let prefix = raw.get(..7)?;
-            if prefix.eq_ignore_ascii_case("bearer ") {
-                Some(raw[7..].trim())
-            } else {
-                None
-            }
-        })
-        .filter(|s| !s.is_empty());
-    let header_tok = headers
-        .get("x-agent-device-token")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    (bearer, header_tok)
-}
-
-fn reconcile_client_token<'a>(
-    bearer: Option<&'a str>,
-    header_tok: Option<&'a str>,
-    body_tok: Option<&'a str>,
-) -> Option<&'a str> {
-    let mut chosen: Option<&'a str> = None;
-    for candidate in [bearer, header_tok, body_tok].into_iter().flatten() {
-        if let Some(prev) = chosen {
-            if !ct_eq(prev.as_bytes(), candidate.as_bytes()) {
-                return None;
-            }
-        } else {
-            chosen = Some(candidate);
-        }
-    }
-    chosen
 }
 
 fn unauthorized_response(is_rpc: bool, rpc_id: Value) -> Response {
