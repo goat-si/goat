@@ -13,8 +13,13 @@ import {
 import {
   COMMAND_OUTPUT_TAIL_UTF16,
   isKnownTurnItem,
+  itemSeenKey,
+  orderAroundSteers,
+  steerOrderFacts,
+  withFirstSeen,
   type ContentStreamKind,
   type EngineRef,
+  type FirstSeen,
   type Fold,
   type LaunchLineage,
   type LogLine,
@@ -121,6 +126,11 @@ export interface Goat2ThreadState {
   readonly streaming: Readonly<Record<string, string>>;
   readonly streamKinds: Readonly<Record<string, ContentStreamKind>>;
   readonly running: Readonly<Record<string, TurnItem>>;
+  /**
+   * When each live row first showed (@goat2/contracts-rs steerOrder.ts): a steer stays below the rows that showed
+   * before it and above those that showed after it. Live only, set once the subscription caught up.
+   */
+  readonly firstSeen?: FirstSeen | undefined;
   readonly toolOutput: Readonly<Record<string, Goat2ToolOutput>>;
   readonly usage: { readonly usage: Goat2TokenUsage; readonly updatedAt: string } | null;
   readonly resetCount: number;
@@ -814,7 +824,10 @@ export function applyItemStarted(state: Goat2ThreadState, frame: FrameOf<HostFra
   if (frame.threadId !== state.threadId) return state;
   const done = state.lines.some((l) => l.type === "item.completed" && l.item.id === frame.item.id && (frame.item.runId === null || l.runId === frame.item.runId));
   if (done && !reopenedNative(frame.item, state.lines)) return state;
-  return { ...state, running: { ...state.running, [frame.item.id]: frame.item } };
+  return withFirstSeen(
+    { ...state, running: { ...state.running, [frame.item.id]: frame.item } },
+    itemSeenKey(frame.item.runId ?? newestRunId(state.lines), frame.item.id),
+  );
 }
 
 export function applyTextAppend(
@@ -844,8 +857,10 @@ export function applyTextAppend(
   if (next === "resync") return { state, needsResync: true, changed: false };
   if (next === "same") return { state, needsResync: false, changed: false };
   const kind = state.streamKinds[frame.itemId] ?? frame.streamKind ?? "assistant_text";
+  const streamed: Goat2ThreadState = { ...state, streaming: { ...state.streaming, [frame.itemId]: next.text }, streamKinds: { ...state.streamKinds, [frame.itemId]: kind } };
   return {
-    state: { ...state, streaming: { ...state.streaming, [frame.itemId]: next.text }, streamKinds: { ...state.streamKinds, [frame.itemId]: kind } },
+    // A stream's first text is when its row shows (a live stream belongs to the newest run).
+    state: have === undefined ? withFirstSeen(streamed, itemSeenKey(newestRunId(state.lines), frame.itemId)) : streamed,
     needsResync: false, changed: true,
   };
 }
@@ -1382,11 +1397,14 @@ export function projectGoat2Thread(
 
   const projectedItems: Array<{ readonly item: OrchestrationV2TurnItem; readonly synthetic: boolean }> = [];
   const usedIds = new Set<string>();
+  // Each row id's (run, item) as the live marks and the log name it (itemSeenKey), for the steer order below.
+  const allocatedFrom = new Map<string, string>();
   let maxOrdinal = -1;
   const allocId = (rawId: string, runId: string | null): string => {
     const clean = nonBlank(rawId, "item");
     const chosen = !usedIds.has(clean) ? clean : runId !== null ? encodeScopedTurnItemId(runId, clean) : `${clean}:${usedIds.size + 1}`;
     usedIds.add(chosen);
+    allocatedFrom.set(chosen, itemSeenKey(runId, rawId));
     return chosen;
   };
 
@@ -1677,6 +1695,27 @@ export function projectGoat2Thread(
 
   const runtimeRequests: Array<Record<string, unknown>> = [];
   const requestCards = new Map<string, string>();
+  // A steer sits below the rows of its run that showed before it and above those that showed after it, the way the
+  // web timeline orders it (@goat2/contracts-rs steerOrder.ts): the log alone puts it above an answer that was
+  // streaming when it was sent, and that answer, logged after it, below it for good.
+  const steerFacts = steerOrderFacts([{
+    lines: state.lines,
+    activeRunId,
+    running: state.running,
+    firstSeen: state.firstSeen,
+    keys: { item: (itemId, runId) => itemSeenKey(runId, itemId), message: (inputId) => [inputId] },
+  }]);
+  // A steer the host took but has not handed to the run yet is still a queued row; it goes into the active run.
+  const queuedSteer = (item: OrchestrationV2TurnItem) =>
+    item.type === "user_message" && item.inputIntent === "queued_turn" && activeRunId !== null && steerFacts.steers.has(item.messageId);
+  const steerOrdered = orderAroundSteers(projectedItems, steerFacts, {
+    steerId: ({ item }) =>
+      item.type === "user_message" && (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer" || queuedSteer(item)) ? item.messageId : null,
+    itemId: ({ item }) => allocatedFrom.get(item.id) ?? null,
+    runId: ({ item }) => (queuedSteer(item) ? null : item.runId),
+    activeRunId,
+  });
+  if (steerOrdered !== projectedItems) projectedItems.splice(0, projectedItems.length, ...steerOrdered);
   for (const { item } of projectedItems) if (item.type === "approval_request" || item.type === "user_input_request") requestCards.set(item.requestId, item.type);
   for (const req of requests.values()) {
     const kind = mapReqKind(req.opened.kind, req.opened.item);

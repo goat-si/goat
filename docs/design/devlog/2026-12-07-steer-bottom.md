@@ -49,10 +49,32 @@ GOAT 1 (inferred from source at 905c3e48af): every turn item kept the position i
 - Unit project over `src/threads src/host src/v1/seam/goat2/timeline src/v1/components/chat`: 181 files, 1154 passed.
 - `pnpm -r typecheck`, `pnpm check:ratchets`, `scripts/v1-lift.py --check` (0 problems, no lifted file touched): pass.
 
+## Phone (second PR, branch goat2_steer_bottom_phone)
+
+Observed (phone data path test `packages/v1/client-runtime/src/goat2/steerOrder.phone.test.ts`: subscribeGoat2Thread
+over the host double, every stream item folded the way the mobile store folds it):
+
+1. `projectGoat2Thread` sorted inputs by their `input.accepted` seq and appended live rows after every logged row, so
+   the steer sat above the answer streaming when it was sent from `input.accepted` on.
+2. `item.completed` reaches the mobile store as an incremental event; the stream cache gave the finished item the
+   engine's ordinal, not the ordinal its live row was shown with, and the store
+   (`state/orchestrationV2Projection.ts` upsertVisibleTurnItem) re-places a row whose ordinal changed among the engine's
+   rows only (user messages are synthetic and skipped), so the finished answer dropped below the steer.
+
+Decisions:
+- One copy of the rule: marks, facts and the ordering moved to `packages/contracts-rs/src/steerOrder.ts` (a dependency of
+  both apps/web and client-runtime); the web keeps only its row naming and fork qualification
+  (`apps/web/src/v1/seam/goat2/timeline/steerOrder.ts`).
+- Phone thread state notes first-seen marks on `item_started` and a stream's first text; `projectGoat2Thread` reorders
+  its rows with the shared rule (a steer still queued between `input.accepted` and `input.steering` counts as going into
+  the active run).
+- The stream cache keeps a live row's ordinal when its item completes (GOAT 1's keepExisting), so the store updates the
+  row in place.
+
 ## Open Gaps
-1. Phone (`packages/v1/client-runtime/src/goat2/threadProjection.ts`, used by apps/mobile) has its own ordering with the
-   same shape (inputs sorted by their `input.accepted` seq, live rows appended after every logged row), so a steer can
-   still sit above an answer that was streaming on the phone. Inferred from code; NOT RUN on the phone. Next: the same
-   marks in the phone thread state and the same reorder before ordinals are assigned, plus GOAT Dev iPhone before/after.
+1. Phone sends: the phone's own steer is a mobile outbox row appended after the feed until the host logs it; rows that
+   start in that round trip show above it and stay there (no jump). Its birth is the host's `input.accepted`, since the
+   outbox and the thread subscription do not share state.
 2. A view reopened mid-run gets live snapshot rows after catch-up without marks from before the steer; they stay below
    it unless the engine reports item.startedAt.
+3. Phone rows after the steer follow the engine's per-turn ordinals among themselves (tool vs reasoning order), as before.
