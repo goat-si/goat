@@ -38,6 +38,7 @@ pub mod model_manager;
 pub mod peer;
 pub mod recall;
 pub mod receipts;
+pub mod search_embed;
 pub mod service;
 pub mod watcher;
 

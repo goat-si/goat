@@ -699,7 +699,7 @@ async fn search_keeps_exact_and_fts_when_the_worker_dies_and_rewarms_in_the_back
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_search_beside_a_stalled_rebuild_answers_from_fts_within_its_budget() {
+async fn searches_beside_a_stalled_rebuild_answer_from_fts_within_their_own_budgets() {
     use goat2_memory::search::HybridSearchV2Request;
 
     let data = tempfile::tempdir().expect("tempdir");
@@ -753,22 +753,35 @@ async fn a_search_beside_a_stalled_rebuild_answers_from_fts_within_its_budget() 
     .await
     .expect("wait");
 
+    // Six concurrent searches of 500 ms each: queued one behind the other's embedder wait they
+    // would need 3 s; waiting side by side (the store lock never waits for the embedder) about 0.5 s.
     let started = Instant::now();
-    let result = svc
-        .search_hybrid(HybridSearchV2Request {
-            query: "semantic vectors".to_owned(),
-            time_budget_ms: Some(200),
-            ..Default::default()
+    let searches: Vec<_> = (0..6)
+        .map(|_| {
+            let svc = Arc::clone(&svc);
+            tokio::spawn(async move {
+                svc.search_hybrid(HybridSearchV2Request {
+                    query: "semantic vectors".to_owned(),
+                    time_budget_ms: Some(500),
+                    ..Default::default()
+                })
+                .await
+            })
         })
-        .await
-        .expect("search never errors");
+        .collect();
+    for search in searches {
+        let result = search
+            .await
+            .expect("search task")
+            .expect("search never errors");
+        assert!(!result.used_semantic);
+        assert!(!result.hits.is_empty(), "Exact + FTS5 answer meanwhile");
+    }
     let took = started.elapsed();
     assert!(
-        took < Duration::from_millis(2000),
-        "bounded by the search budget: {took:?}"
+        took < Duration::from_millis(1500),
+        "each search is bounded by its own budget: {took:?}"
     );
-    assert!(!result.used_semantic);
-    assert!(!result.hits.is_empty(), "Exact + FTS5 answer meanwhile");
 
     // The stalled batch hits its hard deadline: the worker is killed and the rebuild ends.
     let _ = tokio::time::timeout(Duration::from_secs(30), rebuild)
