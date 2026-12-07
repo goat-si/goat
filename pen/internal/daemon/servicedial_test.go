@@ -495,3 +495,60 @@ func TestStatusNamesServiceDial(t *testing.T) {
 	}
 	t.Fatalf("features %v lack %s", s.Features, ServiceDialFeature)
 }
+
+// With both FINs in and the daemon still writing the member's last bytes to a program that stopped reading, a stop and
+// a revoke still end the stream at once (the socket is closed under the blocked write).
+func TestServiceDialEndsAfterBothFinsWithAFullSocket(t *testing.T) {
+	for _, how := range []string{"revoke", "stop"} {
+		t.Run(how, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			rs := relaytest.New()
+			defer rs.Close()
+			a := founder(t, ctx, rs, "a", nil)
+			b := joiner(t, ctx, rs, a.invite(t, time.Minute), "b")
+			key := newKey(t)
+			p := newProgram(t, "goat2", key)
+			p.ended = make(chan error, 1)
+			p.serve()
+			register(t, a, "goat2", p.port(), key)
+			dc := serviceDial(t, b, dialLine(memberNamed(t, b, "a"), "goat2"), nil)
+			if dc.reply["t"] != "ready" {
+				t.Fatalf("answer %v", dc.reply)
+			}
+			// Less than the session window, more than the socket holds: the member's echo and its FIN all arrive, and
+			// the daemon blocks writing them to a program that reads nothing.
+			payload := make([]byte, 384<<10)
+			go func() {
+				for off := 0; off < len(payload); off += (32 << 10) {
+					if _, err := dc.c.Write(frame(payload[off : off+(32<<10)])); err != nil {
+						return
+					}
+				}
+				dc.c.Write(frame(nil))
+			}()
+			select {
+			case <-p.ended:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the member's program never got the program's FIN")
+			}
+			// discipline-allow: test-fixed-sleep lets the member's FIN reach b behind its echo; the end must come either way
+			time.Sleep(300 * time.Millisecond)
+			if how == "stop" {
+				b.d.Stop()
+				select {
+				case err := <-b.done:
+					b.done <- err
+				case <-time.After(10 * time.Second):
+					t.Fatal("the daemon did not return with a stream blocked on a full socket")
+				}
+				return
+			}
+			var res struct{}
+			if err := Call(b.st, Request{Op: "revoke", Subject: ident.B64.EncodeToString(a.id.SignPub)}, &res); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, 5*time.Second, "a revoked member's stream blocked on a full socket kept its slot", func() bool { return len(b.d.dialSlots) == 0 })
+		})
+	}
+}

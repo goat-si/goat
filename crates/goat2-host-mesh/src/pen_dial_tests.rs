@@ -359,3 +359,72 @@ fn the_pipes_relay_override_keeps_the_pipe() {
     assert!(!relays_pinned(PenChannel::Dev, set("https://r.example")));
     assert_eq!(relays_env(PenChannel::Dev), "GOAT2_DEV_PEN_RELAYS");
 }
+
+#[tokio::test]
+async fn every_byte_reported_written_is_on_the_socket_without_a_flush() {
+    use futures_util::FutureExt as _;
+    let (near, far) = UnixStream::pair().unwrap();
+    let mut s = super::uds::UdsStream::from_socket(near);
+    let chunk = vec![5u8; 100_000];
+    let mut accepted = 0usize;
+    // Writes until the socket is full (a write stays pending), with nobody reading the other end.
+    loop {
+        match s.write(&chunk).now_or_never() {
+            Some(Ok(n)) => accepted += n,
+            Some(Err(e)) => panic!("{e}"),
+            None => break,
+        }
+    }
+    assert!(accepted > 0);
+    // The far end as a plain non-blocking socket: everything already on it, then WouldBlock.
+    let mut far = far.into_std().unwrap();
+    let mut got = Vec::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        match std::io::Read::read(&mut far, &mut buf) {
+            Ok(0) => break,
+            Ok(n) => got.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(e) => panic!("{e}"),
+        }
+    }
+    // The frames on the socket carry exactly the bytes the writes reported (the last frame may still be short).
+    let (mut payload, mut i) = (0usize, 0usize);
+    while i + 4 <= got.len() {
+        let len = u32::from_be_bytes(got[i..i + 4].try_into().unwrap()) as usize;
+        let have = len.min(got.len() - i - 4);
+        payload += have;
+        i += 4 + have;
+    }
+    assert_eq!(
+        payload, accepted,
+        "bytes reported written are not on the socket"
+    );
+}
+
+#[tokio::test]
+async fn an_answer_cut_off_by_the_node_fails_without_a_pipe() {
+    let f = Fixture::new("release");
+    let ln = UnixListener::bind(f.node().socket_path()).unwrap();
+    tokio::spawn(async move {
+        while let Ok((c, _)) = ln.accept().await {
+            let mut r = BufReader::new(c);
+            let mut line = String::new();
+            let _ = r.read_line(&mut line).await;
+            let _ = r.get_mut().write_all(br#"{"t":"rea"#).await;
+        }
+    });
+    assert!(matches!(open(&f).await, Err(PenOpenError::Answer)));
+    assert_eq!(f.spawns(), 0);
+}
+
+#[test]
+fn the_kill_switch_turns_service_dial_off() {
+    let set = |v: &'static str| move |k: &str| (k == UDS_DIAL_ENV).then(|| v.to_owned());
+    assert_eq!(UDS_DIAL_ENV, "GOAT2_PEN_UDS_DIAL");
+    assert!(uds_dial_off(set("0")));
+    assert!(uds_dial_off(set(" 0 ")));
+    assert!(!uds_dial_off(set("1")));
+    assert!(!uds_dial_off(set("")));
+    assert!(!uds_dial_off(|_: &str| None));
+}

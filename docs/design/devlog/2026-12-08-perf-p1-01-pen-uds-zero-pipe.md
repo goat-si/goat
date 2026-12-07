@@ -27,9 +27,20 @@ process per stream, with zero regression (owner: "절대 회귀는 안된다").
 - `goat2-pen pipe` is unchanged (ssh ProxyCommand, other callers); its path line now comes from the shared
   `daemon.PathLine`.
 
+## Code review round 1 (Terra xhigh) and fixes
+- P1 stop/revoke could hang with both FINs in and the daemon blocked writing to a program that stopped reading:
+  live.abort (run by viewChanged, the JWT kick and daemon ctx) now closes the socket too. Regression test
+  TestServiceDialEndsAfterBothFinsWithAFullSocket failed before the fix (revoke 5 s, stop 10 s timeouts), passes after.
+- P1 UdsStream::poll_write reported bytes still in a buffer: it now writes the frame header and then the caller's bytes
+  straight to the socket (frames span writes). Test every_byte_reported_written_is_on_the_socket_without_a_flush.
+- P1 daemon restart: owner/coordinator decision 2026-12-08, option A: service.dial ships on by default with the kill
+  switch GOAT2_PEN_UDS_DIAL=0 (pipe for every stream). Test the_kill_switch_turns_service_dial_off.
+- P2 a cut-off answer now fails closed (no pipe); P2 the dial-time reader keeps watching for a hangup after early bytes.
+
 ## Known difference
 A daemon restart ends the streams it carries (pipes outlived it). Inbound streams already ended there; links reconnect
-after 125-250 ms, through the pipe while the daemon is down. Reported to the origin.
+after 125-250 ms, through the pipe while the daemon is down. Accepted by the coordinator (option A) with the kill switch
+GOAT2_PEN_UDS_DIAL=0.
 
 ## Verification
 - `cd pen && go test ./...`: pass. New `pen/internal/daemon/servicedial_test.go` (two real daemons + relaytest):

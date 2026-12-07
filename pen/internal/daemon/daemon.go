@@ -353,6 +353,9 @@ type live struct {
 	// dial marks a service stream a program opened through op service.dial; it also closes when this node is no
 	// longer a member of its own view (a pipe closes on its own node's revoke).
 	dial bool
+	// abort, when set, ends a service.dial stream from outside (its session and its socket); a sweep that closes the
+	// session runs it too.
+	abort func()
 	// client marks a session from a key that is not a member, admitted under reg (contract "Service clients"); k is
 	// its key in d.sessions.
 	client bool
@@ -1040,6 +1043,9 @@ func (d *Daemon) viewChanged() {
 	d.mu.Unlock()
 	for _, l := range doomed {
 		l.sec.Close(4401)
+		if l.abort != nil {
+			l.abort()
+		}
 	}
 	for _, l := range clients {
 		d.closeOwned(l, wire.CodeNotAdmitted)

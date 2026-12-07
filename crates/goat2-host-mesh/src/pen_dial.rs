@@ -9,7 +9,7 @@
 //!
 //! Every case where the node did not open a stream falls back to the exact pipe ([open_service]): no socket, a node that
 //! does not know the op (older than v1.13), a node whose stream slots are full, a node that hung up before answering,
-//! Windows, and `GOAT2_PEN_RELAYS` (the pipe's relay override, which the node does not read). The pipe keeps its checks,
+//! Windows, GOAT2_PEN_UDS_DIAL=0 (the kill switch), and `GOAT2_PEN_RELAYS` (the pipe's relay override, which the node does not read). The pipe keeps its checks,
 //! so a target the node would refuse as malformed gets the pipe's own error. A dial the node made and that failed, a
 //! refusal of the member, an answer for another identity, a malformed answer and the 25 s deadline end the open
 //! without a pipe: the pipe would make the same dial again.
@@ -119,6 +119,15 @@ pub fn relays_env(channel: PenChannel) -> &'static str {
     }
 }
 
+/// The kill switch: GOAT2_PEN_UDS_DIAL=0 makes every stream use the pipe, as before service.dial (a rollback without a
+/// new build).
+pub const UDS_DIAL_ENV: &str = "GOAT2_PEN_UDS_DIAL";
+
+/// True when the kill switch is set to 0.
+pub fn uds_dial_off(var: impl Fn(&str) -> Option<String>) -> bool {
+    var(UDS_DIAL_ENV).is_some_and(|v| v.trim() == "0")
+}
+
 /// True when the pipe would dial with relays from the environment instead of the node's: only the pipe reads them, so
 /// the stream must go through it to keep that path.
 pub fn relays_pinned(channel: PenChannel, var: impl Fn(&str) -> Option<String>) -> bool {
@@ -134,7 +143,8 @@ pub async fn open_pen_service(
     service: &str,
 ) -> Result<PenServiceStream, PenOpenError> {
     #[cfg(unix)]
-    if !relays_pinned(node.channel, |k| std::env::var(k).ok()) {
+    let var = |k: &str| std::env::var(k).ok();
+    if !uds_dial_off(var) && !relays_pinned(node.channel, var) {
         match uds::try_open(node, target, service, uds::Limits::default()).await {
             uds::Outcome::Open(s) => return Ok(PenServiceStream::Uds(s)),
             uds::Outcome::Failed(e) => return Err(e),
@@ -242,10 +252,19 @@ pub(crate) mod uds {
     }
 
     enum AnswerError {
-        /// The node hung up (or the socket failed) before a whole answer line: it stopped, or took no stream.
+        /// The node hung up (or the socket failed) before any byte of an answer: it stopped, or took no stream.
         Ended,
-        /// Longer than the cap.
+        /// Longer than the cap, or cut off after its first byte.
         Malformed,
+    }
+
+    /// A socket that ends with part of an answer read is a broken answer, never a fallback.
+    fn ended(line: &[u8]) -> AnswerError {
+        if line.is_empty() {
+            AnswerError::Ended
+        } else {
+            AnswerError::Malformed
+        }
     }
 
     /// Reads the answer line without reading past its LF: what follows is the stream.
@@ -258,9 +277,9 @@ pub(crate) mod uds {
                     .map(|r| r.map(<[u8]>::to_vec))
             })
             .await
-            .map_err(|_| AnswerError::Ended)?;
+            .map_err(|_| ended(&line))?;
             if buf.is_empty() {
-                return Err(AnswerError::Ended);
+                return Err(ended(&line));
             }
             let (take, done) = match buf.iter().position(|&c| c == b'\n') {
                 Some(lf) => (lf + 1, true),
@@ -293,13 +312,7 @@ pub(crate) mod uds {
                 }
                 let path = text("path").and_then(|p| parse_path_line(p.as_bytes()));
                 let (_, path) = tokio::sync::watch::channel(path);
-                Outcome::Open(UdsStream {
-                    io,
-                    out: Vec::new(),
-                    sent: 0,
-                    fin: false,
-                    path,
-                })
+                Outcome::Open(UdsStream::new(io, path))
             }
             Some("failed") | Some("refused") => Outcome::Failed(PenOpenError::Dial(
                 text("error").unwrap_or_default().to_owned(),
@@ -312,41 +325,64 @@ pub(crate) mod uds {
         }
     }
 
-    /// A stream the node carries on its control connection.
+    /// A stream the node carries on its control connection. Writes go straight to the socket: a frame header, then
+    /// the caller's bytes, so every byte reported written is on the socket (nothing waits in a buffer for a flush). A
+    /// frame may span several writes; the node reads frames as they arrive.
     pub struct UdsStream {
         io: BufReader<UnixStream>,
-        /// The frame being written and how much of it went out.
-        out: Vec<u8>,
-        sent: usize,
-        /// The FIN frame was queued: nothing more may be written.
+        /// The frame header being sent: hdr[hdr_sent..hdr_len] still has to go out.
+        hdr: [u8; 4],
+        hdr_len: usize,
+        hdr_sent: usize,
+        /// Stream bytes the current frame still declares.
+        left: usize,
+        /// The FIN frame was started: nothing more may be written.
         fin: bool,
         path: PathWatch,
     }
 
     impl UdsStream {
+        fn new(io: BufReader<UnixStream>, path: PathWatch) -> UdsStream {
+            UdsStream {
+                io,
+                hdr: [0; 4],
+                hdr_len: 0,
+                hdr_sent: 0,
+                left: 0,
+                fin: false,
+                path,
+            }
+        }
+
+        /// A stream on a socket that already carried its answer (tests).
+        #[cfg(test)]
+        pub(crate) fn from_socket(sock: UnixStream) -> UdsStream {
+            let (_, path) = tokio::sync::watch::channel(None);
+            UdsStream::new(BufReader::new(sock), path)
+        }
+
         pub(crate) fn path(&self) -> PathWatch {
             self.path.clone()
         }
 
-        fn poll_drain(&mut self, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            while self.sent < self.out.len() {
+        fn start_header(&mut self, len: usize) {
+            self.hdr = (len as u32).to_be_bytes();
+            self.hdr_len = 4;
+            self.hdr_sent = 0;
+        }
+
+        fn poll_header(&mut self, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            while self.hdr_sent < self.hdr_len {
                 let n = std::task::ready!(
-                    Pin::new(self.io.get_mut()).poll_write(cx, &self.out[self.sent..])
+                    Pin::new(self.io.get_mut())
+                        .poll_write(cx, &self.hdr[self.hdr_sent..self.hdr_len])
                 )?;
                 if n == 0 {
                     return Poll::Ready(Err(std::io::ErrorKind::WriteZero.into()));
                 }
-                self.sent += n;
+                self.hdr_sent += n;
             }
-            self.out.clear();
-            self.sent = 0;
             Poll::Ready(Ok(()))
-        }
-
-        fn queue(&mut self, data: &[u8]) {
-            self.out
-                .extend_from_slice(&(data.len() as u32).to_be_bytes());
-            self.out.extend_from_slice(data);
         }
     }
 
@@ -367,25 +403,30 @@ pub(crate) mod uds {
             data: &[u8],
         ) -> Poll<std::io::Result<usize>> {
             let this = self.get_mut();
-            std::task::ready!(this.poll_drain(cx))?;
             if this.fin {
                 return Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
             }
             if data.is_empty() {
                 return Poll::Ready(Ok(0));
             }
-            let n = data.len().min(MAX_FRAME);
-            this.queue(&data[..n]);
-            // The frame is taken; what does not go out now goes out on the next write, flush or shutdown.
-            if let Poll::Ready(Err(e)) = this.poll_drain(cx) {
-                return Poll::Ready(Err(e));
+            if this.left == 0 {
+                let n = data.len().min(MAX_FRAME);
+                this.start_header(n);
+                this.left = n;
             }
-            Poll::Ready(Ok(n))
+            std::task::ready!(this.poll_header(cx))?;
+            let n = data.len().min(this.left);
+            let k = std::task::ready!(Pin::new(this.io.get_mut()).poll_write(cx, &data[..n]))?;
+            if k == 0 {
+                return Poll::Ready(Err(std::io::ErrorKind::WriteZero.into()));
+            }
+            this.left -= k;
+            Poll::Ready(Ok(k))
         }
 
         fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
             let this = self.get_mut();
-            std::task::ready!(this.poll_drain(cx))?;
+            std::task::ready!(this.poll_header(cx))?;
             Pin::new(this.io.get_mut()).poll_flush(cx)
         }
 
@@ -393,12 +434,19 @@ pub(crate) mod uds {
         /// socket itself stays open (a socket end means the stream was dropped); dropping the stream closes it.
         fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
             let this = self.get_mut();
-            std::task::ready!(this.poll_drain(cx))?;
+            std::task::ready!(this.poll_header(cx))?;
             if !this.fin {
+                if this.left > 0 {
+                    // A write that declared more bytes than it sent was abandoned: no FIN can follow it.
+                    return Poll::Ready(Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "a frame is unfinished",
+                    )));
+                }
                 this.fin = true;
-                this.queue(&[]);
+                this.start_header(0);
             }
-            std::task::ready!(this.poll_drain(cx))?;
+            std::task::ready!(this.poll_header(cx))?;
             Pin::new(this.io.get_mut()).poll_flush(cx)
         }
     }

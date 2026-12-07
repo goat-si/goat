@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
@@ -32,6 +33,9 @@ import (
 // service stream gives its slot back once its op is known, so streams never starve watches, status or stop. A dial
 // past the cap is answered {"t":"busy"} and the program uses a pipe (variable for tests).
 var serviceDialCap = 512
+
+// maxEarly bounds the bytes a program may send before the ready answer that the node keeps while it dials.
+const maxEarly = 64 << 10
 
 // maxDialFrame bounds one frame from the program: a larger header is a broken program and aborts the stream.
 const maxDialFrame = 1 << 20
@@ -79,19 +83,29 @@ func (d *Daemon) controlServiceDial(ctx context.Context, c net.Conn, r *bufio.Re
 	pre = append([]byte(nil), pre...)
 	dctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	// One read runs while the dial does: the program sends nothing before the ready answer, so an end of the
-	// socket there means it hung up and the dial is cancelled. Bytes it reads are handed to the frame reader.
+	// A reader runs while the dial does: the program sends nothing before the ready answer, so an end of the socket
+	// there means it hung up and the dial is cancelled. It keeps reading (up to maxEarly bytes, kept for the frame
+	// reader) so a hangup is seen even after early bytes, and stops once the dial ended and its current read returned.
 	// It ends at the latest when the socket is closed, which every way out of this function does.
 	hung := make(chan struct{})
 	first := &handoff{ready: make(chan struct{})}
+	var dialing atomic.Bool
+	dialing.Store(true)
 	go func() {
+		defer close(first.ready)
 		buf := make([]byte, 4096)
-		n, err := raw.Read(buf)
-		first.res = readResult{b: buf[:n], err: err}
-		close(first.ready)
-		if n == 0 && err != nil {
-			close(hung)
-			cancel()
+		for {
+			n, err := raw.Read(buf)
+			first.b = append(first.b, buf[:n]...)
+			if err != nil {
+				first.err = err
+				close(hung)
+				cancel()
+				return
+			}
+			if !dialing.Load() || len(first.b) >= maxEarly {
+				return
+			}
 		}
 	}()
 	tok := d.entitlementToken()
@@ -99,6 +113,16 @@ func (d *Daemon) controlServiceDial(ctx context.Context, c net.Conn, r *bufio.Re
 		tok = LoadEntitlementToken(d.st)
 	}
 	sec, used, winner, err := OpenServicePath(relay.WithEntitlement(dctx, tok), d.relays(), d.id, m, req.Name)
+	dialing.Store(false)
+	if err == nil {
+		select {
+		case <-hung:
+			// The program left while the dial ran: nobody takes the stream.
+			sec.Close(wire.CodeNormal)
+			return
+		default:
+		}
+	}
 	if err != nil {
 		select {
 		case <-hung:
@@ -108,7 +132,19 @@ func (d *Daemon) controlServiceDial(ctx context.Context, c net.Conn, r *bufio.Re
 		reply(map[string]string{"t": "failed", "error": dialErr(err, m, req.Name).Error()})
 		return
 	}
-	l := &live{remote: m.NoisePub, sec: sec, dial: true}
+	sctx, scancel := context.WithCancel(ctx)
+	defer scancel()
+	// abort ends the stream from outside: the session, and the socket under a write that may be blocked on a program
+	// that stopped reading (Splice cannot interrupt that write itself, even once both FINs are in). A revoke runs it
+	// through live.abort, a stopping daemon through ctx, the frame reader when the program drops the stream.
+	abort := sync.OnceFunc(func() {
+		scancel()
+		sec.Close(wire.CodeOffline)
+		raw.Close()
+	})
+	stopAbort := context.AfterFunc(ctx, abort)
+	defer stopAbort()
+	l := &live{remote: m.NoisePub, sec: sec, dial: true, abort: abort}
 	k, ok := d.register(l)
 	if !ok {
 		sec.Close(wire.CodeNotAdmitted)
@@ -131,13 +167,6 @@ func (d *Daemon) controlServiceDial(ctx context.Context, c net.Conn, r *bufio.Re
 		path = ""
 	}
 	link := traffic.Meter(sec, func(in, out uint64) { _ = d.traffic.Add(m.NodeID, path, in, out) })
-	sctx, scancel := context.WithCancel(ctx)
-	defer scancel()
-	abort := sync.OnceFunc(func() {
-		scancel()
-		sec.Close(wire.CodeOffline)
-		raw.Close()
-	})
 	fr := &frameReader{src: io.MultiReader(&prefixReader{b: pre}, first, raw), raw: raw, abort: abort}
 	closeWrite := func() error {
 		if cw, ok := raw.(interface{ CloseWrite() error }); ok {
@@ -215,28 +244,24 @@ func dialErr(err error, m mesh.Member, service string) error {
 	return fmt.Errorf("%s @%s: %w", m.Name, service, err)
 }
 
-type readResult struct {
-	b   []byte
-	err error
-}
-
-// handoff yields what the read started during the dial got: its bytes, then io.EOF so MultiReader moves on to the
-// socket. A read that ended the socket yields that end (the socket's next read ends the same way). Only the frame
-// reader reads it, from one goroutine; res is written before ready closes.
+// handoff yields what the reader started during the dial got: its bytes, then its error (io.EOF when the socket
+// ended), or io.EOF so MultiReader moves on to the socket when it stopped without one. Only the frame reader reads it,
+// from one goroutine; b and err are written before ready closes.
 type handoff struct {
 	ready chan struct{}
-	res   readResult
+	b     []byte
+	err   error
 }
 
 func (h *handoff) Read(p []byte) (int, error) {
 	<-h.ready
-	if len(h.res.b) > 0 {
-		n := copy(p, h.res.b)
-		h.res.b = h.res.b[n:]
+	if len(h.b) > 0 {
+		n := copy(p, h.b)
+		h.b = h.b[n:]
 		return n, nil
 	}
-	if h.res.err != nil && !errors.Is(h.res.err, io.EOF) {
-		return 0, h.res.err
+	if h.err != nil && !errors.Is(h.err, io.EOF) {
+		return 0, h.err
 	}
 	return 0, io.EOF
 }
