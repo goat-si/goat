@@ -147,6 +147,7 @@ import {
   useEnvironmentScope,
 } from "~/state/session";
 import {
+  projectCloneSupportedIn,
   REMOTE_PROJECT_CLONE_SUPPORTED,
   sourceControlEnvironment,
 } from "../state/sourceControl";
@@ -159,8 +160,9 @@ import { isScratchProject } from "@goat/client-runtime/state/projects";
 import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
 import { reportProjectFailure, useProjectPin } from "../hooks/useProjectGroupUpdate";
 import {
+  addProjectSourcesLabel,
   addProjectTargetMachine,
-  remoteAddProjectRefusal,
+  remoteAddProjectTarget,
   useEnvironmentProviders,
   useEnvironments,
   usePrimaryEnvironmentId,
@@ -1078,7 +1080,7 @@ function OpenCommandPaletteDialog(props: {
       });
     }
 
-    if (REMOTE_PROJECT_CLONE_SUPPORTED) {
+    if (REMOTE_PROJECT_CLONE_SUPPORTED && projectCloneSupportedIn(environmentId)) {
       const orderedSources: ReadonlyArray<AddProjectRemoteSource> = [
         "url",
         ...sortAddProjectProviderSources(readinessBySource, offerSettingsFor(environmentId)),
@@ -1113,7 +1115,14 @@ function OpenCommandPaletteDialog(props: {
       }
     }
 
-    return [{ value: `sources:${environmentId}`, label: gt("Sources"), items: sourceItems }];
+    return [
+      {
+        value: `sources:${environmentId}`,
+        // GOAT 2 (lane RP): another machine's sources name it ("Add project on cc-07").
+        label: addProjectSourcesLabel(environmentId) ?? gt("Sources"),
+        items: sourceItems,
+      },
+    ];
   };
 
   const startAddProjectSourceSelection = (environmentId: EnvironmentId): void => {
@@ -1182,14 +1191,19 @@ function OpenCommandPaletteDialog(props: {
   ];
 
   const openAddProjectFlow = () => {
-    // GOAT 2 (lane RP, owner P0 2026-12-07): New chat on another machine adds the project there. Until that machine
-    // can take it from here, say so in place; never fall back to this machine's sources.
+    // GOAT 2 (lane RP, owner P0 2026-12-07): New chat on another machine adds the project there (its sources, its
+    // folders). A machine that cannot take it from here says so in place; never fall back to this machine's sources.
     const remoteTarget = addProjectTargetMachine();
     if (remoteTarget !== null) {
+      const target = remoteAddProjectTarget(remoteTarget);
+      if (target.ok) {
+        startAddProjectSourceSelection(target.environmentId);
+        return;
+      }
       const noticeView: NoticePaletteView = {
         addonIcon: <FolderPlusIcon className={ADDON_ICON_CLASS} />,
         groups: [],
-        notice: remoteAddProjectRefusal(remoteTarget),
+        notice: target.notice,
       };
       pushPaletteView(noticeView);
       return;

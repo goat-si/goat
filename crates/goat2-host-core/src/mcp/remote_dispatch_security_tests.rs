@@ -246,6 +246,25 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
                 },
             ),
         ),
+        (
+            "ui_projects",
+            PeerRpcRequest::new(
+                "req-ui-projects",
+                PeerRpcBody::UiProjects {
+                    frame: Box::new(
+                        serde_json::from_value(serde_json::json!({
+                            "type": "create_project",
+                            "reqId": "req-ui-projects",
+                            "clientRequestId": "cid-ui-projects",
+                            "title": "denied",
+                            "workspaceRoot": format!("{cwd}-denied"),
+                            "createWorkspaceRootIfMissing": true
+                        }))
+                        .unwrap(),
+                    ),
+                },
+            ),
+        ),
     ]
 }
 
@@ -264,6 +283,7 @@ async fn privileged_peer_rpcs_fail_closed_when_access_is_none_or_worker() {
             create_workspace_root_if_missing: None,
             default_model_selection: None,
             scripts: None,
+            machine: None,
         })
         .await
         .unwrap();
@@ -319,6 +339,97 @@ async fn privileged_peer_rpcs_fail_closed_when_access_is_none_or_worker() {
 
     // Zero threads were created by any denied UiStartThread attempt.
     assert_eq!(host.store().cards().len(), before_cards);
+    // No project and no folder were created by any denied UiProjects attempt (lane RP).
+    assert_eq!(host.watch_projects().unwrap().borrow().len(), 1);
+    assert!(!std::path::Path::new(&format!("{cwd}-denied")).exists());
+
+    host.shutdown().await;
+}
+
+/// Lane RP: a full peer's Add project runs on this host: browse lists this host's folders, and
+/// open/create make this host's project, under a request key bound to the Pen-proved sender.
+#[tokio::test]
+async fn ui_projects_browse_open_and_create_run_here_for_a_full_peer() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_test_host(dir.path()).await;
+    let worker = Peer {
+        node_id: "worker-node".into(),
+        name: "worker-node".into(),
+    };
+    let full_peer = Peer {
+        node_id: "full-peer".into(),
+        name: "full-peer".into(),
+    };
+    let access = build_access(&worker.node_id, &full_peer.node_id);
+    let existing = dir.path().join("existing-app");
+    std::fs::create_dir(&existing).unwrap();
+    let run = |frame: serde_json::Value| {
+        let req = PeerRpcRequest::new(
+            "req",
+            PeerRpcBody::UiProjects {
+                frame: Box::new(serde_json::from_value(frame).unwrap()),
+            },
+        );
+        handle_peer_rpc_with_access(&host, &full_peer, req, Some(&access))
+    };
+    let ok = |resp: PeerRpcResponse| -> serde_json::Value {
+        assert!(resp.ok, "{resp:?}");
+        let value = resp.value.expect("value");
+        value
+            .get("Ok")
+            .cloned()
+            .unwrap_or_else(|| panic!("{value}"))
+    };
+
+    let browse = ok(run(serde_json::json!({
+        "type": "browse_directory", "reqId": "b", "clientRequestId": "b",
+        "partialPath": format!("{}/", dir.path().display())
+    }))
+    .await);
+    let names: Vec<&str> = browse["directoryBrowse"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["name"].as_str())
+        .collect();
+    assert!(names.contains(&"existing-app"), "{browse}");
+
+    let open = serde_json::json!({
+        "type": "open_project_folder", "reqId": "o", "clientRequestId": "open-1",
+        "workspaceRoot": existing.to_string_lossy()
+    });
+    let opened = ok(run(open.clone()).await);
+    assert_eq!(opened["projectOpened"]["created"], true, "{opened}");
+    let id = opened["projectOpened"]["project"]["id"].clone();
+    // The same key from the same peer replays the same project.
+    let again = ok(run(open).await);
+    assert_eq!(again["projectOpened"]["project"]["id"], id);
+
+    let fresh = dir.path().join("fresh-app");
+    let created = ok(run(serde_json::json!({
+        "type": "create_project", "reqId": "c", "clientRequestId": "create-1",
+        "title": "fresh-app", "workspaceRoot": fresh.to_string_lossy(),
+        "createWorkspaceRootIfMissing": true
+    }))
+    .await);
+    assert_eq!(created["projectCreated"]["title"], "fresh-app", "{created}");
+    assert!(fresh.is_dir());
+    assert_eq!(host.watch_projects().unwrap().borrow().len(), 2);
+
+    // A frame that still names a machine never reaches the handler (no two-hop forwarding).
+    let wire = |frame: serde_json::Value| {
+        serde_json::from_value::<PeerRpcRequest>(serde_json::json!({
+            "reqId": "r",
+            "body": {"op": "ui_projects", "frame": frame}
+        }))
+    };
+    let browse = serde_json::json!({
+        "type": "browse_directory", "reqId": "b", "clientRequestId": "b", "partialPath": "~/"
+    });
+    assert!(wire(browse.clone()).is_ok());
+    let mut two_hop = browse;
+    two_hop["machine"] = serde_json::json!({"nodeId": "elsewhere", "name": "elsewhere"});
+    assert!(wire(two_hop).is_err());
 
     host.shutdown().await;
 }
@@ -363,6 +474,7 @@ async fn ui_list_refs_confines_cwd_to_registered_live_projects_and_thread_worksp
                 create_workspace_root_if_missing: None,
                 default_model_selection: None,
                 scripts: None,
+                machine: None,
             })
             .await
             .unwrap();

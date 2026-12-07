@@ -14,6 +14,7 @@ pub mod overflow;
 pub mod peer;
 pub mod pen;
 pub mod remote_panel;
+pub mod remote_projects;
 pub mod remote_settings;
 pub mod rpc;
 pub mod thread_commands;
@@ -21,5 +22,5 @@ pub mod thread_commands;
 // Alias so the moved code keeps its `crate::ws::remote_panel::...` and `crate::ws::peer::...` paths
 // unchanged.
 mod ws {
-    pub(crate) use crate::{peer, remote_panel, remote_settings};
+    pub(crate) use crate::{peer, remote_panel, remote_projects, remote_settings};
 }

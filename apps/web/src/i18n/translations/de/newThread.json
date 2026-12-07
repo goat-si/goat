@@ -1,5 +1,7 @@
 {
-  "newThread.addProject.remoteUnavailable": "Ein Projekt auf {name} lässt sich von hier aus noch nicht hinzufügen. Öffne GOAT auf {name}, um es dort hinzuzufügen, oder stelle „Ausführen auf“ auf „Dieser Rechner“, um es hier hinzuzufügen.",
+  "newThread.addProject.remoteOutdated": "Auf {name} läuft ein älteres GOAT 2, das keine Projekte von einem anderen Rechner annimmt. Aktualisiere es über Geräteflotte oder öffne GOAT auf {name}, um das Projekt dort hinzuzufügen.",
+  "newThread.addProject.remoteUnknown": "{name} hat noch nicht geantwortet, daher lässt sich dort von hier aus kein Projekt hinzufügen. Warte, bis der Rechner verbunden ist, und versuche es dann erneut.",
+  "newThread.addProject.sourcesOn": "Projekt auf {name} hinzufügen",
   "newThread.currentWorkspace": "Aktueller Arbeitsbereich",
   "newThread.machine.empty": "Keine passenden Rechner.",
   "newThread.machine.heldCount": "{count} warten auf Start",
