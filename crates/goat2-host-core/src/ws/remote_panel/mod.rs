@@ -146,9 +146,11 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::PullRequestSetFileViewed { .. }
         | ClientFrame::PullRequestRequestReviewers { .. }
         | ClientFrame::PullRequestSetLabels { .. }
+        | ClientFrame::PullRequestSetAssignees { .. }
         | ClientFrame::PullRequestCapabilities { .. }
         | ClientFrame::PullRequestReviewerCandidates { .. }
         | ClientFrame::PullRequestLabelCandidates { .. }
+        | ClientFrame::PullRequestAssigneeCandidates { .. }
         | ClientFrame::PullRequestCheckLog { .. }
         | ClientFrame::PullRequestWorkflowRuns { .. }
         | ClientFrame::PullRequestTimeline { .. }
@@ -872,6 +874,7 @@ async fn execute_forge_panel(
         | ClientFrame::PullRequestCapabilities { .. }
         | ClientFrame::PullRequestReviewerCandidates { .. }
         | ClientFrame::PullRequestLabelCandidates { .. }
+        | ClientFrame::PullRequestAssigneeCandidates { .. }
         | ClientFrame::PullRequestCheckLog { .. }
         | ClientFrame::PullRequestWorkflowRuns { .. }
         | ClientFrame::PullRequestTimeline { .. }
@@ -889,6 +892,7 @@ async fn execute_forge_panel(
                 | ClientFrame::PullRequestCapabilities { cwd, .. }
                 | ClientFrame::PullRequestReviewerCandidates { cwd, .. }
                 | ClientFrame::PullRequestLabelCandidates { cwd, .. }
+                | ClientFrame::PullRequestAssigneeCandidates { cwd, .. }
                 | ClientFrame::PullRequestCheckLog { cwd, .. }
                 | ClientFrame::PullRequestWorkflowRuns { cwd, .. }
                 | ClientFrame::PullRequestTimeline { cwd, .. }
@@ -914,6 +918,7 @@ async fn execute_forge_panel(
                     | ClientFrame::PullRequestCapabilities { cwd, .. }
                     | ClientFrame::PullRequestReviewerCandidates { cwd, .. }
                     | ClientFrame::PullRequestLabelCandidates { cwd, .. }
+                    | ClientFrame::PullRequestAssigneeCandidates { cwd, .. }
                     | ClientFrame::PullRequestCheckLog { cwd, .. }
                     | ClientFrame::PullRequestWorkflowRuns { cwd, .. }
                     | ClientFrame::PullRequestTimeline { cwd, .. }
@@ -952,6 +957,7 @@ async fn execute_forge_panel(
         | ClientFrame::PullRequestSetFileViewed { .. }
         | ClientFrame::PullRequestRequestReviewers { .. }
         | ClientFrame::PullRequestSetLabels { .. }
+        | ClientFrame::PullRequestSetAssignees { .. }
         | ClientFrame::GitRunAction { .. }
         | ClientFrame::GitCreateBranch { .. }
         | ClientFrame::GitCheckoutBranch { .. }
@@ -973,6 +979,7 @@ async fn execute_forge_panel(
                 | ClientFrame::PullRequestSetFileViewed { cwd, .. }
                 | ClientFrame::PullRequestRequestReviewers { cwd, .. }
                 | ClientFrame::PullRequestSetLabels { cwd, .. }
+                | ClientFrame::PullRequestSetAssignees { cwd, .. }
                 | ClientFrame::GitCreateBranch { cwd, .. }
                 | ClientFrame::GitCheckoutBranch { cwd, .. }
                 | ClientFrame::GitPreparePullRequestThread { cwd, .. }
@@ -1007,6 +1014,7 @@ async fn execute_forge_panel(
                 | ClientFrame::PullRequestSetFileViewed { cwd, .. }
                 | ClientFrame::PullRequestRequestReviewers { cwd, .. }
                 | ClientFrame::PullRequestSetLabels { cwd, .. }
+                | ClientFrame::PullRequestSetAssignees { cwd, .. }
                 | ClientFrame::GitCreateBranch { cwd, .. }
                 | ClientFrame::GitCheckoutBranch { cwd, .. }
                 | ClientFrame::GitPreparePullRequestThread { cwd, .. }

@@ -207,6 +207,14 @@ pub struct PullRequestCapabilities {
     )]
     #[schemars(with = "bool")]
     #[ts(optional)]
+    pub assignees: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    #[ts(optional)]
     pub workflow_runs: Option<bool>,
 }
 
@@ -258,6 +266,14 @@ pub struct PullRequestViewerPermissions {
     #[schemars(with = "bool")]
     #[ts(optional)]
     pub maintainer_edits: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    #[ts(optional)]
+    pub assignees: Option<bool>,
 }
 
 /// Capability data is fetched separately until host frame wiring lands.
@@ -434,6 +450,10 @@ write_input!(PullRequestReviewerCandidatesInput {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] query: Option<String>,
 });
 write_input!(PullRequestLabelChangeInput { labels: Vec<String>, applied: bool });
+write_input!(PullRequestAssigneeCandidatesInput {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] query: Option<String>,
+});
+write_input!(PullRequestAssigneeChangeInput { assignees: Vec<String>, assigned: bool });
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(
@@ -568,5 +588,26 @@ pub struct PullRequestLabelCandidate {
 #[serde(rename_all = "camelCase")]
 pub struct PullRequestLabelCandidateList {
     pub candidates: Vec<PullRequestLabelCandidate>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestAssigneeCandidate {
+    pub id: String,
+    pub login: String,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub name: Option<String>,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub avatar_url: Option<String>,
+    pub is_assigned: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestAssigneeCandidateList {
+    pub candidates: Vec<PullRequestAssigneeCandidate>,
     pub truncated: bool,
 }

@@ -18,7 +18,7 @@ function harness(options: { throwDuringAction?: boolean } = {}) {
   const stop = port.subscribe(() => {});
   const hostSub = sent.find((frame) => frame.type === "subscribe_host_status");
   if (hostSub?.type !== "subscribe_host_status") throw new Error("missing status");
-  frameCb?.({ type: "host_status", subId: hostSub.subId, forge: true, remotePanels: true, pullRequestMethods: ["pull_request_capabilities", "pull_request_run_action", "pull_request_update", "pull_request_comment", "pull_request_update_comment", "pull_request_reply_thread", "pull_request_set_thread_resolution", "pull_request_set_reaction", "pull_request_submit_review", "pull_request_reviewer_candidates", "pull_request_request_reviewers", "pull_request_label_candidates", "pull_request_set_labels", "pull_request_timeline", "pull_request_diff"] } as HostFrame);
+  frameCb?.({ type: "host_status", subId: hostSub.subId, forge: true, remotePanels: true, pullRequestMethods: ["pull_request_capabilities", "pull_request_run_action", "pull_request_update", "pull_request_comment", "pull_request_update_comment", "pull_request_reply_thread", "pull_request_set_thread_resolution", "pull_request_set_reaction", "pull_request_submit_review", "pull_request_reviewer_candidates", "pull_request_request_reviewers", "pull_request_label_candidates", "pull_request_set_labels", "pull_request_assignee_candidates", "pull_request_set_assignees", "pull_request_timeline", "pull_request_diff"] } as HostFrame);
   const emit = (frame: HostFrame) => frameCb?.(frame);
   const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
   const answerProvider = (index: number, account: string) => {
@@ -41,6 +41,16 @@ function harness(options: { throwDuringAction?: boolean } = {}) {
 }
 const scope = { cwd: "/repo", pullRequest: pr, threadId: "t1", machine: { nodeId: "peer", name: "Peer" } };
 describe("PR actions transport", () => {
+  it("routes assignee searches to the owning machine", async () => {
+    const h = harness(); await h.loadCapabilities(scope, 0);
+    const read = h.port.getPrAssigneeCandidates?.({ ...scope, input: { query: "alice" } });
+    h.answerProvider(2, "alice"); await h.flush();
+    const frame = h.sent.find((entry) => (entry.type as string) === "pull_request_assignee_candidates");
+    expect(frame).toMatchObject({ machine: scope.machine, threadId: scope.threadId, input: { query: "alice" } });
+    if (!frame || !("reqId" in frame)) throw new Error("missing assignee query");
+    h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequestAssigneeCandidates: { candidates: [], truncated: false } } } as unknown as HostFrame);
+    await expect(read).resolves.toEqual({ candidates: [], truncated: false }); h.stop();
+  });
   it("binds every PR write to the account from its capability read", async () => {
     const methods = [
       ["pull_request_run_action", (p: ReturnType<typeof harness>["port"]) => p.runPrAction?.({ ...scope, input: { action: "close" } }, "id")],
@@ -53,11 +63,12 @@ describe("PR actions transport", () => {
       ["pull_request_submit_review", (p: ReturnType<typeof harness>["port"]) => p.submitPrReview?.({ ...scope, input: { verdict: "approve", body: "", comments: [] } }, "id")],
       ["pull_request_request_reviewers", (p: ReturnType<typeof harness>["port"]) => p.requestPrReviewers?.({ ...scope, input: { reviewers: [], requested: true } }, "id")],
       ["pull_request_set_labels", (p: ReturnType<typeof harness>["port"]) => p.setPrLabels?.({ ...scope, input: { labels: [], applied: true } }, "id")],
+      ["pull_request_set_assignees", (p: ReturnType<typeof harness>["port"]) => p.setPrAssignees?.({ ...scope, input: { assignees: ["alice"], assigned: true } }, "id")],
     ] as const;
     for (const [name, invoke] of methods) {
       const h = harness(); await h.loadCapabilities(scope, 0, "account-123");
       const write = invoke(h.port); h.answerProvider(2, "alice"); await h.flush();
-      const frame = h.sent.find((entry) => entry.type === name);
+      const frame = h.sent.find((entry) => (entry.type as string) === name);
       expect(frame).toMatchObject({ input: { expectedAccountId: "account-123" }, machine: scope.machine });
       if (!frame || !("reqId" in frame)) throw new Error(`missing ${name}`);
       h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: {} });

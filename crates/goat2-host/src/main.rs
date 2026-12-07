@@ -26,6 +26,12 @@ fn main() {
     // memory and immediately scrub them from the process environment before any exec, thread, or
     // Tokio runtime spawn so child engines/terminals can never inherit them.
     goat2_host::secrets::passkeys::capture_and_scrub_passkey_bridge_env();
+    // A native binary has no use for ELECTRON_RUN_AS_NODE, which a host started from a shell under an
+    // Electron app's Node-mode backend inherits; every shell, script, git, terminal and agent the host
+    // starts would inherit it in turn and run Electron apps (`code`, Cursor, Slack, GOAT) as Node.
+    // Helpers that run as Node get it set on their own command.
+    // SAFETY: startup runs before the runtime or any other threads are created.
+    unsafe { std::env::remove_var("ELECTRON_RUN_AS_NODE") };
 
     // The build stamp the crates below the facade read (PART_HOT_W2 section 3 rule 6).
     goat2_host::server::stamp_build_info();

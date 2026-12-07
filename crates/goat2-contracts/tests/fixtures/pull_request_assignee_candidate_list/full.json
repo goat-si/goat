@@ -1,0 +1,12 @@
+{
+  "candidates": [
+    {
+      "id": "alice",
+      "login": "alice",
+      "name": null,
+      "avatarUrl": null,
+      "isAssigned": true
+    }
+  ],
+  "truncated": false
+}

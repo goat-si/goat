@@ -58,6 +58,17 @@ test("capability and candidate replies must have complete typed shapes", () => {
   assert.equal(isWriteResult("pr.capabilities", { capabilities: { diff: true, comment: true, actions: ["merge"], mergeMethods: ["merge"], search: false, review: { inlineComment: true, reply: true, resolve: true, verdicts: ["approve"] }, reviewers: { request: true, listCandidates: true } }, viewerPermissions: { actions: ["merge"], comment: true, resolve: true, verdicts: ["approve"], requestReviewers: true } }), true);
 });
 
+test("assignee, comment deletion and workflow capabilities coexist and require boolean values", () => {
+  const capabilities = { diff: true, comment: true, actions: [], mergeMethods: [], search: false,
+    review: { inlineComment: true, reply: true, resolve: true, verdicts: [] },
+    reviewers: { request: true, listCandidates: true }, assignees: true, deleteComment: true, workflowRuns: true };
+  const viewerPermissions = { actions: [], comment: true, resolve: true, verdicts: [], requestReviewers: true, assignees: false };
+  assert.equal(isWriteResult("pr.capabilities", { capabilities, viewerPermissions }), true);
+  for (const field of ["assignees", "deleteComment", "workflowRuns"] as const) {
+    assert.equal(isWriteResult("pr.capabilities", { capabilities: { ...capabilities, [field]: "true" }, viewerPermissions }), false);
+  }
+});
+
 test("unreported write permissions are explicitly false", () => {
   assert.deepEqual(failClosedPermissions({ actions: [], comment: true, resolve: false, verdicts: [], requestReviewers: false }),
     { actions: [], comment: true, resolve: false, verdicts: [], requestReviewers: false, labels: false, editChangeRequest: false, maintainerEdits: false });

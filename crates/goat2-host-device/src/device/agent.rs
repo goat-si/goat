@@ -331,6 +331,8 @@ fn shell_quote_if_needed(value: &str) -> String {
 /// Matches v1 `AgentDeviceShim.ts`:
 /// - Rejects non-help invocations missing `--config <val>` or `--session <val>`
 /// - Strips `AGENT_DEVICE_DAEMON_BASE_URL`, `AGENT_DEVICE_DAEMON_AUTH_TOKEN`, `AGENT_DEVICE_CONFIG`
+/// - Unlike v1 (the app's Electron binary as Node), runs on the real `node`, sets no
+///   `ELECTRON_RUN_AS_NODE` and drops an inherited one, so Electron apps agent-device starts open.
 pub async fn ensure_agent_device_shim(
     data_dir: &Path,
     node_path: &Path,
@@ -398,7 +400,8 @@ if (!informational && configArg) {{
     }}
   }}
 }}
-const env = {{ ...process.env, ELECTRON_RUN_AS_NODE: "1" }};
+const env = {{ ...process.env }};
+for (const key of Object.keys(env)) if ((process.platform === "win32" ? key.toUpperCase() : key) === "ELECTRON_RUN_AS_NODE") delete env[key];
 delete env.AGENT_DEVICE_DAEMON_BASE_URL;
 delete env.AGENT_DEVICE_DAEMON_AUTH_TOKEN;
 delete env.AGENT_DEVICE_CONFIG;
@@ -422,7 +425,7 @@ child.on("exit", code => {{ process.exitCode = code ?? 1; }});
         let shim_path = shim_dir.join("agent-device.cmd");
         let launcher_str = launcher_path.to_string_lossy();
         let script = format!(
-            "@echo off\r\nsetlocal EnableExtensions DisableDelayedExpansion\r\nset \"ELECTRON_RUN_AS_NODE=1\"\r\n\"{node_str}\" \"{launcher_str}\" %*\r\n"
+            "@echo off\r\nsetlocal EnableExtensions DisableDelayedExpansion\r\n\"{node_str}\" \"{launcher_str}\" %*\r\n"
         );
         publish_file_atomically(&shim_path, script.as_bytes(), 0o644).map_err(|err| {
             DeviceError::operation_failed(
@@ -444,7 +447,7 @@ child.on("exit", code => {{ process.exitCode = code ?? 1; }});
             posix_single_quote(&node_str),
             posix_single_quote(&launcher_str)
         );
-        let script = format!("#!/bin/sh\nexport ELECTRON_RUN_AS_NODE=1\nexec {command} \"$@\"\n");
+        let script = format!("#!/bin/sh\nexec {command} \"$@\"\n");
         publish_file_atomically(&shim_path, script.as_bytes(), 0o755).map_err(|err| {
             DeviceError::operation_failed(
                 "prepare agent shim",

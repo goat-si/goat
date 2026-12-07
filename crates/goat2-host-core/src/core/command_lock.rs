@@ -68,6 +68,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::SubscribeFleetUsage { .. } => "SubscribeFleetUsage",
         crate::api::Command::SubscribePhones { .. } => "SubscribePhones",
         crate::api::Command::SubscribeStorageCleanup { .. } => "SubscribeStorageCleanup",
+        crate::api::Command::SubscribeArtifacts { .. } => "SubscribeArtifacts",
         crate::api::Command::RunStorageCleanup { .. } => "RunStorageCleanup",
         crate::api::Command::RespondWorktreeCleanupPreview { .. } => {
             "RespondWorktreeCleanupPreview"
@@ -182,10 +183,14 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::PullRequestSetFileViewed { .. } => "PullRequestSetFileViewed",
         crate::api::Command::PullRequestRequestReviewers { .. } => "PullRequestRequestReviewers",
         crate::api::Command::PullRequestSetLabels { .. } => "PullRequestSetLabels",
+        crate::api::Command::PullRequestSetAssignees { .. } => "PullRequestSetAssignees",
         crate::api::Command::PullRequestReviewerCandidates { .. } => {
             "PullRequestReviewerCandidates"
         }
         crate::api::Command::PullRequestLabelCandidates { .. } => "PullRequestLabelCandidates",
+        crate::api::Command::PullRequestAssigneeCandidates { .. } => {
+            "PullRequestAssigneeCandidates"
+        }
         crate::api::Command::PullRequestCapabilities { .. } => "PullRequestCapabilities",
         crate::api::Command::PullRequestWorkflowRuns { .. } => "PullRequestWorkflowRuns",
         crate::api::Command::PullRequestCheckLog { .. } => "PullRequestCheckLog",

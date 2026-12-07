@@ -460,6 +460,163 @@
       ],
       "type": "object"
     },
+    "ArtifactCapabilities": {
+      "description": "What an artifact may do when it runs. Every capability is off by default; P1-A never turns\none on (the bridges they gate arrive in later phases).",
+      "properties": {
+        "ai": {
+          "default": false,
+          "type": "boolean"
+        },
+        "offlineSnapshot": {
+          "default": false,
+          "type": "boolean"
+        },
+        "share": {
+          "default": false,
+          "type": "boolean"
+        },
+        "storage": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "ArtifactId": {
+      "description": "A durable artifact (`art_<32 hex>`); stable across versions.",
+      "type": "string"
+    },
+    "ArtifactKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "html",
+            "markdown",
+            "svg",
+            "mermaid",
+            "chart_json",
+            "code"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactOrigin": {
+      "anyOf": [
+        {
+          "enum": [
+            "local",
+            "remixed",
+            "imported"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactRecord": {
+      "description": "A durable artifact: identity and metadata. Its text lives in its versions.",
+      "properties": {
+        "artifactId": {
+          "$ref": "#/$defs/ArtifactId"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/ArtifactCapabilities",
+          "default": {
+            "ai": false,
+            "offlineSnapshot": false,
+            "share": false,
+            "storage": false
+          }
+        },
+        "createdAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/ArtifactKind"
+        },
+        "latestVersion": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "latestVersionId": {
+          "$ref": "#/$defs/ArtifactVersionId"
+        },
+        "origin": {
+          "$ref": "#/$defs/ArtifactOrigin",
+          "default": "local",
+          "description": "Where its text came from; `local` for records written before P1-B."
+        },
+        "projectId": {
+          "description": "The owning project, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ArtifactStatus"
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The thread that made it; cleared (not deleted) when that thread is deleted for good."
+        },
+        "title": {
+          "type": "string"
+        },
+        "updatedAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "artifactId",
+        "title",
+        "kind",
+        "status",
+        "latestVersion",
+        "latestVersionId",
+        "createdAtMs",
+        "updatedAtMs"
+      ],
+      "type": "object"
+    },
+    "ArtifactStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "active"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ArtifactVersionId": {
+      "description": "One immutable version of an artifact (`artv_<32 hex>`).",
+      "type": "string"
+    },
     "AssetUrl": {
       "description": "v1 `AssetCreateUrlResult` (`relativeUrl`, `expiresAt`, optional `imageDimensions` and\n`fileRevision`): a same-origin path on the host's 127.0.0.1 port with a signed token. Re-mint\nbefore `expiresAt` (v1 `makeLongLivedAssetUrlFamily`).",
       "properties": {
@@ -2668,6 +2825,9 @@
         },
         "pullRequestAction": {
           "$ref": "#/$defs/PullRequestActionResult"
+        },
+        "pullRequestAssigneeCandidates": {
+          "$ref": "#/$defs/PullRequestAssigneeCandidateList"
         },
         "pullRequestCapabilities": {
           "$ref": "#/$defs/PullRequestPermissionsResult"
@@ -14962,6 +15122,57 @@
       ],
       "type": "object"
     },
+    "PullRequestAssigneeCandidate": {
+      "properties": {
+        "avatarUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "isAssigned": {
+          "type": "boolean"
+        },
+        "login": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "login",
+        "name",
+        "avatarUrl",
+        "isAssigned"
+      ],
+      "type": "object"
+    },
+    "PullRequestAssigneeCandidateList": {
+      "properties": {
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/PullRequestAssigneeCandidate"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "candidates",
+        "truncated"
+      ],
+      "type": "object"
+    },
     "PullRequestCapabilities": {
       "properties": {
         "actions": {
@@ -14969,6 +15180,9 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "assignees": {
+          "type": "boolean"
         },
         "checksAlwaysReport": {
           "type": "boolean"
@@ -15318,6 +15532,12 @@
     },
     "PullRequestDetail": {
       "properties": {
+        "assignees": {
+          "items": {
+            "$ref": "#/$defs/PullRequestActor"
+          },
+          "type": "array"
+        },
         "behindBy": {
           "description": "Number of commits the branch is behind its base, when known.",
           "format": "uint32",
@@ -16414,6 +16634,9 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "assignees": {
+          "type": "boolean"
         },
         "comment": {
           "type": "boolean"
@@ -26866,6 +27089,32 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "description": "A durable artifact changed (GOAT Artifacts P1-B), on a `subscribe_artifacts` subscription\nonly: its record after a create, update or promote, or as it was when it was deleted\n(`deleted`). Metadata only, never artifact text. Sent only to a client that subscribed, so\nan older client never meets this frame type.",
+      "properties": {
+        "artifact": {
+          "$ref": "#/$defs/ArtifactRecord"
+        },
+        "deleted": {
+          "description": "True when the artifact was deleted. Omitted when false.",
+          "type": "boolean"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "artifact_updated",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "artifact"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Entire live fleet snapshot, sent on subscribe and whenever it changes; never stored.",
       "properties": {
         "snapshot": {
@@ -27080,6 +27329,10 @@
       "properties": {
         "admission": {
           "$ref": "#/$defs/HostAdmission"
+        },
+        "artifacts": {
+          "description": "This host's durable artifact store is open (capability [crate::ARTIFACTS_CAPABILITY],\nGOAT Artifacts P1-B): it serves `subscribe_artifacts` and the `artifact.*` agent tools.\nOmitted when false, which is also what a host before this field sends.",
+          "type": "boolean"
         },
         "botModelPolicy": {
           "description": "This host runs the bot model policy ([crate::BOT_MODEL_POLICY_CAPABILITY]): approved\nfallbacks, `send_input.modelOverride`, structured model refusals and\n`run.accepted.actualExecution`. Omitted when false.",

@@ -433,6 +433,14 @@ pub struct PullRequestDetail {
     #[schemars(with = "PullRequestMergeQueueRemoval")]
     #[ts(optional)]
     pub merge_queue_removal: Option<PullRequestMergeQueueRemoval>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "Vec<PullRequestActor>")]
+    #[ts(optional)]
+    pub assignees: Option<Vec<PullRequestActor>>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]

@@ -59,4 +59,6 @@ pnpm --filter @goat2/desktop test   # supervisor tests with a fake host
 pnpm --filter @goat2/desktop dev    # unpackaged: target/debug/goat2-host + apps/web/dist (GOAT2_WEB_URL for vite)
 ```
 
-Launching from a GOAT thread: GOAT exports `ELECTRON_RUN_AS_NODE=1`; unset it (`env -u ELECTRON_RUN_AS_NODE`).
+Launching from a GOAT thread works as is: `ELECTRON_RUN_AS_NODE` is set only on GOAT's own Node-mode helpers
+(engine, forge, browser, speech), which drop it before they start anything, so thread shells, terminals,
+scripts, Antigravity and agent-device never carry it.

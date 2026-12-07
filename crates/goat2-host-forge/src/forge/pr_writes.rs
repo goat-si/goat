@@ -335,6 +335,7 @@ impl ForgeHost {
                 .await?
             {
                 ForgeRead::Detail(detail) => Some(detail),
+                ForgeRead::DetailWithAssignees(detail) => Some(detail.detail),
                 _ => {
                     return Err(ForgeHostError::Failed(
                         "Invalid forge detail response.".into(),
@@ -429,7 +430,10 @@ impl ForgeHost {
                 "Forge credential changed.".into(),
             ));
         }
-        let mutation = !matches!(method, "pr.reviewer_candidates" | "pr.label_candidates");
+        let mutation = !matches!(
+            method,
+            "pr.reviewer_candidates" | "pr.label_candidates" | "pr.assignee_candidates"
+        );
         let _invalidate = mutation.then(|| InvalidateAfterDispatch {
             host: self,
             request: &request,
@@ -577,6 +581,10 @@ fn valid_response(method: &str, value: &Value, request: &PullRequestRef) -> bool
             serde_json::from_value::<goat2_contracts::PullRequestLabelCandidateList>(value.clone())
                 .is_ok()
         }
+        "pr.assignee_candidates" => serde_json::from_value::<
+            goat2_contracts::PullRequestAssigneeCandidateList,
+        >(value.clone())
+        .is_ok(),
         _ => object.is_empty(),
     }
 }
@@ -595,6 +603,7 @@ host_methods! {
     pull_request_set_thread_resolution => "pr.set_thread_resolution", pull_request_set_reaction => "pr.set_reaction", pull_request_set_file_viewed => "pr.set_file_viewed",
     pull_request_reviewer_candidates => "pr.reviewer_candidates", pull_request_request_reviewers => "pr.request_reviewers",
     pull_request_label_candidates => "pr.label_candidates", pull_request_set_labels => "pr.set_labels",
+    pull_request_assignee_candidates => "pr.assignee_candidates", pull_request_set_assignees => "pr.set_assignees",
 }
 
 fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
@@ -623,6 +632,8 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
         "pr.request_reviewers" => &["reviewers", "requested"],
         "pr.label_candidates" => &[],
         "pr.set_labels" => &["labels", "applied"],
+        "pr.assignee_candidates" => &["query"],
+        "pr.set_assignees" => &["assignees", "assigned"],
         _ => {
             return Err(ForgeHostError::InvalidRequest(
                 "Unknown pull request operation.".into(),
@@ -730,6 +741,14 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
         "pr.set_labels" => {
             let v = parse!(goat2_contracts::PullRequestLabelChangeInput);
             (1..=25).contains(&v.labels.len()) && v.labels.iter().all(|s| nonempty(s))
+        }
+        "pr.assignee_candidates" => parse!(goat2_contracts::PullRequestAssigneeCandidatesInput)
+            .query
+            .as_deref()
+            .is_none_or(|s| nonempty(s) && s.encode_utf16().count() <= 100),
+        "pr.set_assignees" => {
+            let v = parse!(goat2_contracts::PullRequestAssigneeChangeInput);
+            (1..=25).contains(&v.assignees.len()) && v.assignees.iter().all(|s| nonempty(s))
         }
         _ => false,
     };
@@ -897,6 +916,9 @@ fn authorize(
         "pr.request_reviewers" => caps.reviewers.request && viewer.request_reviewers,
         "pr.label_candidates" | "pr.set_labels" => {
             caps.labels == Some(true) && viewer.labels == Some(true)
+        }
+        "pr.assignee_candidates" | "pr.set_assignees" => {
+            caps.assignees == Some(true) && viewer.assignees == Some(true)
         }
         _ => return Err(invalid()),
     };
