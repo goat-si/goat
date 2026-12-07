@@ -132,6 +132,19 @@ Baseline `origin/goat2` 356f01d5f9 (2026-12-07). Inferred from reading code at t
   put part removed on end).
 - NOT RUN: full `cargo test -p goat2-engine-acp` (a test there ran over 9 minutes and was stopped; the
   allowlist tests pass); Windows locally (CI Windows check).
+- Local review r1 (d5eb708c44, gpt-6.1-terra) FAIL, 3 P1 + 2 P2, fixed:
+  - keys reserved before anything moves (the reserve call was missing) and pinned to the bytes of the
+    first attempt (`SentLaunch::pin_digest`): other arguments are `idempotency_mismatch`, other bytes
+    under a reserved key `idempotency_conflict`, also after a failure or lost answer;
+  - the destination `artifacts/` is walked from the data folder component by component without
+    following links (a link at `threads`, the thread's folder or `artifacts` is refused);
+  - parts are created read-write, hashed through their own handle (not by name, not from the chunks)
+    and the published entry must be that same inode (a part swapped for a link or another file is
+    removed and refused). Residual: a same-user process can still rewrite that inode in place after the
+    check, as any file of a thread folder;
+  - P2: idle put sessions are ended by a reaper task while any is open; one pull per digest part.
+  - Tests: a_thread_folder_that_is_a_link_is_refused, a_part_swapped_before_publishing_is_refused,
+    a_transfer_key_is_reserved_with_its_arguments_and_bytes; pen2: a failed pull keeps its key.
 
 ## PR 2 landed
 - #4231 squash 7b874842ed. Fast CI on head 10000b5257: Fast Rust, Fast TypeScript, Windows check,

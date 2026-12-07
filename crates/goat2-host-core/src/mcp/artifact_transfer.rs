@@ -137,36 +137,56 @@ struct Folder {
 }
 
 impl Folder {
-    /// `<data>/threads/<thread>/artifacts` (made when missing). A link anywhere on the way, or in
-    /// place of `artifacts`, is refused.
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            path: self.path.clone(),
+            #[cfg(unix)]
+            fd: self.fd.try_clone()?,
+        })
+    }
+
+    /// `<data>/threads/<thread>/artifacts` (made when missing). Walked from the data folder one
+    /// component at a time without following links (Unix), so a link at `threads`, the thread's
+    /// folder or `artifacts` is refused and can never lead the write elsewhere (PR 4 review r1).
     fn artifacts(data_dir: &Path, thread: &ThreadId) -> io::Result<Self> {
-        let own = data_dir.join("threads").join(thread.as_str());
-        std::fs::create_dir_all(&own)?;
-        let own_real = std::fs::canonicalize(&own)?;
+        let data_real = std::fs::canonicalize(data_dir)?;
         #[cfg(unix)]
         {
             use crate::files::anchored;
-            let root = anchored::open_root(&own_real)?;
-            let name = OsStr::new("artifacts");
-            let fd = match anchored::open_dir_at(&root, name) {
-                Ok(fd) => fd,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    match anchored::mkdir_at(&root, name) {
-                        Ok(()) => {}
-                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                        Err(e) => return Err(e),
+            let step = |dir: &std::os::fd::OwnedFd, name: &str| {
+                let name = OsStr::new(name);
+                match anchored::open_dir_at(dir, name) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        match anchored::mkdir_at(dir, name) {
+                            Ok(()) => {}
+                            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                            Err(e) => return Err(e),
+                        }
+                        anchored::open_dir_at(dir, name)
                     }
-                    anchored::open_dir_at(&root, name)?
+                    other => other,
                 }
-                Err(e) => return Err(e),
             };
+            let root = anchored::open_root(&data_real)?;
+            let threads = step(&root, "threads")?;
+            let own = step(&threads, thread.as_str())?;
+            let fd = step(&own, "artifacts")?;
             Ok(Self {
-                path: own_real.join("artifacts"),
+                path: data_real
+                    .join("threads")
+                    .join(thread.as_str())
+                    .join("artifacts"),
                 fd,
             })
         }
         #[cfg(not(unix))]
         {
+            let own = data_real.join("threads").join(thread.as_str());
+            std::fs::create_dir_all(&own)?;
+            let own_real = std::fs::canonicalize(&own)?;
+            if own_real != own {
+                return Err(io::Error::other("the thread's folder is a link"));
+            }
             let path = own_real.join("artifacts");
             match std::fs::create_dir(&path) {
                 Ok(()) => {}
@@ -199,14 +219,16 @@ impl Folder {
         Ok(path)
     }
 
+    /// A new part for reading and writing (its creator hashes it through this handle).
     fn create_new(&self, name: &str) -> io::Result<std::fs::File> {
         #[cfg(unix)]
         {
-            crate::files::anchored::create_new_at(&self.fd, OsStr::new(name), 0o600)
+            crate::files::anchored::create_new_rw_at(&self.fd, OsStr::new(name), 0o600)
         }
         #[cfg(not(unix))]
         {
             std::fs::OpenOptions::new()
+                .read(true)
                 .write(true)
                 .create_new(true)
                 .open(self.path.join(name))
@@ -299,9 +321,18 @@ impl Folder {
             .collect())
     }
 
-    /// Publishes `part` under `name` (or `name-N` when another file holds it; the same digest
-    /// answers that file) and removes the part. Answers the published name.
-    fn publish(&self, part: &str, name: &str, sha256: &str) -> io::Result<String> {
+    /// Publishes the part `handle` holds (named `part`) under `name` (or `name-N` when another
+    /// file holds it; the same digest answers that file) and removes the part. The published entry
+    /// must be the very file `handle` holds (the bytes that were hashed through it): a part
+    /// swapped for another file or a link is removed again and refused (PR 4 review r1). Answers
+    /// the published name.
+    fn publish(
+        &self,
+        handle: &std::fs::File,
+        part: &str,
+        name: &str,
+        sha256: &str,
+    ) -> io::Result<String> {
         for n in 1..=100 {
             let candidate = if n == 1 {
                 name.to_owned()
@@ -310,6 +341,11 @@ impl Folder {
             };
             match self.link(part, &candidate) {
                 Ok(()) => {
+                    if !self.holds(handle, &candidate)? {
+                        self.remove(&candidate);
+                        self.remove(part);
+                        return Err(io::Error::other("the part was replaced"));
+                    }
                     self.remove(part);
                     return Ok(candidate);
                 }
@@ -324,6 +360,50 @@ impl Folder {
         }
         Err(io::Error::other("too many files with this name"))
     }
+
+    /// Whether `name` here is the regular file `handle` holds (same device and inode; not a link).
+    fn holds(&self, handle: &std::fs::File, name: &str) -> io::Result<bool> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = handle.metadata()?;
+            let (dev, ino, regular) =
+                crate::files::anchored::identity_at(&self.fd, OsStr::new(name))?;
+            Ok(regular && dev == meta.dev() && ino == meta.ino())
+        }
+        #[cfg(not(unix))]
+        {
+            // Windows: the checked-then-named residual; the entry must at least be a plain file.
+            let _ = handle;
+            Ok(self.plain_file(name).is_ok())
+        }
+    }
+}
+
+/// SHA-256 of the first `size` bytes read through `handle` (never by name); `None` when it holds
+/// another length.
+fn handle_digest(handle: &std::fs::File, size: u64) -> io::Result<Option<String>> {
+    if handle.metadata()?.len() != size {
+        return Ok(None);
+    }
+    let mut hasher = Sha256::new();
+    let mut offset = 0u64;
+    while offset < size {
+        let len = (size - offset).min(1024 * 1024) as usize;
+        let bytes = read_at(handle, offset, len)?;
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        hasher.update(&bytes);
+        offset += bytes.len() as u64;
+    }
+    Ok(Some(
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    ))
 }
 
 /// Reads up to `len` bytes at `offset` from `file` (fewer only at its end).
@@ -369,7 +449,6 @@ struct PutSession {
     size: u64,
     sha256: String,
     received: u64,
-    hasher: Sha256,
     published: bool,
 }
 
@@ -392,6 +471,8 @@ struct PutSlot {
 pub(crate) struct Sessions {
     reads: Mutex<HashMap<String, ReadSession>>,
     puts: Mutex<HashMap<String, PutSlot>>,
+    /// A task ends idle put sessions (and removes their parts) while any is open.
+    reaper: std::sync::atomic::AtomicBool,
 }
 
 impl Sessions {
@@ -475,6 +556,21 @@ impl Sessions {
             .unwrap_or_else(|p| p.into_inner())
             .remove(id);
         drop(ended);
+    }
+
+    /// Ends idle put sessions; answers how many stay open.
+    fn reap_puts(&self) -> usize {
+        let mut puts = self.puts.lock().unwrap_or_else(|p| p.into_inner());
+        let idle: Vec<String> = puts
+            .iter()
+            .filter(|(_, s)| s.used.elapsed() >= PUT_IDLE)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let ended: Vec<PutSlot> = idle.iter().filter_map(|id| puts.remove(id)).collect();
+        let left = puts.len();
+        drop(puts);
+        drop(ended);
+        left
     }
 
     /// Puts open now (tests).
@@ -681,7 +777,6 @@ pub(super) async fn owner_put_begin(
         size: size_bytes,
         sha256,
         received: 0,
-        hasher: Sha256::new(),
         published: false,
     };
     match host
@@ -690,9 +785,50 @@ pub(super) async fn owner_put_begin(
         .artifacts
         .open_put(&peer.node_id, session)
     {
-        Some(session) => ok(ArtifactPutStarted { session }),
+        Some(session) => {
+            ensure_put_reaper(host);
+            ok(ArtifactPutStarted { session })
+        }
         None => busy(),
     }
+}
+
+/// Starts the task that ends idle put sessions, unless it runs: an abandoned push's part never
+/// outlives its idle time while the host runs (PR 4 review r1). It holds the host weakly.
+fn ensure_put_reaper(host: &Host) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if host
+        .inner
+        .remote_dispatch
+        .artifacts
+        .reaper
+        .swap(true, SeqCst)
+    {
+        return;
+    }
+    let weak = Arc::downgrade(&host.inner);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(PUT_IDLE / 2).await;
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            let sessions = &inner.remote_dispatch.artifacts;
+            if sessions.reap_puts() > 0 {
+                continue;
+            }
+            sessions.reaper.store(false, SeqCst);
+            // A put opened since: keep reaping unless another task took over.
+            let open = !sessions
+                .puts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty();
+            if !open || sessions.reaper.swap(true, SeqCst) {
+                return;
+            }
+        }
+    });
 }
 
 /// `ArtifactPutChunk`: the next bytes, in order, never past the declared size; the last one checks
@@ -736,7 +872,6 @@ pub(super) async fn owner_put_chunk(
     if let Err(e) = s.file.write_all(&bytes) {
         return refuse(storage(e));
     }
-    s.hasher.update(&bytes);
     s.received += bytes.len() as u64;
     if !last {
         return ok(ArtifactPutProgress {
@@ -745,20 +880,27 @@ pub(super) async fn owner_put_chunk(
             sha256: None,
         });
     }
-    let digest: String = std::mem::take(&mut s.hasher)
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    if s.received != s.size || digest != s.sha256 {
+    if s.received != s.size {
         return refuse(changed());
     }
-    if let Err(e) = s.file.sync_all() {
-        return refuse(storage(e));
-    }
-    let published = s.folder.publish(&s.part, &s.name, &s.sha256);
+    // The digest is of the part itself, read through this session's own handle, and the file
+    // published is that same file (PR 4 review r1).
+    let (file, folder) = match (s.file.try_clone(), s.folder.try_clone()) {
+        (Ok(file), Ok(folder)) => (file, folder),
+        (Err(e), _) | (_, Err(e)) => return refuse(storage(e)),
+    };
+    let (part, name, sha256, size) = (s.part.clone(), s.name.clone(), s.sha256.clone(), s.size);
+    let published = tokio::task::spawn_blocking(move || {
+        file.sync_all()?;
+        if handle_digest(&file, size)?.as_deref() != Some(sha256.as_str()) {
+            return Ok(None);
+        }
+        folder.publish(&file, &part, &name, &sha256).map(Some)
+    })
+    .await
+    .unwrap_or_else(|e| Err(io::Error::other(e.to_string())));
     match published {
-        Ok(name) => {
+        Ok(Some(name)) => {
             s.published = true;
             let answer = ArtifactPutProgress {
                 received: s.received,
@@ -769,6 +911,7 @@ pub(super) async fn owner_put_chunk(
             sessions.end_put(&id);
             ok(answer)
         }
+        Ok(None) => refuse(changed()),
         Err(e) => refuse(storage(e)),
     }
 }
@@ -880,7 +1023,7 @@ pub(crate) async fn pull(host: &Host, caller: &Caller, args: ArtifactPullArgs) -
     if let Err(e) = verify_caller_active(host, caller).await {
         return e;
     }
-    let result = pull_inner(host, caller, &peer_host, &args).await;
+    let result = pull_inner(host, caller, &peer_host, &args, sent.as_ref()).await;
     if let Some(sent) = &sent {
         sent.record(host, &result);
     }
@@ -892,11 +1035,19 @@ async fn pull_inner(
     caller: &Caller,
     peer_host: &str,
     args: &ArtifactPullArgs,
+    sent: Option<&SentLaunch>,
 ) -> SurfaceResult {
     let mut client = match artifacts_client(host, peer_host).await {
         Ok(client) => client,
         Err(e) => return e,
     };
+    // The key is reserved on disk before anything moves (PR 4 review r1): a retry with other
+    // arguments is refused, also after a failure or a lost answer.
+    if let Some(sent) = sent
+        && let Err(refused) = sent.reserve(host)
+    {
+        return refused;
+    }
     let opened: ArtifactOpened = match call(
         host,
         &mut client,
@@ -927,6 +1078,20 @@ async fn pull_inner(
         opened.name.clone()
     } else {
         "artifact".to_owned()
+    };
+    // The key's bytes: a retry of it whose file there now holds other bytes is refused.
+    if let Some(sent) = sent
+        && let Err(refused) = sent.pin_digest(host, &opened.sha256)
+    {
+        return refused;
+    }
+    // One pull writes a digest's part at a time.
+    let _part_guard = match crate::mcp::agent_attachments::guard(
+        host,
+        &format!("pull-part:{}:{}", caller.thread_id, opened.sha256),
+    ) {
+        Ok(guard) => guard,
+        Err(busy) => return busy,
     };
     // The caller's folder and its part: resumed when an earlier pull of these bytes stopped.
     let data_dir = host.inner.opts.data_dir.clone();
@@ -1001,14 +1166,15 @@ async fn pull_inner(
         offset += data.len() as u64;
     }
     let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
-    drop(file);
     let sha = opened.sha256.clone();
     let published = tokio::task::spawn_blocking(move || {
-        if folder.digest(&part)? != sha {
+        // Hashed through this pull's own handle, and that very file is what is published.
+        file.sync_all()?;
+        if handle_digest(&file, size)?.as_deref() != Some(sha.as_str()) {
             folder.remove(&part);
             return Ok(None);
         }
-        let name = folder.publish(&part, &name, &sha)?;
+        let name = folder.publish(&file, &part, &name, &sha)?;
         Ok::<_, io::Error>(Some((folder.display(&name), name)))
     })
     .await;
@@ -1055,7 +1221,7 @@ pub(crate) async fn push(host: &Host, caller: &Caller, args: ArtifactPushArgs) -
     if let Err(e) = verify_caller_active(host, caller).await {
         return e;
     }
-    let result = push_inner(host, caller, &peer_host, &args).await;
+    let result = push_inner(host, caller, &peer_host, &args, sent.as_ref()).await;
     if let Some(sent) = &sent {
         sent.record(host, &result);
     }
@@ -1067,6 +1233,7 @@ async fn push_inner(
     caller: &Caller,
     peer_host: &str,
     args: &ArtifactPushArgs,
+    sent: Option<&SentLaunch>,
 ) -> SurfaceResult {
     let admitted = match crate::mcp::agent_attachments::admit_in_thread(
         host,
@@ -1105,6 +1272,15 @@ async fn push_inner(
     };
     if let Err(e) = client.stamp(stamp).await {
         return e;
+    }
+    // Reserved before anything moves, with the bytes this key sends (PR 4 review r1).
+    if let Some(sent) = sent {
+        if let Err(refused) = sent.reserve(host) {
+            return refused;
+        }
+        if let Err(refused) = sent.pin_digest(host, &admitted.sha256) {
+            return refused;
+        }
     }
     let started: ArtifactPutStarted = match call(
         host,
@@ -1226,12 +1402,17 @@ mod tests {
         let thread = ThreadId::new("thr_pub");
         let folder = Folder::artifacts(dir.path(), &thread).unwrap();
         let put = |part: &str, bytes: &[u8]| {
-            folder.create_new(part).unwrap().write_all(bytes).unwrap();
+            let mut file = folder.create_new(part).unwrap();
+            file.write_all(bytes).unwrap();
             let digest: String = Sha256::digest(bytes)
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect();
-            folder.publish(part, "out.log", &digest).unwrap()
+            assert_eq!(
+                handle_digest(&file, bytes.len() as u64).unwrap(),
+                Some(digest.clone())
+            );
+            folder.publish(&file, part, "out.log", &digest).unwrap()
         };
         assert_eq!(put(".p1", b"one"), "out.log");
         assert_eq!(
@@ -1261,6 +1442,94 @@ mod tests {
         std::fs::create_dir_all(&own).unwrap();
         std::os::unix::fs::symlink(outside.path(), own.join("artifacts")).unwrap();
         assert!(Folder::artifacts(dir.path(), &ThreadId::new("thr_link")).is_err());
+    }
+
+    /// PR 4 review r1: a link at the thread's folder (or above) never leads a write elsewhere.
+    #[cfg(unix)]
+    #[test]
+    fn a_thread_folder_that_is_a_link_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("threads")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("threads/thr_swapped")).unwrap();
+        assert!(Folder::artifacts(dir.path(), &ThreadId::new("thr_swapped")).is_err());
+        assert!(
+            !outside.path().join("artifacts").exists(),
+            "nothing made there"
+        );
+        let other = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), other.path().join("threads")).unwrap();
+        assert!(Folder::artifacts(other.path(), &ThreadId::new("thr_any")).is_err());
+        assert!(
+            !outside.path().join("thr_any").exists(),
+            "nothing made there"
+        );
+    }
+
+    /// PR 4 review r1: the published entry is the file that was hashed; a part swapped for a link
+    /// (or another file) before publishing is refused and nothing is published.
+    #[cfg(unix)]
+    #[test]
+    fn a_part_swapped_before_publishing_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = Folder::artifacts(dir.path(), &ThreadId::new("thr_swap")).unwrap();
+        let mut file = folder.create_new(".part").unwrap();
+        file.write_all(b"checked bytes").unwrap();
+        let digest = handle_digest(&file, 13).unwrap().unwrap();
+        let elsewhere = dir.path().join("secret.txt");
+        std::fs::write(&elsewhere, b"other").unwrap();
+        std::fs::remove_file(folder.path.join(".part")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, folder.path.join(".part")).unwrap();
+        assert!(folder.publish(&file, ".part", "out.log", &digest).is_err());
+        assert!(
+            std::fs::symlink_metadata(folder.path.join("out.log")).is_err(),
+            "nothing published"
+        );
+        // The refusal removed the swapped entry; another plain file under the part's name is
+        // refused the same way.
+        assert!(std::fs::symlink_metadata(folder.path.join(".part")).is_err());
+        std::fs::write(folder.path.join(".part"), b"checked bytes").unwrap();
+        assert!(folder.publish(&file, ".part", "out.log", &digest).is_err());
+        assert!(std::fs::symlink_metadata(folder.path.join("out.log")).is_err());
+    }
+
+    /// PR 4 review r1: a keyed transfer is reserved with its arguments and the bytes it moves; a
+    /// retry with other arguments, or of a file that now holds other bytes, is refused.
+    #[tokio::test]
+    async fn a_transfer_key_is_reserved_with_its_arguments_and_bytes() {
+        let (host, _dir) = crate::core::bot_work_kind_tests::make_host().await;
+        let caller = Caller {
+            thread_id: ThreadId::new("thr_keys"),
+            run_id: RunId::new("run-keys"),
+            process_generation: 1,
+            kind: ThreadKind::User,
+        };
+        let reason = |answer: SurfaceResult| match answer {
+            SurfaceResult::Error { error } => error.reason,
+            other => panic!("expected a refusal, got {other:?}"),
+        };
+        let sent = SentLaunch::check_in(&host, "push", &caller, Some("k"), "args-1".into())
+            .unwrap()
+            .unwrap();
+        sent.reserve(&host).unwrap();
+        sent.pin_digest(&host, &"a".repeat(64)).unwrap();
+        // The first attempt failed after the reservation: the key keeps its arguments and bytes.
+        drop(sent);
+        let Err(other) = SentLaunch::check_in(&host, "push", &caller, Some("k"), "args-2".into())
+        else {
+            panic!("other arguments under the key");
+        };
+        assert_eq!(reason(other), "idempotency_mismatch");
+        let again = SentLaunch::check_in(&host, "push", &caller, Some("k"), "args-1".into())
+            .unwrap()
+            .unwrap();
+        again.pin_digest(&host, &"a".repeat(64)).unwrap();
+        assert_eq!(
+            reason(again.pin_digest(&host, &"b".repeat(64)).unwrap_err()),
+            "idempotency_conflict"
+        );
+        // Pull keys are their own.
+        assert!(SentLaunch::check_in(&host, "pull", &caller, Some("k"), "args-2".into()).is_ok());
     }
 
     #[test]
@@ -1326,7 +1595,6 @@ mod tests {
                     size: 1,
                     sha256: "0".repeat(64),
                     received: 0,
-                    hasher: Sha256::new(),
                     published: false,
                 },
             )

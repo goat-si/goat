@@ -159,6 +159,22 @@ pub fn open_rw_at(dir: &OwnedFd, segment: &OsStr) -> io::Result<File> {
     Ok(File::from(fd))
 }
 
+/// A new file `segment` inside `dir` (`O_EXCL`, never through a link) for reading and writing, so
+/// the creator can hash what it wrote through its own descriptor.
+pub fn create_new_rw_at(dir: &OwnedFd, segment: &OsStr, mode: u32) -> io::Result<File> {
+    let segment = name(segment)?;
+    // SAFETY: valid descriptor and NUL-terminated name.
+    let fd = owned(unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            segment.as_ptr(),
+            libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            mode as libc::c_uint,
+        )
+    })?;
+    Ok(File::from(fd))
+}
+
 /// `(dev, inode, is a regular file)` of `segment` inside `dir`, not following a link.
 pub fn identity_at(dir: &OwnedFd, segment: &OsStr) -> io::Result<(u64, u64, bool)> {
     let segment = name(segment)?;

@@ -543,6 +543,51 @@ impl SentLaunch {
             tracing::warn!(%error, "keyed remote launch answer not recorded");
         }
     }
+
+    /// Pins the content a reserved transfer moves (artifacts, PR 4 review r1): the first attempt's
+    /// digest is kept with the reservation, and a retry of the key whose file now holds other bytes
+    /// is refused rather than moving them.
+    #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
+    pub(crate) fn pin_digest(&self, host: &Host, digest: &str) -> Result<(), SurfaceResult> {
+        let mut state = host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let Some(receipt) = state
+            .persisted
+            .launch_receipts
+            .get_mut(&self.key)
+            .filter(|r| receipt_pending(r))
+        else {
+            return Ok(());
+        };
+        match receipt.attachments.as_deref() {
+            Some(pinned) if pinned == digest => Ok(()),
+            Some(_) => Err(SurfaceResult::err(
+                ErrorCode::Conflict,
+                "idempotency_conflict",
+                "the file changed since this clientRequestId was first used; use a new clientRequestId",
+                false,
+            )),
+            None => {
+                receipt.attachments = Some(digest.to_owned());
+                host.inner
+                    .remote_dispatch
+                    .persist_checked(&state.persisted)
+                    .map_err(|error| {
+                        tracing::warn!(%error, "keyed transfer not recorded");
+                        SurfaceResult::err(
+                            ErrorCode::Unavailable,
+                            "not_available",
+                            "This machine could not record the transfer, so nothing was moved; try again.",
+                            true,
+                        )
+                    })
+            }
+        }
+    }
 }
 
 /// A cancel of a dispatched thread waiting to reach its machine ([PersistedState::pending_cancels]).

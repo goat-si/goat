@@ -144,6 +144,29 @@ async fn a_50_mb_artifact_is_pulled_resumed_and_pushed_between_machines() {
     assert_eq!(whole["sha256"], json!(digest));
 
     // The serving machine keeps to the thread's boundary.
+    // A pull that failed after its key was reserved keeps the key's arguments (PR 4 review r1).
+    let missing = format!(
+        "{}/missing.bin",
+        std::path::Path::new(&remote).parent().unwrap().display()
+    );
+    assert_eq!(
+        refusal(
+            peer_a
+                .host
+                .artifact_pull(&caller, pull("peer-b", &worker, &missing, "miss-1"))
+                .await
+        ),
+        "attachment_not_found"
+    );
+    assert_eq!(
+        refusal(
+            peer_a
+                .host
+                .artifact_pull(&caller, pull("peer-b", &worker, &remote, "miss-1"))
+                .await
+        ),
+        "idempotency_mismatch"
+    );
     let secret = artifact(peer_b._dir.path(), &worker, ".env", b"TOKEN=1\n");
     for (path, reason) in [
         ("/etc/hosts".to_owned(), "attachment_outside_boundary"),
