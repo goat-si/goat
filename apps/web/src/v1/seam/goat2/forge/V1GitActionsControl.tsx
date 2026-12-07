@@ -504,7 +504,7 @@ function LocalGitActionsControl({
     if (quickAction.kind === "run_pull") return handlePull();
     if (quickAction.kind === "run_action" && quickAction.action) {
       if (quickAction.action === "create_pr") { setActiveDialog("create_pr"); return; }
-      if (!gitTextGeneration && (quickAction.action === "commit" || quickAction.action === "commit_push" || quickAction.action === "commit_push_pr")) {
+      if ((!gitTextGeneration && (quickAction.action === "commit" || quickAction.action === "commit_push")) || quickAction.action === "commit_push_pr") {
         setDialogCommitAction(quickAction.action);
         setActiveDialog("commit");
         return;
@@ -524,12 +524,14 @@ function LocalGitActionsControl({
       const filePaths = !allSelected ? selectedFiles.map((file) => file.path) : undefined;
       const message = commitMessage;
       const title = prTitle;
+      const base = prBaseBranch;
       const action = dialogCommitAction;
       resetDialogState();
       void executeGitAction({
         action,
         ...(message.trim() ? { commitMessage: message } : {}),
         ...(action === "commit_push_pr" && title.trim() ? { prTitle: title } : {}),
+        ...(action === "commit_push_pr" && base ? { prBaseBranch: base } : {}),
         ...(featureBranch ? { featureBranch: true } : {}),
         ...(filePaths ? { filePaths } : {}),
       });
@@ -911,7 +913,10 @@ function LocalGitActionsControl({
               ) : null}
             </div>
             {activeDialog === "commit" ? (
-              <GitCommitTextFields enabled={gitTextGeneration} message={commitMessage} onMessage={setCommitMessage} title={prTitle} onTitle={setPrTitle} needsTitle={!gitTextGeneration && dialogCommitAction === "commit_push_pr"} />
+              <>
+                <GitCommitTextFields enabled={gitTextGeneration} message={commitMessage} onMessage={setCommitMessage} title={prTitle} onTitle={setPrTitle} needsTitle={!gitTextGeneration && dialogCommitAction === "commit_push_pr"} />
+                {dialogCommitAction === "commit_push_pr" && client && gitCwd && !scopeMachine && port.supportsPrBaseSelection?.() ? <PrBasePicker client={client} cwd={gitCwd} threadId={resolvedThreadId} head={gitStatus?.refName ?? null} value={prBaseBranch} onChange={setPrBaseBranch} /> : null}
+              </>
             ) : null}
             {activeDialog === "create_pr" ? (
               <div className="mt-3 space-y-3">
