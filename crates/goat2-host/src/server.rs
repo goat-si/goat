@@ -8,7 +8,9 @@
 #[cfg(test)]
 use std::net::Ipv4Addr;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Router;
