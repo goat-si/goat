@@ -2,7 +2,7 @@
 
 Every case of the [fuck-powershell](https://github.com/lidge-jun/fuck-powershell) corpus (112 cases at `90a53d477f95`) checked against GOAT 2's production code at `origin/goat2` `1da163d2504`. Each row says whether the case can happen in GOAT 2, where, how bad it is, the smallest fix, and the test that proves the fix. Owner request 2026-12-07: use the corpus as the Windows audit document and stabilize against it.
 
-Status counts: 11 vulnerable, 37 unknown, 32 safe, 32 n/a. Two unknown rows touch lane W's open work (the blank PowerShell console and the `\\?\` terminal cwd); W keeps those.
+Status at the first audit (`1da163d2504`): 11 vulnerable, 37 unknown, 32 safe, 32 n/a. Status at the close of lane WA (2026-12-07): 10 fixed (WA-1 to WA-5 and the installer line in #4159), 1 vulnerable left (`path-unmatched-quote-swallows`, P3, forward), 37 unknown, 32 safe, 32 n/a, plus one trap found outside the corpus and fixed (WA-6). Two unknown rows touch lane W's open work (the blank PowerShell console and the `\\?\` terminal cwd); W keeps those.
 
 ## How the rows were made
 
@@ -38,6 +38,28 @@ Symptom lookups for what Windows users and lanes saw this week: `fp errors eperm
 | forward | malformed PATH | P3 | path-unmatched-quote-swallows | diagnostics name the malformed entry | — |
 
 Unknown rows are decided by PC1 runs; each decided row is updated here in the PR that decides it.
+
+### Landed
+
+| PR | Squash | Windows proof (PC1, rustc 1.95.0) |
+|---|---|---|
+| #4159 docs | `3f3cf2e6824` | — |
+| WA-1 #4163 | `6910655fb7a` | phones and UI receipt tests fail with os error 5 before, pass after |
+| WA-2 #4165 | `90fe4a41e4c` | `bare_npm_runs_on_windows` fails (npm not found) before, passes after |
+| WA-3 #4173 | see the devlog | grandchild, group-killer and installer tests red before, green after; 50-run load proof |
+| WA-4 #4167 | `15171dec313` | staging test with `USERDOMAIN=NO-SUCH-DOMAIN` fails before (icacls), passes after |
+| WA-5 #4169 | `19ae7be1ba6` | vitest (web, platform-independent) |
+| WA-6 #4174 | `b8d59b7c54c` | `vcs_refs` 9 failed before, 13 passed after; mesh lib 135 passed |
+
+### Fix forward (review P2/P3 left open, owner to schedule)
+
+- `path-unmatched-quote-swallows` (P3): a hand-edited PATH with an unmatched quote hides tools; diagnostics should name the malformed entry.
+- WA-1 ratchet `windows-readonly-sync` sees one statement only: an open and a sync split over two statements, or a braced closure between them, is not flagged.
+- WA-2: mixed-case extensions (`npm.Cmd`) in a case-sensitive Windows folder are not tried (lower and upper case are).
+- WA-4: the staging test checks the file inside for foreign writers, not readers; a data folder outside the user profile may not grant `WRITE_OWNER` on a new folder, which `make_exact` needs.
+- WA-5: a POSIX folder name holding a backslash now labels by its last backslash-separated segment; the file breadcrumb "Back to" label (`apps/web/src/v1/components/files/FileBreadcrumbs.tsx:47`) still splits on `/` only.
+- WA-6: `plain_path` keeps a path verbatim when it is over 258 UTF-16 units or names something Win32 would rewrite, so git still fails in such a folder.
+- The 37 unknown rows: each names the PC1 run that decides it; none was run in this lane.
 
 ## Enforcement
 
@@ -151,7 +173,7 @@ Unknown rows are decided by PC1 runs; each decided row is updated here in the PR
 | actions-default-shell | ci-agents | yes | .github/workflows/goat2-release.yml:623<br>.github/workflows/goat2-release.yml:646<br>.github/workflows/goat2-release.yml:721 | safe | — | — | — | — |
 | aside-sync-resources-outlive-isolate-file | ci-agents | n/a — Bun isolated test-resource lifecycle excluded | — | n/a | — | — | — | — |
 | cmd-posix-env-prefix | ci-agents | n/a — examined shipped helper package scripts are not invoked by npm on end-user install | apps/engine-helper/package.json:13<br>apps/forge-helper/package.json:13 | n/a | — | — | — | — |
-| execution-policy-file-block | ci-agents | yes | README.md:75<br>docs/RELEASE.md:82<br>(remote setup already bypasses: crates/goat2-host-service/src/ssh/host_prepare_windows.rs:28) | vulnerable | P2 | Run the downloaded installer with `powershell -NoProfile -ExecutionPolicy Bypass -File .\install-goat2-server.ps1 ...` in README and RELEASE. | Docs; PC1/clean machine with Restricted policy runs the documented line. | this PR |
+| execution-policy-file-block | ci-agents | yes | README.md:75<br>docs/RELEASE.md:82<br>(remote setup already bypasses: crates/goat2-host-service/src/ssh/host_prepare_windows.rs:28) | fixed (#4159) | P2 | Run the downloaded installer with `powershell -NoProfile -ExecutionPolicy Bypass -File .\install-goat2-server.ps1 ...` in README and RELEASE. | Docs; PC1/clean machine with Restricted policy runs the documented line. | this PR |
 | killed-run-contaminates-next-run | ci-agents | n/a — case concerns killed test runs and fixture debris, excluded from production scope | — | n/a | — | — | — | — |
 | npm-script-runs-under-cmd | ci-agents | n/a — shipped helper code runs compiled JavaScript, not npm scripts on the user's machine | scripts/install-goat2-server.ps1:20 | n/a | — | — | — | — |
 | test-budget-sized-from-local-timing | ci-agents | n/a — concerns test deadlines, excluded from production scope | — | n/a | — | — | — | — |
