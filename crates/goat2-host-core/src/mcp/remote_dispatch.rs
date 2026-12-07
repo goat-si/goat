@@ -1625,6 +1625,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_list_refs: bool,
     supports_ui_thread_control: bool,
     supports_ui_remote_panels: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PR_WORKTREE].
+    supports_ui_remote_pr_worktree: bool,
     supports_ui_remote_settings: bool,
     supports_ui_mark_read: bool,
     supports_ui_attachments: bool,
@@ -1953,6 +1955,11 @@ async fn open_and_handshake_peer_rpc(
         supports_ui_list_refs,
         supports_ui_thread_control,
         supports_ui_remote_panels,
+        supports_ui_remote_pr_worktree: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PR_WORKTREE),
         supports_ui_remote_settings,
         supports_ui_mark_read,
         supports_ui_attachments,
@@ -2330,6 +2337,9 @@ pub(crate) async fn ui_new_thread_options(
             ),
         ));
     }
+    // The PR panel offers a worktree checkout on this machine only when the owner prepares one there.
+    let supports_pr_worktree =
+        client.supports_ui_remote_panels && client.supports_ui_remote_pr_worktree;
     let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiNewThreadOptions {})
         .await
         .map_err(|_| {
@@ -2348,12 +2358,17 @@ pub(crate) async fn ui_new_thread_options(
             format!("Cannot load new thread options from {name}: {detail}"),
         ));
     }
-    serde_json::from_value(response.value.unwrap_or_default()).map_err(|_| {
-        Refused::passing(
-            Reason::NotAvailable,
-            format!("{name} returned invalid new thread options"),
-        )
-    })
+    let mut options: goat2_contracts::MachineNewThreadOptions =
+        serde_json::from_value(response.value.unwrap_or_default()).map_err(|_| {
+            Refused::passing(
+                Reason::NotAvailable,
+                format!("{name} returned invalid new thread options"),
+            )
+        })?;
+    // This host's answer from the owner's hello in this handshake; whatever the owner's reply says is
+    // replaced (owners never send it: an older origin's MachineNewThreadOptions denies unknown fields).
+    options.pr_worktree_checkout = supports_pr_worktree;
+    Ok(options)
 }
 
 /// UI peer ref listing (`list_refs` with `machine`): lists a remote machine's Git refs through
@@ -7493,6 +7508,7 @@ async fn handle_peer_rpc_body(
                 host,
                 frame,
                 allow_guard,
+                &peer.node_id,
             ))
             .await;
             return match serde_json::to_value(reply) {
@@ -9154,6 +9170,26 @@ pub(crate) async fn ui_thread_panel(
             code: ErrorCode::FailedPrecondition,
             reason: "remote_outdated".into(),
             message: format!("Update GOAT 2 on {label} to use its skills from here"),
+            retryable: false,
+            details: None,
+        });
+    }
+    // An owner without MESH_CAP_UI_REMOTE_PR_WORKTREE refuses a worktree checkout; it is never sent one.
+    if matches!(
+        frame,
+        goat2_contracts::ClientFrame::GitPreparePullRequestThread {
+            mode: goat2_contracts::GitPreparePullRequestThreadMode::Worktree,
+            ..
+        }
+    ) && !client.supports_ui_remote_pr_worktree
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!(
+                "Update GOAT 2 on {label} to check out pull requests into a worktree there"
+            ),
             retryable: false,
             details: None,
         });
@@ -12477,7 +12513,10 @@ fn spawn_local_completion_watcher(
                     // itself, once per attempt, as it wakes a remote origin.
                     LogEvent::ItemCompleted(completed) => match &completed.item.body {
                         TurnItemBody::WorkspacePreparation {
-                            error, can_retry, ..
+                            error,
+                            can_retry,
+                            reason,
+                            ..
                         } => {
                             deliver_local_wake(
                                 &watched_host,
@@ -12485,7 +12524,7 @@ fn spawn_local_completion_watcher(
                                 &launcher_thread_id,
                                 &correlation_id,
                                 OriginReportStatus::Failed,
-                                &preparation_failure_summary(error, *can_retry),
+                                &preparation_failure_summary(error, *can_retry, reason.as_ref()),
                                 format!("local-preparation:{correlation_id}:{}", completed.run_id),
                             )
                             .await

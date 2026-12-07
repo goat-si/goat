@@ -114,6 +114,11 @@ pub const MESH_CAP_UI_THREAD_CHILD_MACHINES: &str = "ui_thread_view.child_machin
 pub const MESH_CAP_EFFECTIVE_CWD: &str = "effective_cwd/1";
 /// Peer serves thread-scoped remote Files, terminal and Git/Version Control operations.
 pub const MESH_CAP_UI_REMOTE_PANELS: &str = "ui_remote_panels/1";
+/// Peer prepares a pull request checkout in a new GOAT-managed worktree in its own data folder for
+/// a person on another machine (`git_prepare_pull_request_thread` with `mode: worktree` through
+/// [MESH_CAP_UI_REMOTE_PANELS]). Older peers refuse that mode, so a host sends it only to a peer
+/// that advertises this and tells the UI through `MachineNewThreadOptions.prWorktreeCheckout`.
+pub const MESH_CAP_UI_REMOTE_PR_WORKTREE: &str = "ui_remote_panels.pr_worktree/1";
 /// Peer streams live `HostFrame::GitActionProgress` frames for `ClientFrame::GitRunAction` over
 /// [PEER_PANEL_STREAM_PATH].
 pub const MESH_CAP_UI_REMOTE_GIT_ACTION_STREAM: &str = "ui_remote_git_action_stream/1";
@@ -153,7 +158,7 @@ pub const MESH_CAP_REMOTE_ATTACHMENTS: &str = "remote_dispatch.attachments/1";
 /// [MESH_CAP_REMOTE_ATTACHMENTS]: `DeliverOriginReport` is `deny_unknown_fields`, so a peer that
 /// takes files only for sends and launches is never sent the fields.
 pub const MESH_CAP_REMOTE_REPORT_ATTACHMENTS: &str = "remote_dispatch.report_attachments/1";
-pub const MESH_CAPABILITIES: [&str; 49 + cfg!(unix) as usize] = [
+pub const MESH_CAPABILITIES: [&str; 50 + cfg!(unix) as usize] = [
     "cards",
     "host_status",
     "usage",
@@ -199,6 +204,7 @@ pub const MESH_CAPABILITIES: [&str; 49 + cfg!(unix) as usize] = [
     MESH_CAP_UI_THREAD_CHILD_MACHINES,
     MESH_CAP_EFFECTIVE_CWD,
     MESH_CAP_UI_REMOTE_PANELS,
+    MESH_CAP_UI_REMOTE_PR_WORKTREE,
     MESH_CAP_UI_REMOTE_GIT_ACTION_STREAM,
     MESH_CAP_UI_REMOTE_VCS_STATUS,
     MESH_CAP_UI_REMOTE_SETTINGS,

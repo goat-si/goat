@@ -25,6 +25,7 @@ use tokio::sync::{Mutex, watch};
 
 #[cfg(test)]
 use goat2_host_mcp_catalog::catalog;
+pub mod artifacts;
 pub use goat2_host_ports::mcp::cell_recover;
 pub mod circuit_breaker;
 pub use goat2_host_ports::mcp::code_mode;
@@ -1550,7 +1551,7 @@ async fn run_handler(
             caller,
             screen_capable,
             code_mode_exposed,
-            host.bot_proposals_enabled(),
+            describe::Switches::of(host),
         ),
         "html.list" => {
             host.html_list(caller, decode!(args, e, api::HtmlListArgs))
@@ -1702,6 +1703,7 @@ async fn run_handler(
         _ if part5_ops::is_part5_path(path) => {
             part5_ops::dispatch(service, caller, path, args, e).await
         }
+        _ if artifacts::handles(path) => artifacts::dispatch(service, caller, path, args).await,
         _ => {
             if control_extended::handles(path) {
                 control_extended::dispatch(service, caller, path, args, e)
@@ -2201,6 +2203,12 @@ impl Service {
             }
             _ if part5_ops::is_part5_path(path) => {
                 if let Err(message) = part5_ops::validate(path, &args) {
+                    return invalid_args(e, &args, message);
+                }
+                Ok(())
+            }
+            _ if artifacts::handles(path) => {
+                if let Some(Err(message)) = artifacts::validate(path, &args) {
                     return invalid_args(e, &args, message);
                 }
                 Ok(())
@@ -4148,7 +4156,7 @@ impl ServerHandler for CircuitGuardedService {
                                         &caller,
                                         grant.screen_capable,
                                         code_mode_exposed,
-                                        self.inner.host.bot_proposals_enabled(),
+                                        describe::Switches::of(self.inner.host.as_ref()),
                                     )
                                 }
                                 Err(e) => e.into(),
