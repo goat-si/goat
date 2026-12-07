@@ -7394,7 +7394,7 @@
   "ux.runtime.goat.schedule-run": "예약된 작업 실행 요청: {count}",
   "ux.runtime.goat.thread-configuration": "스레드 구성 확인: {count}",
   "ux.runtime.goat.thread-configure": "스레드 모델 설정: {count}",
-  "ux.runtime.goat.thread-fork": "스레드 포크 요청: {count}",
+  "ux.runtime.goat.thread-fork": "스레드 분기 요청: {count}",
   "ux.runtime.goat.thread-merge": "컨텍스트 병합 요청: {count}",
   "ux.runtime.goat.thread-search": "스레드 검색: {count}",
   "ux.runtime.goat.thread-transfers": "스레드 이전 확인: {count}",

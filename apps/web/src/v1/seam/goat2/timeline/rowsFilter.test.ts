@@ -168,6 +168,10 @@ function withoutAdaptation(source: string): string {
     "      {guardedHistoryControls ? <TimelineHistoryControl {...guardedHistoryControls} /> : null}\n",
     "      {historyControls ? <TimelineHistoryControl {...historyControls} /> : null}\n",
   );
+  // UX audit R1 (#4193): the work-log rows are rebuilt when the UI language changes, so their summaries follow it.
+  s = cut(s, 'import { useWebLocale } from "~/seam/goat2/timeline/webI18n";\n', "");
+  s = cut(s, "  const webLocale = useWebLocale();\n", "");
+  s = cut(s, "useIncrementalTimelineRows(`${listIdentityKey}\\0${workspaceRoot ?? \"\"}\\0${webLocale}`", "useIncrementalTimelineRows(`${listIdentityKey}\\0${workspaceRoot ?? \"\"}`");
   return s;
 }
 
