@@ -16,7 +16,7 @@ import { FakeHost } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
-import de from "../i18n/translations/de.json";
+import de from "../i18n/translations/de.ts";
 import { DevicesSection } from "./DevicesSection.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;

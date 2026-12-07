@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId } from "@goat/contracts";
 import { loadWebLocale, setWebLocaleForTest } from "../../../../i18n/index";
-import ko from "../../../../i18n/translations/ko.json";
+import ko from "../../../../i18n/translations/ko.ts";
 import { LinkPullRequestDialogHost, openLinkPullRequestDialog } from "../../components/pullRequest/LinkPullRequestDialog";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { V1Boundary } from "../../V1Boundary";

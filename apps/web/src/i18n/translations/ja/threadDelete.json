@@ -1,0 +1,7 @@
+{
+  "threadDelete.toast.deletedDescription": "7 日間は「設定 › アーカイブ済みスレッド」から復元できます。",
+  "threadDelete.toast.deletedTitle": "{title} を削除しました",
+  "threadDelete.toast.restoreFailedGeneric": "スレッドを復元できませんでした。",
+  "threadDelete.toast.restoreFailedTitle": "削除を元に戻せませんでした",
+  "threadDelete.toast.undo": "元に戻す"
+}

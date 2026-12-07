@@ -1,0 +1,14 @@
+{
+  "settings.scope.allEnvironments": "Все окружения",
+  "settings.scope.applyingAcross": "Применение настроек на машинах: {machine}",
+  "settings.scope.applyingOn": "Применение настроек на {machine}",
+  "settings.scope.loadingEnvironment": "Загрузка среды",
+  "settings.scope.menuAria": "Область машины",
+  "settings.scope.noLongerAvailable": "Эта среда больше недоступна.",
+  "settings.scope.offline": "Оффлайн",
+  "settings.scope.olderHost": "На этом хосте установлена более старая версия GOAT 2; обновите её, чтобы управлять настройками на другой машине.",
+  "settings.scope.selectedEnvironment": "Выбранная среда",
+  "settings.scope.thisMachine": "Эта машина",
+  "settings.scope.triggerAria": "Область машины: {machine}",
+  "settings.scope.unavailableSelection": "Выбранный вариант недоступен"
+}

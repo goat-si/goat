@@ -1,0 +1,9 @@
+{
+  "outbox.copyToComposer": "メッセージ入力欄にコピー",
+  "outbox.delete": "削除",
+  "outbox.failedPrefix": "未送信",
+  "outbox.retry": "再試行",
+  "outbox.sending": "送信中",
+  "outbox.unconfirmed": "未確認",
+  "outbox.waitingForHost": "ホストを待機中"
+}

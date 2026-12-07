@@ -1,0 +1,5 @@
+{
+  "threads.botCodingFold.aria": "실행 중인 봇 코딩 작업",
+  "threads.botCodingFold.botFallback": "봇",
+  "threads.botCodingFold.summary": "봇 · 실행 중 {count}개"
+}

@@ -1,0 +1,23 @@
+{
+  "branchDelete.actionsAria": "Acciones de la rama {branch}",
+  "branchDelete.cancel": "Cancelar",
+  "branchDelete.commitShort": "Commit {sha}",
+  "branchDelete.deleteBranch": "Eliminar rama",
+  "branchDelete.deleteBranchEllipsis": "Eliminar rama…",
+  "branchDelete.deleteFailedTitle": "No se pudo eliminar la rama {branch}",
+  "branchDelete.deletedTitle": "Rama {branch} eliminada",
+  "branchDelete.forceDelete": "Forzar eliminación",
+  "branchDelete.forceDeleteBranch": "Forzar la eliminación de {branch}",
+  "branchDelete.genericError": "Se produjo un error.",
+  "branchDelete.keepBranch": "Conservar la rama {branch}",
+  "branchDelete.menuAria": "Acciones de {branch}",
+  "branchDelete.recreatedAt": "Recreada en {sha}",
+  "branchDelete.restoreFailedTitle": "No se pudo restaurar la rama {branch}",
+  "branchDelete.restoredTitle": "Rama {branch} restaurada",
+  "branchDelete.undo": "Deshacer",
+  "branchDelete.unmergedConfirmHeader": "{prompt} · Cancelar / Forzar eliminación",
+  "branchDelete.unmergedOne": "1 commit sin fusionar",
+  "branchDelete.unmergedOther": "{count} commits sin fusionar",
+  "branchDelete.unmergedUnknown": "Commits sin fusionar",
+  "branchDelete.worktreeBadge": "árbol de trabajo"
+}

@@ -1,0 +1,13 @@
+{
+  "childApprovals.defaultTitle": "Fil de sous-agent",
+  "childApprovals.open": "Ouvrir",
+  "childApprovals.openAria": "Ouvrir {title} pour répondre",
+  "childApprovals.regionAria": "Demandes de sous-agents en attente de réponse",
+  "childApprovals.summary.approval": "En attente d’approbation",
+  "childApprovals.summary.decision": "En attente d’une décision",
+  "childApprovals.summary.default": "En attente de réponse",
+  "childApprovals.summary.question": "En attente d’une réponse",
+  "childApprovals.summary.signin": "Connexion requise",
+  "childApprovals.waitingOne": "1 sous-agent en attente de réponse",
+  "childApprovals.waitingOther": "{count} sous-agents en attente de réponse"
+}

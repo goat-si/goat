@@ -1,0 +1,16 @@
+{
+  "codeCell.approvalDetails": "Details zur Code-Modus-Genehmigung",
+  "codeCell.approvalScope": "Die Genehmigung gilt nur für diesen einzelnen Anruf.",
+  "codeCell.completedOne": "{count} vorheriger Schritt abgeschlossen",
+  "codeCell.completedOther": "{count} vorherige Schritte abgeschlossen",
+  "codeCell.effectiveArguments": "Wirkungsvolle Argumente",
+  "codeCell.fullScript": "Skript für den vollständigen Codemodus",
+  "codeCell.hideScript": "Vollständiges Skript ausblenden",
+  "codeCell.line": "Linie {number}",
+  "codeCell.loadError": "Skriptvorschau konnte nicht geladen werden (HTTP {status}).",
+  "codeCell.loadingScript": "Skriptvorschau wird geladen…",
+  "codeCell.scriptUnavailable": "Die Skriptvorschau ist nicht mehr verfügbar (bereits deaktiviert).",
+  "codeCell.showScript": "Vollständiges Skript anzeigen",
+  "codeCell.step": "Schritt #{number}",
+  "codeCell.truncated": "Gekürzt"
+}

@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
 import { loadWebLocale, setWebLocaleForTest } from "../../../../i18n/index.ts";
-import ko from "../../../../i18n/translations/ko.json";
+import ko from "../../../../i18n/translations/ko.ts";
 import { V1I18n } from "../i18n.tsx";
 import { ModelPricesDialog } from "./ModelPricesDialog.tsx";
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;

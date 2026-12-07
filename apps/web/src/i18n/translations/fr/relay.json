@@ -1,0 +1,8 @@
+{
+  "relay.deviceWarning": "Alerte de machine : {threshold} par relais en 24 heures. Rien ne sera arrêté.",
+  "relay.fleetWarning": "Alerte de flotte : {threshold} par relais en 24 heures. Rien ne sera arrêté.",
+  "relay.scope": "Machines liées à cet hôte, sur 24 heures",
+  "relay.summary": "Relais : {used}",
+  "relay.warningLabel": "Seuil d’alerte de flotte",
+  "relay.warningShort": "Alerte"
+}
