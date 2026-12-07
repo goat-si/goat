@@ -611,6 +611,7 @@ export class FakeHost implements Transport {
                     ...(this.world.forgePullRequests.timelines ? ["pull_request_timeline"] : []),
                     ...(this.world.forgePullRequests.viewedFiles ? ["pull_request_capabilities", "pull_request_viewed_files", "pull_request_set_file_viewed", "pull_request_diff"] : []),
                     ...(this.world.forgePullRequests.labels ? ["pull_request_label_candidates"] : []),
+                    "pull_request_list_filters",
                   ],
                 }
               : {}),
@@ -2132,7 +2133,7 @@ export class FakeHost implements Transport {
             : frame.involvement === "reviewing"
               ? scene.items.filter((item) => scene.reviewingNumbers?.includes(item.number) ?? false)
               : scene.items;
-        const matches = scopedItems.filter((item) => (!query || item.title.toLowerCase().includes(query) || String(item.number).includes(query)) && (frame.state === "all" || item.state === frame.state));
+        const matches = scopedItems.filter((item) => (!query || item.title.toLowerCase().includes(query) || String(item.number).includes(query)) && (frame.state === "all" || item.state === frame.state) && (frame.author === undefined || item.author?.login.toLowerCase() === frame.author.toLowerCase()) && (frame.draft === undefined || item.isDraft === frame.draft));
         return this.ok({ pullRequestList: { scopeId, host: scene.host, repository: scene.repository, items: matches.slice(0, frame.limit), truncated: matches.length > frame.limit, continues: false } });
       }
       case "pull_request_get": {

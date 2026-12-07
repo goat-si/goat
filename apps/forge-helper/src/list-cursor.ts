@@ -2,8 +2,10 @@ import { createHash } from "node:crypto";
 import type { PullRequestListCursor, PullRequestSummary } from "@goat2/contracts-rs";
 import { ForgeError, type PullRequestListKey } from "./protocol.ts";
 
-export function listScopeHash(key: Pick<PullRequestListKey, "scopeId" | "query" | "state" | "involvement">): string {
-  return createHash("sha256").update(JSON.stringify([key.scopeId, key.query?.trim() ?? "", key.state, key.involvement])).digest("hex");
+export function listScopeHash(key: Pick<PullRequestListKey, "scopeId" | "query" | "state" | "involvement" | "author" | "draft">): string {
+  const scope: unknown[] = [key.scopeId, key.query?.trim() ?? "", key.state, key.involvement];
+  if (key.author !== undefined || key.draft !== undefined) scope.push(key.author ?? null, key.draft ?? null);
+  return createHash("sha256").update(JSON.stringify(scope)).digest("hex");
 }
 
 export function excludeSeenAtBoundary(cursor: PullRequestListCursor | undefined, items: ReadonlyArray<PullRequestSummary>): PullRequestSummary[] {

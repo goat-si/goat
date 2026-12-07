@@ -166,6 +166,7 @@ export interface ForgePort extends PrActionsPort {
   getPullRequestWorkflowRuns?(input: ForgePullRequestGetInput & { runId?: number }): Promise<import("@goat2/contracts-rs").PullRequestWorkflowRuns>;
   getPullRequestTimeline?(input: ForgePullRequestGetInput): Promise<PullRequestActivity>;
   supportsPullRequestLabels?(): boolean;
+  supportsPullRequestListFilters?(): boolean;
   listPullRequestLabels?(input: {
     readonly cwd: string;
     readonly pullRequest: PullRequestRef;
@@ -619,7 +620,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
       const cursor = input.cursor;
       const key = JSON.stringify([machineNodeId ?? null, input.threadId ?? null, input.cwd, input.host ?? null, input.repository ?? null, input.query ?? null,
-        input.state, input.involvement, input.limit, cursor ? [cursor.updatedBefore, cursor.delivered, cursor.seenAt ?? null, cursor.resumeAfter ?? null, cursor.scopeHash] : null]);
+        input.author ?? null, input.draft ?? null, input.state, input.involvement, input.limit, cursor ? [cursor.updatedBefore, cursor.delivered, cursor.seenAt ?? null, cursor.resumeAfter ?? null, cursor.scopeHash] : null]);
       return coalesced(`pull_request_list:${key}`, async () => {
         const result = await client.pullRequestList(input);
         if (!result.ok) throw Object.assign(new Error(result.error?.message ?? webT("pullRequest.loadFailed")), result.error);
@@ -671,6 +672,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     },
     supportsPullRequestTimeline: () => enabled && timelineSupported,
     supportsPullRequestLabels: () => enabled && prWriteMethods.has("pull_request_label_candidates"),
+    supportsPullRequestListFilters: () => enabled && prWriteMethods.has("pull_request_list_filters"),
     async listPullRequestLabels(input) {
       if (!enabled || !prWriteMethods.has("pull_request_label_candidates")) return [];
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);

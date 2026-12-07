@@ -199,7 +199,7 @@ test("GitHub routing identity is read with the admitted credential", async () =>
   } finally { await h.runtime.dispose(); }
 });
 
-type Incoming = { url: string; authorization: string | undefined; query: string; method: string; variables?: unknown };
+type Incoming = { url: string; authorization: string | undefined; query: string; method: string; variables: Record<string, unknown> | undefined };
 type Reply = { status?: number; headers?: Record<string, string>; body?: unknown } | "hang";
 function harness(answer: (request: Incoming) => Reply, missingGh = false) {
   const requests: Incoming[] = [];
@@ -210,7 +210,8 @@ function harness(answer: (request: Incoming) => Reply, missingGh = false) {
   const onStart = new Promise<void>((resolve) => { started = resolve; });
   const client = HttpClient.make((request, url) => {
     const body = request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
-    let query = "", variables: unknown;
+    let query = "";
+    let variables: Record<string, unknown> | undefined;
     if (body) { const parsed = JSON.parse(body); query = parsed.query ?? ""; variables = parsed.variables; }
     const incoming = { url: url.href, authorization: request.headers.authorization, query, method: request.method, variables };
     requests.push(incoming);
@@ -360,6 +361,21 @@ test("GitHub list carries labels from its GraphQL rows", async () => {
     const adapter = await makeGitHubAdapter(h.runtime);
     const result = await adapter.listPullRequests!({ cwd: key.cwd, host: key.host, repository: key.repository, scopeId: "scope", state: "all", involvement: "all", limit: 20 }, credential("synthetic"), signal());
     assert.deepEqual(result.items[0]?.labels, [{ name: "bug", color: "ff0000" }]);
+  } finally { await h.runtime.dispose(); }
+});
+
+test("GitHub list sends author and draft search qualifiers", async () => {
+  const h = harness((request) => {
+    if (request.url === "https://api.github.com/user") return { body: { id: 123, login: "viewer" } };
+    if (request.query.includes("PullRequestSearch")) return { body: { data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } };
+    throw new Error("unexpected request");
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    await adapter.listPullRequests!({ cwd: key.cwd, host: key.host, repository: key.repository, scopeId: "scope", state: "all", involvement: "all", limit: 20, author: "alice", draft: false }, credential("synthetic"), signal());
+    const query = h.requests.find((r) => r.query.includes("PullRequestSearch"))?.variables?.q;
+    assert.match(String(query), /author:"alice"/);
+    assert.match(String(query), /draft:false/);
   } finally { await h.runtime.dispose(); }
 });
 

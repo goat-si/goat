@@ -4,6 +4,12 @@ import { excludeSeenAtBoundary, listCursorAt, listScopeHash } from "../src/list-
 import type { PullRequestListKey } from "../src/protocol.ts";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
 
+test("cursor scope separates author and draft filters", () => {
+  const scope = { scopeId: "test", state: "all", involvement: "all" } as const;
+  assert.notEqual(listScopeHash(scope), listScopeHash({ ...scope, author: "alice" } as typeof scope));
+  assert.notEqual(listScopeHash(scope), listScopeHash({ ...scope, draft: false } as typeof scope));
+});
+
 test("inclusive boundary excludes previously delivered rows and advances over fetched ties", () => {
   const at = "2026-12-01T00:00:00Z";
   const base = { cwd: "/repo", host: "github.com", repository: "a/b", scopeId: "scope", state: "all", involvement: "all", limit: 2 } as const;

@@ -433,6 +433,8 @@ export function V1PullRequestsScreen({
           state: filters.state,
           limit: PULL_REQUEST_LIST_PAGE_LIMIT,
           ...(submittedQuery ? { query: submittedQuery } : {}),
+          ...(port.supportsPullRequestListFilters?.() && /^(?=.{1,39}$)[a-z\d]+(?:-[a-z\d]+)*$/i.test(filters.author.trim()) ? { author: filters.author.trim() } : {}),
+          ...(port.supportsPullRequestListFilters?.() && filters.draft !== "all" ? { draft: filters.draft === "only" } : {}),
         };
         const result = await listPullRequests({ ...base, involvement: filters.involvement });
         const partitions = wantInvolvementGroups
@@ -554,6 +556,8 @@ export function V1PullRequestsScreen({
     scopedProjectId,
     filters.state,
     filters.involvement,
+    filters.author,
+    filters.draft,
     submittedQuery,
     refreshTick,
     version,
@@ -580,6 +584,8 @@ export function V1PullRequestsScreen({
             involvement: page.involvement,
             limit: PULL_REQUEST_LIST_PAGE_LIMIT,
             ...(submittedQuery ? { query: submittedQuery } : {}),
+            ...(port.supportsPullRequestListFilters?.() && /^(?=.{1,39}$)[a-z\d]+(?:-[a-z\d]+)*$/i.test(filters.author.trim()) ? { author: filters.author.trim() } : {}),
+            ...(port.supportsPullRequestListFilters?.() && filters.draft !== "all" ? { draft: filters.draft === "only" } : {}),
             ...(page.nextCursor ? { cursor: page.nextCursor } : {}),
           });
           return { page, result };

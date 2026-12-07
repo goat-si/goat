@@ -205,6 +205,8 @@ impl Fixture {
             host: Some(host.to_owned()),
             repository: Some(repository.to_owned()),
             query: None,
+            author: None,
+            draft: None,
             state: goat2_contracts::PullRequestListState::Open,
             involvement: goat2_contracts::PullRequestInvolvement::All,
             limit: 10,
