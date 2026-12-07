@@ -1,0 +1,7 @@
+{
+  "botChat.askedPrefix": "Gefragt: {summary}",
+  "botChat.cancelEditing": "Bearbeitung abbrechen",
+  "botChat.stopTurnFailed": "Der Codex-Durchlauf konnte nicht gestoppt werden.",
+  "botChat.turnLostThread": "Dieser Codex-Durchlauf hält diesen Thread nicht mehr.",
+  "botChat.waitingState": "wartend"
+}

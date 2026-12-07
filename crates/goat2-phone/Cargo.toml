@@ -17,6 +17,7 @@ layer = 2
 [dependencies]
 goat2-engine-api.workspace = true
 async-trait.workspace = true
+base64.workspace = true
 rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true

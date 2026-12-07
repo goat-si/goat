@@ -1,0 +1,20 @@
+{
+  "status.action.retry": "Reintentar",
+  "status.action.switchModel": "Cambiar de modelo",
+  "status.fenced.detail": "Este hilo dejó de escribir. Reinicia GOAT para continuar.",
+  "status.fenced.label": "Hilo detenido",
+  "status.hostDisconnected.detail": "Se perdió la conexión con el host de GOAT. Reconectando automáticamente; los mensajes sin enviar esperan aquí de forma segura.",
+  "status.hostDisconnected.label": "Host desconectado",
+  "status.offline.detail": "Sin conexión con el host de GOAT. Los mensajes que envíes esperarán aquí hasta que se conecte.",
+  "status.offline.label": "Sin conexión",
+  "status.pressureHold.label": "Ejecución en espera en {machine}",
+  "status.pressureHold.thisMachine": "este equipo",
+  "status.rateLimit.fallbackDetail": "El proveedor del modelo informó un límite de frecuencia o de uso.",
+  "status.rateLimit.label": "Límite de frecuencia",
+  "status.reconnecting.detail": "Restableciendo la conexión con el host de GOAT…",
+  "status.reconnecting.label": "Reconectando",
+  "status.usageLimit.defaultProvider": "Uso del proveedor",
+  "status.usageLimit.detail": "{label} se agotó. Cambia de modelo o espera al restablecimiento.",
+  "status.usageLimit.detailWithReset": "{label} se agotó. Se restablece {resetTime}. Cambia de modelo o espera al restablecimiento.",
+  "status.usageLimit.label": "Se alcanzó el límite de uso"
+}

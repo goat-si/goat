@@ -1,0 +1,20 @@
+{
+  "toast.checkpointCancelled": "Checkpoint request cancelled",
+  "toast.checkpointConnectionUnavailable": "Checkpoint connection is unavailable",
+  "toast.checkpointHistoryFailed": "Could not load checkpoint history.",
+  "toast.checkpointSafetyUnavailable": "Checkpoint safety information is unavailable",
+  "toast.copiedThreadId": "Copied thread ID",
+  "toast.copyThreadId": "Copy thread ID",
+  "toast.copyThreadIdFailed": "Could not copy thread ID",
+  "toast.openFileFailed": "Could not open file",
+  "toast.openInFailed": "Could not open in {editor}",
+  "toast.revealFileFailed": "Unable to reveal file",
+  "toast.rollbackFailed": "Failed to roll back checkpoint.",
+  "toast.rollbackInProgress": "A rollback is already in progress.",
+  "toast.rollbackTurnUnknown": "The target turn for this checkpoint could not be identified.",
+  "toast.saveFailed": "The save failed.",
+  "toast.settingDeviceFailed": "Could not save settings on this device. Try again.",
+  "toast.settingMacFailed": "Could not save on this {machineNoun}: {error}",
+  "toast.themeAppearanceHint": "Switch between System, Light, and Dark in Settings › Appearance.",
+  "toast.themeUnavailable": "Theme editor is not available yet"
+}

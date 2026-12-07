@@ -22,8 +22,9 @@ pub use protocol::*;
 pub use sidecar::*;
 pub use stream_proxy::*;
 
-/// Returns `true` ONLY when compiled with `--features native-rust-ios` AND
-/// `GOAT2_NATIVE_RUST_IOS=1` is set in the runtime environment. Default is OFF.
+/// Returns `true` ONLY when compiled with the `native-rust-ios` feature (on by default) AND
+/// `GOAT2_NATIVE_RUST_IOS=1` is set in the runtime environment. The runtime default stays OFF
+/// until the pinned `agent-iphone` can start iOS live video.
 pub fn native_rust_ios_enabled() -> bool {
     #[cfg(feature = "native-rust-ios")]
     {

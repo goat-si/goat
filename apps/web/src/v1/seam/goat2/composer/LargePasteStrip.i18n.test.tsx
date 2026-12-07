@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
 import { loadWebLocale, setWebLocaleForTest } from "../../../../i18n/index";
-import ko from "../../../../i18n/translations/ko.json";
+import ko from "../../../../i18n/translations/ko.ts";
 import { createLargePasteChip } from "./largePaste";
 import { LargePasteStrip } from "./LargePasteStrip";
 

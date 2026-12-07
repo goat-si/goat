@@ -1,0 +1,7 @@
+{
+  "botChat.askedPrefix": "Preguntado: {summary}",
+  "botChat.cancelEditing": "Cancelar edición",
+  "botChat.stopTurnFailed": "No se pudo detener el turno de Codex.",
+  "botChat.turnLostThread": "Ese turno de Codex ya no mantiene este hilo.",
+  "botChat.waitingState": "esperando"
+}

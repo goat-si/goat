@@ -65,12 +65,40 @@ Baseline `origin/goat2` 356f01d5f9 (2026-12-07). Inferred from reading code at t
 
 ## Base failures seen on the branch (not from this lane)
 - goat2-host-core control_extended settings_schema_matches_host_settings_and_control_allowlist,
-  goat2-host control_cli and mcp_control_extended: \`lanConnections\` is in HostSettings (#4155) but not
+  goat2-host control_cli and mcp_control_extended: `lanConnections` is in HostSettings (#4155) but not
   in SETTINGS_SCHEMA (crates/goat2-host-core/src/mcp/control_extended.rs at origin/goat2 1d1d13cd51);
   inferred from source, this lane touches no settings code.
 - goat2-host bot_runtime: 5 timing tests failed once while other builds loaded the machine and passed
   on the next full run.
 
+## PR 1 landed
+- #4199 squash 3e56b85162 (exact branch diff, 43 files). CI on the head: Fast Rust, Fast TS, Windows
+  check, Repo Hygiene, PR Fast Gate pass.
+
+## PR 2 (wp2): remote launch/send/task.create
+- `remote_dispatch.attachments/1`: `AgentAttachmentPrepare` (owner authorizes the exact operation, answers
+  done from its own dedupe record, or a grant bound to peer/caller/op/key/manifest), `AgentAttachmentOffer` /
+  `AgentAttachmentChunk` over the existing Receiver (thread uploads for a send, drafts for a launch, keys
+  `agent-<scope>.<index>.<n>`), `grant` + `attachments` on `SendThread` / `LaunchThread` (omitted when empty),
+  checked at consume (`attachment_not_granted`). Senders refuse an older peer with `remote_outdated` before
+  any frame.
+- Review r1 (ba6e5b22ec) FAIL, 4 P1: fixed in e998375d87 (one grant scope per launch key across
+  attempts, owner reservation before a thread with an id derived from the key, per-index manifest check at
+  consume, `idempotency_conflict` on changed bytes under a key, `log_unreadable` fail-closed).
+- Review r2 (e998375d87) FAIL, 4 P1, fixed in the next commit:
+  - sender: a keyed remote `thread.launch` / `task.create` keeps its own receipt (`sent:<caller>:<key>`,
+    fingerprint of every argument but the key, paths included), checked before files are read: other
+    paths or no files are `idempotency_mismatch`, a finished launch answers again even if its file changed.
+  - owner: every receipt, pending too, fixes the key's fingerprint; the reservation stores the manifest
+    digest, a recovery must name the same files, and the final receipt keeps that digest; Prepare
+    compares pending receipts as well.
+  - grants: a peer at 4 grants loses only one unused for 2 minutes; otherwise Prepare answers `busy`
+    (retryable) and no transfer in progress is broken.
+  - Tests: agent_files_tests (7, incl. pending receipt with changed title/message, retry without files,
+    Prepare-then-recover keeping the digest, busy fifth grant), remote_dispatch_pen2 agent_attachments
+    (changed bytes at the same path replay; other path / no files mismatch). Pass: goat2-host-core
+    mcp::remote_dispatch 39, remote_dispatch_pen2 88, remote_attachments_pen2 9.
+
 ## Open
-- PR 1: final suites on the PR head, Windows cross-check (ci:windows), landing.
+- PR 2 review and landing; PR 3 origin.report; PR 4 artifact transfer.
 - wp2-wp4 as planned.

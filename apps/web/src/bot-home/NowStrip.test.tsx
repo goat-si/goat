@@ -6,7 +6,7 @@ import type { ThreadCard } from "../host/wire.ts";
 import type { NowItem } from "./nowItems.ts";
 import { NowStrip, workingDurationLabel } from "./NowStrip.tsx";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
-import koCatalog from "../i18n/translations/ko.json";
+import koCatalog from "../i18n/translations/ko.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

@@ -1,0 +1,13 @@
+{
+  "childApprovals.defaultTitle": "サブエージェントのスレッド",
+  "childApprovals.open": "開く",
+  "childApprovals.openAria": "{title} を開いて対応",
+  "childApprovals.regionAria": "入力待ちのサブエージェントのリクエスト",
+  "childApprovals.summary.approval": "承認待ち",
+  "childApprovals.summary.decision": "判断待ち",
+  "childApprovals.summary.default": "入力待ち",
+  "childApprovals.summary.question": "回答待ち",
+  "childApprovals.summary.signin": "ログインが必要",
+  "childApprovals.waitingOne": "入力待ちのサブエージェント 1 件",
+  "childApprovals.waitingOther": "入力待ちのサブエージェント {count} 件"
+}

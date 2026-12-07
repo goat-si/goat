@@ -6,10 +6,11 @@ import { findThreadCard, threadKey, threadKeyParts } from "./threadIdentity.ts";
 import { effectiveThreadCwd, isLegacyWorktreeCard, LEGACY_WORKTREE_UPDATE_REASON } from "./threadCwd.ts";
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
 import type { StorageCleanupReport, StorageCleanupRun, StorageCleanupSettingsPatch } from "./wire.ts";
-import type { MachineIdentity, ProjectCloneSnapshot, SourceControlCloneProtocol, SshConnectResult, SshForgetResult, SshHostList, TailnetPeerList, CodeJoinStarted, CodeJoinResult, CodeJoinAnswer, LanConnectionsStatus } from "@goat2/contracts-rs";
+import type { ForgeGithubAppAction, MachineIdentity, ProjectCloneSnapshot, SourceControlCloneProtocol, SshConnectResult, SshForgetResult, SshHostList, TailnetPeerList, CodeJoinStarted, CodeJoinResult, CodeJoinAnswer, LanConnectionsStatus } from "@goat2/contracts-rs";
 import { hostStatusBotModelPolicy, remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import { goat2PerfHook } from "./perfHook.ts";
 import { apply, botRows, clearEndedThreadTransient, presentFenced, dropToolOutput, emptyState, emptyThread, isEndedCardStatus, isToolOutputFrame, type HostState, type ThreadView } from "./store.ts";
+import { sendSeenKey, withFirstSeen } from "./firstSeen.ts";
 import { Outbox, type OutboxEntry, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
 import { hasRemoteThreadContextRecord, remoteThreadContextUnsupportedError } from "./remoteThreadContextCapability.ts";
 import { getWebLocale } from "../i18n/index.ts";
@@ -2056,8 +2057,20 @@ export class HostClient {
     modelOverride?: import("@goat2/contracts-rs").PolicyReplyOverride,
   ) {
     const entry = this.outbox.add(target, text, mode, attachments, contextRecords, modelOverride);
+    if (mode === "steer") this.noteSteerSent(target, entry.clientRequestId);
     this.flushOutbox();
     return entry;
+  }
+  /** The moment a steer was sent, on its thread view's clock (firstSeen.ts): its bubble stays below what showed before. */
+  private noteSteerSent(target: OutboxTarget, clientRequestId: string) {
+    const threadId = this.resolveTarget(target);
+    if (threadId === null) return;
+    const key = target.machine ? threadKey(threadId, target.machine) : threadId;
+    const state = this.snapshot.state;
+    const view = state.threads[key];
+    if (!view) return;
+    const next = withFirstSeen(view, sendSeenKey(clientRequestId));
+    if (next !== view) this.setState({ ...state, threads: { ...state.threads, [key]: next } });
   }
   resend(clientRequestId: string) {
     // A fenced thread takes nothing until GOAT restarts: the message keeps its state (and its Delete), never "Sent"
@@ -4791,6 +4804,19 @@ export class HostClient {
   ): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "forge_providers", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  /** GitHub App device sign-in on the connected host (forge lane L2); every action answers the status. */
+  forgeGithubApp(
+    action: ForgeGithubAppAction,
+    host?: string,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
+    return this.command(
+      { type: "forge_github_app", action, ...(host === undefined ? {} : { host }) },
+      clientRequestId,
+      { readOnly: action === "status" },
+    );
   }
 
   /** Subscribes to live agent_cursor frames without causing HostSnapshot re-renders. */

@@ -144,7 +144,11 @@ pub const MESH_CAP_REMOTE_WAIT_REPLY: &str = "remote_dispatch.wait_reply/1";
 /// brain lease of the sending machine. Older peers decode the request with `deny_unknown_fields`,
 /// so the Pool's main bot dispatches a write only to a peer that advertises this.
 pub const MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE: &str = "remote_dispatch.brain_fence/1";
-pub const MESH_CAPABILITIES: [&str; 47 + cfg!(unix) as usize] = [
+/// The peer takes an agent's attachments for its threads (lane AT, docs/design/agent-attachments.md):
+/// [crate::rpc::PeerRpcBody::AgentAttachmentPrepare], `AgentAttachmentOffer`, `AgentAttachmentChunk`,
+/// and `grant` + `attachments` on `SendThread` / `LaunchThread`.
+pub const MESH_CAP_REMOTE_ATTACHMENTS: &str = "remote_dispatch.attachments/1";
+pub const MESH_CAPABILITIES: [&str; 48 + cfg!(unix) as usize] = [
     "cards",
     "host_status",
     "usage",
@@ -195,6 +199,7 @@ pub const MESH_CAPABILITIES: [&str; 47 + cfg!(unix) as usize] = [
     MESH_CAP_UI_REMOTE_SETTINGS,
     MESH_CAP_UI_ATTACHMENTS,
     MESH_CAP_OPENCODEX_CHILD_SYNC,
+    MESH_CAP_REMOTE_ATTACHMENTS,
 ];
 
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).

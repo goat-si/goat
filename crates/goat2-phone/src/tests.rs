@@ -440,3 +440,47 @@ async fn swipe_with_options_enforces_policy_guard_wait_auth_secure_screen_and_ta
     assert_eq!(blocked_after.verdict, CommandVerdict::Refused);
     assert!(blocked_after.nothing_sent);
 }
+
+/// A curtain snapshot cannot be taken while a transition is in progress, so a transition that
+/// stored its state but has not bumped the epoch yet can never be read as "unchanged".
+/// Raising and clearing again (ABA) always moves the epoch.
+#[test]
+fn privacy_curtain_snapshot_is_atomic_with_transitions_and_detects_aba() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let gate = std::sync::Arc::new(crate::PrivacyCurtainGate::new());
+    let before = gate.snapshot("dev-1");
+    assert!(!before.active);
+
+    // Hold the transition lock as an in-progress transition would, then snapshot elsewhere.
+    let in_progress = gate.lock_transitions();
+    let (tx, rx) = mpsc::channel();
+    let reader_gate = std::sync::Arc::clone(&gate);
+    let reader = std::thread::spawn(move || {
+        tx.send(reader_gate.snapshot("dev-1")).unwrap();
+    });
+    assert!(
+        rx.recv_timeout(Duration::from_millis(200)).is_err(),
+        "snapshot must wait for the in-progress transition"
+    );
+    drop(in_progress);
+    let after = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("snapshot completes once the transition ends");
+    reader.join().unwrap();
+    assert_eq!(after, before);
+
+    gate.set_global_curtain(true);
+    gate.set_global_curtain(false);
+    drop(gate.acquire_device_hold("dev-1"));
+    gate.set_observation_curtain("dev-1", true);
+    gate.set_observation_curtain("dev-1", false);
+    let aba = gate.snapshot("dev-1");
+    assert!(!aba.active);
+    assert_eq!(
+        aba.epoch,
+        before.epoch + 6,
+        "every transition moves the epoch"
+    );
+}

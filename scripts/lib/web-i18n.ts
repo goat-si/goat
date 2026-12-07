@@ -1,10 +1,13 @@
 // GOAT 2 web i18n completeness (PRD part6 complete condition 4): every language GOAT 1 ships
 // (apps/web/src/gt.config.json, lifted from v1 apps/web/gt.config.json:2-3 @916b5ccc) has a GOAT 2 web catalog
-// (apps/web/src/i18n/translations/<locale>.json) with exactly English's keys, no empty value and the same {placeholders},
-// the runtime lists the same languages, and every key a source file names exists in English.
+// (apps/web/src/i18n/translations/<locale>/<domain>.json, merged by <locale>.ts; layout in web-i18n-layout.ts) with exactly
+// English's keys, no empty value and the same {placeholders}, the runtime lists the same languages, and every key a source
+// file names exists in English.
 // Run by scripts/check-web-i18n.ts (pnpm check:i18n) and, through web-i18n.test.ts, by pnpm check:ratchets.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+
+import { checkCatalogLayout } from "./web-i18n-layout.ts";
 
 export const WEB_SRC = "apps/web/src";
 export const WEB_I18N_CONFIG = WEB_SRC + "/gt.config.json";
@@ -36,7 +39,7 @@ function placeholders(value: string): string {
 
 /** Compares one language's catalog with English. */
 export function compareCatalog(locale: string, english: WebCatalog, catalog: WebCatalog | null): string[] {
-  if (catalog === null) return ["no catalog for " + locale + " (" + WEB_I18N_CATALOGS + "/" + locale + ".json)"];
+  if (catalog === null) return ["no catalog for " + locale + " (" + WEB_I18N_CATALOGS + "/" + locale + "/)"];
   const problems: string[] = [];
   for (const [key, source] of Object.entries(english)) {
     if (!Object.hasOwn(catalog, key)) {
@@ -55,7 +58,7 @@ export function compareCatalog(locale: string, english: WebCatalog, catalog: Web
     }
   }
   for (const key of Object.keys(catalog)) {
-    if (!Object.hasOwn(english, key)) problems.push("extra " + locale + " " + key + " (not in en.json)");
+    if (!Object.hasOwn(english, key)) problems.push("extra " + locale + " " + key + " (not in en)");
   }
   return problems;
 }
@@ -109,30 +112,19 @@ function sourceFiles(dir: string): string[] {
   return out;
 }
 
-function readJson(file: string): WebCatalog | null {
-  if (!NodeFS.existsSync(file)) return null;
-  return JSON.parse(NodeFS.readFileSync(file, "utf8")) as WebCatalog;
-}
-
 export function checkWebI18n(repoRoot: string): WebI18nReport {
   const config = JSON.parse(NodeFS.readFileSync(NodePath.join(repoRoot, WEB_I18N_CONFIG), "utf8")) as {
     defaultLocale: string;
     locales: string[];
   };
   const locales = [config.defaultLocale, ...config.locales];
-  const catalogs = NodePath.join(repoRoot, WEB_I18N_CATALOGS);
-  const english = readJson(NodePath.join(catalogs, config.defaultLocale + ".json"));
+  const layout = checkCatalogLayout(NodePath.join(repoRoot, WEB_I18N_CATALOGS), locales, WEB_I18N_CATALOGS);
+  const english = layout.catalogs.get(config.defaultLocale) ?? null;
   if (english === null) return { locales, keyCount: 0, problems: ["no English catalog"] };
-  const problems: string[] = [];
+  const problems: string[] = [...layout.problems];
 
   for (const locale of config.locales) {
-    problems.push(...compareCatalog(locale, english, readJson(NodePath.join(catalogs, locale + ".json"))));
-  }
-  for (const file of NodeFS.readdirSync(catalogs)) {
-    const locale = file.replace(/\.json$/, "");
-    if (file.endsWith(".json") && !locales.includes(locale)) {
-      problems.push("catalog " + file + " is for a language GOAT 1 does not ship (" + WEB_I18N_CONFIG + ")");
-    }
+    problems.push(...compareCatalog(locale, english, layout.catalogs.get(locale) ?? null));
   }
 
   const declared = runtimeLocales(NodeFS.readFileSync(NodePath.join(repoRoot, WEB_I18N_RUNTIME), "utf8"));

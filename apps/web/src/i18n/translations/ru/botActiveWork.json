@@ -1,0 +1,9 @@
+{
+  "botActiveWork.allTasks": "Все задачи",
+  "botActiveWork.listLabel": "Выполняемые задачи",
+  "botActiveWork.many": "Задач выполняется: {count} · {title} +{more}",
+  "botActiveWork.one": "1 задача выполняется · {title}",
+  "botActiveWork.openOne": "Открыть выполняемую задачу {title}",
+  "botActiveWork.showMany": "Задач выполняется: {count}. Показать",
+  "botActiveWork.untitled": "Задача без названия"
+}
