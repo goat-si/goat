@@ -14,7 +14,7 @@ pkg:@goat/client-runtime/state/item-support
 adapted:apps/web/src/components/chat/HtmlRenderFrame.tsx dbea1d60c65dcb8280a6d2ec8f7cfdd6b775b18ed3a06832dda18f9b86c69715
 adapted:apps/web/src/components/chat/HtmlRenderDialog.tsx 1039d2feafb6b4c9e00b13ac82aa63c69a74719d2554abaec45758f50d053da5
 adapted:apps/web/src/components/files/BrowserDocumentFrame.tsx 110f8c973617e1570e3a349e5569c3efd96641d2b996fec2a546028b9617b70e
-adapted:packages/shared/src/htmlRender.ts 04183d47a3c4b830590a2548069a13ed45da1cc1010a951bf0fa946c85d472cc
+adapted:packages/shared/src/htmlRender.ts 5fe5656c5e4cfcf791aba1ffb26f81d5bedfdeefd91c675ee2f9ee9f50fdcca3
 apps/web/src/components/files/fileSurfaceChrome.tsx
 
 # GOAT 2: v1 agentSpawnSummary wording on the inline subagent group.
