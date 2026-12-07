@@ -1,3 +1,4 @@
+import { diagnoseToken } from "./github-token-diagnostics.ts";
 import { capabilityMetadata } from "./provider-writes.ts";
 import { createHash } from "node:crypto";
 import * as Effect from "effect/Effect";
@@ -593,6 +594,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
       let auth: "authenticated" | "unauthenticated" | "unknown" = "unknown";
       let account: string | null = null;
       let host: string | null = null;
+      let tokenDiagnostics: ReturnType<typeof diagnoseToken> | undefined;
       if (request.credential) {
         const snapshot = request.credential;
         const destination = normalizeDestination(snapshot.origin);
@@ -603,6 +605,13 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
           account = await read(pr.getViewer({ cwd: key.cwd, host: destination }), key, snapshot, signal,
             (error) => error.reason === "rate-limited" ? new ForgeError("rate_limited", error.retryAt) : new ForgeError(error.reason === "unauthenticated" ? "unavailable" : "transport"));
           auth = "authenticated";
+          try {
+            const response = await read(instance.rest.rest({ host: destination, operation: "tokenScopeDiagnostics", path: "user", maxResponseBytes: 64 * 1024, timeout: "5 seconds", allowReserve: true }), key, snapshot, signal);
+            tokenDiagnostics = diagnoseToken(snapshot.value, response.headers["x-oauth-scopes"] ?? null);
+          } catch (error) {
+            if (signal.aborted) throw new ForgeError("cancelled");
+            tokenDiagnostics = diagnoseToken(snapshot.value, null);
+          }
         } catch (error) {
           if (error instanceof ForgeError && error.code === "cancelled") throw error;
           if (error instanceof ForgeError && (error.code === "bad_request" || error.code === "rate_limited")) throw error;
@@ -615,6 +624,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         version: match?.[1] ?? null,
         installHint: "Install GitHub CLI from https://cli.github.com/.", detail: null,
         auth: { status: auth, account, host, detail: null },
+        ...(tokenDiagnostics ? { tokenDiagnostics } : {}),
       };
     },
     async getPullRequest(key, credential, signal) {

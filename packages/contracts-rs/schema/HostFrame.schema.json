@@ -6466,6 +6466,9 @@
         "status": {
           "$ref": "#/$defs/ForgeDiscoveryStatus"
         },
+        "tokenDiagnostics": {
+          "$ref": "#/$defs/ForgeTokenDiagnostics"
+        },
         "version": {
           "type": [
             "string",
@@ -6481,6 +6484,25 @@
         "installHint",
         "detail",
         "auth"
+      ],
+      "type": "object"
+    },
+    "ForgeTokenDiagnostics": {
+      "additionalProperties": false,
+      "description": "Scope availability for the authenticated GitHub credential. No secret or header values are exposed.",
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "missingScopes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind"
       ],
       "type": "object"
     },

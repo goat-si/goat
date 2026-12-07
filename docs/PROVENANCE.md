@@ -2,6 +2,7 @@
 
 | GOAT 2 path | v1 source | Treatment |
 |---|---|---|
+| `apps/forge-helper/src/drivers/github-token-diagnostics.ts` | Orca `src/main/github/accounts/auth-diagnose.ts:5-132` @ `1ff2ea4ccf43f98b46b00b5da7a50f66c0c9da1e` (MIT, Copyright 2026 Lovecast Inc.) | Independently implements the scope comparison idea for repo, read:org and workflow. GitHub header probing, token-kind classification, unavailable-scope handling and host validation are GOAT 2 additions; no substantial source text was copied. |
 | `crates/goat2-contracts/src/bot.rs` | `packages/contracts/src/botProfile.ts:70-83` @ `916b5ccc1b2` | Proposal fields and status adapted to Rust; face, expired status and accepted bot ID are GOAT 2 additions. |
 | `crates/goat2-host-core/src/bot/proposals.rs` | `apps/server/src/channels/channelBotProposals.ts:1-160` @ `916b5ccc1b2` | Proposal idempotency, cap, expiry and decision rules ported to Rust; host file storage and expiry broadcast are new. |
 | `crates/goat2-host-core/src/core/mcp_ops.rs`, `crates/goat2-host-mcp/src/mcp/mod.rs`, `crates/goat2-host-mcp-catalog/src/registry.json` | `apps/server/src/mcp/toolkits/channel/handlers.ts:295-320`, `tools.ts:138-144` @ `916b5ccc1b2` | Bot proposal tool adapted to GOAT 2's bot-only MCP path. |

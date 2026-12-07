@@ -21,5 +21,11 @@
         "environmentVariable": "GH_TOKEN"
       }
     ]
+  },
+  "tokenDiagnostics": {
+    "kind": "classic",
+    "missingScopes": [
+      "workflow"
+    ]
   }
 }

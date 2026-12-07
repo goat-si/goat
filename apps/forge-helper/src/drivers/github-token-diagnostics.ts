@@ -10,5 +10,5 @@ export function diagnoseToken(token: string, header: string | null): {
   const scopes = header === "" ? [] : header.split(",").map((scope) => scope.trim());
   if (scopes.some((scope) => !/^[a-z][a-z0-9:_-]*$/.test(scope))) return { kind };
   const required = ["repo", "read:org", "workflow"] as const;
-  return { kind, missingScopes: required.filter((scope) => !scopes.includes(scope)) };
+  return { kind, missingScopes: required.filter((scope) => !scopes.includes(scope) && !(scope === "read:org" && (scopes.includes("write:org") || scopes.includes("admin:org")))) };
 }

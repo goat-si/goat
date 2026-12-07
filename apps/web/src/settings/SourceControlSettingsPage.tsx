@@ -350,6 +350,16 @@ export function SourceControlSettingsMain() {
                         </span>
                       ) : null}
                     </div>
+                    {provider.kind === "github" && provider.tokenDiagnostics ? (() => {
+                      const diagnostic = provider.tokenDiagnostics;
+                      const kind = diagnostic.kind === "classic" ? webT("settings.sourceControl.tokenClassic") :
+                        diagnostic.kind === "fine-grained" ? webT("settings.sourceControl.tokenFineGrained") :
+                        diagnostic.kind === "github-app" ? webT("settings.sourceControl.tokenApp") : webT("settings.sourceControl.tokenUnknown");
+                      const details = diagnostic.missingScopes === undefined ? webT("settings.sourceControl.tokenScopesUnavailable") :
+                        diagnostic.missingScopes.length ? webT("settings.sourceControl.tokenScopesMissing", { scopes: diagnostic.missingScopes.join(", ") }) :
+                        webT("settings.sourceControl.tokenScopesComplete");
+                      return <div data-github-token-diagnostics="" style={text(12, MUTED)}>{webT("settings.sourceControl.tokenDiagnostics", { kind, details })}</div>;
+                    })() : null}
                     {provider.detail ? <div style={text(12, MUTED)}>{provider.detail}</div> : null}
                     {provider.kind === "github" && !isAllEnvironments ? Array.from(new Set([...Object.keys(hostSettings?.githubAccountChoices ?? {}), ...(provider.auth.accounts ?? []).map((entry) => entry.host)])).map((host) => {
                       const accounts = (provider.auth.accounts ?? []).filter((entry) => entry.host === host && entry.authenticated);
