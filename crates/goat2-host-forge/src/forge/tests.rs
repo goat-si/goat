@@ -71,6 +71,7 @@ impl Reply {
 struct FakeState {
     calls: Vec<PullRequestRef>,
     replies: VecDeque<Reply>,
+    providers: Vec<ForgeProviderStatus>,
 }
 
 #[derive(Default)]
@@ -139,11 +140,14 @@ impl ForgeBackend for FakeBackend {
     ) -> Result<PullRequestDetail, ForgeBackendError> {
         Ok(PullRequestDetail {
             merge_queue_removal: None,
+            closing_issues: None,
             summary: self.read_pull_request(request).await?,
             body: None,
             head_sha: None,
             reviewers: None,
             checks: None,
+            merge_state_status: None,
+            behind_by: None,
             merge_capabilities: None,
         })
     }
@@ -152,8 +156,89 @@ impl ForgeBackend for FakeBackend {
         request: &PullRequestRef,
     ) -> Result<Vec<ForgeProviderStatus>, ForgeBackendError> {
         self.read_pull_request(request).await?;
-        Ok(vec![])
+        Ok(self.state.lock().unwrap().providers.clone())
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn host_provider_status_includes_gh_accounts() {
+    use super::cli_credentials::CliCredentialConfig;
+    use super::git_actions::{CreatePrInput, ForgePrDriver, GitActionError};
+    use super::host::{ForgeHost, ForgeHostConfig};
+    use std::os::unix::fs::PermissionsExt;
+    struct NoPr;
+    #[async_trait]
+    impl ForgePrDriver for NoPr {
+        async fn check_ready(&self, _: &std::path::Path) -> Result<(), GitActionError> {
+            Ok(())
+        }
+        async fn find_open_pr(
+            &self,
+            _: &std::path::Path,
+            _: &str,
+        ) -> Result<Option<PullRequestSummary>, GitActionError> {
+            Ok(None)
+        }
+        async fn create_pr(
+            &self,
+            _: &std::path::Path,
+            _: CreatePrInput,
+        ) -> Result<PullRequestSummary, GitActionError> {
+            Err(GitActionError::Unavailable("unused".into()))
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let gh = dir.path().join("gh");
+    std::fs::write(&gh, "#!/bin/sh\nprintf '%s\\n' '{\"hosts\":{\"github.com\":[{\"host\":\"github.com\",\"login\":\"alice\",\"active\":true,\"state\":\"success\"},{\"host\":\"github.com\",\"login\":\"bob\",\"active\":false,\"state\":\"success\"}]}}'\n").unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let backend = Arc::new(FakeBackend::default());
+    backend.push(Reply::success("status", PullRequestState::Open));
+    backend
+        .state
+        .lock()
+        .unwrap()
+        .providers
+        .push(ForgeProviderStatus {
+            kind: "github".into(),
+            label: "GitHub".into(),
+            executable: Some("gh".into()),
+            status: "available".into(),
+            version: None,
+            install_hint: String::new(),
+            detail: None,
+            auth: protocol::ProviderAuth {
+                status: "authenticated".into(),
+                account: None,
+                host: Some("github.com".into()),
+                detail: None,
+                accounts: None,
+            },
+        });
+    let config = ForgeHostConfig {
+        service: Some(ForgeService::new(backend)),
+        pr_driver: Some(Arc::new(NoPr)),
+        cli_credentials: Some(CliCredentialConfig {
+            gh_program: Some(gh),
+            env: Some(HashMap::from([
+                ("PATH".into(), dir.path().as_os_str().to_owned()),
+                ("HOME".into(), dir.path().as_os_str().to_owned()),
+            ])),
+            search_dirs: Some(vec![]),
+            timeout: None,
+        }),
+        ..Default::default()
+    };
+    let host = ForgeHost::open(dir.path().into(), Some(config), None);
+    let providers = host.forge_providers(None).await.unwrap();
+    let accounts = providers[0].auth.accounts.as_ref().unwrap();
+    assert_eq!(
+        accounts
+            .iter()
+            .map(|a| (&*a.account, a.active))
+            .collect::<Vec<_>>(),
+        vec![("alice", true), ("bob", false)]
+    );
 }
 
 #[tokio::test]
@@ -1356,11 +1441,14 @@ impl ScopedForgeBackend for DetailBackend {
             };
             Ok(ForgeRead::Detail(PullRequestDetail {
                 merge_queue_removal: None,
+                closing_issues: None,
                 summary,
                 body: Some("body".into()),
                 head_sha: None,
                 reviewers: None,
                 checks: None,
+                merge_state_status: None,
+                behind_by: None,
                 merge_capabilities: None,
             }))
         }
@@ -1757,11 +1845,14 @@ impl ForgeBackend for MultiPrBackend {
         let summary = self.read_pull_request(request).await?;
         Ok(PullRequestDetail {
             merge_queue_removal: None,
+            closing_issues: None,
             summary,
             body: Some(format!("Body for #{}", request.number)),
             head_sha: Some(format!("sha-{}", request.number)),
             reviewers: None,
             checks: None,
+            merge_state_status: None,
+            behind_by: None,
             merge_capabilities: None,
         })
     }
@@ -2552,11 +2643,14 @@ async fn thread_pull_request_fetches_linked_prs_with_bounded_concurrency_and_sta
                 .ok_or_else(|| Box::new(ForgeError::NotFound) as ForgeBackendError)?;
             Ok(protocol::PullRequestDetail {
                 merge_queue_removal: None,
+                closing_issues: None,
                 summary,
                 body: Some(format!("Body {num}")),
                 head_sha: Some(format!("sha-{num}")),
                 reviewers: None,
                 checks: None,
+                merge_state_status: None,
+                behind_by: None,
                 merge_capabilities: None,
             })
         }

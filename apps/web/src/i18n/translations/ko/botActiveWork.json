@@ -1,0 +1,9 @@
+{
+  "botActiveWork.allTasks": "모든 작업",
+  "botActiveWork.listLabel": "진행 중인 작업",
+  "botActiveWork.many": "작업 {count}개 진행 중 · {title} +{more}",
+  "botActiveWork.one": "작업 1개 진행 중 · {title}",
+  "botActiveWork.openOne": "진행 중인 작업 {title} 열기",
+  "botActiveWork.showMany": "작업 {count}개 진행 중. 목록 보기",
+  "botActiveWork.untitled": "제목 없는 작업"
+}

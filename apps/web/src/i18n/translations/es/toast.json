@@ -1,0 +1,20 @@
+{
+  "toast.checkpointCancelled": "Solicitud del punto de control cancelada",
+  "toast.checkpointConnectionUnavailable": "La conexión del punto de control no está disponible",
+  "toast.checkpointHistoryFailed": "No se pudo cargar el historial de puntos de control.",
+  "toast.checkpointSafetyUnavailable": "La información de seguridad del punto de control no está disponible",
+  "toast.copiedThreadId": "ID de hilo copiado",
+  "toast.copyThreadId": "Copiar ID del hilo",
+  "toast.copyThreadIdFailed": "No se pudo copiar el ID del hilo",
+  "toast.openFileFailed": "No se pudo abrir el archivo",
+  "toast.openInFailed": "No se pudo abrir en {editor}",
+  "toast.revealFileFailed": "No se puede revelar el archivo",
+  "toast.rollbackFailed": "No se pudo revertir el punto de control.",
+  "toast.rollbackInProgress": "Ya hay una reversión en curso.",
+  "toast.rollbackTurnUnknown": "No se pudo identificar el turno de destino de este punto de control.",
+  "toast.saveFailed": "La salvación falló.",
+  "toast.settingDeviceFailed": "No se pudo guardar la configuración en este dispositivo. Intentar otra vez.",
+  "toast.settingMacFailed": "No se pudo guardar en esta {machineNoun}: {error}",
+  "toast.themeAppearanceHint": "Cambie entre Sistema, Claro y Oscuro en Configuración>Apariencia.",
+  "toast.themeUnavailable": "El editor de temas aún no está disponible"
+}

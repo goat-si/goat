@@ -1,0 +1,16 @@
+{
+  "routines.sidebar.allRoutines": "Alle Routinen",
+  "routines.sidebar.aria": "Routinen-Navigation",
+  "routines.sidebar.clearSearch": "Suche löschen",
+  "routines.sidebar.emptyTitle": "Noch keine Routinen",
+  "routines.sidebar.filteredEmptyTitle": "Keine passenden Routinen",
+  "routines.sidebar.listAria": "Routinenliste",
+  "routines.sidebar.listHeading": "Routinen",
+  "routines.sidebar.loadingLabel": "Routinen werden geladen…",
+  "routines.sidebar.newRoutineAria": "Neue Routine",
+  "routines.sidebar.searchAria": "Routinen durchsuchen",
+  "routines.sidebar.searchPlaceholder": "Suchen",
+  "routines.sidebar.stateOff": "AUS",
+  "routines.sidebar.stateOn": "EIN",
+  "routines.sidebar.statusHeading": "Status"
+}

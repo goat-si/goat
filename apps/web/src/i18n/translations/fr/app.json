@@ -1,0 +1,21 @@
+{
+  "app.buildStampTitle": "{branch} · compilé {builtAt}",
+  "app.chunkLoadFailed": "Impossible de charger cette vue. Rechargez pour réessayer.",
+  "app.demo": "Démo",
+  "app.demoCommit": "Démo · {commit}",
+  "app.demoTooltip": "Aucun hôte GOAT n’est connecté : ce prototype exécute un hôte de démonstration dans la page.",
+  "app.deviceRefused": "GOAT n’a pas accepté cet appareil.",
+  "app.disconnectedBots": "Non connecté à l’hôte GOAT. Les messages que vous envoyez attendent ici jusqu’à la connexion.",
+  "app.errorBoundary.copied": "Détails copiés",
+  "app.errorBoundary.copyDetails": "Copier les détails de l’erreur",
+  "app.errorBoundary.copyFailed": "Presse-papiers indisponible",
+  "app.errorBoundary.description": "GOAT a rencontré une erreur inattendue lors de l’affichage de cette vue. Rechargez l’application ou essayez de la récupérer sans perdre votre espace de travail enregistré.",
+  "app.errorBoundary.detailsSummary": "Détails de l’erreur",
+  "app.errorBoundary.reload": "Recharger l’application",
+  "app.errorBoundary.title": "Un problème est survenu",
+  "app.errorBoundary.tryAgain": "Réessayer",
+  "app.hostRefused": "L’hôte n’a pas accepté cette demande.",
+  "app.loading": "Chargement…",
+  "app.loadingBots": "Chargement des bots…",
+  "app.reload": "Recharger"
+}

@@ -217,8 +217,16 @@ export function V1FilesSurface({
     });
   }, []);
   const treeOpen = choice === null ? !narrow : choice === "open";
+  // The tree toggle is the last control of the Files header row (owner 2026-12-07): in the tree's header while the
+  // tree is open, in the file header while it is hidden. Toggling moves it, so focus follows it to its new place.
+  const refocusToggleRef = useRef(false);
   const toggleTree = () => {
     const next = treeOpen ? "closed" : "open";
+    const active = document.activeElement;
+    refocusToggleRef.current =
+      active instanceof Element &&
+      active.hasAttribute("data-files-tree-toggle") &&
+      rootRef.current?.contains(active) === true;
     // When collapsing the tree while focus is inside it, move focus to the Files root so inert doesn't drop focus to body.
     if (
       next === "closed" &&
@@ -268,6 +276,26 @@ export function V1FilesSurface({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [visible]);
   const projectName = cwd.split(/[\\/]/).findLast(Boolean) ?? cwd;
+  const treeToggle = (
+    <Button
+      ref={(element: HTMLButtonElement | null) => {
+        if (element && refocusToggleRef.current) {
+          refocusToggleRef.current = false;
+          element.focus({ preventScroll: true });
+        }
+      }}
+      type="button"
+      variant="ghost"
+      size="icon-xs"
+      aria-label={treeOpen ? t("files.hideTree") : t("files.showTree")}
+      aria-pressed={treeOpen}
+      aria-keyshortcuts="Meta+Backslash Control+Backslash"
+      data-files-tree-toggle
+      onClick={toggleTree}
+    >
+      <PanelRightIcon className="size-3.5" />
+    </Button>
+  );
   const openFile = (path: string) =>
     setSelected((previous) => ({
       path,
@@ -390,18 +418,7 @@ export function V1FilesSurface({
               <span className="text-muted-foreground">{projectName}</span>
             )}
           </span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label={treeOpen ? t("files.hideTree") : t("files.showTree")}
-            aria-pressed={treeOpen}
-            aria-keyshortcuts="Meta+Backslash Control+Backslash"
-            data-files-tree-toggle
-            onClick={toggleTree}
-          >
-            <PanelRightIcon className="size-3.5" />
-          </Button>
+          {treeOpen ? null : treeToggle}
         </div>
         {selected ? (
           <div data-files-file className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -461,6 +478,7 @@ export function V1FilesSurface({
           selectedPathRevealId={selected?.revealId ?? 0}
           onOpenFile={openFile}
           workspaceMutationId={treeMutationId}
+          headerTrailing={treeOpen ? treeToggle : undefined}
         />
       </aside>
     </div>

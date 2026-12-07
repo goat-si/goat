@@ -173,6 +173,35 @@ pub enum PeerRpcBody {
         offset: u64,
         len: u32,
     },
+    /// Before an agent's operation with attachments ([crate::peer::MESH_CAP_REMOTE_ATTACHMENTS]): the
+    /// owner authorizes `callerThreadId` for `operation` and answers [AgentAttachmentPrepared].
+    AgentAttachmentPrepare {
+        caller_thread_id: ThreadId,
+        caller_runtime_mode: RuntimeMode,
+        operation: AgentAttachmentOp,
+        /// The operation's own key (its clientRequestId; the correlation id of an unkeyed launch).
+        key: String,
+        /// The files, in the order they are offered (at most 8).
+        manifest: Vec<AgentAttachmentManifestEntry>,
+    },
+    /// One file of a grant: as [PeerRpcBody::UiAttachmentOffer], for the grant's thread (or its
+    /// staging area), `index` its place in the grant's manifest.
+    AgentAttachmentOffer {
+        grant: String,
+        index: u32,
+        source_id: String,
+        attachment: UiAttachmentMeta,
+        sha256: String,
+    },
+    /// The next bytes of a granted file, as [PeerRpcBody::UiAttachmentChunk].
+    AgentAttachmentChunk {
+        grant: String,
+        attachment_id: String,
+        offset: u64,
+        /// Base64 (standard alphabet, padded).
+        data: String,
+        last: bool,
+    },
     LaunchThread {
         caller_thread_id: ThreadId,
         caller_runtime_mode: RuntimeMode,
@@ -211,6 +240,12 @@ pub enum PeerRpcBody {
         /// card. Sent only to a peer with [crate::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bot_work_kind: Option<BotWorkKindKnown>,
+        /// The grant the first input's files were staged under (MESH_CAP_REMOTE_ATTACHMENTS only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grant: Option<String>,
+        /// The owner's staged uploads for the first input (MESH_CAP_REMOTE_ATTACHMENTS only).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<goat2_contracts::ChatAttachment>,
     },
     SendThread {
         caller_thread_id: ThreadId,
@@ -224,6 +259,12 @@ pub enum PeerRpcBody {
         client_request_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reply_to: Option<String>,
+        /// The grant the files were uploaded under (MESH_CAP_REMOTE_ATTACHMENTS only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grant: Option<String>,
+        /// The owner's uploads of the thread for this message (MESH_CAP_REMOTE_ATTACHMENTS only).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<goat2_contracts::ChatAttachment>,
     },
     ReadThread {
         caller_thread_id: ThreadId,
@@ -349,6 +390,12 @@ pub enum PeerRpcBody {
         source: OriginReportSource,
         #[serde(default)]
         idempotency_key: Option<String>,
+        /// The grant the report's files were uploaded under (MESH_CAP_REMOTE_REPORT_ATTACHMENTS only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grant: Option<String>,
+        /// The origin's uploads of its thread for this report (MESH_CAP_REMOTE_REPORT_ATTACHMENTS only).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<goat2_contracts::ChatAttachment>,
     },
 }
 
@@ -362,6 +409,10 @@ impl PeerRpcBody {
         match self {
             Self::LaunchThread { .. }
             | Self::SendThread { .. }
+            // An agent's files for a thread of the receiver: a write.
+            | Self::AgentAttachmentPrepare { .. }
+            | Self::AgentAttachmentOffer { .. }
+            | Self::AgentAttachmentChunk { .. }
             | Self::StopThread { .. }
             | Self::InterruptThread { .. }
             // task.cancel of a thread the caller launched on the peer: a write.
@@ -724,6 +775,49 @@ pub struct UiAttachmentMeta {
     pub size_bytes: u64,
 }
 
+/// What an agent's attachments are for on the receiving host ([PeerRpcBody::AgentAttachmentPrepare],
+/// [crate::peer::MESH_CAP_REMOTE_ATTACHMENTS]). The owner authorizes the caller for exactly this
+/// operation, and its grant is good for this operation only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum AgentAttachmentOp {
+    /// A `SendThread` to this thread of the owner.
+    Send { thread_id: ThreadId },
+    /// The `LaunchThread` with this correlation id (its files are staged before the thread exists).
+    Launch { correlation_id: String },
+    /// The `DeliverOriginReport` of this dispatch, from the thread it launched
+    /// ([crate::peer::MESH_CAP_REMOTE_REPORT_ATTACHMENTS]).
+    Report {
+        correlation_id: String,
+        remote_thread_id: ThreadId,
+    },
+}
+
+/// One file the sender will offer under a grant, in order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentAttachmentManifestEntry {
+    pub name: String,
+    pub size_bytes: u64,
+    /// SHA-256 of the bytes, lower-case hex.
+    pub sha256: String,
+}
+
+/// The answer to [PeerRpcBody::AgentAttachmentPrepare]: `done` when the operation already happened
+/// (send nothing, send the operation: it deduplicates), else the grant offers and the operation use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentAttachmentPrepared {
+    pub done: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<String>,
+}
+
 /// The answer to [PeerRpcBody::UiAttachmentOffer]: the receiver's attachment id, and the
 /// attachment itself when the receiver already has these bytes (nothing more to send).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1043,6 +1137,42 @@ mod tests {
         unknown["body"]["args"]["sinceSeq"] = json!(1);
         assert!(serde_json::from_value::<PeerRpcRequest>(unknown).is_err());
         assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_REMOTE_WAIT_REPLY));
+    }
+
+    /// Lane AT: agent attachment ops are closed frames, classified as agent writes needing remote
+    /// dispatch, and a send or launch without files carries no new field (older peers decode it).
+    #[test]
+    fn agent_attachment_wire_is_closed_and_absent_without_files() {
+        let prepare = json!({
+            "reqId": "r1",
+            "body": {
+                "op": "agent_attachment_prepare",
+                "callerThreadId": "thr_a",
+                "callerRuntimeMode": "full-access",
+                "operation": {"kind": "send", "threadId": "thr_b"},
+                "key": "k1",
+                "manifest": [{"name": "a.png", "sizeBytes": 3, "sha256": "ab"}],
+            }
+        });
+        let parsed: PeerRpcRequest = serde_json::from_value(prepare.clone()).unwrap();
+        assert!(parsed.body.is_agent_write());
+        assert_eq!(
+            crate::access::required_peer_rpc_capability(&parsed.body),
+            crate::peer::PeerCapability::RemoteDispatch
+        );
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), prepare);
+        let mut unknown = prepare.clone();
+        unknown["body"]["operation"]["extra"] = json!(1);
+        assert!(serde_json::from_value::<PeerRpcRequest>(unknown).is_err());
+        let send = json!({
+            "reqId": "r2",
+            "body": {"op": "send_thread", "callerThreadId": "thr_a", "threadId": "thr_b", "text": "hi"}
+        });
+        let parsed: PeerRpcRequest = serde_json::from_value(send).unwrap();
+        let wire = serde_json::to_value(&parsed).unwrap();
+        assert!(wire["body"].get("grant").is_none(), "{wire}");
+        assert!(wire["body"].get("attachments").is_none(), "{wire}");
+        assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_REMOTE_ATTACHMENTS));
     }
 
     #[test]

@@ -1,0 +1,21 @@
+{
+  "app.buildStampTitle": "{branch} · compilado {builtAt}",
+  "app.chunkLoadFailed": "Não foi possível carregar esta tela. Recarregue para tentar de novo.",
+  "app.demo": "Demonstração",
+  "app.demoCommit": "Demonstração · {commit}",
+  "app.demoTooltip": "Nenhum host do GOAT está conectado: este protótipo executa um host de demonstração na página.",
+  "app.deviceRefused": "O GOAT não aceitou este dispositivo.",
+  "app.disconnectedBots": "Sem conexão com o host do GOAT. As mensagens que você enviar aguardam aqui até a conexão ser restabelecida.",
+  "app.errorBoundary.copied": "Detalhes copiados",
+  "app.errorBoundary.copyDetails": "Copiar detalhes do erro",
+  "app.errorBoundary.copyFailed": "Área de transferência indisponível",
+  "app.errorBoundary.description": "O GOAT encontrou um erro inesperado ao renderizar esta tela. Recarregue o aplicativo ou tente recuperar sem perder seu espaço de trabalho salvo.",
+  "app.errorBoundary.detailsSummary": "Detalhes do erro",
+  "app.errorBoundary.reload": "Recarregar aplicativo",
+  "app.errorBoundary.title": "Algo deu errado",
+  "app.errorBoundary.tryAgain": "Tentar novamente",
+  "app.hostRefused": "O host não aceitou isso.",
+  "app.loading": "Carregando…",
+  "app.loadingBots": "Carregando bots…",
+  "app.reload": "Recarregar"
+}

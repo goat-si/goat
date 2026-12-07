@@ -1,0 +1,8 @@
+{
+  "relay.deviceWarning": "Aviso do dispositivo: {threshold} pelo relay em 24 horas. Nada será interrompido.",
+  "relay.fleetWarning": "Aviso da frota: {threshold} pelo relay em 24 horas. Nada será interrompido.",
+  "relay.scope": "Dispositivos vinculados a este host, em 24 horas",
+  "relay.summary": "Relay: {used}",
+  "relay.warningLabel": "Limite de aviso da frota",
+  "relay.warningShort": "Aviso"
+}

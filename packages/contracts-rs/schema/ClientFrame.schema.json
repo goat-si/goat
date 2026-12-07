@@ -844,6 +844,16 @@
       ],
       "type": "string"
     },
+    "ForgeGithubAppAction": {
+      "description": "What a `forge_github_app` frame asks the host to do.",
+      "enum": [
+        "status",
+        "start",
+        "cancel",
+        "signOut"
+      ],
+      "type": "string"
+    },
     "ForkWorktreeOptions": {
       "additionalProperties": false,
       "description": "Worktree contents to carry into a fork. Omission includes uncommitted changes.",
@@ -2363,6 +2373,25 @@
         "right"
       ],
       "type": "string"
+    },
+    "PullRequestFileViewedWireInput": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedAccountId": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "viewed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "viewed"
+      ],
+      "type": "object"
     },
     "PullRequestInvolvement": {
       "enum": [
@@ -5913,6 +5942,23 @@
         "followChangeRequestTemplates": {
           "type": "boolean"
         },
+        "githubAccountChoicePatch": {
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": "Atomically set or clear one host's GitHub account choice.",
+          "type": "object"
+        },
+        "githubAccountChoices": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Replaces the host-to-login GitHub account choices; an empty map clears them.",
+          "type": "object"
+        },
         "goatBotAlerts": {
           "anyOf": [
             {
@@ -8665,6 +8711,41 @@
     },
     {
       "additionalProperties": false,
+      "description": "GitHub App device sign-in on this host (forge lane L2): `status`, or `start` / `cancel` /\n`signOut` for one allowed `host`. Answer: `command_result` with `forgeGithubApp`. Local\nmachine only: never forwarded to peers or remote panels, refused on the phone router.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ForgeGithubAppAction"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "host": {
+          "maxLength": 253,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "forge_github_app",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "action"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
@@ -9220,6 +9301,13 @@
         },
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "resizeNotifications": {
+          "description": "Ask for `terminal_resized` frames: the terminal's grid now, then each time it changes\n(another viewer or another client of the core resized it). A host that predates this\nfield ignores it and never sends them.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "rows": {
           "format": "uint16",
@@ -13820,6 +13908,51 @@
           "type": "string"
         },
         "input": {
+          "$ref": "#/$defs/PullRequestFileViewedWireInput"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_set_file_viewed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "input": {
           "$ref": "#/$defs/PullRequestReviewerRequestWireInput"
         },
         "machine": {
@@ -14033,6 +14166,56 @@
     {
       "additionalProperties": false,
       "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "runId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_workflow_runs",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
         "checkUrl": {
           "type": "string"
         },
@@ -14104,6 +14287,47 @@
         },
         "type": {
           "const": "pull_request_timeline",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_viewed_files",
           "type": "string"
         }
       },

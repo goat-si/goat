@@ -3400,6 +3400,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
             | Command::PullRequestReplyThread { .. }
             | Command::PullRequestSetThreadResolution { .. }
             | Command::PullRequestSetReaction { .. }
+            | Command::PullRequestSetFileViewed { .. }
             | Command::PullRequestRequestReviewers { .. }
             | Command::PullRequestSetLabels { .. }
             | Command::GitCreateBranch { .. }
@@ -3462,6 +3463,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
                 | Command::PullRequestReplyThread { .. }
                 | Command::PullRequestSetThreadResolution { .. }
                 | Command::PullRequestSetReaction { .. }
+                | Command::PullRequestSetFileViewed { .. }
                 | Command::PullRequestRequestReviewers { .. }
                 | Command::PullRequestSetLabels { .. }
         ),
@@ -3477,6 +3479,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
                     | Command::PullRequestReplyThread { .. }
                     | Command::PullRequestSetThreadResolution { .. }
                     | Command::PullRequestSetReaction { .. }
+                    | Command::PullRequestSetFileViewed { .. }
                     | Command::PullRequestRequestReviewers { .. }
                     | Command::PullRequestSetLabels { .. }
                     | Command::GitPull { .. }
@@ -5003,6 +5006,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::PullRequestReplyThread { .. }
         | Command::PullRequestSetThreadResolution { .. }
         | Command::PullRequestSetReaction { .. }
+        | Command::PullRequestSetFileViewed { .. }
         | Command::PullRequestRequestReviewers { .. }
         | Command::PullRequestSetLabels { .. } => 15,
         Command::RemoveGlobalSkill { .. }
@@ -5062,13 +5066,16 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::PublishRepository { .. }
         | Command::GitDeleteBranch { .. }
         | Command::ForgeProviders { .. }
+        | Command::ForgeGithubApp { .. }
         | Command::PullRequestList { .. }
         | Command::PullRequestGet { .. }
         | Command::PullRequestCapabilities { .. }
         | Command::PullRequestReviewerCandidates { .. }
         | Command::PullRequestLabelCandidates { .. }
         | Command::PullRequestCheckLog { .. }
+        | Command::PullRequestWorkflowRuns { .. }
         | Command::PullRequestTimeline { .. }
+        | Command::PullRequestViewedFiles { .. }
         | Command::PullRequestDiff { .. }
         | Command::PullRequestDiffFileContents { .. }
         | Command::PullRequestLinkedThreads { .. }
@@ -8585,6 +8592,8 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             new_worktrees_start_from_origin,
             text_generation_model_selection,
             source_control_writing_style,
+            github_account_choices,
+            github_account_choice_patch,
             source_control_custom_instructions,
             follow_change_request_templates,
             thread_title_instructions,
@@ -8617,6 +8626,49 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             automatic_git_fetch_interval,
             ..
         } => {
+            if github_account_choices.is_some() && github_account_choice_patch.is_some() {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "Choose one GitHub account update form.",
+                )
+                .into());
+            }
+            let github_account_choice_patch = if let Some(patch) = github_account_choice_patch {
+                if patch.len() != 1 {
+                    return Err(command_error(
+                        Reason::InvalidRequest,
+                        "Choose exactly one GitHub account host.",
+                    )
+                    .into());
+                }
+                let (host, login) = patch.into_iter().next().expect("one host");
+                let host =
+                    crate::forge::cli_credentials::normalize_host(&host).ok_or_else(|| {
+                        command_error(Reason::InvalidRequest, "Invalid GitHub account host.")
+                    })?;
+                Some((host, login))
+            } else {
+                None
+            };
+            let github_account_choices = if let Some(choices) = github_account_choices {
+                let mut normalized = std::collections::BTreeMap::new();
+                for (host, login) in choices {
+                    let host =
+                        crate::forge::cli_credentials::normalize_host(&host).ok_or_else(|| {
+                            command_error(Reason::InvalidRequest, "Invalid GitHub account host.")
+                        })?;
+                    if normalized.insert(host, login).is_some() {
+                        return Err(command_error(
+                            Reason::InvalidRequest,
+                            "Duplicate GitHub account host.",
+                        )
+                        .into());
+                    }
+                }
+                Some(normalized)
+            } else {
+                None
+            };
             let mut next_memory_settings = None;
             let mut prev_auto_settle_on_merge = false;
             // P0-01.8 (v1 #3973): turning memory off waits (bounded) for provider writes that
@@ -8665,6 +8717,16 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     }
                     if let Some(style) = source_control_writing_style {
                         s.source_control_writing_style = style;
+                    }
+                    if let Some(choices) = github_account_choices {
+                        s.github_account_choices = choices;
+                    }
+                    if let Some((host, login)) = github_account_choice_patch {
+                        if let Some(login) = login {
+                            s.github_account_choices.insert(host, login);
+                        } else {
+                            s.github_account_choices.remove(&host);
+                        }
                     }
                     if let Some(instructions) = source_control_custom_instructions {
                         s.source_control_custom_instructions = instructions;

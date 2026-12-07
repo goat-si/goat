@@ -76,6 +76,9 @@
         },
         "withheldFileDiff": {
           "type": "boolean"
+        },
+        "workflowRuns": {
+          "type": "boolean"
         }
       },
       "required": [

@@ -1,0 +1,17 @@
+{
+  "chart.area": "graphique en aires",
+  "chart.bar": "graphique à barres",
+  "chart.copiedJson": "JSON du graphique copié",
+  "chart.copyJson": "Copier le JSON du graphique",
+  "chart.donut": "graphique en anneau",
+  "chart.groupedBar": "graphique à barres groupées",
+  "chart.inspect": "Survolez ou cliquez sur les points pour voir les valeurs",
+  "chart.legend": "Légende du graphique",
+  "chart.line": "graphique en courbes",
+  "chart.pie": "graphique circulaire",
+  "chart.renderingDefault": "Rendu du graphique…",
+  "chart.renderingNamed": "Rendu de {title}…",
+  "chart.scatter": "nuage de points",
+  "chart.stackedBar": "graphique à barres empilées",
+  "chart.streaming": "Diffusion…"
+}

@@ -1,0 +1,5 @@
+{
+  "prLink.linkFailedTitle": "Pull Request를 연결하지 못했어요",
+  "prLink.notConnected": "GOAT 호스트에 연결되지 않았어요.",
+  "prLink.unlinkFailedTitle": "Pull Request 연결을 해제하지 못했어요"
+}

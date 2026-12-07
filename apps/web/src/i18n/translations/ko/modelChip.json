@@ -1,0 +1,22 @@
+{
+  "modelChip.deferred.cancel": "취소",
+  "modelChip.deferred.cancelAria": "{model}(으)로 전환 예약 취소",
+  "modelChip.deferred.notice": "다음 턴부터 {model}(으)로 전환해요",
+  "modelChip.deferred.switchNow": "지금 전환",
+  "modelChip.deferred.switchNowAria": "현재 턴을 중단하고 지금 {model}(으)로 전환",
+  "modelChip.effort.fast": "빠름",
+  "modelChip.effort.fastMode": "빠른 모드",
+  "modelChip.effort.high": "높음",
+  "modelChip.effort.low": "낮음",
+  "modelChip.effort.medium": "중간",
+  "modelChip.effort.minimal": "최소",
+  "modelChip.effort.normal": "보통",
+  "modelChip.effort.pending": "모델 변경 적용 중…",
+  "modelChip.effort.reasoning": "추론 수준",
+  "modelChip.effort.serviceTier": "서비스 등급",
+  "modelChip.effort.standard": "표준",
+  "modelChip.effort.ultrafast": "초고속",
+  "modelChip.effort.xhigh": "매우 높음",
+  "modelChip.error.changeFailed": "모델을 변경할 수 없어요.",
+  "modelChip.remoteLocked": "이 스레드는 {machine}에서 실행 중이에요. 모델은 그 컴퓨터에서 바꿔 주세요."
+}

@@ -65,12 +65,78 @@ Baseline `origin/goat2` 356f01d5f9 (2026-12-07). Inferred from reading code at t
 
 ## Base failures seen on the branch (not from this lane)
 - goat2-host-core control_extended settings_schema_matches_host_settings_and_control_allowlist,
-  goat2-host control_cli and mcp_control_extended: \`lanConnections\` is in HostSettings (#4155) but not
+  goat2-host control_cli and mcp_control_extended: `lanConnections` is in HostSettings (#4155) but not
   in SETTINGS_SCHEMA (crates/goat2-host-core/src/mcp/control_extended.rs at origin/goat2 1d1d13cd51);
   inferred from source, this lane touches no settings code.
 - goat2-host bot_runtime: 5 timing tests failed once while other builds loaded the machine and passed
   on the next full run.
 
+## PR 1 landed
+- #4199 squash 3e56b85162 (exact branch diff, 43 files). CI on the head: Fast Rust, Fast TS, Windows
+  check, Repo Hygiene, PR Fast Gate pass.
+
+## PR 2 (wp2): remote launch/send/task.create
+- `remote_dispatch.attachments/1`: `AgentAttachmentPrepare` (owner authorizes the exact operation, answers
+  done from its own dedupe record, or a grant bound to peer/caller/op/key/manifest), `AgentAttachmentOffer` /
+  `AgentAttachmentChunk` over the existing Receiver (thread uploads for a send, drafts for a launch, keys
+  `agent-<scope>.<index>.<n>`), `grant` + `attachments` on `SendThread` / `LaunchThread` (omitted when empty),
+  checked at consume (`attachment_not_granted`). Senders refuse an older peer with `remote_outdated` before
+  any frame.
+- Review r1 (ba6e5b22ec) FAIL, 4 P1: fixed in e998375d87 (one grant scope per launch key across
+  attempts, owner reservation before a thread with an id derived from the key, per-index manifest check at
+  consume, `idempotency_conflict` on changed bytes under a key, `log_unreadable` fail-closed).
+- Review r2 (e998375d87) FAIL, 4 P1, fixed in the next commit:
+  - sender: a keyed remote `thread.launch` / `task.create` keeps its own receipt (`sent:<caller>:<key>`,
+    fingerprint of every argument but the key, paths included), checked before files are read: other
+    paths or no files are `idempotency_mismatch`, a finished launch answers again even if its file changed.
+  - owner: every receipt, pending too, fixes the key's fingerprint; the reservation stores the manifest
+    digest, a recovery must name the same files, and the final receipt keeps that digest; Prepare
+    compares pending receipts as well.
+  - grants: a peer at 4 grants loses only one unused for 2 minutes; otherwise Prepare answers `busy`
+    (retryable) and no transfer in progress is broken.
+  - Tests: agent_files_tests (7, incl. pending receipt with changed title/message, retry without files,
+    Prepare-then-recover keeping the digest, busy fifth grant), remote_dispatch_pen2 agent_attachments
+    (changed bytes at the same path replay; other path / no files mismatch). Pass: goat2-host-core
+    mcp::remote_dispatch 39, remote_dispatch_pen2 88, remote_attachments_pen2 9.
+
 ## Open
-- PR 1: final suites on the PR head, Windows cross-check (ci:windows), landing.
-- wp2-wp4 as planned.
+- PR 4 artifact transfer (wp4).
+
+## PR 2 landed
+- #4231 squash 7b874842ed. Fast CI on head 10000b5257: Fast Rust, Fast TypeScript, Windows check,
+  PR Fast Gate, Repo Hygiene pass.
+
+## PR 3 (wp3): origin.report attachments
+- `OriginReportArgs.attachments` (paths), catalog + bundled docs; `remote_dispatch.report_attachments/1`
+  (`MESH_CAP_REMOTE_REPORT_ATTACHMENTS`, separate because `DeliverOriginReport` is `deny_unknown_fields`);
+  `DeliverOriginReport` gains `grant` + `attachments` (omitted when empty).
+- Sender: every keyed report holds an in-flight guard and reserves a pending receipt (status, summary,
+  paths, sequence) in the same step as the sequence bump, before anything is delivered; a retry of the
+  same report reuses that sequence, another report under the key is `idempotency_mismatch`. A reserved
+  retry whose files can no longer be read still finishes: remotely the owner is asked with an empty
+  manifest (done when the wake is in the origin log), locally the launcher log is checked for the wake.
+  A remote origin without the capability is refused `remote_outdated` before the sequence moves.
+- Local: files upload into the launcher thread under `agent:<caller>:<wake key>` and go with the wake
+  (`Delivery::Wake`, marked like a send). Remote owner: `Prepare(Report)` authorizes against the
+  dispatch record (peer, correlation, remote thread pinned or unpinned), targets the origin thread, and
+  answers done when the wake key is in its log or the dispatch takes no wakes; delivery checks the grant
+  (exact key, target = origin thread) and keeps lane OW's `settle_awaited` after the wake.
+- Local review r1 (c62726ad08, gpt-6.1-terra) FAIL, 2 P1: guard only on file-bearing keyed reports;
+  no reservation before delivery (lost answer + changed or unreadable files). Both fixed as above;
+  P2 prefixed key length fixed (Prepare checks the key behind `key:`/`seq:`). P2 GOAT 1 parity: v1
+  keeps remote terminal `resultAttachments` on the task (origin/dev
+  apps/server/src/orchestration-v2/goat/RemoteDelegatedTasks.ts:302-317, OrchestratorMcpService.ts:1104);
+  this slice delivers files with the report wake only; task-result attachments stay a follow-up.
+- Tests: agent_attachments (pen2) A3 remote screenshot + local log with SHA-256, keyed replay, other
+  files / none under a key refused, origin without the capability refused with no frame and the next
+  report still sequence 1; agent_files_tests: key held -> busy without files, lost answer -> other or no
+  files refused, deleted source -> finished from the log under the same sequence, no second wake.
+- Local review r2 (149ecf482d) FAIL, 1 P1: a keyed local wake `local-report:<corr>:<key>` and the
+  unkeyed `local-report:<corr>:seq:<n>` could collide (clientRequestId `seq:2`), so recovery could take
+  another report's wake for its own and drop the file. Fixed: keyed local wakes are
+  `local-report:<corr>:key:<key>` (disjoint, as the remote `key:`/`seq:`). Failing first:
+  keyed_and_unkeyed_report_wakes_never_share_a_key failed on the old spelling ("no wake for keyed with
+  a file") and passes after. Residual: a keyed report from an older build that crashed after its wake
+  and before its receipt, retried after the upgrade, sends one more wake (no reservation existed then).
+  NOT RUN: a dedicated remote lost-answer test (the remote recovery path reuses PR 2's keyed
+  carry_agent_files probe); Windows locally (CI Windows check runs on the PR).

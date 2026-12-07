@@ -639,6 +639,8 @@ fn peer_launch(
             launched_by: None,
             bot_work_kind: kind,
             interaction_mode: None,
+            grant: None,
+            attachments: Vec::new(),
         },
     }
 }

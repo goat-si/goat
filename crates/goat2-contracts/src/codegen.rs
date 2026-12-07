@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 256] = [
+pub const ROOTS: [&str; 259] = [
     "PullRequestPermissionsResult",
     "PullRequestActionInput",
     "PullRequestUpdateInput",
@@ -38,6 +38,7 @@ pub const ROOTS: [&str; 256] = [
     "PullRequestThreadReplyInput",
     "PullRequestThreadResolutionInput",
     "PullRequestReactionInput",
+    "PullRequestFileViewedInput",
     "PullRequestReviewerCandidatesInput",
     "PullRequestReviewerRequestInput",
     "PullRequestLabelChangeInput",
@@ -165,6 +166,8 @@ pub const ROOTS: [&str; 256] = [
     "PullRequestRef",
     "PullRequestDetail",
     "PullRequestMergeQueueRemoval",
+    "PullRequestClosingIssue",
+    "PullRequestClosingIssues",
     "PullRequestCheck",
     "PullRequestReactionContent",
     "PullRequestCommentKind",
@@ -474,6 +477,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<PullRequestRef>(&cfg)?;
         export::<PullRequestDetail>(&cfg)?;
         export::<PullRequestMergeQueueRemoval>(&cfg)?;
+        export::<PullRequestClosingIssue>(&cfg)?;
+        export::<PullRequestClosingIssues>(&cfg)?;
         export::<PullRequestPermissionsResult>(&cfg)?;
         export::<PullRequestActionInput>(&cfg)?;
         export::<PullRequestUpdateInput>(&cfg)?;
@@ -483,6 +488,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<PullRequestThreadReplyInput>(&cfg)?;
         export::<PullRequestThreadResolutionInput>(&cfg)?;
         export::<PullRequestReactionInput>(&cfg)?;
+        export::<PullRequestFileViewedInput>(&cfg)?;
         export::<PullRequestReviewerCandidatesInput>(&cfg)?;
         export::<PullRequestReviewerRequestInput>(&cfg)?;
         export::<PullRequestLabelChangeInput>(&cfg)?;
@@ -992,6 +998,8 @@ pub fn render_json_schemas() -> Files {
     schema_file::<PullRequestRef>(&mut files, "PullRequestRef");
     schema_file::<PullRequestDetail>(&mut files, "PullRequestDetail");
     schema_file::<PullRequestMergeQueueRemoval>(&mut files, "PullRequestMergeQueueRemoval");
+    schema_file::<PullRequestClosingIssue>(&mut files, "PullRequestClosingIssue");
+    schema_file::<PullRequestClosingIssues>(&mut files, "PullRequestClosingIssues");
     schema_file::<PullRequestPermissionsResult>(&mut files, "PullRequestPermissionsResult");
     schema_file::<PullRequestActionInput>(&mut files, "PullRequestActionInput");
     schema_file::<PullRequestUpdateInput>(&mut files, "PullRequestUpdateInput");
@@ -1001,6 +1009,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<PullRequestThreadReplyInput>(&mut files, "PullRequestThreadReplyInput");
     schema_file::<PullRequestThreadResolutionInput>(&mut files, "PullRequestThreadResolutionInput");
     schema_file::<PullRequestReactionInput>(&mut files, "PullRequestReactionInput");
+    schema_file::<PullRequestFileViewedInput>(&mut files, "PullRequestFileViewedInput");
     schema_file::<PullRequestReviewerCandidatesInput>(
         &mut files,
         "PullRequestReviewerCandidatesInput",
@@ -1304,6 +1313,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "pull_request_thread_reply_input",
         "pull_request_thread_resolution_input",
         "pull_request_reaction_input",
+        "pull_request_file_viewed_input",
         "pull_request_reviewer_candidates_input",
         "pull_request_reviewer_request_input",
         "pull_request_label_change_input",
@@ -1318,6 +1328,8 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "pull_request_ref",
         "pull_request_detail",
         "pull_request_merge_queue_removal",
+        "pull_request_closing_issue",
+        "pull_request_closing_issues",
         "pull_request_check",
         "pull_request_reaction_content",
         "pull_request_comment_kind",

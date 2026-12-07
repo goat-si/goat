@@ -1,0 +1,18 @@
+{
+  "planned.activity": "Lo que hacía cada bot, como feed",
+  "planned.aria": "Planificado: {what}",
+  "planned.files-archive": "Enumere lo que hay dentro de los archivos zip y SQLite",
+  "planned.files-office": "Vista previa de archivos de Word, Excel y PowerPoint",
+  "planned.machines": "Elija y active las máquinas en las que se ejecutan sus robots",
+  "planned.machines-add": "Agregue una máquina a través de SSH o un enlace de emparejamiento",
+  "planned.machines-connect": "Permita que teléfonos y computadoras se emparejen con esta máquina",
+  "planned.machines-pairing": "Emparejar y revocar dispositivos",
+  "planned.machines-phone-notifications": "Envía actividad del bot a tu teléfono",
+  "planned.machines-run-agents": "Elija si esta máquina ejecuta agentes",
+  "planned.panel-pull-requests": "Pull requests del hilo",
+  "planned.pull-requests": "Pull requests que tus bots abrieron o revisaron",
+  "planned.routines": "Programaciones y desencadenantes que inician bots",
+  "planned.settings-section": "Esta parte de Configuración",
+  "planned.tooltip": "{what} · aún no disponible",
+  "planned.undecided": "Por decidir"
+}

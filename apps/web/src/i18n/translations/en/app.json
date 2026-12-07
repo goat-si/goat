@@ -1,0 +1,21 @@
+{
+  "app.buildStampTitle": "{branch} · built {builtAt}",
+  "app.chunkLoadFailed": "This view could not be loaded. Reload to try again.",
+  "app.demo": "Demo",
+  "app.demoCommit": "Demo · {commit}",
+  "app.demoTooltip": "No GOAT host is connected: this prototype runs a demo host in the page.",
+  "app.deviceRefused": "GOAT did not accept this device.",
+  "app.disconnectedBots": "Not connected to GOAT host. Messages you send wait here until it connects.",
+  "app.errorBoundary.copied": "Copied details",
+  "app.errorBoundary.copyDetails": "Copy error details",
+  "app.errorBoundary.copyFailed": "Clipboard unavailable",
+  "app.errorBoundary.description": "GOAT encountered an unexpected error while rendering this view. Reload the app or try recovering without losing your saved workspace.",
+  "app.errorBoundary.detailsSummary": "Error details",
+  "app.errorBoundary.reload": "Reload app",
+  "app.errorBoundary.title": "Something went wrong",
+  "app.errorBoundary.tryAgain": "Try again",
+  "app.hostRefused": "The host did not take this.",
+  "app.loading": "Loading…",
+  "app.loadingBots": "Loading bots…",
+  "app.reload": "Reload"
+}

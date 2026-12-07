@@ -3,17 +3,20 @@
 // GOAT 1's hover card after 350 ms: repository, #number, state glyph and word, the title, and the author with avatar.
 // GOAT 2 reads the card from the shared pull request summary (seam state/pullRequests.ts useSharedPullRequestSummary,
 // the host's pull_request_get), which is v1's own fallback when its preview read has not answered
-// (PullRequestLinkPreview.tsx:113 `card = preview ?? summary`). Recorded GOAT 2 deltas, until the host serves v1's preview
-// and activity reads (lane cc-07): no "opened <time>" (the summary has no creation time), and a link to a comment or
-// commit shows the pull request itself rather than that comment or commit. When the card cannot be read the URL shows
+// (PullRequestLinkPreview.tsx:113 `card = preview ?? summary`). The timeline port supplies linked subjects;
+// the summary has no creation time. When the card cannot be read the URL shows
 // in a tooltip, as v1 does.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { useState, type ComponentPropsWithoutRef, type ReactElement, type ReactNode } from "react";
+import { useEffect, useState, type ComponentPropsWithoutRef, type ReactElement, type ReactNode } from "react";
 import type { EnvironmentId } from "@goat/contracts";
+import { parsePullRequestAnchor, pullRequestLinkCommit } from "@goat/shared/pullRequestAnchor";
+import { useOptionalHostClient } from "../../../../host/HostProvider";
 import { PreviewCard, PreviewCardPopup, PreviewCardTrigger } from "../../../components/ui/preview-card";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/utils";
-import { useSharedPullRequestSummary } from "../../state/pullRequests";
+import { normalizePullRequestInput, resolveForgeCwd, useSharedPullRequestSummary } from "../../state/pullRequests";
+import { useForgePort } from "../../goat2/forge/forgePort";
+import { pullRequestLinkSubject, type PullRequestLinkSubject } from "./pullRequestLinkSubject";
 import { resolvePullRequestState } from "./pullRequestPresentation";
 
 type PullRequestLinkElement = ReactElement<ComponentPropsWithoutRef<"a"> | ComponentPropsWithoutRef<"button">>;
@@ -66,6 +69,25 @@ export function PullRequestLinkPreview({
   readonly fallback?: ReactNode;
 } & Record<string, unknown>) {
   const [open, setOpen] = useState(false);
+  const client = useOptionalHostClient();
+  const { port, enabled, version } = useForgePort(client);
+  const normalized = target ? normalizePullRequestInput(target.input) : null;
+  const cwd = normalized ? resolveForgeCwd(normalized, client) : null;
+  const host = normalized?.host, repository = normalized?.repository, number = normalized?.number;
+  const namesSubject = parsePullRequestAnchor(originalUrl)?.kind === "timeline" || pullRequestLinkCommit(originalUrl) !== null;
+  const scopeKey = JSON.stringify([originalUrl, cwd, host, repository, number, version]);
+  const [loaded, setLoaded] = useState<{ key: string; subject: PullRequestLinkSubject | null } | null>(null);
+  // ratchet-allow react-effect-hooks -- load the linked timeline only while its preview is open.
+  useEffect(() => {
+    let cancelled = false;
+    if (open && namesSubject && originalUrl && enabled && cwd && host && repository && number && port.supportsPullRequestTimeline?.() && port.getPullRequestTimeline) {
+      void port.getPullRequestTimeline({ cwd, pullRequest: { host, repository, number } }).then((activity) => {
+        if (!cancelled) setLoaded({ key: scopeKey, subject: pullRequestLinkSubject(originalUrl, activity) });
+      }).catch(() => { if (!cancelled) setLoaded({ key: scopeKey, subject: null }); });
+    }
+    return () => { cancelled = true; };
+  }, [open, namesSubject, originalUrl, enabled, cwd, host, repository, number, port, scopeKey]);
+  const subject = open && loaded !== null && loaded.key === scopeKey ? loaded.subject : null;
   const card = useSharedPullRequestSummary(
     open && target ? target.environmentId : null,
     open && target ? target.input : null,
@@ -74,6 +96,8 @@ export function PullRequestLinkPreview({
   const showCard = card !== null || (open && fallback !== undefined);
   const state = card === null ? null : resolvePullRequestState({ state: card.state, isDraft: card.isDraft ?? false });
   const author = card?.author;
+  const subjectAuthor = subject?.kind === "comment" ? subject.author : subject?.commit.authors?.[0] ?? null;
+  const subjectAuthorLabel = subjectAuthor?.login ?? "ghost";
   const authorLabel =
     author === null
       ? "ghost"
@@ -108,8 +132,12 @@ export function PullRequestLinkPreview({
                     </span>
                   )}
                 </div>
-                <p className="mt-1 text-sm font-medium leading-snug text-foreground text-pretty">{card.title}</p>
-                {author === undefined ? null : (
+                <p className="mt-1 text-sm font-medium leading-snug text-foreground text-pretty">{subject?.kind === "comment" ? subject.excerpt : subject?.kind === "commit" ? subject.commit.messageHeadline : card.title}</p>
+                {subject ? <div className="mt-2 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                  <PullRequestActorAvatar actor={subjectAuthor} />
+                  <span>{subjectAuthorLabel}</span>
+                  <time dateTime={subject.kind === "comment" ? subject.createdAt : subject.commit.committedDate}>{new Date(subject.kind === "comment" ? subject.createdAt : subject.commit.committedDate).toLocaleDateString()}</time>
+                </div> : author === undefined ? null : (
                   <div className="mt-2 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
                     <PullRequestActorAvatar actor={author ?? null} className="size-4" />
                     <span className="min-w-0 truncate">{authorLabel}</span>

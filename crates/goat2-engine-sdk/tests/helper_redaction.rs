@@ -37,27 +37,6 @@ fn temp_helper_script(name: &str, body: &str) -> (PathBuf, PathBuf) {
 
 fn build_spec(bearer: &str, ext_stdio: &str, ext_http_bare: &str, server_pw: &str) -> SessionSpec {
     SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: ThreadId::from("thr-helper-redact"),
-        engine: EngineConfig {
-            interaction_mode: None,
-            provider_instance_id: ProviderInstanceId::from("opencode"),
-            model_selection: ModelSelection {
-                instance_id: ProviderInstanceId::from("opencode"),
-                model: "test-model".into(),
-                options: None,
-            },
-            runtime_mode: RuntimeMode::FullAccess,
-            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
-        },
-        resume: None,
-        mcp: McpEndpoint {
-            url: "http://127.0.0.1:9/mcp".into(),
-            bearer_token: bearer.into(),
-        },
-        host_generation: 1,
-        process_generation: 1,
-        instructions: None,
         instance: Some(ProviderTarget {
             instance_id: ProviderInstanceId::from("opencode"),
             launch: None,
@@ -89,22 +68,36 @@ fn build_spec(bearer: &str, ext_stdio: &str, ext_http_bare: &str, server_pw: &st
                 },
             },
         ],
-        native_subagent_limit: None,
-        skills: Default::default(),
+        ..SessionSpec::new(
+            ThreadId::from("thr-helper-redact"),
+            EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: ProviderInstanceId::from("opencode"),
+                model_selection: ModelSelection {
+                    instance_id: ProviderInstanceId::from("opencode"),
+                    model: "test-model".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::FullAccess,
+                cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            },
+            McpEndpoint {
+                url: "http://127.0.0.1:9/mcp".into(),
+                bearer_token: bearer.into(),
+            },
+        )
     }
 }
 
 fn turn_settings() -> TurnSettings {
-    TurnSettings {
-        interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-        run_id: None,
-        model_selection: ModelSelection {
+    TurnSettings::new(
+        ModelSelection {
             instance_id: ProviderInstanceId::from("opencode"),
             model: "test-model".into(),
             options: None,
         },
-        runtime_mode: RuntimeMode::FullAccess,
-    }
+        RuntimeMode::FullAccess,
+    )
 }
 
 fn prompt_input(text: &str) -> Vec<EngineInput> {

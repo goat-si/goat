@@ -71,6 +71,8 @@ test('Windows scan binds hide settings to each child and respects cfg blocks and
 test('Rust size boundary and test paths', () => {
   assert.equal(analyzeRustSource('crates/a/src/lib.rs', 'x\n'.repeat(1000)).length, 0);
   assert.equal(analyzeRustSource('crates/a/src/lib.rs', 'x\n'.repeat(1001))[0].line, 1001);
+  assert.deepEqual(analyzeRustSource('crates/a/src/lib.rs', 'x\n'.repeat(5000)).map(x => x.ratchet), ['rust-file-lines-over-1000']);
+  assert.deepEqual(analyzeRustSource('crates/a/src/lib.rs', 'x\n'.repeat(5001)).map(x => x.ratchet), ['rust-file-lines-over-1000', 'rust-file-lines-over-5000']);
   assert.equal(analyzeRustSource('crates/a/tests/a.rs', 'todo!();\n'.repeat(1001)).length, 0);
   assert.equal(analyzeRustSource('crates/a/src/tests.rs', 'todo!();\n'.repeat(1001)).length, 0);
 });

@@ -743,31 +743,26 @@ mod tests {
         use goat2_contracts::EngineConfig;
         use goat2_engine_api::{LaunchSpec, McpEndpoint};
         let mut spec = SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: "t".into(),
-            engine: EngineConfig {
-                interaction_mode: None,
-                provider_instance_id: "grok".into(),
-                model_selection: ModelSelection {
-                    instance_id: "grok".into(),
-                    model: "grok-build".into(),
-                    options: None,
-                },
-                runtime_mode: RuntimeMode::AutoAcceptEdits,
-                cwd: "/tmp".into(),
-            },
-            resume: None,
-            mcp: McpEndpoint {
-                url: String::new(),
-                bearer_token: String::new(),
-            },
             host_generation: 0,
             process_generation: 0,
-            instructions: None,
-            instance: None,
-            external_mcp_servers: Vec::new(),
-            native_subagent_limit: None,
-            skills: Default::default(),
+            ..SessionSpec::new(
+                "t".into(),
+                EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: "grok".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "grok".into(),
+                        model: "grok-build".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::AutoAcceptEdits,
+                    cwd: "/tmp".into(),
+                },
+                McpEndpoint {
+                    url: String::new(),
+                    bearer_token: String::new(),
+                },
+            )
         };
         let g = Grok {
             binary_path: Some("/opt/grok".into()),
@@ -842,31 +837,26 @@ mod tests {
         };
 
         let spec = SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: "thr-grok-slot".into(),
-            engine: EngineConfig {
-                interaction_mode: None,
-                provider_instance_id: "grok".into(),
-                model_selection: ModelSelection {
-                    instance_id: "grok".into(),
-                    model: "grok-build".into(),
-                    options: None,
-                },
-                runtime_mode: RuntimeMode::FullAccess,
-                cwd: "/tmp".into(),
-            },
-            resume: None,
-            mcp: McpEndpoint {
-                url: String::new(),
-                bearer_token: String::new(),
-            },
             host_generation: 0,
             process_generation: 0,
-            instructions: None,
-            instance: None,
-            external_mcp_servers: Vec::new(),
-            native_subagent_limit: None,
-            skills: Default::default(),
+            ..SessionSpec::new(
+                "thr-grok-slot".into(),
+                EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: "grok".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "grok".into(),
+                        model: "grok-build".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::FullAccess,
+                    cwd: "/tmp".into(),
+                },
+                McpEndpoint {
+                    url: String::new(),
+                    bearer_token: String::new(),
+                },
+            )
         };
 
         // Start session on Slot A (Unified).
@@ -926,31 +916,26 @@ mod tests {
             ..Default::default()
         };
         let spec = SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: "thr-symlink".into(),
-            engine: EngineConfig {
-                interaction_mode: None,
-                provider_instance_id: "grok".into(),
-                model_selection: ModelSelection {
-                    instance_id: "grok".into(),
-                    model: "grok-build".into(),
-                    options: None,
-                },
-                runtime_mode: RuntimeMode::FullAccess,
-                cwd: "/tmp".into(),
-            },
-            resume: None,
-            mcp: McpEndpoint {
-                url: String::new(),
-                bearer_token: String::new(),
-            },
             host_generation: 0,
             process_generation: 0,
-            instructions: None,
-            instance: None,
-            external_mcp_servers: Vec::new(),
-            native_subagent_limit: None,
-            skills: Default::default(),
+            ..SessionSpec::new(
+                "thr-symlink".into(),
+                EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: "grok".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "grok".into(),
+                        model: "grok-build".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::FullAccess,
+                    cwd: "/tmp".into(),
+                },
+                McpEndpoint {
+                    url: String::new(),
+                    bearer_token: String::new(),
+                },
+            )
         };
 
         assert!(
@@ -992,28 +977,8 @@ mod tests {
             ..Default::default()
         };
         let spec = SessionSpec {
-            provider_catalog_epoch: 0,
-            thread_id: "thr-private".into(),
-            engine: EngineConfig {
-                interaction_mode: None,
-                provider_instance_id: "grok-private".into(),
-                model_selection: ModelSelection {
-                    instance_id: "grok-private".into(),
-                    model: "grok-build".into(),
-                    options: None,
-                },
-                runtime_mode: RuntimeMode::FullAccess,
-                cwd: "/tmp".into(),
-            },
-            resume: None,
-            mcp: McpEndpoint {
-                url: "http://127.0.0.1:4242/mcp".into(),
-                bearer_token: "tok".into(),
-            },
             host_generation: 0,
             process_generation: 0,
-            instructions: None,
-            instance: None,
             external_mcp_servers: vec![ResolvedExternalMcpServer {
                 name: "vendor".into(),
                 provider_name: "vendor".into(),
@@ -1022,8 +987,24 @@ mod tests {
                     headers: Default::default(),
                 },
             }],
-            native_subagent_limit: None,
-            skills: Default::default(),
+            ..SessionSpec::new(
+                "thr-private".into(),
+                EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: "grok-private".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "grok-private".into(),
+                        model: "grok-build".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::FullAccess,
+                    cwd: "/tmp".into(),
+                },
+                McpEndpoint {
+                    url: "http://127.0.0.1:4242/mcp".into(),
+                    bearer_token: "tok".into(),
+                },
+            )
         };
 
         let mut cmd = flavor.launch(&spec).unwrap();
