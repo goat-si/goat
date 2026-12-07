@@ -1220,16 +1220,16 @@ pub fn start_detached_server_update(
     Ok(UpdaterWatch { done })
 }
 
-/// Sleeps until the wall clock reaches `unix_ms`.
+/// Sleeps until the wall clock is past `unix_ms` (`update.rs` still restarts at that exact ms).
 fn wait_until_unix_ms(unix_ms: u64) {
     loop {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        if now >= unix_ms {
+        if now > unix_ms {
             return;
         }
-        std::thread::sleep(Duration::from_millis((unix_ms - now).min(60_000)));
+        std::thread::sleep(Duration::from_millis((unix_ms - now + 1).min(60_000)));
     }
 }
 
