@@ -814,6 +814,7 @@
   "settings.machines.lan.failed": "Não foi possível abrir conexões nesta rede: {message}",
   "settings.machines.lan.saveFailed": "Não foi possível alterar esta configuração: {message}",
   "settings.machines.letConnectLine": "Permita que celulares e computadores da sua rede ou malha privada façam o pareamento com esta máquina.",
+  "settings.machines.notAvailableYet": "Ainda não disponível",
   "settings.machines.reachableFrom": "Acessível a partir de",
   "settings.machines.sameNetwork": "Mesma rede",
   "settings.machines.yourTailnet": "Malha privada",

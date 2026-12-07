@@ -814,6 +814,7 @@
   "settings.machines.lan.failed": "이 네트워크의 연결을 열지 못했어요: {message}",
   "settings.machines.lan.saveFailed": "설정을 바꾸지 못했어요: {message}",
   "settings.machines.letConnectLine": "같은 네트워크나 개인 메시에 있는 휴대폰과 컴퓨터가 이 기기에 연결할 수 있어요.",
+  "settings.machines.notAvailableYet": "아직 사용할 수 없어요",
   "settings.machines.reachableFrom": "연결 경로",
   "settings.machines.sameNetwork": "같은 네트워크",
   "settings.machines.yourTailnet": "개인 메시",

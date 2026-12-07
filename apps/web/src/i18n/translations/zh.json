@@ -814,6 +814,7 @@
   "settings.machines.lan.failed": "无法开启此网络上的连接：{message}",
   "settings.machines.lan.saveFailed": "无法更改此设置：{message}",
   "settings.machines.letConnectLine": "允许你网络或私有网格中的手机和电脑与这台设备配对。",
+  "settings.machines.notAvailableYet": "暂不可用",
   "settings.machines.reachableFrom": "可从以下位置访问",
   "settings.machines.sameNetwork": "同一网络",
   "settings.machines.yourTailnet": "私有网格",

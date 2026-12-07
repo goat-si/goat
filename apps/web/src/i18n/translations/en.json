@@ -814,6 +814,7 @@
   "settings.machines.lan.failed": "Couldn't open connections on this network: {message}",
   "settings.machines.lan.saveFailed": "Couldn't change this setting: {message}",
   "settings.machines.letConnectLine": "Allow phones and computers on your network or private mesh to pair with this machine.",
+  "settings.machines.notAvailableYet": "Not available yet",
   "settings.machines.reachableFrom": "Reachable from",
   "settings.machines.sameNetwork": "Same network",
   "settings.machines.yourTailnet": "Private mesh",
