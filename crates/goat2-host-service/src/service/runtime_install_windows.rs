@@ -217,7 +217,7 @@ fn extension_of(path: &Path) -> String {
 #[must_use]
 pub fn path_hits(program: &str, path: &OsStr, extensions: &[String]) -> Vec<PathBuf> {
     let mut hits = Vec::new();
-    for dir in std::env::split_paths(path) {
+    for dir in goat2_engine_api::path_env::split_paths(path) {
         if !dir.is_absolute() {
             continue;
         }
@@ -463,7 +463,7 @@ async fn npm_facts(prefix: &Path, path: &OsStr, extensions: &[String]) -> NpmFac
 /// `path` with `first` in front (npm runs node for package scripts, so its node comes first).
 fn with_first(first: Option<&Path>, path: &OsStr) -> OsString {
     let mut dirs: Vec<PathBuf> = first.map(Path::to_path_buf).into_iter().collect();
-    dirs.extend(std::env::split_paths(path));
+    dirs.extend(goat2_engine_api::path_env::split_paths(path));
     std::env::join_paths(dirs).unwrap_or_else(|_| path.to_os_string())
 }
 

@@ -34,6 +34,12 @@ export interface UsageHeaderProps {
   readonly onClearProviderFilters: () => void;
   readonly refreshing: boolean;
   readonly onRefresh: () => void;
+  /** Hide view toggle and provider dropdown when UsageSidebar already hosts them. */
+  readonly hideNavigationControls?: boolean;
+  /** Optional subtitle override (e.g. multi-machine account summary). */
+  readonly fleetSummary?: string | null;
+  /** Optional active machine scope label shown beside the heading. */
+  readonly scopeLabel?: string | null;
 }
 
 export function UsageHeader({
@@ -52,6 +58,9 @@ export function UsageHeader({
   onClearProviderFilters,
   refreshing,
   onRefresh,
+  hideNavigationControls = false,
+  fleetSummary = null,
+  scopeLabel = null,
 }: UsageHeaderProps) {
   const t = useWebT();
   const providerSummary = loading
@@ -80,74 +89,92 @@ export function UsageHeader({
   return (
     <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border/70 px-5 py-3.5 sm:px-6">
       <div className="min-w-0 space-y-0.5">
-        <h1 className="text-base font-semibold tracking-tight text-foreground">{t("nav.usage")}</h1>
+        <div className="flex items-center gap-2">
+          <h1 className="text-base font-semibold tracking-tight text-foreground">{t("nav.usage")}</h1>
+          {scopeLabel ? (
+            <>
+              <span aria-hidden className="text-muted-foreground/60">·</span>
+              <span className="truncate text-sm font-medium text-muted-foreground">{scopeLabel}</span>
+            </>
+          ) : null}
+        </div>
         <p className="truncate text-xs text-muted-foreground tabular-nums">
-          {providerSummary}
-          {" · "}
-          {tokenSummary}
+          {fleetSummary ? (
+            fleetSummary
+          ) : (
+            <>
+              {providerSummary}
+              {" · "}
+              {tokenSummary}
+            </>
+          )}
         </p>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <ToggleGroup
-          aria-label={t("usage.header.view")}
-          variant="segmented"
-          value={[tab]}
-          onValueChange={(next) => {
-            const picked = next[0];
-            if (picked === "remaining" || picked === "tokens") {
-              onTabChange(picked);
-            }
-          }}
-        >
-          <Toggle value="remaining">{t("usage.header.remaining")}</Toggle>
-          <Toggle value="tokens">{t("usage.header.tokensCost")}</Toggle>
-        </ToggleGroup>
-
-        {presentProviders.length >= 2 || hasActiveFilter ? (
-          <Menu>
-            <MenuTrigger
-              render={
-                <Button
-                  size="sm"
-                  variant="outline"
-                  data-usage-provider-filter=""
-                  aria-label={t("usage.header.filterProviders")}
-                  className="text-xs font-normal"
-                />
-              }
+        {!hideNavigationControls ? (
+          <>
+            <ToggleGroup
+              aria-label={t("usage.header.view")}
+              variant="segmented"
+              value={[tab]}
+              onValueChange={(next) => {
+                const picked = next[0];
+                if (picked === "remaining" || picked === "tokens") {
+                  onTabChange(picked);
+                }
+              }}
             >
-              <span>{filterLabel}</span>
-              <ChevronDownIcon className="size-3.5 opacity-70" aria-hidden />
-            </MenuTrigger>
-            <MenuPopup align="end">
-              {presentProviders.map((kind) => {
-                const meta = PROVIDER_PRESENTATION[kind];
-                return (
-                  <MenuCheckboxItem
-                    key={kind}
-                    checked={!hiddenProviders.has(kind)}
-                    onCheckedChange={() => onToggleProvider(kind)}
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      <span
-                        aria-hidden
-                        className="size-2 shrink-0 rounded-full"
-                        style={{ backgroundColor: meta.color }}
-                      />
-                      <span>{meta.label}</span>
-                    </span>
-                  </MenuCheckboxItem>
-                );
-              })}
-              {hasActiveFilter ? (
-                <>
-                  <MenuSeparator />
-                  <MenuItem onClick={onClearProviderFilters}>{t("usage.header.showProviders")}</MenuItem>
-                </>
-              ) : null}
-            </MenuPopup>
-          </Menu>
+              <Toggle value="remaining">{t("usage.header.remaining")}</Toggle>
+              <Toggle value="tokens">{t("usage.header.tokensCost")}</Toggle>
+            </ToggleGroup>
+
+            {presentProviders.length >= 2 || hasActiveFilter ? (
+              <Menu>
+                <MenuTrigger
+                  render={
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      data-usage-provider-filter=""
+                      aria-label={t("usage.header.filterProviders")}
+                      className="text-xs font-normal"
+                    />
+                  }
+                >
+                  <span>{filterLabel}</span>
+                  <ChevronDownIcon className="size-3.5 opacity-70" aria-hidden />
+                </MenuTrigger>
+                <MenuPopup align="end">
+                  {presentProviders.map((kind) => {
+                    const meta = PROVIDER_PRESENTATION[kind];
+                    return (
+                      <MenuCheckboxItem
+                        key={kind}
+                        checked={!hiddenProviders.has(kind)}
+                        onCheckedChange={() => onToggleProvider(kind)}
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <span
+                            aria-hidden
+                            className="size-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: meta.color }}
+                          />
+                          <span>{meta.label}</span>
+                        </span>
+                      </MenuCheckboxItem>
+                    );
+                  })}
+                  {hasActiveFilter ? (
+                    <>
+                      <MenuSeparator />
+                      <MenuItem onClick={onClearProviderFilters}>{t("usage.header.showProviders")}</MenuItem>
+                    </>
+                  ) : null}
+                </MenuPopup>
+              </Menu>
+            ) : null}
+          </>
         ) : null}
 
         <Button

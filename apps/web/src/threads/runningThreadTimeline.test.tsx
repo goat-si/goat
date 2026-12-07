@@ -202,8 +202,8 @@ function openThread(cards: ReadonlyArray<ThreadCard>, lines: ReadonlyArray<LogLi
 const workingRow = () => [...host.querySelectorAll("span")].find((s) => /^Working( for|\.\.\.)/.test(s.textContent ?? "")) ?? null;
 /** The live "Thinking" row (brain icon + Thinking) or an in-progress reasoning row. */
 const thinkingRow = () => [...host.querySelectorAll("span, div")].find((el) => el.children.length === 0 && el.textContent?.trim() === "Thinking") ?? null;
-/** The composer's Stop for the running turn (Paper ComposerStop). */
-const stopButton = () => host.querySelector<HTMLElement>('div[role="button"][aria-label="Stop"]');
+/** The composer's Stop for the running turn (ComposerPrimaryActionButton). */
+const stopButton = () => host.querySelector<HTMLElement>('[data-composer-primary-action][aria-label="Stop"]');
 /** The background-work banner's Stop (not the composer's). */
 const bannerStop = () => [...host.querySelectorAll("button")].find((b) => b.textContent === "Stop") ?? null;
 
@@ -408,7 +408,7 @@ describe("a finished turn leaves no live row on an idle thread (owner report 202
     const { transport, client } = openThreadFrames([runningCard, refCard], TWO_TURNS.slice(0, 9), 6);
 
     const sendButton = () => host.querySelector<HTMLButtonElement>("[data-send]");
-    const stoppingButton = () => host.querySelector<HTMLElement>('div[role="button"][aria-label="Stopping…"]');
+    const stoppingButton = () => host.querySelector<HTMLElement>('[data-composer-primary-action][aria-label="Stopping…"]');
 
     // 1. Running + empty draft -> Stop ONLY (never both Send and Stop)
     expect(stopButton()).not.toBeNull();

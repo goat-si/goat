@@ -106,6 +106,7 @@ import {
 } from "./shell/externalLauncher.ts";
 import { executeFileDrag, FALLBACK_DRAG_ICON_DATA_URL } from "./shell/fileDrag.ts";
 import {
+  attachDevToolsCloseShortcut,
   configureApplicationMenu,
   type MainWindowContentsCommand,
   type MainWindowZoomDirection,
@@ -881,6 +882,7 @@ function createWindow(): BrowserWindow {
     },
   });
   appWindows.add(win);
+  attachDevToolsCloseShortcut(win.webContents, process.platform);
   backgroundThrottling.attachWindow(win, { observeClose: false });
   const contentsId = win.webContents.id;
   win.once("closed", () => {

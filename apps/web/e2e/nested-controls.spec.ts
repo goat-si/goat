@@ -34,7 +34,7 @@ test("right panel tabs: the tab list exposes only tabs, Delete closes a tab, the
       .map((el) => el.getAttribute("role") ?? el.tagName.toLowerCase()));
   expect(roles.length).toBeGreaterThan(0);
   expect([...new Set(roles)]).toEqual(["tab"]);
-  await expect(files).toHaveAttribute("aria-keyshortcuts", "Delete");
+  await expect(files).toHaveAttribute("aria-keyshortcuts", "Delete Backspace");
   // A second surface through the tab strip's add button.
   await page.getByRole("button", { name: "Add panel surface" }).click();
   await page.getByRole("menuitem", { name: /^Diff/i }).or(page.getByRole("button", { name: /^Diff D$/i })).first().click();

@@ -1,3 +1,4 @@
+import { RefreshCwIcon } from "../../components/solar";
 import { HostErrorText } from "../../../i18n/HostErrorText";
 import { useWebT, webT } from "../../../i18n/index.ts";
 import {
@@ -158,7 +159,7 @@ function Goat2ThreadWorkspaceBanner({
       {/* A real basis: in a narrow column the actions wrap below instead of squeezing the explanation to a few
           characters per line. */}
       <div className="min-w-0 shrink grow basis-64">
-        <div>{title}</div>
+        <div className="flex items-start gap-2"><RefreshCwIcon aria-hidden="true" className="size-4 shrink-0" />{title}</div>
         <div>{body}</div>
         {error && (
           <div role="alert">
@@ -199,7 +200,7 @@ function WorkspaceRestoreBannerInner({ threadId, worktreePath, runKey }: { threa
   if (!status || !threadWorkspaceNeedsAttention(status)) return null;
   return (
     <V1Boundary data-status-banner="workspace">
-      <ComposerBanner.Root density="comfortable" placement="floating" variant={status.state === "present" ? "info" : "warning"}>
+      <ComposerBanner.Root density="comfortable" placement="floating" variant="info">
         <Goat2ThreadWorkspaceBanner key={threadId} threadRef={threadRef} status={status} refresh={query.refresh} />
       </ComposerBanner.Root>
     </V1Boundary>

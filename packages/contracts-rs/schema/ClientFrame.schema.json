@@ -2220,20 +2220,29 @@
       "type": "string"
     },
     "PullRequestAction": {
-      "enum": [
-        "merge",
-        "ready",
-        "draft",
-        "close",
-        "reopen",
-        "delete-branch",
-        "update-branch",
-        "enable-auto-merge",
-        "disable-auto-merge",
-        "revert",
-        "approve-workflows"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "merge",
+            "ready",
+            "draft",
+            "close",
+            "reopen",
+            "delete-branch",
+            "update-branch",
+            "enable-auto-merge",
+            "disable-auto-merge",
+            "revert",
+            "approve-workflows"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "rerun-failed-checks",
+          "description": "Re-run the failed jobs of the failed check runs on the pull request's head (GitHub Actions).",
+          "type": "string"
+        }
+      ]
     },
     "PullRequestActionWireInput": {
       "additionalProperties": false,
@@ -13104,6 +13113,43 @@
     },
     {
       "additionalProperties": false,
+      "description": "Keep connections on this network open while an Add a machine dialog is open (docs/design/pen-lan-off.md rule 4\nB), so a new machine can join with a code: the dialog takes lease `leaseId` when it opens and renews it every\nminute, and ends it with `release` when it closes; a lease not renewed ends after 10 minutes. Refused on Windows\n(relay only) and on a host without `host_status.lanConnections`. The answer carries `lanConnections`. Never\nreplayed. Local UI socket only.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "leaseId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "type": "string"
+        },
+        "release": {
+          "type": "boolean"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "lan_lease",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "leaseId",
+        "release"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Accept or decline a machine waiting in `host_status.codeJoins` (the Home's dock, J4). Accepting admits it\nonce its own person confirmed the code too. Local UI socket only.",
       "properties": {
         "accept": {
@@ -13963,6 +14009,51 @@
         "clientRequestId",
         "cwd",
         "pullRequest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "checkUrl": {
+          "type": "string"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_check_log",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest",
+        "checkUrl"
       ],
       "type": "object"
     },

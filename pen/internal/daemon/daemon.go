@@ -211,6 +211,9 @@ type Daemon struct {
 	mdns   *mdnsState
 	// relayReachedUp is set when any relay uplink reaches "up" during this run (lanadvice.go).
 	relayReachedUp atomic.Bool
+	// relayLastUp is when a relay uplink was last usable: reached or left "up" (Unix nanoseconds, 0 for never or since a
+	// deletion hold or deletion start).
+	relayLastUp atomic.Int64
 	// lanAdvice is this run's migration advice ("off" or "lan"; "" while undecided), under mu (lanadvice.go).
 	lanAdvice string
 
@@ -766,12 +769,18 @@ func (d *Daemon) reconcileAccountUplinks(entChanged bool) {
 func (d *Daemon) setUplinkState(sl *uplinkSlot, state string) {
 	d.relaysMu.Lock()
 	defer d.relaysMu.Unlock()
+	wasUp := sl.get() == "up"
 	sl.set(state)
-	if state == "up" && d.slotConfigured(sl) && !d.deletionHolds() {
+	usable := d.slotConfigured(sl) && !d.deletionHolds()
+	if state == "up" && usable {
 		// Latched at the transition, so a relay that comes up and drops between two looks still counts (lanadvice.go).
 		// A slot no longer configured (a late callback) never counts, nor does an up while a deletion hold is on;
 		// relaysMu orders this with slot changes, holds and the advice.
 		d.relayReachedUp.Store(true)
+		d.relayLastUp.Store(time.Now().UnixNano())
+	} else if wasUp && usable {
+		// Leaving up is the last moment the relay was usable: the advice window counts from here (slice 2b review r1).
+		d.relayLastUp.Store(time.Now().UnixNano())
 	}
 	d.publishRelaysLocked()
 }

@@ -10,6 +10,7 @@
 pub mod brain_deadline;
 pub mod fs_gate;
 pub mod node_inspector;
+pub mod path_env;
 pub mod process;
 pub mod spawn_guard;
 pub mod time;

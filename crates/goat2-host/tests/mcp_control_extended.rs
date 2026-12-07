@@ -620,7 +620,7 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     )
     .await;
     assert_eq!(all["status"], "ok", "{all}");
-    // 33 + proxy routing (3) + lanConnections (1) + DF-411 cuaStrictInputGuards (1) = 38 total (18 agent-writable, 20 person-only).
+    // 33 + proxy routing (3) + lanConnections (#4155) + DF-411 cuaStrictInputGuards (1) = 38 total (18 agent-writable, 20 person-only).
     assert_eq!(all["value"]["total"], 38);
     assert_eq!(all["value"]["agentWritableCount"], 18);
     assert_eq!(all["value"]["personOnlyCount"], 20);

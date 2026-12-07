@@ -1415,8 +1415,32 @@ export declare const V1BotMarkdown: ComponentType<{
   readonly threadId?: string | null | undefined;
   readonly cwd?: string | null | undefined;
 }>;
-/** The inbox list; an item opens its thread (where the dock answers it, structure/70). */
-export declare const V1InboxScreen: ComponentType<{ readonly onOpenThread: (threadId: string) => void }>;
+/** Master-detail inbox screen (standalone split: sidebar + interactive detail well). */
+export type V1InboxFilter = "all" | "decisions" | "approvals" | "questions";
+export declare const V1InboxScreen: ComponentType<{
+  readonly onOpenThread: (threadId: string) => void;
+  readonly onOpenComputerUseSettings?: () => void;
+}>;
+export declare const V1InboxSidebar: ComponentType<{
+  readonly selectedKey: string | null;
+  readonly onSelectKey: (key: string) => void;
+  readonly query: string;
+  readonly onQueryChange: (query: string) => void;
+  readonly filter: V1InboxFilter;
+  readonly onFilterChange: (filter: V1InboxFilter) => void;
+  readonly skipOrder?: ReadonlyArray<string>;
+}>;
+export declare const V1InboxDetail: ComponentType<{
+  readonly selectedKey: string | null;
+  readonly onSelectKey: (key: string | null) => void;
+  readonly query: string;
+  readonly filter: V1InboxFilter;
+  readonly onClearFilters?: () => void;
+  readonly skipOrder?: ReadonlyArray<string>;
+  readonly onSkipItem?: (id: string, activeIds?: ReadonlyArray<string>) => void;
+  readonly onOpenThread: (threadId: string) => void;
+  readonly onOpenComputerUseSettings?: () => void;
+}>;
 export declare function useV1InboxSummary(): { readonly count: number; readonly total: number };
 /** What the inbox reads from the host (seam goat2/inbox/source.ts); the workspace's InboxBridge publishes it. */
 export declare function setGoat2InboxSource(source: {
@@ -1441,6 +1465,7 @@ export declare function setGoat2InboxSource(source: {
 export type V1InboxResolve = { readonly threadId: string; readonly requestId: string } & (
   | { readonly outcome: string }
   | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]> }
+  | { readonly outcome: "answered"; readonly text: string }
   | { readonly outcome: "decided"; readonly optionId: string }
 );
 /** Installs how the inbox's answers reach the host (resolve_request); returns the uninstall. */
@@ -1618,6 +1643,10 @@ export declare const V1FleetScreen: ComponentType<{
   readonly onSelectMachine: (machineId: string | null) => void;
   /** A machine row's "Settings…": Settings › Machines on that machine. */
   readonly onOpenSettings: (machineId: string) => void;
+  /** Opens a live session thread from the selected machine's sessions panel. */
+  readonly onOpenThread?: ((threadKey: string) => void) | undefined;
+  /** Live thread cards from the host store. */
+  readonly cards?: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>> | undefined;
   readonly onNewThread?: ((machineId: string) => void) | undefined;
   /** Optional host cordon toggle callback. */
   readonly onCordonMachine?: ((machineId: string, cordoned: boolean) => void | Promise<void>) | undefined;
@@ -1663,7 +1692,7 @@ export declare const V1UsageScreen: ComponentType<{
   readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
   readonly onRefreshProviders: () => Promise<void>;
   readonly onOpenThread: (threadId: string) => void;
-  readonly onOpenProviderSettings?: (instanceId?: string) => void;
+  readonly onOpenProviderSettings?: (instanceId?: string, machineId?: string) => void;
   readonly usageLedger?: import("@goat2/usage-model").UsageLedgerSnapshot | null;
   readonly usageLedgerUnavailable?: boolean;
   readonly onRefreshUsage?: () => Promise<void>;
@@ -1675,6 +1704,28 @@ export declare const V1PullRequestsScreen: ComponentType<{
     Pick<import("@goat2/contracts-rs").Project, "id" | "title" | "workspaceRoot" | "archivedAt" | "deletedAt">
   >;
   readonly projectsUnavailable: string | null;
+  readonly externalFilters?: {
+    readonly query?: string | undefined;
+    readonly projectId?: string | undefined;
+    readonly state?: import("@goat2/contracts-rs").PullRequestListState | undefined;
+    readonly involvement?: import("@goat2/contracts-rs").PullRequestInvolvement | undefined;
+    readonly draft?: "all" | "only" | "hide" | undefined;
+    readonly review?: "all" | "approved" | "changes-requested" | "review-required" | "none" | undefined;
+    readonly checks?: "all" | "passing" | "failing" | "pending" | undefined;
+  } | undefined;
+  readonly externalFiltersVersion?: number | undefined;
+  readonly externalSubmitVersion?: number | undefined;
+  readonly onFiltersChange?: ((filters: {
+    readonly state: import("@goat2/contracts-rs").PullRequestListState;
+    readonly involvement: import("@goat2/contracts-rs").PullRequestInvolvement;
+    readonly query: string;
+    readonly projectId: string;
+    readonly draft: "all" | "only" | "hide";
+    readonly review: "all" | "approved" | "changes-requested" | "review-required" | "none";
+    readonly checks: "all" | "passing" | "failing" | "pending";
+  }) => void) | undefined;
+  readonly hideToolbarSearch?: boolean | undefined;
+  readonly externalSearchInputRef?: import("react").RefObject<HTMLInputElement | null> | undefined;
 }>;
 /** Settings › Storage (Neon W8): v1 storage sections + mounted P5-U2 disk usage, worktree rules, and cleanup preview. */
 export declare const StorageSettingsScreen: ComponentType<{

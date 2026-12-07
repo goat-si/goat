@@ -927,6 +927,7 @@ func (d *Daemon) setDeletionHold(on bool) error {
 		d.deletionHold.Store(true)
 		// A relay seen up before the hold no longer counts for the advice (lanadvice.go); relaysMu is held.
 		d.relayReachedUp.Store(false)
+		d.relayLastUp.Store(0)
 		return nil
 	}
 	d.deletionHold.Store(false)
@@ -934,6 +935,20 @@ func (d *Daemon) setDeletionHold(on bool) error {
 		return fmt.Errorf("remove the relay hold: %w", err)
 	}
 	return nil
+}
+
+// beginAccountDeletion marks a deletion as running, or reports one already is. It takes relaysMu so the start lands
+// wholly before or after a lanAdvice decision and its publication (slice 2a review r2), and clears the relay latch:
+// a deletion keeps the uplinks down, so a relay seen up before it no longer counts.
+func (d *Daemon) beginAccountDeletion() bool {
+	d.relaysMu.Lock()
+	defer d.relaysMu.Unlock()
+	if !d.accountDeleting.CompareAndSwap(false, true) {
+		return false
+	}
+	d.relayReachedUp.Store(false)
+	d.relayLastUp.Store(0)
+	return true
 }
 
 // liftDeletionHold lifts the hold on a sign-in on this node: SetLocalAccountState, SetEntitlementToken (non-empty) and
@@ -1682,7 +1697,7 @@ func (d *Daemon) DeleteAccountCascade(ctx context.Context, opts DeleteAccountOpt
 		}, nil
 	}
 
-	if !d.accountDeleting.CompareAndSwap(false, true) {
+	if !d.beginAccountDeletion() {
 		return DeleteAccountResult{
 			Error: login.ErrAccountDeleting.Error(),
 		}, login.ErrAccountDeleting

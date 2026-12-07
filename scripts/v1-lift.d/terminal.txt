@@ -48,7 +48,7 @@ apps/web/src/lib/terminalCloseShortcut.ts
 apps/web/src/lib/terminalCloseShortcut.test.ts
 apps/web/src/lib/revealThreadTerminal.ts
 packages/client-runtime/src/state/terminalSession.test.ts
-apps/web/src/components/ui/panel-tab-close-button.tsx
+adapted:apps/web/src/components/ui/panel-tab-close-button.tsx 0a93fce2db035130552789309d665f5f57c81e0c169a9acaa88481f86a967cf4  # GOAT 2: 24px terminal row close target
 apps/web/src/lib/previewFocus.ts
 apps/web/src/panelAnimations.ts
 apps/web/src/contextMenuFallback.ts

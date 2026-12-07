@@ -448,6 +448,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn lan_connections_status(&self) -> Option<goat2_contracts::LanConnectionsStatus> {
         None
     }
+    /// Wakes when connections on this network change (a lease, Pen's listener report or advice), so host_status
+    /// follows them. None where [Self::lan_connections_status] is None.
+    fn watch_lan_connections(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
+    }
     /// Remote cards (R-D): what a `subscribe_cards` with `includeRemote` gets besides the local
     /// cards. None = this host holds no remote cards (that subscription then gets local cards only).
     fn remote_cards(&self) -> Option<Arc<goat2_mesh::remote::RemoteCards>> {

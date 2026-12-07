@@ -9,7 +9,8 @@ import type { UiState, UiStore } from "../ui-state/uiState.ts";
 import { useFleetFeed } from "./useFleetFeed.ts";
 import { useFleetControlSync } from "./fleetControlClient.ts";
 import { IdentityAlertList, SECURITY_RED, commandMessage, identityAlerts, useMachineActions } from "./machineActions.tsx";
-import { useClient, useMachineInterest, useMachineOpenState } from "../host/HostProvider.tsx";
+import { useClient, useHostSelector, useMachineInterest, useMachineOpenState } from "../host/HostProvider.tsx";
+import { botRows } from "../host/store.ts";
 import { useMemo, useState } from "react";
 
 import { SETTINGS_ACCOUNT_PATH } from "../settings/AccountSettingsPage.tsx";
@@ -30,6 +31,7 @@ export interface FleetWorkspaceContentProps {
   readonly onOpenDevices: () => void;
   readonly onOpenMachineSettings: (machineId?: string, subpage?: MachinesSubpage) => void;
   readonly onNewThreadMachine: (machine: MachineRef) => void;
+  readonly onOpenThread?: ((threadKey: string) => void) | undefined;
   readonly showDevicesTab?: boolean;
   readonly dataSettingsPage?: string;
 }
@@ -42,10 +44,12 @@ export function FleetWorkspaceContent({
   onOpenDevices,
   onOpenMachineSettings,
   onNewThreadMachine,
+  onOpenThread,
   showDevicesTab = false,
   dataSettingsPage,
 }: FleetWorkspaceContentProps) {
   const client = useClient();
+  const cards = useHostSelector((s) => s.state.cards, Object.is);
   const feed = useFleetFeed();
   const fleetControl = useFleetControlSync(feed.snapshot, feed.live);
   const [selected, setSelected] = useState<string | null>(null);
@@ -197,6 +201,8 @@ export function FleetWorkspaceContent({
         selectedMachineId={selected}
         onSelectMachine={setSelected}
         onOpenSettings={(machineId) => onOpenMachineSettings(machineId)}
+        onOpenThread={onOpenThread}
+        cards={cards}
         onNewThread={(machineId) => {
           const machine = machines.slice(1).find((m) => m.status.machine.nodeId === machineId)?.status.machine;
           if (machine) onNewThreadMachine(machine);
@@ -237,6 +243,7 @@ export function FleetMode(props: {
   } | null;
 }) {
   const { ui, setUi, onDismissOverlay, returnBanner = null } = props;
+  const client = useClient();
   const webT = useWebT();
   const [detailsState, setDetailsState] = useState<{ readonly open: boolean; readonly machineId: string | null; readonly subpage?: MachinesSubpage }>({
     open: false,
@@ -305,6 +312,14 @@ export function FleetMode(props: {
         onDismissOverlay?.();
       }}
       onOpenMachineSettings={openMachineDetails}
+      onOpenThread={(threadId) => {
+        const state = client.getSnapshot().state;
+        const bot = botRows(state).find((r) => r.threadId === threadId);
+        const card = state.cards[threadId];
+        const botId = bot?.botId ?? (card?.kind === "bot" ? card.botId : null);
+        setUi(botId ? { mode: "bots", botId, panelThreadId: null } : { mode: "threads", threadId });
+        onDismissOverlay?.();
+      }}
       onNewThreadMachine={(machine) => {
         targetNewThreadMachine(machine);
         setUi({ mode: "threads", threadId: null });

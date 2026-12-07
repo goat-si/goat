@@ -52,8 +52,7 @@ export function shouldToggleThreadTerminalOnKeyDown(
     options.hasWorkspaceFolder === false ||
     event.defaultPrevented ||
     event.repeat ||
-    event.isComposing ||
-    event.keyCode === 229
+    (!event.metaKey && !event.ctrlKey && (event.isComposing || event.keyCode === 229))
   ) {
     return false;
   }

@@ -3,6 +3,39 @@ import assert from 'node:assert/strict';
 import { analyzeRustSource, analyzePlaceholderSource } from './ratchets.ts';
 import { SPAWN_GUARD_ALLOWLIST } from './spawn-guard-allowlist.ts';
 import { windowsSpawnFindings } from './ratchet-windows-spawns.ts';
+import { windowsReadonlySyncFindings, windowsSplitPathsFindings } from './ratchet-windows-sync.ts';
+
+test('Windows split_paths ratchet sends PATH splits through path_env', () => {
+  const check = (file: string, source: string) => windowsSplitPathsFindings(file, source).map(x => x.line);
+  assert.deepEqual(check('crates/a/src/lib.rs', 'fn a(p: &OsStr) { for d in std::env::split_paths(p) {} }\nfn b(p: &OsStr) { goat2_engine_api::path_env::split_paths(p); }\n#[cfg(unix)]\nfn c(p: &OsStr) { std::env::split_paths(p); }\n// std::env::split_paths in a comment\nfn d(p: Option<&str>) { p.map(std::env::split_paths); }'), [1, 6]);
+  assert.deepEqual(check('crates/goat2-engine-api/src/path_env.rs', 'fn s(p: &OsStr) { std::env::split_paths(p); }'), []);
+  assert.deepEqual(check('crates/a/src/lib.rs', 'use std::env;\nfn a(p: &OsStr) { env::split_paths(p); }\nuse std::env::{self, split_paths};\nfn b(p: &OsStr) { crate::path_env::split_paths(p); goat2_engine_api::path_env::split_paths(p); }'), [2, 3]);
+  assert.deepEqual(check('crates/a/tests/it.rs', 'fn s(p: &OsStr) { std::env::split_paths(p); }'), []);
+});
+
+test('Windows read-only sync ratchet flags folder syncs outside Unix-only code', () => {
+  const check = (file: string, source: string) => windowsReadonlySyncFindings(file, source).map(x => x.line);
+  assert.deepEqual(check('crates/a/src/lib.rs', [
+    'fn bad(dir: &Path) -> io::Result<()> {',
+    '    std::fs::File::open(dir)?.sync_all()',
+    '}',
+    'fn chained(dir: &Path) -> io::Result<()> { File::open(dir).and_then(|d| d.sync_all()) }',
+    'fn gated(dir: &Path) -> io::Result<()> {',
+    '    #[cfg(unix)]',
+    '    std::fs::File::open(dir)?.sync_all()?;',
+    '    Ok(())',
+    '}',
+    'fn best_effort(dir: &Path) { if let Ok(folder) = std::fs::File::open(dir) { let _ = folder.sync_all(); } }',
+    'fn written(p: &Path) -> io::Result<()> { let f = File::create(p)?; f.sync_all() }',
+    'fn ignored(dir: &Path) { let _ = std::fs::File::open(dir).and_then(|d| d.sync_all()); }',
+    'fn propagated(dir: &Path) -> io::Result<()> { let _ = File::open(dir)?.sync_all()?; Ok(()) }',
+    'fn dropped(dir: &Path) { File::open(dir).and_then(|f| f.sync_all()).ok(); }',
+    'fn bound(dir: &Path) { let r = File::open(dir).and_then(|f| f.sync_all()); log(r); }',
+    '#[cfg(test)] mod t { fn t(d: &Path) { File::open(d).unwrap().sync_all().unwrap(); } }',
+  ].join('\n')), [2, 4, 13, 15]);
+  assert.deepEqual(check('crates/a/src/unix.rs', '#![cfg(unix)]\nfn f(d: &Path) { File::open(d).unwrap().sync_all().unwrap(); }'), []);
+  assert.deepEqual(check('crates/a/tests/it.rs', 'fn f(d: &Path) { File::open(d).unwrap().sync_all().unwrap(); }'), []);
+});
 
 test('Windows child process ratchet detects missing hide settings in each language', () => {
   const check = (file: string, source: string) => windowsSpawnFindings(file, source).map(x => x.line);

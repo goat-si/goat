@@ -51,3 +51,83 @@ for (const theme of ["light", "dark"] as const) {
     });
   }
 }
+
+
+// Owner report 2026-12-07: on a busy host "Clean up now" answers only after the whole run, past the client's command
+// bound, so it showed "Could not start worktree cleanup", stayed clickable, and every click queued another run.
+class SlowCleanupHost extends FakeHost {
+  holding = true;
+  /** Confirms the client sent (each one would start a full run on a real host). */
+  confirms = 0;
+  private held: Parameters<FakeHost["send"]>[0][] = [];
+  override send(frame: Parameters<FakeHost["send"]>[0]) {
+    if (frame.type === "respond_worktree_cleanup_preview" && frame.response === "confirm") {
+      this.confirms += 1;
+      if (this.holding) {
+        this.held.push(frame);
+        return;
+      }
+    }
+    // A busy host does not answer this either; the test uses it to see the client's ordinary bound run out.
+    if (this.holding && frame.type === "respond_worktree_cleanup_preview" && frame.response === "seen") return;
+    super.send(frame);
+  }
+  finish() {
+    this.holding = false;
+    for (const frame of this.held.splice(0)) super.send(frame); // the run's answer, not a new confirm
+  }
+}
+
+for (const theme of ["light", "dark"] as const) {
+  it(`${theme}: a cleanup slower than the command bound shows Cleaning up, no failure, and no second run`, async () => {
+    await page.viewport(1000, 700);
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    document.documentElement.style.colorScheme = theme;
+    const fake = new SlowCleanupHost(withWorktreeCleanup(demoWorld(), true));
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    client.commandTimeoutMs = 300; // stands in for the 15 s bound a busy host's run outlasts
+    installCleanupPort({ watch: (cb) => client.watchStorageCleanup(cb),
+      respond: async (input) => { const r = await client.respondWorktreeCleanupPreview(input); if (!r.ok) throw new Error(r.error?.message); },
+    });
+    const host = document.createElement("div");
+    host.style.width = "800px";
+    host.style.padding = "24px";
+    host.style.background = theme === "dark" ? "#1a1a1a" : "#fff";
+    document.body.append(host);
+    const root = createRoot(host);
+    const button = () => [...host.querySelectorAll("button")].find((b) => /Clean up now|Cleaning up/.test(b.textContent ?? ""));
+    try {
+      const render = () => act(async () => root.render(<V1AppRootOverlay><Goat2WorktreeCleanupPreviewPanel /></V1AppRootOverlay>));
+      await render();
+      await expect.poll(() => host.textContent).toContain("Cleanup starts when you confirm.");
+      await userEvent.click(button()!);
+      await expect.poll(() => button()?.textContent?.trim()).toBe("Cleaning up…");
+      expect(host.textContent).toContain("Cleaning up now. On a busy machine this can take a few minutes");
+      // Past the bound: an ordinary command sent after the confirm has timed out, the confirm is still running, no
+      // failure toast shows, and the button cannot start another run.
+      expect(await client.respondWorktreeCleanupPreview({ previewId: "preview-demo", response: "seen" })).toMatchObject({ ok: false, error: { code: "unknown_outcome" } });
+      expect(document.body.textContent).not.toContain("Could not start worktree cleanup");
+      expect(button()?.disabled).toBe(true);
+      expect(button()?.getAttribute("aria-busy")).toBe("true");
+      button()?.click();
+      expect(fake.confirms).toBe(1);
+      await page.screenshot({ element: host, path: output + `panel-running-${theme}.png` });
+      // Leaving Settings and coming back still shows the run.
+      await act(async () => root.render(<V1AppRootOverlay>{null}</V1AppRootOverlay>));
+      await render();
+      await expect.poll(() => button()?.textContent?.trim()).toBe("Cleaning up…");
+      expect(button()?.disabled).toBe(true);
+      // The host answers when the run is done: the preview goes away, still without a failure.
+      await act(async () => fake.finish());
+      await expect.poll(() => host.textContent).not.toContain("Worktree cleanup preview");
+      expect(document.body.textContent).not.toContain("Could not start worktree cleanup");
+      expect(fake.confirms).toBe(1);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove(); installCleanupPort(null); client.close();
+      document.documentElement.classList.remove("dark");
+      document.documentElement.style.colorScheme = "";
+    }
+  });
+}
+

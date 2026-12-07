@@ -15,9 +15,9 @@ export function Frame({ top, rail, sidebar, main }: { top: ReactNode; rail: Reac
         {top}
         <div style={{ boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', minHeight: '0px' }}>
           {rail}
-          <div data-card="" style={{ backgroundColor: 'var(--surface-shell)', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', minWidth: '0px', overflow: 'clip' }}>
+          <div data-card="" style={{ backgroundColor: 'var(--surface-sidebar)', borderBottomLeftRadius: '14px', borderLeftColor: 'var(--shell-rim)', borderLeftStyle: 'solid', borderLeftWidth: '1px', borderTopColor: 'var(--shell-rim)', borderTopLeftRadius: '14px', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', minWidth: '0px', overflow: 'clip' }}>
             {sidebar}
-            <div data-main-well="" style={{ backgroundColor: 'var(--surface-well)', borderColor: 'var(--well-rim)', borderRadius: '14px', borderStyle: 'solid', borderWidth: '1px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', margin: '0 8px 8px 0', minHeight: '0px', minWidth: '0px', overflow: 'clip' }}>
+            <div data-main-well="" style={{ backgroundColor: 'var(--surface-well)', borderBottomLeftRadius: '14px', borderLeftColor: 'var(--well-rim)', borderLeftStyle: 'solid', borderLeftWidth: '1px', borderTopColor: 'var(--well-rim)', borderTopLeftRadius: '14px', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', margin: '0px', minHeight: '0px', minWidth: '0px', overflow: 'clip' }}>
               {main}
             </div>
           </div>
@@ -357,7 +357,7 @@ export function RailSettings({ button }: { button: El }) {
 /** 2R-1 0.0.1.1.0 */
 export function Sidebar({ children }: { children: ReactNode }) {
   return (
-    <div data-sidebar="" style={{ backgroundColor: 'var(--surface-shell)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', minWidth: '0px', overflow: 'clip', paddingInline: '8px', paddingTop: '6px', width: '256px' }}>
+    <div data-sidebar="" style={{ backgroundColor: 'var(--surface-sidebar)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', minWidth: '0px', overflow: 'clip', paddingInline: '8px', paddingTop: '6px', width: '256px' }}>
       {children}
     </div>
   );

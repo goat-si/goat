@@ -10,8 +10,16 @@ export type LanConnectionsStatus = {
  */
 enabled: boolean,
 /**
- * Why the first start kept it on: `relayless` when this machine has no usable relay and other machines or
- * phones reach it directly. Absent otherwise.
+ * The person's setting (`HostSettings.lanConnections`); absent until the first start after the update decides it.
+ */
+setting?: boolean,
+/**
+ * True while an Add a machine dialog holds connections open (rule 4 B), whatever the setting says.
+ */
+leased?: boolean,
+/**
+ * Why it matters that the setting is on: `relayless` while this machine has no usable relay and other machines
+ * or phones reach it directly, so turning it off would disconnect them. Absent otherwise.
  */
 reason?: string,
 /**

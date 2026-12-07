@@ -248,3 +248,5 @@ Newest at the bottom.
   lone machine gets it off. Pen CONTRACT v1.12 (`direct.set`, `direct`, `lanAdvice`). Why: on 2026-12-07 every
   machine checked listened on `*:47021`, and DESKTOP-7ITA50E held 4 and 5 dismissed-prompt Block rule pairs for
   `goat2-pen.exe` and `goat2-host.exe`.
+  (6) A Pen started outside GOAT's host (a service unit, a hand-run `up`) starts without the listener too; the host's
+  switch opens it live, and `GOAT2_PEN_DIRECT=lan` keeps it for a Pen that runs without a host.

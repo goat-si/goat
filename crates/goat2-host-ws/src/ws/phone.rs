@@ -1045,6 +1045,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PullRequestCapabilities { .. }
         | ClientFrame::PullRequestReviewerCandidates { .. }
         | ClientFrame::PullRequestLabelCandidates { .. }
+        | ClientFrame::PullRequestCheckLog { .. }
         | ClientFrame::PullRequestTimeline { .. }
         | ClientFrame::PullRequestDiff { .. }
         | ClientFrame::PullRequestDiffFileContents { .. }
@@ -1322,6 +1323,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::CodeJoinStart { .. }
         | ClientFrame::CodeJoinFinish { .. }
         | ClientFrame::CodeJoinAnswer { .. }
+        // Connections on this network open for an Add a machine dialog at this computer (pen-lan-off rule 4 B).
+        | ClientFrame::LanLease { .. }
         | ClientFrame::FleetUpdateCheck { .. }
         | ClientFrame::FleetUpdateApply { .. }
         | ClientFrame::SubscribeProjectClones { .. }
@@ -1641,6 +1644,7 @@ mod tests {
             ));
         }
         for kind in [
+            "pull_request_check_log",
             "pull_request_timeline",
             "pull_request_diff",
             "pull_request_diff_file_contents",

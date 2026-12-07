@@ -50,7 +50,7 @@ export function SplitThreadLayout({ chat, panel, split, onClose }: {
       if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event)) return;
       if (drag.current) { const start = drag.current.width; drag.current = null; setDragging(false); setPreferredWidth(start); event.preventDefault(); event.stopPropagation(); return; }
       if (menu) { setMenu(false); menuButton.current?.focus(); event.preventDefault(); event.stopPropagation(); return; }
-      if ((event.target as Element).closest('[role="dialog"], [role="menu"], [role="listbox"], [data-state="open"]')) return;
+      if ((event.target as Element).closest('[role="dialog"], [role="menu"], [data-slot="popover-popup"], [data-slot="select-popup"]')) return;
       event.preventDefault(); event.stopPropagation(); onClose();
     }}>
       {!narrow && <div role="separator" aria-label={t("split.resize")} aria-controls="bot-home-split-thread-pane" aria-orientation="vertical" aria-valuemin={MIN} aria-valuemax={max} aria-valuenow={width} tabIndex={0} data-split-resize="" data-resize-handle="vertical" data-dragging={dragging ? "true" : undefined} onKeyDown={(event) => {

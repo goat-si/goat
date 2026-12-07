@@ -103,7 +103,7 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
                 aria-label={gt("Runtime mode")}
                 showChevron={false}
                 className={cn(
-                  isFullAccess && "text-warning-foreground hover:text-warning-foreground",
+                  isFullAccess && "text-(--fg-primary)",
                 )}
               />
             }

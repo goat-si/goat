@@ -1581,3 +1581,15 @@ async fn start_pairing_enforces_per_invite_budget_and_per_peer_replace_cooldown(
         StartPairingError::QueueFull
     );
 }
+
+/// A phone store write replaces the file and reads back on every platform. Windows refuses to open a
+/// folder for sync (ERROR_ACCESS_DENIED), which failed every phone write there after the rename had
+/// already landed (docs/design/windows-landmine-audit.md WA-1).
+#[test]
+fn write_atomic_replaces_the_file_and_reads_it_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mesh").join("phones.json");
+    write_atomic(&path, b"one").unwrap();
+    write_atomic(&path, b"two").unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"two");
+}

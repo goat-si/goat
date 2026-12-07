@@ -20,6 +20,7 @@ fn device(name: &str, ips: &[&str], online: bool) -> TailnetDevice {
         host_name: name.into(),
         ips: ips.iter().map(|ip| ip.parse().unwrap()).collect(),
         online,
+        os: String::new(),
     }
 }
 

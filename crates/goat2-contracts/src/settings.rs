@@ -57,8 +57,16 @@ pub enum SourceControlWritingStyle {
 pub struct LanConnectionsStatus {
     /// Pen listens on this network now (the setting, or an open Add a machine dialog).
     pub enabled: bool,
-    /// Why the first start kept it on: `relayless` when this machine has no usable relay and other machines or
-    /// phones reach it directly. Absent otherwise.
+    /// The person's setting (`HostSettings.lanConnections`); absent until the first start after the update decides it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub setting: Option<bool>,
+    /// True while an Add a machine dialog holds connections open (rule 4 B), whatever the setting says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub leased: bool,
+    /// Why it matters that the setting is on: `relayless` while this machine has no usable relay and other machines
+    /// or phones reach it directly, so turning it off would disconnect them. Absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reason: Option<String>,

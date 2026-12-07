@@ -467,3 +467,20 @@ fn detached_and_slashed_worktrees_and_trimmed_query() {
     assert!(!zero_limit.refs.is_empty());
     assert_eq!(zero_limit.next_cursor, None);
 }
+
+/// The `--git-dir` given to git is the plain form of a canonical Windows path: git for Windows
+/// exits 128 on `\\?\C:\...` (WA-6). The conversion is pure, so it is checked on every OS; on
+/// Windows the list_refs tests above run through it.
+#[test]
+fn a_verbatim_git_dir_becomes_plain_for_git() {
+    use goat2_engine_api::verbatim::simplify_verbatim;
+    assert_eq!(
+        simplify_verbatim(r"\\?\C:\Users\super\AppData\Local\Temp\.tmpA1\repo\.git").as_deref(),
+        Some(r"C:\Users\super\AppData\Local\Temp\.tmpA1\repo\.git")
+    );
+    assert_eq!(
+        simplify_verbatim(r"\\?\UNC\server\share\repo\.git").as_deref(),
+        Some(r"\\server\share\repo\.git")
+    );
+    assert_eq!(simplify_verbatim(r"C:\repo\.git"), None);
+}

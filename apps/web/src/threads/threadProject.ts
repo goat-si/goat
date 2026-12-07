@@ -9,5 +9,6 @@ export function threadProjectLabel(
   projects: ReadonlyArray<Pick<Project, "id" | "title" | "deletedAt">>,
 ): string {
   const project = card.projectId === null ? undefined : projects.find((p) => p.id === card.projectId && p.deletedAt === null);
-  return project?.title ?? card.engine.cwd.split("/").filter(Boolean).at(-1) ?? "";
+  // A Windows host's cwd uses backslashes (docs/design/windows-landmine-audit.md WA-5).
+  return project?.title ?? card.engine.cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? "";
 }
