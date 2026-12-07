@@ -1420,7 +1420,7 @@
   "worktree.setupRefusal.approveDescription": "This script is new or changed since it was approved, so it did not run. Review it, then approve this exact version to run it, start without setup, or delete the thread.",
   "worktree.setupRefusal.hookDescription": "This repository's post-checkout hook is new or changed since it was approved, so the worktree was not created. Review the hook file, then approve this exact version to continue, or delete the thread.",
   "worktree.setupRefusal.hookRemote": "The worktree was not created. Open this thread on its host machine to review and approve the hook.",
-  "worktree.setupRefusal.previewNote": "The preview is hidden or shortened so secrets stay out of the thread. Approving covers the complete content with this SHA-256 (for a setup script, also the local files it references), so review the file in the project first.",
+  "worktree.setupRefusal.previewNote": "The preview is hidden or shortened so secrets stay out of the thread. Approving covers the full script or hook file with this SHA-256 (for a setup script, also local files its command names directly; scripts those files call are not covered), so review it in the project first.",
   "worktree.setupApproval.titleFirstTime": "Approve worktree setup script",
   "worktree.setupApproval.titleChanged": "Setup script changed — re-approval required",
   "worktree.setupApproval.badgeMismatch": "Digest mismatch",

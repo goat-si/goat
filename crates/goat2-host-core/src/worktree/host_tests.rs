@@ -58,7 +58,7 @@ fn input(cwd: &Path, data: &Path, branch: &str) -> CreateWorktreeInput {
         home: None,
         submodules: None,
         skip_setup_hook: false,
-        refuse_unapproved_hooks: false,
+        gate_post_checkout_hook: false,
         reuse_existing_branch: false,
         adopt_existing_checkout: true,
         carry_snapshot: None,
@@ -3934,15 +3934,15 @@ mod worktree_safety_tests {
         assert!(explicit_err.can_retry);
         assert!(!sentinel.exists());
 
-        // An initialized store does not enable the default gate either.
+        // R1-L1b: with an initialized store the default gate refuses too (it is on by default).
         ApprovedScriptDigests::new()
             .save_to_data_dir(&data_dir)
             .unwrap();
-        prepare(&Git::default(), &mk_req("gate-initialized"))
+        let initialized_default = prepare(&Git::default(), &mk_req("gate-initialized"))
             .await
-            .unwrap();
-        assert!(sentinel.exists());
-        std::fs::remove_file(&sentinel).unwrap();
+            .unwrap_err();
+        assert!(initialized_default.setup_script_approval.is_some());
+        assert!(!sentinel.exists());
         // Strict mode (B1 card) still refuses an unapproved script with redacted details.
         let init_err = strict_prepare(&Git::default(), &mk_req("gate-initialized-strict"))
             .await

@@ -1420,7 +1420,7 @@
   "worktree.setupRefusal.approveDescription": "Este script es nuevo o cambió desde su aprobación, así que no se ejecutó. Revísalo y aprueba esta versión exacta para ejecutarlo, inicia sin configuración o elimina el hilo.",
   "worktree.setupRefusal.hookDescription": "El hook post-checkout de este repositorio es nuevo o cambió desde su aprobación, así que no se creó el worktree. Revisa el archivo del hook y aprueba esta versión exacta para continuar, o elimina el hilo.",
   "worktree.setupRefusal.hookRemote": "No se creó el worktree. Abre este hilo en su equipo host para revisar y aprobar el hook.",
-  "worktree.setupRefusal.previewNote": "La vista previa está oculta o recortada para que los secretos no queden en el hilo. La aprobación cubre el contenido completo con este SHA-256 (en un script de configuración, también los archivos locales a los que hace referencia), así que revisa primero el archivo en el proyecto.",
+  "worktree.setupRefusal.previewNote": "La vista previa está oculta o recortada para que los secretos no queden en el hilo. La aprobación cubre el script o archivo del hook completo con este SHA-256 (en un script de configuración, también los archivos locales que su comando nombra directamente, no los scripts que esos llaman), así que revísalo primero en el proyecto.",
   "worktree.setupApproval.titleFirstTime": "Aprobar el script de configuración del árbol de trabajo",
   "worktree.setupApproval.titleChanged": "El script de configuración cambió: se requiere nueva aprobación",
   "worktree.setupApproval.badgeMismatch": "El hash no coincide",

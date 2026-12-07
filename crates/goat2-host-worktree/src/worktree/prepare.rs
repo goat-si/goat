@@ -338,6 +338,23 @@ pub async fn prepare_cancellable(
     .await
 }
 
+/// [`prepare`] for a surface without the approval card (an agent's `worktree.handoff`): the
+/// setup-script and hook digest gates apply only when explicitly opted in (`GOAT2_ENFORCE_*=1`).
+/// The agent already runs commands in its own shell, so a gate here would protect nothing; a
+/// changed script it could not approve would only dead-end the handoff.
+pub async fn prepare_without_card(
+    git: &Git,
+    req: &PrepareRequest,
+) -> Result<Prepared, PreparationFailure> {
+    prepare_with_approval(
+        git,
+        req,
+        &SetupScriptApproval::FromDataDirOptIn,
+        &|_| Ok(()),
+    )
+    .await
+}
+
 /// Prepare a new checkout without running setup before its workspace is bound.
 pub async fn prepare_deferred_setup(
     git: &Git,
@@ -792,8 +809,11 @@ async fn prepare_with_approval_inner(
                 // GOAT runs the setup step itself (v1 skipSetupHook for thread launches).
                 skip_setup_hook: true,
                 // A thread's refusal card lets the person approve the hook; a deferred-setup
-                // checkout (agent worktree handoff) has no card, so it refuses only when opted in.
-                refuse_unapproved_hooks: if defer_setup {
+                // checkout or an agent's handoff (opt-in policy) has no card, so it gates only
+                // when opted in.
+                gate_post_checkout_hook: if defer_setup
+                    || matches!(approval, SetupScriptApproval::FromDataDirOptIn)
+                {
                     super::setup_script::worktree_hook_digest_enforcement_env_opted_in()
                 } else {
                     super::setup_script::worktree_hook_digest_enforcement_env_enabled()
@@ -1127,8 +1147,13 @@ async fn run_setup_outcome(
         failure
     };
     let verified_digest = match approval {
-        SetupScriptApproval::FromDataDir => {
-            if !setup_script_digest_enforcement_env_enabled() {
+        SetupScriptApproval::FromDataDir | SetupScriptApproval::FromDataDirOptIn => {
+            let enforce = if matches!(approval, SetupScriptApproval::FromDataDirOptIn) {
+                super::setup_script::setup_script_digest_enforcement_env_opted_in()
+            } else {
+                setup_script_digest_enforcement_env_enabled()
+            };
+            if !enforce {
                 None
             } else {
                 let approved =

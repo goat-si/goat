@@ -1420,7 +1420,7 @@
   "worktree.setupRefusal.approveDescription": "Dieses Skript ist neu oder wurde seit der Genehmigung geändert und wurde daher nicht ausgeführt. Prüfe es und genehmige genau diese Version, um es auszuführen, starte ohne Einrichtung oder lösche den Thread.",
   "worktree.setupRefusal.hookDescription": "Der post-checkout-Hook dieses Repositorys ist neu oder wurde seit der Genehmigung geändert, daher wurde der Worktree nicht erstellt. Prüfe die Hook-Datei und genehmige genau diese Version, um fortzufahren, oder lösche den Thread.",
   "worktree.setupRefusal.hookRemote": "Der Worktree wurde nicht erstellt. Öffne diesen Thread auf seinem Host-Rechner, um den Hook zu prüfen und zu genehmigen.",
-  "worktree.setupRefusal.previewNote": "Die Vorschau ist ausgeblendet oder gekürzt, damit keine Geheimnisse im Thread landen. Die Genehmigung gilt für den vollständigen Inhalt mit diesem SHA-256 (bei einem Einrichtungsskript auch für die lokalen Dateien, auf die es verweist). Prüfe die Datei daher zuerst im Projekt.",
+  "worktree.setupRefusal.previewNote": "Die Vorschau ist ausgeblendet oder gekürzt, damit keine Geheimnisse im Thread landen. Die Genehmigung gilt für das vollständige Skript bzw. die Hook-Datei mit diesem SHA-256 (bei einem Einrichtungsskript auch für lokale Dateien, die der Befehl direkt nennt, nicht aber für Skripte, die diese aufrufen). Prüfe es daher zuerst im Projekt.",
   "worktree.setupApproval.titleFirstTime": "Worktree-Setup-Skript genehmigen",
   "worktree.setupApproval.titleChanged": "Setup-Skript geändert: erneute Genehmigung erforderlich",
   "worktree.setupApproval.badgeMismatch": "Digest stimmt nicht überein",

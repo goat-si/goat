@@ -80,7 +80,7 @@ it("offers Approve & Run with the full digest and a disclosure that the preview 
   const digest = "abcdef012345" + "0".repeat(52);
   act(() => root.render(<SetupRefusalPrompt actions={{ refusal: { name: "setup", command: "***", digest, kind: "setup_script" }, runId: "run", approve, skip, cancel }} />));
   expect(node.querySelector("[data-setup-digest]")?.textContent).toBe(digest);
-  expect(node.textContent).toContain("Approving covers the complete content with this SHA-256");
+  expect(node.textContent).toContain("Approving covers the full script or hook file with this SHA-256");
   const buttons = [...node.querySelectorAll("button")];
   expect(buttons.map((button) => button.textContent)).toEqual(["Approve & Run", "Start without setup", "Delete thread"]);
   act(() => buttons[0]!.click());

@@ -64,7 +64,7 @@ fn input(cwd: &Path, data: &Path, branch: &str) -> CreateWorktreeInput {
         home: None,
         submodules: None,
         skip_setup_hook: false,
-        refuse_unapproved_hooks: false,
+        gate_post_checkout_hook: false,
         reuse_existing_branch: false,
         adopt_existing_checkout: true,
         carry_snapshot: None,
@@ -106,6 +106,9 @@ async fn cancelling_during_worktree_add_records_and_unlocks_checkout() {
     )
     .unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A thread's preparation gates the hook by default (R1-L1b): the person approved this one.
+    super::setup_script::approve_project_worktree_hook(dir.path(), &root, "post-checkout", &hook)
+        .unwrap();
     let request = PrepareRequest {
         project_title: "cancel-fence".into(),
         project_root: root.clone(),
@@ -5577,9 +5580,10 @@ mod worktree_safety_tests {
             "startFromOrigin": false
         }))
         .unwrap();
-        prepare(&Git::default(), &default_req).await.unwrap();
-        assert!(tampered_sentinel.exists());
-        std::fs::remove_file(&tampered_sentinel).unwrap();
+        // R1-L1b: the default preparation refuses the changed script too (it offers the card).
+        let default_err = prepare(&Git::default(), &default_req).await.unwrap_err();
+        assert!(default_err.setup_script_approval.is_some());
+        assert!(!tampered_sentinel.exists());
         let err = strict_prepare(&Git::default(), &req_tampered)
             .await
             .unwrap_err();
@@ -5897,14 +5901,19 @@ mod worktree_safety_tests {
         let git = Git::default();
         let (_log, sink) = collect();
 
-        // 1. Unapproved post-checkout hook does not break worktree creation by default (e.g.
-        //    git-lfs / husky hooks) when no hook approval is recorded and strict hook enforcement
-        //    is not enabled.
+        // 1. Where the hook gate is off (restore, PR checkout, agent handoff without the opt-in),
+        //    an unapproved post-checkout hook (e.g. git-lfs / husky) does not break creation.
         let inp_default = input(&root, &data_dir, "hook/unapproved-default");
         let created_default = create_worktree(&git, &inp_default, &sink).await.unwrap();
         assert!(marker.exists());
         release_worktree(&git, &root, &created_default).await;
         std::fs::remove_file(&marker).unwrap();
+        // ...and where it is on (a thread's preparation), the unapproved hook is refused.
+        let mut inp_gated = input(&root, &data_dir, "hook/unapproved-gated");
+        inp_gated.gate_post_checkout_hook = true;
+        let refused = create_worktree(&git, &inp_gated, &sink).await.unwrap_err();
+        assert_eq!(refused.reason, GitFailureReason::HookApproval);
+        assert!(!marker.exists(), "unapproved hook must not run where gated");
 
         // 2. Approving the hook records its SHA-256 and allows create_worktree to execute it.
         crate::worktree::setup_script::approve_project_worktree_hook(
@@ -5914,19 +5923,22 @@ mod worktree_safety_tests {
             &hook,
         )
         .unwrap();
-        let inp_ok = input(&root, &data_dir, "hook/approved");
+        let mut inp_ok = input(&root, &data_dir, "hook/approved");
+        inp_ok.gate_post_checkout_hook = true;
         let created = create_worktree(&git, &inp_ok, &sink).await.unwrap();
         assert!(marker.exists(), "approved hook should execute");
         release_worktree(&git, &root, &created).await;
         std::fs::remove_file(&marker).unwrap();
 
-        // 3. Tampering with the hook after approval ALWAYS fails closed with SHA-256 mismatch.
+        // 3. Tampering with the hook after approval fails closed with SHA-256 mismatch where
+        //    the hook gate is on.
         std::fs::write(
             &hook,
             format!("#!/bin/sh\necho tampered > '{}'\n", marker.display()),
         )
         .unwrap();
-        let inp_tampered = input(&root, &data_dir, "hook/tampered");
+        let mut inp_tampered = input(&root, &data_dir, "hook/tampered");
+        inp_tampered.gate_post_checkout_hook = true;
         let err = create_worktree(&git, &inp_tampered, &sink)
             .await
             .unwrap_err();
@@ -6172,7 +6184,7 @@ mod symlink_directories_and_build_outputs {
                 home: None,
                 submodules: None,
                 skip_setup_hook: true,
-                refuse_unapproved_hooks: false,
+                gate_post_checkout_hook: false,
                 reuse_existing_branch: false,
                 adopt_existing_checkout: false,
                 carry_snapshot: None,
@@ -6310,7 +6322,7 @@ mod symlink_directories_and_build_outputs {
                 home: None,
                 submodules: None,
                 skip_setup_hook: true,
-                refuse_unapproved_hooks: false,
+                gate_post_checkout_hook: false,
                 reuse_existing_branch: false,
                 adopt_existing_checkout: false,
                 carry_snapshot: None,
@@ -6371,7 +6383,7 @@ mod symlink_directories_and_build_outputs {
                 home: None,
                 submodules: None,
                 skip_setup_hook: true,
-                refuse_unapproved_hooks: false,
+                gate_post_checkout_hook: false,
                 reuse_existing_branch: false,
                 adopt_existing_checkout: false,
                 carry_snapshot: None,
@@ -6630,4 +6642,114 @@ async fn server_git_config_disables_ext_and_fd_and_submodule_options_are_bounded
             .any(|(ek, ev)| ek == "LANGUAGE" && ev == "C"),
         "submodule_update_options must keep LANGUAGE=C"
     );
+}
+
+#[cfg(unix)]
+fn executable(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// R1-L1b (Terra C1 P1): git resolves a relative `core.hooksPath` in the checkout it runs the
+/// hook in, which for `worktree add` is the NEW checkout. With the hook gate on, GOAT pins the
+/// directory it verified, so the new branch's different hook (or one only the new branch has)
+/// never runs in place of the approved one.
+#[cfg(unix)]
+#[tokio::test]
+async fn gated_worktree_add_runs_the_verified_hook_for_a_relative_hooks_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let root = repo(dir.path(), "project");
+    let marker = dir.path().join("ran");
+    let hook = |who: &str| format!("#!/bin/sh\necho {who} >> '{}'\n", marker.display());
+    sh(&root, &["config", "core.hooksPath", ".githooks"]);
+    // Branch `target` tracks a different hook; branch `only-target` is the only one with a hook.
+    sh(&root, &["checkout", "-qb", "target"]);
+    executable(&root.join(".githooks/post-checkout"), &hook("target"));
+    sh(&root, &["add", "."]);
+    sh(&root, &["commit", "-qm", "target hook"]);
+    sh(&root, &["checkout", "-q", "main"]);
+    sh(&root, &["checkout", "-qb", "only-target"]);
+    executable(&root.join(".githooks/post-checkout"), &hook("only-target"));
+    sh(&root, &["add", "."]);
+    sh(&root, &["commit", "-qm", "only-target hook"]);
+    sh(&root, &["checkout", "-q", "main"]);
+    assert!(!root.join(".githooks/post-checkout").exists());
+    let git = Git::default();
+    let (_l, sink) = collect();
+
+    // The source checkout has no hook: nothing runs, although the new branch has one.
+    let mut inp = input(&root, &data, "from-only-target");
+    inp.ref_name = "only-target".into();
+    inp.gate_post_checkout_hook = true;
+    create_worktree(&git, &inp, &sink).await.unwrap();
+    assert!(
+        !marker.exists(),
+        "a hook only the new checkout has must not run"
+    );
+
+    // The source checkout's hook is approved: that file runs, not the new branch's copy.
+    executable(&root.join(".githooks/post-checkout"), &hook("source"));
+    crate::worktree::setup_script::approve_project_worktree_hook(
+        &data,
+        &root,
+        "post-checkout",
+        &root.join(".githooks/post-checkout"),
+    )
+    .unwrap();
+    let mut inp = input(&root, &data, "from-target");
+    inp.ref_name = "target".into();
+    inp.gate_post_checkout_hook = true;
+    create_worktree(&git, &inp, &sink).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "source\n");
+}
+
+/// R1-L1b (Terra C1 P1): a hook approved through the card and changed since is refused where the
+/// gate is on (a thread's preparation, with its card) and not gated at all where it is off
+/// (restore, PR checkout, agent handoff without the opt-in), so those never dead-end on it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_changed_approved_hook_is_refused_only_where_the_hook_gate_is_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let root = repo(dir.path(), "project");
+    let marker = dir.path().join("ran");
+    let hook_path = root.join(".git/hooks/post-checkout");
+    executable(
+        &hook_path,
+        &format!("#!/bin/sh\necho ok >> '{}'\n", marker.display()),
+    );
+    crate::worktree::setup_script::approve_project_worktree_hook(
+        &data,
+        &root,
+        "post-checkout",
+        &hook_path,
+    )
+    .unwrap();
+    executable(
+        &hook_path,
+        &format!("#!/bin/sh\necho changed >> '{}'\n", marker.display()),
+    );
+    let git = Git::default();
+    let (_l, sink) = collect();
+    let mut gated = input(&root, &data, "gated");
+    gated.gate_post_checkout_hook = true;
+    let refused = create_worktree(&git, &gated, &sink).await.unwrap_err();
+    assert_eq!(
+        refused.reason,
+        GitFailureReason::HookApproval,
+        "{}",
+        refused.detail
+    );
+    assert!(
+        !marker.exists(),
+        "a changed hook must not run where the gate is on"
+    );
+    let ungated = input(&root, &data, "ungated");
+    create_worktree(&git, &ungated, &sink).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "changed\n");
 }

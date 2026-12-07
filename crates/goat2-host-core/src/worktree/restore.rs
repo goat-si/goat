@@ -2033,7 +2033,7 @@ async fn recreate_missing_worktree(
         home: std::env::var_os("HOME").map(PathBuf::from),
         submodules: None,
         skip_setup_hook: true,
-        refuse_unapproved_hooks: super::setup_script::worktree_hook_digest_enforcement_env_opted_in(
+        gate_post_checkout_hook: super::setup_script::worktree_hook_digest_enforcement_env_opted_in(
         ),
         reuse_existing_branch: false,
         adopt_existing_checkout: false,
@@ -3160,7 +3160,7 @@ async fn start_fresh(
         home: std::env::var_os("HOME").map(PathBuf::from),
         submodules: None,
         skip_setup_hook: true,
-        refuse_unapproved_hooks: super::setup_script::worktree_hook_digest_enforcement_env_opted_in(
+        gate_post_checkout_hook: super::setup_script::worktree_hook_digest_enforcement_env_opted_in(
         ),
         reuse_existing_branch: false,
         adopt_existing_checkout: false,

@@ -1802,11 +1802,16 @@ pub fn seed_existing_project_approvals_once(
 pub enum SetupScriptApproval {
     /// Load approvals from `<data_dir>/approved-setup-scripts.json`.
     ///
-    /// Enforces only when `GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST` is `"1"` or `"true"`.
-    /// When enabled, missing approvals and corrupt or unreadable stores fail closed; when disabled,
-    /// no digest check is performed, including for previously approved scripts.
+    /// A new worktree thread's preparation: enforces unless `GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST` is
+    /// `"0"` or `"false"` (its refusal card offers Approve & Run). When enforcing, missing
+    /// approvals and corrupt or unreadable stores fail closed; when opted out, no digest check is
+    /// performed, including for previously approved scripts.
     #[default]
     FromDataDir,
+    /// Like [`Self::FromDataDir`] for a surface without the approval card (an agent's
+    /// `worktree.handoff`): verifies only when `GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST` is explicitly
+    /// `"1"`/`"true"`, and gates the `post-checkout` hook only when that hook's variable is.
+    FromDataDirOptIn,
     /// Load approvals from `<data_dir>/approved-setup-scripts.json` and always enforce
     /// fail-closed even when the approval file does not exist or the env var is disabled.
     StrictFromDataDir,

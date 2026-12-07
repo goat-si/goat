@@ -1420,7 +1420,7 @@
   "worktree.setupRefusal.approveDescription": "このスクリプトは新規、または承認後に変更されたため実行されませんでした。内容を確認してこのバージョンを承認して実行するか、セットアップなしで開始するか、スレッドを削除してください。",
   "worktree.setupRefusal.hookDescription": "このリポジトリの post-checkout フックは新規、または承認後に変更されたため、ワークツリーは作成されませんでした。フックファイルを確認してこのバージョンを承認して続行するか、スレッドを削除してください。",
   "worktree.setupRefusal.hookRemote": "ワークツリーは作成されませんでした。フックを確認して承認するには、ホストマシンでこのスレッドを開いてください。",
-  "worktree.setupRefusal.previewNote": "秘密情報がスレッドに残らないよう、プレビューは非表示または短縮されています。承認はこの SHA-256 の内容全体(セットアップスクリプトの場合は参照するローカルファイルも含む)に適用されるため、先にプロジェクトでファイルを確認してください。",
+  "worktree.setupRefusal.previewNote": "秘密情報がスレッドに残らないよう、プレビューは非表示または短縮されています。承認はこの SHA-256 のスクリプトまたはフックファイル全体(セットアップスクリプトの場合はコマンドが直接指すローカルファイルも含み、それらが呼び出すスクリプトは含みません)に適用されるため、先にプロジェクトで確認してください。",
   "worktree.setupApproval.titleFirstTime": "ワークツリーのセットアップスクリプトを承認",
   "worktree.setupApproval.titleChanged": "セットアップスクリプトが変更されました。再承認が必要です",
   "worktree.setupApproval.badgeMismatch": "ダイジェストが不一致",
