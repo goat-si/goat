@@ -5615,10 +5615,7 @@ fn first_url_host(text: &str) -> Option<String> {
     // Byte offsets come from `text` itself: Unicode lowercasing can change byte lengths (`İ`), so a
     // lowercased copy's offsets must never index the original.
     let mut search_from = 0;
-    loop {
-        let Some(start) = find_ascii_ci(text, "http", search_from) else {
-            break;
-        };
+    while let Some(start) = find_ascii_ci(text, "http", search_from) {
         let tail = &text[start..];
         search_from = start + "http".len();
         let scheme_len = if starts_with_ascii_ci(tail, "https://") {

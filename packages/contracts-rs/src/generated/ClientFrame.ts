@@ -192,7 +192,12 @@ tabId?: ScreenRelayTabId, bundleId?: string, target?: string, maxWidth?: number,
 /**
  * Absent or null: no default model.
  */
-defaultModelSelection?: ClosedModelSelection | null, scripts?: Array<ProjectScript>, } | { "type": "update_project", reqId: string, clientRequestId: string, projectId: ProjectId, title?: string, workspaceRoot?: string, defaultModelSelection?: ClosedModelSelection | null, autoPull?: boolean, repositoryActionsEnabled?: boolean,
+defaultModelSelection?: ClosedModelSelection | null, scripts?: Array<ProjectScript>,
+/**
+ * Another machine of this fleet does the add (lane RP, mesh capability
+ * `ui_remote_panels.add_project/1`); absent or this machine: this host. Phones never send it.
+ */
+machine?: MachineRef, } | { "type": "update_project", reqId: string, clientRequestId: string, projectId: ProjectId, title?: string, workspaceRoot?: string, defaultModelSelection?: ClosedModelSelection | null, autoPull?: boolean, repositoryActionsEnabled?: boolean,
 /**
  * Only the known icon kinds (v1 `ProjectIconOverride`).
  */
@@ -204,7 +209,12 @@ pinned?: boolean,
 /**
  * Archived projects leave pickers; threads and files are kept.
  */
-archived?: boolean, } | { "type": "delete_project", reqId: string, clientRequestId: string, projectId: ProjectId, force?: boolean, } | { "type": "open_project_folder", reqId: string, clientRequestId: string, workspaceRoot: string, } | { "type": "subscribe_host_status", subId: string, } | { "type": "update_settings", reqId: string, clientRequestId: string, goatBotAlerts?: GoatBotAlertsKnown,
+archived?: boolean, } | { "type": "delete_project", reqId: string, clientRequestId: string, projectId: ProjectId, force?: boolean, } | { "type": "open_project_folder", reqId: string, clientRequestId: string, workspaceRoot: string,
+/**
+ * Another machine of this fleet does the add (lane RP, mesh capability
+ * `ui_remote_panels.add_project/1`); absent or this machine: this host. Phones never send it.
+ */
+machine?: MachineRef, } | { "type": "subscribe_host_status", subId: string, } | { "type": "update_settings", reqId: string, clientRequestId: string, goatBotAlerts?: GoatBotAlertsKnown,
 /**
  * Absent leaves cleanup settings unchanged.
  */
@@ -607,7 +617,12 @@ hosts?: Array<string>, } | { "type": "subscribe_terminal", subId: string, termin
  * (another viewer or another client of the core resized it). A host that predates this
  * field ignores it and never sends them.
  */
-resizeNotifications?: boolean, } | { "type": "terminal_input", terminalId: string, data: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_resize", terminalId: string, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_list_entries", reqId: string, clientRequestId: string, cwd: string, directoryPath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "browse_directory", reqId: string, clientRequestId: string, partialPath: string, cwd?: string, } | { "type": "workspace_read_file", reqId: string, clientRequestId: string, cwd: string, relativePath: string,
+resizeNotifications?: boolean, } | { "type": "terminal_input", terminalId: string, data: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "terminal_resize", terminalId: string, cols: number, rows: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "workspace_list_entries", reqId: string, clientRequestId: string, cwd: string, directoryPath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "browse_directory", reqId: string, clientRequestId: string, partialPath: string, cwd?: string,
+/**
+ * Another machine of this fleet does the add (lane RP, mesh capability
+ * `ui_remote_panels.add_project/1`); absent or this machine: this host. Phones never send it.
+ */
+machine?: MachineRef, } | { "type": "workspace_read_file", reqId: string, clientRequestId: string, cwd: string, relativePath: string,
 /**
  * An absent file answers `exists: false` with empty contents instead of a refusal.
  */

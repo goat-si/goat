@@ -1,7 +1,7 @@
 // A fake multi-machine fleet for the new thread's Run on picker (lane goat2_ts_composer_machine_picker): the screen test,
 // the e2e screenshots and the dev web build's ?fake=machine-picker scene. Each machine shows one status a person must tell
 // apart: this machine, a busy one, one under load, one that needs you, offline, switched off, and enough machines for Recent.
-import type { FleetMachine, FleetSnapshot, HostPressureLevel, MachineNewThreadOptions, Project, ServerProviderEntry } from "@goat2/contracts-rs";
+import type { DirectoryBrowse, FleetMachine, FleetSnapshot, HostPressureLevel, MachineNewThreadOptions, Project, ServerProviderEntry } from "@goat2/contracts-rs";
 
 const AT = "2026-12-03T00:00:00Z";
 const GIB = 2 ** 30;
@@ -48,12 +48,24 @@ export function demoLocalProjects(): Project[] {
   return [project("goat", "/Users/jun/code/goat"), project("notes", "/Users/jun/notes")];
 }
 
-/** What each online machine answers to get_machine_new_thread_options. */
+/** What each online machine answers to get_machine_new_thread_options. Every machine takes Add project from here
+ * (lane RP) except Mac mini, which runs an older GOAT 2 (the relaying host leaves addProject out). */
 export function demoMachineOptions(providers: ServerProviderEntry[]): Record<string, MachineNewThreadOptions> {
   return {
-    "studio-node": { projects: [project("goat", "/Users/jun/Developer/goat"), project("remote-api", "/Users/jun/remote-api")], providers, worktreeProjectIds: ["goat"] },
+    "studio-node": { projects: [project("goat", "/Users/jun/Developer/goat"), project("remote-api", "/Users/jun/remote-api")], providers, worktreeProjectIds: ["goat"], addProject: true },
     "mini-node": { projects: [project("site", "/Users/jun/site")], providers, worktreeProjectIds: [] },
-    "cc-01": { projects: [project("goat", "/home/ubuntu/goat")], providers, worktreeProjectIds: ["goat"] },
-    "cc-07": { projects: [], providers, worktreeProjectIds: [] },
+    "cc-01": { projects: [project("goat", "/home/ubuntu/goat")], providers, worktreeProjectIds: ["goat"], addProject: true },
+    "cc-07": { projects: [], providers, worktreeProjectIds: [], addProject: true },
   };
+}
+
+/** Lane RP: each machine's folders for Add project's browse (browse_directory with `machine`), by typed path. */
+export function demoMachineBrowse(): Record<string, Record<string, DirectoryBrowse>> {
+  const home = (root: string): Record<string, DirectoryBrowse> => ({
+    "~/": { parentPath: root, entries: [{ name: "Developer", fullPath: root + "/Developer" }] },
+    "~/Developer/": { parentPath: root + "/Developer", entries: [{ name: "api", fullPath: root + "/Developer/api" }, { name: "web", fullPath: root + "/Developer/web" }] },
+    "~/Developer/api/": { parentPath: root + "/Developer/api", entries: [] },
+    "~/Developer/web/": { parentPath: root + "/Developer/web", entries: [] },
+  });
+  return { "cc-07": home("/home/ubuntu"), "cc-01": home("/home/ubuntu"), "studio-node": home("/Users/jun") };
 }

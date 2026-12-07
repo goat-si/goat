@@ -452,7 +452,7 @@ impl Drop for InflightDiscoveryGuard {
 /// Explicit allowlist of non-secret environment variables forwarded to the `gh` CLI fallback.
 /// Never forwards `GOAT2_HOST_TOKEN`, `GOAT2_*`, `OPENAI_*`, `ANTHROPIC_*`, `GH_TOKEN`, or
 /// other ambient secrets.
-const GH_ENV_ALLOWLIST: [&str; 13] = [
+pub(super) const GH_ENV_ALLOWLIST: [&str; 25] = [
     "PATH",
     "HOME",
     "USER",
@@ -466,6 +466,20 @@ const GH_ENV_ALLOWLIST: [&str; 13] = [
     "XDG_CACHE_HOME",
     "GH_CONFIG_DIR",
     "GH_HOST",
+    // Windows (forge::child_env): without SystemRoot gh (Go) cannot load Winsock or the crypto DLLs, and it keeps
+    // its config under %AppData% and its token in the credential manager.
+    "SystemRoot",
+    "windir",
+    "SystemDrive",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "ProgramData",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "PATHEXT",
+    "TEMP",
+    "TMP",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -742,6 +756,8 @@ impl PrSurfaceLease {
                 Ok(PullRequestDetail {
                     merge_queue_removal: None,
                     closing_issues: None,
+                    maintainer_can_modify: None,
+                    can_edit_maintainer_edits: None,
                     summary,
                     body: None,
                     head_sha: None,

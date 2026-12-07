@@ -1,75 +1,29 @@
 import { useSyncExternalStore } from "react";
+import { createClientWatch } from "@goat2/client";
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
 import type { HostClient } from "./client.ts";
 import { webT, type WebLocale } from "../i18n/index.ts";
 
-interface ClientCapabilityEntry {
-  value: boolean | null;
-  readonly listeners: Set<() => void>;
-  unsubscribe: (() => void) | null;
-}
+type Watchable = Pick<HostClient, "watchRemoteThreadContextCapability">;
 
-const clientEntries = new WeakMap<object, ClientCapabilityEntry>();
+const watch = createClientWatch<"remoteThreadContext", boolean | null>();
 
-function getEntry(client: object): ClientCapabilityEntry {
-  let entry = clientEntries.get(client);
-  if (!entry) {
-    entry = { value: null, listeners: new Set(), unsubscribe: null };
-    clientEntries.set(client, entry);
-  }
-  return entry;
-}
-
-function subscribeClient(
-  client: Pick<HostClient, "watchRemoteThreadContextCapability"> | null | undefined,
-  onStoreChange: () => void,
-): () => void {
-  if (!client || typeof client.watchRemoteThreadContextCapability !== "function") {
-    return () => {};
-  }
-  const entry = getEntry(client);
-  entry.listeners.add(onStoreChange);
-  if (!entry.unsubscribe) {
-    entry.unsubscribe = client.watchRemoteThreadContextCapability((supported) => {
-      if (entry.value !== supported) {
-        entry.value = supported;
-        for (const listener of entry.listeners) {
-          listener();
-        }
-      }
-    });
-  }
-  return () => {
-    entry.listeners.delete(onStoreChange);
-    if (entry.listeners.size === 0 && entry.unsubscribe) {
-      entry.unsubscribe();
-      entry.unsubscribe = null;
-      entry.value = null;
-    }
-  };
-}
-
-function snapshotClient(
-  client: Pick<HostClient, "watchRemoteThreadContextCapability"> | null | undefined,
-): boolean | null {
-  if (!client || typeof client.watchRemoteThreadContextCapability !== "function") {
-    return null;
-  }
-  return clientEntries.get(client)?.value ?? null;
-}
+const watchable = (client: Watchable | null | undefined): client is Watchable =>
+  Boolean(client) && typeof client?.watchRemoteThreadContextCapability === "function";
 
 /**
- * Tracks `host_status.remoteThreadContext` without extra `useEffect` or memo hooks:
+ * Tracks `host_status.remoteThreadContext` without extra `useEffect` or memo hooks (@goat2/client createClientWatch):
  * - `null`: `host_status` has not arrived yet (do not block sends optimistically).
  * - `true`: host advertises `remoteThreadContext` support.
  * - `false`: host sent `host_status` without `remoteThreadContext: true` (older host would strip `machine`).
  */
-export function useRemoteThreadContextSupported(
-  client: Pick<HostClient, "watchRemoteThreadContextCapability"> | null | undefined,
-): boolean | null {
+export function useRemoteThreadContextSupported(client: Watchable | null | undefined): boolean | null {
   return useSyncExternalStore(
-    (onStoreChange) => subscribeClient(client, onStoreChange),
-    () => snapshotClient(client),
+    (onChange) =>
+      watchable(client)
+        ? watch.subscribe(client, "remoteThreadContext", (emit) => client.watchRemoteThreadContextCapability(emit), onChange)
+        : () => {},
+    () => (watchable(client) ? watch.read(client, "remoteThreadContext") : null),
     () => null,
   );
 }

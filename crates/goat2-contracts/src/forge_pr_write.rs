@@ -10,6 +10,8 @@ use ts_rs::TS;
 pub enum PullRequestCommentUpdateKind {
     IssueComment,
     ReviewComment,
+    DeleteIssueComment,
+    DeleteReviewComment,
 }
 
 fn optional_true<'de, D: serde::Deserializer<'de>>(
@@ -99,6 +101,14 @@ pub struct PullRequestCapabilities {
     #[schemars(with = "bool")]
     #[ts(optional)]
     pub delete_branch: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "bool")]
+    #[ts(optional)]
+    pub delete_comment: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

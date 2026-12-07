@@ -669,7 +669,12 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
         "pr.comment" => body(&parse!(goat2_contracts::PullRequestCommentInput).body),
         "pr.update_comment" => {
             let v = parse!(goat2_contracts::PullRequestCommentUpdateInput);
-            nonempty(&v.comment_id) && body(&v.body)
+            use goat2_contracts::PullRequestCommentUpdateKind as Kind;
+            nonempty(&v.comment_id)
+                && match v.kind {
+                    Kind::IssueComment | Kind::ReviewComment => body(&v.body),
+                    Kind::DeleteIssueComment | Kind::DeleteReviewComment => v.body.is_empty(),
+                }
         }
         "pr.submit_review" => {
             let v = parse!(goat2_contracts::PullRequestSubmitReviewInput);
@@ -824,7 +829,18 @@ fn authorize(
                     || (caps.edit.as_ref().and_then(|e| e.maintainer_edits) == Some(true)
                         && viewer.maintainer_edits == Some(true)))
         }
-        "pr.update_comment" => caps.edit.as_ref().is_some_and(|e| e.comment) && viewer.comment,
+        "pr.update_comment" => {
+            let deleting = matches!(
+                input.get("kind").and_then(Value::as_str),
+                Some("delete-issue-comment" | "delete-review-comment")
+            );
+            viewer.comment
+                && if deleting {
+                    caps.delete_comment == Some(true)
+                } else {
+                    caps.edit.as_ref().is_some_and(|e| e.comment)
+                }
+        }
         "pr.submit_review" => {
             let verdict = input
                 .get("verdict")

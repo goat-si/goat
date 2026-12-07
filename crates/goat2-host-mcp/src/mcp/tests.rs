@@ -2636,7 +2636,12 @@ fn registry_schema_fields_match_structs() {
                 fields::<api::TaskCreateArgs>(&full);
             }
             "thread.status" => fields::<api::ThreadStatusArgs>(e),
-            "origin.report" => fields::<api::OriginReportArgs>(e),
+            // Absent-only attachments (lane AT 3/4): add them so the round trip lists them.
+            "origin.report" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"]["attachments"] = json!(["/work/shot.png"]);
+                fields::<api::OriginReportArgs>(&full);
+            }
             // The second example sets the reply wait fields, which are omitted when absent.
             "thread.send" => fields_of::<api::ThreadSendArgs>(
                 e,

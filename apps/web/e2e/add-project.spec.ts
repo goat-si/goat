@@ -14,7 +14,7 @@ async function open(page: Page) {
 }
 const choosePath = (page: Page, folder: string | null) => page.evaluate((f) => { (window as unknown as { __nextPick: string | null }).__nextPick = f; }, folder);
 async function addProjectFromHero(page: Page) {
-  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New chat" }).click();
   await page.locator("[data-draft-project-trigger]").click();
   await page.getByRole("option", { name: "Add project" }).click();
   const palette = page.getByTestId("command-palette");
