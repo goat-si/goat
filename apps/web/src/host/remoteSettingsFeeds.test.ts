@@ -267,7 +267,7 @@ describe("provider setup on another machine through a real HostClient", () => {
   };
   const lastOf = (sent: readonly ClientFrame[], type: string) =>
     [...sent].reverse().find((f) => f.type === type) as (ClientFrame & { reqId: string; clientRequestId: string }) | undefined;
-  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const flush = async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve(); };
 
   it("sends install and sign-out with the machine and resolves with the target's state", async () => {
     const { transport, port } = openWithSetup();
@@ -318,6 +318,46 @@ describe("provider setup on another machine through a real HostClient", () => {
     expect(sentRetry.clientRequestId).toBe(sentFirst.clientRequestId);
     transport.emit({ type: "command_result", reqId: sentRetry.reqId, ok: true, value: { installState: { driver: "codex", operationId: "op-1", phase: "downloading", downloadedBytes: 0, totalBytes: null, version: null, installedVersion: null, canRemove: false, message: null } } } as HostFrame);
     await expect(retry).resolves.toMatchObject({ operationId: "op-1" });
+    port.dispose();
+  });
+
+  it("an unknown sign-out keeps its key when the page closes and opens again (a new port)", async () => {
+    const { transport, client, port } = openWithSetup();
+    client.commandTimeoutMs = 5;
+    await expect(port.call("providerAuth.logout", { instanceId: "codex" })).rejects.toThrow();
+    const first = lastOf(transport.sent, "provider_auth_logout")!;
+    port.dispose();
+
+    client.commandTimeoutMs = 60_000;
+    const reopened = hostProviderPort(client, MAC_B);
+    const again = reopened.call("providerAuth.logout", { instanceId: "codex" });
+    const sent = lastOf(transport.sent, "provider_auth_logout")!;
+    expect(sent.clientRequestId).toBe(first.clientRequestId);
+    transport.emit({ type: "command_result", reqId: sent.reqId, ok: true, value: {} } as HostFrame);
+    await again;
+    reopened.dispose();
+  });
+
+  it("a refusal made before sending (an older host) does not release an unknown sign-out's key", async () => {
+    const { transport, client, port } = openWithSetup();
+    client.commandTimeoutMs = 5;
+    await expect(port.call("providerAuth.logout", { instanceId: "codex" })).rejects.toThrow();
+    const first = lastOf(transport.sent, "provider_auth_logout")!;
+    client.commandTimeoutMs = 60_000;
+
+    // The host stops advertising provider setup for a while (an older build answered): refused here, nothing sent.
+    const statusSubId = latestSubId(transport.sent, "subscribe_host_status") ?? "";
+    transport.emit(makeHostStatusFrame(statusSubId, true));
+    const sentBefore = transport.sent.length;
+    await expect(port.call("providerAuth.logout", { instanceId: "codex" })).rejects.toThrow(/older GOAT 2/);
+    expect(transport.sent.slice(sentBefore).filter((f) => f.type === "provider_auth_logout")).toHaveLength(0);
+
+    transport.emit(makeHostStatusFrame(statusSubId, true, { remoteProviderSetup: true }));
+    const again = port.call("providerAuth.logout", { instanceId: "codex" });
+    const sent = lastOf(transport.sent, "provider_auth_logout")!;
+    expect(sent.clientRequestId).toBe(first.clientRequestId);
+    transport.emit({ type: "command_result", reqId: sent.reqId, ok: true, value: {} } as HostFrame);
+    await again;
     port.dispose();
   });
 });

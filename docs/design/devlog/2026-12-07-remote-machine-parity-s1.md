@@ -115,6 +115,17 @@ Terra xhigh code review round 1 (REQUEST-CHANGES on `18bf170b46`) and the fixes:
 - P2 `remoteSettingsFeeds.test.ts` still expected install to refuse: updated to the capability gate.
 - P2 error details: the target's short-secret filter now runs over error details too.
 
+Terra round 2 (REQUEST-CHANGES on `9b7ad1bd09`, last allowed round) and the fixes, not re-reviewed by Terra:
+
+- P1 the kept key lived in one provider port, which closes with the page, a machine switch or the target going
+  offline: keys now live per `HostClient`, machine and action (`pendingSetupKeys` in `hostProviderPort.ts`), are
+  reserved before the command leaves and are released only by an answer from the target.
+- P1 a refusal made before sending (`remote_outdated`, `remote_unreachable`, `identity_changed`, timeouts,
+  disconnects) released the key: such refusals now leave it held.
+- P2 the screenshot waiver overstated install: corrected below.
+- Regressions (red on `9b7ad1bd09`, green now): an unknown sign-out keeps its key across a closed and reopened port,
+  and across a `remote_outdated` refusal until the host forwards again.
+
 ## Verification
 
 Red first: with the three allowlist entries and the capability check removed, the three new two-host tests and the
@@ -135,5 +146,5 @@ allowlist unit test fail; the web port tests fail without the port change; witho
   1000 lines.
 
 NOT RUN: full `cargo test --workspace`, Windows/Linux hosts, Playwright e2e, a live two-machine Pen 2 run.
-ui-screenshot-waived: the visible change is that existing Install / Reinstall / Cancel / Sign out buttons now work on
-a remote machine; no layout changes.
+ui-screenshot-waived: the visible change is that the existing Sign out button works on a remote machine; the install
+controls stay hidden there as they are locally (no shipping driver reports `canInstall`). No layout changes.
