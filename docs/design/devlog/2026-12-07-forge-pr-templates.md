@@ -37,8 +37,10 @@ artifacts were regenerated successfully. Template path discovery now propagates 
 failed Git reads instead of returning a partial list. After those fixes the focused template suite
 passed nine tests and the focused public-contract suite passed six.
 
-NOT RUN: full host-mesh, host-ports, host-ws and host-core test suites. The helper test is not
-applicable because this slice reads local Git and does not change the forge helper.
+NOT RUN: full host-ports, host-ws and host-core test suites. The full host-mesh suite was started
+but interrupted after its unrelated `pen_dial::tests::a_short_write_can_be_followed_by_shutdown_at_once`
+test remained stuck for more than two minutes; the focused `vcs_refs` suite passed 15 tests.
+The helper test is not applicable because this slice reads local Git and does not change the forge helper.
 
 On the rebased stack, the full forge suite passed 398 tests on rerun after one watcher timeout;
 the full contracts suite passed after the traversal fix; forge wiring passed 70 tests; and
@@ -52,3 +54,7 @@ after restoring the old-host behavior, both unit files passed 37 tests.
 The picker also refuses to use local-host capability data for a machine-qualified remote thread
 whose card has not loaded. Its browser test failed before the remote-scope guard and passed after;
 the combined base and template picker browser files passed 11 tests.
+
+On the `0dd3076ca0` integration base, the complete host WebSocket suite passed 70 tests, the
+required fake-host unit gate passed 29 tests, both picker browser files passed, typechecking and
+ratchets passed, and clippy passed across the touched Rust crates.
