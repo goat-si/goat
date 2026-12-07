@@ -6296,7 +6296,9 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
             let req_key = args
                 .client_request_id
                 .as_deref()
-                .map(|k| format!("local-report:{}:{k}", binding.correlation_id))
+                // Keyed and unkeyed wakes never share a key (a clientRequestId `seq:2` is not
+                // sequence 2), as the remote spellings `key:`/`seq:` keep them apart (PR 3 review r2).
+                .map(|k| format!("local-report:{}:key:{k}", binding.correlation_id))
                 .unwrap_or_else(|| {
                     format!("local-report:{}:seq:{sequence}", binding.correlation_id)
                 });

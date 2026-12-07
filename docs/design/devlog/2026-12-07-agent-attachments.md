@@ -131,3 +131,12 @@ Baseline `origin/goat2` 356f01d5f9 (2026-12-07). Inferred from reading code at t
   files / none under a key refused, origin without the capability refused with no frame and the next
   report still sequence 1; agent_files_tests: key held -> busy without files, lost answer -> other or no
   files refused, deleted source -> finished from the log under the same sequence, no second wake.
+- Local review r2 (149ecf482d) FAIL, 1 P1: a keyed local wake `local-report:<corr>:<key>` and the
+  unkeyed `local-report:<corr>:seq:<n>` could collide (clientRequestId `seq:2`), so recovery could take
+  another report's wake for its own and drop the file. Fixed: keyed local wakes are
+  `local-report:<corr>:key:<key>` (disjoint, as the remote `key:`/`seq:`). Failing first:
+  keyed_and_unkeyed_report_wakes_never_share_a_key failed on the old spelling ("no wake for keyed with
+  a file") and passes after. Residual: a keyed report from an older build that crashed after its wake
+  and before its receipt, retried after the upgrade, sends one more wake (no reservation existed then).
+  NOT RUN: a dedicated remote lost-answer test (the remote recovery path reuses PR 2's keyed
+  carry_agent_files probe); Windows locally (CI Windows check runs on the PR).
