@@ -35,6 +35,7 @@ it.each([
 it("uses the singular behind count", async () => {
   show({ mergeStateStatus: "BEHIND", behindBy: 1 });
   await expect.element(page.getByText("1 commit behind goat2", { exact: true })).toBeVisible();
+  expect(document.querySelector("[data-pr-merge-state]")?.textContent).toBe("1 commit behind goat2");
 });
 
 it("shows the behind count without assuming the merge state", async () => {

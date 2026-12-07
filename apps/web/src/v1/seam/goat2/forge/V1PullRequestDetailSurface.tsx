@@ -116,7 +116,8 @@ function PullRequestMergeState({ detail }: { readonly detail: PullRequestDetail 
   const { mergeStateStatus, behindBy } = detail;
   const count = typeof behindBy === "number" && Number.isSafeInteger(behindBy) && behindBy > 0 ? behindBy : undefined;
   const status = typeof mergeStateStatus === "string" ? mergeStateStatus.toUpperCase() : undefined;
-  const label = status !== undefined && Object.hasOwn(MERGE_STATE_LABELS, status) ? MERGE_STATE_LABELS[status] : undefined;
+  // A known behind count already says what BEHIND says, so the panel shows only the count.
+  const label = status !== undefined && Object.hasOwn(MERGE_STATE_LABELS, status) && !(status === "BEHIND" && count !== undefined) ? MERGE_STATE_LABELS[status] : undefined;
   if (!label && count === undefined) return null;
   return <div data-pr-merge-state="" className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
     {label ? <span>{t(label, { base: detail.summary.baseBranch })}</span> : null}
