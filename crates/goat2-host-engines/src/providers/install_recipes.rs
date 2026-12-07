@@ -481,7 +481,7 @@ impl Run {
         let recipe = self.recipe;
         let ended = self.run(installs, state, first_message).await;
         let _ = std::fs::remove_dir_all(&self.work);
-        let next = match ended {
+        match ended {
             Ended::Cancelled => state(
                 ProviderInstallPhase::Cancelled,
                 Some("Install cancelled.".into()),
@@ -528,8 +528,7 @@ impl Run {
                     &String::from_utf8_lossy(&tail),
                 )),
             ),
-        };
-        next
+        }
     }
 
     async fn run(
@@ -645,7 +644,7 @@ impl Run {
         // its id stays this installer's until the reap below (review R2 P1 of #4352 kept it alive).
         let stopped = loop {
             #[cfg(unix)]
-            let exited = group.as_ref().is_none_or(group::Group::leader_exited);
+            let exited = group.as_mut().is_none_or(group::Group::leader_exited);
             #[cfg(not(unix))]
             let exited = matches!(child.try_wait(), Ok(Some(_)));
             if exited {

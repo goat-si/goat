@@ -9,11 +9,17 @@ pub struct Group {
 
 impl Group {
     pub fn new(pid: u32) -> Self {
-        Self { pid, reaped: false }
+        // Never armed for pid 0 or 1: `kill(-0)` is this host's own group, `kill(-1)` every process.
+        Self {
+            pid,
+            reaped: pid <= 1,
+        }
     }
 
-    /// Whether the leader exited, without reaping it.
-    pub fn leader_exited(&self) -> bool {
+    /// Whether the leader exited, without reaping it. A leader that is no longer this host's child
+    /// to wait for (`ECHILD`: something else reaped it) counts as exited, and its group id is
+    /// never signalled again: it may be another group's by now.
+    pub fn leader_exited(&mut self) -> bool {
         if self.reaped {
             return true;
         }
@@ -28,7 +34,15 @@ impl Group {
                 libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
             )
         };
-        rc == 0 && info.si_signo == libc::SIGCHLD
+        if rc != 0 {
+            if std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
+                self.reaped = true;
+                return true;
+            }
+            // EINTR and the like: look again on the next poll.
+            return false;
+        }
+        info.si_signo == libc::SIGCHLD
     }
 
     /// KILL everything in the group (the leader and anything it left behind).
@@ -44,6 +58,12 @@ impl Group {
     /// The leader was reaped: never signal this group id again.
     pub fn reaped(&mut self) {
         self.reaped = true;
+    }
+
+    /// Whether this group id will never be signalled again.
+    #[cfg(test)]
+    pub fn is_disarmed(&self) -> bool {
+        self.reaped
     }
 }
 

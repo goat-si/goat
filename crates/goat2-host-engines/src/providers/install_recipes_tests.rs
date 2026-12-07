@@ -221,8 +221,8 @@ async fn cancel_kills_the_installer_and_reports_cancelled() {
         .parse()
         .unwrap();
     let gone = tokio::time::Instant::now();
-    // SAFETY: probes a pid with signal 0 (no signal sent).
-    while unsafe { libc::kill(pid, 0) } == 0 {
+    // A killed grandchild stays a zombie until its new parent reaps it: that counts as gone.
+    while alive(pid) {
         assert!(
             gone.elapsed() < Duration::from_secs(10),
             "grandchild {pid} still runs"
@@ -375,6 +375,7 @@ async fn pid_in(path: &std::path::Path) -> i32 {
             "{} never written",
             path.display()
         );
+        // discipline-allow: test-fixed-sleep bounded poll for a child's proof (pid file, exit), never a fixed wait
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -416,6 +417,7 @@ async fn a_normal_end_leaves_nothing_running() {
             start.elapsed() < Duration::from_secs(5),
             "the installer's leftover {pid} still runs after it succeeded"
         );
+        // discipline-allow: test-fixed-sleep bounded poll for a child's proof (pid file, exit), never a fixed wait
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -572,4 +574,22 @@ fn pi_installs_the_maintained_package() {
             extra_args: &[],
         }
     );
+}
+
+/// A leader something else already reaped (`ECHILD`) counts as exited and disarms the group:
+/// its id is never signalled again.
+#[cfg(unix)]
+#[test]
+fn a_leader_reaped_elsewhere_disarms_its_group() {
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "exit 0"])
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    child.wait().unwrap();
+    let mut group = group::Group::new(pid);
+    assert!(group.leader_exited());
+    assert!(group.is_disarmed());
+    assert!(group::Group::new(1).is_disarmed());
+    assert!(group::Group::new(0).is_disarmed());
 }
