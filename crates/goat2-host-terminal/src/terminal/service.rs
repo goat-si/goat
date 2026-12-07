@@ -162,30 +162,26 @@ pub struct TerminalInfo {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TerminalEvent {
-    /// Output bytes at positions `start..end` of this attach's buffer.
+    /// Output bytes at positions `start..end` of this attach's buffer, under cursor epoch `epoch`.
     Output {
+        epoch: u64,
         start: u64,
         end: u64,
         data: Arc<Vec<u8>>,
     },
-    Resized {
-        cols: u16,
-        rows: u16,
-    },
+    /// The terminal's grid changed: output before `at` was written under the old grid.
+    Resized(GridChange),
     /// The attach ended: the core's reason (`exited`, `killed`, ...), `core_disconnected`, or
     /// `not_owned` when the terminal lost GOAT's labels.
-    Exited {
-        reason: Value,
-    },
+    Exited { reason: Value },
     /// After `Exited` with `signaled`: the core started the kept terminal's new shell; subscribe again.
     Restarted,
     /// The core finished the terminal (herdr-core `finished` event, also for a kept terminal whose
     /// new shell never came): its final reason.
-    Finished {
-        reason: Value,
-    },
-    /// A person cleared the terminal: the buffer starts again under a new cursor epoch. Read again.
-    Cleared,
+    Finished { reason: Value },
+    /// A person cleared the terminal: the buffer starts again at `at` (a new cursor epoch, position
+    /// 0). Read again.
+    Cleared { at: TerminalCursor },
 }
 
 /// Where a reader is: positions count bytes of one attach's buffer, so they mean nothing in another.
@@ -193,6 +189,16 @@ pub enum TerminalEvent {
 pub struct TerminalCursor {
     pub epoch: u64,
     pub position: u64,
+}
+
+/// A grid of one attach: `seq` counts its changes (0 for the grid it attached with), `at` is the
+/// buffer position where it took effect (for a snapshot: the end of the buffer then).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GridChange {
+    pub cols: u16,
+    pub rows: u16,
+    pub seq: u64,
+    pub at: TerminalCursor,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,6 +217,9 @@ pub struct Subscription {
     pub exited: Option<Value>,
     /// Live events after `read`. On `Lagged`, continue with [`TerminalService::read`] from your cursor.
     pub events: broadcast::Receiver<TerminalEvent>,
+    /// The terminal's grid when `events` started (`at`: the end of the buffer then); later changes
+    /// arrive as [`TerminalEvent::Resized`] with a higher `seq`.
+    pub grid: GridChange,
     /// The attach itself: read its buffer by position even after it left the registry (revoked,
     /// replaced by a newer attach), so a stream never mixes two attaches.
     pub attach: AttachHandle,
@@ -245,6 +254,12 @@ impl AttachHandle {
     pub fn take_restart_seen(&self) -> bool {
         self.0.restart_seen.swap(false, Ordering::AcqRel)
     }
+
+    /// The terminal's grid as the core last applied it, `at` the end of the buffer now (after a
+    /// lagged subscription missed a [`TerminalEvent::Resized`]).
+    pub fn grid(&self) -> GridChange {
+        self.0.state.lock().expect("terminal state").grid_now()
+    }
 }
 
 struct AttachedState {
@@ -252,7 +267,117 @@ struct AttachedState {
     /// The epoch of cursors into `history`: the attach's id at first, a new one after each clear.
     epoch: u64,
     exited: Option<Value>,
+    /// The grid the core has: the last resize written to it, or the one it told us another client set.
+    /// Changed only together with its [`TerminalEvent::Resized`], under this lock.
     size: (u16, u16),
+    /// How often `size` changed in this attach ([`GridChange::seq`]).
+    size_seq: u64,
+    /// Resize writes still queued, in the writer's order (registered and enqueued under
+    /// `Attached::resize_order`): id, grid, and whether nothing can drop it unwritten (no guard).
+    /// Each entry leaves when its frame is written or dropped ([`QueuedResize`]).
+    queued: std::collections::VecDeque<(u64, (u16, u16), bool)>,
+    next_queued: u64,
+}
+
+impl AttachedState {
+    /// The core has this grid now: tells every subscription once, under the state lock, so a
+    /// [`Subscription::grid`] and the events after it never disagree. Output already buffered was
+    /// written under the old grid; the event says where the new one starts.
+    fn applied(&mut self, events: &broadcast::Sender<TerminalEvent>, (cols, rows): (u16, u16)) {
+        if self.size != (cols, rows) {
+            self.size = (cols, rows);
+            self.size_seq += 1;
+            let _ = events.send(TerminalEvent::Resized(self.grid_now()));
+        }
+    }
+
+    fn grid_now(&self) -> GridChange {
+        GridChange {
+            cols: self.size.0,
+            rows: self.size.1,
+            seq: self.size_seq,
+            at: TerminalCursor {
+                epoch: self.epoch,
+                position: self.history.position(),
+            },
+        }
+    }
+
+    /// Whether a resize to this grid has nothing to do: nothing is queued and the core has it, or
+    /// the newest write still queued is this grid and nothing can drop it (the writer keeps order,
+    /// so the core ends there). A guarded write may be dropped without a word, so it never settles
+    /// a later request.
+    fn settled_at(&self, grid: (u16, u16)) -> bool {
+        match self.queued.back() {
+            None => self.size == grid,
+            Some(&(_, last, sure)) => sure && last == grid,
+        }
+    }
+
+    /// Registers a resize write as queued; its [`QueuedResize`] removes it again.
+    fn queue_resize(&mut self, grid: (u16, u16), sure: bool) -> u64 {
+        self.next_queued += 1;
+        self.queued.push_back((self.next_queued, grid, sure));
+        self.next_queued
+    }
+
+    fn unqueue_resize(&mut self, id: u64) {
+        self.queued.retain(|&(queued, ..)| queued != id);
+    }
+}
+
+/// Writes a resize to the core unless it has nothing to do ([`AttachedState::settled_at`]). The
+/// grid counts as changed (and every viewer hears of it) once the frame is written. Registration
+/// and enqueue happen under `resize_order`, so the queued list keeps the writer's order; the
+/// entry leaves however the frame ends (written, refused by a guard or deadline, dropped with a
+/// closed connection, or this future cancelled while waiting for room).
+async fn queue_resize_frame(
+    attached: Arc<Attached>,
+    (cols, rows): (u16, u16),
+    allow: Option<super::client::FrameGuard>,
+) -> Result<(), TerminalError> {
+    let _order = attached.resize_order.lock().await;
+    // Inside a gated call the client adds a deadline guard, so even an unguarded write may drop.
+    let sure = allow.is_none() && goat2_engine_api::brain_deadline::call_brain_deadline().is_none();
+    let id = {
+        let mut state = attached.state.lock().expect("terminal state");
+        if state.settled_at((cols, rows)) {
+            return Ok(());
+        }
+        state.queue_resize((cols, rows), sure)
+    };
+    let queued = QueuedResize(attached.clone(), id);
+    let on_sent: super::client::FrameCommit = Box::new(move || {
+        let queued = queued;
+        let mut state = queued.0.state.lock().expect("terminal state");
+        state.applied(&queued.0.events, (cols, rows));
+    });
+    attached
+        .client
+        .send_frame_guarded_with_commit(
+            attached.channel,
+            frame::RESIZE,
+            &frame::resize_payload(cols, rows),
+            allow,
+            Some(on_sent),
+        )
+        .await?;
+    Ok(())
+}
+
+/// One resize write still queued, owned by its commit closure: dropped once the frame is written
+/// (after the commit) or dropped unwritten (guard refused, connection closed, the caller's future
+/// cancelled while waiting for room in the writer's queue).
+struct QueuedResize(Arc<Attached>, u64);
+
+impl Drop for QueuedResize {
+    fn drop(&mut self) {
+        self.0
+            .state
+            .lock()
+            .expect("terminal state")
+            .unqueue_resize(self.1);
+    }
 }
 
 struct Attached {
@@ -268,6 +393,9 @@ struct Attached {
     restart_seen: AtomicBool,
     state: Mutex<AttachedState>,
     events: broadcast::Sender<TerminalEvent>,
+    /// Held while a resize is registered and enqueued, so `AttachedState::queued` has the
+    /// writer's order whichever connections resize at once.
+    resize_order: tokio::sync::Mutex<()>,
 }
 
 impl Attached {
@@ -1274,6 +1402,7 @@ impl TerminalService {
             read: attached.read_locked(&state, from, max_bytes),
             exited: state.exited.clone(),
             events: attached.events.subscribe(),
+            grid: state.grid_now(),
             attach: AttachHandle(attached.clone()),
         })
     }
@@ -1358,7 +1487,11 @@ impl TerminalService {
             let mut state = attached.state.lock().expect("terminal state");
             state.history.clear();
             state.epoch = self.next_epoch.fetch_add(1, Ordering::Relaxed);
-            let _ = attached.events.send(TerminalEvent::Cleared);
+            let at = TerminalCursor {
+                epoch: state.epoch,
+                position: state.history.position(),
+            };
+            let _ = attached.events.send(TerminalEvent::Cleared { at });
         }
         Ok(())
     }
@@ -1400,22 +1533,7 @@ impl TerminalService {
 
     pub async fn resize(&self, address: &str, cols: u16, rows: u16) -> Result<(), TerminalError> {
         let attached = self.live(address)?;
-        {
-            let mut state = attached.state.lock().expect("terminal state");
-            if state.size == (cols, rows) {
-                return Ok(());
-            }
-            state.size = (cols, rows);
-        }
-        attached
-            .client
-            .send_frame(
-                attached.channel,
-                frame::RESIZE,
-                &frame::resize_payload(cols, rows),
-            )
-            .await?;
-        Ok(())
+        queue_resize_frame(attached, (cols, rows), None).await
     }
 
     pub async fn resize_guarded(
@@ -1429,28 +1547,7 @@ impl TerminalService {
             return Ok(());
         }
         let attached = self.live(address)?;
-        {
-            let state = attached.state.lock().expect("terminal state");
-            if state.size == (cols, rows) {
-                return Ok(());
-            }
-        }
-        let attached_commit = attached.clone();
-        let on_sent: super::client::FrameCommit = Box::new(move || {
-            let mut state = attached_commit.state.lock().expect("terminal state");
-            state.size = (cols, rows);
-        });
-        attached
-            .client
-            .send_frame_guarded_with_commit(
-                attached.channel,
-                frame::RESIZE,
-                &frame::resize_payload(cols, rows),
-                Some(allow),
-                Some(on_sent),
-            )
-            .await?;
-        Ok(())
+        queue_resize_frame(attached, (cols, rows), Some(allow)).await
     }
 
     /// A person closed a terminal this host owns: ends its program, then removes its record and
@@ -2182,8 +2279,12 @@ async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, TerminalError> {
             epoch: t.epoch,
             exited: None,
             size: (t.cols, t.rows),
+            size_seq: 0,
+            queued: Default::default(),
+            next_queued: 0,
         }),
         events: broadcast::channel(LIVE_EVENTS).0,
+        resize_order: tokio::sync::Mutex::new(()),
     });
     {
         let mut registry = t.registry.lock().expect("registry");
@@ -2240,6 +2341,7 @@ async fn pump(
                     state.history.append(&bytes);
                     let end = state.history.position();
                     let _ = attached.events.send(TerminalEvent::Output {
+                        epoch: state.epoch,
                         start,
                         end,
                         data: Arc::new(bytes),
@@ -2259,8 +2361,10 @@ async fn pump(
                 }
             }
             StreamEvent::Resize { cols, rows } => {
-                attached.state.lock().expect("terminal state").size = (cols, rows);
-                let _ = attached.events.send(TerminalEvent::Resized { cols, rows });
+                // Another client of the core set this grid; a repeat of the one we have says nothing.
+                // A resize of ours still queued is written after this one and ends the grid.
+                let mut state = attached.state.lock().expect("terminal state");
+                state.applied(&attached.events, (cols, rows));
             }
             StreamEvent::Closed(reason) => {
                 {
@@ -2666,5 +2770,74 @@ mod thread_write_gate_tests {
         );
 
         let _ = std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
+#[cfg(test)]
+mod resize_bookkeeping_tests {
+    use super::*;
+
+    fn state() -> AttachedState {
+        AttachedState {
+            history: BoundedHistory::new(100, 1 << 10),
+            epoch: 1,
+            exited: None,
+            size: (80, 24),
+            size_seq: 0,
+            queued: Default::default(),
+            next_queued: 0,
+        }
+    }
+
+    /// Terra C review round 2: a guarded write may be dropped unwritten, so it never settles a
+    /// later request; a queued unguarded write settles a repeat of its own grid only.
+    #[test]
+    fn only_a_queued_unguarded_write_settles_a_repeat() {
+        let mut s = state();
+        assert!(s.settled_at((80, 24)), "nothing queued and the core has it");
+        assert!(!s.settled_at((100, 40)));
+        // A guarded 100x40 waits in the writer; asking for 80x24 must still go out.
+        s.queue_resize((100, 40), false);
+        assert!(!s.settled_at((80, 24)));
+        assert!(!s.settled_at((100, 40)), "the guarded write may be dropped");
+        s.queue_resize((80, 24), true);
+        assert!(s.settled_at((80, 24)), "a repeat of the last sure write");
+        assert!(!s.settled_at((100, 40)));
+
+        // The other way round: an unguarded 100x40 waits; a guarded 80x24 goes out after it.
+        let mut s = state();
+        s.queue_resize((100, 40), true);
+        assert!(!s.settled_at((80, 24)));
+        assert!(s.settled_at((100, 40)));
+        s.queue_resize((80, 24), false);
+        assert!(
+            !s.settled_at((100, 40)),
+            "100x40 is no longer the last write"
+        );
+    }
+
+    /// Terra C review round 3: a write that leaves the queue unwritten (its caller cancelled while
+    /// waiting for room) takes its own entry along, so the newest write still queued decides.
+    #[test]
+    fn a_dropped_write_leaves_the_newest_remaining_write_in_charge() {
+        let mut s = state();
+        let a = s.queue_resize((100, 40), true);
+        let b = s.queue_resize((80, 24), true);
+        assert!(s.settled_at((80, 24)));
+        s.unqueue_resize(b);
+        assert!(
+            !s.settled_at((80, 24)),
+            "100x40 is still queued and would win: 80x24 must be written again"
+        );
+        assert!(s.settled_at((100, 40)));
+        // An older write leaving changes nothing for a newer one.
+        let c = s.queue_resize((120, 40), true);
+        s.unqueue_resize(a);
+        assert!(s.settled_at((120, 40)));
+        s.unqueue_resize(c);
+        assert!(
+            s.settled_at((80, 24)),
+            "nothing queued: the core's grid decides"
+        );
     }
 }

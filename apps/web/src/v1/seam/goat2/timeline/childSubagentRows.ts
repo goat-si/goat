@@ -5,6 +5,29 @@ import type { HostClient } from "../../../../host/client.ts";
 import { collectKnownRemoteNodeIds, findThreadCard, matchesThreadParent, threadKeyParts } from "../../../../host/threadIdentity.ts";
 import type { ThreadCard } from "../../../../host/wire.ts";
 import type { ServerProviderEntry } from "../../../../providers/wire.ts";
+import {
+  childSubagentTitle,
+  delegatedTaskSummary,
+  firstLine,
+  mapChildNotificationOutcome,
+  mapChildSubagentStatus,
+  parseChildCompletionWakeHeader,
+  validProviderSlug,
+  type ChildNotificationOutcome,
+  type ChildSubagentStatus,
+  type ParsedChildWakeHeader,
+} from "@goat2/client";
+
+export {
+  firstLine,
+  mapChildNotificationOutcome,
+  mapChildSubagentStatus,
+  parseChildCompletionWakeHeader,
+  validProviderSlug,
+  type ChildNotificationOutcome,
+  type ChildSubagentStatus,
+  type ParsedChildWakeHeader,
+};
 
 export interface ChildCardMeta {
   readonly title: string;
@@ -20,81 +43,10 @@ export type EncodedTurnItem = Record<string, unknown> & {
   readonly runId: string | null;
 };
 
-export type ChildSubagentStatus = "completed" | "failed" | "interrupted";
-export type ChildNotificationOutcome = "completed" | "failed" | "cancelled";
 
 export const EMPTY_CHILD_CARDS: ChildCardsById = Object.freeze({});
 
-const PROVIDER_SLUG_PATTERN = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
-const CHILD_WAKE_HEADER_PATTERN = /^\[child thread ([^\s\]]+) "(.*)" finished: ([^\]]+)\](?:\r?\n|$)/;
 const noopSubscribe = () => () => {};
-
-export interface ParsedChildWakeHeader {
-  readonly childThreadId: string;
-  readonly title: string;
-  readonly status: string;
-}
-
-/**
- * Parses the host's child-completion wake header (`[child thread <id> "<title>" finished: <status>]`)
- * so checkpoint-replayed child wakes recover their status and title while `origin.report` / remote
- * dispatch inputs (`<remote_reports>...`, also tagged `from.kind === "child"`) stay untouched.
- */
-export function parseChildCompletionWakeHeader(
-  text: string,
-  expectedChildThreadId?: string,
-): ParsedChildWakeHeader | null {
-  const match = CHILD_WAKE_HEADER_PATTERN.exec(text);
-  if (!match) return null;
-  const childThreadId = match[1]?.trim() ?? "";
-  const title = match[2]?.trim() ?? "";
-  const status = match[3]?.trim() ?? "";
-  if (!childThreadId || !status) return null;
-  if (expectedChildThreadId && expectedChildThreadId !== childThreadId) return null;
-  return { childThreadId, title, status };
-}
-
-/**
- * Extracts the first non-empty line, collapses internal whitespace, and truncates cleanly
- * to `maxLen` characters (appending `…` when truncated).
- */
-export function firstLine(text: string, maxLen = 80): string {
-  if (maxLen <= 0) return "";
-  for (const rawLine of text.split(/\r?\n/)) {
-    const normalized = rawLine.trim().replace(/\s+/g, " ");
-    if (normalized.length === 0) continue;
-    if (normalized.length <= maxLen) return normalized;
-    if (maxLen === 1) return "…";
-    return `${normalized.slice(0, maxLen - 1).trimEnd()}…`;
-  }
-  return "";
-}
-
-/**
- * Validates a provider instance or driver slug against v1's `slugSchema` pattern so
- * `OrchestrationV2ProjectedTurnItem` decoding never rejects a child subagent row.
- */
-export function validProviderSlug(value: string | null | undefined, fallback = "unknown"): string {
-  const trimmed = value?.trim();
-  if (trimmed && PROVIDER_SLUG_PATTERN.test(trimmed)) return trimmed;
-  const trimmedFallback = fallback.trim();
-  if (PROVIDER_SLUG_PATTERN.test(trimmedFallback)) return trimmedFallback;
-  return "unknown";
-}
-
-/** Maps a GOAT 2 `child.reported` status to v1's `subagent` turn item status. */
-export function mapChildSubagentStatus(status: string): ChildSubagentStatus {
-  if (status === "completed") return "completed";
-  if (status === "failed") return "failed";
-  return "interrupted";
-}
-
-/** Maps a GOAT 2 `child.reported` status to v1's `notification` outcome. */
-export function mapChildNotificationOutcome(status: string | undefined): ChildNotificationOutcome {
-  if (status === undefined || status === "completed") return "completed";
-  if (status === "failed") return "failed";
-  return "cancelled";
-}
 
 function resolveProviderSlugs(childCard: ChildCardMeta | undefined): {
   readonly providerInstanceId: string;
@@ -106,11 +58,7 @@ function resolveProviderSlugs(childCard: ChildCardMeta | undefined): {
 }
 
 function resolveSubagentTitle(childCard: ChildCardMeta | undefined, task: string): string {
-  const cardTitle = childCard?.title.trim();
-  if (cardTitle) return cardTitle;
-  const taskTitle = firstLine(task, 80);
-  if (taskTitle) return taskTitle;
-  return "Subagent";
+  return childSubagentTitle(childCard?.title, task);
 }
 
 export interface BuildChildStartedSubagentInput {
@@ -284,16 +232,10 @@ function resolveWakeTitle(
   return "subagent";
 }
 
-function formatSingleWakeSummary(title: string, outcome: ChildNotificationOutcome): string {
-  if (outcome === "failed") return `Delegated task "${title}" failed`;
-  if (outcome === "cancelled") return `Delegated task "${title}" stopped`;
-  return `Delegated task "${title}" finished`;
-}
-
 function formatCoalescedWakeSummary(records: readonly DelegatedTaskWakeRecord[]): string {
   const first = records[0];
   if (records.length === 1 && first) {
-    return formatSingleWakeSummary(first.title, first.outcome);
+    return delegatedTaskSummary(first.title, first.outcome);
   }
   const titles = records.map((record) => record.title).join(", ");
   const allFailed = records.every((record) => record.outcome === "failed");

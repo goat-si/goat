@@ -37,7 +37,8 @@ user and bot bubbles that read as distinct neutral shapes on the pure-black OLED
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_botchat_grok_feel` | lane BC | web Bot chat: Steer chip, rhythm, bottom anchor, colours | (pending) |
+| `goat2_botchat_grok_feel` | lane BC | web Bot chat: Steer chip, rhythm, bottom anchor, colours | landed `89269093c9` (#4273, 2026-12-07) |
+| `goat2_botchat_grok_feel_phone` | lane BC | phone Bot chat: bot bubble edge, dark contrast floors | (pending) |
 
 ## Verification Proofs
 - `apps/web/src/bot-home/BotChatGrokRhythm.browser.test.tsx` (Chromium): 6 pass on the change; on the baseline
@@ -48,5 +49,21 @@ user and bot bubbles that read as distinct neutral shapes on the pure-black OLED
 - `python3 scripts/v1-lift.py --check`: 0 problems.
 - Design lint (`ui-lint.mjs`, static) on `botChatPolish.css`: exit 0.
 
+- Web, review fixes (local round 1 P1, round 2 APPROVE): rows ordered by their list cell so a hidden meta row keeps its
+  place; the receipt is appended last in the DOM; floating actions take taps on touch. `BotChatGrokRhythm` now has 7 cases
+  (one checks a run of bot bubbles stays stable across rescans); fast CI green on `d296629bf1`, landed as `89269093c9`.
+- Phone (`apps/mobile/src/lib/mobileTheme.botBubbles.test.ts`): every built-in dark theme and a pure-black canvas keep
+  person pill >= 1.5:1, bot bubble >= 1.1:1 and its edge >= 1.3:1 against the canvas, with AA text; 7 of 8 cases fail on
+  the baseline theme code (no edge token; on #000000 the bubble was #010101 and the pill #131313). Default dark stays
+  Grok's #3C3C3C pill and #222222 bubble on #181818.
+
+## Decisions (phone, 2026-12-07)
+- The phone already had the rhythm, bottom anchor and no Steer chip; it gets the bot bubble's 1px edge
+  (`--color-goat-bot-message-border`, the 12% text-on-canvas mix used for the avatar ring) and contrast floors in dark
+  (`themeColorWithContrast` in `apps/mobile/src/lib/mobileTheme.ts`); built-in bubble fills are unchanged.
+
 ## Open Gaps
-- Phone: optional bot bubble edge to match Grok; phone screenshots need the shared simulator.
+- NOT RUN: phone device screenshots (a fresh iOS build paired to a live host); the phone PR shows a token swatch drawn
+  from the generated values instead.
+- P3 (local review): the bubble-run stability test likely renders no hidden assistant-meta row, so the hidden-row
+  ordering fix is proven by construction, not by a failing test.

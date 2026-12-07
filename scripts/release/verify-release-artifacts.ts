@@ -21,6 +21,7 @@ import {
 import { MACOS_SERVER_NODE_MAX_MINOS_VERSION, auditLinuxTreeElfFloors, auditMacTreeMachOFloors } from "./verify-abi-floor.ts";
 import { checkServerPieces } from "./verify-server-archive.ts";
 import { removeTempTree } from "./temp-cleanup.ts";
+import { SHA256SUMS_MLDSA65_SIG_FILE, resolveMldsa65Signing, writeMldsa65SumsSignature } from "./mldsa65.ts";
 import { checkRegularFile, verifyCuaDriverFiles } from "./cua-artifacts.ts";
 
 export { parseXmlPlist } from "./release-types.ts";
@@ -652,6 +653,8 @@ export interface AssembleReleaseOptions {
   readonly signingKeyEnv?: string;
   readonly publicKeyFile?: string;
   readonly requireFeedSignature?: boolean;
+  /** The committed ML-DSA-65 release public key, when the commit has one (mldsa65.ts resolveMldsa65Signing). */
+  readonly mldsa65PublicKeyFile?: string;
   readonly promotedFromTag?: string;
   readonly allowPartialPlatforms?: boolean;
   readonly builtAt?: string;
@@ -665,6 +668,7 @@ export interface AssembleReleaseResult {
   readonly latestPath: string;
   readonly sha256SumsPath: string;
   readonly sha256SumsSigPath?: string;
+  readonly sha256SumsMldsa65SigPath?: string;
   readonly signedFeed: boolean;
   readonly manifest: ReleaseManifest;
   readonly feed: UpdateFeedManifest;
@@ -796,6 +800,8 @@ export async function assembleReleaseArtifacts(options: AssembleReleaseOptions):
     signingKeyEnv,
   });
 
+  // ML-DSA-65 (R4-PQ-1): settled before anything is written, so a misconfigured release stops here.
+  const mldsaSigning = await resolveMldsa65Signing({ publicKeyFile: options.mldsa65PublicKeyFile, env, channel: options.channel, production: Boolean(options.requireFeedSignature) });
   const builtAt = options.builtAt ?? new Date().toISOString();
   const releaseName = rt.formatReleaseName(options.channel, version, sha);
   const manifest: ReleaseManifest = {
@@ -845,7 +851,7 @@ export async function assembleReleaseArtifacts(options: AssembleReleaseOptions):
 
   const sumEntries: Array<{ readonly name: string; readonly sha256: string }> = [];
   for (const entry of await readdir(dir, { withFileTypes: true })) {
-    if (entry.name === "SHA256SUMS" || entry.name === "SHA256SUMS.sig") continue;
+    if (entry.name === "SHA256SUMS" || entry.name === "SHA256SUMS.sig" || entry.name === SHA256SUMS_MLDSA65_SIG_FILE) continue;
     if (!entry.isFile() || entry.isSymbolicLink()) throw new Error(`Release directory contains non-regular file entry: ${entry.name}`);
     sumEntries.push({ name: entry.name, sha256: (await rt.hashFile(join(dir, entry.name))).sha256 });
   }
@@ -872,10 +878,12 @@ export async function assembleReleaseArtifacts(options: AssembleReleaseOptions):
   } else {
     await rm(sha256SumsSigPath, { force: true });
   }
+  const sha256SumsMldsa65SigPath = await writeMldsa65SumsSignature(dir, readBack, mldsaSigning);
 
   return {
     manifestPath, feedPath, hostFeedPath, latestPath, sha256SumsPath,
     ...(hasPrivateKey ? { sha256SumsSigPath } : {}),
+    ...(sha256SumsMldsa65SigPath !== undefined ? { sha256SumsMldsa65SigPath } : {}),
     signedFeed: hasPrivateKey, manifest, feed, hostFeed,
   };
 }
@@ -901,7 +909,7 @@ export function parseVerifyArgs(argv: readonly string[]): ParsedVerifyCommand {
   const valueFlags = new Set([
     "--dir", "--reports", "--version", "--channel", "--sha", "--team", "--platform", "--arch",
     "--report", "--tag", "--repo", "--signing-key-env", "--public-key-file", "--promoted-from-tag",
-    "--expect-public-key-file", "--expect-host-version", "--staged-app-dir",
+    "--expect-public-key-file", "--expect-host-version", "--staged-app-dir", "--mldsa65-public-key-file",
   ]);
   const boolFlags = new Set(["--require-signing", "--require-feed-signature", "--allow-partial-platforms", "--host-only"]);
   for (let i = 1; i < argv.length; i += 1) {
@@ -960,6 +968,7 @@ export function parseVerifyArgs(argv: readonly string[]): ParsedVerifyCommand {
       signingKeyEnv: values["--signing-key-env"] ?? rt.DEFAULT_ED25519_SIGNING_KEY_ENV,
       ...(publicKeyFile !== undefined ? { publicKeyFile } : {}),
       ...(flags.has("--require-feed-signature") ? { requireFeedSignature: true } : {}),
+      ...(values["--mldsa65-public-key-file"] !== undefined ? { mldsa65PublicKeyFile: values["--mldsa65-public-key-file"] } : {}),
       ...(promotedFromTag !== undefined ? { promotedFromTag } : {}),
       ...(flags.has("--allow-partial-platforms") ? { allowPartialPlatforms: true } : {}),
     },

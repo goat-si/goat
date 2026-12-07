@@ -382,6 +382,12 @@ pub enum PeerRpcBody {
         source: OriginReportSource,
         #[serde(default)]
         idempotency_key: Option<String>,
+        /// The grant the report's files were uploaded under (MESH_CAP_REMOTE_REPORT_ATTACHMENTS only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grant: Option<String>,
+        /// The origin's uploads of its thread for this report (MESH_CAP_REMOTE_REPORT_ATTACHMENTS only).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<goat2_contracts::ChatAttachment>,
     },
 }
 
@@ -775,7 +781,8 @@ pub enum AgentAttachmentOp {
     Send { thread_id: ThreadId },
     /// The `LaunchThread` with this correlation id (its files are staged before the thread exists).
     Launch { correlation_id: String },
-    /// The `DeliverOriginReport` of this dispatch (lane AT PR 3; refused until then).
+    /// The `DeliverOriginReport` of this dispatch, from the thread it launched
+    /// ([crate::peer::MESH_CAP_REMOTE_REPORT_ATTACHMENTS]).
     Report {
         correlation_id: String,
         remote_thread_id: ThreadId,

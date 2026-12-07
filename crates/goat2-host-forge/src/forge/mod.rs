@@ -77,6 +77,9 @@ pub enum PrReadParams {
     CheckLog {
         check_url: String,
     },
+    WorkflowRuns {
+        run_id: Option<u64>,
+    },
     Diff {
         cursor: Option<String>,
         commit: Option<String>,
@@ -97,6 +100,7 @@ impl PrReadParams {
             Self::Timeline => ForgeOperation::PullRequestTimeline,
             Self::ViewedFiles => ForgeOperation::PullRequestViewedFiles,
             Self::CheckLog { .. } => ForgeOperation::PullRequestCheckLog,
+            Self::WorkflowRuns { .. } => ForgeOperation::PullRequestWorkflowRuns,
             Self::Diff { .. } => ForgeOperation::PullRequestDiff,
             Self::Contents { .. } => ForgeOperation::PullRequestDiffFileContents,
         }
@@ -263,6 +267,7 @@ pub enum ForgeRead {
     Timeline(goat2_contracts::PullRequestActivity),
     ViewedFiles(goat2_contracts::PullRequestViewedFiles),
     CheckLog(goat2_contracts::PullRequestCheckLog),
+    WorkflowRuns(goat2_contracts::PullRequestWorkflowRuns),
     Diff(goat2_contracts::PullRequestDiffResult),
     DiffFileContents(goat2_contracts::PullRequestDiffFileContentsResult),
 }
@@ -283,6 +288,7 @@ pub enum ForgeOperation {
     PullRequestTimeline,
     PullRequestViewedFiles,
     PullRequestCheckLog,
+    PullRequestWorkflowRuns,
     PullRequestDiff,
     PullRequestDiffFileContents,
     ProviderStatus,
@@ -615,8 +621,9 @@ impl ForgeService {
             return Err(ForgeError::Unavailable);
         }
         let operation = params.operation();
+        let fresh = matches!(params, PrReadParams::ViewedFiles);
         let lease = self.open_fresh(RequestKey::PrRead(request, params), SurfaceScope::Fake)?;
-        self.read_operation(lease.id, operation, false).await
+        self.read_operation(lease.id, operation, fresh).await
     }
     pub async fn read_pr_scoped(
         &self,
@@ -635,11 +642,12 @@ impl ForgeService {
             return Err(ForgeError::Unavailable);
         }
         let operation = params.operation();
+        let fresh = matches!(params, PrReadParams::ViewedFiles);
         let lease = self.open_fresh(
             RequestKey::PrRead(request, params),
             SurfaceScope::Credential { context, source },
         )?;
-        self.read_operation(lease.id, operation, false).await
+        self.read_operation(lease.id, operation, fresh).await
     }
     fn open_fresh(
         &self,
@@ -928,6 +936,10 @@ impl ForgeService {
                                 | (PrReadParams::Timeline, ForgeRead::Timeline(_))
                                 | (PrReadParams::ViewedFiles, ForgeRead::ViewedFiles(_))
                                 | (PrReadParams::CheckLog { .. }, ForgeRead::CheckLog(_))
+                                | (
+                                    PrReadParams::WorkflowRuns { .. },
+                                    ForgeRead::WorkflowRuns(_)
+                                )
                                 | (PrReadParams::Diff { .. }, ForgeRead::Diff(_))
                                 | (
                                     PrReadParams::Contents { .. },
@@ -962,6 +974,7 @@ impl ForgeService {
                         | ForgeOperation::PullRequestTimeline
                         | ForgeOperation::PullRequestViewedFiles
                         | ForgeOperation::PullRequestCheckLog
+                        | ForgeOperation::PullRequestWorkflowRuns
                         | ForgeOperation::PullRequestDiff
                         | ForgeOperation::PullRequestDiffFileContents => {
                             Err(Box::new(ForgeError::Unavailable) as ForgeBackendError)
@@ -1033,6 +1046,10 @@ impl ForgeService {
                                 | (PrReadParams::Timeline, ForgeRead::Timeline(_))
                                 | (PrReadParams::ViewedFiles, ForgeRead::ViewedFiles(_))
                                 | (PrReadParams::CheckLog { .. }, ForgeRead::CheckLog(_))
+                                | (
+                                    PrReadParams::WorkflowRuns { .. },
+                                    ForgeRead::WorkflowRuns(_)
+                                )
                                 | (PrReadParams::Diff { .. }, ForgeRead::Diff(_))
                                 | (
                                     PrReadParams::Contents { .. },
@@ -1112,7 +1129,8 @@ impl ForgeService {
                     ForgeRead::Providers(_) | ForgeRead::CheckoutInfo(_) => Duration::ZERO,
                     ForgeRead::Diff(_)
                     | ForgeRead::DiffFileContents(_)
-                    | ForgeRead::CheckLog(_) => Duration::ZERO,
+                    | ForgeRead::CheckLog(_)
+                    | ForgeRead::WorkflowRuns(_) => Duration::ZERO,
                     _ => DETAIL_TTL,
                 };
                 if !ttl.is_zero() {

@@ -578,7 +578,7 @@ host_methods! {
     pull_request_run_action => "pr.run_action", pull_request_update => "pr.update",
     pull_request_comment => "pr.comment", pull_request_update_comment => "pr.update_comment",
     pull_request_submit_review => "pr.submit_review", pull_request_reply_thread => "pr.reply_thread",
-    pull_request_set_thread_resolution => "pr.set_thread_resolution", pull_request_set_reaction => "pr.set_reaction",
+    pull_request_set_thread_resolution => "pr.set_thread_resolution", pull_request_set_reaction => "pr.set_reaction", pull_request_set_file_viewed => "pr.set_file_viewed",
     pull_request_reviewer_candidates => "pr.reviewer_candidates", pull_request_request_reviewers => "pr.request_reviewers",
     pull_request_label_candidates => "pr.label_candidates", pull_request_set_labels => "pr.set_labels",
 }
@@ -601,6 +601,7 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
         "pr.reply_thread" => &["threadId", "body"],
         "pr.set_thread_resolution" => &["threadId", "resolved"],
         "pr.set_reaction" => &["subjectId", "content", "reacted"],
+        "pr.set_file_viewed" => &["path", "viewed"],
         "pr.reviewer_candidates" => &["query"],
         "pr.request_reviewers" => &["reviewers", "requested"],
         "pr.label_candidates" => &[],
@@ -680,6 +681,10 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
             .subject_id
             .as_deref()
             .is_none_or(nonempty),
+        "pr.set_file_viewed" => {
+            let value = parse!(goat2_contracts::PullRequestFileViewedInput);
+            !value.path.is_empty() && value.path.len() <= 4096
+        }
         "pr.reviewer_candidates" => parse!(goat2_contracts::PullRequestReviewerCandidatesInput)
             .query
             .as_deref()
@@ -813,6 +818,7 @@ fn authorize(
         "pr.reply_thread" => caps.review.reply && viewer.comment,
         "pr.set_thread_resolution" => caps.review.resolve && viewer.resolve,
         "pr.set_reaction" => caps.reactions == Some(true) && viewer.comment,
+        "pr.set_file_viewed" => caps.viewed_files.as_deref() == Some("host"),
         "pr.reviewer_candidates" => caps.reviewers.list_candidates && viewer.request_reviewers,
         "pr.request_reviewers" => caps.reviewers.request && viewer.request_reviewers,
         "pr.label_candidates" | "pr.set_labels" => {

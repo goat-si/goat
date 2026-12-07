@@ -76,6 +76,8 @@ export function toSummary(
 export function toDetail(key: PullRequestKey, value: ProviderChangeRequestDetail, syncedAt: string): PullRequestDetail {
   return {
     summary: toSummary(key, value, syncedAt),
+    ...(value.mergeStateStatus === undefined ? {} : { mergeStateStatus: value.mergeStateStatus }),
+    ...(value.behindBy === undefined ? {} : { behindBy: value.behindBy }),
     ...(key.host.toLowerCase() === "github.com" && value.mergeQueueRemoval !== undefined
       ? { mergeQueueRemoval: { id: value.mergeQueueRemoval.id, removedAt: value.mergeQueueRemoval.removedAt, reason: value.mergeQueueRemoval.reason } } : {}),
     body: value.body,

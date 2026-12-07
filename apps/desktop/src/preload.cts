@@ -531,6 +531,19 @@ function isDesktopUpdateStatePayload(value: unknown): value is DesktopUpdateStat
     return false;
   }
   if (s["notAppliedVersion"] !== undefined && typeof s["notAppliedVersion"] !== "string") return false;
+  const failure = s["lastInstallFailure"];
+  if (failure !== undefined) {
+    if (typeof failure !== "object" || failure === null || Array.isArray(failure)) return false;
+    const f = failure as Record<string, unknown>;
+    if (
+      typeof f["version"] !== "string" ||
+      typeof f["installerExitCode"] !== "number" ||
+      !Number.isSafeInteger(f["installerExitCode"]) ||
+      (f["folder"] !== null && typeof f["folder"] !== "string")
+    ) {
+      return false;
+    }
+  }
   if (s["installationNotice"] !== undefined && typeof s["installationNotice"] !== "string") return false;
   const pending = s["pendingUpdate"];
   if (pending !== null) {
