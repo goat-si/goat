@@ -44,7 +44,16 @@ the generated `# Episodic Memory (date)` line no longer ranks first. Lossless: n
   `legacy_dash_keys_supersede_only_the_same_korean_subject`, `l1_demotion_routes_site_facts_to_site_history`
   (hostname page), `l1_demotion_sends_portal_mentions_without_url_to_concepts`; `tests/search_quality_v25.rs`
   `one_episodic_day_no_longer_monopolizes_the_top_results`, `episodic_title_heading_alone_is_not_a_top_hit`.
-- Results of the full gates are recorded in the PR description.
+- Terra round 1 on `7fb1c8907b`: P1 (URL offsets from a Unicode-lowercased copy could panic on
+  `İ`) and P2 (multiline comments leaked into summaries), fixed in `8821575d93`; the `İ` case
+  panics on the old function and passes now. Terra round 2: APPROVE.
+- Observed on `8821575d93`: `cargo test -p goat2-memory -p goat2-host-memory -p goat2-contracts
+  --no-fail-fast` 936 passed, 1 failed: `goat2-contracts` `roundtrip::canonical_and_derived_round_trip_and_validate`
+  (fixture roots 256 vs codegen roots 258), which fails the same way on baseline `4351cfd546`.
+  `cargo check -p goat2-host-core`, `cargo fmt --check` on the touched crates, `@goat2/web` vitest
+  `src/settings/memory` 57/57, `pnpm --filter @goat2/web typecheck`, `pnpm check:ratchets` (exit 0).
+- NOT RUN: `cargo test -p goat2-host-core` (only the resolver wiring changed there; it compiles),
+  clippy, the macOS post-merge run, a live packaged-app check of the Settings tree.
 
 ## Open
 - Phase 2 (renaming/moving existing degenerate files) is out of scope.
