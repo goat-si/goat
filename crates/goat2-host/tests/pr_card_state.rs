@@ -246,7 +246,17 @@ async fn start_ws_host(
     driver: Arc<MockPrDriver>,
     auto_settle_after: Option<Duration>,
 ) -> (Host, Ws, tokio::task::JoinHandle<()>) {
-    let (store, _) = LaneAStore::open(data_dir).unwrap();
+    // On the blocking pool: reopening after a restart waits for the previous host's store lock,
+    // which a task on this (current-thread) runtime releases when it drops that host's last
+    // clone (its WebSocket connection task outlives `server.abort()`). Waiting on the runtime
+    // thread would keep that task from running until the store's lock wait ran out.
+    let (store, _) = tokio::task::spawn_blocking({
+        let data_dir = data_dir.to_path_buf();
+        move || LaneAStore::open(&data_dir)
+    })
+    .await
+    .unwrap()
+    .unwrap();
     let mut opts = HostOptions::new(
         data_dir.to_path_buf(),
         1,

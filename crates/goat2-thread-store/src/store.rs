@@ -1478,6 +1478,26 @@ fn read_card_file(dir: &Path) -> Result<Option<CardFile>> {
 }
 
 impl Store {
+    /// Whether a store holds `root`'s lock right now, for a caller that waits without blocking
+    /// its thread (an async runtime) before [Store::open], which keeps its own wait and stays the
+    /// authority. A probe: a free lock is taken for a moment and let go at once, a held one is
+    /// left alone; false while there is no lock file yet.
+    pub fn lock_held(root: impl AsRef<Path>) -> Result<bool> {
+        let file = match fs::File::open(root.as_ref().join(LOCK_FILE)) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e.into()),
+        };
+        match file.try_lock() {
+            Ok(()) => {
+                let _ = file.unlock();
+                Ok(false)
+            }
+            Err(fs::TryLockError::WouldBlock) => Ok(true),
+            Err(fs::TryLockError::Error(e)) => Err(e.into()),
+        }
+    }
+
     /// Open (or create) a store at `root`. Takes an exclusive lock, loads the card index (or
     /// rebuilds it from the folders), recovers dirty / active threads and settles runs that were
     /// active when the previous process ended.
