@@ -185,7 +185,7 @@ pub const MESH_CAP_REMOTE_REPORT_ATTACHMENTS: &str = "remote_dispatch.report_att
 /// caller may read, from a pinned handle) and `ArtifactPutBegin` / `ArtifactPutChunk` (a file into
 /// a thread's `artifacts/` folder).
 pub const MESH_CAP_REMOTE_ARTIFACTS: &str = "remote_dispatch.artifacts/1";
-pub const MESH_CAPABILITIES: [&str; 55 + cfg!(unix) as usize] = [
+pub const MESH_CAPABILITIES: [&str; 56 + cfg!(unix) as usize] = [
     "cards",
     "host_status",
     "usage",
