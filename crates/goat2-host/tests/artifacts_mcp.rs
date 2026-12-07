@@ -508,6 +508,7 @@ async fn a_lost_create_answer_is_recovered_with_the_same_key() {
             project_id: None,
             thread_id: Some(r.thread.clone()),
             origin: Default::default(),
+            capabilities: Default::default(),
             text: "<p>once</p>".into(),
         })
         .unwrap();

@@ -1665,6 +1665,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SearchAcpRegistry { .. } => 7,
         Command::ChangeThreadWorkspace { .. }
         | Command::CreateAssetUrl { .. }
+        | Command::ArtifactRenderOpen { .. }
         | Command::NativeAppIconUrl { .. }
         | Command::CreateProject { .. }
         | Command::CloneProject { .. }
@@ -2300,6 +2301,7 @@ impl WsHost for Host {
     }
 
     fn disconnect_ui(&self, conn_id: u64) {
+        self.artifact_render_disconnect(conn_id);
         if let Some(links) = self.inner.pen_links.lock().expect("pen links").clone() {
             links.disconnect_ui(conn_id);
         }

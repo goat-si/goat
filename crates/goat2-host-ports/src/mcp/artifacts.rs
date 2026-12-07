@@ -31,6 +31,9 @@ pub struct ArtifactCreateArgs {
     pub text: String,
     #[serde(default)]
     pub project_id: Option<String>,
+    /// What the artifact may do when it runs (P1-C: `{storage: true}` for `window.goat.storage`).
+    #[serde(default)]
+    pub capabilities: Option<goat2_contracts::ArtifactCapabilities>,
     pub client_request_id: String,
 }
 

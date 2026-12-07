@@ -22,6 +22,8 @@ describe("makeDesktopContentSecurityPolicy", () => {
 
     assert.equal(directives.get("default-src"), "'self'");
     assert.equal(directives.get("object-src"), "'none'");
+    // Top-level shell: nothing may embed it (GOAT Artifacts P1-C).
+    assert.equal(directives.get("frame-ancestors"), "'none'");
     assert.equal(directives.get("base-uri"), "'self'");
     assert.equal(directives.get("form-action"), "'self'");
     assert.doesNotMatch(directives.get("object-src") ?? "", /https?:/i);
