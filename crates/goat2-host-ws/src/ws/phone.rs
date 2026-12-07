@@ -1656,6 +1656,9 @@ mod tests {
                 value["oldPath"] = "a".into();
                 value["newPath"] = "a".into();
             }
+            if kind == "pull_request_check_log" {
+                value["checkUrl"] = "https://github.com/owner/repo/actions/runs/1/job/2".into();
+            }
             let frame: ClientFrame = serde_json::from_value(value).unwrap();
             assert!(phone_frame_allowed_for_scopes(
                 &frame,
