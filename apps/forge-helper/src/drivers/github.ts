@@ -29,6 +29,7 @@ import { readWorkflowJobs, readWorkflowRuns } from "./github-workflow-runs.ts";
 import { cancelWorkflowRun } from "./github-cancel-run.ts";
 import { failedCheckRunIds, rerunFailedChecks } from "./github-rerun.ts";
 import { makeSearchClient, SearchCoverageCache, searchFailure, searchPullRequestsAcross } from "./github-search.ts";
+import { allCheckRunIds, rerunAllChecks } from "./github-rerun-all.ts";
 import { makeCommentWriteClient } from "./github-comment-graphql.ts";
 import { commentDeleteScope, deleteGitHubComment } from "./github-comment-writes.ts";
 import { dismissGitHubReview, reviewDismissScope } from "./github-review-writes.ts";
@@ -244,8 +245,8 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
         // v1's gitHubViewerPermissions grants ready/draft exactly when viewerAccess.canUpdate.
         // Re-running failed jobs needs write access, the same grant as approving workflow runs.
         const actions = viewerPermissions.actions.includes("approve-workflows")
-          ? [...viewerPermissions.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const] : viewerPermissions.actions;
-        return { capabilities: { ...pr.capabilities, deleteComment: true, workflowRuns: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const] },
+          ? [...viewerPermissions.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const] : viewerPermissions.actions;
+        return { capabilities: { ...pr.capabilities, deleteComment: true, workflowRuns: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const] },
           viewerPermissions: { ...failClosedPermissions({ ...viewerPermissions,
           editChangeRequest: viewerPermissions.actions.includes("ready"),
           maintainerEdits: detail.viewerPermissions.maintainerEdits === true }), actions }, ...capabilityMetadata(detail, identity) };
@@ -281,6 +282,19 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       };
       switch (method) {
         case "pr.run_action": {
+          if ((args as { action?: unknown }).action === "rerun-all-checks") {
+            const { headSha } = args as { headSha?: unknown };
+            const detail = await read(pr.getChangeRequest(key), key, credential, signal);
+            verifyUrl(key, detail.url);
+            if (typeof headSha !== "string" || detail.headSha !== headSha || !detail.headBranch || !detail.headRepositoryNameWithOwner) throw new WritePreconditionError();
+            const candidates = allCheckRunIds(detail.checks, key.host, key.repository);
+            if (!candidates.ids.length) throw new WritePreconditionError();
+            const outcome = await invoke(rerunAllChecks(instance.rest.rest, { host: key.host, repository: key.repository, headSha, runIds: candidates.ids, target: { number: key.number, headBranch: detail.headBranch, headRepository: detail.headRepositoryNameWithOwner } }));
+            if (outcome.rerun === 0 && outcome.failed === 0) throw new WritePreconditionError();
+            if (outcome.rerun > 0 && (outcome.failed > 0 || outcome.skipped > 0 || candidates.truncated)) throw new ForgeError("result_unknown");
+            if (outcome.failed > 0) throw new ForgeError(outcome.refused ? "forbidden" : "transport");
+            return {};
+          }
           if ((args as { action?: unknown }).action === "cancel-workflow-run") {
             const { headSha, runId } = args as { headSha?: unknown; runId?: unknown };
             const detail = await read(pr.getChangeRequest(key), key, credential, signal);

@@ -2198,7 +2198,7 @@ export class FakeHost implements Transport {
         if (!scene) return this.fail("not_available", "Capabilities are unavailable in this demo.");
         const timeline = !!scene.timelines?.[frame.pullRequest.number];
         const viewed = !!scene.viewedFiles?.[frame.pullRequest.number];
-        return this.ok({ pullRequestCapabilities: { capabilities: { diff: !!scene.diffs?.[frame.pullRequest.number] || viewed, comment: timeline, ...(timeline ? { deleteComment: true } : {}), actions: timeline ? ["cancel-workflow-run", "dismiss-review"] : ["cancel-workflow-run"], mergeMethods: [], search: false, ...(viewed ? { viewedFiles: "host" as const } : {}), workflowRuns: true, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: timeline ? ["cancel-workflow-run", "dismiss-review"] : ["cancel-workflow-run"], comment: timeline, resolve: false, verdicts: [], requestReviewers: false } } });
+        return this.ok({ pullRequestCapabilities: { capabilities: { diff: !!scene.diffs?.[frame.pullRequest.number] || viewed, comment: timeline, ...(timeline ? { deleteComment: true } : {}), actions: timeline ? ["cancel-workflow-run", "dismiss-review", "rerun-failed-checks", "rerun-all-checks"] : ["cancel-workflow-run", "rerun-failed-checks", "rerun-all-checks"], mergeMethods: [], search: false, ...(viewed ? { viewedFiles: "host" as const } : {}), workflowRuns: true, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: timeline ? ["cancel-workflow-run", "dismiss-review", "rerun-failed-checks", "rerun-all-checks"] : ["cancel-workflow-run", "rerun-failed-checks", "rerun-all-checks"], comment: timeline, resolve: false, verdicts: [], requestReviewers: false } } });
       }
       case "pull_request_update_comment": {
         const timelines = this.world.forgePullRequests?.timelines;
@@ -2232,6 +2232,7 @@ export class FakeHost implements Transport {
           timelines[frame.pullRequest.number] = { ...timeline, comments: timeline.comments.map((item) => item.id === review.id ? { ...item, reviewState: "DISMISSED" } : item) };
           return this.ok({});
         }
+        if ((frame.input.action === "rerun-all-checks" || frame.input.action === "rerun-failed-checks") && frame.input.headSha && this.world.forgePullRequests?.details?.[frame.pullRequest.number]?.headSha === frame.input.headSha) return this.ok({});
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");
       }
       case "pull_request_viewed_files": {
