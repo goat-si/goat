@@ -215,6 +215,7 @@ fn open_detail(number: u32, branch: &str, check_status: &str) -> ProtoDetail {
             checks_state: Some(checks_state),
             mergeability: None,
             rebase_required: None,
+            labels: None,
             viewer_review_requested: None,
             merged_at: None,
             closed_at: None,

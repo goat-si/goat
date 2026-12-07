@@ -128,6 +128,9 @@ rebaseRequired may be absent but not null. Author requires string login and null
 avatarUrl, with optional boolean isBot. Counts are integers in `0..=4_294_967_295`. Unknown summary
 or author fields are rejected. Open enum values remain strings, allowing future values. The helper
 rejects a summary or detail whose summary host, repository or number differs from the request.
+Optional `labels` contains at most 20 closed `{name, color}` objects. Names are trimmed,
+nonempty, at most 512 UTF-8 bytes and have no control characters; colors are six hexadecimal
+digits. An empty array means the provider reported no labels; absence means it did not report them.
 
 PR read results follow `packages/contracts/src/pullRequest.ts:123-206,242-250,698-764` at the
 v1 pin, with closed nested objects. `cursor` and `commit` are trimmed nonempty strings, `path` is

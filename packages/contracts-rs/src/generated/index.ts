@@ -724,6 +724,7 @@ export type * from "./PullRequestState.ts";
 export type * from "./PullRequestSubmitReviewInput.ts";
 export type * from "./PullRequestSubmitReviewWireInput.ts";
 export type * from "./PullRequestSummary.ts";
+export type * from "./PullRequestSummaryLabel.ts";
 export type * from "./PullRequestThreadComment.ts";
 export type * from "./PullRequestThreadReplyInput.ts";
 export type * from "./PullRequestThreadReplyWireInput.ts";

@@ -40,7 +40,7 @@ export function isSummary(value: unknown): value is PullRequestSummary {
   if (!isObject(value) || !hasOnlyKeys(value, [
     "host", "repository", "number", "url", "state", "title", "headBranch", "baseBranch", "isDraft",
     "updatedAt", "syncedAt", "author", "additions", "deletions", "changedFiles", "reviewDecision",
-    "checksState", "mergeability", "rebaseRequired",
+    "checksState", "mergeability", "rebaseRequired", "labels",
   ])) return false;
   return nonempty(value.host) && nonempty(value.repository) && positiveU32(value.number) &&
     string(value.url) && string(value.state) && string(value.title) && string(value.headBranch) &&
@@ -49,7 +49,10 @@ export function isSummary(value: unknown): value is PullRequestSummary {
     optional(value, "additions", u32) && optional(value, "deletions", u32) &&
     optional(value, "changedFiles", u32) && optional(value, "reviewDecision", string) &&
     optional(value, "checksState", string) && optional(value, "mergeability", string) &&
-    optional(value, "rebaseRequired", boolean);
+    optional(value, "rebaseRequired", boolean) && optional(value, "labels", (labels) =>
+      Array.isArray(labels) && labels.length <= 20 && labels.every((label) => isObject(label) &&
+        hasOnlyKeys(label, ["name", "color"]) && metadata(label.name) &&
+        typeof label.color === "string" && /^[a-f\d]{6}$/i.test(label.color)));
 }
 
 export function isDetail(value: unknown): value is PullRequestDetail {

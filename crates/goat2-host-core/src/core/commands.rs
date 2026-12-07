@@ -9720,6 +9720,7 @@ async fn execute_16(host: &Host, frame: Command) -> Executed {
                     checks_state: None,
                     mergeability: None,
                     rebase_required: None,
+                    labels: None,
                     viewer_review_requested: None,
                     merged_at: None,
                     closed_at: None,

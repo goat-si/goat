@@ -77,6 +77,7 @@ export function demoForgePullRequests(nowIso: string): DemoForgePullRequestsScen
     reviewDecision: "approved",
     checksState: "passing",
     mergeability: "mergeable",
+    labels: [{ name: "providers", color: "0E8A16" }, { name: "ux", color: "1D76DB" }, { name: "high-priority", color: "D93F0B" }],
   };
 
   const pr7709: PullRequestSummary = {

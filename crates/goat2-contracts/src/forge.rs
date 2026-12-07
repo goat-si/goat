@@ -132,6 +132,16 @@ pub struct PullRequestActor {
     pub avatar_url: Option<String>,
 }
 
+/// A bounded pull request list label.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestSummaryLabel {
+    #[schemars(length(min = 1, max = 512))]
+    pub name: String,
+    #[schemars(regex(pattern = "^[0-9a-fA-F]{6}$"))]
+    pub color: String,
+}
+
 /// One pull request as the chip, tab header and list show it: v1 `ThreadPullRequestKey` + url +
 /// `ThreadPullRequestSnapshot`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -174,6 +184,10 @@ pub struct PullRequestSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub rebase_required: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(with = "Vec<PullRequestSummaryLabel>", length(max = 20))]
+    pub labels: Option<Box<Vec<PullRequestSummaryLabel>>>,
     /// True when the authenticated viewer is requested as a reviewer (v1 `PullRequestListEntry.viewerReviewRequested`,
     /// `packages/contracts/src/pullRequest.ts:379` @ `064e2b2814d`). Absent when unknown; null is invalid.
     #[serde(

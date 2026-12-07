@@ -345,6 +345,24 @@ test("GitHub list uses the admitted credential and retains the scope on an empty
   } finally { await h.runtime.dispose(); }
 });
 
+test("GitHub list carries labels from its GraphQL rows", async () => {
+  const row = { ...node(), __typename: "PullRequest", createdAt: "2026-07-01T00:00:00Z",
+    repository: { nameWithOwner: "acme/web" }, reviewRequests: { nodes: [] },
+    labels: { nodes: [{ name: "bug", color: "ff0000", description: null }] } };
+  const h = harness((request) => {
+    if (request.url === "https://api.github.com/user") return { body: { id: 123, login: "fixture-viewer" } };
+    if (request.query.includes("PullRequestSearch")) return { body: { data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [row] } } } };
+    if (request.query.includes("PullRequestList")) return { body: { data: { repository: { pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [row] } } } } };
+    if (request.query.includes("PullRequestStackMembership")) return { body: { data: { repository: { pullRequest: null } } } };
+    throw new Error("unexpected list request");
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const result = await adapter.listPullRequests!({ cwd: key.cwd, host: key.host, repository: key.repository, scopeId: "scope", state: "all", involvement: "all", limit: 20 }, credential("synthetic"), signal());
+    assert.deepEqual(result.items[0]?.labels, [{ name: "bug", color: "ff0000" }]);
+  } finally { await h.runtime.dispose(); }
+});
+
 test("GitHub list distinguishes authentication and permission failures", async () => {
   for (const [status, code] of [[401, "unauthenticated"], [403, "forbidden"]] as const) {
     const h = harness(() => ({ status, body: { message: "synthetic failure" } }));

@@ -50,6 +50,12 @@ export function toSummary(
   const safeUrl = safeHttpUrl(value.url);
   if (safeUrl === null) throw new ForgeError("transport");
   const changedFiles = "changedFiles" in value ? value.changedFiles : undefined;
+  const labels = "labels" in value && Array.isArray(value.labels)
+    ? value.labels.slice(0, 20).flatMap((label: { name: string; color?: string | null }) =>
+      label.name.trim() && Buffer.byteLength(label.name, "utf8") <= 512 && !/\p{Cc}/u.test(label.name) &&
+      typeof label.color === "string" && /^[a-f\d]{6}$/i.test(label.color)
+        ? [{ name: label.name.trim(), color: label.color }] : [])
+    : undefined;
   return {
     host: key.host,
     repository: key.repository,
@@ -62,6 +68,7 @@ export function toSummary(
     isDraft: value.isDraft ?? false,
     updatedAt: value.updatedAt,
     syncedAt,
+    ...(labels === undefined ? {} : { labels }),
     ...(value.author == null ? {} : { author: actor(value.author) }),
     ...(value.additions === undefined ? {} : { additions: value.additions }),
     ...(value.deletions === undefined ? {} : { deletions: value.deletions }),

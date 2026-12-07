@@ -16055,6 +16055,13 @@
         "isDraft": {
           "type": "boolean"
         },
+        "labels": {
+          "items": {
+            "$ref": "#/$defs/PullRequestSummaryLabel"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
         "mergeability": {
           "anyOf": [
             {
@@ -16129,6 +16136,25 @@
         "baseBranch",
         "isDraft",
         "syncedAt"
+      ],
+      "type": "object"
+    },
+    "PullRequestSummaryLabel": {
+      "description": "A bounded pull request list label.",
+      "properties": {
+        "color": {
+          "pattern": "^[0-9a-fA-F]{6}$",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "color"
       ],
       "type": "object"
     },

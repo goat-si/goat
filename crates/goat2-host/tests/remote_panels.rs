@@ -3605,6 +3605,7 @@ async fn remote_watch_thread_pull_request_forwards_to_owner() {
             checks_state: Some(PullRequestChecksState::Pending),
             mergeability: None,
             rebase_required: None,
+            labels: None,
             viewer_review_requested: None,
             merged_at: None,
             closed_at: None,
