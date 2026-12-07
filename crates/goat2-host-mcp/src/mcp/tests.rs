@@ -6861,6 +6861,10 @@ async fn goat_call_and_goat_screen_run_both_return_inline_image_blocks() {
         assert_eq!(content[1]["type"], "image");
         assert_eq!(content[1]["mimeType"], "image/jpeg");
         assert_eq!(content[1]["data"], "SlBFR0JZVEVT");
+    }
+}
+
+#[tokio::test]
 async fn outside_clients_cannot_search_the_forge_through_pull_request_list() {
     let host = Arc::new(Fake::default());
     let svc = Service::for_test(host.clone());
