@@ -31,7 +31,9 @@ pub(super) async fn handle_peer_rpc_ui_settings(
         );
     }
     let reply = Box::pin(crate::ws::remote_settings::execute_peer_settings_frame(
-        host, frame,
+        host,
+        frame,
+        &peer.node_id,
     ))
     .await;
     match serde_json::to_value(reply) {

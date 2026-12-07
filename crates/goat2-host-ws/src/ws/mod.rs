@@ -1173,17 +1173,6 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             phone::deny_frame(&tx, &frame, req_id, sub_id);
                             continue;
                         }
-                        // A whole MCP server (command, arguments, URL, secret values) is added on its own
-                        // machine: `upsert_mcp_server` has no `machine`, and one naming another machine is
-                        // refused here instead of running on this host (R2 remote parity S2).
-                        if let (ClientFrame::UpsertMcpServer { req_id, .. }, Some(m)) = (&frame, value.get("machine"))
-                            && !m.is_null()
-                        {
-                            let mut refused = crate::api::command_error(crate::api::Reason::InvalidRequest, "Add MCP servers and change their command, arguments, URL or secret values on their own machine");
-                            refused.reason = "local_only".into();
-                            send(&tx, HostFrame::command_err(req_id.clone(), refused));
-                            continue;
-                        }
                         // Remote-thread Files, terminal and Git/Version Control frames route to the
                         // thread's owning machine over authenticated Pen 2 links before local guards run.
                         // A phone's panel and settings writes run in tasks of their own: they carry the phone's live

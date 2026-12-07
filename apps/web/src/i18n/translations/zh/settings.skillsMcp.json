@@ -33,6 +33,7 @@
   "settings.skillsMcp.dialog.headersLabel": "请求头",
   "settings.skillsMcp.dialog.keyAria": "键 {index}",
   "settings.skillsMcp.dialog.nameLabel": "名称",
+  "settings.skillsMcp.dialog.remoteSavesOnNote": "保存在 {host} 上：命令、参数、URL 和密钥值只发送一次到 {host}，并且只保存在那里。这里只显示密钥是否已设置。",
   "settings.skillsMcp.dialog.remoteSecretsNote": "命令、参数、URL 和密钥值只保存在 {host} 上；如需修改，请在 {host} 上的 GOAT 中操作。在这里可以开启或关闭此服务器，并删除已存的键。",
   "settings.skillsMcp.dialog.secretPlaceholder": "密钥值",
   "settings.skillsMcp.dialog.transportHttp": "HTTP",

@@ -158,6 +158,11 @@ pub const MESH_CAP_UI_REMOTE_STORAGE: &str = "ui_remote_settings.storage/1";
 /// `patch_mcp_server` (on/off, dropped keys) and `remove_mcp_server` in `PeerRpcBody::UiSettings`, same
 /// `ManageSettings` gate. No MCP command, argument, URL or secret text crosses.
 pub const MESH_CAP_UI_REMOTE_SKILLS_MCP: &str = "ui_remote_settings.skills_mcp/1";
+/// Peer adds and changes its own MCP servers for a person on another machine
+/// (`upsert_mcp_server` in `PeerRpcBody::UiSettings`, `ManageSettings`): command, arguments, URL
+/// and secret values go into its own store; replies show secrets only as set or not set. A host
+/// sends it only to a peer that advertises this.
+pub const MESH_CAP_UI_REMOTE_MCP_EDIT: &str = "ui_remote_settings.mcp_edit/1";
 /// Peer takes a person's attachments for its own threads (`ui_attachment_offer` and
 /// `ui_attachment_chunk` on `/mesh/rpc`), then a `send_input` naming them through
 /// [MESH_CAP_UI_THREAD_CONTROL].
@@ -257,6 +262,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_REMOTE_PROVIDER_FLOWS,
     MESH_CAP_UI_REMOTE_STORAGE,
     MESH_CAP_UI_REMOTE_SKILLS_MCP,
+    MESH_CAP_UI_REMOTE_MCP_EDIT,
     MESH_CAP_UI_ATTACHMENTS,
     MESH_CAP_OPENCODEX_CHILD_SYNC,
     MESH_CAP_FLEET_UPDATE_REPORT,

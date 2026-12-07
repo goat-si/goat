@@ -292,7 +292,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
             title={t("settings.skillsMcp.manageServersTitle")}
             description={t("settings.skillsMcp.manageServersDescription")}
             control={
-              host.remoteTarget ? undefined : (
+              host.remoteTarget && !host.remoteMcpEdit ? undefined : (
                 <Button
                   size="sm"
                   variant="outline"
@@ -399,7 +399,8 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
               originalName={editing.name}
               initialConfig={editing.name ? servers[editing.name] : undefined}
               existingNames={new Set(Object.keys(servers))}
-              secretsStayOn={host.remoteTarget ? host.targetLabel : undefined}
+              secretsStayOn={host.remoteTarget && !host.remoteMcpEdit ? host.targetLabel : undefined}
+              savesOn={host.remoteTarget && host.remoteMcpEdit ? host.targetLabel : undefined}
               pending={pending}
               serverError={error}
               onClose={() => {
@@ -472,6 +473,7 @@ function McpServerDialog({
   initialConfig,
   existingNames,
   secretsStayOn,
+  savesOn,
   pending,
   serverError,
   onClose,
@@ -483,6 +485,8 @@ function McpServerDialog({
   /** Another machine's label: its command, arguments, URL and secret values are entered there (they never cross
    * Pen 2); here a server is turned on or off and stored keys are kept or dropped. */
   readonly secretsStayOn?: string | undefined;
+  /** Another machine that stores what is typed here: the values go there once and stay only there. */
+  readonly savesOn?: string | undefined;
   readonly pending: boolean;
   readonly serverError: string | null;
   readonly onClose: () => void;
@@ -525,6 +529,11 @@ function McpServerDialog({
               : t("settings.skillsMcp.dialog.addTitle")}
           </DialogTitle>
           <DialogDescription>{t("settings.skillsMcp.dialog.description")}</DialogDescription>
+          {savesOn ? (
+            <p className="text-xs text-muted-foreground" data-mcp-saves-on="">
+              {t("settings.skillsMcp.dialog.remoteSavesOnNote", { host: savesOn })}
+            </p>
+          ) : null}
         </DialogHeader>
         <DialogPanel>
           <form id="mcp-server-form" className="grid gap-4" onSubmit={handleSubmit}>

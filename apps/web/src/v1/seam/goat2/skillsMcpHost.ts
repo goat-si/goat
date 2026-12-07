@@ -14,6 +14,7 @@ import type {
 import type { HostClient } from "../../../host/client.ts";
 import type { CommandResult } from "../../../host/wire.ts";
 import { useHostCapability } from "../../../host/hostCapabilityHook.ts";
+import { newId } from "../../../host/client.ts";
 import { sendRemoteMutation } from "../../../host/remoteMutationKeys.ts";
 import { applyMcpPatch, mcpPatchFor } from "./skillsMcpLogic.ts";
 import { DEFAULT_HOST_SETTINGS, type HostGeneralSettingsStatus } from "./generalSettingsHost.ts";
@@ -52,6 +53,9 @@ export interface HostSkillsMcpState {
   /** One other machine whose skills and MCP servers this page manages over Pen 2 (null: this machine, or a home host
    * that does not forward them, or "All environments"). */
   readonly remoteTarget: MachineRef | null;
+  /** The home host and that machine add and change whole MCP servers there (command, arguments, URL and secret
+   * values sent once and stored only on that machine). False on this machine. */
+  readonly remoteMcpEdit: boolean;
   readonly targetLabel: string;
   /** True once the host advertises W4-3 Slice 2 external MCP & agentToolListing engine wiring. */
   readonly externalMcpInjectionEnabled: boolean;
@@ -108,6 +112,8 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
   isRemoteScopeRef.current = isRemoteScope;
   // An older home host drops the unknown machine and would act on itself: only a host that forwards them gets these.
   const remoteSkillsMcp = useHostCapability(client, "remoteSkillsMcp") === true;
+  // This host also adds and changes whole MCP servers there (command, arguments, URL, secret values).
+  const remoteMcpEdit = useHostCapability(client, "remoteMcpEdit") === true;
   const remoteTarget: MachineRef | null =
     isRemoteScope && !isAllEnvironments && remoteSkillsMcp ? remoteMachine : null;
   const remoteTargetRef = useRef(remoteTarget);
@@ -304,6 +310,23 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     // Another machine: only on/off and dropped keys cross (patch_mcp_server); a new server or new command, argument,
     // URL or secret text is entered on that machine itself.
     const patch = target ? mcpPatchFor(liveSettings?.mcpServers[name], server) : null;
+    if (target && !patch && remoteMcpEdit) {
+      // The whole server goes to that machine once; its secrets are stored only there. The slot name never holds the
+      // server's text (secret values stay out of it): each save is its own request, and a lost answer within it is
+      // retried with the same key (a full replacement, so a replay changes nothing).
+      const result = await sendRemoteMutation(client, target, `upsert_mcp_server:${name}:${newId()}`, (key) =>
+        client.upsertMcpServer(name, server, key, target),
+      );
+      if (!result.ok) return { ok: false, error: result.error?.message || "Could not save MCP server on that machine." };
+      const savedConfig = result.value?.mcpServer;
+      if (savedConfig && mountedRef.current && mountedClientRef.current === client && scopeGenRef.current === startGen) {
+        setLiveSettings((prev) => {
+          const base = prev ?? DEFAULT_HOST_SETTINGS;
+          return { ...base, mcpServers: { ...base.mcpServers, [name]: savedConfig } };
+        });
+      }
+      return { ok: true, value: undefined };
+    }
     if (target && !patch) {
       return {
         ok: false,
@@ -392,6 +415,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     unavailableReason,
     isRemoteScope,
     remoteTarget,
+    remoteMcpEdit: remoteTarget !== null && remoteMcpEdit,
     targetLabel,
     externalMcpInjectionEnabled,
     saving,

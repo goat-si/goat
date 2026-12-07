@@ -6345,6 +6345,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Add or change this MCP server on another Pen-linked machine (only sent when\n`host_status.remoteMcpEdit` is true): that machine stores it; the secret values travel\nonce, are written only into that machine's secret store and are never echoed back."
+        },
         "name": {
           "type": "string"
         },

@@ -1830,6 +1830,17 @@ pub enum ClientFrame {
         client_request_id: String,
         name: String,
         server: crate::skills_mcp::McpServerInput,
+        /// Add or change this MCP server on another Pen-linked machine (only sent when
+        /// `host_status.remoteMcpEdit` is true): that machine stores it; the secret values travel
+        /// once, are written only into that machine's secret store and are never echoed back.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     /// Turn an existing external MCP server on or off and drop stored keys (`env` names or header
     /// names), keeping everything else as stored. Carries no command, argument, URL or secret text,
@@ -9755,6 +9766,13 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_skills_mcp: bool,
+        /// This host adds and changes MCP servers on another Pen-linked machine:
+        /// `upsert_mcp_server` with `machine` (command, arguments, URL and secret values) goes to
+        /// the named peer, which stores it; replies and feeds show secrets only as set or not set.
+        /// Clients send `machine` on it only when this is true. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_mcp_edit: bool,
         /// This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,
         /// `keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to
         /// `<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted

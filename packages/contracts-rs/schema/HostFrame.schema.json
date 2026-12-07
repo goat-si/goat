@@ -27752,6 +27752,10 @@
           "description": "This host forwards `mark_read` naming another machine to that machine (a host before this\nfield ignores `machine` and would mark a same-id local thread). Omitted when false.",
           "type": "boolean"
         },
+        "remoteMcpEdit": {
+          "description": "This host adds and changes MCP servers on another Pen-linked machine:\n`upsert_mcp_server` with `machine` (command, arguments, URL and secret values) goes to\nthe named peer, which stores it; replies and feeds show secrets only as set or not set.\nClients send `machine` on it only when this is true. Omitted when false.",
+          "type": "boolean"
+        },
         "remoteMergeAndReceipts": {
           "description": "This host forwards merge back and memory receipt requests to the thread owner.",
           "type": "boolean"

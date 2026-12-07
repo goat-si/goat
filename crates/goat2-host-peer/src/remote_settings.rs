@@ -27,6 +27,9 @@ const ALLOWED_SETTINGS_TYPES: &[&str] = &[
     "remove_global_skill",
     "patch_mcp_server",
     "remove_mcp_server",
+    // Add or change an MCP server on the target (MESH_CAP_UI_REMOTE_MCP_EDIT): command, arguments,
+    // URL and secret values the person typed, stored only in the target's secret store.
+    "upsert_mcp_server",
 ];
 
 /// Closed deserializer for `PeerRpcBody::UiSettings`: accepts only the allowlisted settings and
@@ -52,7 +55,9 @@ pub fn deserialize_ui_settings<'de, D: serde::Deserializer<'de>>(
             "peer settings frame must not carry machine",
         ));
     }
-    let frame: ClientFrame = serde_json::from_value(value).map_err(D::Error::custom)?;
+    // A refusal never quotes the frame: an MCP server's environment and headers carry secrets.
+    let frame: ClientFrame =
+        serde_json::from_value(value).map_err(|_| D::Error::custom("invalid UI settings frame"))?;
     if let Some(refusal) = skills_mcp_refusal(&frame) {
         return Err(D::Error::custom(refusal));
     }
@@ -95,7 +100,8 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         }
         | ClientFrame::RemoveGlobalSkill { machine, .. }
         | ClientFrame::PatchMcpServer { machine, .. }
-        | ClientFrame::RemoveMcpServer { machine, .. } => machine.as_ref(),
+        | ClientFrame::RemoveMcpServer { machine, .. }
+        | ClientFrame::UpsertMcpServer { machine, .. } => machine.as_ref(),
         _ => None,
     }
 }
@@ -122,7 +128,8 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
         }
         | ClientFrame::RemoveGlobalSkill { machine, .. }
         | ClientFrame::PatchMcpServer { machine, .. }
-        | ClientFrame::RemoveMcpServer { machine, .. } => {
+        | ClientFrame::RemoveMcpServer { machine, .. }
+        | ClientFrame::UpsertMcpServer { machine, .. } => {
             *machine = None;
             true
         }
@@ -164,6 +171,12 @@ pub fn is_skills_mcp_frame(frame: &ClientFrame) -> bool {
     )
 }
 
+/// True for `upsert_mcp_server`, which only a peer advertising
+/// [crate::peer::MESH_CAP_UI_REMOTE_MCP_EDIT] accepts (older peers decode the allowlist closed).
+pub fn is_mcp_edit_frame(frame: &ClientFrame) -> bool {
+    matches!(frame, ClientFrame::UpsertMcpServer { .. })
+}
+
 /// True for settings or provider frames that mutate persisted state on the owning host
 /// (transport drop mid-flight must report `unknown_outcome`, and the receiving peer must finish
 /// its dedupe record even if the stream closes).
@@ -180,6 +193,7 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::RemoveGlobalSkill { .. }
             | ClientFrame::PatchMcpServer { .. }
             | ClientFrame::RemoveMcpServer { .. }
+            | ClientFrame::UpsertMcpServer { .. }
     )
 }
 

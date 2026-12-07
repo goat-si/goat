@@ -2551,6 +2551,7 @@ fn opencode_config_server_password_is_kept_only_as_a_keyed_digest() {
 #[test]
 fn upsert_mcp_server_secrets_are_kept_only_as_a_keyed_digest() {
     let frame = |token: &str| Command::UpsertMcpServer {
+        machine: None,
         req_id: "r".into(),
         client_request_id: "k".into(),
         name: "linear".into(),

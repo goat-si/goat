@@ -585,6 +585,8 @@ export class HostClient {
   /** host_status.remoteStorage: Settings > Storage frames for another machine are forwarded; null before a status. */
   private remoteStorageSupported: boolean | null = null;
   private remoteSkillsMcp = false;
+  /** host_status.remoteMcpEdit: this host adds and changes MCP servers on another machine (upsert_mcp_server). */
+  private remoteMcpEdit = false;
   private remoteThreadContextSupported: boolean | null = null;
   /** S5c-C1b host_status.botModelPolicy: one-reply overrides, approved fallbacks, actualExecution; null before a status. */
   private botModelPolicySupported: boolean | null = null;
@@ -797,6 +799,7 @@ export class HostClient {
         this.remoteStorage.onCapabilityChanged();
       }
       this.remoteSkillsMcp = event === "status" && typed?.remoteSkillsMcp === true;
+      this.remoteMcpEdit = event === "status" && typed?.remoteMcpEdit === true;
       if (this.remoteSettingsSupported !== prevRemoteSettingsSupported && this.snapshot.connection === "open") {
         this.remoteSettingsFeeds.onCapabilityChanged();
       }
@@ -2179,6 +2182,10 @@ export class HostClient {
     if (HostClient.REMOTE_PROVIDER_SETUP_COMMAND_TYPES.has(body.type)) {
       const target = (body as { machine?: MachineRef }).machine;
       return target && !this.remoteProviderSetup ? remoteSettingsOutdatedError(target) : null;
+    }
+    if (body.type === "upsert_mcp_server") {
+      const target = (body as { machine?: MachineRef }).machine;
+      return target && !this.remoteMcpEdit ? remoteSettingsOutdatedError(target) : null;
     }
     if (
       HostClient.REMOTE_SKILLS_MCP_COMMAND_TYPES.has(body.type) &&
@@ -4150,8 +4157,9 @@ export class HostClient {
   }
 
   /** Create or update an external MCP server (W4-3). */
-  upsertMcpServer(name: string, server: McpServerInput, clientRequestId = newId()): Promise<CommandResult> {
-    return this.command({ type: "upsert_mcp_server", name, server }, clientRequestId);
+  upsertMcpServer(name: string, server: McpServerInput, clientRequestId = newId(), machine?: MachineRef): Promise<CommandResult> {
+    // Another machine (host_status remoteMcpEdit): that machine stores the server and its secrets; nothing is kept here.
+    return this.command({ type: "upsert_mcp_server", name, server, ...(machine ? { machine } : {}) }, clientRequestId);
   }
 
   /** Turn an MCP server on or off and drop stored keys; the one MCP edit for another machine (no command, argument,

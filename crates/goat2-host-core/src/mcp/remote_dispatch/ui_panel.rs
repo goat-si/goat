@@ -251,6 +251,8 @@ pub(crate) async fn ui_remote_settings(
         RemoteMachineSurface::Storage
     } else if goat2_host_peer::remote_settings::is_provider_setup_frame(&frame) {
         RemoteMachineSurface::ProviderSetup
+    } else if goat2_host_peer::remote_settings::is_mcp_edit_frame(&frame) {
+        RemoteMachineSurface::McpEdit
     } else if goat2_host_peer::remote_settings::is_skills_mcp_frame(&frame) {
         RemoteMachineSurface::SkillsMcp
     } else {
@@ -484,6 +486,8 @@ pub(super) enum RemoteMachineSurface {
     ProviderSetup,
     /// Settings > Skills & MCP (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP]).
     SkillsMcp,
+    /// Add or change an MCP server (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MCP_EDIT]).
+    McpEdit,
     ProviderFlows,
     /// Settings > Storage (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_STORAGE]).
     Storage,
@@ -495,6 +499,9 @@ impl RemoteMachineSurface {
             Self::Settings | Self::ProviderSetup | Self::SkillsMcp | Self::Storage => {
                 format!("{label} runs an older GOAT 2; update it to change its settings")
             }
+            Self::McpEdit => format!(
+                "{label} runs an older GOAT 2; update it to add or change its MCP servers from this machine"
+            ),
             Self::ProviderFlows => format!(
                 "{label} runs an older GOAT 2; update it to install or sign in to providers there from this machine"
             ),
@@ -509,6 +516,11 @@ impl RemoteMachineSurface {
             }
             Self::SkillsMcp => {
                 client.supports_ui_remote_settings && client.supports_ui_remote_skills_mcp
+            }
+            Self::McpEdit => {
+                client.supports_ui_remote_settings
+                    && client.supports_ui_remote_skills_mcp
+                    && client.supports_ui_remote_mcp_edit
             }
             Self::ProviderFlows => client.supports_ui_remote_provider_flows,
             Self::Storage => {

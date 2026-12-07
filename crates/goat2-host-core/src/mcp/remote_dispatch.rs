@@ -1709,6 +1709,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_remote_storage: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP].
     supports_ui_remote_skills_mcp: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MCP_EDIT].
+    supports_ui_remote_mcp_edit: bool,
     supports_ui_mark_read: bool,
     supports_ui_attachments: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_THREAD_COMMANDS].
@@ -2083,6 +2085,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP),
+        supports_ui_remote_mcp_edit: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MCP_EDIT),
         supports_ui_mark_read,
         supports_ui_attachments,
         supports_ui_thread_commands,

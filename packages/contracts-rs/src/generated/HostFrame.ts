@@ -210,6 +210,13 @@ remoteStorage?: boolean,
  */
 remoteSkillsMcp?: boolean,
 /**
+ * This host adds and changes MCP servers on another Pen-linked machine:
+ * `upsert_mcp_server` with `machine` (command, arguments, URL and secret values) goes to
+ * the named peer, which stores it; replies and feeds show secrets only as set or not set.
+ * Clients send `machine` on it only when this is true. Omitted when false.
+ */
+remoteMcpEdit?: boolean,
+/**
  * This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,
  * `keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to
  * `<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted

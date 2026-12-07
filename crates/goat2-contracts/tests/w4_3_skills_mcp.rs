@@ -102,6 +102,7 @@ fn host_frame_settings_external_mcp_injection_flag_is_absent_only() {
 #[test]
 fn client_frame_upsert_mcp_server_redacts_debug_and_errors() {
     let frame = ClientFrame::UpsertMcpServer {
+        machine: None,
         req_id: "r".into(),
         client_request_id: "c".into(),
         name: "linear".into(),
