@@ -4,7 +4,13 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
 const localMachine = vi.hoisted(() => ({ name: null as string | null }));
+const hostedTab = vi.hoisted(() => ({
+  current: null as { readonly threadId: string; readonly tabId: string; readonly runtimeTabId: string; readonly overlay: null } | null,
+}));
 vi.mock("../browser/localMachineName", () => ({ useLocalMachineName: () => localMachine.name }));
+vi.mock("../browser/Goat2BrowserHost.tsx", () => ({
+  useGoat2HostedBrowserTab: () => hostedTab.current,
+}));
 
 import { BrowserEnginePill } from "../browser/BrowserEnginePill.tsx";
 import { PreviewSessionCards, resumePhysicalDevice, type PreviewCard } from "./PreviewSessionStack.tsx";
@@ -15,7 +21,7 @@ import { useEscEmergencyStop } from "../cua/ComputerUseEscStopNotice.tsx";
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const container = document.createElement("div");
 const root = createRoot(container);
-afterEach(() => { act(() => root.render(null)); vi.restoreAllMocks(); localMachine.name = null; });
+afterEach(() => { act(() => root.render(null)); vi.unstubAllGlobals(); vi.restoreAllMocks(); localMachine.name = null; hostedTab.current = null; });
 
 const card: PreviewCard = { id: "app", target: "Notes", thread: "Draft", status: "working", kind: "desktop" };
 const props = { cards: [card], stopped: false, onStop: vi.fn(), onTakeOver: vi.fn(), onResume: vi.fn() };
@@ -529,4 +535,43 @@ it("renders portrait phone mini-popup cards (156px, 9:16), forwards wheel scroll
   } finally {
     container.remove();
   }
+});
+
+it("keeps a locally hosted browser tab on NativeBrowserPicture when status is stopped with keepLive true", async () => {
+  class FakeIntersectionObserver {
+    observe() {}
+    disconnect() {}
+    unobserve() {}
+  }
+  class FakeResizeObserver {
+    observe() {}
+    disconnect() {}
+    unobserve() {}
+  }
+  vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+  vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+  hostedTab.current = {
+    threadId: "t-hosted",
+    tabId: "tab-1",
+    runtimeTabId: '["goat2-local","t-hosted",null,"tab-1"]',
+    overlay: null,
+  };
+  const stoppedKeepLiveCard: PreviewCard = {
+    id: "hosted-stopped-keep-live",
+    threadId: "t-hosted",
+    tabId: "tab-1",
+    target: "v.daum.net",
+    thread: "Browse",
+    status: "stopped",
+    keepLive: true,
+    kind: "browser",
+  };
+  await act(async () => root.render(<PreviewSessionCards {...props} cards={[stoppedKeepLiveCard]} />));
+  expect(container.querySelector("[data-native-browser-picture]")).not.toBeNull();
+
+  // Once keepLive is false (e.g. ended/pinned card), NativeBrowserPicture unmounts cleanly.
+  await act(async () =>
+    root.render(<PreviewSessionCards {...props} cards={[{ ...stoppedKeepLiveCard, keepLive: false }]} />),
+  );
+  expect(container.querySelector("[data-native-browser-picture]")).toBeNull();
 });
