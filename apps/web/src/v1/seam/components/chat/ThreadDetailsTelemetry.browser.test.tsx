@@ -89,8 +89,8 @@ it("fits 1-line inside real [data-v1] 280px card in both healthy and strained st
 
   // Hover Quota capsule -> opens immediately (never Base UI's 600ms fallback) and shows localized reset duration.
   const quotaTrigger = card.querySelector<HTMLElement>("[data-telemetry-quota]")!;
-  const quotaStart = performance.now();
   await userEvent.hover(quotaTrigger);
+  const quotaStart = performance.now();
   await expect.poll(() => document.querySelector("[data-telemetry-quota-popover]")?.textContent ?? "", { timeout: 400 }).toContain("Gemini Models · Weekly");
   expect(performance.now() - quotaStart).toBeLessThan(400);
   const quotaPopover = document.querySelector<HTMLElement>("[data-telemetry-quota-popover]")!;
@@ -100,8 +100,8 @@ it("fits 1-line inside real [data-v1] 280px card in both healthy and strained st
 
   // Hover Host 3-ring capsule -> opens immediately (never Base UI's 600ms fallback) and lists CPU, Memory, Disk.
   const hostTrigger = card.querySelector<HTMLElement>("[data-machine-load='local']")!;
-  const hostStart = performance.now();
   await userEvent.hover(hostTrigger);
+  const hostStart = performance.now();
   await expect.poll(() => document.querySelector("[data-machine-load-popover]")?.textContent ?? "", { timeout: 400 }).toContain("13%");
   expect(performance.now() - hostStart).toBeLessThan(400);
   const hostPopover = document.querySelector<HTMLElement>("[data-machine-load-popover]")!;

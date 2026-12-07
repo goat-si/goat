@@ -1,0 +1,310 @@
+// Settings › Source Control: GitHub App device sign-in on this host (forge lane L2,
+// docs/design/forge-github-app.md). The host runs the device flow and keeps the token fresh; this card
+// shows the code, polls the host's status while a sign-in is pending, and signs out.
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import type { ForgeGithubAppAction, ForgeGithubAppHostStatus, ForgeGithubAppStatus } from "@goat2/contracts-rs";
+import { useClient } from "../host/HostProvider.tsx";
+import { useWebLocale, useWebT } from "../i18n/index.ts";
+import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
+import { DANGER } from "./bot/ui.tsx";
+import { CheckIcon, CopyIcon, ExternalLinkIcon } from "../v1/components/solar/index.tsx";
+import { openSafeExternalUrl, sanitizeExternalUrl } from "./AccountSignInSheet.tsx";
+import {
+  CARD_STYLE,
+  CardHeader,
+  MONO_TEXT,
+  PRIMARY_BUTTON,
+  SECONDARY_BUTTON,
+  StatusPill,
+  SUBTLE_BOX_STYLE,
+  disabledStyle,
+  type PillTone,
+} from "./projects/styles.tsx";
+
+/** How often the card re-reads the host status while a sign-in waits for the user on GitHub. */
+export const GITHUB_APP_PENDING_POLL_MS = 2000;
+
+const ROW: CSSProperties = {
+  borderTop: `1px solid ${LINE}`,
+  display: "flex",
+  flexDirection: "column",
+  gap: 8,
+  paddingBlock: 12,
+};
+const ROW_BETWEEN: CSSProperties = {
+  alignItems: "center",
+  display: "flex",
+  flexWrap: "wrap",
+  gap: 10,
+  justifyContent: "space-between",
+};
+const ACTIONS: CSSProperties = { alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8 };
+const INLINE: CSSProperties = { alignItems: "center", display: "inline-flex", gap: 6 };
+
+export interface GithubAppSignInCardProps {
+  readonly isRemoteScope: boolean;
+  readonly targetLabel: string;
+  /** Tests open links without the desktop bridge. */
+  readonly onOpenExternalUrl?: ((url: string) => void) | undefined;
+}
+
+function hostPill(host: ForgeGithubAppHostStatus): { readonly tone: PillTone; readonly key: "signedIn" | "pending" | "signedOut" } {
+  if (host.state === "signedIn") return { tone: "ready", key: "signedIn" };
+  if (host.state === "pending") return { tone: "info", key: "pending" };
+  return { tone: "muted", key: "signedOut" };
+}
+
+export function GithubAppSignInCard({ isRemoteScope, targetLabel, onOpenExternalUrl }: GithubAppSignInCardProps) {
+  const webT = useWebT();
+  const locale = useWebLocale();
+  const client = useClient();
+  const [status, setStatus] = useState<ForgeGithubAppStatus | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [busyHost, setBusyHost] = useState<string | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const seqRef = useRef(0);
+
+  const run = (action: ForgeGithubAppAction, host?: string) => {
+    const seq = ++seqRef.current;
+    if (action !== "status") setBusyHost(host ?? null);
+    return client
+      .forgeGithubApp(action, host)
+      .then((res) => {
+        if (!mountedRef.current || seq !== seqRef.current) return;
+        setLoading(false);
+        setBusyHost(null);
+        if (res.ok && res.value?.forgeGithubApp) {
+          setStatus(res.value.forgeGithubApp);
+          setError(null);
+          return;
+        }
+        setError(res.error?.message ?? webT("app.hostRefused"));
+      })
+      .catch(() => {
+        if (!mountedRef.current || seq !== seqRef.current) return;
+        setLoading(false);
+        setBusyHost(null);
+        setError(webT("app.hostRefused"));
+      });
+  };
+
+  // oxlint-disable-next-line goat/react-effect-budget -- read the host's GitHub App sign-in status on mount for the local machine
+  useEffect(() => {
+    mountedRef.current = true;
+    if (!isRemoteScope) void run("status");
+    else setLoading(false);
+    return () => {
+      mountedRef.current = false;
+    };
+  }, [client, isRemoteScope]);
+
+  const pending = status?.hosts.some((h) => h.state === "pending") ?? false;
+  // oxlint-disable-next-line goat/react-effect-budget -- poll the host while a device sign-in waits for the user on GitHub; stops when it ends
+  useEffect(() => {
+    if (!pending || isRemoteScope) return;
+    const timer = setTimeout(() => void run("status"), GITHUB_APP_PENDING_POLL_MS);
+    return () => clearTimeout(timer);
+  }, [pending, status, isRemoteScope]);
+
+  const copy = (code: string) => {
+    void navigator.clipboard
+      ?.writeText(code)
+      .then(() => {
+        if (mountedRef.current) setCopied(code);
+      })
+      .catch(() => {});
+  };
+
+  const timeFormat = (ms: number) => {
+    try {
+      return new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(new Date(ms));
+    } catch {
+      return new Date(ms).toISOString();
+    }
+  };
+
+  const pillLabel = (key: "signedIn" | "pending" | "signedOut") =>
+    key === "signedIn"
+      ? webT("settings.sourceControl.githubApp.signedIn")
+      : key === "pending"
+        ? webT("settings.sourceControl.githubApp.pending")
+        : webT("settings.sourceControl.githubApp.signedOut");
+
+  const title = status?.appName
+    ? webT("settings.sourceControl.githubApp.titleNamed", { app: status.appName })
+    : webT("settings.sourceControl.githubApp.title");
+  const installUrl = status?.installUrl;
+
+  return (
+    <section aria-label={title} data-github-app-card="" style={CARD_STYLE}>
+      <CardHeader title={title} description={webT("settings.sourceControl.githubApp.subtitle")} />
+
+      {isRemoteScope ? (
+        <div data-github-app-remote-only="" style={text(12, MUTED)}>
+          {webT("settings.sourceControl.githubApp.remoteOnly", { target: targetLabel })}
+        </div>
+      ) : loading && status === null ? (
+        <div role="status" style={text(12, MUTED)}>
+          {webT("settings.sourceControl.githubApp.loading")}
+        </div>
+      ) : status && !status.configured ? (
+        <div data-github-app-unavailable="" style={text(12, MUTED)}>
+          {webT("settings.sourceControl.githubApp.notConfigured")}{" "}
+          {status.unavailableReason ? <span style={text(12, FAINT)}>{status.unavailableReason}</span> : null}
+        </div>
+      ) : null}
+
+      {!isRemoteScope && error ? (
+        <div role="alert" style={text(12, DANGER)}>
+          {error}
+        </div>
+      ) : null}
+
+      {!isRemoteScope && status?.configured ? (
+        <div style={{ display: "flex", flexDirection: "column" }}>
+          {status.hosts.map((host) => {
+            const pill = hostPill(host);
+            const prompt = host.prompt;
+            const busy = busyHost === host.host;
+            const verification = sanitizeExternalUrl(host.prompt?.verificationUri ?? null);
+            const reviewUrl = sanitizeExternalUrl("https://" + host.host + "/settings/apps/authorizations");
+            const failed =
+              host.lastResult !== undefined &&
+              host.lastResult.outcome !== "signedIn" &&
+              host.lastResult.outcome !== "signedOut" &&
+              host.lastResult.outcome !== "cancelled";
+            return (
+              <div key={host.host} data-github-app-host={host.host} style={ROW}>
+                <div style={ROW_BETWEEN}>
+                  <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
+                    <span style={text(13, INK, 600)}>{host.host}</span>
+                    {host.account ? (
+                      <span data-github-app-account="" style={text(12, MUTED)}>
+                        {webT("settings.sourceControl.githubApp.signedInAs", { account: host.account })}
+                      </span>
+                    ) : null}
+                  </div>
+                  <StatusPill label={pillLabel(pill.key)} tone={pill.tone} dot />
+                </div>
+
+                {host.state === "pending" && prompt ? (
+                  <div data-github-app-prompt="" style={{ ...SUBTLE_BOX_STYLE, display: "flex", flexDirection: "column", gap: 8 }}>
+                    <div style={text(12, MUTED)}>{webT("settings.sourceControl.githubApp.enterCode", { host: host.host })}</div>
+                    <div style={ROW_BETWEEN}>
+                      <code data-github-app-code="" style={{ ...MONO_TEXT, ...text(18, INK, 600), letterSpacing: "0.08em" }}>
+                        {prompt.userCode}
+                      </code>
+                      <div style={ACTIONS}>
+                        <button type="button" onClick={() => copy(prompt.userCode)} style={SECONDARY_BUTTON}>
+                          <span style={INLINE}>
+                            {copied === prompt.userCode ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
+                            {copied === prompt.userCode
+                              ? webT("settings.sourceControl.githubApp.copied")
+                              : webT("settings.sourceControl.githubApp.copyCode")}
+                          </span>
+                        </button>
+                        {verification ? (
+                          <button
+                            type="button"
+                            data-github-app-open=""
+                            onClick={() => openSafeExternalUrl(verification, onOpenExternalUrl)}
+                            style={PRIMARY_BUTTON}
+                          >
+                            <span style={INLINE}>
+                              <ExternalLinkIcon size={14} />
+                              {webT("settings.sourceControl.githubApp.openGithub")}
+                            </span>
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                    <div style={text(12, FAINT)}>
+                      {webT("settings.sourceControl.githubApp.codeExpires", { time: timeFormat(prompt.expiresAt) })}
+                    </div>
+                  </div>
+                ) : null}
+
+                {host.state === "signedIn" && host.accessExpiresAt !== undefined ? (
+                  <div style={text(12, FAINT)}>
+                    {webT("settings.sourceControl.githubApp.renews", { time: timeFormat(host.accessExpiresAt) })}
+                  </div>
+                ) : null}
+
+                {host.lastResult && host.state !== "pending" ? (
+                  <div
+                    data-github-app-result={host.lastResult.outcome}
+                    role={failed ? "alert" : "status"}
+                    style={text(12, failed ? DANGER : MUTED)}
+                  >
+                    {host.lastResult.message}
+                  </div>
+                ) : null}
+
+                <div style={ACTIONS}>
+                  {host.state === "pending" ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void run("cancel", host.host)}
+                      style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
+                    >
+                      {webT("settings.sourceControl.githubApp.cancel")}
+                    </button>
+                  ) : host.state === "signedIn" ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void run("signOut", host.host)}
+                        style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
+                      >
+                        {webT("settings.sourceControl.githubApp.signOut")}
+                      </button>
+                      {reviewUrl ? (
+                        <button
+                          type="button"
+                          onClick={() => openSafeExternalUrl(reviewUrl, onOpenExternalUrl)}
+                          style={SECONDARY_BUTTON}
+                        >
+                          <span style={INLINE}>
+                            <ExternalLinkIcon size={14} />
+                            {webT("settings.sourceControl.githubApp.reviewAccess")}
+                          </span>
+                        </button>
+                      ) : null}
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void run("start", host.host)}
+                      style={{ ...PRIMARY_BUTTON, ...disabledStyle(busy) }}
+                    >
+                      {busy ? webT("settings.sourceControl.githubApp.starting") : webT("settings.sourceControl.githubApp.signIn")}
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          {installUrl ? (
+            <div style={{ ...ROW, ...text(12, MUTED) }}>
+              <span>
+                {webT("settings.sourceControl.githubApp.installHint")}{" "}
+                <button
+                  type="button"
+                  onClick={() => openSafeExternalUrl(installUrl, onOpenExternalUrl)}
+                  style={{ ...SECONDARY_BUTTON, marginLeft: 4 }}
+                >
+                  {webT("settings.sourceControl.githubApp.install")}
+                </button>
+              </span>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}

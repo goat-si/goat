@@ -111,6 +111,7 @@ pub enum CliCredentialProblem {
     Rejected { host: String },
     Unreachable { host: String },
     Failed { host: String },
+    ChosenAccountUnavailable { host: String, login: String },
 }
 
 impl CliCredentialProblem {
@@ -133,16 +134,21 @@ impl CliCredentialProblem {
             Self::Failed { host } => format!(
                 "GitHub CLI could not read its login for {host}. Run `gh auth status --hostname {host}` to check it, then retry."
             ),
+            Self::ChosenAccountUnavailable { host, login } => format!(
+                "GitHub account {login} is unavailable for {host}. Run `gh auth login --hostname {host}` or change the account choice in Settings."
+            ),
         }
     }
 }
 
 type Resolution = Result<CredentialSnapshot, CliCredentialProblem>;
+pub type AccountChoicesGetter = Arc<dyn Fn() -> HashMap<String, String> + Send + Sync>;
 
 /// Reads the CLI login on demand; every call runs gh again (no token is kept between calls).
 pub struct CliCredentials {
     config: CliCredentialConfig,
     accounts: Mutex<HashMap<[u8; 32], String>>,
+    choices: Mutex<Option<AccountChoicesGetter>>,
 }
 
 impl std::fmt::Debug for CliCredentials {
@@ -156,6 +162,7 @@ impl CliCredentials {
         Arc::new(Self {
             config,
             accounts: Mutex::new(HashMap::new()),
+            choices: Mutex::new(None),
         })
     }
 
@@ -171,11 +178,233 @@ impl CliCredentials {
     /// gh child it is waiting on (process group guard and kill_on_drop in 'run').
     pub async fn resolve(self: &Arc<Self>, host: &str) -> Resolution {
         let host = normalize_host(host).ok_or(CliCredentialProblem::InvalidHost)?;
-        self.read(&host).await
+        let choice = self.choice(&host)?;
+        self.read(&host, choice.as_deref()).await
     }
 
-    async fn read(&self, host: &str) -> Resolution {
+    fn choice(&self, host: &str) -> Result<Option<String>, CliCredentialProblem> {
+        let getter = self
+            .choices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let choice = if let Some(getter) = getter {
+            let choices = getter();
+            let matches: Vec<_> = choices
+                .iter()
+                .filter(|(key, _)| normalize_host(key).as_deref() == Some(host))
+                .collect();
+            if matches.len() > 1 {
+                return Err(CliCredentialProblem::Failed {
+                    host: host.to_owned(),
+                });
+            }
+            matches.first().map(|(_, login)| (*login).clone())
+        } else {
+            None
+        };
+        Ok(choice)
+    }
+
+    /// Resolve a configured gh account specifically for a child process. No ambient token is used.
+    pub async fn selected_snapshot(
+        self: &Arc<Self>,
+        host: &str,
+    ) -> Result<Option<CredentialSnapshot>, CliCredentialProblem> {
+        let host = normalize_host(host).ok_or(CliCredentialProblem::InvalidHost)?;
+        let Some(login) = self.choice(&host)? else {
+            return Ok(None);
+        };
+        let unavailable = || CliCredentialProblem::ChosenAccountUnavailable {
+            host: host.clone(),
+            login: login.clone(),
+        };
+        if !valid_account(&login) {
+            return Err(unavailable());
+        }
+        let gh = self.find_gh().ok_or_else(unavailable)?;
+        let token = self
+            .gh_token(&gh, &host, Some(&login))
+            .await
+            .map_err(|_| unavailable())?;
+        let account = self.account(&gh, &host, &token).await?;
+        if account != login {
+            return Err(unavailable());
+        }
+        CredentialSnapshot::external(
+            CredentialMetadata {
+                provider: "github".into(),
+                origin: format!("https://{host}"),
+                account: Some(account),
+                secret_kind: None,
+            },
+            SecretValue::new(token),
+        )
+        .map(Some)
+        .map_err(|_| unavailable())
+    }
+
+    pub fn set_choices_getter(&self, getter: AccountChoicesGetter) {
+        *self.choices.lock().unwrap_or_else(|e| e.into_inner()) = Some(getter);
+    }
+
+    pub fn has_account_choices(&self) -> bool {
+        self.choices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .is_some_and(|get| !get().is_empty())
+    }
+
+    pub async fn known_hosts(&self) -> Vec<String> {
+        let mut hosts = vec!["github.com".to_owned()];
+        if let Some(host) = self
+            .var("GH_HOST")
+            .and_then(|v| v.into_string().ok())
+            .and_then(|h| normalize_host(&h))
+        {
+            hosts.push(host);
+        }
+        let getter = self
+            .choices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(getter) = getter {
+            hosts.extend(getter().keys().filter_map(|h| normalize_host(h)));
+        }
+        if let Some(gh) = self.find_gh() {
+            let result = run(
+                &gh,
+                &["auth", "status", "--json", "hosts"],
+                self.base_env(&gh),
+                self.timeout(),
+            )
+            .await;
+            let json_hosts = result
+                .ok()
+                .and_then(|out| serde_json::from_slice::<serde_json::Value>(&out.stdout).ok())
+                .and_then(|value| {
+                    value.get("hosts").and_then(|v| v.as_object()).map(|map| {
+                        map.keys()
+                            .filter_map(|h| normalize_host(h))
+                            .collect::<Vec<_>>()
+                    })
+                });
+            if let Some(found) = json_hosts {
+                hosts.extend(found);
+            } else if let Ok(out) =
+                run(&gh, &["auth", "status"], self.base_env(&gh), self.timeout()).await
+            {
+                hosts.extend(
+                    String::from_utf8_lossy(&out.stderr)
+                        .lines()
+                        .filter(|line| !line.starts_with(char::is_whitespace))
+                        .filter_map(normalize_host),
+                );
+            }
+        }
+        hosts.sort();
+        hosts.dedup();
+        hosts
+    }
+
+    /// gh's status output contains metadata only; --show-token is deliberately never used.
+    pub async fn list_accounts(
+        &self,
+        host: &str,
+    ) -> Result<Vec<goat2_contracts::ProviderAccount>, CliCredentialProblem> {
+        let host = normalize_host(host).ok_or(CliCredentialProblem::InvalidHost)?;
+        let gh = self
+            .find_gh()
+            .ok_or_else(|| CliCredentialProblem::GhMissing { host: host.clone() })?;
+        let output = run(
+            &gh,
+            &["auth", "status", "--hostname", &host, "--json", "hosts"],
+            self.base_env(&gh),
+            self.timeout(),
+        )
+        .await
+        .map_err(|e| e.problem(&host))?;
+        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&output.stdout)
+            && let Some(accounts) = value
+                .get("hosts")
+                .and_then(|h| h.get(&host))
+                .and_then(|v| v.as_array())
+        {
+            return Ok(accounts
+                .iter()
+                .filter_map(|v| {
+                    let login = v.get("login")?.as_str()?;
+                    if !valid_account(login)
+                        || v.get("host")?.as_str()?.to_ascii_lowercase() != host
+                    {
+                        return None;
+                    }
+                    Some(goat2_contracts::ProviderAccount {
+                        host: host.clone(),
+                        account: login.to_owned(),
+                        active: v.get("active")?.as_bool()?,
+                        authenticated: v.get("state")?.as_str()? == "success",
+                        error: None,
+                        environment_variable: None,
+                    })
+                })
+                .collect());
+        }
+        let output = run(
+            &gh,
+            &["auth", "status", "--hostname", &host],
+            self.base_env(&gh),
+            self.timeout(),
+        )
+        .await
+        .map_err(|e| e.problem(&host))?;
+        let mut accounts: Vec<goat2_contracts::ProviderAccount> = Vec::new();
+        for line in String::from_utf8_lossy(&output.stderr).lines() {
+            if let Some((prefix, rest)) = line.split_once(" account ") {
+                let login = rest.split_whitespace().next().unwrap_or("");
+                if prefix.contains(&host) && valid_account(login) {
+                    accounts.push(goat2_contracts::ProviderAccount {
+                        host: host.clone(),
+                        account: login.to_owned(),
+                        active: false,
+                        authenticated: prefix.contains("Logged in to"),
+                        error: None,
+                        environment_variable: None,
+                    });
+                }
+            } else if let Some(active) = line.trim().strip_prefix("- Active account: ")
+                && let Some(account) = accounts.last_mut()
+            {
+                account.active = active.trim() == "true";
+            }
+        }
+        if accounts.is_empty() && !output.success {
+            return Err(CliCredentialProblem::NotSignedIn { host });
+        }
+        Ok(accounts)
+    }
+
+    pub async fn resolve_for_choice(
+        self: &Arc<Self>,
+        host: &str,
+        choice: Option<&str>,
+    ) -> Resolution {
+        let host = normalize_host(host).ok_or(CliCredentialProblem::InvalidHost)?;
+        self.read(&host, choice).await
+    }
+
+    async fn read(&self, host: &str, choice: Option<&str>) -> Resolution {
         let env_token = self.environment_token(host);
+        let choice = if env_token.is_some() { None } else { choice };
+        let unavailable = || CliCredentialProblem::ChosenAccountUnavailable {
+            host: host.to_owned(),
+            login: choice.unwrap_or_default().to_owned(),
+        };
+        if choice.is_some_and(|login| !valid_account(login)) {
+            return Err(unavailable());
+        }
         let gh = self.find_gh();
         let Some(gh) = gh else {
             // Without gh the account of an environment token cannot be established: fail closed.
@@ -185,9 +414,15 @@ impl CliCredentials {
         };
         let token = match env_token {
             Some(token) => token,
-            None => self.gh_token(&gh, host).await?,
+            None => self
+                .gh_token(&gh, host, choice)
+                .await
+                .map_err(|e| if choice.is_some() { unavailable() } else { e })?,
         };
         let account = self.account(&gh, host, &token).await?;
+        if choice.is_some_and(|login| login != account) {
+            return Err(unavailable());
+        }
         CredentialSnapshot::external(
             CredentialMetadata {
                 provider: "github".to_owned(),
@@ -290,15 +525,19 @@ impl CliCredentials {
         env
     }
 
-    async fn gh_token(&self, gh: &Path, host: &str) -> Result<String, CliCredentialProblem> {
-        let output = run(
-            gh,
-            &["auth", "token", "--hostname", host],
-            self.base_env(gh),
-            self.timeout(),
-        )
-        .await
-        .map_err(|error| error.problem(host))?;
+    async fn gh_token(
+        &self,
+        gh: &Path,
+        host: &str,
+        choice: Option<&str>,
+    ) -> Result<String, CliCredentialProblem> {
+        let mut args = vec!["auth", "token", "--hostname", host];
+        if let Some(login) = choice {
+            args.extend(["--user", login]);
+        }
+        let output = run(gh, &args, self.base_env(gh), self.timeout())
+            .await
+            .map_err(|error| error.problem(host))?;
         if !output.success {
             return Err(CliCredentialProblem::NotSignedIn {
                 host: host.to_owned(),
@@ -406,7 +645,7 @@ impl CredentialSource for CliCredentialSource {
 }
 
 /// gh's own rule for which variable carries a host's token (gh help environment).
-fn uses_gh_token(host: &str) -> bool {
+pub(super) fn uses_gh_token(host: &str) -> bool {
     let name = host.split(':').next().unwrap_or(host);
     name == "github.com" || name.ends_with(".ghe.com")
 }
@@ -448,11 +687,14 @@ fn valid_token(token: &str) -> bool {
 }
 
 fn valid_account(login: &str) -> bool {
-    !login.is_empty()
+    login
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
         && login.len() <= 100
         && login
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 fn default_install_dirs(var: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {

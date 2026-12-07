@@ -229,18 +229,23 @@ function Details({ card, threadId, agents, density, stamp }: {
     onComposerFocusRequest: () => composerHandleRef.current?.focusAtEnd(),
     availableEnvironments: [{ environmentId: GOAT2_ENVIRONMENT_ID, projectId, label: GOAT2_ENVIRONMENT_LABEL, isPrimary: true, machine: "laptop" as const }],
   };
+  // v1 shows another environment's thread with that environment as its run context (ThreadDetailsPanel.tsx:166-189
+  // @ 916b5ccc1b2): its machine and workspace mode, "Worktree · <machine>", the worktree path on hover. GOAT 2: removing
+  // that worktree is a quiet trailing icon in the row (owner 2026-12-07), its refusal a compact line under it.
+  const remoteRow = (action?: ReactNode, notice?: ReactNode) => card.machine ? (
+    <RemoteRunContextRow environment={remoteEnvironment(card.machine)} envMode={card.workspace?.mode === "worktree" ? "worktree" : envMode} worktreePath={worktreePath}
+      workspaceRoot={card.workspace?.root || workspacePath || ""} action={action} notice={notice} />
+  ) : null;
   return <>
     <ThreadDetailsSection headingId="thread-details-workspace-heading" title={t("details.workspace")} separated={false} showHeading={false}>
       {density === "full" ? (card.machine ? (
-        // v1 shows another environment's thread with that environment as its run context (ThreadDetailsPanel.tsx:166-189
-        // @ 916b5ccc1b2): its machine and workspace mode, "Worktree · <machine>", the worktree path on hover.
-        <RemoteRunContextRow environment={remoteEnvironment(card.machine)} envMode={card.workspace?.mode === "worktree" ? "worktree" : envMode} worktreePath={worktreePath}
-          workspaceRoot={card.workspace?.root || workspacePath || ""} />
+        worktreePath && client
+          ? <RemoteWorktreeRemove client={client} threadId={card.id} machine={card.machine} path={worktreePath}>{({ action, notice }) => remoteRow(action, notice)}</RemoteWorktreeRemove>
+          : remoteRow()
       ) : project ? <BranchToolbar layout="panel" panelSection="workspace" {...toolbar} /> :
         <div><div className={`${THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS} flex h-auto items-center break-all`}><FolderIcon className="mr-2 size-4 shrink-0 text-muted-foreground" aria-hidden />{workspacePath || writable.disabledReason || t("details.workspaceUnavailable")}</div><div className="mx-2 my-2 text-xs text-muted-foreground">{projectsUnavailable ? t("details.projectUnavailableWithReason", { reason: projectsUnavailable }) : t("details.projectUnavailable")}</div></div>) : null}
       {density !== "essential" && !card.machine ? <OpenInPicker keybindings={keybindings} environmentId={GOAT2_ENVIRONMENT_ID}
         availableEditors={availableEditors} openInCwd={effectiveThreadCwd(card)} enableShortcut={availableEditors.length > 0} displayMode="panel" /> : null}
-      {density === "full" && card.machine && worktreePath && client ? <RemoteWorktreeRemove client={client} threadId={card.id} machine={card.machine} path={worktreePath} /> : null}
       {!card.machine && project && offersGit && (writable.disabledReason ? (
         <div className="mx-2 my-1 text-xs text-muted-foreground" role="status">{writable.disabledReason}</div>
       ) : client ? (

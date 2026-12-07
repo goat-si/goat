@@ -3580,6 +3580,7 @@ async fn remote_watch_thread_pull_request_forwards_to_owner() {
 
     let detail = ProtoDetail {
         merge_queue_removal: None,
+        closing_issues: None,
         summary: PullRequestSummary {
             host: "github.com".into(),
             repository: "owner/repo".into(),
@@ -3625,6 +3626,7 @@ async fn remote_watch_thread_pull_request_forwards_to_owner() {
         credential_source: None,
         gitea_credentials: None,
         cli_credentials: None,
+        github_app: None,
         azure_credentials: None,
         poll: ForgePollCadence {
             open_interval: Duration::from_secs(600),

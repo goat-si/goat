@@ -1559,6 +1559,7 @@ mod tests {
         fn proto_detail() -> ProtoDetail {
             ProtoDetail {
                 merge_queue_removal: None,
+                closing_issues: None,
                 summary: detail("pending").summary,
                 body: Some(String::new()),
                 head_sha: Some("abc".into()),
@@ -1643,6 +1644,7 @@ mod tests {
             cli_credentials: None,
             azure_credentials: None,
             gitea_credentials: None,
+            github_app: None,
             poll: ForgePollCadence {
                 open_interval: Duration::from_secs(600),
                 checks_pending_interval: Duration::from_secs(600),

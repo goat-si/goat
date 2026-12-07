@@ -594,7 +594,7 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
     // muse in supported "full-access" -> only Supervised + Full access
     const muse = renderModeDropdown({ runtimeMode: "full-access", providerDriver: "muse" });
     expect(muse.triggerText).toBe("Full access");
-    expect(muse.triggerClassName).toContain("text-warning-foreground");
+    expect(muse.triggerClassName).toContain("text-(--fg-primary)");
     expect(muse.optionLabels).toEqual(["Supervised", "Full access"]);
 
     // grok in supported "auto" -> omits Auto-accept edits
@@ -617,14 +617,14 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
 
     // P1 regression guard: when a thread is ALREADY running in "full-access" (or another mode outside
     // the provider's supported list, e.g. forked thread), NEVER disguise it as "Supervised" — display
-    // the real active mode with its warning styling while restricting other choices to supported modes.
+    // the real active mode with its primary ink styling while restricting other choices to supported modes.
     const preservedFullAccess = renderModeDropdown({
       runtimeMode: "full-access",
       providerDriver: "codex",
       supportedRuntimeModes: ["approval-required", "auto"],
     });
     expect(preservedFullAccess.triggerText).toBe("Full access");
-    expect(preservedFullAccess.triggerClassName).toContain("text-warning-foreground");
+    expect(preservedFullAccess.triggerClassName).toContain("text-(--fg-primary)");
     expect(preservedFullAccess.optionLabels).toEqual(["Supervised", "Auto", "Full access"]);
 
     // muse thread inheriting "auto" keeps showing "Auto" rather than falsely showing "Supervised"
