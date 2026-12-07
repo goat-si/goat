@@ -71,6 +71,7 @@
   "botHome.reply": "返信",
   "botHome.replyLabel": "このメッセージに返信",
   "botHome.replyingTo": "返信先",
+  "botHome.resizePanel": "ボットパネルのサイズを変更",
   "botHome.routineFailed": "前回の実行は失敗しました",
   "botHome.routineNeverRun": "未実行",
   "botHome.routinePaused": "一時停止",

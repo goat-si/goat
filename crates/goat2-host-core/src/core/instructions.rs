@@ -670,6 +670,17 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
         ],
     },
     CatalogGroup {
+        label: "Artifacts",
+        paths: &[
+            "artifact.create",
+            "artifact.update",
+            "artifact.read",
+            "artifact.list",
+            "artifact.delete",
+            "artifact.promote",
+        ],
+    },
+    CatalogGroup {
         label: "Devices (simulators, emulators & physical)",
         paths: &[
             "device.list",

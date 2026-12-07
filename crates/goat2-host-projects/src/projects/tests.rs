@@ -74,9 +74,9 @@ fn script(id: &str) -> ProjectScript {
     .unwrap()
 }
 
+/// The stored form of a workspace root: the real path, plain on Windows (no `\\?\` prefix; R-FP-8a).
 fn real(path: &Path) -> String {
-    std::fs::canonicalize(path)
-        .unwrap()
+    goat2_engine_api::verbatim::plain_path(&std::fs::canonicalize(path).unwrap())
         .to_string_lossy()
         .into_owned()
 }

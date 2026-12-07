@@ -29,6 +29,7 @@
   "devDependencies": {
     "@goat2/contracts-rs": "workspace:*",
     "@types/node": "catalog:",
+    "graphql": "16.11.0",
     "typescript": "catalog:",
     "vite": "catalog:"
   }

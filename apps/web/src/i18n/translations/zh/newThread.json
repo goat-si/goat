@@ -1,5 +1,7 @@
 {
-  "newThread.addProject.remoteUnavailable": "暂时无法从这里在 {name} 上添加项目。请在 {name} 上打开 GOAT 添加，或将“运行于”设为“本机”后在这里添加。",
+  "newThread.addProject.remoteOutdated": "{name} 上的 GOAT 2 版本较旧，无法从其他机器添加项目。请在设备集群中更新它，或在 {name} 上打开 GOAT 在那里添加项目。",
+  "newThread.addProject.remoteUnknown": "{name} 尚未响应，因此无法从这里在其上添加项目。请等待它连接后再试。",
+  "newThread.addProject.sourcesOn": "在 {name} 上添加项目",
   "newThread.currentWorkspace": "当前工作区",
   "newThread.machine.empty": "没有匹配的机器。",
   "newThread.machine.heldCount": "{count} 个等待启动",

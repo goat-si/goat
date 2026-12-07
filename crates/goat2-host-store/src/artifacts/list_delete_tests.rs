@@ -313,3 +313,49 @@ fn a_keyed_delete_replays_after_the_artifact_is_gone() {
     assert_eq!(store.delete(&missing).unwrap_err().code, Code::NotFound);
     assert_exact(&store);
 }
+
+#[test]
+fn a_promote_replays_by_its_arguments_never_by_the_file_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let k = key("p-1").unwrap();
+    assert_eq!(store.promote_replay(&k, "args-1").unwrap(), None);
+    let mut req = create_req("report.html", "<p>v1</p>");
+    req.request = Some(k.clone());
+    req.origin = ArtifactOrigin::Imported;
+    let first = store.create_promoted(req.clone(), "args-1").unwrap();
+    assert!(!first.replayed);
+    // The answer was lost: the lookup before the file is read replays it.
+    let replay = store.promote_replay(&k, "args-1").unwrap().unwrap();
+    assert!(replay.replayed);
+    assert_eq!(replay.artifact.artifact_id, first.artifact.artifact_id);
+    // The file changed before a racing duplicate committed: it replays, it never writes again.
+    let mut changed = req.clone();
+    changed.text = "<p>v2</p>".into();
+    let raced = store.create_promoted(changed, "args-1").unwrap();
+    assert!(raced.replayed);
+    assert_eq!(raced.artifact.artifact_id, first.artifact.artifact_id);
+    // The same key with other arguments (another path) is a different request.
+    assert_eq!(
+        store.promote_replay(&k, "args-2").unwrap_err().code,
+        Code::IdempotencyConflict
+    );
+    assert_eq!(
+        store
+            .create_promoted(req.clone(), "args-2")
+            .unwrap_err()
+            .code,
+        Code::IdempotencyConflict
+    );
+    // A create may reuse the client request id: it is another operation.
+    assert!(!store.create(req.clone()).unwrap().replayed);
+    // A promote always has a key.
+    let mut unkeyed = req;
+    unkeyed.request = None;
+    assert_eq!(
+        store.create_promoted(unkeyed, "args-3").unwrap_err().code,
+        Code::InvalidRequest
+    );
+    assert_eq!(store.usage().unwrap().artifacts, 2);
+    assert_exact(&store);
+}

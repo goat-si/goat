@@ -585,6 +585,11 @@ fn create_payload(req: &CreateArtifact, title: &str) -> String {
     payload_hash(&fields)
 }
 
+/// A promote's ledger payload: the hash of its own arguments, never of the file text.
+fn promote_payload(args_sha256: &str) -> String {
+    payload_hash(&serde_json::json!(["promote", args_sha256]))
+}
+
 fn update_payload(req: &UpdateArtifact) -> String {
     let edit = match &req.edit {
         ArtifactEdit::Patch { old_text, new_text } => serde_json::json!([
@@ -870,6 +875,51 @@ impl ArtifactStore {
 
     /// Creates an artifact with its first version.
     pub fn create(&self, req: CreateArtifact) -> Result<WriteOutcome, ArtifactStoreError> {
+        self.create_keyed(req, None)
+    }
+
+    /// The answer an earlier `artifact.promote` with this key committed (`opKind` `promote`), looked
+    /// up before the caller reads its source file: `Some` replays it, `idempotency_conflict` when the
+    /// key was used with other arguments, `None` when the key is unused (or expired).
+    /// `args_sha256` is a hash of the promote call's own arguments (path, title, kind, project), so
+    /// a retry replays even after the file changed or went away.
+    pub fn promote_replay(
+        &self,
+        key: &RequestKey,
+        args_sha256: &str,
+    ) -> Result<Option<WriteOutcome>, ArtifactStoreError> {
+        let _permit = self.inner.reads.try_acquire()?;
+        validate_key(key)?;
+        let key = ledger_key(&Some(key.clone()), "promote").expect("a key");
+        let payload_sha256 = promote_payload(args_sha256);
+        let hit = {
+            let conn = self.reader()?;
+            ledger_lookup(&conn, &key, &payload_sha256, self.now(), &self.inner.limits)?
+        };
+        hit.map(|hit| self.finish_replay(&key, hit)).transpose()
+    }
+
+    /// Creates the artifact a promote made, keyed by the promote's arguments (see
+    /// [ArtifactStore::promote_replay]): the ledger row commits with the version, and a duplicate
+    /// racing this one replays instead of writing a second artifact.
+    pub fn create_promoted(
+        &self,
+        req: CreateArtifact,
+        args_sha256: &str,
+    ) -> Result<WriteOutcome, ArtifactStoreError> {
+        if req.request.is_none() {
+            return Err(err(Code::InvalidRequest, "a promote needs a request key"));
+        }
+        self.create_keyed(req, Some(promote_payload(args_sha256)))
+    }
+
+    /// [ArtifactStore::create] with the ledger `opKind` `create` and the payload of its fields, or
+    /// `promote` with `promote_payload`.
+    fn create_keyed(
+        &self,
+        req: CreateArtifact,
+        promote_payload: Option<String>,
+    ) -> Result<WriteOutcome, ArtifactStoreError> {
         let _permit = self.inner.writes.try_acquire()?;
         let title = validate_title(&req.title)?;
         if let Some(key) = &req.request {
@@ -886,8 +936,13 @@ impl ArtifactStore {
             return Err(err(Code::InvalidRequest, "invalid artifact fields"));
         }
         self.check_text(&req.text)?;
-        let key = ledger_key(&req.request, "create");
-        let payload_sha256 = create_payload(&req, &title);
+        let (key, payload_sha256) = match promote_payload {
+            Some(payload) => (ledger_key(&req.request, "promote"), payload),
+            None => (
+                ledger_key(&req.request, "create"),
+                create_payload(&req, &title),
+            ),
+        };
         if let Some(key) = &key {
             let conn = self.reader()?;
             if let Some(hit) =

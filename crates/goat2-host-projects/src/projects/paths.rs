@@ -113,7 +113,12 @@ pub fn normalize_workspace_root(
             phase: "validate-existing",
             source,
         })?;
-    real.into_os_string()
+    // Windows: canonicalize answers `\\?\C:\...`, which git for Windows cannot open as an argument and which
+    // GOAT 1 never stored (lexical path.resolve). Keep the plain form whenever it names the same folder
+    // (fuck-powershell canonicalize-verbatim-path); `same_folder` still matches roots stored verbatim before.
+    goat2_engine_api::verbatim::plain_path(&real)
+        .into_owned()
+        .into_os_string()
         .into_string()
         .map_err(|os| WorkspaceRootError::NotUtf8 {
             normalized: os.to_string_lossy().into_owned(),
@@ -124,6 +129,10 @@ pub fn normalize_workspace_root(
 /// paths of one folder can differ only in letter case (a case-insensitive volume), so only then is
 /// the file system asked, by device and inode; a root that no longer exists matches by string only.
 pub fn same_folder(a: &str, b: &str) -> bool {
+    // Roots stored before R-FP-8a may be verbatim (`\\?\C:\x`) where newer ones are plain (`C:\x`): compare the
+    // plain forms, which also match when the folder no longer exists.
+    let (a, b) = (plain_text(a), plain_text(b));
+    let (a, b) = (a.as_ref(), b.as_ref());
     if a == b {
         return true;
     }
@@ -131,6 +140,50 @@ pub fn same_folder(a: &str, b: &str) -> bool {
         return false;
     }
     same_file(Path::new(a), Path::new(b))
+}
+
+/// The plain spelling of a stored root (Windows verbatim prefix dropped when the plain form names the same file).
+fn plain_text(root: &str) -> std::borrow::Cow<'_, str> {
+    match goat2_engine_api::verbatim::plain_path(Path::new(root)) {
+        std::borrow::Cow::Borrowed(_) => std::borrow::Cow::Borrowed(root),
+        std::borrow::Cow::Owned(plain) => plain
+            .into_os_string()
+            .into_string()
+            .map_or(std::borrow::Cow::Borrowed(root), std::borrow::Cow::Owned),
+    }
+}
+
+// R-FP-8a canonicalize-verbatim-path: Windows canonicalize answers `\\?\C:\...`.
+#[cfg(all(test, windows))]
+mod windows_verbatim_tests {
+    use super::*;
+
+    #[test]
+    fn workspace_roots_are_stored_in_plain_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("repo");
+        let stored = normalize_workspace_root(raw.to_str().unwrap(), None, true).unwrap();
+        assert!(!stored.starts_with(r"\\?\"), "{stored}");
+        assert!(Path::new(&stored).is_dir(), "{stored}");
+    }
+
+    #[test]
+    fn a_root_stored_verbatim_is_the_same_folder_as_its_plain_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("repo");
+        let plain = normalize_workspace_root(raw.to_str().unwrap(), None, true).unwrap();
+        let legacy = std::fs::canonicalize(&raw)
+            .unwrap()
+            .into_os_string()
+            .into_string()
+            .unwrap();
+        assert!(legacy.starts_with(r"\\?\"), "{legacy}");
+        assert!(same_folder(&legacy, &plain));
+        assert!(same_folder(&plain, &legacy));
+        // A legacy root whose folder is gone still matches its plain spelling.
+        std::fs::remove_dir(&raw).unwrap();
+        assert!(same_folder(&legacy, &plain));
+    }
 }
 
 #[cfg(unix)]

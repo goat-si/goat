@@ -1744,6 +1744,36 @@ fn reject_unrouted_remote_settings(host: &Host, frame: &Command) -> Option<Comma
     None
 }
 
+/// Lane RP: an Add project frame (`browse_directory`, `open_project_folder`, `create_project`)
+/// naming another machine goes to that machine over Pen 2 and never runs here; naming this machine it
+/// runs as if it named none. The UI socket routes the same way before a frame reaches the core
+/// (goat2-host-ws ws/remote_projects.rs); this covers every other caller of the command path.
+type RoutedCommand<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>>;
+
+#[inline(never)]
+fn route_remote_projects<'a>(host: &'a Host, frame: &mut Command) -> Option<RoutedCommand<'a>> {
+    let machine = goat2_host_peer::remote_projects::projects_machine(frame)?.clone();
+    if crate::api::WsHost::this_machine(host).is_some_and(|local| local.node_id == machine.node_id)
+    {
+        goat2_host_peer::remote_projects::clear_projects_machine(frame);
+        return None;
+    }
+    let frame = frame.clone();
+    Some(Box::pin(async move {
+        let value = Box::pin(crate::mcp::remote_dispatch::ui_remote_projects(
+            host, &machine, frame,
+        ))
+        .await?;
+        serde_json::from_value::<CommandValue>(value).map_err(|_| {
+            command_error(
+                Reason::Internal,
+                "the other machine returned an invalid project result",
+            )
+        })
+    }))
+}
+
 #[inline(never)]
 fn box_handle_merge_back_inner<'a>(
     host: &'a Host,
@@ -1755,6 +1785,10 @@ fn box_handle_merge_back_inner<'a>(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
     if let Some(err) = reject_unrouted_remote_settings(host, &frame) {
         return Box::pin(std::future::ready(Err(err)));
+    }
+    let mut frame = frame;
+    if let Some(routed) = route_remote_projects(host, &mut frame) {
+        return routed;
     }
     if matches!(
         frame,
@@ -11241,6 +11275,16 @@ impl WsHost for Host {
         frame: goat2_contracts::ClientFrame,
     ) -> Result<(serde_json::Value, goat2_contracts::MachineRef), CommandError> {
         Box::pin(crate::mcp::remote_dispatch::ui_remote_settings(
+            self, machine, frame,
+        ))
+        .await
+    }
+    async fn remote_projects_rpc(
+        &self,
+        machine: &goat2_contracts::MachineRef,
+        frame: goat2_contracts::ClientFrame,
+    ) -> Result<serde_json::Value, CommandError> {
+        Box::pin(crate::mcp::remote_dispatch::ui_remote_projects(
             self, machine, frame,
         ))
         .await

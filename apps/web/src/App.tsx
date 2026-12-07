@@ -56,6 +56,7 @@ import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
 import { SplitThreadDialog } from "./bot-home/SplitThreadDialog.tsx";
 import { SplitThreadPane } from "./bot-home/SplitThreadPane.tsx";
 import { SplitThreadLayout } from "./bot-home/SplitThreadLayout.tsx";
+import { BotPanelDock } from "./bot-home/BotPanelDock.tsx";
 import { restoreSplitFocus } from "./bot-home/splitFocus.ts";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
 import { cardActiveRun, pendingBackgroundWorkHoldsTurn, collapseV1CapabilityContextForDraft, ComputerUseEmergencyStopCoordinator, DeviceSystemCoordinator, connectAppearanceHost, connectKeybindingsHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, hasActiveComputerUseStrip, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, stopParentBackgroundWork, ThreadComputerUseStrip, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
@@ -855,6 +856,9 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
               onOpenChannels={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: { channel: "slack" } })} />)
     : null;
   const botPanelSheet = botPanelShown && responsiveRightPanel.overlayOpen && !ui.splitThreadId;
+  // The docked inspector and worker panel resize by their left edge (#4245); a split thread pane and the turn diff
+  // size themselves.
+  const botPanelResizable = !botPanelSheet && !splitThreadId && !(bot?.threadId && botDiffThreadId === bot.threadId && botDiffPanel.open);
   const botRightPanel = !botRightPanelContent ? null : (
     <>
       {botPanelSheet ? <div
@@ -885,7 +889,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           zIndex: 40,
         }}
       >
-        {botRightPanelContent}
+        <BotPanelDock resizable={botPanelResizable}>{botRightPanelContent}</BotPanelDock>
       </div>
     </>
   );
@@ -913,8 +917,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
 
   const commandPalette = (
     <V1CommandPalette
-      browse={async (partialPath, cwd) => {
-        const r = await client.command({ type: "browse_directory", partialPath, ...(cwd ? { cwd } : {}) });
+      browse={async (partialPath, cwd, machine) => {
+        const r = await client.command({ type: "browse_directory", partialPath, ...(cwd ? { cwd } : {}), ...(machine ? { machine } : {}) });
         return (r.ok ? r.value?.directoryBrowse : undefined) ?? { error: r.error ?? { message: webT("app.hostRefused") } };
       }}
       cloneProject={async (input) => {
@@ -927,7 +931,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         const action = result.value?.projectCloneAction;
         return result.ok && action ? { ok: true, applied: action.applied } : { ok: false, error: result.error?.message ?? "Clone cancellation failed." };
       }}
-      openProjectFolder={(workspaceRoot, options) => openPaletteProject(client, workspaceRoot, options)}
+      openProjectFolder={(workspaceRoot, options, machine) => openPaletteProject(client, workspaceRoot, options, machine)}
       cards={() => shortcutStateRef.current.cards}
       openThread={(threadId) => setUi({ mode: "threads", threadId })}
       openNewThread={() => setUi({ mode: "threads", threadId: null })}

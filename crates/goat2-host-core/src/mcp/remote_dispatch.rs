@@ -1625,7 +1625,11 @@ pub(crate) struct PeerRpcClient {
     supports_ui_list_refs: bool,
     supports_ui_thread_control: bool,
     supports_ui_remote_panels: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PR_WORKTREE].
+    supports_ui_remote_pr_worktree: bool,
     supports_ui_remote_settings: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_ADD_PROJECT] (lane RP).
+    supports_ui_remote_add_project: bool,
     supports_ui_mark_read: bool,
     supports_ui_attachments: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_THREAD_COMMANDS].
@@ -1953,7 +1957,17 @@ async fn open_and_handshake_peer_rpc(
         supports_ui_list_refs,
         supports_ui_thread_control,
         supports_ui_remote_panels,
+        supports_ui_remote_pr_worktree: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PR_WORKTREE),
         supports_ui_remote_settings,
+        supports_ui_remote_add_project: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_ADD_PROJECT),
         supports_ui_mark_read,
         supports_ui_attachments,
         supports_ui_thread_commands,
@@ -2322,6 +2336,7 @@ pub(crate) async fn ui_new_thread_options(
             ),
         ));
     }
+    let supports_add_project = client.supports_ui_remote_add_project;
     if !client.supports_ui_new_thread_options {
         return Err(Refused::passing(
             Reason::NotAvailable,
@@ -2330,6 +2345,9 @@ pub(crate) async fn ui_new_thread_options(
             ),
         ));
     }
+    // The PR panel offers a worktree checkout on this machine only when the owner prepares one there.
+    let supports_pr_worktree =
+        client.supports_ui_remote_panels && client.supports_ui_remote_pr_worktree;
     let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiNewThreadOptions {})
         .await
         .map_err(|_| {
@@ -2348,12 +2366,20 @@ pub(crate) async fn ui_new_thread_options(
             format!("Cannot load new thread options from {name}: {detail}"),
         ));
     }
-    serde_json::from_value(response.value.unwrap_or_default()).map_err(|_| {
-        Refused::passing(
-            Reason::NotAvailable,
-            format!("{name} returned invalid new thread options"),
-        )
-    })
+    let mut options: goat2_contracts::MachineNewThreadOptions =
+        serde_json::from_value(response.value.unwrap_or_default()).map_err(|_| {
+            Refused::passing(
+                Reason::NotAvailable,
+                format!("{name} returned invalid new thread options"),
+            )
+        })?;
+    // The relaying host says whether that machine takes Add project from here (lane RP).
+    // From the owner's hello in this handshake; owners never send it.
+    options.add_project = supports_add_project;
+    // This host's answer from the owner's hello in this handshake; whatever the owner's reply says is
+    // replaced (owners never send it: an older origin's MachineNewThreadOptions denies unknown fields).
+    options.pr_worktree_checkout = supports_pr_worktree;
+    Ok(options)
 }
 
 /// UI peer ref listing (`list_refs` with `machine`): lists a remote machine's Git refs through
@@ -6950,6 +6976,42 @@ async fn handle_peer_rpc_ui_settings(
     }
 }
 
+/// A person's Add project on this machine from another machine's UI (lane RP): the same trust as
+/// starting a thread here ([PeerCapability::ControlThreads]), refused for every narrower role.
+async fn handle_peer_rpc_ui_projects(
+    host: &Host,
+    peer: &Peer,
+    access: Option<&Arc<PeerAccess>>,
+    req_id: String,
+    frame: Box<goat2_contracts::ClientFrame>,
+) -> PeerRpcResponse {
+    if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
+        return PeerRpcResponse::err(
+            req_id,
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "Peer is not permitted to add projects on this machine",
+            false,
+        );
+    }
+    let reply = Box::pin(crate::ws::remote_projects::execute_peer_projects_frame(
+        host,
+        frame,
+        &peer.node_id,
+    ))
+    .await;
+    match serde_json::to_value(reply) {
+        Ok(value) => PeerRpcResponse::ok(req_id, value),
+        Err(_) => PeerRpcResponse::err(
+            req_id,
+            ErrorCode::UnknownOutcome,
+            "unknown_outcome",
+            "The project result could not be encoded",
+            true,
+        ),
+    }
+}
+
 // Keep the person-control state machine out of the shared peer RPC stack frame.
 #[inline(never)]
 fn boxed_ui_thread_control<'a>(
@@ -7493,6 +7555,7 @@ async fn handle_peer_rpc_body(
                 host,
                 frame,
                 allow_guard,
+                &peer.node_id,
             ))
             .await;
             return match serde_json::to_value(reply) {
@@ -7508,6 +7571,12 @@ async fn handle_peer_rpc_body(
         }
         PeerRpcBody::UiSettings { frame } => {
             return Box::pin(handle_peer_rpc_ui_settings(
+                host, peer, access, req_id, frame,
+            ))
+            .await;
+        }
+        PeerRpcBody::UiProjects { frame } => {
+            return Box::pin(handle_peer_rpc_ui_projects(
                 host, peer, access, req_id, frame,
             ))
             .await;
@@ -9158,6 +9227,26 @@ pub(crate) async fn ui_thread_panel(
             details: None,
         });
     }
+    // An owner without MESH_CAP_UI_REMOTE_PR_WORKTREE refuses a worktree checkout; it is never sent one.
+    if matches!(
+        frame,
+        goat2_contracts::ClientFrame::GitPreparePullRequestThread {
+            mode: goat2_contracts::GitPreparePullRequestThreadMode::Worktree,
+            ..
+        }
+    ) && !client.supports_ui_remote_pr_worktree
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!(
+                "Update GOAT 2 on {label} to check out pull requests into a worktree there"
+            ),
+            retryable: false,
+            details: None,
+        });
+    }
     let actual_machine = client.peer_machine.clone();
     let mutating = crate::ws::remote_panel::is_mutating_panel_frame(&frame);
     let forge_write = crate::ws::remote_panel::is_forge_write_panel_frame(&frame);
@@ -9288,6 +9377,129 @@ pub(crate) async fn ui_remote_settings(
         mutating,
     )
     .await
+}
+
+/// Route a person's Add project frame (`browse_directory`, `open_project_folder`, `create_project`)
+/// addressed to another machine of this fleet to that machine (lane RP, owner P0 2026-12-07). The
+/// peer must advertise [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_ADD_PROJECT]; an older one is refused
+/// here with `remote_outdated` before anything is sent. Never runs the frame on this host.
+pub(crate) async fn ui_remote_projects(
+    host: &Host,
+    machine: &MachineRef,
+    mut frame: goat2_contracts::ClientFrame,
+) -> Result<Value, goat2_contracts::CommandError> {
+    let mutating = crate::ws::remote_projects::is_mutating_projects_frame(&frame);
+    if !crate::ws::remote_projects::clear_projects_machine(&mut frame) {
+        return Err(crate::api::command_error(
+            crate::api::Reason::InvalidRequest,
+            "Unsupported remote project request",
+        ));
+    }
+    let label = if machine.name.trim().is_empty() {
+        machine.node_id.as_str()
+    } else {
+        machine.name.trim()
+    };
+    let unreachable = || goat2_contracts::CommandError {
+        code: ErrorCode::Unavailable,
+        reason: "remote_unreachable".into(),
+        message: format!("{label} is offline or unreachable"),
+        retryable: true,
+        details: None,
+    };
+    let outdated = || goat2_contracts::CommandError {
+        code: ErrorCode::FailedPrecondition,
+        reason: "remote_outdated".into(),
+        message: format!(
+            "{label} runs an older GOAT 2 that cannot add projects from another machine; update it from Fleet"
+        ),
+        retryable: false,
+        details: None,
+    };
+    let mut client = open_and_handshake_peer_rpc(&host.inner.remote_dispatch, &machine.node_id)
+        .await
+        .map_err(|result| match result {
+            SurfaceResult::Error { error } if error.reason == "remote_outdated" => outdated(),
+            SurfaceResult::Error { error } if error.reason != "peer_unreachable" => {
+                goat2_contracts::CommandError {
+                    code: error.code,
+                    reason: error.reason,
+                    message: error.message,
+                    retryable: error.retryable,
+                    details: error.details,
+                }
+            }
+            _ => unreachable(),
+        })?;
+    if client.peer_device_id != machine.node_id {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(crate::api::command_error(
+            crate::api::Reason::IdentityChanged,
+            "The remote machine identity changed",
+        ));
+    }
+    if !client.supports_ui_remote_add_project {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(outdated());
+    }
+    if let Some(ended) = caller_authority_ended() {
+        return Err(ended);
+    }
+    let (response, _, _) = Box::pin(send_peer_rpc(
+        client,
+        PeerRpcBody::UiProjects {
+            frame: Box::new(frame),
+        },
+    ))
+    .await
+    .map_err(|result| {
+        if matches!(&result, SurfaceResult::Error { error } if error.reason == "payload_too_large" || (error.code == ErrorCode::Internal && error.reason == "internal"))
+            && let SurfaceResult::Error { error } = result
+        {
+            return goat2_contracts::CommandError {
+                code: error.code,
+                reason: error.reason,
+                message: error.message,
+                retryable: error.retryable,
+                details: error.details,
+            };
+        }
+        if mutating {
+            // The UI keeps this request's key and sends it again when the person adds the same folder again, so the
+            // owner replays what it did instead of adding twice.
+            let mut error = crate::api::command_error(
+                crate::api::Reason::UnknownOutcome,
+                format!("{label} may have added this project; add it again to check"),
+            );
+            error.retryable = true;
+            error
+        } else {
+            unreachable()
+        }
+    })?;
+    if !response.ok {
+        let error = response.error.ok_or_else(|| {
+            crate::api::command_error(
+                crate::api::Reason::Internal,
+                format!("{label} returned no result"),
+            )
+        })?;
+        return Err(goat2_contracts::CommandError {
+            code: error.code,
+            reason: error.reason,
+            message: error.message,
+            retryable: error.retryable,
+            details: None,
+        });
+    }
+    let inner: Result<Value, goat2_contracts::CommandError> =
+        serde_json::from_value(response.value.unwrap_or(Value::Null)).map_err(|_| {
+            crate::api::command_error(
+                crate::api::Reason::Internal,
+                format!("{label} returned an invalid project result"),
+            )
+        })?;
+    inner
 }
 
 /// Route a target-side partial provider instance patch (`enabled` and/or `code_mode`) to the bound

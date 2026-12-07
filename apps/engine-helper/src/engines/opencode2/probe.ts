@@ -6,6 +6,7 @@ import type { ProbeParams, ProbeResult } from "../../protocol.ts";
 import { capabilitiesForOpenCode2 } from "./capabilities.ts";
 import { modelVariantCapabilities } from "./modelRef.ts";
 import { externalServerUrl } from "../opencode/runtime.ts";
+import { mergePlatformEnv, resolveOpenCodeLaunch } from "../opencode/windowsBinary.ts";
 import { startOpenCode2Runtime, type OpenCode2Runtime } from "./runtime.ts";
 import { classifyOpenCodeCliVersion, selectOpenCodeRuntime, type ProbedOpenCode } from "./select.ts";
 import {
@@ -40,8 +41,15 @@ const sleep = (milliseconds: number, signal: AbortSignal) => new Promise<void>((
 });
 
 async function selectBinary(params: ProbeParams): Promise<ProbedOpenCode> {
-  const result = await exec(params.launch?.binary || "opencode", [...(params.launch?.args ?? []), "--version"], {
-    cwd: params.cwd ?? undefined, env: { ...process.env, ...params.launch?.env }, timeout: 10_000, maxBuffer: 64 * 1024, windowsHide: true,
+  const probeEnv = mergePlatformEnv(process.env, params.launch?.env);
+  const resolved = resolveOpenCodeLaunch(params.launch?.binary || "opencode", [...(params.launch?.args ?? []), "--version"], probeEnv);
+  const result = await exec(resolved.command, [...resolved.args], {
+    cwd: params.cwd ?? undefined,
+    env: probeEnv,
+    timeout: 10_000,
+    maxBuffer: 64 * 1024,
+    windowsHide: true,
+    windowsVerbatimArguments: Boolean(resolved.windowsVerbatimArguments),
   });
   const selected = classifyOpenCodeCliVersion(result.stdout) ?? classifyOpenCodeCliVersion(result.stderr);
   if (!selected) throw new Error("Invalid version");
@@ -323,7 +331,7 @@ export async function probeOpenCode2(params: ProbeParams, host: Pick<EngineHost,
             usageOutcome = await (dependencies.readGoUsage ?? readOpenCodeGoUsageLimits)({
               providerInstanceId,
               checkedAt,
-              environment: { ...process.env, ...params.launch?.env },
+              environment: mergePlatformEnv(process.env, params.launch?.env),
               timeoutMs: Math.min(OPENCODE_USAGE_TIMEOUT_MS, fallbackRemaining),
             });
           }
@@ -332,7 +340,7 @@ export async function probeOpenCode2(params: ProbeParams, host: Pick<EngineHost,
         usageOutcome = await dependencies.readGoUsage({
           providerInstanceId,
           checkedAt,
-          environment: { ...process.env, ...params.launch?.env },
+          environment: mergePlatformEnv(process.env, params.launch?.env),
           timeoutMs: Math.min(OPENCODE_USAGE_TIMEOUT_MS, usageRemaining),
         });
       }

@@ -9,6 +9,8 @@
   "settings.appearance.agentThemes.saveError": "Impossible de mettre à jour le paramètre de l’hôte : {reason}",
   "settings.appearance.agentThemes.saving": "Enregistrement…",
   "settings.appearance.agentThemes.title": "Changements de thème par les agents",
+  "settings.appearance.botFold.description": "Affiche les longues réponses du bot raccourcies, avec « Afficher plus » pour les ouvrir. Désactivé, chaque réponse s’affiche en entier.",
+  "settings.appearance.botFold.title": "Replier les longues réponses du bot",
   "settings.appearance.chatWidth.comfortable": "Confortable",
   "settings.appearance.chatWidth.description": "Largeur maximale de colonne pour les transcriptions et messages des fils.",
   "settings.appearance.chatWidth.full": "Pleine largeur",

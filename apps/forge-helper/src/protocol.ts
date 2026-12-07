@@ -224,6 +224,8 @@ export interface PullRequestCheck {
 
 export interface PullRequestDetail {
   readonly summary: PullRequestSummary;
+  readonly maintainerCanModify?: boolean;
+  readonly canEditMaintainerEdits?: boolean;
   readonly mergeStateStatus?: string;
   readonly behindBy?: number;
   readonly closingIssues?: { readonly totalCount: number; readonly issues: ReadonlyArray<{ readonly number: number; readonly title: string; readonly state: "open" | "closed"; readonly url: string; readonly repository: string }> };

@@ -18,6 +18,7 @@ import { PullRequestMarkdownTextarea } from "./PullRequestMarkdownTextarea";
 import { PullRequestReactionBar } from "./PullRequestReactions";
 import { PullRequestDiscussionContext } from "./PullRequestDiscussionContext";
 import { Button } from "../ui/button";
+import { useWebT } from "~/seam/goat2/forge/webI18n";
 import { buildPullRequestTimeline, groupPullRequestTimelineConversations, isPullRequestVerdictStale, newestPullRequestCommitAt, pullRequestReviewOutcome, type PullRequestTimelineEvent, type PullRequestTimelineRow, type PullRequestTimelineThread, type PullRequestReviewOutcome, type TimelineSummary } from "./pullRequestDetail.logic";
 
 const REVIEW_OUTCOME_PRESENTATION = {
@@ -254,6 +255,8 @@ export function ReadOnlyReactions({ reactions }: { reactions: ReadonlyArray<Pull
 function PullRequestDiffStat({ additions, deletions, className }: { additions: number; deletions: number; className?: string }) { return <span className={cn("inline-flex items-baseline gap-1 tabular-nums", className)}><span className="text-diff-addition-foreground">+{additions}</span><span className="text-diff-deletion">-{deletions}</span></span>; }
 function ConversationCard({ event, cwd, showPath = true, reply = false, reviewThread = false }: { event: PullRequestTimelineEvent; cwd: string; showPath?: boolean; reply?: boolean; reviewThread?: boolean }) {
   const controls = useContext(PullRequestDiscussionContext);
+  const t = useWebT();
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [editing, setEditing] = useState(false);
   const [localDraft, setLocalDraft] = useState(event.body ?? "");
   const comment = event.comment;
@@ -285,6 +288,7 @@ function ConversationCard({ event, cwd, showPath = true, reply = false, reviewTh
             </PullRequestMetaLine>
           </div>
           {comment && controls?.canEdit(comment) && !editing ? <PullRequestEditButton aria-label="Edit comment" onClick={() => setEditing(true)} /> : null}
+          {comment && controls?.canDelete(comment) && !editing ? confirmDelete ? <><Button size="xs" variant="outline" disabled={controls.pending || controls.blocked} onClick={() => { void controls.deleteComment(comment).then((ok) => { if (ok) setConfirmDelete(false); }); }}>{t("pullRequestPanel.confirmDeleteComment")}</Button><Button size="xs" variant="ghost" disabled={controls.pending} onClick={() => setConfirmDelete(false)}>{t("pullRequestPanel.cancelDeleteComment")}</Button></> : <Button size="xs" variant="ghost" disabled={controls.pending || controls.blocked} onClick={() => setConfirmDelete(true)}>{t("pullRequestPanel.deleteComment")}</Button> : null}
           {event.body && comment && !reply && controls?.onAddToChat ? <Tooltip><TooltipTrigger render={<Button size="icon-xs" variant="ghost-muted" className="-mt-1 shrink-0" aria-label="Add to chat" onClick={() => controls.onAddToChat?.(comment, event.thread?.replies.flatMap((item) => item.comment ? [item.comment] : []) ?? [])} />}><MessageSquareIcon className="size-3" /></TooltipTrigger><TooltipPopup>Add to chat</TooltipPopup></Tooltip> : null}
           {controls && comment ? <PullRequestReactionBar className="ml-auto justify-end" reactions={event.reactions} canReact={controls.canReact(comment)} pending={controls.pending || controls.blocked} onToggle={(content, reacted) => controls.react(comment.id, content, reacted)} /> : <ReadOnlyReactions reactions={event.reactions} />}
           {(() => {

@@ -98,9 +98,13 @@ pub(super) async fn prepare_commit_context(
     let tmp = tempfile::tempdir().map_err(|_| {
         GitActionError::GitFailed("Failed to prepare temporary commit context.".into())
     })?;
-    let physical = std::fs::canonicalize(cwd).map_err(|_| {
-        GitActionError::GitFailed("Failed to prepare temporary commit context.".into())
-    })?;
+    // git reads GIT_ALTERNATE_OBJECT_DIRECTORIES as plain paths: git for Windows cannot open a verbatim
+    // `\\?\C:\...` one (canonicalize-verbatim-path), so the canonical folder is handed over in its plain form.
+    let physical = std::fs::canonicalize(cwd)
+        .map(|path| goat2_engine_api::verbatim::plain_path(&path).into_owned())
+        .map_err(|_| {
+            GitActionError::GitFailed("Failed to prepare temporary commit context.".into())
+        })?;
     let index = run(git, cwd, &args(&["rev-parse", "--git-path", "index"]), &[]).await?;
     let objects = run(
         git,
