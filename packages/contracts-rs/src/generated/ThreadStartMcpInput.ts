@@ -43,4 +43,11 @@ machine?: MachineRef,
  * host records GOAT 1's rule for a bot (a worktree outside Scratch is coding, anything else
  * general) and nothing for other callers. Null is invalid.
  */
-botWorkKind?: BotWorkKindKnown, };
+botWorkKind?: BotWorkKindKnown,
+/**
+ * Absolute paths of files on this machine (images or any file) to attach to the task's first
+ * message, at most 8. The host sends only files inside the calling thread's workspace, its
+ * thread folder and its scratch folder, never through a link, never secret-like files
+ * (docs/design/agent-attachments.md). Null is invalid.
+ */
+attachments?: Array<string>, };

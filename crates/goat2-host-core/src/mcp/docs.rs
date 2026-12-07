@@ -141,6 +141,13 @@ GOAT connects bound peer machines across a private overlay mesh or direct HTTPS/
 
 - Pass `host` to supported dispatch paths such as `thread.launch`, `thread.read`, `thread.status`, or `thread.send`, or invoke `ssh.thread_launch` to launch work on a peer host.
 - Identity changes and untrusted peer endpoints are refused until explicitly approved through `machine.trust`.
+
+## Sending Files and Images
+
+- `thread.send`, `thread.launch`, `thread.start` and `task.create` take `attachments`: up to 8 absolute paths of files on this machine. Images (PNG, JPEG, GIF, WebP) arrive as images, anything else as files; the receiving thread's message carries them.
+- Only files inside the calling thread's workspace or worktree, its thread folder (`blobs/`, `artifacts/`) and its scratch folder (`GOAT_SCRATCH`) are sent. Links are never followed, secret-like files (`.env`, keys, credential stores, `.git`) are refused, and the caps are 10 MB per image and 50 MB per file. Copy a file into the workspace or scratch folder first, and archive a folder (`tar`, `zip`) before sending it.
+- One refused path refuses the whole call and nothing is sent. A retry with the same `clientRequestId` sends nothing again.
+- Attachments to a thread on another machine need GOAT 2 there to take them; an older machine answers `remote_outdated` before anything is sent.
 "#,
     },
     BundledDoc {

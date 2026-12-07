@@ -282,6 +282,18 @@
             "general"
           ],
           "description": "Bot threads only: what this work is for. coding: code changes (the Threads list shows a bot's running coding threads); general: anything else. Omitted by a bot: coding when the new thread gets its own worktree, else general. Other callers leave it out."
+        },
+        "attachments": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "description": "Absolute paths of files on this machine to attach (images or any other file; name and type are inferred). Only files inside this thread's workspace or worktree, its thread folder (blobs/, artifacts/) and its scratch folder are sent, never through a link and never secret-like files (.env, keys, credential stores, .git); at most 10 MB per image and 50 MB per file.",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "pattern": "\\S"
+          }
         }
       },
       "required": [
@@ -317,7 +329,7 @@
     ],
     "idempotency": "key",
     "reconcile": "thread.list",
-    "guide": "Delegate a research lane, review round, or implementation slice from an active agent run in this GOAT thread. The child receives the supplied task prompt without parent conversation history. Use it for cross-provider work, a model your native subagent tool lacks, or an explicitly GOAT-owned child with its own live transcript; a native subagent only suits same-provider work when no model options are requested or inherited.\n\nName a provider and model as target:{providerInstanceId:\"codex\", model:\"gpt-6.1-terra\", options:[{id:\"reasoningEffort\", value:\"xhigh\"}]}; target.instanceId is accepted as an alias of providerInstanceId. Provider/model and modes inherit unless overridden. Options inherit only for the same provider instance and model. Explicit options override individual inherited values; [] or {} clears them. Set target.options with the model's advertised IDs and values, e.g. Codex {reasoningEffort: 'high'} or Claude {effort: 'max'}. The result's started names the child's providerInstanceId, model and options.\n\nAn explicit runtimeMode may not be above this thread's; an inherited one is this thread's. Leave runtimeMode unset unless the user asks for a supervised child; approval-required and auto-accept-edits can make it wait for a person on actions that need approval.\n\nPrefer mode='async' for long work. timeoutMs in mode='wait' limits the parent's wait and does not cancel the child. Async completion notifies and wakes this thread. Reuse clientRequestId for retries.",
+    "guide": "Delegate a research lane, review round, or implementation slice from an active agent run in this GOAT thread. The child receives the supplied task prompt without parent conversation history. Use it for cross-provider work, a model your native subagent tool lacks, or an explicitly GOAT-owned child with its own live transcript; a native subagent only suits same-provider work when no model options are requested or inherited.\n\nName a provider and model as target:{providerInstanceId:\"codex\", model:\"gpt-6.1-terra\", options:[{id:\"reasoningEffort\", value:\"xhigh\"}]}; target.instanceId is accepted as an alias of providerInstanceId. Provider/model and modes inherit unless overridden. Options inherit only for the same provider instance and model. Explicit options override individual inherited values; [] or {} clears them. Set target.options with the model's advertised IDs and values, e.g. Codex {reasoningEffort: 'high'} or Claude {effort: 'max'}. The result's started names the child's providerInstanceId, model and options.\n\nAn explicit runtimeMode may not be above this thread's; an inherited one is this thread's. Leave runtimeMode unset unless the user asks for a supervised child; approval-required and auto-accept-edits can make it wait for a person on actions that need approval.\n\nPrefer mode='async' for long work. timeoutMs in mode='wait' limits the parent's wait and does not cancel the child. Async completion notifies and wakes this thread. Reuse clientRequestId for retries. attachments (absolute file paths in this thread's workspace, thread folder or scratch folder) go with the task's first message.",
     "annotations": {
       "title": "Delegate a child task",
       "idempotentHint": false,
@@ -764,6 +776,18 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 160
+        },
+        "attachments": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "description": "Absolute paths of files on this machine to attach (images or any other file; name and type are inferred). Only files inside this thread's workspace or worktree, its thread folder (blobs/, artifacts/) and its scratch folder are sent, never through a link and never secret-like files (.env, keys, credential stores, .git); at most 10 MB per image and 50 MB per file.",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "pattern": "\\S"
+          }
         }
       },
       "required": [
@@ -793,7 +817,7 @@
     ],
     "idempotency": "key",
     "reconcile": "thread.read",
-    "guide": "Use clientRequestId for idempotent retries. Any thread can message any other thread, on this machine or with host on another machine: your children and launches, and every thread you did not start. The target's runtime mode must not be above yours (runtime_mode_escalation_denied otherwise), and a thread in Plan mode cannot send. The message shows your thread as its sender. Archived threads and your own thread are refused, and a thread a person stopped takes a message only from its parent or launcher (whose message resumes it) or from the person; on another machine, a worker member of the mesh reaches only the threads it launched there (not_authorized). Without mode, a message to another thread steers once its turn is ready. Messaging another thread does not make it your child: its result does not wake you. The result has inputId and baselineSeq (the thread's log position just before this message). waitForReply waits, at most waitTimeoutMs (60000), for the run that carries this message and adds reply: outcome (replied, still_running, needs_human, failed or idle), replyText (that run's final answer, cut at 16000 characters) and nextAfterSeq; the message stays sent whatever the wait does (replyUnavailable says why there is no reply). To keep waiting, call goat_thread_wait with afterSeq: nextAfterSeq and the same inputId. From an outside MCP client a send to a thread on this machine is also watched for its reply (inbox: watching): read the replies you missed later with goat_thread_replies_inbox. A retry with the same clientRequestId watches the message again if nothing does (after a host restart) and says inbox: delivered when its reply is already there.",
+    "guide": "Use clientRequestId for idempotent retries. Any thread can message any other thread, on this machine or with host on another machine: your children and launches, and every thread you did not start. The target's runtime mode must not be above yours (runtime_mode_escalation_denied otherwise), and a thread in Plan mode cannot send. The message shows your thread as its sender. Archived threads and your own thread are refused, and a thread a person stopped takes a message only from its parent or launcher (whose message resumes it) or from the person; on another machine, a worker member of the mesh reaches only the threads it launched there (not_authorized). Without mode, a message to another thread steers once its turn is ready. Messaging another thread does not make it your child: its result does not wake you. The result has inputId and baselineSeq (the thread's log position just before this message). waitForReply waits, at most waitTimeoutMs (60000), for the run that carries this message and adds reply: outcome (replied, still_running, needs_human, failed or idle), replyText (that run's final answer, cut at 16000 characters) and nextAfterSeq; the message stays sent whatever the wait does (replyUnavailable says why there is no reply). To keep waiting, call goat_thread_wait with afterSeq: nextAfterSeq and the same inputId. From an outside MCP client a send to a thread on this machine is also watched for its reply (inbox: watching): read the replies you missed later with goat_thread_replies_inbox. A retry with the same clientRequestId watches the message again if nothing does (after a host restart) and says inbox: delivered when its reply is already there. Pass attachments (absolute paths of files in this thread's workspace, thread folder or scratch folder) to send files and images with the message; the receiving thread gets them as attachments. A keyed retry sends nothing again.",
     "annotations": {
       "title": "Send to a GOAT thread",
       "idempotentHint": false,

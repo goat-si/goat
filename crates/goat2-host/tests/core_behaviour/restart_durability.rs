@@ -467,6 +467,7 @@ async fn mcp_child_followup_registers_before_restart() {
                 wait_for_reply: None,
                 wait_timeout_ms: None,
                 reply_to: None,
+                attachments: None,
             };
             let sent = t.host.thread_send(&me, args.clone()).await;
             assert!(matches!(sent, SurfaceResult::Ok { .. }), "{sent:?}");

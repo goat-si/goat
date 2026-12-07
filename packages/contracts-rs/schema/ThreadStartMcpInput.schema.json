@@ -216,6 +216,18 @@
     ]
   },
   "properties": {
+    "attachments": {
+      "description": "Absolute paths of files on this machine (images or any file) to attach to the task's first\nmessage, at most 8. The host sends only files inside the calling thread's workspace, its\nthread folder and its scratch folder, never through a link, never secret-like files\n(docs/design/agent-attachments.md). Null is invalid.",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 8,
+      "minItems": 1,
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "botWorkKind": {
       "$ref": "#/$defs/BotWorkKindKnown",
       "description": "What this work is for ([crate::BotWorkKind]); only a bot's thread (its session thread, or\na thread that carries a kind) may set it. The host records it on the new thread's card as `botWorkKind`. Absent: the\nhost records GOAT 1's rule for a bot (a worktree outside Scratch is coding, anything else\ngeneral) and nothing for other callers. Null is invalid."
