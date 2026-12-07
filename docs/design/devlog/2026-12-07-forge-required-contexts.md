@@ -36,3 +36,7 @@ The new helper test failed first because ruleset policy support was missing; bro
 
 ## Review fix verification
 On integration `4424d4bb134e1114d67de2f68d243a16f696e276`, contract generation passed 6 tests and roundtrip passed 44; host-forge passed 401; touched-crate clippy and `cargo check -p goat2-host-core -p goat2-host --tests` passed. The full TypeScript typecheck, ratchets, v1-lift, formatting, 62 helper tests, 31 fake-host and policy unit tests, and 70 browser tests passed. The initial typecheck saw stale generated files after the rebase; regeneration resolved it. The demo screenshot is `gh26-required-contexts.png` in lane scratch. Subsequent base updates and final gate results are recorded below.
+
+On integration `b10049bd56cf07c617cf505b6b223b00fad4fccd`, generated contracts passed 6 tests and roundtrip passed 44; TypeScript typecheck, ratchets, v1-lift, formatting, touched-crate clippy and host/core test compilation passed. The helper tests passed 62, fake-host and policy unit tests passed 31, browser tests passed 70, and host forge wiring passed 69. One host-forge run passed 400 and timed out waiting for a VCS status update in `tracked_files_under_common_build_dir_names_refresh_live_while_ignored_build_dirs_stay_quiet`; an unfiltered full rerun passed all 401, including that test.
+
+The full `cargo test -p goat2-contracts` suite also passed on `b10049bd56cf07c617cf505b6b223b00fad4fccd`. NOT RUN: the workspace-wide test suite, outside the slice gates.
