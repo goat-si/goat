@@ -16,6 +16,7 @@ import { appAtomRegistry } from "../../../rpc/atomRegistry";
 import { fetchTurnItemDetail, findHistoryAddress, historyAddressRevisionAtom, TurnItemDetailError, timelineHostAtom } from "./hostItems.ts";
 import type { HistoryAddress } from "./projectThread.ts";
 import { parseItemKey } from "./itemKeys.ts";
+import { thisMachineEn } from "../../../../i18n/machine.ts";
 
 /** What the row shows now: live text (running or not), a logged final output, or "ask the host". */
 export type OutputSource =
@@ -95,7 +96,7 @@ export const commandOutputFamily = Atom.family((key: string) => {
   return Atom.make((get): OutputResult => {
     get(historyAddressRevisionAtom);
     const client: HostClient | null = appAtomRegistry.get(timelineHostAtom);
-    if (client === null) return fail("Not connected to this Mac's GOAT.");
+    if (client === null) return fail(`Not connected to ${thisMachineEn()}'s GOAT.`);
     let shown: ShownOutput | null = null;
     let fetching = false;
     let cancelled = false;
