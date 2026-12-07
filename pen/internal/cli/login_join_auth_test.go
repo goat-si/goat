@@ -150,8 +150,9 @@ type loginProc struct {
 	errOut *strings.Builder
 }
 
-// startLogin runs goat2-pen login for st and reads its output up to the fingerprint line a queued request prints
-// (fp stays "" when the login ended without one).
+// startLogin runs goat2-pen login for st; with untilQueued it waits up to 30 s for the fingerprint line a queued
+// request prints (fp stays "" when the login ended without one). It fires no retry before that: a retry left in
+// the seam's buffer would let the login fetch the member list right after the approval.
 func (j *joinAuth) startLogin(t *testing.T, st *state.Store, name string, untilQueued bool) *loginProc {
 	t.Helper()
 	ctx, cancel := context.WithCancel(j.ctx)
@@ -162,25 +163,38 @@ func (j *joinAuth) startLogin(t *testing.T, st *state.Store, name string, untilQ
 	pr, pw := io.Pipe()
 	p := &loginProc{code: make(chan int, 1), cancel: cancel, out: make(chan string, 1), errOut: &strings.Builder{}}
 	go func() { c := RunLogin(j.flags(name), pw, p.errOut); pw.Close(); p.code <- c }()
-	sc := bufio.NewScanner(pr)
-	var head strings.Builder
-	for untilQueued && sc.Scan() {
-		line := sc.Text()
-		head.WriteString(line + "\n")
-		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "this machine's fingerprint: "); ok {
-			p.fp = v
-			break
-		}
-	}
+	fps := make(chan string, 1)
 	go func() {
+		sc := bufio.NewScanner(pr)
 		var b strings.Builder
-		b.WriteString(head.String())
+		queued := false
 		for sc.Scan() {
-			b.WriteString(sc.Text() + "\n")
+			line := sc.Text()
+			b.WriteString(line + "\n")
+			if v, ok := strings.CutPrefix(strings.TrimSpace(line), "this machine's fingerprint: "); ok && !queued {
+				queued = true
+				fps <- v
+			}
+		}
+		if !queued {
+			close(fps)
 		}
 		p.out <- b.String()
 	}()
-	return p
+	if !untilQueued {
+		return p
+	}
+	deadline := time.After(30 * time.Second)
+	for {
+		select {
+		case p.fp = <-fps:
+			return p
+		case <-deadline:
+			p.cancel()
+			code := <-p.code
+			t.Fatalf("the joining machine was not queued within 30 s: exit %d:\n%s%s", code, <-p.out, p.errOut.String())
+		}
+	}
 }
 
 // finish fires the login's retries until it ends and returns its exit code and output; a login still running after

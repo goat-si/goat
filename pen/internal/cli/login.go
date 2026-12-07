@@ -26,6 +26,9 @@ const (
 	loginRetry = 5 * time.Second
 	// loginPatience is how long a queued request waits for approval.
 	loginPatience = 30 * time.Minute
+	// memberSyncWait bounds one fetch of the member list from one member: a member bounds a mesh session by 2
+	// minutes, so one that stalls after its handshake does not hold the login.
+	memberSyncWait = 2 * time.Minute
 )
 
 // Seams for tests: how goat2-pen login starts the daemon, builds its login client, waits between retries and
@@ -432,7 +435,7 @@ func (l *loginRun) waitApproval(ctx context.Context, out mesh.AccountOutcome, by
 			return nil, ctx.Err()
 		case <-retryAfter(loginRetry):
 		}
-		s, err := daemon.SyncApproved(dialCtx, l.relays, l.id, by, out.MeshID)
+		s, err := l.syncFrom(dialCtx, by, out.MeshID)
 		if err == nil {
 			return s, nil
 		}
@@ -441,6 +444,13 @@ func (l *loginRun) waitApproval(ctx context.Context, out mesh.AccountOutcome, by
 		}
 	}
 	return nil, errors.New("no member approved this machine within 30 minutes; run goat2-pen login again")
+}
+
+// syncFrom fetches the mesh from member m once, within memberSyncWait.
+func (l *loginRun) syncFrom(ctx context.Context, m login.OfferedMember, meshID string) (*mesh.Store, error) {
+	sctx, cancel := context.WithTimeout(ctx, memberSyncWait)
+	defer cancel()
+	return daemon.SyncApproved(sctx, l.relays, l.id, m, meshID)
 }
 
 // syncAsMember fetches the mesh as a member: from by (the member that said this machine is one), then from every
@@ -455,11 +465,21 @@ func (l *loginRun) syncAsMember(ctx context.Context, by login.OfferedMember, off
 	}
 	self := l.id.NodeID()
 	order = slices.DeleteFunc(order, func(m login.OfferedMember) bool { return m.NodeID == "" || m.NodeID == self })
-	deadline := time.Now().Add(loginPatience)
+	if len(order) == 0 {
+		return nil, l.noMembers(offer.MeshID, "lists no other machine to fetch the member list from")
+	}
+	pctx, cancel := context.WithTimeout(ctx, loginPatience)
+	defer cancel()
+	var last error
 	for {
-		var last error
 		for _, m := range order {
-			s, err := daemon.SyncApproved(ctx, l.relays, l.id, m, offer.MeshID)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if pctx.Err() != nil {
+				break
+			}
+			s, err := l.syncFrom(pctx, m, offer.MeshID)
 			if err == nil {
 				return s, nil
 			}
@@ -468,15 +488,11 @@ func (l *loginRun) syncAsMember(ctx context.Context, by login.OfferedMember, off
 				fmt.Fprintf(l.stderr, "pen: %s: %v; retrying\n", safe(m.Name), err)
 			}
 		}
-		if last == nil {
-			return nil, l.noMembers(offer.MeshID, "lists no other machine to fetch the member list from")
-		}
-		if !time.Now().Before(deadline) {
-			return nil, fmt.Errorf("this machine is a member of mesh %s, but no member served the member list within 30 minutes (last: %w); run goat2-pen login again", offer.MeshID, last)
-		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-pctx.Done():
+			return nil, fmt.Errorf("this machine is a member of mesh %s, but no member served the member list within 30 minutes (last: %v); run goat2-pen login again", offer.MeshID, last)
 		case <-retryAfter(loginRetry):
 		}
 	}
