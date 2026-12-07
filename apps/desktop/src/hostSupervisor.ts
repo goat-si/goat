@@ -199,7 +199,13 @@ export interface ProcessTreeOps {
 
 export interface KillGroupOptions {
   readonly ops?: ProcessTreeOps;
-  /** Whether the group's leader (the host this app spawned) has been seen to exit. */
+  /**
+   * Whether the group's leader (the host this app spawned) has been seen to exit. On Windows the
+   * tree is reached by the leader's pid; once Node reported its exit that pid is no longer held
+   * and may already name an unrelated process (corpus windows-fast-pid-reuse), so the tree then
+   * counts as gone and nothing is signalled. Ignored on POSIX: the group outlives its leader while
+   * agents remain in it, and the signal goes to the group.
+   */
   readonly leaderExited?: () => boolean;
 }
 
@@ -218,15 +224,32 @@ async function waitUntil(check: () => boolean, timeoutMs: number, stepMs = 25): 
   return check();
 }
 
-/** SIGTERM the group, wait up to graceMs, SIGKILL what is left. Resolves true once the group is empty. */
+/**
+ * SIGTERM the group, wait up to graceMs, SIGKILL what is left. Resolves true once the group is empty.
+ * Windows: every probe and signal first asks leaderExited. While Node has not reported the exit, its
+ * own handle to the process is open (libuv closes it only when it delivers the exit, and no JS runs
+ * in between: exitCode is set in that callback), and Windows does not reuse the pid of a process
+ * with an open handle; taskkill runs synchronously right after the check, so no exit is delivered
+ * between the two. Limits: an exited host's agents cannot be reached by pid on Windows (that needs a
+ * Job Object), and taskkill /T walks parent pids, so a process whose recorded parent pid is the live
+ * host's reused pid would be included.
+ */
 export async function killGroup(pgid: number, graceMs: number, killWaitMs = 2_000, options: KillGroupOptions = {}): Promise<boolean> {
   const ops = options.ops ?? platformTreeOps();
-  if (!ops.alive(pgid)) return true;
+  const ours = () => ops.platform !== "win32" || options.leaderExited?.() !== true;
+  const alive = () => ours() && ops.alive(pgid);
+  if (!alive()) return true;
   ops.signal(pgid, "SIGTERM");
-  if (await waitUntil(() => !ops.alive(pgid), graceMs)) return true;
+  if (await waitUntil(() => !alive(), graceMs)) return true;
+  // Checked again right before the signal: the leader may have exited during the grace wait.
+  if (!alive()) return true;
   ops.signal(pgid, "SIGKILL");
-  return waitUntil(() => !ops.alive(pgid), killWaitMs);
+  return waitUntil(() => !alive(), killWaitMs);
 }
+
+/** leaderExited for a child this app spawned: Node sets exitCode or signalCode when it reports the exit. */
+const exitSeen = (child: ChildProcess) => () => child.exitCode !== null || child.signalCode !== null;
+const EXITED = () => true;
 
 export class HostSupervisor {
   readonly #opts: HostSupervisorOptions;
@@ -455,7 +478,9 @@ export class HostSupervisor {
         // The host stopped itself or could not be asked; the group signal ends what is left.
         this.#set({ phase: "stopping" });
         const pgid = child.pid;
-        const empty = await (this.#opts.killGroup ?? killGroup)(pgid, this.#opts.stopGraceMs ?? 5_000, this.#opts.killWaitMs);
+        const empty = await (this.#opts.killGroup ?? killGroup)(pgid, this.#opts.stopGraceMs ?? 5_000, this.#opts.killWaitMs, {
+          leaderExited: exitSeen(child),
+        });
         if (empty) {
           await this.#childExited;
         } else {
@@ -832,7 +857,7 @@ export class HostSupervisor {
           if (!this.#stopping) this.#attachOrSpawn();
           return;
         }
-        await this.#endGroup(child.pid);
+        await this.#endGroup(child.pid, exitSeen(child));
       }
       await this.#recovering;
       if (this.#stopping) return;
@@ -848,9 +873,9 @@ export class HostSupervisor {
    * (phase "stuck", stuckGroup) and is signalled again every stuckRetryMs until it is empty; stop()
    * ends the wait. Resolves true once the group is empty.
    */
-  async #endGroup(pgid: number): Promise<boolean> {
+  async #endGroup(pgid: number, leaderExited: () => boolean): Promise<boolean> {
     const kill = this.#opts.killGroup ?? killGroup;
-    if (await kill(pgid, this.#opts.stopGraceMs ?? 5_000, this.#opts.killWaitMs)) return true;
+    if (await kill(pgid, this.#opts.stopGraceMs ?? 5_000, this.#opts.killWaitMs, { leaderExited })) return true;
     this.#log(`host group ${pgid} still has processes after SIGKILL; holding the next host until it is gone`);
     const resume = this.#state.phase;
     this.#set({ phase: "stuck", stuckGroup: pgid });
@@ -865,7 +890,7 @@ export class HostSupervisor {
         this.#stuckWakers.add(wake);
       });
       if (this.#stopping) break;
-      if (await kill(pgid, 0, this.#opts.killWaitMs)) {
+      if (await kill(pgid, 0, this.#opts.killWaitMs, { leaderExited })) {
         this.#log(`host group ${pgid} is gone`);
         this.#set({ phase: resume, stuckGroup: null });
         return true;
@@ -1050,7 +1075,7 @@ export class HostSupervisor {
       this.#log("host exited cleanly before it was ready; not restarting");
       this.#set({ phase: "exited", lastExit: reason, pid: null });
       this.#recoveryActive = true;
-      this.#recovering = (pid === null ? Promise.resolve(true) : this.#endGroup(pid))
+      this.#recovering = (pid === null ? Promise.resolve(true) : this.#endGroup(pid, EXITED))
         .then(() => undefined)
         .finally(() => {
           this.#recoveryActive = false;
@@ -1067,7 +1092,8 @@ export class HostSupervisor {
 
   async #recover(pid: number | null, generation: number): Promise<void> {
     // Agents the dead host started are still in its group; the host ending ends that work.
-    if (pid !== null) await this.#endGroup(pid);
+    // Called once the host's exit was seen: on Windows its pid is no longer ours to signal.
+    if (pid !== null) await this.#endGroup(pid, EXITED);
     if (this.#stopping || generation !== this.#generation) return;
     const now = (this.#opts.now ?? Date.now)();
     const previousKey = this.#record.notifiedKey;
