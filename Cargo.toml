@@ -80,15 +80,6 @@ ignore = "0.4"
 jsonschema = { version = "0.63", default-features = false }
 libc = "0.2"
 notify = "8"
-# Phone automation Tier-1 runtime (PR-11): pure-Rust iOS/Simulator/Android/Vision/Daemon crates from
-# lidge-jun/agent-iphone (MIT OR Apache-2.0; docs/PROVENANCE.md).
-phone-android = { git = "https://github.com/lidge-jun/agent-iphone", rev = "39a9e05be656ab90ba3f5ff6b075ae977aa1d56d" }
-phone-daemon = { git = "https://github.com/lidge-jun/agent-iphone", rev = "39a9e05be656ab90ba3f5ff6b075ae977aa1d56d" }
-phone-guards = { git = "https://github.com/lidge-jun/agent-iphone", rev = "39a9e05be656ab90ba3f5ff6b075ae977aa1d56d" }
-phone-ios = { git = "https://github.com/lidge-jun/agent-iphone", rev = "39a9e05be656ab90ba3f5ff6b075ae977aa1d56d" }
-phone-protocol = { git = "https://github.com/lidge-jun/agent-iphone", rev = "39a9e05be656ab90ba3f5ff6b075ae977aa1d56d" }
-phone-sim = { git = "https://github.com/lidge-jun/agent-iphone", rev = "39a9e05be656ab90ba3f5ff6b075ae977aa1d56d" }
-phone-vision = { git = "https://github.com/lidge-jun/agent-iphone", rev = "39a9e05be656ab90ba3f5ff6b075ae977aa1d56d" }
 rand = "0.9"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
