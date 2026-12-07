@@ -50,6 +50,7 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "pull_request_capabilities",
     "pull_request_reviewer_candidates",
     "pull_request_label_candidates",
+    "pull_request_check_log",
     "pull_request_timeline",
     "pull_request_diff",
     "pull_request_diff_file_contents",
@@ -131,6 +132,7 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::PullRequestCapabilities { thread_id, .. }
         | ClientFrame::PullRequestReviewerCandidates { thread_id, .. }
         | ClientFrame::PullRequestLabelCandidates { thread_id, .. }
+        | ClientFrame::PullRequestCheckLog { thread_id, .. }
         | ClientFrame::PullRequestTimeline { thread_id, .. }
         | ClientFrame::PullRequestDiff { thread_id, .. }
         | ClientFrame::PullRequestDiffFileContents { thread_id, .. }
@@ -209,6 +211,7 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::PullRequestCapabilities { machine, .. }
         | ClientFrame::PullRequestReviewerCandidates { machine, .. }
         | ClientFrame::PullRequestLabelCandidates { machine, .. }
+        | ClientFrame::PullRequestCheckLog { machine, .. }
         | ClientFrame::PullRequestTimeline { machine, .. }
         | ClientFrame::PullRequestDiff { machine, .. }
         | ClientFrame::PullRequestDiffFileContents { machine, .. }

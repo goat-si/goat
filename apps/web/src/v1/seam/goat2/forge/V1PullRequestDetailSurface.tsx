@@ -544,7 +544,7 @@ export function V1PullRequestDetailSurface({
                     </span>
                   ) : null}
                 </div>
-                <PullRequestChecksList checks={activeDetail.checks ?? []} />
+                <PullRequestChecksList checks={activeDetail.checks ?? []} onLoadLog={cwd && port.getPullRequestCheckLog ? (checkUrl) => port.getPullRequestCheckLog?.({ cwd, pullRequest: reference, checkUrl, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }) ?? Promise.reject(new Error("unavailable")) : undefined} />
                 <PrAutoMergeStatus detail={activeDetail} state={prActions} port={port} />
                 <PrApproveWorkflows key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} />
                 <PrRerunFailedChecks key={`rerun:${confirmScopeKey}:${activeDetail.headSha ?? ""}`} detail={activeDetail} state={prActions} port={port} />

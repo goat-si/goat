@@ -1932,6 +1932,19 @@ export const client_frame__pull_request_capabilities = {
   "type": "pull_request_capabilities"
 } satisfies ClientFrame;
 
+export const client_frame__pull_request_check_log = {
+  "checkUrl": "https://github.com/owner/repo/actions/runs/1/job/2",
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "type": "pull_request_check_log"
+} satisfies ClientFrame;
+
 export const client_frame__pull_request_comment = {
   "clientRequestId": "c",
   "cwd": "/work/repo",

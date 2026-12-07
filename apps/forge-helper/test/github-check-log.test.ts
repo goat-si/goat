@@ -48,11 +48,36 @@ test("storage fetch omits credentials and bounds the body", async () => {
   const lines = Array.from({ length: 205 }, (_, i) => `line ${i}`);
   const result = await readCheckLog({ ...input, storage: async (_url, init) => {
     assert.equal(init.credentials, "omit");
-    assert.equal(init.redirect, "manual");
+    assert.equal(init.redirect, "error");
     assert.equal(new Headers(init.headers).has("authorization"), false);
     return new Response(lines.join("\n"));
   } });
   assert.equal(result.log, lines.slice(-200).join("\n"));
   const big = await readCheckLog({ ...input, storage: async () => new Response("x".repeat(4 * 1024 * 1024 + 1)) });
   assert.match(big.detail ?? "", /size limit/i);
+});
+
+test("authenticated location request is manual, bounded and sanitizes failures", async () => {
+  const { fetchLogLocation } = await import("../src/drivers/github-check-log.ts");
+  let count = 0;
+  const request = async (url: string | URL | Request, init?: RequestInit) => {
+    count++;
+    assert.equal(String(url), "https://api.github.com/repos/owner/repo/actions/jobs/2/logs");
+    assert.equal(init?.redirect, "manual");
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer test-token");
+    return new Response(null, { status: 302, headers: { location: "https://logs.actions.githubusercontent.com/file?sig=private" } });
+  };
+  const result = await fetchLogLocation("https://api.github.com", "repos/owner/repo/actions/jobs/2/logs", "test-token", new AbortController().signal, request);
+  assert.equal(result.status, 302);
+  assert.equal(count, 1);
+  const missing = await fetchLogLocation("https://api.github.com", "repos/owner/repo/actions/jobs/2/logs", "test-token", new AbortController().signal, async () => new Response(null, { status: 404 }));
+  assert.deepEqual(missing, { status: 404 });
+  await assert.rejects(fetchLogLocation("https://api.github.com", "repos/owner/repo/actions/jobs/2/logs", "test-token", new AbortController().signal, async () => { throw new Error("test-token private"); }), (error: Error) => !error.message.includes("test-token") && !error.message.includes("private"));
+});
+
+test("does not return a signed storage URL contained in the response", async () => {
+  const signed = "https://logs.actions.githubusercontent.com/file?sig=private";
+  const result = await readCheckLog({ host: "github.com", repository: "owner/repo", checkUrl: "https://github.com/owner/repo/actions/runs/1/job/2", headSha: "head", rest: async () => ({ status: 200, body: '{"head_sha":"head"}', headers: {} }), location: async () => ({ status: 302, location: signed }), storage: async () => new Response(signed) });
+  assert.equal(result.log, null);
+  assert.equal(JSON.stringify(result).includes("private"), false);
 });

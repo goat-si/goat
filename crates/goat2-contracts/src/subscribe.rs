@@ -12,7 +12,8 @@ use ts_rs::TS;
 #[path = "subscribe_pr.rs"]
 mod subscribe_pr;
 use subscribe_pr::{
-    closed_pr_diff, closed_pr_diff_file_contents, closed_pr_linked_threads, closed_pr_timeline,
+    closed_pr_check_log, closed_pr_diff, closed_pr_diff_file_contents, closed_pr_linked_threads,
+    closed_pr_timeline,
 };
 
 #[path = "subscribe_pr_write.rs"]
@@ -6728,6 +6729,35 @@ pub enum ClientFrame {
         #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
     },
+    #[serde(deserialize_with = "closed_pr_check_log")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestCheckLog {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        check_url: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
     #[serde(deserialize_with = "closed_pr_timeline")]
     #[schemars(extend("additionalProperties" = false))]
     PullRequestTimeline {
@@ -7298,6 +7328,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::PullRequestCapabilities {
+                client_request_id, ..
+            }
+            | Self::PullRequestCheckLog {
                 client_request_id, ..
             }
             | Self::PullRequestTimeline {
@@ -8416,6 +8449,13 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::PullRequestActivity")]
     pub pull_request_timeline: Option<Box<crate::PullRequestActivity>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    pub pull_request_check_log: Option<Box<PullRequestCheckLog>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -12903,4 +12943,11 @@ mod link_pr_url_tests {
             );
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
+pub struct PullRequestCheckLog {
+    pub log: Option<String>,
+    pub detail: Option<String>,
 }

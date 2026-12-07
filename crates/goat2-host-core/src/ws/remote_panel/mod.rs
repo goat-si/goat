@@ -130,6 +130,7 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::PullRequestCapabilities { .. }
         | ClientFrame::PullRequestReviewerCandidates { .. }
         | ClientFrame::PullRequestLabelCandidates { .. }
+        | ClientFrame::PullRequestCheckLog { .. }
         | ClientFrame::PullRequestTimeline { .. }
         | ClientFrame::PullRequestDiff { .. }
         | ClientFrame::PullRequestDiffFileContents { .. }
@@ -849,6 +850,7 @@ async fn execute_forge_panel(
         | ClientFrame::PullRequestCapabilities { .. }
         | ClientFrame::PullRequestReviewerCandidates { .. }
         | ClientFrame::PullRequestLabelCandidates { .. }
+        | ClientFrame::PullRequestCheckLog { .. }
         | ClientFrame::PullRequestTimeline { .. }
         | ClientFrame::PullRequestDiff { .. }
         | ClientFrame::PullRequestDiffFileContents { .. }
@@ -862,6 +864,7 @@ async fn execute_forge_panel(
                 | ClientFrame::PullRequestCapabilities { cwd, .. }
                 | ClientFrame::PullRequestReviewerCandidates { cwd, .. }
                 | ClientFrame::PullRequestLabelCandidates { cwd, .. }
+                | ClientFrame::PullRequestCheckLog { cwd, .. }
                 | ClientFrame::PullRequestTimeline { cwd, .. }
                 | ClientFrame::PullRequestDiff { cwd, .. }
                 | ClientFrame::PullRequestDiffFileContents { cwd, .. }
@@ -883,6 +886,7 @@ async fn execute_forge_panel(
                     | ClientFrame::PullRequestCapabilities { cwd, .. }
                     | ClientFrame::PullRequestReviewerCandidates { cwd, .. }
                     | ClientFrame::PullRequestLabelCandidates { cwd, .. }
+                    | ClientFrame::PullRequestCheckLog { cwd, .. }
                     | ClientFrame::PullRequestTimeline { cwd, .. }
                     | ClientFrame::PullRequestDiff { cwd, .. }
                     | ClientFrame::PullRequestDiffFileContents { cwd, .. }

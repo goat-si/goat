@@ -160,6 +160,7 @@ export interface ForgePort extends PrActionsPort {
   invalidateThreadPullRequest?(input: { readonly threadId: ThreadId; readonly machine?: MachineRef }): void;
   getPullRequest(input: ForgePullRequestGetInput): Promise<ForgePullRequestGetResult>;
   supportsPullRequestTimeline?(): boolean;
+  getPullRequestCheckLog?(input: ForgePullRequestGetInput & { checkUrl: string }): Promise<{ log: string | null; detail: string | null }>;
   getPullRequestTimeline?(input: ForgePullRequestGetInput): Promise<PullRequestActivity>;
   supportsPullRequestLabels?(): boolean;
   listPullRequestLabels?(input: {
@@ -686,6 +687,15 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         }
         return applied;
       });
+    },
+    async getPullRequestCheckLog(input) {
+      if (!enabled) throw unavailableError();
+      const { refresh: _refresh, includeDetail: _includeDetail, ...request } = input;
+      const result = await client.pullRequestCheckLog(request);
+      if (!result.ok) throw toForgeReadError(result.error, "Could not load check log.");
+      const log = result.value?.pullRequestCheckLog;
+      if (!log) throw new Error("Invalid check log response from host.");
+      return log;
     },
     async getPullRequestTimeline(input) {
       if (!enabled || !timelineSupported) throw unavailableError();

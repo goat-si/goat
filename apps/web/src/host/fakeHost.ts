@@ -2055,6 +2055,7 @@ export class FakeHost implements Transport {
       case "pull_request_set_labels":
       case "pull_request_capabilities":
       case "pull_request_reviewer_candidates":
+      case "pull_request_check_log":
       case "pull_request_diff":
       case "pull_request_diff_file_contents":
       case "pull_request_linked_threads":

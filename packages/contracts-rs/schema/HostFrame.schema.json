@@ -2659,6 +2659,16 @@
         "pullRequestCapabilities": {
           "$ref": "#/$defs/PullRequestPermissionsResult"
         },
+        "pullRequestCheckLog": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestCheckLog"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "pullRequestDetail": {
           "$ref": "#/$defs/PullRequestDetail",
           "description": "Result of `pull_request_get` when `includeDetail` is true (P3-G). Absent-only; null is invalid."
@@ -14819,6 +14829,24 @@
         "description",
         "url"
       ],
+      "type": "object"
+    },
+    "PullRequestCheckLog": {
+      "additionalProperties": false,
+      "properties": {
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "log": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "PullRequestCheckStatus": {

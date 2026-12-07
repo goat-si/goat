@@ -517,6 +517,7 @@ export class HostClient {
     "pull_request_capabilities",
     "pull_request_reviewer_candidates",
     "pull_request_label_candidates",
+    "pull_request_check_log",
     "pull_request_timeline",
     "pull_request_diff",
     "pull_request_diff_file_contents",
@@ -4626,6 +4627,11 @@ export class HostClient {
   pullRequestLabelCandidates(input: Omit<CommandBody<"pull_request_label_candidates">, "type">, clientRequestId = newId()): Promise<CommandResult> {
     const { threadId, machine, ...rest } = input;
     return this.command({ type: "pull_request_label_candidates", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
+  }
+
+  pullRequestCheckLog(input: Omit<CommandBody<"pull_request_check_log">, "type">, clientRequestId = newId()): Promise<CommandResult> {
+    const { threadId, machine, ...rest } = input;
+    return this.command({ type: "pull_request_check_log", ...rest, ...this.panelThreadFields(threadId, machine) }, clientRequestId, { readOnly: true });
   }
 
   pullRequestTimeline(input: Omit<CommandBody<"pull_request_timeline">, "type">, clientRequestId = newId()): Promise<CommandResult> {

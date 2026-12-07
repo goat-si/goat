@@ -710,6 +710,7 @@ impl ScopedForgeBackend for HelperBackend {
             ForgeOperation::PullRequestList
             | ForgeOperation::PullRequestCheckoutInfo
             | ForgeOperation::PullRequestTimeline
+            | ForgeOperation::PullRequestCheckLog
             | ForgeOperation::PullRequestDiff
             | ForgeOperation::PullRequestDiffFileContents => {
                 return Err(Box::new(ForgeError::Unavailable));
@@ -749,6 +750,7 @@ impl ScopedForgeBackend for HelperBackend {
                     ForgeOperation::PullRequestList
                     | ForgeOperation::PullRequestCheckoutInfo
                     | ForgeOperation::PullRequestTimeline
+                    | ForgeOperation::PullRequestCheckLog
                     | ForgeOperation::PullRequestDiff
                     | ForgeOperation::PullRequestDiffFileContents => Err(ForgeError::Transport),
                 };

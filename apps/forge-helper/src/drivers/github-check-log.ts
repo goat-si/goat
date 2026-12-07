@@ -35,6 +35,7 @@ interface LogReadInput {
   rest: (path: string) => Promise<{ status: number; body: string; headers: Readonly<Record<string, string | undefined>> }>;
   location?: (path: string) => Promise<{ status: number; location?: string }>;
   storage: (url: string, init: RequestInit) => Promise<Response>;
+  signal?: AbortSignal;
 }
 
 /** Read a job after checking its head. The caller supplies an authenticated, no-redirect location reader. */
@@ -51,7 +52,7 @@ export async function readCheckLog(input: LogReadInput): Promise<{ log: string |
   if (redirect.status !== 302 || !redirect.location) return { log: null, detail: "log unavailable or expired" };
   if (!allowedLogHost(redirect.location, input.host)) return { log: null, detail: "log storage refused" };
   try {
-    const response = await input.storage(redirect.location, { method: "GET", redirect: "manual", credentials: "omit", signal: AbortSignal.timeout(15_000) });
+    const response = await input.storage(redirect.location, { method: "GET", redirect: "error", credentials: "omit", signal: input.signal ? AbortSignal.any([input.signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000) });
     if (!response.ok || !response.body) return { log: null, detail: "log unavailable or expired" };
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
@@ -65,6 +66,19 @@ export async function readCheckLog(input: LogReadInput): Promise<{ log: string |
     }
     const decoder = new TextDecoder();
     const body = chunks.map((chunk) => decoder.decode(chunk, { stream: true })).join("") + decoder.decode();
+    if (body.includes(redirect.location)) return { log: null, detail: "log unavailable" };
     return { log: tailLog(body), detail: null };
   } catch { return { log: null, detail: "log unavailable or expired" }; }
+}
+
+/** One authenticated API request; neither errors nor results expose the credential. */
+export async function fetchLogLocation(apiBase: string, path: string, token: string, signal: AbortSignal,
+  request: typeof fetch = fetch): Promise<{ status: number; location?: string }> {
+  try {
+    const response = await request(`${apiBase}/${path}`, { method: "GET", redirect: "manual", credentials: "omit",
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
+    const location = response.status === 302 ? response.headers.get("location") : null;
+    return location === null ? { status: response.status } : { status: response.status, location };
+  } catch { throw new Error("GitHub log location request failed"); }
 }

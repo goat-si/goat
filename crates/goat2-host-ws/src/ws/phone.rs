@@ -1045,6 +1045,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::PullRequestCapabilities { .. }
         | ClientFrame::PullRequestReviewerCandidates { .. }
         | ClientFrame::PullRequestLabelCandidates { .. }
+        | ClientFrame::PullRequestCheckLog { .. }
         | ClientFrame::PullRequestTimeline { .. }
         | ClientFrame::PullRequestDiff { .. }
         | ClientFrame::PullRequestDiffFileContents { .. }
@@ -1641,6 +1642,7 @@ mod tests {
             ));
         }
         for kind in [
+            "pull_request_check_log",
             "pull_request_timeline",
             "pull_request_diff",
             "pull_request_diff_file_contents",

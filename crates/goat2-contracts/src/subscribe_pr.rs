@@ -2,6 +2,58 @@
 use super::*;
 
 #[allow(clippy::type_complexity)]
+pub(super) fn closed_pr_check_log<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<
+    (
+        String,
+        String,
+        crate::ProjectText,
+        crate::PullRequestRef,
+        String,
+        Option<ThreadId>,
+        Option<crate::MachineRef>,
+    ),
+    D::Error,
+> {
+    #[derive(Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        pull_request: crate::PullRequestRef,
+        check_url: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        machine: Option<crate::MachineRef>,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    if !valid_pr_ref(&r.pull_request) || r.check_url.len() > 4096 || r.check_url.is_empty() {
+        return Err(serde::de::Error::custom("invalid client frame"));
+    }
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        r.pull_request,
+        r.check_url,
+        r.thread_id,
+        r.machine,
+    ))
+}
+#[allow(clippy::type_complexity)]
 pub(super) fn closed_pr_timeline<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<

@@ -1,7 +1,7 @@
 import type { PullRequestActor, PullRequestSummary, PullRequestListCursor, PullRequestListResult, PullRequestListState, PullRequestInvolvement } from "@goat2/contracts-rs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { PullRequestActivity as Timeline, PullRequestDiffResult, PullRequestDiffFileContentsResult } from "@goat2/contracts-rs";
-import type { DiffKey, ContentsKey } from "./pr-reads.ts";
+import type { DiffKey, ContentsKey, CheckLogKey } from "./pr-reads.ts";
 
 export const PROTOCOL_VERSION = 1;
 /** Maximum UTF-8 bytes in a JSONL frame, excluding the LF. */
@@ -269,6 +269,7 @@ export const MAX_PAUSES = 64;
 export interface ForgeDriver {
   getCheckoutInfo?(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<import("./checkout-info.ts").CheckoutInfo>;
   writePullRequest?(method: import("./pr-writes.ts").WriteMethod, key: PullRequestKey, input: Record<string, unknown>, signal: AbortSignal, context: ForgeRequestContext): Promise<unknown>;
+  getPullRequestCheckLog?(key: CheckLogKey, signal: AbortSignal, context: ForgeRequestContext): Promise<{ log: string | null; detail: string | null }>;
   getPullRequestTimeline?(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<Timeline>;
   getPullRequestDiff?(key: DiffKey, signal: AbortSignal, context: ForgeRequestContext): Promise<PullRequestDiffResult>;
   getPullRequestDiffFileContents?(key: ContentsKey, signal: AbortSignal, context: ForgeRequestContext): Promise<PullRequestDiffFileContentsResult>;

@@ -294,6 +294,18 @@ impl ScopedForgeBackend for AllowedWrites {
         ForgeBackendError,
     > {
         let count = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
+        if let crate::forge::PrReadParams::CheckLog { check_url } = params {
+            let log = check_url.clone();
+            return Ok(async move {
+                Ok(crate::forge::ForgeRead::CheckLog(
+                    goat2_contracts::PullRequestCheckLog {
+                        log: Some(log),
+                        detail: None,
+                    },
+                ))
+            }
+            .boxed());
+        }
         if matches!(params, crate::forge::PrReadParams::Timeline) {
             return Ok(async move {
                 Ok(crate::forge::ForgeRead::Timeline(
@@ -1091,4 +1103,46 @@ fn predispatch_refusal_is_distinct_from_an_unknown_outcome() {
     let error = ForgeHostError::from(ForgeError::WritePrecondition);
     assert!(matches!(error, ForgeHostError::Precondition(_)));
     assert!(!super::super::ForgeHost::is_pull_request_write_outcome_unknown(&error));
+}
+
+#[tokio::test]
+async fn check_log_travels_through_scoped_service() {
+    let dir = scratch();
+    let backend = Arc::new(AllowedWrites {
+        writes: AtomicUsize::new(0),
+        reads: AtomicUsize::new(0),
+        fail: false,
+        barrier: None,
+    });
+    let snapshot = CredentialSnapshot::external(
+        CredentialMetadata {
+            provider: "github".into(),
+            origin: "https://example.test".into(),
+            account: Some("fixture".into()),
+            secret_kind: None,
+        },
+        SecretValue::new("fixture-secret"),
+    )
+    .unwrap();
+    let host = super::super::ForgeHost::open(
+        dir.path().into(),
+        Some(super::super::ForgeHostConfig {
+            service: Some(ForgeService::with_credentials(backend.clone())),
+            credential_source: Some(Arc::new(Source(snapshot))),
+            ..Default::default()
+        }),
+        None,
+    );
+    let pr = goat2_contracts::PullRequestRef {
+        host: "example.test".into(),
+        repository: "org/repo".into(),
+        number: 1.try_into().unwrap(),
+    };
+    let url = "https://example.test/org/repo/actions/runs/1/job/2";
+    let result = host
+        .pull_request_check_log(abs("repo"), pr, url.into())
+        .await
+        .unwrap();
+    assert_eq!(result.log.as_deref(), Some(url));
+    assert_eq!(backend.reads.load(Ordering::SeqCst), 1);
 }

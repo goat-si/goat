@@ -156,6 +156,7 @@ impl ForgeBackend for MockForgeBackend {
         }
         Ok(match params {
             PrReadParams::CheckoutInfo => ForgeRead::CheckoutInfo(goat2_host::forge::checkout_info::CheckoutInfo { number: request.number, title: "Test PR".into(), url: format!("https://github.com/{}/pull/{}", request.repository, request.number), base_branch: "main".into(), head_branch: "feature".into(), head_sha: None, head_repository_name_with_owner: None, is_cross_repository: false, head_ref: format!("refs/pull/{}/head", request.number), head_repository_clone_url: None }),
+            PrReadParams::CheckLog { .. } => ForgeRead::CheckLog(goat2_contracts::PullRequestCheckLog { log: Some("fixture log".into()), detail: None }),
             PrReadParams::Timeline => ForgeRead::Timeline(serde_json::from_value(json!({"comments":[],"commentCount":0,"commentsTruncated":false,"reviewThreads":[],"commits":[]})).unwrap()),
             PrReadParams::Diff { .. } => ForgeRead::Diff(goat2_contracts::PullRequestDiffResult { patch: "test patch".into(), truncated: false, next_cursor: None, omitted_file_stats: None, revision: None, withheld_files_readable: None }),
             PrReadParams::Contents { .. } => ForgeRead::DiffFileContents(goat2_contracts::PullRequestDiffFileContentsResult { old_contents: "old".into(), new_contents: "new".into() }),
@@ -2609,6 +2610,7 @@ async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
     let (host, mut ws, server) = start_ws_host(data.path(), backend, MockPrDriver::new()).await;
     let thread_id = start_thread(&host, workspace.path()).await;
     for (kind, field) in [
+        ("pull_request_check_log", "pullRequestCheckLog"),
         ("pull_request_timeline", "pullRequestTimeline"),
         ("pull_request_diff", "pullRequestDiff"),
         (
@@ -2618,6 +2620,9 @@ async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
         ("pull_request_linked_threads", "pullRequestLinkedThreads"),
     ] {
         let mut frame = json!({"type":kind,"reqId":kind,"clientRequestId":kind,"cwd":workspace.path(),"threadId":thread_id,"pullRequest":{"host":"github.com","repository":"owner/repo","number":42}});
+        if kind == "pull_request_check_log" {
+            frame["checkUrl"] = "https://github.com/owner/repo/actions/runs/1/job/2".into();
+        }
         if kind == "pull_request_diff_file_contents" {
             frame["changeType"] = "change".into();
             frame["oldPath"] = "a".into();
@@ -3600,6 +3605,7 @@ impl ScopedForgeBackend for MockScopedBackend {
                 ForgeOperation::PullRequestActivity
                 | ForgeOperation::PullRequestCheckoutInfo
                 | ForgeOperation::PullRequestTimeline
+                | ForgeOperation::PullRequestCheckLog
                 | ForgeOperation::PullRequestDiff
                 | ForgeOperation::PullRequestDiffFileContents => {
                     Err(Box::new(goat2_host::forge::ForgeError::Unavailable) as ForgeBackendError)

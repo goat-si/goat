@@ -314,12 +314,23 @@ export function PullRequestDiffStat({
 export function PullRequestChecksList({
   checks,
   onOpenExternal,
+  onLoadLog,
 }: {
+  readonly onLoadLog?: ((url: string) => Promise<{ log: string | null; detail: string | null }>) | undefined;
   readonly checks: ReadonlyArray<PullRequestCheck>;
   readonly onOpenExternal?: ((url: string) => void) | undefined;
 }) {
   const t = useWebT();
   const [showAll, setShowAll] = useState(false);
+  const [logs, setLogs] = useState<Record<string, { open: boolean; state: "loading" | "done" | "error"; log?: string | null }>>({});
+  const toggleLog = async (url: string) => {
+    const current = logs[url];
+    if (current) { setLogs((all) => ({ ...all, [url]: { ...current, open: !current.open } })); return; }
+    if (!onLoadLog) return;
+    setLogs((all) => ({ ...all, [url]: { open: true, state: "loading" } }));
+    try { const value = await onLoadLog(url); const state = value.log === null && value.detail !== null && value.detail !== "log unavailable or expired" && value.detail !== "not a GitHub Actions job" ? "error" : "done"; setLogs((all) => ({ ...all, [url]: { open: all[url]?.open ?? false, state, log: value.log } })); }
+    catch { setLogs((all) => ({ ...all, [url]: { open: all[url]?.open ?? false, state: "error" } })); }
+  };
   const { attention, running, completed } = groupPullRequestChecks(checks);
   const canCollapse = attention.length + running.length > 0 && completed.length > 0;
   const visibleChecks = [...attention, ...running, ...(showAll || !canCollapse ? completed : [])];
@@ -355,6 +366,14 @@ export function PullRequestChecksList({
               <span className="justify-self-end whitespace-nowrap text-muted-foreground">
                 {pullRequestCheckStatusLabel(check)}
               </span>
+              {safeCheckUrl && onLoadLog && check.status === "failure" && /\/actions\/runs\/\d+\/job\/\d+\/?$/u.test(new URL(safeCheckUrl).pathname) ? (
+                <div className="col-span-full">
+                  <Button variant="ghost" size="xs" aria-expanded={logs[safeCheckUrl]?.open ?? false} onClick={() => { void toggleLog(safeCheckUrl); }}>
+                    {logs[safeCheckUrl]?.open ? t("threadPr.hideLog") : t("threadPr.showLog")}
+                  </Button>
+                  {logs[safeCheckUrl]?.open ? <div className="max-h-56 overflow-auto font-mono whitespace-pre-wrap">{logs[safeCheckUrl]?.state === "loading" ? t("threadPr.logLoading") : logs[safeCheckUrl]?.state === "error" ? t("threadPr.logError") : logs[safeCheckUrl]?.log || t("threadPr.noLog")}</div> : null}
+                </div>
+              ) : null}
               {safeCheckUrl === null ? null : (
                 <a
                   href={safeCheckUrl}

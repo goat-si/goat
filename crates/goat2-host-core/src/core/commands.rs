@@ -4980,6 +4980,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::PullRequestCapabilities { .. }
         | Command::PullRequestReviewerCandidates { .. }
         | Command::PullRequestLabelCandidates { .. }
+        | Command::PullRequestCheckLog { .. }
         | Command::PullRequestTimeline { .. }
         | Command::PullRequestDiff { .. }
         | Command::PullRequestDiffFileContents { .. }
