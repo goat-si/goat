@@ -150,6 +150,54 @@
     }
   },
   {
+    "path": "pull_request.action",
+    "name": "goat_pull_request_action",
+    "summary": "Change a pull request: merge, review, re-run checks, ready/draft, close, labels, reviewers",
+    "description": "Change one pull request through the host's checked forge write: merge at an exact head, approve, request changes or comment, re-run failed checks, mark ready or draft, close or reopen, add or remove labels and reviewers.",
+    "effect": "write",
+    "capability": "pr.merge",
+    "requires": "thread",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "pull_request.read",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": { "type": "string" },
+        "clientRequestId": { "type": "string" }
+      },
+      "required": ["action", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Squash-merge the head you reviewed",
+        "args": {
+          "url": "https://github.com/acme/repo/pull/42",
+          "action": "merge",
+          "mergeMethod": "squash",
+          "headSha": "0123456789abcdef0123456789abcdef01234567",
+          "clientRequestId": "merge-42"
+        }
+      },
+      {
+        "title": "Re-run the failed checks of the linked pull request",
+        "args": {
+          "action": "rerun_failed_checks",
+          "headSha": "0123456789abcdef0123456789abcdef01234567",
+          "clientRequestId": "rerun-42-1"
+        }
+      }
+    ],
+    "guide": "Target: url, or repository and number, or omit them to act on the thread's linked pull request; merge and close must name it. Read pull_request.read first and pass its headSha (the full SHA): merge, approve, request_changes and rerun_failed_checks require it and the forge refuses a moved head (head_changed). mergeMethod is merge, squash, rebase or fast-forward (omitted: the first the pull request allows). request_changes and comment need a body; labels and reviewers take 1 to 25 entries (reviewer id is a login or team slug on GitHub). The same permission check as the pull request panel applies (not_allowed). In approval-required mode a person approves merge and close per call and other changes once (pr.write); call again with the same arguments after they answer. accepted means the forge took the request, not that it finished: reconcile state, labels, reviewers, merges and re-runs with pull_request.read or pull_request.checks, and reviews with pull_request.activity (truncated activity proves nothing). On unknown_outcome read first, never resend with a new clientRequestId, and tell the user if the outcome cannot be confirmed.",
+    "annotations": {
+      "title": "Change a pull request",
+      "idempotentHint": false,
+      "destructiveHint": true,
+      "openWorldHint": true
+    }
+  },
+  {
     "path": "pull_request.read",
     "name": "goat_pull_request_read",
     "summary": "Read pull request summary and full forge detail",

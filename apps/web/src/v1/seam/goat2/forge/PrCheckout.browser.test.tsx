@@ -20,7 +20,7 @@ import { getWorkspaceMutationRevision } from "./forgePort";
 let root: Root | undefined, mount: HTMLDivElement | undefined, client: HostClient | undefined;
 const peer = { nodeId: "peer-a", name: "Peer A" }, remoteKey = threadKey("t-billing", peer);
 afterEach(() => { root?.unmount(); client?.close(); mount?.remove(); root = undefined; client = undefined; mount = undefined; useRightPanelStore.getState().close(rightPanelThreadRef("t-billing")); useRightPanelStore.getState().close(rightPanelThreadRef(remoteKey)); });
-function show(mode: "local" | "worktree", options: { advertise?: boolean; advertiseLink?: boolean; linkUnknown?: boolean; remote?: boolean; offHead?: boolean; failures?: Array<{ code: string; reason: string; message: string; retryable: boolean }>; startFailure?: boolean; startUnknown?: boolean; holdPrepare?: (frame: Extract<ClientFrame, { type: "git_prepare_pull_request_thread" }>, deliver: (frame: HostFrame) => void) => void } = {}) {
+function show(mode: "local" | "worktree", options: { advertise?: boolean; advertiseLink?: boolean; linkUnknown?: boolean; remote?: boolean; remoteWorktree?: boolean; offHead?: boolean; failures?: Array<{ code: string; reason: string; message: string; retryable: boolean }>; startFailure?: boolean; startUnknown?: boolean; holdPrepare?: (frame: Extract<ClientFrame, { type: "git_prepare_pull_request_thread" }>, deliver: (frame: HostFrame) => void) => void } = {}) {
   const world = demoWorld();
   if (options.remote && world.threads["t-billing"]) world.threads["t-billing"].card = { ...world.threads["t-billing"].card, machine: peer };
   const fake = new FakeHost(world), sent: ClientFrame[] = [];
@@ -32,6 +32,7 @@ function show(mode: "local" | "worktree", options: { advertise?: boolean; advert
     send(frame) {
       sent.push(frame);
       if (frame.type === "subscribe_pull_request") return;
+      if (frame.type === "get_machine_new_thread_options" && options.remoteWorktree !== undefined) { queueMicrotask(() => deliver?.({ type: "command_result", reqId: frame.reqId, ok: true, value: { machineNewThreadOptions: { projects: [], providers: [], worktreeProjectIds: [], ...(options.remoteWorktree ? { prWorktreeCheckout: true } : {}) } } })); return; }
       if (frame.type === "pull_request_get") { const summary = frame.pullRequest.number === 7713 ? { ...PR_OPEN, number: 7713, title: "Other checkout PR", url: "https://github.com/goat-si/goat/pull/7713" } : PR_OPEN; queueMicrotask(() => deliver?.({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequestDetail: { ...PR_DETAIL, summary } } })); return; }
       if (frame.type === "git_prepare_pull_request_thread") { if (options.holdPrepare) { options.holdPrepare(frame, (reply) => deliver?.(reply)); return; } const failure = options.failures?.shift(); if (failure) { queueMicrotask(() => deliver?.({ type: "command_result", reqId: frame.reqId, ok: false, error: failure } as HostFrame)); return; } queueMicrotask(() => deliver?.({ type: "command_result", reqId: frame.reqId, ok: true, value: { gitPreparePullRequestThread: { pullRequest: { number: PR_OPEN.number, title: PR_OPEN.title, url: PR_OPEN.url, baseBranch: PR_OPEN.baseBranch, headBranch: PR_OPEN.headBranch, state: "open" }, branch: "pr-branch", worktreePath: mode === "worktree" ? "/repo/pr-worktree" : null, isOnPullRequestHead: !options.offHead } } })); return; }
       if (frame.type === "start_thread") { if (options.startUnknown) { queueMicrotask(() => deliver?.({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: "unknown_outcome", reason: "unknown_outcome", message: "lost", retryable: false } })); return; } if (options.startFailure) { options.startFailure = false; queueMicrotask(() => deliver?.({ type: "command_result", reqId: frame.reqId, ok: false, error: { code: "failed_precondition", reason: "model_unavailable", message: "Model unavailable", retryable: false } })); return; } queueMicrotask(() => deliver?.({ type: "command_result", reqId: frame.reqId, ok: true, value: { threadId: "new-pr-thread" } })); return; }
@@ -135,7 +136,7 @@ it("never sends checkout when the host does not advertise the method", async () 
   expect(sent.filter((frame) => frame.type === "git_prepare_pull_request_thread")).toHaveLength(0);
 });
 it("routes a remote checkout to the owner and reports an outdated owner", async () => {
-  await page.viewport(1440, 900); const sent = show("local", { remote: true, failures: [{ code: "failed_precondition", reason: "not_available", message: "unsupported", retryable: false }] });
+  await page.viewport(1440, 900); const sent = show("local", { remote: true, remoteWorktree: false, failures: [{ code: "failed_precondition", reason: "not_available", message: "unsupported", retryable: false }] });
   await page.getByRole("button", { name: "Check out" }).click();
   await expect.element(page.getByText("Worktree checkout is unavailable on Peer A.")).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Worktree", exact: true })).toBeDisabled();
@@ -168,4 +169,45 @@ it.each(["success", "unknown"])("settles a pending checkout in its original PR s
     expect(sent.filter((frame) => frame.type === "start_thread")).toHaveLength(1);
   }
   expect(sent.filter((frame) => frame.type === "git_prepare_pull_request_thread")).toHaveLength(1);
+});
+
+it("checks out a remote PR into a worktree on the machine that owns the thread", async () => {
+  await page.viewport(1440, 900); const sent = show("worktree", { remote: true, remoteWorktree: true });
+  await page.getByRole("button", { name: "Check out" }).click();
+  await expect.element(page.getByRole("button", { name: "Worktree", exact: true })).toBeEnabled();
+  expect(page.getByText("Worktree checkout is unavailable on Peer A.").elements()).toHaveLength(0);
+  await page.screenshot({ path: "__screenshots__/remote-pr-worktree-enabled.png" });
+  await page.getByRole("button", { name: "Worktree", exact: true }).click();
+  await expect.poll(() => sent.some((frame) => frame.type === "start_thread")).toBe(true);
+  expect(sent.find((frame) => frame.type === "git_prepare_pull_request_thread")).toMatchObject({ mode: "worktree", threadId: "t-billing", machine: peer });
+  expect(sent.find((frame) => frame.type === "start_thread")).toMatchObject({ kind: "user", machine: peer, workspaceStrategy: { type: "existing_worktree", worktreePath: "/repo/pr-worktree", branch: "pr-branch" } });
+});
+it("keeps Worktree off for a machine that does not prepare PR worktrees", async () => {
+  await page.viewport(1440, 900); const sent = show("worktree", { remote: true, remoteWorktree: false });
+  await page.getByRole("button", { name: "Check out" }).click();
+  await expect.element(page.getByText("Worktree checkout is unavailable on Peer A.")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Worktree", exact: true })).toBeDisabled();
+  await expect.element(page.getByRole("button", { name: "Local", exact: true })).toBeEnabled();
+  await page.screenshot({ path: "__screenshots__/remote-pr-worktree-unavailable.png" });
+  expect(sent.filter((frame) => frame.type === "git_prepare_pull_request_thread")).toHaveLength(0);
+});
+it("an owner that refuses a worktree checkout loses only the worktree option", async () => {
+  await page.viewport(1440, 900); const sent = show("local", { remote: true, remoteWorktree: true, failures: [{ code: "failed_precondition", reason: "remote_outdated", message: "Update GOAT 2 on Mac B", retryable: false }] });
+  await page.getByRole("button", { name: "Check out" }).click();
+  await page.getByRole("button", { name: "Worktree", exact: true }).click();
+  await expect.element(page.getByText("Pull request checkout unavailable on Peer A.")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Worktree", exact: true })).toBeDisabled();
+  await expect.element(page.getByText("Worktree checkout is unavailable on Peer A.")).toBeVisible();
+  await page.getByRole("button", { name: "Local", exact: true }).click();
+  await expect.poll(() => sent.some((frame) => frame.type === "start_thread")).toBe(true);
+  expect(sent.filter((frame) => frame.type === "git_prepare_pull_request_thread").map((frame) => frame.mode)).toEqual(["worktree", "local"]);
+});
+it("retries a refused remote worktree thread start in the prepared mode", async () => {
+  await page.viewport(1440, 900); const sent = show("worktree", { remote: true, remoteWorktree: true, startFailure: true });
+  await page.getByRole("button", { name: "Check out" }).click(); await page.getByRole("button", { name: "Worktree", exact: true }).click();
+  await expect.element(page.getByText("Model unavailable")).toBeVisible();
+  await page.getByRole("button", { name: "Start thread" }).click();
+  await expect.poll(() => sent.filter((frame) => frame.type === "start_thread").length).toBe(2);
+  expect(sent.filter((frame) => frame.type === "git_prepare_pull_request_thread")).toHaveLength(1);
+  expect(sent.filter((frame) => frame.type === "start_thread").at(-1)).toMatchObject({ machine: peer, workspaceStrategy: { type: "existing_worktree" } });
 });

@@ -214,6 +214,20 @@ depend on pushes its branch early so dependents start on it and rebase after it 
 already known red for a recorded reason. Details: `docs/lanes/PART1.md` "Merge v4" and
 `docs/operations/landing-speed.md`.
 
+### Landing and review (owner 2026-12-07)
+
+- Squash-merge each PR as soon as fast CI is green on its exact head: `gh pr merge --squash --match-head-commit <head>`. No batch train branches.
+- Never rebase or force-push a PR branch. On a conflict, merge `goat2` into the branch once, resolve, push, and let fast CI run again.
+- Review locally before the PR opens (Codex `gpt-6.1-terra` at xhigh, at most two rounds, only P0/P1 block). Open one final PR. On an open PR there are no review rounds, no review-fix pushes and no `ci:*` labels: fast CI is the merge gate, not the review. A review by another person is the exception.
+- Fixing a failing gate on an open PR (a red check, a conflict) is pushed to that PR; it is not a review round.
+- Opus lanes give their subagents Codex `gpt-6.1-terra` at xhigh unless Terra cannot do the job; say why when another model is used.
+- A lane whose machine cannot open PRs pushes its branch and sends READY with branch, head, title and body; the coordinator opens and lands it.
+- During a merge wave the coordinator dispatches the cross-platform full CI on the `goat2` tip from time to time (`scripts/ci-full.sh <sha>`), never per PR.
+
+### Remote machines (owner 2026-12-07)
+
+Everything a person can do for this machine from the GOAT window also works for any machine in the mesh from the home window: provider sign-in, account change and sign-out, adding accounts, a fresh install, update and repair of providers, registries, and the Settings pages. The default is to allow it over Pen 2 under the same trust as starting a thread on that machine; the owning machine runs the action, and credentials and tokens never cross Pen 2. An action stays local-only only when it is technically impossible, and the reason is written next to the guard.
+
 ### Never print process command lines or environments (owner 2026-12-01)
 
 On 2026-12-01 a lane subagent's process listing on pen-cc-03 printed the Cursor Cloud VM exec-daemon's

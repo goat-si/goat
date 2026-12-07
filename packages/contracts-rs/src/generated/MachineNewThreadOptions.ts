@@ -17,3 +17,7 @@ worktreeProjectIds: Array<ProjectId>,
  * `ui_remote_panels.add_project/1` in its hello; omitted when false.
  */
 addProject?: boolean, };
+ * The machine prepares a pull request checkout in a new worktree of its own for a person on
+ * another machine. Set by the host that asked, from the machine's own capability; omitted when false.
+ */
+prWorktreeCheckout?: boolean, };

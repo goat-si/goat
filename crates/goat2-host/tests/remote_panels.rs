@@ -1114,7 +1114,9 @@ async fn remote_git_status_actions_branches_refs_diff_and_role_authorization() {
 
     send_json(&mut ws, json!({"type":"git_prepare_pull_request_thread", "reqId":"remote-pr-worktree", "clientRequestId":"remote-pr-worktree", "cwd":remote_cwd, "threadId":remote_tid.as_str(), "reference":{"host":"github.com","repository":"owner/repo","number":7}, "mode":"worktree", "machine":remote_machine()})).await;
     let denied = read_until(&mut ws, |v| v["reqId"] == "remote-pr-worktree").await;
-    assert_eq!(denied["error"]["reason"], "failed_precondition", "{denied}");
+    // B serves no forge here: the owner now accepts worktree mode (L6) and refuses for that reason, before Git.
+    assert_eq!(denied["ok"], false, "{denied}");
+    assert_eq!(denied["error"]["reason"], "forge_disabled", "{denied}");
     assert_eq!(
         git(remote_repo.as_path(), &["rev-parse", "HEAD"]),
         base_head
@@ -3720,4 +3722,395 @@ async fn remote_watch_thread_pull_request_forwards_to_owner() {
     assert!(!prs_off[0].watch_holding);
 
     mesh.close().await;
+}
+
+// L6 (docs/design/forge-remote-pr-worktree.md): a person on A checks out a fork PR into a worktree on B,
+// the machine that owns the thread, and starts the PR thread there.
+struct PrWorktreeBackend {
+    summary: goat2_contracts::PullRequestSummary,
+    head_sha: String,
+    checkout_calls: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait]
+impl goat2_host::forge::ForgeBackend for PrWorktreeBackend {
+    async fn read_pr(
+        &self,
+        request: &goat2_host::forge::PullRequestRef,
+        params: &goat2_host::forge::PrReadParams,
+    ) -> Result<goat2_host::forge::ForgeRead, goat2_host::forge::ForgeBackendError> {
+        match params {
+            goat2_host::forge::PrReadParams::CheckoutInfo => {
+                self.checkout_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(goat2_host::forge::ForgeRead::CheckoutInfo(
+                    goat2_host::forge::checkout_info::CheckoutInfo {
+                        number: request.number,
+                        title: self.summary.title.clone(),
+                        url: self.summary.url.clone(),
+                        base_branch: "main".into(),
+                        head_branch: "fix".into(),
+                        head_sha: Some(self.head_sha.clone()),
+                        head_repository_name_with_owner: Some("fork/repo".into()),
+                        is_cross_repository: true,
+                        head_ref: format!("refs/pull/{}/head", request.number),
+                        head_repository_clone_url: None,
+                    },
+                ))
+            }
+            _ => Err(Box::new(goat2_host::forge::ForgeError::NotFound)),
+        }
+    }
+    async fn read_pull_request(
+        &self,
+        _request: &goat2_host::forge::PullRequestRef,
+    ) -> Result<goat2_contracts::PullRequestSummary, goat2_host::forge::ForgeBackendError> {
+        Ok(self.summary.clone())
+    }
+    async fn read_detail(
+        &self,
+        _request: &goat2_host::forge::PullRequestRef,
+    ) -> Result<goat2_host::forge::protocol::PullRequestDetail, goat2_host::forge::ForgeBackendError>
+    {
+        Ok(goat2_host::forge::protocol::PullRequestDetail {
+            merge_queue_removal: None,
+            closing_issues: None,
+            merge_state_status: None,
+            behind_by: None,
+            summary: self.summary.clone(),
+            body: None,
+            head_sha: Some(self.head_sha.clone()),
+            reviewers: None,
+            checks: None,
+            merge_capabilities: None,
+        })
+    }
+}
+
+/// B's repository: origin and the fork are local bare repositories behind GitHub URLs (insteadOf), PR #7's
+/// head is a fork commit, a local branch named like the PR head points elsewhere, and the main checkout
+/// has an uncommitted change. Returns (root guard, work, base head, PR head).
+fn pr_worktree_repo() -> (tempfile::TempDir, std::path::PathBuf, String, String) {
+    let root = tempfile::tempdir().unwrap();
+    let origin = root.path().join("origin.git");
+    let fork = root.path().join("fork.git");
+    let work = root.path().join("work");
+    for dir in [&origin, &fork, &work] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    git(&origin, &["init", "-q", "--bare", "--initial-branch=main"]);
+    git(&fork, &["init", "-q", "--bare", "--initial-branch=main"]);
+    git(&work, &["init", "-q", "--initial-branch=main"]);
+    std::fs::write(work.join("README.md"), "base\n").unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-q", "-m", "base"]);
+    let base = git(&work, &["rev-parse", "HEAD"]);
+    git(
+        &work,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/owner/repo.git",
+        ],
+    );
+    for (bare, url) in [
+        (&origin, "https://github.com/owner/repo.git"),
+        (&fork, "https://github.com/fork/repo.git"),
+    ] {
+        git(
+            &work,
+            &[
+                "config",
+                &format!("url.file://{}.insteadOf", bare.display()),
+                url,
+            ],
+        );
+    }
+    git(&work, &["push", "-q", "origin", "main"]);
+    git(&work, &["checkout", "-q", "-b", "contributor"]);
+    std::fs::write(work.join("README.md"), "fork change\n").unwrap();
+    git(&work, &["commit", "-q", "-am", "fork change"]);
+    let head = git(&work, &["rev-parse", "HEAD"]);
+    git(&work, &["push", "-q", "origin", "HEAD:refs/pull/7/head"]);
+    git(
+        &work,
+        &[
+            "push",
+            "-q",
+            "https://github.com/fork/repo.git",
+            "HEAD:refs/heads/fix",
+        ],
+    );
+    git(&work, &["checkout", "-q", "main"]);
+    git(&work, &["branch", "-q", "-D", "contributor"]);
+    git(&work, &["branch", "-q", "fix"]);
+    std::fs::write(work.join("README.md"), "uncommitted on b\n").unwrap();
+    (root, work, base, head)
+}
+
+fn pr_worktree_forge(
+    head: &str,
+) -> (
+    goat2_host::forge::host::ForgeHostConfig,
+    Arc<PrWorktreeBackend>,
+) {
+    use goat2_contracts::{PullRequestState, PullRequestSummary};
+    use goat2_host::forge::ForgeService;
+    use goat2_host::forge::host::{ForgeHostConfig, ForgePollCadence};
+    let backend = Arc::new(PrWorktreeBackend {
+        summary: PullRequestSummary {
+            host: "github.com".into(),
+            repository: "owner/repo".into(),
+            number: std::num::NonZeroU32::new(7).unwrap(),
+            url: "https://github.com/owner/repo/pull/7".into(),
+            state: PullRequestState::Open,
+            title: "Fork fix".into(),
+            head_branch: "fix".into(),
+            base_branch: "main".into(),
+            is_draft: false,
+            updated_at: Some("2026-12-07T09:00:00Z".into()),
+            synced_at: "2026-12-07T09:00:00Z".into(),
+            author: None,
+            additions: None,
+            deletions: None,
+            changed_files: None,
+            review_decision: None,
+            checks_state: None,
+            mergeability: None,
+            rebase_required: None,
+            viewer_review_requested: None,
+            merged_at: None,
+            closed_at: None,
+        },
+        head_sha: head.to_owned(),
+        checkout_calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let config = ForgeHostConfig {
+        azure_credentials: None,
+        gitea_credentials: None,
+        github_app: None,
+        service: Some(ForgeService::new(backend.clone())),
+        helper: None,
+        pr_driver: None,
+        text_generator: None,
+        credential_source: None,
+        cli_credentials: None,
+        poll: ForgePollCadence {
+            open_interval: Duration::from_secs(600),
+            checks_pending_interval: Duration::from_secs(600),
+            merged_interval: Duration::from_secs(600),
+        },
+        git: Default::default(),
+    };
+    (config, backend)
+}
+
+#[tokio::test]
+async fn remote_pr_worktree_checkout_runs_on_owner_and_starts_thread_there() {
+    let (_repo, work, base, head) = pr_worktree_repo();
+    let (forge_b, backend) = pr_worktree_forge(&head);
+    let mesh = Mesh::new_with_forge_b(false, Some(forge_b)).await;
+    let tid = start_thread_in(&mesh.b.host, &work).await;
+    let cwd = work.to_str().unwrap();
+    let fix_before = git(&work, &["rev-parse", "fix"]);
+    let mut ws = mesh.connect().await;
+
+    // The UI learns from A that B prepares PR worktrees (B advertises ui_remote_panels.pr_worktree/1).
+    send_json(&mut ws, json!({"type":"get_machine_new_thread_options", "reqId":"options", "clientRequestId":"options", "machine":remote_machine()})).await;
+    let options = read_until(&mut ws, |v| v["reqId"] == "options").await;
+    assert_eq!(options["ok"], true, "{options}");
+    assert_eq!(
+        options["value"]["machineNewThreadOptions"]["prWorktreeCheckout"], true,
+        "{options}"
+    );
+
+    let prepare = json!({"type":"git_prepare_pull_request_thread", "reqId":"prepare", "clientRequestId":"pr-worktree-key", "cwd":cwd, "threadId":tid.as_str(), "reference":{"host":"github.com","repository":"owner/repo","number":7}, "mode":"worktree", "machine":remote_machine()});
+    send_json(&mut ws, prepare.clone()).await;
+    let prepared = read_until(&mut ws, |v| v["reqId"] == "prepare").await;
+    assert_eq!(prepared["ok"], true, "{prepared}");
+    let result = &prepared["value"]["gitPreparePullRequestThread"];
+    assert_eq!(result["isOnPullRequestHead"], true, "{prepared}");
+    let branch = result["branch"].as_str().unwrap().to_owned();
+    let path = std::path::PathBuf::from(result["worktreePath"].as_str().unwrap());
+
+    // The worktree is B's: in B's managed worktrees folder, on the fork PR's head, under a branch that
+    // leaves B's same-named local branch alone. B's main checkout keeps its branch, HEAD and edit.
+    let managed = std::fs::canonicalize(mesh.b._dir.path())
+        .unwrap()
+        .join("worktrees");
+    assert!(
+        std::fs::canonicalize(&path).unwrap().starts_with(&managed),
+        "{} not under {}",
+        path.display(),
+        managed.display()
+    );
+    assert_eq!(git(&path, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&path, &["branch", "--show-current"]), branch);
+    assert_ne!(branch, "fix");
+    assert_eq!(git(&work, &["rev-parse", "fix"]), fix_before);
+    assert_eq!(git(&work, &["branch", "--show-current"]), "main");
+    assert_eq!(git(&work, &["rev-parse", "HEAD"]), base);
+    assert_eq!(
+        std::fs::read_to_string(work.join("README.md")).unwrap(),
+        "uncommitted on b\n"
+    );
+
+    // The same key from A replays B's receipt; nothing is fetched or checked out again.
+    let mut again = prepare.clone();
+    again["reqId"] = "prepare-again".into();
+    send_json(&mut ws, again).await;
+    let replayed = read_until(&mut ws, |v| v["reqId"] == "prepare-again").await;
+    assert_eq!(
+        replayed["value"]["gitPreparePullRequestThread"], *result,
+        "{replayed}"
+    );
+    assert_eq!(
+        backend
+            .checkout_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+
+    // B's own UI using the same clientRequestId with other arguments is a different request on B: it runs
+    // (and meets B's dirty checkout) instead of replaying or conflicting with A's receipt.
+    let local: ClientFrame = serde_json::from_value(json!({"type":"git_prepare_pull_request_thread", "reqId":"b-local", "clientRequestId":"pr-worktree-key", "cwd":cwd, "threadId":tid.as_str(), "reference":{"host":"github.com","repository":"owner/repo","number":7}, "mode":"local"})).unwrap();
+    let error = mesh.b.host.command(local).await.unwrap_err();
+    assert_eq!(error.reason, "failed_precondition", "{error:?}");
+    assert!(error.message.contains("uncommitted changes"), "{error:?}");
+    assert_eq!(
+        backend
+            .checkout_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        2
+    );
+
+    // A starts the PR thread on B in that worktree, as the PR panel does after a prepare.
+    send_json(&mut ws, json!({"type":"start_thread", "reqId":"start-pr", "clientRequestId":"start-pr", "kind":"user", "title":"PR #7: Fork fix", "modelSelection":{"instanceId":"codex","model":"m"}, "runtimeMode":"full-access", "cwd":cwd, "machine":remote_machine(), "workspaceStrategy":{"type":"existing_worktree","worktreePath":path.to_str().unwrap(),"branch":branch}})).await;
+    let started = read_until(&mut ws, |v| v["reqId"] == "start-pr").await;
+    assert_eq!(started["ok"], true, "{started}");
+    let new_id: ThreadId = serde_json::from_value(started["value"]["threadId"].clone()).unwrap();
+    // The worktree is attached (checked against B's repository and managed roots) with the first message.
+    send_json(&mut ws, json!({"type":"send_input", "reqId":"first", "clientRequestId":"first-pr-message", "threadId":new_id.as_str(), "machine":remote_machine(), "text":"review this PR", "mode":"followup"})).await;
+    let first = read_until(&mut ws, |v| v["reqId"] == "first").await;
+    assert_eq!(first["ok"], true, "{first}");
+    let workspace = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(ws) = mesh
+                .b
+                .host
+                .store()
+                .card(&new_id)
+                .and_then(|card| card.workspace)
+                && ws.preparation == Some(WorktreePreparation::Ready)
+            {
+                return ws;
+            }
+            // discipline-allow: test-fixed-sleep poll interval of a loop bounded by the 10 s timeout above; no read-back after a fixed sleep
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "the PR thread's workspace on B never became ready: {:?}",
+            mesh.b.host.store().card(&new_id).map(|card| card.workspace)
+        )
+    });
+    assert_eq!(workspace.mode, ThreadEnvMode::Worktree);
+    assert_eq!(
+        std::fs::canonicalize(workspace.worktree_path.as_deref().unwrap()).unwrap(),
+        std::fs::canonicalize(&path).unwrap()
+    );
+    assert_eq!(workspace.branch.as_deref(), Some(branch.as_str()));
+    assert!(workspace.managed, "{workspace:?}");
+    assert!(mesh.a.host.store().card(&new_id).is_none());
+    mesh.close().await;
+}
+
+/// An owner that does not advertise ui_remote_panels.pr_worktree/1: A never sends it a worktree checkout,
+/// and A's answer to the UI says the option is off even when the owner's reply claims otherwise.
+struct OlderOwnerDialer {
+    panel_requests: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait]
+impl PeerDialer for OlderOwnerDialer {
+    fn resolve_ui_device(&self, device_id: &str) -> Option<String> {
+        (device_id == "device-b").then(|| "node-b".to_owned())
+    }
+
+    async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let panel_requests = self.panel_requests.clone();
+        tokio::spawn(async move {
+            let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+            let hello = HostFrame::MeshHello {
+                hello: MeshHello {
+                    protocol_version: 1,
+                    min_protocol_version: 1,
+                    capabilities: vec![
+                        "cards".into(),
+                        "remote_dispatch/1".into(),
+                        "ui_new_thread_options/1".into(),
+                        "ui_remote_panels/1".into(),
+                    ],
+                    host_version: "older".into(),
+                },
+                machine: MachineRef {
+                    node_id: "device-b".into(),
+                    name: "Mac B".into(),
+                },
+            };
+            ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                .await
+                .unwrap();
+            while let Some(Ok(Message::Text(request))) = ws.next().await {
+                let request: Value = serde_json::from_str(&request).unwrap();
+                if request["body"]["op"] != "ui_new_thread_options" {
+                    panel_requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    continue;
+                }
+                let response = PeerRpcResponse::ok(
+                    request["reqId"].as_str().unwrap().into(),
+                    json!({"projects":[], "providers":[], "worktreeProjectIds":[], "prWorktreeCheckout":true}),
+                );
+                ws.send(Message::Text(
+                    serde_json::to_string(&response).unwrap().into(),
+                ))
+                .await
+                .unwrap();
+            }
+        });
+        Ok(OpenedPeerStream {
+            stream: peer_io(Vec::new(), client),
+            peer_node_id: "node-b".into(),
+            peer_name: "Mac B".into(),
+            expect_device: Some("device-b".into()),
+        })
+    }
+}
+
+#[tokio::test]
+async fn older_owner_never_receives_a_pr_worktree_checkout() {
+    let a = open_test_host("device-a", "Mac A", false).await;
+    let panel_requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    a.host.set_peer_dialer(Arc::new(OlderOwnerDialer {
+        panel_requests: panel_requests.clone(),
+    }));
+    let machine: MachineRef = serde_json::from_value(remote_machine()).unwrap();
+    let frame: ClientFrame = serde_json::from_value(json!({"type":"git_prepare_pull_request_thread","reqId":"r","clientRequestId":"c","cwd":"/repo","reference":"7","mode":"worktree","threadId":"t","machine":remote_machine()})).unwrap();
+    let err = a.host.remote_panel_rpc(&machine, frame).await.unwrap_err();
+    assert_eq!(err.reason, "remote_outdated", "{err:?}");
+    assert!(err.message.contains("worktree"), "{err:?}");
+    assert_eq!(panel_requests.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    let options: ClientFrame = serde_json::from_value(json!({"type":"get_machine_new_thread_options","reqId":"o","clientRequestId":"o","machine":remote_machine()})).unwrap();
+    let value = a.host.command(options).await.unwrap();
+    let options = value.machine_new_thread_options.expect("options");
+    assert!(
+        !options.pr_worktree_checkout,
+        "a claim in the owner's reply is not trusted"
+    );
+    a.host.shutdown().await;
 }

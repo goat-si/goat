@@ -999,6 +999,10 @@ impl Drop for PendingOverlayWait {
 /// Grace window between graceful shutdown (`SIGTERM` on Unix; `shutdown` RPC + stdin liveness EOF
 /// on Windows) and forceful process-tree termination (`SIGKILL` / `TerminateJobObject`).
 const SIGTERM_GRACE: Duration = Duration::from_millis(200);
+/// Maximum time `CuaDriver::shutdown` waits for `rmcp`'s `client.cancel().await` on `McpStdio`
+/// before escalating to process-group termination (prevents a hung `spawn_blocking` worker inside
+/// `cua-driver` from stalling stdin EOF cleanup past `shutdown_driver_cancel_safe`'s budget).
+const MCP_CANCEL_GRACE: Duration = Duration::from_millis(500);
 
 const SIGTERM_POLL: Duration = Duration::from_millis(10);
 
@@ -3058,6 +3062,32 @@ impl DriverKillHandle {
         self.send_overlay_command(serde_json::json!({"op": "hide", "reason": reason}));
     }
 
+    /// True when this kill handle tracks a directly-owned OS process or process group whose
+    /// termination can be positively observed by the kernel via [`Self::is_alive`].
+    ///
+    /// Shared helper sessions ALWAYS return `false`: their `SharedSessionHandle::is_alive()` flips
+    /// `false` client-side as soon as `lease.close()` runs (even if `closeSession` timed out while
+    /// sibling claims kept the helper service alive), so shared sessions MUST keep requiring
+    /// `cancel_ok && !kill.is_alive()` to preserve `unconfirmed_stop_fence`.
+    pub(crate) fn has_process_handle(&self) -> bool {
+        if self.shared_session_handle.is_some() {
+            return false;
+        }
+        #[cfg(target_os = "macos")]
+        if self.lifecycle.is_some() {
+            return true;
+        }
+        #[cfg(windows)]
+        if self.win_lifecycle.is_some() {
+            return true;
+        }
+        #[cfg(unix)]
+        if self.pid.is_some() {
+            return true;
+        }
+        false
+    }
+
     /// True when the underlying driver process (or its process group) is still alive and unreaped.
     pub fn is_alive(&self) -> bool {
         if let Some(shared) = self.shared_session_handle.as_ref() {
@@ -4671,8 +4701,11 @@ impl CuaDriver {
     /// graceful shutdown, wait up to the grace window for the child to exit cleanly
     /// (`HeldJournal::drop`) before forcing termination.
     ///
-    /// Returns `true` ONLY when transport shutdown succeeded AND the child process/group is
-    /// positively confirmed not alive.
+    /// For directly-owned OS process/group handles (`has_process_handle() == true`), returns `true`
+    /// once the child process/group is positively confirmed not alive after bounded `client.cancel`
+    /// and escalation through `SIGTERM -> SIGKILL`. For shared helper sessions and handle-less
+    /// transports, returns `true` ONLY when transport shutdown succeeded (`cancel_ok`) AND the
+    /// session is no longer alive.
     pub async fn shutdown(self) -> bool {
         if *self.abort_rx.borrow() && self.is_child_running() {
             let deadline = tokio::time::Instant::now() + SIGTERM_GRACE;
@@ -4680,15 +4713,24 @@ impl CuaDriver {
                 tokio::time::sleep(SIGTERM_POLL).await;
             }
         }
-        let kill = self.kill_handle();
+        let mut kill = self.kill_handle();
         let cancel_ok = match self.backend {
-            DriverBackend::McpStdio(client) => match client.cancel().await {
-                Ok(_) => true,
-                Err(e) => {
-                    tracing::warn!("cua-driver shutdown: {e}");
-                    false
+            DriverBackend::McpStdio(client) => {
+                match tokio::time::timeout(MCP_CANCEL_GRACE, client.cancel()).await {
+                    Ok(Ok(_)) => true,
+                    Ok(Err(e)) => {
+                        tracing::warn!("cua-driver shutdown: {e}");
+                        false
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            "cua-driver shutdown: client.cancel() exceeded {}ms grace; escalating to process termination",
+                            MCP_CANCEL_GRACE.as_millis()
+                        );
+                        false
+                    }
                 }
-            },
+            }
             DriverBackend::EmbeddedDaemon(daemon) => {
                 if !*self.abort_rx.borrow() {
                     send_daemon_shutdown(&daemon.endpoint, DAEMON_CONTROL_TIMEOUT).await;
@@ -4734,13 +4776,21 @@ impl CuaDriver {
         {
             lc.terminate_job();
         }
-        {
-            let deadline = tokio::time::Instant::now() + SIGTERM_GRACE;
+        if kill.is_alive() {
+            // Escalate through `kill_now()` (`SIGTERM` -> `SIGTERM_GRACE` -> `SIGKILL`) when a
+            // wedged child ignored stdin EOF or survived initial teardown, and poll past the
+            // escalation window so the OS reaps the process and releases `desktop-input.lock`.
+            kill.kill_now();
+            let deadline = tokio::time::Instant::now() + SIGTERM_GRACE + Duration::from_millis(300);
             while tokio::time::Instant::now() < deadline && kill.is_alive() {
                 tokio::time::sleep(SIGTERM_POLL).await;
             }
         }
-        cancel_ok && !kill.is_alive()
+        if kill.has_process_handle() {
+            !kill.is_alive()
+        } else {
+            cancel_ok && !kill.is_alive()
+        }
     }
 }
 
@@ -8653,5 +8703,255 @@ srv.close()
         assert_eq!(manager.active_claims(bundle_id).await, 1);
         driver_b.shutdown().await;
         assert_eq!(manager.active_claims(bundle_id).await, 0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mcp_stdio_shutdown_escalates_to_sigkill_when_child_ignores_eof_and_sigterm() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::Builder::new()
+            .prefix("cua-shutdown-sigkill-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let ready = dir.path().join("ready");
+        let exe = dir.path().join("wedged-mcp-driver");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, os, signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    if method == "initialize":
+        open({ready:?}, "w").write(str(os.getpid()))
+        send({{
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {{
+                "protocolVersion": "2025-03-26",
+                "capabilities": {{"tools": {{}}}},
+                "serverInfo": {{"name": "cua-driver", "version": {ver:?}}}
+            }}
+        }})
+    elif method == "tools/list":
+        send({{"jsonrpc": "2.0", "id": req_id, "result": {{"tools": []}}}})
+# Simulate hung Tokio blocking thread keeping process alive after stdin EOF until SIGKILL.
+time.sleep(30)
+"#,
+            ready = ready.display().to_string(),
+            ver = pin::DRIVER_VERSION,
+        );
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let manifest = manifest::capability_manifest(&[], None);
+        let driver = CuaDriver::start_with_transport_and_phase(
+            &launch,
+            DriverTransport::McpStdio,
+            &manifest,
+            DriverCallbacks::default(),
+            &[],
+            None,
+        )
+        .await
+        .expect("start wedged mcp driver");
+
+        assert!(ready.exists(), "fake driver must have recorded readiness");
+        let kill = driver.kill_handle();
+        assert!(
+            kill.has_process_handle(),
+            "direct stdio driver has an OS process handle"
+        );
+        assert!(kill.is_alive(), "driver must be alive before shutdown");
+        let confirmed = tokio::time::timeout(Duration::from_secs(4), driver.shutdown())
+            .await
+            .expect("shutdown must not hang waiting on stuck stdin EOF / SIGTERM");
+        assert!(
+            confirmed,
+            "shutdown must return true after SIGKILL confirms child exit"
+        );
+        assert!(
+            !kill.is_alive(),
+            "wedged driver process must be dead and reaped after shutdown"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shared_helper_session_requires_cancel_ok_and_does_not_bypass_unconfirmed_stop_fence() {
+        let dir = tempfile::Builder::new()
+            .prefix("cua-shared-fence-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let sock_path = dir.path().join("svc.sock");
+        let exe = dir.path().join("fake-shared-stall-helper");
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        write_fake_executable(
+            &exe,
+            format!(
+                r#"#!/usr/bin/env python3
+import json, os, socket, subprocess, sys, threading, time
+sock_path = {sock_path:?}
+bundle_id = "si.goat.goat2.dev.computer-use"
+launch_tok = "launch-stall-1"
+sessions = {{}}
+
+def serve_mcp(conn, sid):
+    buf = b""
+    try:
+        while True:
+            chunk = conn.recv(4096)
+            if not chunk:
+                # Hold socket/session without clean teardown if client dropped.
+                time.sleep(5)
+                break
+            buf += chunk
+            while b"\n" in buf:
+                raw, buf = buf.split(b"\n", 1)
+                if not raw.strip():
+                    continue
+                msg = json.loads(raw.decode())
+                m = msg.get("method")
+                rid = msg.get("id")
+                if m == "initialize":
+                    resp = {{"jsonrpc": "2.0", "id": rid, "result": {{
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {{"tools": {{}}}},
+                        "serverInfo": {{"name": "cua-driver", "version": "{ver}"}},
+                    }}}}
+                    conn.sendall((json.dumps(resp) + "\n").encode())
+                elif m == "tools/list":
+                    resp = {{"jsonrpc": "2.0", "id": rid, "result": {{"tools": []}}}}
+                    conn.sendall((json.dumps(resp) + "\n").encode())
+    except OSError:
+        pass
+
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(sock_path)
+srv.listen(8)
+
+def accept_loop():
+    while True:
+        try:
+            conn, _ = srv.accept()
+        except OSError:
+            break
+        conn.sendall((json.dumps({{"type": "challenge", "protocol": 1}}) + "\n").encode())
+        raw = b""
+        while not raw.endswith(b"\n"):
+            ch = conn.recv(1)
+            if not ch:
+                break
+            raw += ch
+        if not raw:
+            conn.close()
+            continue
+        req = json.loads(raw.decode())
+        sid = req.get("session")
+        ch_name = req.get("channel")
+        if req.get("launch") == launch_tok and sid in sessions and sessions[sid]["token"] == req.get("token"):
+            gp = sessions[sid]["driver_pid"]
+            reply = {{
+                "type": "attached",
+                "channel": ch_name,
+                "servicePid": os.getpid(),
+                "driverPid": gp,
+                "generation": 1,
+                "bundleId": bundle_id,
+            }}
+            conn.sendall((json.dumps(reply) + "\n").encode())
+            if ch_name == "mcp":
+                threading.Thread(target=serve_mcp, args=(conn, sid), daemon=True).start()
+        else:
+            conn.close()
+
+threading.Thread(target=accept_loop, daemon=True).start()
+sys.stdout.write(json.dumps({{"type": "hello", "protocol": 1, "pid": os.getpid(), "bundleId": bundle_id, "features": ["sessions", "overlayAck"]}}) + "\n")
+sys.stdout.flush()
+
+for line in sys.stdin:
+    req = json.loads(line)
+    rid = req["id"]
+    method = req["method"]
+    params = req.get("params") or {{}}
+    if method == "openSession":
+        sid = params["sessionId"]
+        gp = subprocess.Popen(["/bin/sleep", "30"])
+        sessions[sid] = {{"token": params["token"], "driver_pid": gp.pid, "proc": gp}}
+        res = {{"sessionId": sid, "socketPath": sock_path, "servicePid": os.getpid(), "launch": launch_tok}}
+        sys.stdout.write(json.dumps({{"id": rid, "result": res}}) + "\n")
+    elif method == "closeSession":
+        sid = params.get("sessionId")
+        info = sessions.pop(sid, None)
+        if info is not None:
+            try:
+                info["proc"].terminate()
+                info["proc"].wait(timeout=1)
+            except Exception:
+                pass
+        sys.stdout.write(json.dumps({{"id": rid, "result": {{}}}}) + "\n")
+    sys.stdout.flush()
+srv.close()
+"#,
+                sock_path = sock_path.display().to_string(),
+                ver = pin::DRIVER_VERSION,
+            ),
+        );
+
+        let helper = HelperApp {
+            app: dir.path().join("FakeSharedStall.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: super::super::helper::HelperSource::Bundled,
+        };
+        let manager = super::super::helper::HelperServiceManager::new();
+        let launch_a = DriverLaunch::through(helper.clone(), dir.path().join("state-a"));
+        let launch_b = DriverLaunch::through(helper, dir.path().join("state-b"));
+        let manifest_text =
+            super::super::manifest::capability_manifest(&[], Some(&["check_permissions"]));
+
+        let driver_a = CuaDriver::start_shared_helper_session(
+            &launch_a,
+            &manifest_text,
+            DriverCallbacks::default(),
+            &[],
+            &manager,
+        )
+        .await
+        .expect("start shared session A");
+        let driver_b = CuaDriver::start_shared_helper_session(
+            &launch_b,
+            &manifest_text,
+            DriverCallbacks::default(),
+            &[],
+            &manager,
+        )
+        .await
+        .expect("start shared session B");
+
+        let kill_a = driver_a.kill_handle();
+        // P1 invariant: shared helper sessions must NEVER report a directly-owned process handle
+        // (even when `driver_pid` is populated) so `shutdown()` cannot bypass `cancel_ok`.
+        assert!(
+            !kill_a.has_process_handle(),
+            "shared helper session must not claim a directly-owned OS process handle"
+        );
+        assert!(kill_a.is_alive());
+
+        assert!(driver_a.shutdown().await, "clean shared session A shutdown");
+        assert!(driver_b.shutdown().await, "clean shared session B shutdown");
     }
 }
