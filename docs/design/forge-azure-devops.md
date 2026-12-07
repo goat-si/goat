@@ -80,7 +80,7 @@ Every `snapshot()` reads again (credentials.rs:277 contract). Order, as `az devo
    The token is read from stdout, never placed in argv.
    Windows (plan review R1 P2): `az` is `az.cmd`, a batch wrapper that cmd.exe would run with its own
    children. As v1/T3 do (azureCliLauncher.ts:20-45), the launcher's install is resolved to its bundled
-   interpreter (`<install>\\python.exe -IBm azure.cli`, only when `Lib\\site-packages\\azure\\cli` exists beside
+   interpreter (`<install>\python.exe -IBm azure.cli`, only when `Lib\site-packages\azure\cli` exists beside
    it) and that one process is spawned directly, so killing the child ends the read. A launcher without that
    layout counts as "az missing" (fail closed), never a cmd.exe spawn.
 

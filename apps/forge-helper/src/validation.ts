@@ -187,10 +187,16 @@ export function parsePullRequestRequest(value: unknown): { key: PullRequestKey; 
   return { key, context: { credential } };
 }
 
+// owner/name, or an Azure DevOps path up to _git/<name> (v1 Azure repository keys, docs/design/forge-azure-devops.md).
+function listRepository(repository: string): boolean {
+  const parts = repository.split("/");
+  if (parts.some((part) => !part || part === "." || part === "..")) return false;
+  return parts.length === 2 || (parts.length >= 3 && parts.length <= 6 && parts[parts.length - 2]!.toLowerCase() === "_git");
+}
+
 export function parsePullRequestListRequest(value: unknown): { key: PullRequestListKey; context: ForgeRequestContext } {
   if (!isObject(value) || !hasOnlyKeys(value, ["cwd", "host", "repository", "scopeId", "query", "state", "involvement", "limit", "cursor", "credential", "pauses"]) ||
-      !nonempty(value.cwd) || !metadata(value.host) || !metadata(value.repository) || value.repository.split("/").length !== 2 ||
-      value.repository.split("/").some((part) => !part || part === "." || part === "..") || !metadata(value.scopeId) ||
+      !nonempty(value.cwd) || !metadata(value.host) || !metadata(value.repository) || !listRepository(value.repository) || !metadata(value.scopeId) ||
       !optional(value, "query", (q) => typeof q === "string" && q === q.trim() && q.length <= 200) ||
       !["all", "open", "closed", "merged"].includes(value.state as string) ||
       !["all", "reviewing", "authored"].includes(value.involvement as string) ||
