@@ -177,7 +177,12 @@ This is the same on this machine and over Pen 2.
     restart).
   - With only the `origin.report` settle change reverted, the two
     `undelivered_terminal_report` tests fail.
-- Branch: the same commands pass (see the PR for counts).
+- Branch: the same commands pass: `origin_wake_gate` 20 passed (11 new), `completion_gate` 7
+  passed (1 new). Full touched crates (`cargo test -p goat2-host-core -p goat2-host
+  --no-fail-fast`): 2747 passed, 0 failed, 9 ignored. `cargo fmt --check` and `cargo clippy
+  -p goat2-host-core -p goat2-host --all-targets -- -D warnings` clean.
+- NOT RUN: full CI `lane=full` (batch-only); macOS post-merge host run; a cross-version
+  two-host test.
 - Review round 1 (terra xhigh, [Review r1](goat-thread://v1/thr_480768dbb9760ec2cae27b28a92d4629))
   at `be9b9ee97c`: CHANGES, 2 P1. Both rebutted with evidence:
   - Mixed versions: a new remote with an old origin still loses a failure for a
@@ -189,6 +194,7 @@ This is the same on this machine and over Pen 2.
     completed: cannot happen. `thread.report_result` refuses a thread that is not a worker
     (`not_a_worker`, shown by a test written for it and then dropped), and the only remote work
     with workers, `task.create`, has no opt-out (always `notifyOnCompletion: true`, `wake`).
+- Review round 2 (same reviewer) at `cbff2d8e21`: APPROVE, both P1s withdrawn.
 - Open gaps from Defect C:
   - Mixed-version peers, as above: both sides must run this change for a
     `reportDelivery: none` launch on another machine.
