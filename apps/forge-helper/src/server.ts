@@ -257,7 +257,7 @@ export function createServer(options: ServerOptions) {
           boundReviewHunks(result, 0);
           if (Buffer.byteLength(JSON.stringify({ id, result, ...extra }), "utf8") > MAX_FRAME_LENGTH) complete({ id, error: errorFrame("payload_too_large"), ...extra });
           else complete({ id, result, ...extra });
-        } else if (cause === undefined && ["pr.timeline", "pr.diff", "pr.diff_file_contents", "pr.checkout_info", "pr.check_log", "pr.workflow_runs"].includes(method) && result !== undefined && Buffer.byteLength(JSON.stringify({ id, result, ...extra }), "utf8") > MAX_FRAME_LENGTH) {
+        } else if (cause === undefined && ["issue.get", "pr.timeline", "pr.diff", "pr.diff_file_contents", "pr.checkout_info", "pr.check_log", "pr.workflow_runs"].includes(method) && result !== undefined && Buffer.byteLength(JSON.stringify({ id, result, ...extra }), "utf8") > MAX_FRAME_LENGTH) {
           complete({ id, error: errorFrame("payload_too_large"), ...extra });
         } else complete(cause !== undefined ? { id, error: errorFrame(code, retry, acceptedRuns), ...extra }
           : result === undefined || credentialFence.contains(result) ? { id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : "transport"), ...extra }
