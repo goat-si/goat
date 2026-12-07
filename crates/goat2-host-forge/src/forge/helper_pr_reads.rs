@@ -32,7 +32,9 @@ fn decode(operation: &PrReadParams, value: Value) -> Result<ForgeRead, ForgeErro
                 || workflows.iter().any(|workflow| {
                     workflow.id == 0
                         || workflow.id > 9_007_199_254_740_991
-                        || workflow.name.len() > 256
+                        || workflow.name.is_empty()
+                        || workflow.name.encode_utf16().count() > 256
+                        || workflow.name.chars().any(char::is_control)
                         || workflow.inputs.len() > 10
                         || workflow.inputs.iter().any(|input| {
                             input.name.is_empty()
@@ -42,7 +44,7 @@ fn decode(operation: &PrReadParams, value: Value) -> Result<ForgeRead, ForgeErro
                                         || c == b'_'
                                         || (i > 0 && (c.is_ascii_digit() || c == b'-'))
                                 })
-                                || input.description.len() > 512
+                                || input.description.encode_utf16().count() > 512
                                 || input.description.chars().any(char::is_control)
                                 || match input.kind {
                                     goat2_contracts::WorkflowDispatchInputKind::Choice => {
@@ -51,12 +53,13 @@ fn decode(operation: &PrReadParams, value: Value) -> Result<ForgeRead, ForgeErro
                                     _ => input.options.is_some(),
                                 }
                                 || input.default_value.as_ref().is_some_and(|v| {
-                                    v.len() > 1024 || v.chars().any(char::is_control)
+                                    v.encode_utf16().count() > 1024
+                                        || v.chars().any(char::is_control)
                                 })
                                 || input.options.as_ref().is_some_and(|v| {
                                     v.len() > 50
                                         || v.iter().any(|option| {
-                                            option.len() > 256
+                                            option.encode_utf16().count() > 256
                                                 || option.chars().any(char::is_control)
                                         })
                                 })
