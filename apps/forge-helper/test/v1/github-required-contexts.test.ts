@@ -47,3 +47,13 @@ test("optional branch policy combines protection and ruleset contexts and fails 
 test("a present rule with an unknown context list is not treated as empty", () => {
   assert.equal(parseRequiredContexts({ repository: { pullRequest: { baseRef: { name: "main", branchProtectionRule: { requiredStatusCheckContexts: null }, refUpdateRule: { requiredStatusCheckContexts: ["lint"] } } } } }, "main"), undefined);
 });
+
+test("a stalled policy read is cancelled without losing the PR detail", async () => {
+  const h = harness((request) => request.query.includes("RequiredCheckContexts") ? "hang" : response(request));
+  try {
+    const detail = await (await makeGitHubAdapter(h.runtime)).getPullRequestDetail(key, credential("fixture"), signal());
+    assert.equal(detail.requiredContexts, undefined);
+    assert.equal(detail.summary.number, key.number);
+    assert.equal(h.wasInterrupted(), true);
+  } finally { await h.runtime.dispose(); }
+});

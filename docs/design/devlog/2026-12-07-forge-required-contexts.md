@@ -17,3 +17,6 @@ Rebased onto `1a31a3aaafe91f29188c1da31a32e0c3db046b17` after merge queue landed
 
 ## GitHub adapter request accounting
 The optional policy read adds one request per detail read. The existing GitHub adapter suite initially failed two request-count assertions; they now explicitly count the policy request while continuing to assert every request uses the admitted credential. The complete adapter suite then passed all 55 tests. NOT RUN: final integration-head gate reruns.
+
+## Integration gate on 2026-12-08
+On base `9670363a95833968952bdd32eeac5ebe9db8d703`, the required contract generation passed 6 tests; the fake-host unit suite passed 29; v1-lift reported 0 problems; the policy helper tests passed 3 including a cancelled stalled read. `cargo check -p goat2-host-core -p goat2-host --tests` failed in unchanged `crates/goat2-host-peer/src/peer.rs:196`: `MESH_CAPABILITIES` declares 57 entries but has 59. The integration lane was asked to repair the base. NOT RUN: host forge_wiring and full final gates pending base repair.

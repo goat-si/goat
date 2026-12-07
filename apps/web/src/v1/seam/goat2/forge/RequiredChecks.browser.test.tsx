@@ -24,6 +24,7 @@ it("marks checks the base branch requires and leaves unknown or optional checks 
   expect(badges).toHaveLength(1);
   expect(badges[0]?.textContent).toBe("Required");
   expect(badges[0]?.closest("li")?.textContent).toContain("build");
+  expect(document.body.textContent).not.toContain("Expected — waiting for status");
 });
 
 it("shows an unreported required context as expected and pending", async () => {
