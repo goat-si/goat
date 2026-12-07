@@ -395,14 +395,14 @@ pub const APPROVED_SETUP_SCRIPTS_FILE: &str = "approved-setup-scripts.json";
 /// `"false"` to opt out. Surfaces without that card (restore) enforce only when set to `"1"`
 /// or `"true"`.
 pub const ENFORCE_SETUP_SCRIPT_DIGEST_ENV: &str = "GOAT2_ENFORCE_SETUP_SCRIPT_DIGEST";
-/// Environment variable enabling strict fail-closed SHA-256 enforcement for unapproved repository
-/// git hooks (e.g. `post-checkout`) during `git worktree add`.
+/// Environment variable controlling the fail-closed SHA-256 gate for the repository's
+/// `post-checkout` hook during `git worktree add`.
 ///
-/// Any hook that ALREADY has an approved digest recorded in `approved-setup-scripts.json` is
-/// always verified fail-closed on change. A new worktree thread's preparation also refuses
-/// unapproved hooks by default (with an approval card); `"0"`/`"false"` opts out. Surfaces
-/// without that card (restore, PR checkout, agent worktree handoff) refuse unapproved hooks only
-/// when set to `"1"` or `"true"`.
+/// Where the gate applies, a hook that is unapproved or changed since its approval (in
+/// `approved-setup-scripts.json`) is refused. A new worktree thread's preparation gates by
+/// default (with an approval card); `"0"`/`"false"` opts out. Surfaces without that card
+/// (restore, PR checkout, agent worktree handoff) gate only when set to `"1"` or `"true"`;
+/// otherwise they run the hook unchecked, approved or not.
 pub const ENFORCE_WORKTREE_HOOK_DIGEST_ENV: &str = "GOAT2_ENFORCE_WORKTREE_HOOK_DIGEST";
 const APPROVED_SETUP_SCRIPTS_VERSION: u32 = 1;
 
@@ -439,8 +439,8 @@ pub fn setup_script_digest_enforcement_env_opted_in() -> bool {
 
 /// Whether a new worktree thread's preparation refuses an unapproved `post-checkout` hook: on by
 /// default (the refusal offers the person an approval card), off only with
-/// `GOAT2_ENFORCE_WORKTREE_HOOK_DIGEST=0` (or `false`). An approved hook that changed is refused
-/// regardless.
+/// `GOAT2_ENFORCE_WORKTREE_HOOK_DIGEST=0` (or `false`). Where it gates, an approved hook that
+/// changed is refused too.
 pub fn worktree_hook_digest_enforcement_env_enabled() -> bool {
     enforcement_env(ENFORCE_WORKTREE_HOOK_DIGEST_ENV).unwrap_or(true)
 }

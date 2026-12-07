@@ -920,6 +920,12 @@ pub struct CancelTaskOutcome {
     pub stopped_run_id: Option<RunId>,
 }
 
+/// The reason and approval details of the workspace refusal a person saw.
+type ObservedRefusal = (
+    Option<goat2_contracts::PreparationFailureReason>,
+    Option<goat2_contracts::SetupScriptApproval>,
+);
+
 pub enum Msg {
     /// A message sent inside an MCP call of the Pool's main bot (GOAT2_POOL=1, [crate::core::commands::ask]
     /// wraps it): handled inside that call's brain deadline, and dropped unanswered (the asker then
@@ -6044,18 +6050,11 @@ impl Actor {
     /// `expected_run_id`'s and the workspace has not changed since (exactly one workspace change
     /// after it, the one that marked it failed, equal to `workspace`). Returns its reason and
     /// approval details; `None` when the latest refusal is another run's or the workspace moved on.
-    #[allow(clippy::type_complexity)]
     fn observed_preparation_refusal(
         &self,
         workspace: &goat2_contracts::ThreadWorkspace,
         expected_run_id: &RunId,
-    ) -> Result<
-        Option<(
-            Option<goat2_contracts::PreparationFailureReason>,
-            Option<goat2_contracts::SetupScriptApproval>,
-        )>,
-        Refusal,
-    > {
+    ) -> Result<Option<ObservedRefusal>, Refusal> {
         let before = self
             .host
             .inner

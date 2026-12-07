@@ -50,7 +50,7 @@ use crate::worktree::wiring::WorkspaceChangeGuard;
 use crate::worktree::{
     directory::{is_managed_worktree_path, managed_worktrees_directories},
     git::{Git as WorktreeGit, GitOptions},
-    prepare::{PrepareExtras, PrepareRequest, prepare},
+    prepare::{PrepareExtras, PrepareRequest},
     setup_script::default_shell,
     space::disk_space,
 };

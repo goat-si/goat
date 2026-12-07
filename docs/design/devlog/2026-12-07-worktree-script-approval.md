@@ -59,9 +59,51 @@ Add-on (owner, same lane): a git command whose working folder does not exist now
 | goat2_r1_l1b_worktree_approve | R1-L1b | contract + host + web + defaults + missing-folder error | see PR (2026-12-07) |
 
 ## Verification Proofs
-Filled in at the end of the loop.
+Observed on this branch (tip after Terra round 2), 2026-12-07:
+- `cargo test -p goat2-host-worktree --lib`: 172 passed. This includes
+  `preflight_names_a_missing_project_folder`,
+  `gated_worktree_add_runs_the_verified_hook_for_a_relative_hooks_path` and
+  `a_changed_approved_hook_is_refused_only_where_the_hook_gate_is_on`.
+- `cargo test -p goat2-host --test worktree_threads`: 34 passed. This includes
+  `approve_and_run_runs_only_the_setup_script_the_refusal_showed` (unapproved refused,
+  stale/forged/self-computed digests refused, script changed after display refused, person
+  approval runs it, upstream change refused again) and
+  `approve_and_run_approves_only_the_shown_post_checkout_hook`.
+- `cargo test -p goat2-host --test mcp_part5_ops --test worktree_restore --test restore_setup_race`:
+  all passed (9 / 13 / 1).
+- `cargo test -p goat2-host-core --lib worktree::`: 71 passed, 1 ignored.
+- `cargo test -p goat2-host-ws --lib approve`: 1 passed (phone policy is `LocalUiOnly`).
+- `cargo test -p goat2-contracts`: every binary passed except `roundtrip`:
+  - `approve_worktree_script` fixture added.
+  - `setup_script_approval` tests: closed frame, digest shape, `worktree_hook` round trip.
+  - `roundtrip::canonical_and_derived_round_trip_and_validate` fails on the root count
+    (256 vs 258). This is pre-existing on base: `021cb60d70` (#4253) added the
+    `PullRequestClosingIssue[s]` codegen roots without fixtures.
+- Red then green for the missing-folder add-on: with both checks disabled the new test failed with
+  the owner's exact message (`Failed to spawn Git process: No such file or directory (os error 2)`);
+  with them enabled it passes.
+- `pnpm -r typecheck`: 0. `pnpm check:ratchets`: 0. `node scripts/check-discipline.ts be78dec9ff HEAD`:
+  0 findings after the type-alias fix.
+- vitest (`apps/web`): `worktree/*`, `setupRetry`, `turnFork` and `catalogs` pass (48 tests in
+  the last run).
+- `cargo clippy --no-deps --tests` on the changed crates: no warnings.
+- Terra (gpt-6.1-terra, xhigh) passes:
+  - Plan audit: REQUEST_CHANGES (addressed as described in Decisions).
+  - Round 1 on `af498d3304`: REQUEST_CHANGES. The relative `core.hooksPath` mismatch was fixed by
+    pinning the verified directory; the approved-then-changed hook dead end on no-card surfaces
+    was fixed by turning the gate fully off there unless opted in.
+  - Round 2 on `c1d72b4f52`: APPROVE. Its P3 stale comments are fixed; its P2 note on pinned
+    relative hooks is documented below and in the PR.
+
+NOT RUN: the full `cargo test --workspace`, the full `goat2-host` integration suite (only the
+worktree/restore/part5 binaries ran), Playwright/browser e2e, packaged app, macOS/Windows.
 
 ## Open Gaps
-- Restore, PR checkout and handoff have no approval card; they stay opt-in. Next step: route their
-  refusals to a project-level approval surface, then flip them too.
+- Restore, PR checkout and agent handoff have no approval card, so their hook and setup gates
+  stay opt-in (`=1`). Next step: route their refusals to a project-level approval surface, then
+  flip them.
+- Behavior change (Terra R2 P2): with a relative `core.hooksPath` and the gate on, GOAT runs the
+  source checkout's approved hook. A different hook on the new branch is not run, and neither is a
+  hook that only the new branch has.
 - Hook and wrapper digests do not cover scripts they invoke (Terra P2-2).
+- Pre-existing: contracts `roundtrip` fixture gap from #4253.
