@@ -91,6 +91,15 @@ export function isMacPlatform(platform: string): boolean {
   return /mac|iphone|ipad|ipod/i.test(platform);
 }
 
+function currentPlatform(): string {
+  return typeof navigator === "undefined" ? "" : navigator.platform;
+}
+
+/** A Cmd/Ctrl shortcut as this platform writes it: "⌘U" on macOS, "Ctrl+U" on Windows and Linux. */
+export function modShortcutLabel(key: string, platform: string = currentPlatform()): string {
+  return isMacPlatform(platform) || platform === "" ? `⌘${key}` : `Ctrl+${key}`;
+}
+
 /** Resolves a keyboard event into a daily GOAT 2 shortcut action, or null if guarded/unmatched. */
 export function resolveDailyShortcut(
   event: ShortcutKeyEventLike,
