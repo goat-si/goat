@@ -1,0 +1,10 @@
+{
+  "composerTasks.countOne": "{completed}/{total} Aufgabe",
+  "composerTasks.countOther": "{completed}/{total} Aufgaben",
+  "composerTasks.hideAria": "Aufgaben ausblenden: {count}. Aktuell: {current}",
+  "composerTasks.panelAria": "Aufgaben-Checkliste, {count}",
+  "composerTasks.showAria": "Aufgaben anzeigen: {count}. Aktuell: {current}",
+  "composerTasks.status.completed": "Abgeschlossen",
+  "composerTasks.status.in_progress": "In Bearbeitung",
+  "composerTasks.status.pending": "Ausstehend"
+}

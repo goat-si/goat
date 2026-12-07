@@ -1,0 +1,11 @@
+{
+  "screenCell.closePreviewAria": "Fermer l’aperçu",
+  "screenCell.dialogAria": "Écran {current} sur {total}",
+  "screenCell.loadingAria": "Chargement de la capture d’écran",
+  "screenCell.nextAria": "Capture d’écran suivante",
+  "screenCell.openPreviewAria": "Ouvrir l’aperçu de l’écran {index}",
+  "screenCell.previousAria": "Capture d’écran précédente",
+  "screenCell.retry": "Réessayer",
+  "screenCell.screenLabel": "Écran {index}",
+  "screenCell.unavailable": "Capture d’écran indisponible"
+}

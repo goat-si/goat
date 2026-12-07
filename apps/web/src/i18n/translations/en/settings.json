@@ -1,0 +1,19 @@
+{
+  "settings.fleet.backToFleet": "Back to Fleet",
+  "settings.fleet.machineDetailsTitle": "Machine details & control plane",
+  "settings.listDetail.backTo": "Back to {list}",
+  "settings.nav.ariaLabel": "Settings",
+  "settings.nav.backDefault": "Back",
+  "settings.nav.backTo": "Back to {target}",
+  "settings.nav.backToAria": "Back to {target} (Esc)",
+  "settings.nav.clearSearchAria": "Clear settings search",
+  "settings.nav.escKey": "Esc",
+  "settings.nav.noMatches": "No setting matches.",
+  "settings.nav.resultsAria": "Settings search results",
+  "settings.nav.searchPlaceholder": "Search settings",
+  "settings.planned.description": "This part of Settings comes in a later GOAT 2 release.",
+  "settings.securitySystem.osPermissionsTitle": "OS Permissions",
+  "settings.securitySystem.osPermissionsUnavailable": "OS permission checks are available in the desktop app.",
+  "settings.subpage.backTo": "Back to {page}",
+  "settings.topbar.breadcrumb": "Settings › {section}"
+}

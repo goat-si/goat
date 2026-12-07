@@ -1,0 +1,13 @@
+{
+  "fork.checkList": "Vérifiez la liste des fils de discussion pour le fork. Ce fork reste bloqué alors que son issue est inconnue.",
+  "fork.created": "Fourche créée",
+  "fork.failed": "Impossible de bifurquer le fil",
+  "fork.forking": "Fil fourchu…",
+  "fork.newWorktree": "Fil de fourche dans le nouvel arbre de travail",
+  "fork.noResult": "L'hôte n'a pas rendu une fourchette.",
+  "fork.open": "Fourche ouverte",
+  "fork.outcomeUnknown": "Résultat du fork inconnu",
+  "fork.sameWorktree": "Fil de fourche dans le même arbre de travail",
+  "fork.stillForking": "Toujours en train de bifurquer…",
+  "fork.thread": "Filetage de fourche"
+}

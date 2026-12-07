@@ -1,0 +1,22 @@
+{
+  "settings.archived.archivedAt": "Archivé {time}",
+  "settings.archived.cancel": "Annuler",
+  "settings.archived.cancelDeleteAria": "Annuler la suppression de {title}",
+  "settings.archived.confirmDeleteAria": "Confirmer la suppression de {title}",
+  "settings.archived.delete": "Supprimer",
+  "settings.archived.deleteAria": "Supprimer {title}",
+  "settings.archived.deletePermanently": "Supprimer définitivement",
+  "settings.archived.deleting": "Suppression…",
+  "settings.archived.emptyDescription": "Les fils archivés apparaîtront ici.",
+  "settings.archived.emptyTitle": "Aucun fil archivé",
+  "settings.archived.errorDelete": "Échec de la suppression du fil : {reason}",
+  "settings.archived.errorGeneric": "Une erreur s’est produite.",
+  "settings.archived.errorLoadDeleted": "Échec du chargement des fils supprimés récemment : {reason}",
+  "settings.archived.errorPurgeDeleted": "Échec de la suppression définitive du fil : {reason}",
+  "settings.archived.errorRestoreDeleted": "Échec de la restauration du fil : {reason}",
+  "settings.archived.errorUnarchive": "Échec du désarchivage du fil : {reason}",
+  "settings.archived.noProject": "Sans projet",
+  "settings.archived.title": "Fils archivés",
+  "settings.archived.unarchive": "Désarchiver",
+  "settings.archived.unarchiveAria": "Désarchiver {title}"
+}

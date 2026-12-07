@@ -1,0 +1,16 @@
+{
+  "codeCell.approvalDetails": "コードモード承認の詳細",
+  "codeCell.approvalScope": "承認はこの 1 回の呼び出しにのみ適用されます。",
+  "codeCell.completedOne": "{count} 前のステップが完了しました",
+  "codeCell.completedOther": "{count} 前の手順が完了しました",
+  "codeCell.effectiveArguments": "効果的な議論",
+  "codeCell.fullScript": "フルコードモードスクリプト",
+  "codeCell.hideScript": "スクリプト全体を非表示にする",
+  "codeCell.line": "{number}行",
+  "codeCell.loadError": "スクリプト プレビューをロードできませんでした (HTTP {status})。",
+  "codeCell.loadingScript": "スクリプト プレビューを読み込んでいます…",
+  "codeCell.scriptUnavailable": "スクリプトのプレビューは利用できなくなりました (すでにクリアされています)。",
+  "codeCell.showScript": "完全なスクリプトを表示",
+  "codeCell.step": "ステップ #{number}",
+  "codeCell.truncated": "切り詰められた"
+}

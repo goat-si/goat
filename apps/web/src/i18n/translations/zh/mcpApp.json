@@ -1,0 +1,18 @@
+{
+  "mcpApp.action.reopen": "重新打开应用",
+  "mcpApp.action.retry": "重试",
+  "mcpApp.action.retrying": "正在重试…",
+  "mcpApp.action.showApp": "显示应用",
+  "mcpApp.closed": "应用已关闭。",
+  "mcpApp.confirmCallTool": "允许 {server} 运行 {tool} 吗？",
+  "mcpApp.confirmSendMessage": "要通过 {server} 发送这条消息吗？",
+  "mcpApp.defaultTitle": "MCP 应用",
+  "mcpApp.enterFullscreen": "进入全屏",
+  "mcpApp.error.documentUnavailable": "应用文档不可用。",
+  "mcpApp.error.invalidUrl": "应用 URL 无效或已被拦截。",
+  "mcpApp.error.unavailable": "MCP 应用不可用。",
+  "mcpApp.exitFullscreen": "退出全屏",
+  "mcpApp.fullscreen": "全屏",
+  "mcpApp.loadingAria": "正在加载 MCP 应用",
+  "mcpApp.stoppedNavigated": "此应用离开了所在页面，已被停止。"
+}

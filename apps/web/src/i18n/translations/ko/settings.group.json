@@ -1,0 +1,12 @@
+{
+  "settings.group.advanced": "고급",
+  "settings.group.agents": "에이전트",
+  "settings.group.app": "앱",
+  "settings.group.automation": "자동화",
+  "settings.group.data": "데이터",
+  "settings.group.general": "일반",
+  "settings.group.machines": "기기",
+  "settings.group.securityAccess": "보안 및 접근",
+  "settings.group.system": "시스템",
+  "settings.group.workspace": "워크스페이스"
+}

@@ -1,0 +1,13 @@
+{
+  "fork.checkList": "Überprüfen Sie die Threadliste für die Gabel. This fork remains blocked while its outcome is unknown.",
+  "fork.created": "Fork erstellt",
+  "fork.failed": "Der Thread konnte nicht gegabelt werden",
+  "fork.forking": "Thread verzweigen…",
+  "fork.newWorktree": "Thread im neuen Arbeitsbaum verzweigen",
+  "fork.noResult": "Der Host hat keinen Fork zurückgegeben.",
+  "fork.open": "Gabel öffnen",
+  "fork.outcomeUnknown": "Ergebnis der Gabelung unbekannt",
+  "fork.sameWorktree": "Thread im selben Arbeitsbaum verzweigen",
+  "fork.stillForking": "Immer noch am Forschen ...",
+  "fork.thread": "Gabelfaden"
+}

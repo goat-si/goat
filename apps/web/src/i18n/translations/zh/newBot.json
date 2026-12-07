@@ -1,0 +1,10 @@
+{
+  "newBot.create": "创建机器人",
+  "newBot.createFailed": "主机未能创建该机器人。",
+  "newBot.creating": "正在创建…",
+  "newBot.moreOptions": "更多选项",
+  "newBot.namePlaceholder": "研究、收件箱助手…",
+  "newBot.purpose": "用途",
+  "newBot.purposePlaceholder": "可选：用一句话说明它的职责",
+  "newBot.upload": "上传"
+}

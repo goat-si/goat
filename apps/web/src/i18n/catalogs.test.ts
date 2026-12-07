@@ -4,8 +4,8 @@ import * as path from "node:path";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import enCatalog from "./translations/en.json";
-import koCatalog from "./translations/ko.json";
+import enCatalog from "./translations/en.ts";
+import koCatalog from "./translations/ko.ts";
 import gtConfig from "../gt.config.json";
 import {
   DEFAULT_WEB_LOCALE,
@@ -101,11 +101,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// Each language's merged catalog as the runtime loads it (translations/<locale>.ts over translations/<locale>/*.json).
+const WEB_CATALOGS = import.meta.glob<{ readonly default: Record<string, string> }>("./translations/*.ts", { eager: true });
+
 function readCatalog(locale: string): Record<string, string> {
-  return JSON.parse(fs.readFileSync(path.join(__dirname, "translations", locale + ".json"), "utf8")) as Record<
-    string,
-    string
-  >;
+  const catalog = WEB_CATALOGS["./translations/" + locale + ".ts"];
+  if (!catalog) throw new Error("no catalog module for " + locale);
+  return catalog.default;
 }
 
 describe("web i18n catalogs and copy quality", () => {
