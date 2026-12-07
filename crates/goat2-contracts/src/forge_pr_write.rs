@@ -437,6 +437,7 @@ write_input!(PullRequestUpdateInput {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] body: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "bool")] #[ts(optional)] maintainer_can_modify: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")] #[schemars(with = "String")] #[ts(optional)] base_ref_name: Option<String>,
 });
 write_input!(PullRequestThreadReplyInput {
     thread_id: String,

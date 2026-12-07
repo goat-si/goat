@@ -600,6 +600,9 @@ async fn start_inner(
             // A fixed message from the HTTPS client builder: no path.
             Err(why) => tracing::warn!(%why, "ACP registry not available"),
         }
+        // Provider CLIs a driver does not install itself install with their vendor's installer
+        // (Settings > Providers Install, Reinstall, Update CLI; also from another machine).
+        host.enable_provider_install_recipes();
     }
 
     let (listener, port_guard) = bind_exclusive(cfg.port)?;

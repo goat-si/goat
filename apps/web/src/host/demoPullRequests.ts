@@ -41,6 +41,7 @@ export interface DemoForgePullRequestsScene {
   readonly repository: string;
   readonly items: PullRequestSummary[];
   readonly details: Record<number, PullRequestDetail>;
+  readonly baseBranches: Record<number, string[]>;
   readonly labels: Record<number, ReadonlyArray<PullRequestLabelCandidate>>;
   readonly assignees: Record<number, import("@goat2/contracts-rs").PullRequestAssigneeCandidate[]>;
   readonly timelines: Record<number, PullRequestActivity>;
@@ -346,6 +347,7 @@ export function demoForgePullRequests(nowIso: string): DemoForgePullRequestsScen
     repository,
     items: [pr7712, pr7709, pr7704, pr7698],
     details: Object.fromEntries(Object.entries(details).map(([number, detail]) => [number, { ...detail, assignees: number === "7712" ? [AUTHOR_MIRA] : [AUTHOR_JUN] }])),
+    baseBranches: { 7712: ["main", "release", "goat2"] },
     labels,
     assignees: Object.fromEntries([7712, 7709, 7704, 7698].map((number) => [number, [AUTHOR_JUN, AUTHOR_MIRA, AUTHOR_SAM].map((actor, index) => ({ id: actor.login, login: actor.login, name: actor.name ?? null, avatarUrl: null, isAssigned: index === (number === 7712 ? 1 : 0) }))])),
     timelines,

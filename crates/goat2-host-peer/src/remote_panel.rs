@@ -54,6 +54,7 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "pull_request_set_assignees",
     "pull_request_assignee_candidates",
     "pull_request_label_candidates",
+    "pull_request_base_candidates",
     "pull_request_workflow_runs",
     "pull_request_check_log",
     "pull_request_timeline",
@@ -141,6 +142,7 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::PullRequestCapabilities { thread_id, .. }
         | ClientFrame::PullRequestReviewerCandidates { thread_id, .. }
         | ClientFrame::PullRequestLabelCandidates { thread_id, .. }
+        | ClientFrame::PullRequestBaseCandidates { thread_id, .. }
         | ClientFrame::PullRequestAssigneeCandidates { thread_id, .. }
         | ClientFrame::PullRequestCheckLog { thread_id, .. }
         | ClientFrame::PullRequestWorkflowRuns { thread_id, .. }
@@ -226,6 +228,7 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::PullRequestCapabilities { machine, .. }
         | ClientFrame::PullRequestReviewerCandidates { machine, .. }
         | ClientFrame::PullRequestLabelCandidates { machine, .. }
+        | ClientFrame::PullRequestBaseCandidates { machine, .. }
         | ClientFrame::PullRequestAssigneeCandidates { machine, .. }
         | ClientFrame::PullRequestCheckLog { machine, .. }
         | ClientFrame::PullRequestWorkflowRuns { machine, .. }

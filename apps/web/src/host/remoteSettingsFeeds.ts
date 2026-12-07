@@ -4,6 +4,7 @@
 // the connected host advertises `host_status.remoteSettings === true`.
 import type { ClientFrame, HostFrame, HostSettings, MachineRef } from "@goat2/contracts-rs";
 import { sanitizeProviderEntries } from "../providers/sanitize.ts";
+import { webT } from "../i18n/index.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import type { ProviderFeedState } from "./client.ts";
 
@@ -26,6 +27,17 @@ export function remoteSettingsOutdatedError(machine: MachineRef) {
     code: "failed_precondition" as const,
     reason: "remote_outdated",
     message: remoteSettingsOutdatedMessage(machine),
+    retryable: false,
+  };
+}
+
+/** This host (the one the window is connected to) cannot run provider steps on another machine yet. */
+export function remoteProviderFlowsOutdatedError(machine: MachineRef) {
+  const label = machine.name.trim() || machine.nodeId;
+  return {
+    code: "failed_precondition" as const,
+    reason: "remote_outdated",
+    message: webT("providers.port.hostOutdated", { machine: label }),
     retryable: false,
   };
 }

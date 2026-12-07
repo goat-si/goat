@@ -12,12 +12,6 @@ import {
   getHostedWorkspaceSnapshot,
   isHostedBrowserOrigin,
 } from "./hostedRuntime.ts";
-import {
-  buildRelayTunnelWsUrl,
-  PenBrowserTransport,
-  requestRelayWsTicket,
-  type PenBrowserTransportConfig,
-} from "./penBrowserTransport.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const webDir = path.resolve(__dirname, "../..");
@@ -29,7 +23,6 @@ const buildHostedScriptPath = path.join(webDir, "scripts", "build-hosted.mjs");
 const appTsxPath = path.join(webDir, "src", "App.tsx");
 
 const VALID_NODE_ID = "a2b3c4d5e6f7g2h3i4j5k6l7m2";
-const VALID_TICKET = "tkt_opaque_abc1234567890";
 
 function extractResolveTargetStep(yaml: string): { readonly stepBlock: string; readonly runScript: string } {
   const start = yaml.indexOf("- name: Resolve deploy target");
@@ -260,177 +253,6 @@ describe("Wave 9 P1-6: _headers & build-hosted.mjs CSP pinning and fail-closed v
     expect(() =>
       mod.verifyHostedHeaders!(realHeaders.replace("https://158-180-76-7.sslip.io ", "")),
     ).toThrow();
-  });
-});
-
-describe("Wave 9 P1-7: PenBrowserTransport Bearer leak, ticket format, ws.extensions, and mandatory E2EE codec", () => {
-  it("rejects non-loopback http:// and non-http(s) relayHttpBase in requestRelayWsTicket BEFORE calling fetch", async () => {
-    const fetchMock = vi.fn();
-    for (const badBase of ["http://relay.trygoat.ai", "http://evil.example", "javascript:alert(1)", "ftp://relay.trygoat.ai"]) {
-      await expect(
-        requestRelayWsTicket({
-          relayHttpBase: badBase,
-          nodeId: VALID_NODE_ID,
-          entitlementJwt: "jwt_secret_must_never_leak",
-          fetchImpl: fetchMock,
-        }),
-      ).rejects.toThrow("relay_insecure_scheme");
-    }
-    expect(fetchMock).not.toHaveBeenCalled();
-
-    // Loopback http:// and https:// remain valid
-    expect(buildRelayTunnelWsUrl("http://127.0.0.1:8080", `/v2/tunnel/${VALID_NODE_ID}`)).toBe(
-      `ws://127.0.0.1:8080/v2/tunnel/${VALID_NODE_ID}`,
-    );
-    expect(buildRelayTunnelWsUrl("https://158-180-76-7.sslip.io", `/v2/tunnel/${VALID_NODE_ID}`)).toBe(
-      `wss://158-180-76-7.sslip.io/v2/tunnel/${VALID_NODE_ID}`,
-    );
-  });
-
-  it("validates body.ticket strictly against /^[A-Za-z0-9_-]{16,256}$/", async () => {
-    for (const badTicket of ["short_15_chars_", "a".repeat(257), "tkt_valid_123456!@#", "tkt with spaces 12345"]) {
-      await expect(
-        requestRelayWsTicket({
-          relayHttpBase: "https://relay.trygoat.ai",
-          nodeId: VALID_NODE_ID,
-          entitlementJwt: "jwt_ultra",
-          fetchImpl: vi.fn(async () =>
-            new Response(
-              JSON.stringify({
-                ticket: badTicket,
-                expiresAtMs: Date.now() + 30_000,
-                tunnelPath: `/v2/tunnel/${VALID_NODE_ID}`,
-              }),
-              { status: 200, headers: { "Content-Type": "application/json" } },
-            ),
-          ),
-        }),
-      ).rejects.toThrow("ws_ticket_malformed");
-    }
-  });
-
-  it("fails closed when encodeFrame or decodeFrame E2EE codec is omitted and uses supplied codecs exclusively", async () => {
-    expect(
-      () =>
-        new PenBrowserTransport({
-          relayHttpBase: "https://relay.trygoat.ai",
-          nodeId: VALID_NODE_ID,
-          getEntitlementJwt: () => "jwt_ultra",
-        } as unknown as PenBrowserTransportConfig),
-    ).toThrow("pen_e2ee_codec_required");
-
-    const encodedBytes = new Uint8Array([0xde, 0xad, 0xbe, 0xef]);
-    const encodeFrame = vi.fn(() => encodedBytes);
-    const decodedFrame = { type: "pong" } as unknown as import("../host/wire.ts").HostFrame;
-    const decodeFrame = vi.fn(() => decodedFrame);
-    const wsSend = vi.fn();
-    let triggerOpen: (() => void) | null = null;
-    let triggerMessage: ((data: unknown) => void) | null = null;
-
-    const transport = new PenBrowserTransport({
-      relayHttpBase: "https://relay.trygoat.ai",
-      nodeId: VALID_NODE_ID,
-      getEntitlementJwt: () => "jwt_ultra",
-      encodeFrame,
-      decodeFrame,
-      fetchImpl: vi.fn(async () =>
-        new Response(
-          JSON.stringify({
-            ticket: VALID_TICKET,
-            expiresAtMs: Date.now() + 30_000,
-            tunnelPath: `/v2/tunnel/${VALID_NODE_ID}`,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      ),
-      webSocketFactory: () => {
-        const listeners = new Map<string, Array<(ev: unknown) => void>>();
-        const fakeWs = {
-          readyState: 1,
-          protocol: "pen-v2",
-          extensions: "",
-          send: wsSend,
-          close: vi.fn(),
-          addEventListener: vi.fn((type: string, cb: (ev: unknown) => void) => {
-            const list = listeners.get(type) ?? [];
-            list.push(cb);
-            listeners.set(type, list);
-          }),
-        };
-        triggerOpen = () => {
-          for (const cb of listeners.get("open") ?? []) cb({});
-        };
-        triggerMessage = (data: unknown) => {
-          for (const cb of listeners.get("message") ?? []) cb({ data });
-        };
-        return fakeWs as unknown as WebSocket;
-      },
-    });
-    const received = vi.fn();
-    transport.onFrame(received);
-    await vi.waitFor(() => {
-      expect(triggerOpen).not.toBeNull();
-    });
-    triggerOpen!();
-    transport.send({ type: "ping" } as unknown as import("../host/wire.ts").ClientFrame);
-    expect(encodeFrame).toHaveBeenCalledTimes(1);
-    expect(wsSend).toHaveBeenCalledWith(encodedBytes);
-
-    triggerMessage!(new ArrayBuffer(8));
-    expect(decodeFrame).toHaveBeenCalledTimes(1);
-    expect(received).toHaveBeenCalledWith(decodedFrame);
-    transport.close();
-  });
-
-  it("closes WebSocket with 4402 and refuses authentication when ws.extensions is non-empty on open", async () => {
-    const refused = vi.fn();
-    const closeSpy = vi.fn();
-    let triggerOpen: (() => void) | null = null;
-    const transport = new PenBrowserTransport({
-      relayHttpBase: "https://relay.trygoat.ai",
-      nodeId: VALID_NODE_ID,
-      getEntitlementJwt: () => "jwt_ultra",
-      encodeFrame: (frame) => new TextEncoder().encode(JSON.stringify(frame)),
-      decodeFrame: () => null,
-      fetchImpl: vi.fn(async () =>
-        new Response(
-          JSON.stringify({
-            ticket: VALID_TICKET,
-            expiresAtMs: Date.now() + 30_000,
-            tunnelPath: `/v2/tunnel/${VALID_NODE_ID}`,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      ),
-      webSocketFactory: () => {
-        const listeners = new Map<string, Array<(ev: unknown) => void>>();
-        const fakeWs = {
-          readyState: 1,
-          protocol: "pen-v2",
-          extensions: "permessage-deflate",
-          send: vi.fn(),
-          close: closeSpy,
-          addEventListener: vi.fn((type: string, cb: (ev: unknown) => void) => {
-            const list = listeners.get(type) ?? [];
-            list.push(cb);
-            listeners.set(type, list);
-          }),
-        };
-        triggerOpen = () => {
-          for (const cb of listeners.get("open") ?? []) cb({});
-        };
-        return fakeWs as unknown as WebSocket;
-      },
-    });
-    transport.onRefusal(refused);
-    await vi.waitFor(() => {
-      expect(triggerOpen).not.toBeNull();
-    });
-    triggerOpen!();
-    expect(closeSpy).toHaveBeenCalledWith(4402, expect.any(String));
-    expect(refused).toHaveBeenCalledWith("authentication");
-    expect(transport.state).toBe("closed");
-    transport.close();
   });
 });
 

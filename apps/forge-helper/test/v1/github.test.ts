@@ -163,6 +163,54 @@ test("GitHub comment write uses one mutation with the admitted credential", asyn
     assert.deepEqual(h.noReplay, [true]);
   } finally { await h.runtime.dispose(); }
 });
+test("GitHub changes a pull request base once through the admitted credential", async () => {
+  const h = harness((request) => {
+    assert.equal(request.url, "https://api.github.com/repos/acme/web/pulls/7");
+    assert.equal(request.method, "PATCH");
+    assert.deepEqual(request.body, { base: "release" });
+    return { body: { number: 7, base: { ref: "release" } } };
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    await adapter.writePullRequest!("pr.update", key, { baseRefName: "release" }, credential("synthetic-write"), signal());
+    assert.equal(h.requests.length, 1);
+    assert.deepEqual(h.noReplay, [true]);
+  } finally { await h.runtime.dispose(); }
+});
+test("GitHub base candidates are fetched on demand from the target repository", async () => {
+  const h = harness((request) => {
+    if (request.url === "https://api.github.com/repos/acme/web/branches?per_page=100") return { body: [{ name: "main" }, { name: "release" }] };
+    if (request.query.includes("PullRequestClosingIssues")) return { body: { data: { repository: { pullRequest: {} } } } };
+    return response(request, "Pull request 7", { state: "OPEN" });
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const candidates = await adapter.writePullRequest!("pr.base_candidates", key, {}, credential("synthetic"), signal());
+    assert.deepEqual(candidates, { candidates: ["main", "release"], truncated: false });
+  } finally { await h.runtime.dispose(); }
+});
+test("GitHub detail does not wait for or request a stalled base-branch endpoint", async () => {
+  const h = harness((request) => {
+    if (request.url.includes("/branches?")) return "hang";
+    if (request.query.includes("PullRequestClosingIssues")) return { body: { data: { repository: { pullRequest: {} } } } };
+    return response(request, "Pull request 7", { state: "OPEN" });
+  });
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    await adapter.getPullRequestDetail(key, credential("synthetic"), AbortSignal.timeout(1000));
+    assert.equal(h.requests.some((request) => request.url.includes("/branches?")), false);
+    assert.equal(h.requests.some((request) => request.query.includes("PullRequestClosingIssues")), true);
+  } finally { await h.runtime.dispose(); }
+});
+test("GitHub base change reports unknown outcome for a malformed response without retrying", async () => {
+  const h = harness(() => ({ body: {} }));
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    await assert.rejects(adapter.writePullRequest!("pr.update", key, { baseRefName: "release" }, credential("synthetic-write"), signal()), { code: "result_unknown" });
+    assert.equal(h.requests.length, 1);
+    assert.deepEqual(h.noReplay, [true]);
+  } finally { await h.runtime.dispose(); }
+});
 
 test("GitHub routing identity is read with the admitted credential", async () => {
   const h = harness((request) => {

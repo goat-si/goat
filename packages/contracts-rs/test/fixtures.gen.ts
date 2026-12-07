@@ -1964,6 +1964,19 @@ export const client_frame__pull_request_assignee_candidates = {
   "type": "pull_request_assignee_candidates"
 } satisfies ClientFrame;
 
+export const client_frame__pull_request_base_candidates = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "input": {},
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "type": "pull_request_base_candidates"
+} satisfies ClientFrame;
+
 export const client_frame__pull_request_capabilities = {
   "clientRequestId": "c",
   "cwd": "/work/repo",

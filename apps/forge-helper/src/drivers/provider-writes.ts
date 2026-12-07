@@ -57,6 +57,7 @@ export async function runProviderWrite(
     case "pr.reviewer_candidates": return await invoke(api.listReviewerCandidates(args as Parameters<typeof api.listReviewerCandidates>[0]));
     case "pr.request_reviewers": await invoke(api.setReviewerRequest(args as Parameters<typeof api.setReviewerRequest>[0])); break;
     case "pr.label_candidates": if (!api.listLabelCandidates) throw new ForgeError("unavailable"); return await invoke(api.listLabelCandidates(args as Parameters<NonNullable<typeof api.listLabelCandidates>>[0]));
+    case "pr.base_candidates": throw new ForgeError("unavailable");
     case "pr.set_labels": if (!api.setLabels) throw new ForgeError("unavailable"); await invoke(api.setLabels(args as Parameters<NonNullable<typeof api.setLabels>>[0])); break;
   }
   return {};

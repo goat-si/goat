@@ -40,8 +40,9 @@ impl ScopedForgeBackend for WriteBackend {
         let value = match method {
             "pr.routing_identity" => json!({"viewer":"octocat","accountId":"42"}),
             "pr.capabilities" => {
-                json!({"capabilities":{"diff":true,"comment":self.permission,"actions":["close"],"mergeMethods":[],"search":false,"reactions":true,"viewedFiles":"host","labels":true,"edit":{"changeRequest":true,"comment":true},"review":{"inlineComment":true,"reply":true,"resolve":true,"verdicts":["comment"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close"],"comment":self.permission,"resolve":true,"verdicts":["comment"],"requestReviewers":true,"labels":true,"editChangeRequest":true},"accountId":"42","autoMergeEnabled":false,"autoMergeMethod":"squash","workflowApprovalsRequired":0})
+                json!({"capabilities":{"diff":true,"comment":self.permission,"actions":["close","approve-workflows"],"mergeMethods":[],"search":false,"reactions":true,"viewedFiles":"host","labels":true,"edit":{"changeRequest":true,"comment":true},"review":{"inlineComment":true,"reply":true,"resolve":true,"verdicts":["comment"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close","approve-workflows"],"comment":self.permission,"resolve":true,"verdicts":["comment"],"requestReviewers":true,"labels":true,"editChangeRequest":true},"accountId":"42","autoMergeEnabled":false,"autoMergeMethod":"squash","workflowApprovalsRequired":0})
             }
+            "pr.base_candidates" => json!({"candidates":["main","release"],"truncated":false}),
             "pr.reviewer_candidates" | "pr.label_candidates" => {
                 json!({"candidates":[],"truncated":false})
             }
@@ -282,6 +283,11 @@ async fn ws_pr_capabilities_and_candidates_dispatch_as_reads() {
             "pull_request_label_candidates",
             json!({"input":{}}),
             "pullRequestLabelCandidates",
+        ),
+        (
+            "pull_request_base_candidates",
+            json!({"input":{}}),
+            "pullRequestBaseCandidates",
         ),
     ] {
         let mut frame = json!({"type":kind,"reqId":kind,"clientRequestId":kind,"cwd":work,"threadId":thread,"pullRequest":{"host":"github.com","repository":"owner/repo","number":1}});

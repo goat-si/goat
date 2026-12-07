@@ -2829,6 +2829,12 @@
         "pullRequestAssigneeCandidates": {
           "$ref": "#/$defs/PullRequestAssigneeCandidateList"
         },
+        "pullRequestBaseCandidates": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "pullRequestCapabilities": {
           "$ref": "#/$defs/PullRequestPermissionsResult"
         },
@@ -27501,6 +27507,10 @@
         },
         "remotePreview": {
           "description": "This host relays the live preview frames of a thread on another machine\n(`subscribe_preview_frames` with `machine`). Clients send `machine` on it only when\nthis is true. Omitted when false.",
+          "type": "boolean"
+        },
+        "remoteProviderFlows": {
+          "description": "This host runs a machine-targeted sign-in or ACP registry step (`provider_auth_start`,\n`provider_auth_respond`, `provider_auth_cancel`, `accept_acp_registry_url_auth`,\n`search_acp_registry`, `prepare_acp_registry_agent` with `machine`) on the named Pen peer,\nwhich runs it with its own CLI and credential store. Clients send `machine` on those\nframes only when this is true. Omitted when false (older hosts drop unknown `machine`\nfields and would run them locally).",
           "type": "boolean"
         },
         "remoteProviderSetup": {

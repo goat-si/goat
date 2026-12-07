@@ -47,6 +47,20 @@ fn comment_input_rejects_unknown_fields() {
 }
 
 #[test]
+fn base_ref_update_is_optional_non_null_and_roundtrips() {
+    let value = json!({"baseRefName":"release"});
+    let input: goat2_contracts::PullRequestUpdateWireInput =
+        serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(input).unwrap(), value);
+    assert!(
+        serde_json::from_value::<goat2_contracts::PullRequestUpdateWireInput>(
+            json!({"baseRefName":null})
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn comment_optional_host_rejects_null() {
     let value =
         json!({"projectId":"p", "host":null, "repository":"a/b", "number":1, "body":"hello"});

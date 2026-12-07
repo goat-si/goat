@@ -24,6 +24,21 @@ test("comment deletion only accepts GitHub and a typed comment without a body", 
   }
 });
 
+test("base candidate RPC is a bounded read and propagates failure", async () => {
+  const responses: Array<Record<string, unknown>> = [];
+  let fail = false;
+  const server = createServer({ makeDriver: () => ({ getPullRequest: async () => { throw new Error(); }, writePullRequest: async () => { if (fail) throw new Error("failed"); return { candidates: ["main", "release"], truncated: false }; } }), write: (line, done) => { responses.push(JSON.parse(line)); done(); }, diagnostic: () => {}, exit: () => {} });
+  const send = async (id: number, method: string, params: unknown) => { server.handleLine(JSON.stringify({ id, method, params })); await new Promise((resolve) => setImmediate(resolve)); };
+  await send(1, "initialize", { protocol: 1, driver: "fixture" });
+  await send(2, "pr.base_candidates", { ...key, credential });
+  assert.deepEqual(responses.find((frame) => frame.id === 2)?.result, { candidates: ["main", "release"], truncated: false });
+  fail = true;
+  await send(3, "pr.base_candidates", { ...key, credential });
+  assert.equal((responses.find((frame) => frame.id === 3)?.error as { code: string }).code, "transport");
+  assert.equal(isWriteResult("pr.base_candidates", { candidates: Array(101).fill("a"), truncated: true }), false);
+  await server.close();
+});
+
 test("viewed mutation reports unknown outcomes and is never retried", async () => {
   const responses: Array<Record<string, unknown>> = [];
   let calls = 0;

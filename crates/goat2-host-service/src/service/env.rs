@@ -48,9 +48,58 @@ pub fn take_service_unit(args: &mut Vec<String>) -> Result<Option<String>, Strin
     Ok(marker)
 }
 
+/// macOS allocator settings the launchers give `goat2-host` (the launchd job and the desktop's
+/// host spawn). libmalloc reads them once when the process starts: space-efficient mode trades
+/// some allocator speed for a smaller resident set in a long-lived daemon, and with the nano zone
+/// off small allocations are packed by the scalable zone instead of per-CPU magazines.
+pub const HOST_MALLOC_ENV: &[(&str, &str)] =
+    &[("MallocSpaceEfficient", "1"), ("MallocNanoZone", "0")];
+
+/// Comma-separated names of the [HOST_MALLOC_ENV] keys a launcher added (and not a person), so
+/// the host can drop exactly those before it starts any child.
+pub const HOST_MALLOC_MARKER: &str = "GOAT2_HOST_MALLOC_ENV";
+
+/// The [HOST_MALLOC_ENV] names a marker value lists; anything else in it is ignored.
+pub fn marked_malloc_keys(marker: &str) -> Vec<&'static str> {
+    HOST_MALLOC_ENV
+        .iter()
+        .map(|(key, _)| *key)
+        .filter(|key| marker.split(',').any(|name| name.trim() == *key))
+        .collect()
+}
+
+/// Remove the allocator settings a launcher added (they already took effect) and the marker, so
+/// agents, terminals and helpers inherit the environment the person had. A value the person set
+/// is not in the marker and stays.
+///
+/// Call only before starting threads; POSIX process environment mutation is not thread safe.
+pub fn take_host_malloc_env() {
+    let Some(marker) = std::env::var_os(HOST_MALLOC_MARKER) else {
+        return;
+    };
+    for key in marked_malloc_keys(&marker.to_string_lossy()) {
+        // SAFETY: main calls this first, before any runtime, child or other thread exists.
+        unsafe { std::env::remove_var(key) };
+    }
+    // SAFETY: as above.
+    unsafe { std::env::remove_var(HOST_MALLOC_MARKER) };
+}
+
 #[cfg(test)]
 mod service_unit_tests {
-    use super::take_service_unit;
+    use super::{marked_malloc_keys, take_service_unit};
+
+    #[test]
+    fn malloc_marker_names_only_known_allocator_keys() {
+        assert_eq!(
+            marked_malloc_keys("MallocSpaceEfficient,MallocNanoZone"),
+            ["MallocSpaceEfficient", "MallocNanoZone"]
+        );
+        assert_eq!(marked_malloc_keys(" MallocNanoZone "), ["MallocNanoZone"]);
+        assert!(marked_malloc_keys("").is_empty());
+        // A marker can never make the host drop an unrelated variable.
+        assert!(marked_malloc_keys("PATH,HOME,mallocnanozone").is_empty());
+    }
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|s| (*s).to_owned()).collect()

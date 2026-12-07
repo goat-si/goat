@@ -37,6 +37,7 @@ fn pr_write_and_candidate_frames_round_trip_and_refuse_unknown_fields() {
         ),
         ("pull_request_reviewer_candidates", json!({"query":"a"})),
         ("pull_request_label_candidates", json!({})),
+        ("pull_request_base_candidates", json!({})),
         ("pull_request_assignee_candidates", json!({"query":"a"})),
         ("pull_request_assignee_candidates", json!({})),
         (

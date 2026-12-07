@@ -1760,6 +1760,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::PullRequestCapabilities { .. }
         | Command::PullRequestReviewerCandidates { .. }
         | Command::PullRequestLabelCandidates { .. }
+        | Command::PullRequestBaseCandidates { .. }
         | Command::PullRequestAssigneeCandidates { .. }
         | Command::PullRequestCheckLog { .. }
         | Command::PullRequestWorkflowRuns { .. }

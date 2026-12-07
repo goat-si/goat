@@ -3995,6 +3995,7 @@ async fn p1_5_host_status_forge_switch_and_preflight_readiness() {
         "pull_request_reviewer_candidates",
         "pull_request_request_reviewers",
         "pull_request_label_candidates",
+        "pull_request_base_candidates",
         "pull_request_set_labels",
         "pull_request_assignee_candidates",
         "pull_request_set_assignees",

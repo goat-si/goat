@@ -402,11 +402,22 @@ mod manager {
                 port,
                 path_env: path.into(),
             };
-            let rendered = service::render_plist(&spec)?;
-            let expected_file = self.temp(rendered.as_bytes())?;
-            let expected = self.json_file(&expected_file);
-            std::fs::remove_file(&expected_file).map_err(|e| e.to_string())?;
-            if value != expected? {
+            // The previous build's plist (no allocator settings) is still ours; the next install
+            // or update rewrites it as the current render.
+            let mut owned = false;
+            for rendered in [
+                service::render_plist(&spec)?,
+                service::render_plist_previous(&spec)?,
+            ] {
+                let expected_file = self.temp(rendered.as_bytes())?;
+                let expected = self.json_file(&expected_file);
+                std::fs::remove_file(&expected_file).map_err(|e| e.to_string())?;
+                if value == expected? {
+                    owned = true;
+                    break;
+                }
+            }
+            if !owned {
                 return Err("foreign or changed plist; refusing change".into());
             }
             Ok(Some(Snapshot {
@@ -1158,12 +1169,17 @@ mod manager {
                     path_env: path.into(),
                 };
                 let body = service::render_plist(&spec)?;
+                // The previous build's render differs only in allocator settings: rewriting it
+                // leaves the loaded job running as it is and applies at its next load.
+                let previous = service::render_plist_previous(&spec)?;
                 let old = ctx.snapshot()?;
                 let job = ctx.loaded(old.as_ref())?;
                 if no_start
                     && job.is_some()
                     && (staged.is_some()
-                        || old.as_ref().is_some_and(|s| s.bytes != body.as_bytes()))
+                        || old.as_ref().is_some_and(|s| {
+                            s.bytes != body.as_bytes() && s.bytes != previous.as_bytes()
+                        }))
                 {
                     return Err(
                         "loaded service would change; refusing --no-start replacement".into(),
@@ -2000,6 +2016,52 @@ mod manager {
             let runner = fake(&spec);
             assert!(update_with(&runner, &dir, &agents, &prefix, &exe, "new", 501).is_err());
             assert!(runner.calls.borrow().is_empty());
+        }
+        #[test]
+        fn previous_render_is_owned_and_converges_without_touching_the_loaded_job() {
+            let previous = |agents: &Path, spec: &Spec| {
+                std::fs::write(
+                    plist(agents, spec),
+                    service::render_plist_previous(spec).unwrap(),
+                )
+                .unwrap()
+            };
+            let install = ServiceCommand::Install {
+                no_start: true,
+                allow_dev_binary: true,
+            };
+            // Loaded job, registration only (the server installer's first step).
+            let (_tmp, dir, agents, spec) = setup();
+            previous(&agents, &spec);
+            let runner = fake(&spec);
+            execute_for(&runner, install, &dir, &agents, &spec).unwrap();
+            assert_eq!(
+                std::fs::read(plist(&agents, &spec)).unwrap(),
+                service::render_plist(&spec).unwrap().as_bytes()
+            );
+            assert!(!runner.calls.borrow().iter().any(|s| s.contains("bootout")
+                || s.contains("bootstrap")
+                || s.contains("kickstart")));
+            // Unloaded job: a normal install rewrites and starts it.
+            let (_tmp, dir, agents, spec) = setup();
+            previous(&agents, &spec);
+            let runner = fake(&spec);
+            *runner.job.borrow_mut() = None;
+            let install = ServiceCommand::Install {
+                no_start: false,
+                allow_dev_binary: true,
+            };
+            execute_for(&runner, install, &dir, &agents, &spec).unwrap();
+            assert_eq!(
+                std::fs::read(plist(&agents, &spec)).unwrap(),
+                service::render_plist(&spec).unwrap().as_bytes()
+            );
+            // Uninstall still recognizes it.
+            let (_tmp, dir, agents, spec) = setup();
+            previous(&agents, &spec);
+            let runner = fake(&spec);
+            execute_for(&runner, ServiceCommand::Uninstall, &dir, &agents, &spec).unwrap();
+            assert!(!plist(&agents, &spec).exists());
         }
         #[test]
         fn foreign_plist_is_refused_before_manager_mutation() {

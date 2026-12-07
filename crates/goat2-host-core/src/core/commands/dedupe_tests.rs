@@ -2429,6 +2429,7 @@ fn a_file_save_is_kept_only_as_a_keyed_digest() {
 
 fn respond(secret: &str) -> Command {
     Command::ProviderAuthRespond {
+        machine: None,
         req_id: "r".into(),
         client_request_id: "k".into(),
         instance_id: "codex".into(),

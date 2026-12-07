@@ -42,26 +42,3 @@ function pump(client: HostClient, threadId: string, queue: ThreadQueue) {
     });
   });
 }
-
-/** Shares one receipt request per turn and serializes requests within a thread. */
-export function requestTurnMemoryReceipt(client: HostClient, threadId: string, turnId: string, version: string, listener: Listener): () => void {
-  let threads = clients.get(client);
-  if (!threads) { threads = new Map(); clients.set(client, threads); }
-  let queue = threads.get(threadId);
-  if (!queue) { queue = { jobs: new Map(), active: null, scheduled: false }; threads.set(threadId, queue); }
-  const key = JSON.stringify([turnId, version]);
-  let job = queue.jobs.get(key);
-  if (!job) {
-    job = { key, turnId, listeners: new Set(), started: false, done: false, receipt: null };
-    queue.jobs.set(key, job);
-  }
-  job.listeners.add(listener);
-  if (job.done) listener(job.receipt);
-  else pump(client, threadId, queue);
-  const currentQueue = queue;
-  const currentJob = job;
-  return () => {
-    currentJob.listeners.delete(listener);
-    if (currentJob.listeners.size === 0 && currentQueue.active !== currentJob) currentQueue.jobs.delete(key);
-  };
-}

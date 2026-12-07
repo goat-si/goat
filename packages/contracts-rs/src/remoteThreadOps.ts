@@ -78,6 +78,7 @@ export const REMOTE_THREAD_OPS = {
   pull_request_capabilities: OWNER,
   pull_request_reviewer_candidates: OWNER,
   pull_request_label_candidates: OWNER,
+  pull_request_base_candidates: OWNER,
   pull_request_assignee_candidates: OWNER,
   pull_request_set_assignees: OWNER,
   pull_request_check_log: OWNER, pull_request_workflow_runs: OWNER, pull_request_timeline: OWNER, pull_request_viewed_files: OWNER, pull_request_diff: OWNER, pull_request_diff_file_contents: OWNER, pull_request_linked_threads: OWNER,

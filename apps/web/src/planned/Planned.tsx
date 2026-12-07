@@ -5,7 +5,7 @@ import { PLANNED, type PlannedId } from "./registry.ts";
 import { webT, useWebT } from "../i18n/index.ts";
 
 const plannedKeys = {
-  "settings-section": "planned.settings-section", activity: "planned.activity",
+  activity: "planned.activity",
   "pull-requests": "planned.pull-requests", "files-office": "planned.files-office",
   "files-archive": "planned.files-archive", "panel-pull-requests": "planned.panel-pull-requests",
   "machines-run-agents": "planned.machines-run-agents", "machines-connect": "planned.machines-connect",

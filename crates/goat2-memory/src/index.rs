@@ -390,6 +390,10 @@ fn open_and_init(db_path: &Path) -> Result<Connection, MemoryError> {
     conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "secure_delete", "ON")?;
+    // Sorts and temporary b-trees for ranked queries stay in memory instead of temp files. No
+    // memory map: the file can be removed or replaced from outside, and refresh_health must be
+    // able to report that instead of the host taking a SIGBUS.
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS index_meta (
             key TEXT PRIMARY KEY,
@@ -450,6 +454,15 @@ mod tests {
             .unwrap();
         assert_eq!(auto_vacuum, 2, "expected auto_vacuum = INCREMENTAL (2)");
         assert_eq!(autocheckpoint, SQLITE_WAL_AUTOCHECKPOINT_PAGES as i64);
+        // temp_store 2 = MEMORY; no memory map, so an outside removal stays a reported error.
+        let temp_store: i64 = conn
+            .pragma_query_value(None, "temp_store", |r| r.get(0))
+            .unwrap();
+        assert_eq!(temp_store, 2);
+        let mmap: i64 = conn
+            .pragma_query_value(None, "mmap_size", |r| r.get(0))
+            .unwrap();
+        assert_eq!(mmap, 0);
 
         for i in 0..48 {
             let body = format!("memory document payload {i} {}", "x".repeat(8192));

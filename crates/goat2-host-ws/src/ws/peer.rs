@@ -2254,6 +2254,9 @@ fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBody) -> bool
         PeerRpcBody::UiProjects { frame } => {
             goat2_host_peer::remote_projects::is_mutating_projects_frame(frame)
         }
+        PeerRpcBody::UiProviderFlow { frame } => {
+            goat2_host_peer::remote_settings::is_mutating_provider_flow_frame(frame)
+        }
         PeerRpcBody::UiNewThreadOptions {}
         | PeerRpcBody::UiListRefs { .. }
         // Reads this machine's updates; an answer nobody waits for changes nothing.

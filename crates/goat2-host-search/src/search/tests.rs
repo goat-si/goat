@@ -3218,3 +3218,22 @@ fn search_query_deadline_interrupts_and_leaves_read_conn_clean() {
     let ok = w.index().search(&req).unwrap();
     assert_eq!(ok.total, 20);
 }
+/// Both connections keep sorts in memory and read through the memory map, on a new file and on
+/// a reopened one (the settings are per connection).
+#[test]
+fn both_connections_use_memory_temp_store_and_mmap() {
+    let dir = tempfile::tempdir().unwrap();
+    for _ in 0..2 {
+        let index = SearchIndex::open(dir.path()).unwrap();
+        for conn in [index.write.lock().unwrap(), index.read.lock().unwrap()] {
+            let temp_store: i64 = conn
+                .query_row("PRAGMA temp_store", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(temp_store, 2, "temp_store = MEMORY");
+            let mmap: i64 = conn
+                .query_row("PRAGMA mmap_size", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(mmap, super::SQLITE_MMAP_SIZE_BYTES);
+        }
+    }
+}

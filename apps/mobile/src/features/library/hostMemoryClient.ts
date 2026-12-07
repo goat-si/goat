@@ -195,29 +195,6 @@ export const readHostMemoryFileCommand = createEnvironmentCommand(connectionAtom
   }),
 });
 
-export const searchHostMemoryCommand = createEnvironmentCommand(connectionAtomRuntime, {
-  label: "search host memory",
-  execute: Effect.fn("MobileLibrary.searchHostMemory")(function* (input: {
-    readonly query: string;
-    readonly limit?: number;
-  }) {
-    const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
-    const session = yield* SubscriptionRef.get(supervisor.session);
-    if (Option.isNone(session)) {
-      return null as HostMemorySearchResult | null;
-    }
-    const client = session.value.client as unknown as DynamicClient;
-    const searchMethod = client["goat2.memorySearch"];
-    if (typeof searchMethod !== "function") {
-      return null as HostMemorySearchResult | null;
-    }
-    return yield* searchMethod({ query: input.query, limit: input.limit ?? 20 }).pipe(
-      Effect.map((value) => (value ?? null) as HostMemorySearchResult | null),
-      Effect.catch(() => Effect.succeed<HostMemorySearchResult | null>(null)),
-    );
-  }),
-});
-
 export interface HostMemoryFolderRow {
   readonly kind: "folder";
   readonly name: string;

@@ -1,7 +1,7 @@
 // A provider port bound to another machine (Settings > Providers with a remote machine chosen): install, reinstall,
-// cancel and sign-out run on that machine over Pen 2; interactive sign-in and registry flows still refuse.
+// cancel and sign-out run on that machine over Pen 2; sign-in and registry flows run there too (ui_remote_panels.provider_flows/1).
 import { describe, expect, it } from "vitest";
-import type { MachineRef } from "@goat2/contracts-rs";
+import type { CommandValue, MachineRef, ProviderAuthState } from "@goat2/contracts-rs";
 import type { HostClient, ProviderFeedState } from "../host/client.ts";
 import type { CommandResult } from "../host/wire.ts";
 import { hostProviderPort } from "./hostProviderPort.ts";
@@ -53,10 +53,18 @@ describe("hostProviderPort on another machine", () => {
     expect(sent[1]!.clientRequestId).toBe(sent[0]!.clientRequestId);
   });
 
-  it("interactive sign-in and registry flows still refuse and send nothing", async () => {
-    const { port, sent } = remoteClient([]);
-    await expect(port.call("providerAuth.start", { instanceId: "codex" })).rejects.toThrow(/Studio/);
-    await expect(port.call("server.searchAcpRegistry", { query: "ki" })).rejects.toThrow(/Studio/);
-    expect(sent).toHaveLength(0);
+  it("sign-in and registry flows go to that machine too (ui_remote_panels.provider_flows/1)", async () => {
+    const waiting: ProviderAuthState = { instanceId: "codex", phase: "waiting", flowId: "f-1", authorizationUrl: "https://auth.example.invalid/device", expiresAt: null, message: null };
+    const answer = (reqId: string, value: CommandValue): CommandResult => ({ type: "command_result", reqId, ok: true, value });
+    const { port, sent } = remoteClient([
+      answer("r-auth", { authState: waiting }),
+      answer("r-search", { registrySearch: { agents: [] } }),
+    ]);
+    await expect(port.call("providerAuth.start", { instanceId: "codex" })).resolves.toMatchObject({ phase: "waiting", flowId: "f-1" });
+    await expect(port.call("server.searchAcpRegistry", { query: "ki" })).resolves.toEqual({ agents: [] });
+    expect(sent.map((s) => s.body)).toEqual([
+      { type: "provider_auth_start", instanceId: "codex", machine: MACHINE },
+      { type: "search_acp_registry", query: "ki", machine: MACHINE },
+    ]);
   });
 });

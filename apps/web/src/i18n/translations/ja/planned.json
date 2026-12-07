@@ -12,7 +12,6 @@
   "planned.panel-pull-requests": "スレッドのプルリクエスト",
   "planned.pull-requests": "ボットがオープンまたはレビューしたプル リクエスト",
   "planned.routines": "ボットを起動するスケジュールとトリガー",
-  "planned.settings-section": "設定のこの部分",
   "planned.tooltip": "{what} · まだ利用できません",
   "planned.undecided": "未定"
 }

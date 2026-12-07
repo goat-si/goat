@@ -136,21 +136,6 @@ function isPullRequestTabId(tabId: string): boolean {
   return tabId.startsWith("pr-");
 }
 
-export function contextRecordTargetKey(record: ComposerContextRecord): string {
-  switch (record.kind) {
-    case "tab":
-      return `tab:${record.tabId}`;
-    case "app":
-      return `app:${record.appBundleId}`;
-    case "window":
-      return `window:${record.appBundleId}:${record.windowId}`;
-    case "thread":
-      return record.machine
-        ? `thread:${record.machine.nodeId}:${record.threadId}`
-        : `thread:${record.threadId}`;
-  }
-}
-
 class RecordCollector {
   private readonly records: ComposerContextRecord[] = [];
   private readonly seenTargets = new Set<string>();

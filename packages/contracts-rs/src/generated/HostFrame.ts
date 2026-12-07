@@ -186,6 +186,15 @@ remoteSettings?: boolean,
  */
 remoteProviderSetup?: boolean,
 /**
+ * This host runs a machine-targeted sign-in or ACP registry step (`provider_auth_start`,
+ * `provider_auth_respond`, `provider_auth_cancel`, `accept_acp_registry_url_auth`,
+ * `search_acp_registry`, `prepare_acp_registry_agent` with `machine`) on the named Pen peer,
+ * which runs it with its own CLI and credential store. Clients send `machine` on those
+ * frames only when this is true. Omitted when false (older hosts drop unknown `machine`
+ * fields and would run them locally).
+ */
+remoteProviderFlows?: boolean,
+/**
  * This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,
  * `keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to
  * `<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted

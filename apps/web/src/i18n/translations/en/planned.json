@@ -12,7 +12,6 @@
   "planned.panel-pull-requests": "The thread's pull requests",
   "planned.pull-requests": "Pull requests your bots opened or reviewed",
   "planned.routines": "Schedules and triggers that start bots",
-  "planned.settings-section": "This part of Settings",
   "planned.tooltip": "{what} · not built yet",
   "planned.undecided": "Undecided"
 }

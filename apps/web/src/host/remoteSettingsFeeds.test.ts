@@ -176,7 +176,7 @@ describe("HostClient remote settings & providers capability gating", () => {
     expect(transport.sent.at(-1)).toEqual({ type: "unsubscribe", subId: subId2 });
   });
 
-  it("routes allowlisted remote provider commands with machine and refuses interactive local-only flows", async () => {
+  it("routes remote provider commands with machine and refuses steps this host cannot forward", async () => {
     const { transport, client } = createClient();
     const statusSubId = latestSubId(transport.sent, "subscribe_host_status") ?? "";
     transport.emit(makeHostStatusFrame(statusSubId, true));
@@ -197,13 +197,16 @@ describe("HostClient remote settings & providers capability gating", () => {
     });
     expect(receivedLists.at(-1)).toHaveLength(2);
 
-    // Interactive sign-in and registry flows refuse cleanly without touching the wire.
+    // Sign-in and registry steps for Mac B need host_status.remoteProviderFlows: this host (remoteSettings only)
+    // would drop the machine and run them on itself, so the client refuses before sending.
+    const flowsBefore = transport.sent.length;
     await expect(port.call("providerAuth.start", { instanceId: "codex" })).rejects.toThrow(
-      /Open GOAT on Mac B/,
+      /Update GOAT 2 on this machine.*Mac B/,
     );
     await expect(port.call("server.searchAcpRegistry", { query: "ki" })).rejects.toThrow(
-      /Open GOAT on Mac B/,
+      /Update GOAT 2 on this machine.*Mac B/,
     );
+    expect(transport.sent.slice(flowsBefore)).toHaveLength(0);
     // Provider setup for Mac B needs host_status.remoteProviderSetup: this host (remoteSettings only) would drop the
     // machine and install or sign out on itself, so the client refuses before sending.
     const sentBefore = transport.sent.length;

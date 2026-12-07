@@ -16,6 +16,10 @@ pub const JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
 const MAINTAIN_EVERY_OPS: u32 = 128;
 /// Reclaim up to this many freelist pages per maintenance pass without blocking hot writes.
 const INCREMENTAL_VACUUM_PAGES: i64 = 64;
+/// Bytes of the index file SQLite reads through a memory map instead of read() into its own
+/// page cache. The index is rebuilt from the thread logs, so a file damaged under the map costs a
+/// rebuild, and clean mapped pages are shared with the OS page cache.
+pub const MMAP_SIZE_BYTES: i64 = 64 * 1024 * 1024;
 
 /// Why the index was rebuilt from the folders.
 #[derive(Debug, Clone)]
@@ -196,6 +200,10 @@ impl Index {
             [],
             |r| r.get::<_, i64>(0),
         )?;
+        // Sorts and temporary b-trees stay in memory instead of temp files.
+        self.conn.pragma_update(None, "temp_store", "MEMORY")?;
+        self.conn
+            .pragma_update(None, "mmap_size", MMAP_SIZE_BYTES)?;
         self.set_sync(false)
     }
 
@@ -505,6 +513,17 @@ mod tests {
             .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
             .unwrap();
         assert_eq!(reopened_vacuum, 2);
+        // Per connection, so the reopened index sets them again. temp_store: 2 = MEMORY.
+        let temp_store: i64 = reopened
+            .conn
+            .query_row("PRAGMA temp_store", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(temp_store, 2);
+        let mmap: i64 = reopened
+            .conn
+            .query_row("PRAGMA mmap_size", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mmap, MMAP_SIZE_BYTES);
         reopened.maintain().unwrap();
     }
 }

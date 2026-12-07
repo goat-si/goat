@@ -206,3 +206,87 @@ fn manage_settings_capability_is_full_peer_only() {
     assert!(!access.peer_may("self-node", PeerCapability::ManageSettings));
     assert!(!access.peer_may("unknown-node", PeerCapability::ManageSettings));
 }
+
+#[derive(Debug, Deserialize)]
+struct ProviderFlowEnvelope {
+    #[serde(deserialize_with = "deserialize_ui_provider_flow")]
+    frame: Box<ClientFrame>,
+}
+
+#[test]
+fn deserialize_ui_provider_flow_accepts_every_provider_step_and_nothing_else() {
+    let steps = [
+        json!({ "type": "provider_auth_start", "reqId": "r3", "clientRequestId": "c3", "instanceId": "codex", "methodId": "device" }),
+        json!({ "type": "provider_auth_respond", "reqId": "r4", "clientRequestId": "c4", "instanceId": "codex",
+            "flowId": "f", "interactionId": "i", "response": { "type": "credentials", "values": { "apiKey": "k" } } }),
+        json!({ "type": "provider_auth_cancel", "reqId": "r5", "clientRequestId": "c5", "instanceId": "codex", "flowId": "f" }),
+        json!({ "type": "accept_acp_registry_url_auth", "reqId": "r7", "clientRequestId": "c7", "instanceId": "x", "elicitationId": "e" }),
+        json!({ "type": "search_acp_registry", "reqId": "r8", "clientRequestId": "c8", "query": "q" }),
+        json!({ "type": "prepare_acp_registry_agent", "reqId": "r9", "clientRequestId": "c9", "agentId": "a" }),
+    ];
+    for raw in steps {
+        let parsed: ProviderFlowEnvelope = serde_json::from_value(json!({ "frame": raw.clone() }))
+            .unwrap_or_else(|e| panic!("{raw}: {e}"));
+        assert!(is_provider_flow_frame(&parsed.frame));
+        assert!(provider_flow_machine(&parsed.frame).is_none());
+        assert_eq!(
+            is_mutating_provider_flow_frame(&parsed.frame),
+            raw["type"] != "search_acp_registry"
+        );
+    }
+    for raw in [
+        json!({ "type": "update_settings", "reqId": "r", "clientRequestId": "c", "computerUseEnabled": false }),
+        json!({ "type": "set_provider_instance", "reqId": "r", "clientRequestId": "c", "instanceId": "codex", "driver": "codex", "enabled": true }),
+        json!({ "type": "send_input", "reqId": "r", "clientRequestId": "c", "threadId": "t", "text": "hi" }),
+        // Install, cancel and sign-out ride UiSettings (MESH_CAP_UI_REMOTE_PROVIDER_SETUP).
+        json!({ "type": "provider_install_start", "reqId": "r1", "clientRequestId": "c1", "instanceId": "codex" }),
+        json!({ "type": "provider_auth_logout", "reqId": "r6", "clientRequestId": "c6", "instanceId": "codex" }),
+    ] {
+        assert!(serde_json::from_value::<ProviderFlowEnvelope>(json!({ "frame": raw })).is_err());
+    }
+}
+
+#[test]
+fn deserialize_ui_provider_flow_refuses_a_second_hop_and_never_quotes_a_typed_secret() {
+    let two_hop = json!({ "frame": { "type": "provider_auth_start", "reqId": "r", "clientRequestId": "c",
+        "instanceId": "codex", "machine": { "nodeId": "n", "name": "N" } } });
+    assert!(serde_json::from_value::<ProviderFlowEnvelope>(two_hop).is_err());
+    let secret = "sk-never-quoted-4f1a";
+    let bad = json!({ "frame": { "type": "provider_auth_respond", "reqId": "r", "clientRequestId": "c",
+        "instanceId": "codex", "flowId": "f", "interactionId": "i",
+        "response": { "type": "credentials", "values": secret } } });
+    let error = serde_json::from_value::<ProviderFlowEnvelope>(bad).unwrap_err();
+    assert!(!error.to_string().contains(secret), "{error}");
+}
+
+#[test]
+fn provider_steps_need_control_threads_and_are_denied_to_workers_voters_and_phones() {
+    use crate::rpc::PeerRpcBody;
+    let body: PeerRpcBody = serde_json::from_value(json!({
+        "op": "ui_provider_flow",
+        "frame": { "type": "provider_auth_start", "reqId": "r", "clientRequestId": "c", "instanceId": "codex" }
+    }))
+    .unwrap();
+    assert_eq!(
+        crate::access::required_peer_rpc_capability(&body),
+        PeerCapability::ControlThreads
+    );
+    let access = PeerAccess::new("self-node");
+    access.set_members(BTreeSet::from([
+        "self-node".to_owned(),
+        "peer-node".to_owned(),
+        "worker-node".to_owned(),
+        "voter-node".to_owned(),
+        "phone-node".to_owned(),
+    ]));
+    access.set_member_role("worker-node", PeerRole::Worker);
+    access.set_member_role("voter-node", PeerRole::Voter);
+    access.set_member_role("phone-node", PeerRole::Phone);
+    assert!(access.peer_may("peer-node", PeerCapability::ControlThreads));
+    for node in ["worker-node", "voter-node", "phone-node"] {
+        assert!(
+            !access.peer_may(node, PeerCapability::ControlThreads),
+            "{node}"
+        );
+    }
+}
