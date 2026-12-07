@@ -119,6 +119,7 @@ export const createForgejoAdapter: ProviderAdapterFactory = async (runtime) => {
       try { checkLink(key, credential, value); return toSummary(key, value, new Date().toISOString()); } catch { throw new ForgeError("transport"); }
     },
     async listPullRequests(key, credential, signal) {
+      if (key.involvement === "assigned" || key.involvement === "mentions") throw new ForgeError("unavailable");
       admitted({ cwd: key.cwd, host: key.host, repository: key.repository, number: 1 }, credential);
       const syncedAt = new Date().toISOString();
       const row = (value: Parameters<typeof toSummary>[1]) => {

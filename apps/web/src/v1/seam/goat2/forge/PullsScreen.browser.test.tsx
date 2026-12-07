@@ -140,6 +140,7 @@ describe("PullsScreen (Chromium browser)", () => {
     const base = makeBrowserForgePort();
     installForgePort({ ...base, supportsPullRequestListFilters: () => supportsFilters, supportsPullRequestAdvancedListFilters: () => supportsFilters, supportsPullRequestListInvolvement: () => supportsFilters,
       listPullRequests: async (input) => { requests.push(input); const page = await base.listPullRequests!(input); const serverFilteredFields = (["review", "checks", "labels"] as const).filter((field) => input[field] !== undefined); return { ...page, ...(serverFilteredFields.length ? { serverFilteredFields } : {}) }; },
+      searchPullRequests: async () => ({ scopeId: "browser:search", host: "github.com", query: "", items: [], truncated: false }),
       listPullRequestLabels: async () => { labelReads++; return []; } });
     const world = demoWorld();
     world.projects = [PROJECT_GOAT];
@@ -247,6 +248,8 @@ describe("PullsScreen (Chromium browser)", () => {
       await expect.poll(() => requests.some((request) => request.involvement === "assigned")).toBe(true);
       await page.getByRole("tab", { name: "Mentions me" }).click();
       await expect.poll(() => requests.some((request) => request.involvement === "mentions")).toBe(true);
+      mount.querySelector<HTMLButtonElement>('[data-pulls-scope-option="github"]')!.click();
+      await expect.poll(() => [...mount.querySelectorAll('[role="tab"]')].some((tab) => tab.textContent?.includes("Mentions me"))).toBe(false);
     } finally {
       root.unmount();
       client.close();

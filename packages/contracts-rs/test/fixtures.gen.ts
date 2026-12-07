@@ -13439,6 +13439,10 @@ export const pull_request_file_viewed_input__full = {
   "viewed": true
 } satisfies PullRequestFileViewedInput;
 
+export const pull_request_involvement__assigned = "assigned" satisfies PullRequestInvolvement;
+
+export const pull_request_involvement__mentions = "mentions" satisfies PullRequestInvolvement;
+
 export const pull_request_involvement__reviewing = "reviewing" satisfies PullRequestInvolvement;
 
 export const pull_request_label_candidate_list__full = {

@@ -101,9 +101,15 @@ describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wir
     h.emit({ type: "host_status", subId: status.subId, forge: true, remotePanels: true, pullRequestMethods: ["pull_request_list_involvement"] } as HostFrame);
     await expect(port.listPullRequests!({ cwd: "/repo", state: "all", involvement: "assigned", limit: 20, machine: { nodeId: "peer", name: "Peer" } })).rejects.toThrow();
     expect(h.sent.filter((entry) => entry.type === "pull_request_list")).toHaveLength(0);
+    const local = port.listPullRequests!({ cwd: "/repo", state: "all", involvement: "assigned", limit: 20 });
+    const frame = h.sent.find((entry) => entry.type === "pull_request_list");
+    if (frame?.type !== "pull_request_list") throw new Error("missing list frame");
+    expect(frame.involvement).toBe("assigned");
+    h.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { pullRequestList: { scopeId: "s", host: "github.com", repository: "a/b", items: [], truncated: false, continues: false } } });
+    await local;
     h.emit({ type: "host_status", subId: status.subId, forge: true, remotePanels: true, pullRequestMethods: [] } as HostFrame);
     await expect(port.listPullRequests!({ cwd: "/repo", state: "all", involvement: "mentions", limit: 20 })).rejects.toThrow();
-    expect(h.sent.filter((entry) => entry.type === "pull_request_list")).toHaveLength(0);
+    expect(h.sent.filter((entry) => entry.type === "pull_request_list")).toHaveLength(1);
     stop();
   });
   it("omits list filters for a peer whose capability is unknown", async () => {
