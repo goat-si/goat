@@ -1572,6 +1572,8 @@ mod tests {
                     required: Some(true),
                     placeholder: None,
                 }]),
+                merge_state_status: None,
+                behind_by: None,
                 merge_capabilities: None,
             }
         }

@@ -75,7 +75,7 @@ already blocked in the operating system cannot be guaranteed delivered.
 | `credential.gitlab_cli` | `{cwd, origin, account}` | `{provider: "gitlab", origin, account, sourceFingerprint}` |
 | `forge.providers` | `{cwd?, credential?, pauses?}` | `ForgeProviderStatus[]` |
 | `pr.get` | `{cwd, host, repository, number, credential?, pauses?}` | `PullRequestSummary` |
-| `pr.detail` | `{cwd, host, repository, number, credential?, pauses?}` | `PullRequestDetail` |
+| `pr.detail` | `{cwd, host, repository, number, credential?, pauses?}` | `PullRequestDetail`; optional `mergeStateStatus` string and `behindBy` u32 when reported |
 
 GitHub detail may include `closingIssues`: a bounded list (at most ten) and its total count. It is omitted if the separate GraphQL read is unsupported or fails; the core detail remains available.
 | `pr.capabilities` | PR identity and credential | `{capabilities, viewerPermissions, accountId?, autoMergeEnabled?, autoMergeMethod?, workflowApprovalsRequired?}` |
