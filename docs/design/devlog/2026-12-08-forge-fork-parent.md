@@ -11,3 +11,8 @@ failed first because the reader did not exist, then passed two fake-transport te
 The reader is not yet wired to the helper RPC, host, contracts, or a consumer.
 
 NOT RUN: host, contract, browser and workspace gates; wiring remains in progress.
+
+The helper RPC `repository.parent` is wired through the credential-bound GitHub adapter and
+validates returned identity and allowed fields. Its fake-driver RPC test failed first and passes;
+the three helper tests and `pnpm --filter @goat2/forge-helper typecheck` pass. Host and UI
+wiring remain outstanding.

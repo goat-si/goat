@@ -27,6 +27,7 @@ export interface ProviderAdapter {
   getIssue?(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<import("./github-issue.ts").IssueDetail>;
   getIssueComments?(key: PullRequestKey & { page: number }, credential: CredentialSnapshot, signal: AbortSignal): Promise<import("./github-issue.ts").IssueCommentPage>;
   searchIssues?(key: import("./github-issue.ts").IssueSearchKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<import("./github-issue.ts").IssueSearchPage>;
+  getRepositoryParent?(key: import("../protocol.ts").RepositoryKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<import("../protocol.ts").RepositoryParent>;
   getPullRequestViewedFiles?(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<import("../pr-reads.ts").ViewedFiles>;
   getCheckoutInfo?(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<CheckoutInfo>;
   writePullRequest?(method: import("../pr-writes.ts").WriteMethod, key: PullRequestKey, input: Record<string, unknown>, credential: CredentialSnapshot, signal: AbortSignal): Promise<unknown>;

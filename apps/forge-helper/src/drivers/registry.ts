@@ -230,6 +230,13 @@ export function createV1Driver(settings: V1Settings, overrides?: RegistryOverrid
       if (!adapter.getPullRequestActivity) throw new ForgeError("unavailable");
       return adapter.getPullRequestActivity(key, context.credential!, signal);
     },
+    async getRepositoryParent(key, signal, context) {
+      const credential = context.credential;
+      if (!credential) throw new ForgeError("unauthenticated");
+      const adapter = await select(credential.provider, signal);
+      if (!adapter.getRepositoryParent) throw new ForgeError("unavailable");
+      return adapter.getRepositoryParent(key, credential, signal);
+    },
     async getCheckoutInfo(key, signal, context) {
       const credential = context.credential;
       if (!credential) throw new ForgeError("unauthenticated");

@@ -25,3 +25,20 @@ test("distinguishes non-forks from missing or inconsistent fork evidence", async
   ]) await assert.rejects(readRepositoryParent({ ...key, rest: async () => response(body) }));
   await assert.rejects(readRepositoryParent({ ...key, rest: async () => ({ ...response({}), truncated: true }) }));
 });
+
+test("repository parent RPC scopes results and rejects malformed identities", async () => {
+  const { createServer } = await import("../src/server.ts");
+  let result: { repository: string; parent: string | null } = { repository: "fork/project", parent: "upstream/project" };
+  const replies: Array<Record<string, unknown>> = [];
+  const server = createServer({ makeDriver: () => ({
+    getPullRequest: async () => { throw Error("unexpected"); },
+    getRepositoryParent: async () => result,
+  }), write: (line, done) => { replies.push(JSON.parse(line)); done(); }, diagnostic: () => {}, exit: () => {} });
+  const send = async (id: number, method: string, params: unknown) => { server.handleLine(JSON.stringify({ id, method, params })); await new Promise<void>((resolve) => setImmediate(resolve)); return replies.find((reply) => reply.id === id); };
+  await send(1, "initialize", { protocol: 1, driver: "fake" });
+  const params = { cwd: "/repo", ...key };
+  assert.deepEqual((await send(2, "repository.parent", params))?.result, result);
+  result = { repository: "other/project", parent: null };
+  assert.equal(((await send(3, "repository.parent", params))?.error as { code: string }).code, "transport");
+  await server.close();
+});
