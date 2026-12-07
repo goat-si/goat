@@ -101,6 +101,8 @@ pub enum PeerRpcBody {
     UiThreadPanel {
         #[serde(deserialize_with = "crate::ws::remote_panel::deserialize_ui_thread_panel")]
         frame: Box<goat2_contracts::ClientFrame>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_review_hunks: bool,
     },
     /// Machine-scoped settings and provider reads/mutations ([crate::peer::MESH_CAP_UI_REMOTE_SETTINGS]).
     /// Closed allowlist; requires [crate::peer::PeerCapability::ManageSettings] (full peers only).
@@ -1574,5 +1576,33 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod review_hunk_rpc_compat_tests {
+    use super::PeerRpcBody;
+    use serde::Deserialize;
+    use serde_json::{Value, json};
+
+    #[derive(Deserialize)]
+    #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+    enum OldRpc {
+        UiThreadPanel { frame: Value },
+    }
+
+    #[test]
+    fn old_peer_gets_the_original_shape_and_opt_in_is_explicit() {
+        let request = json!({"op":"ui_thread_panel","frame":{"type":"pull_request_timeline","reqId":"r","clientRequestId":"c","cwd":"/repo","threadId":"t","pullRequest":{"host":"github.com","repository":"a/b","number":1}}});
+        let parsed: PeerRpcBody = serde_json::from_value(request.clone()).unwrap();
+        let encoded = serde_json::to_value(parsed).unwrap();
+        assert_eq!(encoded, request);
+        let OldRpc::UiThreadPanel { frame } =
+            serde_json::from_value::<OldRpc>(encoded.clone()).unwrap();
+        assert_eq!(frame["type"], "pull_request_timeline");
+        let mut opted = encoded;
+        opted["includeReviewHunks"] = json!(true);
+        assert!(serde_json::from_value::<OldRpc>(opted.clone()).is_err());
+        assert!(serde_json::from_value::<PeerRpcBody>(opted).is_ok());
     }
 }

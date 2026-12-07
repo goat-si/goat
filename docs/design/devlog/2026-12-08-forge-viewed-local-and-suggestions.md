@@ -16,10 +16,12 @@ NOT RUN for GH-08: Rust checks (web-only slice).
 
 ## GH-11b
 
-Baseline `e6b631af672be477e88d16f1116f60072dfb4147`. GitHub review comments now carry optional original hunk and line-range fields through the helper, contract and host. The timeline and inline Code review card show the original right-side range only when the hunk is complete and internally consistent; missing, partial or malformed data keeps replacement-only rendering. Older payloads without the optional fields are accepted. Multiple suggestion blocks retain replacement-only rendering because a single range cannot safely identify each block.
+Baseline `e6b631af672be477e88d16f1116f60072dfb4147`. GitHub review comments now carry optional original hunk and line-range fields through the helper, contract and host. The timeline and inline Code review card show the original right-side range only when the hunk is complete and internally consistent; missing, partial or malformed data keeps replacement-only rendering. Older payloads without the optional fields are accepted. Remote peers opt in through an advertised capability: old requesters receive their original closed-schema shape, and upgraded peers receive hunk fields. Multiple suggestion blocks retain replacement-only rendering because a single range cannot safely identify each block.
 
 Observed: the two browser screen cases failed on the baseline and passed after implementation. Focused Timeline, Code and suggestion browser suites passed 22 tests. The helper's GitHub fake transport suite passed 50 tests, including paged and outdated comments with missing, partial and malformed hunk data. Hunk parser unit tests passed 2 tests. Contract generation passed 6 tests; the roundtrip suite passed 44 tests, including old and new comment payloads. `python3 scripts/v1-lift.py --check` passed with zero problems.
 
 `pnpm -r typecheck`, `pnpm check:ratchets`, `cargo fmt --check`, the final contract generation and the demo Playwright screenshot passed; the screenshot run logged a ResizeObserver loop warning. `check:v1` reports two baseline drifts: the vendored GitHubPullRequestApi hash and TypeScript paths.
 
-NOT RUN: host-handler test, host-forge tests, cargo check and clippy.
+`RUST_TEST_THREADS=4 cargo test -p goat2-host-forge` passed 388 tests.
+
+NOT RUN: peer compatibility tests and independent review, host-handler test, cargo check and clippy.
