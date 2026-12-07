@@ -69,7 +69,7 @@ import {
   TurnMemoryHiddenContext,
 } from "./threadContext.ts";
 import { createDecodeCache, projectGoat2Lines, qualifyHistoryId, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
-import { useSteerOrderedEntries } from "./steerOrder.ts";
+import { steerOrderSources, useSteerOrderedEntries } from "./steerOrder.ts";
 import { createForkHistoryProjection, qualifyForkDiffSummaries, resolveForkRun, useHistoryAddresses, useInheritedHistory } from "./forkHistoryProjection.ts";
 import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiffSummaries.ts";
 import { ScrollToEndButton } from "./TimelineOverlays.tsx";
@@ -803,8 +803,9 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     [pending],
   );
   const derivedEntries = useIncrementalTimelineEntries(threadKey, { visibleTurnItems: projected.visibleTurnItems, optimisticMessages });
-  // A steer sits below what showed before it and above what showed after it (steerOrder.ts).
-  const entries = useSteerOrderedEntries(derivedEntries, { lines, owners: projectedLines.itemOwners, activeRunId: projected.activeRunId, running, firstSeen });
+  // A steer sits below what showed before it and above what showed after it (steerOrder.ts), in a fork's ids too.
+  const steerSources = useMemo(() => steerOrderSources({ threadId, lines, owners: projectedLines.itemOwners, activeRunId: projectedLines.activeRunId, running, firstSeen, inherited: composed ? inherited?.segments : null }), [threadId, lines, projectedLines, running, firstSeen, composed, inherited?.segments]);
+  const entries = useSteerOrderedEntries(derivedEntries, steerSources, projected.activeRunId);
   const latestRun = latestRunOf(projected.runs);
   const historyControls: MessagesTimelineHistoryControls | undefined = history
     ? { hasMoreHistory: history.hasOlder, loading: history.loading, error: history.error ?? null, onLoadEarlier: () => { if (!isPostSendGuarded()) history.onLoadOlder(); } }

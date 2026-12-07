@@ -78,7 +78,7 @@ function makeCard(patch: Partial<ThreadCard> = {}): ThreadCard {
 let cleanup: (() => void) | null = null;
 let seq = 0;
 
-function mount(transport: TestTransport, client: HostClient) {
+function mount(transport: TestTransport, client: HostClient, patch: Partial<ThreadCard> = {}) {
   const el = document.createElement("div");
   document.body.appendChild(el);
   const root = createRoot(el);
@@ -86,7 +86,7 @@ function mount(transport: TestTransport, client: HostClient) {
     root.render(
       <HostProvider value={{ client, desktop: false, build: null, now: () => new Date(AT) }}>
         <ProvidersProvider port={null}>
-          <ThreadColumn card={makeCard()} onStarted={() => {}} />
+          <ThreadColumn card={makeCard(patch)} onStarted={() => {}} />
         </ProvidersProvider>
       </HostProvider>,
     );
@@ -95,10 +95,10 @@ function mount(transport: TestTransport, client: HostClient) {
   return el;
 }
 
-function seedCard(transport: TestTransport) {
+function seedCard(transport: TestTransport, patch: Partial<ThreadCard> = {}) {
   const sub = transport.sent.find((f) => f.type === "subscribe_cards");
   if (!sub || sub.type !== "subscribe_cards") throw new Error("no cards subscription");
-  transport.emit({ type: "card_changed", subId: sub.subId, card: makeCard() });
+  transport.emit({ type: "card_changed", subId: sub.subId, card: makeCard(patch) });
   transport.emit({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "e1", cardSeq: 1 } });
 }
 
@@ -189,11 +189,11 @@ function order(el: HTMLElement): string[] {
 }
 const lastRowKind = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("[data-timeline-row-kind]")].at(-1)?.getAttribute("data-timeline-row-kind");
 
-function setup() {
+function setup(patch: Partial<ThreadCard> = {}) {
   const transport = new TestTransport();
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
-  seedCard(transport);
-  const el = mount(transport, client);
+  seedCard(transport, patch);
+  const el = mount(transport, client, patch);
   return { transport, client, el };
 }
 
@@ -277,6 +277,44 @@ describe("a steer lands at the bottom and the work after it shows below it (owne
     completed(transport, turnItem("rs-2", "reasoning", { text: "Late thought", streaming: false }, tLate), tLate);
     act(() => { transport.emit({ type: "thread_caught_up", subId: threadSub(transport), threadId: THREAD, cursor: { epoch: "e1", seq } }); });
     expect(order(el)).toEqual(["Start the work", "Answer before", "STEER", "Late thought"]);
+  });
+
+
+  it("a forked thread (inherited history composed): the same order, in the fork's own ids", () => {
+    const parent = "t-steer-parent";
+    const { transport, client, el } = setup({ forkedFrom: { threadId: parent, epoch: "e0", seq: 4, runId: "p-1" } } as Partial<ThreadCard>);
+    emitLine(transport, { type: "input.accepted", inputId: "i-0", from: { kind: "user" }, mode: "followup", text: "Start the work", clientRequestId: "c-0" } as ThreadEvent);
+    emitLine(transport, { type: "run.started", runId: "r-1", inputIds: ["i-0"], generation: 1, engineRef: null } as ThreadEvent);
+    const parentLine = (s: number, event: Record<string, unknown>) => ({ v: 1, seq: s, at: AT, ...event });
+    act(() => {
+      transport.emit({
+        type: "thread_caught_up", subId: threadSub(transport), threadId: THREAD, cursor: { epoch: "e1", seq },
+        inheritedHistory: { status: "resolved", segments: [{ threadId: parent, epoch: "e0", through: 4, contextLines: [], lines: [
+          parentLine(1, { type: "input.accepted", inputId: "p-in", from: { kind: "user" }, mode: "followup", text: "Parent question", clientRequestId: "c-p" }),
+          parentLine(2, { type: "run.started", runId: "p-1", inputIds: ["p-in"], generation: 1, engineRef: null }),
+          parentLine(3, { type: "item.completed", runId: "p-1", item: { ...turnItem("p-m", "assistant_message", { messageId: "p-m", text: "Parent answer", streaming: false }), threadId: parent, runId: "p-1" } }),
+          parentLine(4, { type: "run.finished", runId: "p-1", outcome: "completed" }),
+        ] }] },
+      } as never);
+    });
+    completed(transport, turnItem("rs-1", "reasoning", { text: "Early thought", streaming: false }));
+    textAppend(transport, "m-1", 0, "Answer before the steer");
+    expect(el.textContent).toContain("Parent answer");
+
+    let crid = "";
+    act(() => { crid = client.sendMessage({ threadId: THREAD }, "STEER: in the fork", "steer").clientRequestId; });
+    textAppend(transport, "rs-2", 0, "Late thought", "reasoning_text");
+    expect(order(el)).toEqual(["Start the work", "Early thought", "Answer before", "STEER", "Late thought"]);
+
+    emitLine(transport, { type: "input.accepted", inputId: "i-s", from: { kind: "user" }, mode: "steer", text: "STEER: in the fork", clientRequestId: crid } as ThreadEvent);
+    emitLine(transport, { type: "input.steering", inputId: "i-s", runId: "r-1" } as ThreadEvent);
+    emitLine(transport, { type: "input.delivered", inputId: "i-s", runId: "r-1", as: "steer", outcome: "accepted" } as ThreadEvent);
+    expect(order(el)).toEqual(["Start the work", "Early thought", "Answer before", "STEER", "Late thought"]);
+
+    completed(transport, turnItem("m-1", "assistant_message", { messageId: "m-1", text: "Answer before the steer", streaming: false }));
+    completed(transport, turnItem("rs-2", "reasoning", { text: "Late thought", streaming: false }));
+    textAppend(transport, "m-2", 0, "Answer after the steer");
+    expect(order(el)).toEqual(["Start the work", "Early thought", "Answer before", "STEER", "Late thought", "Answer after"]);
   });
 
   it("the finished run keeps the order: the work before the steer above it, the work after it below it", () => {

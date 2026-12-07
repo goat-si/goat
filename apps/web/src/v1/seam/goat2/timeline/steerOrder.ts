@@ -21,6 +21,8 @@ import type { TimelineEntry } from "../../../session-logic.ts";
 import { timelineEntryIsSteer } from "../../../components/chat/timelineResponseBoundary.ts";
 import { compareSeen, type FirstSeen, type SeenMark } from "../../../../host/firstSeen.ts";
 import type { LogLine, TurnItem } from "../../../../host/wire.ts";
+import type { InheritedHistorySegment } from "@goat2/contracts-rs";
+import { qualifyHistoryItemId, qualifyHistoryMessageId } from "./projectThread.ts";
 import type { ItemIdOwners } from "./itemKeys.ts";
 import { userMessageIdForRequest } from "./outboxTimeline.tsx";
 
@@ -47,26 +49,43 @@ const parseMs = (at: string | null | undefined): number | null => {
   return Number.isFinite(ms) ? ms : null;
 };
 
-export interface SteerOrderInput {
+/** How one log's rows are named in the timeline: plain ids, or a fork's composed history ids (projectThread.ts
+ * composeGoat2History qualifies every source's items, messages and runs). */
+export interface SteerOrderKeys {
+  readonly item: (itemId: string, runId: string | null) => string;
+  /** The ids a steer bubble of this log can have: the logged one, and for the open thread its unlogged one too. */
+  readonly message: (messageId: string, runId: string | null) => ReadonlyArray<string>;
+}
+
+export interface SteerOrderSource {
   readonly lines: ReadonlyArray<LogLine>;
-  readonly owners: ItemIdOwners;
+  readonly keys: SteerOrderKeys;
+  /** This log's own active run id (live streams belong to it). */
   readonly activeRunId: string | null;
   readonly running?: Readonly<Record<string, TurnItem>> | undefined;
   readonly firstSeen?: FirstSeen | undefined;
 }
 
-export function steerOrderFacts(input: SteerOrderInput): SteerOrderFacts {
+export function steerOrderFacts(sources: ReadonlyArray<SteerOrderSource>, activeRunId: string | null): SteerOrderFacts {
   const items = new Map<string, Birth>();
   const steers = new Map<string, Birth>();
+  for (const source of sources) addSourceFacts(source, items, steers);
+  return { items, steers, activeRunId };
+}
+
+function addSourceFacts(source: SteerOrderSource, items: Map<string, Birth>, steers: Map<string, Birth>) {
+  const { keys } = source;
   const messageIdOf = new Map<string, string>();
-  const steerLine = (inputId: string, seq: number, at: string) => {
-    const messageId = messageIdOf.get(inputId) ?? inputId;
-    if (!steers.has(messageId)) steers.set(messageId, { seen: null, line: [seq, -1], atMs: parseMs(at) });
+  const steerBirths = new Map<string, Birth>();
+  const steerRuns = new Map<string, string>();
+  const steerLine = (inputId: string, seq: number, at: string, runId?: string | null) => {
+    if (!steerBirths.has(inputId)) steerBirths.set(inputId, { seen: null, line: [seq, -1], atMs: parseMs(at) });
+    if (runId && !steerRuns.has(inputId)) steerRuns.set(inputId, runId);
   };
-  for (const line of input.lines) {
+  for (const line of source.lines) {
     switch (line.type) {
       case "checkpoint":
-        for (const q of line.fold.steeredInputs ?? []) steerLine(q.inputId, line.seq, line.at);
+        for (const q of line.fold.steeredInputs ?? []) steerLine(q.inputId, line.seq, line.at, line.fold.activeRunId);
         break;
       case "input.accepted":
         messageIdOf.set(line.inputId, line.clientRequestId ? userMessageIdForRequest(line.clientRequestId) : line.inputId);
@@ -76,14 +95,14 @@ export function steerOrderFacts(input: SteerOrderInput): SteerOrderFacts {
         if (line.mode === "steer") steerLine(line.inputId, line.seq, line.at);
         break;
       case "input.steering":
-        steerLine(line.inputId, line.seq, line.at);
+        steerLine(line.inputId, line.seq, line.at, line.runId);
         break;
       case "input.delivered":
-        if (line.as === "steer" && line.outcome === "accepted") steerLine(line.inputId, line.seq, line.at);
+        if (line.as === "steer" && line.outcome === "accepted") steerLine(line.inputId, line.seq, line.at, line.runId);
         break;
       case "item.completed": {
         if (!line.runId) break;
-        const key = input.owners.key(line.item.id, line.runId);
+        const key = keys.item(line.item.id, line.runId);
         if (!items.has(key)) items.set(key, { seen: null, line: [line.seq, -1], atMs: parseMs(line.item.startedAt) });
         break;
       }
@@ -91,25 +110,63 @@ export function steerOrderFacts(input: SteerOrderInput): SteerOrderFacts {
         break;
     }
   }
-  for (const item of Object.values(input.running ?? {})) {
-    const key = input.owners.key(item.id, item.runId ?? input.activeRunId);
+  for (const [inputId, birth] of steerBirths) {
+    for (const key of keys.message(messageIdOf.get(inputId) ?? inputId, steerRuns.get(inputId) ?? null)) steers.set(key, birth);
+  }
+  for (const item of Object.values(source.running ?? {})) {
+    const key = keys.item(item.id, item.runId ?? source.activeRunId);
     if (!items.has(key)) items.set(key, { seen: null, line: null, atMs: parseMs(item.startedAt) });
   }
-  for (const [key, mark] of Object.entries(input.firstSeen?.marks ?? {})) {
+  for (const [key, mark] of Object.entries(source.firstSeen?.marks ?? {})) {
     if (key.startsWith("send:")) {
+      // Only an unlogged bubble carries the plain id; once logged, the steer's own lines name it.
       const messageId = userMessageIdForRequest(key.slice("send:".length));
-      steers.set(messageId, { seen: mark, line: steers.get(messageId)?.line ?? null, atMs: steers.get(messageId)?.atMs ?? null });
+      const known = steers.get(messageId);
+      const birth: Birth = { seen: mark, line: known?.line ?? null, atMs: known?.atMs ?? null };
+      for (const [inputId, accepted] of messageIdOf) {
+        if (accepted !== messageId) continue;
+        for (const logged of keys.message(messageId, steerRuns.get(inputId) ?? null)) steers.set(logged, birth);
+      }
+      steers.set(messageId, birth);
     } else if (key.startsWith("item:")) {
       const rest = key.slice("item:".length);
       const cut = rest.indexOf("\u0000");
       if (cut < 0) continue;
-      const runId = rest.slice(0, cut) || null;
-      const timelineId = input.owners.key(rest.slice(cut + 1), runId);
+      const timelineId = keys.item(rest.slice(cut + 1), rest.slice(0, cut) || null);
       const known = items.get(timelineId);
       items.set(timelineId, { seen: mark, line: known?.line ?? null, atMs: known?.atMs ?? null });
     }
   }
-  return { items, steers, activeRunId: input.activeRunId };
+}
+
+/** The thread's sources as the timeline names its rows: the open thread's log, and in a fork its inherited segments. */
+export function steerOrderSources(input: {
+  readonly threadId: string;
+  readonly lines: ReadonlyArray<LogLine>;
+  readonly owners: ItemIdOwners;
+  /** The open thread's own active run id (unqualified). */
+  readonly activeRunId: string | null;
+  readonly running?: Readonly<Record<string, TurnItem>> | undefined;
+  readonly firstSeen?: FirstSeen | undefined;
+  /** A fork's inherited segments when the timeline composes them (ids qualified per source). */
+  readonly inherited?: ReadonlyArray<InheritedHistorySegment> | null | undefined;
+}): ReadonlyArray<SteerOrderSource> {
+  const live = { activeRunId: input.activeRunId, running: input.running, firstSeen: input.firstSeen };
+  if (!input.inherited) {
+    return [{ lines: input.lines, ...live, keys: { item: (itemId, runId) => input.owners.key(itemId, runId), message: (messageId) => [messageId] } }];
+  }
+  const qualified = (threadId: string, plain: boolean): SteerOrderKeys => ({
+    item: (itemId, runId) => qualifyHistoryItemId(threadId, itemId, runId),
+    message: (messageId, runId) => [...(plain ? [messageId] : []), ...(runId !== null ? [qualifyHistoryMessageId(threadId, messageId, runId)] : [])],
+  });
+  return [
+    ...input.inherited.map((segment) => ({
+      lines: [...segment.contextLines, ...segment.lines].sort((a, b) => a.seq - b.seq),
+      activeRunId: null,
+      keys: qualified(segment.threadId, false),
+    })),
+    { lines: input.lines, ...live, keys: qualified(input.threadId, true) },
+  ];
 }
 
 /** Whether row e showed before steer s: null when unknown (the row stays where it is). */
@@ -191,9 +248,9 @@ export function orderAroundSteers(entries: ReadonlyArray<TimelineEntry>, facts: 
   return list;
 }
 
-/** The timeline's rows in steer order (orderAroundSteers), recomputed when a line, a live start or a mark changes. */
-export function useSteerOrderedEntries<E extends TimelineEntry>(entries: ReadonlyArray<E>, input: SteerOrderInput): ReadonlyArray<E> {
-  const { lines, owners, activeRunId, running, firstSeen } = input;
-  const facts = useMemo(() => steerOrderFacts({ lines, owners, activeRunId, running, firstSeen }), [lines, owners, activeRunId, running, firstSeen]);
+/** The timeline's rows in steer order (orderAroundSteers), recomputed when a line, a live start or a mark changes.
+ * activeRunId names the running run as the rows do (qualified in a fork). */
+export function useSteerOrderedEntries<E extends TimelineEntry>(entries: ReadonlyArray<E>, sources: ReadonlyArray<SteerOrderSource>, activeRunId: string | null): ReadonlyArray<E> {
+  const facts = useMemo(() => steerOrderFacts(sources, activeRunId), [sources, activeRunId]);
   return useMemo(() => orderAroundSteers(entries, facts) as ReadonlyArray<E>, [entries, facts]);
 }

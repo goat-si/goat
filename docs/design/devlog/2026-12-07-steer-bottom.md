@@ -31,18 +31,22 @@ GOAT 1 (inferred from source at 905c3e48af): every turn item kept the position i
   `apps/web/src/v1/seam/goat2/timeline/steerOrder.ts` moves, within the steer's run, rows that showed before it above it
   and rows that showed after it below it. Without marks (a reopened view) the log decides: a row logged before the steer
   line is above; one logged after it is above only when its item.startedAt is before the steer line's at.
+- In a fork whose inherited history is composed, rows, messages and runs carry ids qualified per source
+  (`projectThread.ts` composeGoat2History); the facts are keyed the same way per source (inherited segments and the open
+  thread), and an unlogged steer keeps its plain id (review round 1 P1, fixed in the second commit).
 - Host and contracts unchanged.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| goat2_steer_bottom | lane ST | web timeline steer order | see PR |
+| goat2_steer_bottom | lane ST | web timeline steer order, PR #4244 | see PR head |
 
 ## Verification Proofs
-- `vitest run src/threads/steerBottom.test.tsx` (5 tests): 5 fail on dea308cda0 sources, 5 pass with the fix.
+- `vitest run src/threads/steerBottom.test.tsx`: the first 5 tests fail on dea308cda0 sources and pass with the fix; the
+  fork test (6th) fails on b3e858a747 and passes with the second commit.
 - `vitest run --project browser src/v1/seam/goat2/timeline/steerBottom.browser.test.tsx`: pass; before/after screenshots
   in the PR.
-- Unit project over `src/threads src/host src/v1/seam/goat2/timeline src/v1/components/chat`: 181 files, 1153 passed.
+- Unit project over `src/threads src/host src/v1/seam/goat2/timeline src/v1/components/chat`: 181 files, 1154 passed.
 - `pnpm -r typecheck`, `pnpm check:ratchets`, `scripts/v1-lift.py --check` (0 problems, no lifted file touched): pass.
 
 ## Open Gaps
