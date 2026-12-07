@@ -860,7 +860,7 @@ impl ScopedForgeBackend for HelperBackend {
                     }
                     ForgeOperation::PullRequestDetail => {
                         validate_detail(value, &request).map(|detail| {
-                            if detail.assignees.is_some() {
+                            if detail.assignees.is_some() || detail.milestone.is_some() || detail.required_contexts.is_some() {
                                 ForgeRead::DetailWithAssignees(Box::new(detail))
                             } else {
                                 ForgeRead::Detail(detail.detail)

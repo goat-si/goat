@@ -248,6 +248,7 @@ export interface PullRequestDetail {
     readonly rebase: boolean;
     readonly "fast-forward"?: boolean;
   };
+  readonly requiredContexts?: ReadonlyArray<string>;
 }
 
 export interface PullRequestActivity {

@@ -19,6 +19,7 @@
   "pullRequest.copyValue": "{label}: {value}",
   "pullRequest.description": "설명",
   "pullRequest.detailLoadFailed": "풀 리퀘스트 상세 정보를 불러오지 못했어요.",
+  "pullRequest.expectedWaiting": "예정됨 — 상태 대기 중",
   "pullRequest.failingOne": "실패 {count}개",
   "pullRequest.failingOther": "실패 {count}개",
   "pullRequest.fastForwardMerge": "빨리 감기 병합",

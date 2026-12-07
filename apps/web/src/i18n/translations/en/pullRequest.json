@@ -19,6 +19,7 @@
   "pullRequest.copyValue": "{label}: {value}",
   "pullRequest.description": "Description",
   "pullRequest.detailLoadFailed": "Could not load pull request details.",
+  "pullRequest.expectedWaiting": "Expected — waiting for status",
   "pullRequest.failingOne": "{count} failing",
   "pullRequest.failingOther": "{count} failing",
   "pullRequest.fastForwardMerge": "Fast-forward merge",

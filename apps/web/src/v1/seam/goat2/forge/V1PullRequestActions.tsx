@@ -10,7 +10,7 @@ import { AlertDialog, AlertDialogDescription, AlertDialogFooter, AlertDialogHead
 import type { ForgePort } from "./forgePort";
 import type { PrActionScope } from "./forgePrActionsPort";
 import type { usePrActions } from "./usePrActions";
-import { deriveChecksState } from "./pullRequestPresentation";
+import { deriveChecksState, mergeRequiredContexts } from "./pullRequestPresentation";
 import { pullRequestIsHeld } from "./pullRequestHold";
 
 type State = ReturnType<typeof usePrActions>;
@@ -34,14 +34,15 @@ export function actionPolicy(detail: PullRequestDetail, state: State, port: Forg
   const edit = state.ownerUnavailable !== "update" && port.supportsPrMethod?.("pull_request_update") === true && capabilities?.edit?.changeRequest === true && viewer?.editChangeRequest === true;
   const methods = MERGE_METHODS.filter((method) => capabilities?.mergeMethods.includes(method) && detail.mergeCapabilities?.[method] === true);
   const updates: PullRequestUpdateMethod[] = (["merge", "rebase"] as const).filter((method) => capabilities?.updateMethods?.includes(method) && viewer?.updateMethods?.includes(method));
-  const checksKnown = detail.summary.checksState === "passing" && detail.checks !== undefined && detail.checks.every((check) => ["success", "skipped", "neutral"].includes(check.status));
+  const checksKnown = detail.summary.checksState === "passing" && detail.checks !== undefined && mergeRequiredContexts(detail.checks, detail.requiredContexts).every((check) => ["success", "skipped", "neutral"].includes(check.status));
   // GitHub IMMEDIATELY_MERGEABLE (vendored v1 gitHubPullRequestJson.ts:1434): BEHIND, BLOCKED, DIRTY and DRAFT wait.
   const mergeStateReady = detail.mergeStateStatus === undefined || ["CLEAN", "HAS_HOOKS", "UNSTABLE"].includes(detail.mergeStateStatus.toUpperCase());
   return { action, edit, methods, updates, mergeReady: detail.summary.state === "open" && !detail.summary.isDraft && detail.summary.mergeability === "mergeable" && mergeStateReady && checksKnown && !!detail.headSha && methods.length > 0 };
 }
 function primaryAutoMerge(detail: PullRequestDetail, state: State, port: ForgePort): boolean {
   const policy = actionPolicy(detail, state, port);
-  const checks = detail.summary.checksState ?? (detail.checks ? deriveChecksState(detail.checks) : null);
+  const combined = mergeRequiredContexts(detail.checks ?? [], detail.requiredContexts);
+  const checks = (combined.length ? deriveChecksState(combined) : null) ?? detail.summary.checksState;
   const effectiveChecks = checks !== "failing" && detail.checks?.some((check) => check.status === "action-required") ? "pending" : checks;
   // GOAT 1 pullRequestDetail.logic.ts:107-113: known non-passing checks promote auto-merge.
   return detail.summary.state === "open" && !detail.summary.isDraft && detail.summary.mergeability !== "conflicting" && state.permissions?.autoMergeEnabled === false && (effectiveChecks === "pending" || effectiveChecks === "failing") && policy.methods.length > 0 && policy.action("enable-auto-merge");

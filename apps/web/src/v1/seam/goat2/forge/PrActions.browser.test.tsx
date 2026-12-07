@@ -102,6 +102,13 @@ it("merges with the selected supported method and expected head", async () => {
   await page.getByRole("button", { name: "Confirm merge?" }).click();
   expect(action).toHaveBeenCalledWith(expect.objectContaining({ input: expect.objectContaining({ action: "merge", mergeMethod: "squash", headSha: "deadbeef1234" }) }), expect.any(String));
 });
+it("does not enable merge when a required context has not reported", async () => {
+  const detail = { ...PR_DETAIL, summary: { ...PR_OPEN, checksState: "passing" as const, mergeability: "mergeable" as const }, checks: [{ name: "build", status: "success" as const, description: null, url: null }], requiredContexts: ["build", "deploy"] };
+  const { action } = show({ detail });
+  await expect.element(page.getByText("Expected — waiting for status")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Merge pull request" })).toBeDisabled();
+  expect(action).not.toHaveBeenCalled();
+});
 it("lets an eligible author update maintainer edits", async () => {
   const caps = { ...permissions, capabilities: { ...permissions.capabilities, edit: { ...permissions.capabilities.edit, maintainerEdits: true } }, viewerPermissions: { ...permissions.viewerPermissions, maintainerEdits: true } };
   const { update } = show({ caps, detail: { ...PR_DETAIL, maintainerCanModify: false, canEditMaintainerEdits: true } });

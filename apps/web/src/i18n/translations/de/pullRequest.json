@@ -19,6 +19,7 @@
   "pullRequest.copyValue": "{label}: {value}",
   "pullRequest.description": "Beschreibung",
   "pullRequest.detailLoadFailed": "Pull-Request-Details konnten nicht geladen werden.",
+  "pullRequest.expectedWaiting": "Erwartet — wartet auf Status",
   "pullRequest.failingOne": "{count} fehlgeschlagen",
   "pullRequest.failingOther": "{count} fehlgeschlagen",
   "pullRequest.fastForwardMerge": "Fast-Forward-Merge",

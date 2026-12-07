@@ -19,6 +19,7 @@
   "pullRequest.copyValue": "{label}: {value}",
   "pullRequest.description": "Описание",
   "pullRequest.detailLoadFailed": "Не удалось загрузить сведения о pull request.",
+  "pullRequest.expectedWaiting": "Ожидается — ожидание статуса",
   "pullRequest.failingOne": "Ошибок: {count}",
   "pullRequest.failingOther": "Ошибок: {count}",
   "pullRequest.fastForwardMerge": "Быстрое слияние",

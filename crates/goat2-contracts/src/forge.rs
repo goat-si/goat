@@ -491,6 +491,11 @@ pub struct PullRequestDetail {
     #[schemars(with = "PullRequestMilestoneDetail")]
     #[ts(optional)]
     pub milestone: Option<PullRequestMilestoneDetail>,
+    /// Base-branch required check names, absent when policy is unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_util::present_nonnull")]
+    #[schemars(with = "Vec<String>", length(max = 100))]
+    #[ts(optional)]
+    pub required_contexts: Option<Box<Vec<String>>>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

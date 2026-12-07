@@ -49,6 +49,8 @@ pub struct PullRequestDetailEnvelope {
     pub assignees: Option<Vec<PullRequestActor>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub milestone: Option<goat2_contracts::PullRequestMilestoneDetail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required_contexts: Option<Box<Vec<String>>>,
 }
 /// GitHub's mergeStateStatus. One byte, so the cached ForgeRead::Detail stays near the other
 /// variants; a value GitHub adds later reads as Unknown, which the panel never treats as mergeable.
@@ -353,6 +355,7 @@ pub(super) fn validate_detail(
             "behindBy",
             "mergeQueueRemoval",
             "mergeQueue",
+            "requiredContexts",
         ],
     ) || !optional(&value, "closingIssues", |v| {
         object(v, &["totalCount", "issues"])
@@ -381,6 +384,8 @@ pub(super) fn validate_detail(
                                 && issue.get("repository").is_some_and(trimmed)
                         })
                 })
+    }) || !optional(&value, "requiredContexts", |v| {
+        v.as_array().is_some_and(|items| items.len() <= 100 && items.iter().all(|item| item.as_str().is_some_and(|name| !name.is_empty() && name.trim() == name && name.len() <= 256 && !name.chars().any(char::is_control))))
     }) || !optional(&value, "mergeQueue", |v| {
         object(v, &["enabled", "autoMergeAllowed", "entryState"])
             && v.get("enabled").is_some_and(Value::is_boolean)
@@ -428,11 +433,14 @@ pub(super) fn validate_detail(
         .map(serde_json::from_value)
         .transpose()
         .map_err(|_| ForgeError::Transport)?;
+    let required_contexts = value.as_object_mut().and_then(|object| object.remove("requiredContexts"))
+        .map(serde_json::from_value).transpose().map_err(|_| ForgeError::Transport)?;
     let detail = serde_json::from_value(value).map_err(|_| ForgeError::Transport)?;
     Ok(PullRequestDetailEnvelope {
         detail,
         assignees,
         milestone,
+        required_contexts,
     })
 }
 fn account(value: &Value) -> bool {
@@ -563,6 +571,7 @@ impl From<PullRequestDetail> for goat2_contracts::PullRequestDetail {
             reviewers: value.reviewers,
             assignees: None,
             milestone: None,
+            required_contexts: None,
             checks: value
                 .checks
                 .map(|items| items.into_iter().map(Into::into).collect()),
@@ -575,6 +584,7 @@ impl From<PullRequestDetailEnvelope> for goat2_contracts::PullRequestDetail {
         let mut detail: Self = value.detail.into();
         detail.assignees = value.assignees;
         detail.milestone = value.milestone;
+        detail.required_contexts = value.required_contexts;
         detail
     }
 }
@@ -642,6 +652,34 @@ impl From<PullRequestRef> for goat2_contracts::PullRequestRef {
 #[cfg(test)]
 mod public_conversion_tests {
     use super::*;
+
+    #[test]
+    fn required_contexts_are_validated_and_preserved() {
+        let mut detail: Value = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/pull_request_detail/full.json"
+        ))
+        .unwrap();
+        let request = PullRequestRef {
+            cwd: "/repo".into(),
+            host: "github.com".into(),
+            repository: "goat-si/goat".into(),
+            number: 7712u32.try_into().unwrap(),
+        };
+        detail["requiredContexts"] = serde_json::json!(["build", "lint"]);
+        let value: goat2_contracts::PullRequestDetail =
+            validate_detail(detail.clone(), &request).unwrap().into();
+        assert_eq!(serde_json::to_value(value).unwrap(), detail);
+        for bad in [
+            serde_json::json!(null),
+            serde_json::json!([""]),
+            serde_json::json!([42]),
+            serde_json::json!(vec!["x"; 101]),
+        ] {
+            detail["requiredContexts"] = bad;
+            assert!(validate_detail(detail.clone(), &request).is_err());
+        }
+    }
+
 
     #[test]
     fn detail_milestone_distinguishes_missing_from_cleared() {

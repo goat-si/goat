@@ -151,6 +151,7 @@ export function demoForgePullRequests(nowIso: string): DemoForgePullRequestsScen
     7712: {
       summary: pr7712,
       mergeQueue: { enabled: true, autoMergeAllowed: false, entryState: null },
+      requiredContexts: ["web / typecheck", "release / publish"],
       maintainerCanModify: true,
       canEditMaintainerEdits: true,
       mergeStateStatus: "BEHIND",

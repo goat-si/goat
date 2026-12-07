@@ -71,6 +71,7 @@ import {
 import type { PullRequestLabel } from "./pullRequestsScreen.logic.ts";
 import {
   deriveChecksState,
+  mergeRequiredContexts,
   formatShortRelativeTime,
   PullRequestChecksList,
   pullRequestChecksStatePresentation,
@@ -272,8 +273,9 @@ export function V1PullRequestDetailSurface({
   const statePresentation = summary
     ? resolvePrStatePresentation({ state: summary.state, isDraft: summary.isDraft })
     : null;
+  const effectiveChecks = activeDetail ? mergeRequiredContexts(activeDetail.checks ?? [], activeDetail.requiredContexts) : [];
   const checksState =
-    (activeDetail?.checks ? deriveChecksState(activeDetail.checks) : null) ??
+    (effectiveChecks.length ? deriveChecksState(effectiveChecks) : null) ??
     summary?.checksState ??
     null;
   const checksPresentation = checksState ? pullRequestChecksStatePresentation(checksState) : null;
@@ -604,13 +606,13 @@ export function V1PullRequestDetailSurface({
                   <h4 className="font-medium text-xs">
                     {checksPresentation?.label ?? webT("threadPr.checks.heading")}
                   </h4>
-                  {activeDetail.checks ? (
+                  {activeDetail.checks || activeDetail.requiredContexts?.length ? (
                     <span className="text-2xs text-muted-foreground">
-                      {summarizePullRequestChecks(activeDetail.checks)}
+                      {summarizePullRequestChecks(effectiveChecks)}
                     </span>
                   ) : null}
                 </div>
-                <PullRequestChecksList checks={activeDetail.checks ?? []} onLoadLog={cwd && port.getPullRequestCheckLog ? (checkUrl) => port.getPullRequestCheckLog?.({ cwd, pullRequest: reference, checkUrl, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }) ?? Promise.reject(new Error("unavailable")) : undefined} />
+                <PullRequestChecksList checks={effectiveChecks} onLoadLog={cwd && port.getPullRequestCheckLog ? (checkUrl) => port.getPullRequestCheckLog?.({ cwd, pullRequest: reference, checkUrl, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }) ?? Promise.reject(new Error("unavailable")) : undefined} />
                 {cwd && capabilities?.workflowRuns === true && port.supportsPullRequestWorkflowRuns?.() && port.getPullRequestWorkflowRuns ? <WorkflowRuns key={`${actionScopeKey}:${activeDetail.headSha ?? ""}:${actionPolicy(activeDetail, prActions, port).action("cancel-workflow-run")}`} load={(runId) => port.getPullRequestWorkflowRuns?.({ cwd, pullRequest: reference, ...(runId === undefined ? {} : { runId }), ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }) ?? Promise.reject(new Error("unavailable"))} disabled={prActions.pending || !!prActions.uncertain} cancel={activeDetail.headSha && actionPolicy(activeDetail, prActions, port).action("cancel-workflow-run") ? (runId) => prActions.perform("action", { action: "cancel-workflow-run", headSha: activeDetail.headSha ?? "", runId }) : undefined} /> : null}
                 <PrAutoMergeStatus detail={activeDetail} state={prActions} port={port} />
                 <PrMergeQueue key={`queue:${confirmScopeKey}:${activeDetail.headSha ?? ""}:${activeDetail.mergeQueue?.entryState ?? ""}`} detail={activeDetail} state={prActions} port={port} onRefresh={() => setRefreshTick((value) => value + 1)} />

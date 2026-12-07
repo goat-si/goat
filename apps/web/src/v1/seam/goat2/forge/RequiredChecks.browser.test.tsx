@@ -25,3 +25,19 @@ it("marks checks the base branch requires and leaves unknown or optional checks 
   expect(badges[0]?.textContent).toBe("Required");
   expect(badges[0]?.closest("li")?.textContent).toContain("build");
 });
+
+it("shows an unreported required context as expected and pending", async () => {
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  root.render(<PullRequestChecksList checks={[{ name: "build", status: "success", description: null, url: null }]} requiredContexts={["build", "deploy"]} />);
+  await expect.element(page.getByText("deploy")).toBeVisible();
+  expect(document.body.textContent).toContain("Expected — waiting for status");
+  await page.getByRole("button", { name: "Show all (2)" }).click();
+  expect(document.querySelectorAll("[data-pr-check-required]")).toHaveLength(2);
+});
+
+it("does not count an explicitly non-required namesake as the required context", async () => {
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  root.render(<PullRequestChecksList checks={[{ name: "build", status: "success", description: null, url: null, required: false }]} requiredContexts={["build"]} />);
+  await expect.element(page.getByText("Expected — waiting for status")).toBeVisible();
+  expect(document.querySelectorAll("[data-pr-check-required]")).toHaveLength(1);
+});

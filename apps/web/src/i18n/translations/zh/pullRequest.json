@@ -19,6 +19,7 @@
   "pullRequest.copyValue": "{label}：{value}",
   "pullRequest.description": "描述",
   "pullRequest.detailLoadFailed": "无法加载拉取请求详情。",
+  "pullRequest.expectedWaiting": "预期检查 — 等待状态",
   "pullRequest.failingOne": "{count} 项失败",
   "pullRequest.failingOther": "{count} 项失败",
   "pullRequest.fastForwardMerge": "快进合并",

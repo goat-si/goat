@@ -28,6 +28,7 @@
   "behindBy": 3,
   "body": "body",
   "headSha": "abc",
+  "requiredContexts": ["CI", "deploy"],
   "reviewers": [
     {
       "login": "jun",
