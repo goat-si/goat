@@ -892,6 +892,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
             contentInsetEndAdjustment={0}
             emptyPlaceholderInset={0}
             hideEmptyPlaceholder
+            alignItemsAtEnd={variant === "bot"}
             liveFollowEnabled={liveFollowEnabled}
             isPostSendGuarded={isPostSendGuarded}
             onViewportAttach={attachTimelineViewport}
