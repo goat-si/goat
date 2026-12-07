@@ -1,6 +1,13 @@
-// Lossless Markdown <-> TipTap 3 JSON/HTML codec for Settings > Memory Live WYSIWYG editor.
-// Zero external deps; escapes raw HTML and neutralizes remote markdown images (no tracking pixels).
+// Markdown <-> TipTap 3 codec for the Settings > Memory Live WYSIWYG editor.
+// Zero external deps. Raw HTML is escaped to text, and image syntax stays literal text (nothing loads).
+// Memory pages carry host metadata the editor must keep: a leading YAML frontmatter block (shown as a
+// "frontmatter" code block) and <!-- fact:/mem:/e: --> comments directly above their bullets.
+// createMarkdownSourceMap + serializeEditorMarkdown write every block the person did not change back
+// byte for byte, so editing one line never rewrites the rest of the file.
 import type { JSONContent } from "@tiptap/core";
+
+/** Code block language that marks the file's leading YAML frontmatter inside the editor. */
+export const FRONTMATTER_LANGUAGE = "frontmatter";
 
 function escapeHtml(raw: string): string {
   return raw
@@ -11,19 +18,16 @@ function escapeHtml(raw: string): string {
 }
 
 function renderInlineMarkdownToHtml(raw: string): string {
-  // Extract inline code spans first so formatting tokens inside backticks stay literal.
-  const codePlaceholders: string[] = [];
-  let text = raw.replace(/`([^`\n]+)`/g, (_match, code: string) => {
-    const idx = codePlaceholders.length;
-    codePlaceholders.push(`<code>${escapeHtml(code)}</code>`);
-    return `\u0000CODE${idx}\u0000`;
-  });
-
-  // Neutralize markdown images so external tracking pixels never auto-load inside the editor.
-  text = text.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_match, alt: string) => {
-    const label = alt.trim();
-    return label ? `[Image: ${label}]` : "[External image]";
-  });
+  // Extract inline code spans and image syntax first so formatting tokens inside them stay literal.
+  // Images stay as their Markdown source text: the editor never loads a remote URL, and saving keeps it.
+  const placeholders: string[] = [];
+  const hold = (htmlText: string) => {
+    const idx = placeholders.length;
+    placeholders.push(htmlText);
+    return `\u0000HOLD${idx}\u0000`;
+  };
+  let text = raw.replace(/`([^`\n]+)`/g, (_match, code: string) => hold(`<code>${escapeHtml(code)}</code>`));
+  text = text.replace(/!\[[^\]\n]*\]\([^)\n]*\)/g, (image) => hold(escapeHtml(image)));
 
   text = escapeHtml(text);
 
@@ -34,8 +38,7 @@ function renderInlineMarkdownToHtml(raw: string): string {
   text = text.replace(/(^|[^\w*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
   text = text.replace(/(^|[^\w_])_([^_\n]+)_(?!_)/g, "$1<em>$2</em>");
 
-  // Restore inline code spans.
-  text = text.replace(/\u0000CODE(\d+)\u0000/g, (_match, idxStr: string) => codePlaceholders[Number(idxStr)] ?? "");
+  text = text.replace(/\u0000HOLD(\d+)\u0000/g, (_match, idxStr: string) => placeholders[Number(idxStr)] ?? "");
   return text;
 }
 
@@ -44,17 +47,42 @@ interface ListFrame {
   readonly indent: number;
 }
 
-/** Convert Markdown text into clean semantic HTML for TipTap StarterKit. */
-export function markdownToEditorHtml(markdown: string): string {
-  const normalized = markdown.replace(/\r\n?/g, "\n");
-  if (normalized.trim().length === 0) return "<p></p>";
+/** One top-level editor block and the inclusive source line range it came from. */
+interface SourceBlock {
+  readonly html: string;
+  readonly start: number;
+  readonly end: number;
+}
 
-  const lines = normalized.split("\n");
-  const html: string[] = [];
+const LIST_ITEM = /^(\s*)(?:([-*+])|(\d+)\.)\s+(.*)$/;
+
+function parseSourceBlocks(lines: readonly string[], allowFrontmatter: boolean): SourceBlock[] {
+  const blocks: SourceBlock[] = [];
   let i = 0;
+
+  if (allowFrontmatter && (lines[0] ?? "").trimEnd() === "---") {
+    let close = -1;
+    for (let index = 1; index < lines.length; index++) {
+      const trimmed = (lines[index] ?? "").trimEnd();
+      if (trimmed === "---" || trimmed === "...") {
+        close = index;
+        break;
+      }
+    }
+    if (close > 0) {
+      const body = escapeHtml(lines.slice(1, close).join("\n"));
+      blocks.push({
+        html: `<pre><code class="language-${FRONTMATTER_LANGUAGE}">${body}</code></pre>`,
+        start: 0,
+        end: close,
+      });
+      i = close + 1;
+    }
+  }
 
   while (i < lines.length) {
     const line = lines[i] ?? "";
+    const start = i;
 
     // Skip blank lines
     if (line.trim().length === 0) {
@@ -74,7 +102,7 @@ export function markdownToEditorHtml(markdown: string): string {
       }
       if (i < lines.length) i += 1; // consume closing fence
       const classAttr = lang ? ` class="language-${escapeHtml(lang)}"` : "";
-      html.push(`<pre><code${classAttr}>${escapeHtml(codeLines.join("\n"))}</code></pre>`);
+      blocks.push({ html: `<pre><code${classAttr}>${escapeHtml(codeLines.join("\n"))}</code></pre>`, start, end: i - 1 });
       continue;
     }
 
@@ -83,14 +111,14 @@ export function markdownToEditorHtml(markdown: string): string {
     if (headingMatch) {
       const level = headingMatch[1]?.length ?? 1;
       const body = headingMatch[2] ?? "";
-      html.push(`<h${level}>${renderInlineMarkdownToHtml(body)}</h${level}>`);
+      blocks.push({ html: `<h${level}>${renderInlineMarkdownToHtml(body)}</h${level}>`, start, end: i });
       i += 1;
       continue;
     }
 
     // Horizontal rule
     if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(line)) {
-      html.push("<hr>");
+      blocks.push({ html: "<hr>", start, end: i });
       i += 1;
       continue;
     }
@@ -102,21 +130,23 @@ export function markdownToEditorHtml(markdown: string): string {
         quoteLines.push((lines[i] ?? "").replace(/^\s*>\s?/, ""));
         i += 1;
       }
-      html.push(`<blockquote>${markdownToEditorHtml(quoteLines.join("\n"))}</blockquote>`);
+      const inner = parseSourceBlocks(quoteLines, false).map((block) => block.html).join("") || "<p></p>";
+      blocks.push({ html: `<blockquote>${inner}</blockquote>`, start, end: i - 1 });
       continue;
     }
 
     // Unordered / Ordered list (supports nested lists via 2-space indentation)
-    const listItemRegex = /^(\s*)(?:([-*+])|(\d+)\.)\s+(.*)$/;
-    if (listItemRegex.test(line)) {
+    if (LIST_ITEM.test(line)) {
       const stack: ListFrame[] = [];
       const out: string[] = [];
       while (i < lines.length) {
         const current = lines[i] ?? "";
-        const m = listItemRegex.exec(current);
+        const m = LIST_ITEM.exec(current);
         if (!m) break;
         const indent = m[1]?.length ?? 0;
         const kind: "ul" | "ol" = m[2] ? "ul" : "ol";
+        // A switch between bullet and number at the top level starts a new top-level block.
+        if (stack.length === 1 && indent <= (stack[0]?.indent ?? 0) && stack[0]?.kind !== kind) break;
         const content = m[4] ?? "";
 
         while (true) {
@@ -147,7 +177,7 @@ export function markdownToEditorHtml(markdown: string): string {
         const closed = stack.pop();
         if (closed) out.push(`</li></${closed.kind}>`);
       }
-      html.push(out.join(""));
+      blocks.push({ html: out.join(""), start, end: i - 1 });
       continue;
     }
 
@@ -162,17 +192,28 @@ export function markdownToEditorHtml(markdown: string): string {
         /^#{1,6}\s+/.test(next) ||
         /^\s*(?:---+|\*\*\*+|___+)\s*$/.test(next) ||
         /^\s*>\s?/.test(next) ||
-        listItemRegex.test(next)
+        LIST_ITEM.test(next)
       ) {
         break;
       }
       paraLines.push(next);
       i += 1;
     }
-    html.push(`<p>${paraLines.map(renderInlineMarkdownToHtml).join("<br>")}</p>`);
+    blocks.push({ html: `<p>${paraLines.map(renderInlineMarkdownToHtml).join("<br>")}</p>`, start, end: i - 1 });
   }
 
-  return html.join("");
+  return blocks;
+}
+
+function sourceLines(markdown: string): string[] {
+  return markdown.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n");
+}
+
+/** Convert Markdown text into clean semantic HTML for TipTap StarterKit. */
+export function markdownToEditorHtml(markdown: string): string {
+  if (markdown.trim().length === 0) return "<p></p>";
+  const html = parseSourceBlocks(sourceLines(markdown), true).map((block) => block.html).join("");
+  return html.length > 0 ? html : "<p></p>";
 }
 
 function serializeInline(nodes: ReadonlyArray<JSONContent> | undefined): string {
@@ -246,6 +287,9 @@ function serializeBlock(node: JSONContent, indent = ""): string {
     case "codeBlock": {
       const lang = typeof node.attrs?.language === "string" ? node.attrs.language.trim() : "";
       const body = (node.content ?? []).map((c) => c.text ?? "").join("");
+      if (lang === FRONTMATTER_LANGUAGE && indent === "") {
+        return body.length > 0 ? `---\n${body}\n---` : "---\n---";
+      }
       return `${indent}\`\`\`${lang}\n${body}\n${indent}\`\`\``;
     }
     case "horizontalRule":
@@ -255,11 +299,193 @@ function serializeBlock(node: JSONContent, indent = ""): string {
   }
 }
 
-/** Serialize a TipTap JSON document back into clean, canonical Markdown. */
-export function tiptapDocToMarkdown(doc: JSONContent): string {
-  const blocks = (doc.content ?? [])
+
+const COMMENT_LINE = /^\s*<!--.*-->\s*$/;
+
+function isCommentOnly(block: string): boolean {
+  return block.length > 0 && block.split("\n").every((line) => COMMENT_LINE.test(line));
+}
+
+/**
+ * Text between two serialized blocks. Host metadata comments sit directly above the bullet (or
+ * heading line) they describe, so a comment-only block joins a following list without a blank line,
+ * and a heading joins a following comment the same way.
+ */
+function blockSeparator(previous: string, next: string): string {
+  if (isCommentOnly(previous) && (LIST_ITEM.test(next.split("\n")[0] ?? "") || isCommentOnly(next))) {
+    return "\n";
+  }
+  if (/^#{1,6} [^\n]*$/.test(previous) && isCommentOnly(next)) return "\n";
+  return "\n\n";
+}
+
+/**
+ * Top-level nodes that carry content. StarterKit keeps an empty paragraph at the end of the
+ * document (TrailingNode); it is editor chrome and never part of the file.
+ */
+function contentNodes(doc: JSONContent): JSONContent[] {
+  const nodes = [...(doc.content ?? [])];
+  while (nodes.length > 0) {
+    const last = nodes.at(-1);
+    if (last?.type !== "paragraph" || (last.content ?? []).length > 0) break;
+    nodes.pop();
+  }
+  return nodes;
+}
+
+function serializeTopLevelBlocks(doc: JSONContent): string[] {
+  return contentNodes(doc)
     .map((block) => serializeBlock(block))
     .filter((block, idx, arr) => !(arr.length === 1 && idx === 0 && block === ""));
+}
+
+/** Serialize a TipTap JSON document back into clean, canonical Markdown. */
+export function tiptapDocToMarkdown(doc: JSONContent): string {
+  const blocks = serializeTopLevelBlocks(doc);
   if (blocks.length === 0) return "";
-  return `${blocks.join("\n\n")}\n`;
+  let out = blocks[0] ?? "";
+  for (let idx = 1; idx < blocks.length; idx++) {
+    out += blockSeparator(blocks[idx - 1] ?? "", blocks[idx] ?? "") + (blocks[idx] ?? "");
+  }
+  return `${out}\n`;
+}
+
+interface SourceMapBlock {
+  /** The block's exact source lines. */
+  readonly raw: string;
+  /** What the editor would write for the block as loaded. */
+  readonly canonical: string;
+}
+
+/** What the editor needs to write unchanged blocks of a file back exactly as they were. */
+export interface MarkdownSourceMap {
+  readonly original: string;
+  readonly initialJson: string;
+  /** Null when the editor's blocks could not be matched one to one with the source. */
+  readonly blocks: readonly SourceMapBlock[] | null;
+  /** gaps[i]: the exact text between block i and block i + 1. */
+  readonly gaps: readonly string[];
+  readonly lead: string;
+  readonly trail: string;
+  readonly bom: boolean;
+  readonly crlf: boolean;
+}
+
+/** Records `original` block by block next to the TipTap document the editor built from it. */
+export function createMarkdownSourceMap(original: string, initialDoc: JSONContent): MarkdownSourceMap {
+  const lines = sourceLines(original);
+  const parsed = original.trim().length === 0 ? [] : parseSourceBlocks(lines, true);
+  const nodes = contentNodes(initialDoc);
+  const base = {
+    original,
+    initialJson: JSON.stringify(nodes),
+    bom: original.startsWith("\uFEFF"),
+    crlf: original.includes("\r\n"),
+  };
+  if (parsed.length === 0 || parsed.length !== nodes.length) {
+    return { ...base, blocks: null, gaps: [], lead: "", trail: "" };
+  }
+  const joinLines = (from: number, to: number) => lines.slice(from, to + 1).join("\n");
+  const blocks = parsed.map((block, idx) => ({
+    raw: joinLines(block.start, block.end),
+    canonical: serializeBlock(nodes[idx] ?? {}),
+  }));
+  const gaps = parsed.slice(1).map((block, idx) => {
+    const previousEnd = parsed[idx]?.end ?? 0;
+    return `\n${lines.slice(previousEnd + 1, block.start).map((line) => `${line}\n`).join("")}`;
+  });
+  const first = parsed[0]?.start ?? 0;
+  const last = parsed.at(-1)?.end ?? lines.length - 1;
+  return {
+    ...base,
+    blocks,
+    gaps,
+    lead: lines.slice(0, first).map((line) => `${line}\n`).join(""),
+    trail: last < lines.length - 1 ? `\n${lines.slice(last + 1).join("\n")}` : "",
+  };
+}
+
+const MAX_ALIGN_CELLS = 250_000;
+
+/** For each entry of `next`, the index of the equal entry of `previous` it keeps (LCS), or null. */
+function alignBlocks(previous: readonly string[], next: readonly string[]): (number | null)[] {
+  const result: (number | null)[] = next.map(() => null);
+  let head = 0;
+  while (head < previous.length && head < next.length && previous[head] === next[head]) {
+    result[head] = head;
+    head += 1;
+  }
+  let tail = 0;
+  while (
+    tail < previous.length - head &&
+    tail < next.length - head &&
+    previous[previous.length - 1 - tail] === next[next.length - 1 - tail]
+  ) {
+    result[next.length - 1 - tail] = previous.length - 1 - tail;
+    tail += 1;
+  }
+  const a = previous.slice(head, previous.length - tail);
+  const b = next.slice(head, next.length - tail);
+  if (a.length === 0 || b.length === 0 || a.length * b.length > MAX_ALIGN_CELLS) return result;
+  const width = b.length + 1;
+  const table = new Uint32Array((a.length + 1) * width);
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      table[i * width + j] =
+        a[i] === b[j]
+          ? (table[(i + 1) * width + j + 1] ?? 0) + 1
+          : Math.max(table[(i + 1) * width + j] ?? 0, table[i * width + j + 1] ?? 0);
+    }
+  }
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      result[head + j] = head + i;
+      i += 1;
+      j += 1;
+    } else if ((table[(i + 1) * width + j] ?? 0) >= (table[i * width + j + 1] ?? 0)) {
+      i += 1;
+    } else {
+      j += 1;
+    }
+  }
+  return result;
+}
+
+/**
+ * Markdown for the editor's current document. Unchanged documents return the original text; blocks
+ * that still match a block of the original keep its exact source and spacing; only blocks the
+ * person changed or added are written in canonical form.
+ */
+export function serializeEditorMarkdown(doc: JSONContent, map: MarkdownSourceMap | null): string {
+  if (map === null) return tiptapDocToMarkdown(doc);
+  if (JSON.stringify(contentNodes(doc)) === map.initialJson) return map.original;
+  const blocks = map.blocks;
+  if (blocks === null) return tiptapDocToMarkdown(doc);
+  const next = serializeTopLevelBlocks(doc);
+  if (next.length === 0) return "";
+  const matches = alignBlocks(
+    blocks.map((block) => block.canonical),
+    next,
+  );
+  let out = "";
+  for (let idx = 0; idx < next.length; idx++) {
+    const match = matches[idx] ?? null;
+    const piece = match !== null ? (blocks[match]?.raw ?? next[idx] ?? "") : (next[idx] ?? "");
+    if (idx === 0) {
+      out = (match === 0 ? map.lead : "") + piece;
+      continue;
+    }
+    const previousMatch = matches[idx - 1] ?? null;
+    const separator =
+      previousMatch !== null && match === previousMatch + 1
+        ? (map.gaps[previousMatch] ?? "\n\n")
+        : blockSeparator(next[idx - 1] ?? "", next[idx] ?? "");
+    out += separator + piece;
+  }
+  const lastMatch = matches[next.length - 1] ?? null;
+  out += lastMatch !== null && lastMatch === blocks.length - 1 ? map.trail : "\n";
+  if (map.crlf) out = out.replace(/\r?\n/g, "\r\n");
+  return map.bom ? `\uFEFF${out}` : out;
 }

@@ -142,7 +142,16 @@ describe("FakeMemory (1:1 MS-H contract fidelity)", () => {
     const filtered = await memoryListFiles(client, { prefix: "projects/" });
     expect(filtered.ok).toBe(true);
     if (filtered.ok) {
-      expect(filtered.value.map((f) => f.path)).toEqual(["projects/goat2.md"]);
+      expect(filtered.value.map((f) => f.path)).toEqual([
+        "projects/38ad751d-d84f-4c55-9d1c-6f1b2a7e9c10.md",
+        "projects/goat2.md",
+      ]);
+      // Like the real host, entries carry a human title and a one-line summary.
+      expect(filtered.value[0]).toMatchObject({
+        title: "메모리 리더 개선",
+        summary: "읽기 화면은 사람 제목을 먼저 보여주고 파일 경로는 작게 둔다.",
+      });
+      expect(filtered.value[1]?.title).toBe("GOAT 2");
     }
 
     const read = await memoryReadFile(client, { path: "USER.md", includeHistory: true });

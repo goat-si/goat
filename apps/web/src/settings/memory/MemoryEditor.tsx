@@ -9,7 +9,12 @@ import { HostErrorText } from "../../i18n/HostErrorText";
 import { useWebT } from "../../i18n/index.ts";
 import { Button, FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import { SparklesIcon } from "./memoryIcons.tsx";
-import { markdownToEditorHtml, tiptapDocToMarkdown } from "./memoryMarkdownCodec.ts";
+import {
+  createMarkdownSourceMap,
+  markdownToEditorHtml,
+  serializeEditorMarkdown,
+  type MarkdownSourceMap,
+} from "./memoryMarkdownCodec.ts";
 import { evaluateFileSize, needsShrinkConfirmation } from "./memoryViewModel.ts";
 import "./memoryStyles.css";
 
@@ -73,6 +78,8 @@ export function MemoryEditor({
   onDirtyChangeRef.current = onDirtyChange;
   const onDismissShrinkRef = useRef(onDismissShrinkPrompt);
   onDismissShrinkRef.current = onDismissShrinkPrompt;
+  // The file as loaded, block by block, so unchanged blocks save byte for byte (frontmatter, fact comments).
+  const sourceMapRef = useRef<MarkdownSourceMap | null>(null);
 
   const updateDraft = (next: string, nextBase = baseContentRef.current) => {
     setDraft(next);
@@ -119,8 +126,13 @@ export function MemoryEditor({
         return false;
       },
     },
-    onUpdate: ({ editor: activeEditor }) => {
-      const nextMarkdown = tiptapDocToMarkdown(activeEditor.getJSON());
+    onCreate: ({ editor: createdEditor }) => {
+      sourceMapRef.current = createMarkdownSourceMap(initialContent, createdEditor.getJSON());
+    },
+    onUpdate: ({ editor: activeEditor, transaction }) => {
+      // TipTap emits "create" on a timer; an edit that lands first maps the document it started from.
+      sourceMapRef.current ??= createMarkdownSourceMap(baseContentRef.current, transaction.before.toJSON());
+      const nextMarkdown = serializeEditorMarkdown(activeEditor.getJSON(), sourceMapRef.current);
       updateDraft(nextMarkdown);
     },
   });
@@ -152,6 +164,7 @@ export function MemoryEditor({
     setDraft(conflict.currentContent);
     onDirtyChange?.(false);
     editor?.commands.setContent(markdownToEditorHtml(conflict.currentContent), { emitUpdate: false });
+    sourceMapRef.current = editor ? createMarkdownSourceMap(conflict.currentContent, editor.getJSON()) : null;
     setLocalShrinkPrompt(false);
     setCompareOpen(false);
     onDismissShrinkPrompt();

@@ -32,6 +32,12 @@ export interface HostMemoryFileEntry {
   readonly virtualMerged: boolean;
   readonly hasConflict: boolean;
   readonly provenance?: string;
+  /** Human label from the host (page title, thread title, bot name); absent when only the path is known. */
+  readonly title?: string;
+  /** Short context under the title (e.g. "Routine · Ops bot"). */
+  readonly subtitle?: string;
+  /** First fact of the page, clipped. */
+  readonly summary?: string;
 }
 
 export interface HostMemoryFileDocument {
@@ -222,10 +228,24 @@ export interface HostMemoryFolderRow {
 export interface HostMemoryFileRow {
   readonly kind: "file";
   readonly entry: HostMemoryFileEntry;
+  /** The host title when there is one, else the file name. */
   readonly displayName: string;
+  /** The file name (and subtitle) under a titled row; null when the row already shows the file name. */
+  readonly secondaryLabel: string | null;
 }
 
 export type HostMemoryRow = HostMemoryFolderRow | HostMemoryFileRow;
+
+function fileRow(entry: HostMemoryFileEntry, fileName: string): HostMemoryFileRow {
+  const title = entry.title?.trim() ?? "";
+  const subtitle = entry.subtitle?.trim() ?? "";
+  if (title.length === 0) return { kind: "file", entry, displayName: fileName, secondaryLabel: null };
+  const secondary =
+    subtitle.length > 0 && subtitle !== title && !fileName.includes(subtitle)
+      ? `${fileName} · ${subtitle}`
+      : fileName;
+  return { kind: "file", entry, displayName: title, secondaryLabel: secondary };
+}
 
 export function groupHostMemoryEntries(
   entries: ReadonlyArray<HostMemoryFileEntry>,
@@ -238,14 +258,12 @@ export function groupHostMemoryEntries(
       .filter(
         (entry) =>
           entry.path.toLowerCase().includes(normalizedQuery) ||
+          (entry.title?.toLowerCase().includes(normalizedQuery) ?? false) ||
+          (entry.summary?.toLowerCase().includes(normalizedQuery) ?? false) ||
           (entry.provenance?.toLowerCase().includes(normalizedQuery) ?? false),
       )
       .sort((a, b) => a.path.localeCompare(b.path))
-      .map((entry) => ({
-        kind: "file" as const,
-        entry,
-        displayName: entry.path,
-      }));
+      .map((entry) => fileRow(entry, entry.path));
   }
 
   if (activeFolder !== null) {
@@ -253,11 +271,7 @@ export function groupHostMemoryEntries(
     return entries
       .filter((entry) => entry.path.startsWith(prefix))
       .sort((a, b) => a.path.localeCompare(b.path))
-      .map((entry) => ({
-        kind: "file" as const,
-        entry,
-        displayName: entry.path.slice(prefix.length),
-      }));
+      .map((entry) => fileRow(entry, entry.path.slice(prefix.length)));
   }
 
   const folderMap = new Map<string, { fileCount: number; hasConflict: boolean }>();
@@ -275,11 +289,7 @@ export function groupHostMemoryEntries(
         folderMap.set(folder, { fileCount: 1, hasConflict: entry.hasConflict });
       }
     } else {
-      rootFiles.push({
-        kind: "file",
-        entry,
-        displayName: entry.path,
-      });
+      rootFiles.push(fileRow(entry, entry.path));
     }
   }
 

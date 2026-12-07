@@ -172,7 +172,7 @@ for (const scheme of ["light", "dark"] as const) test(`${scheme}: the Memory bro
   expect((await box(list)).width).toBeGreaterThan((await box(browser)).width - 4);
   await expect(browser.locator("[data-settings-ld-detail]")).toBeHidden();
   await page.screenshot({ path: test.info().outputPath(`memory-768-list-${scheme}.png`) });
-  await list.getByRole("button", { name: /^MEMORY\.md/ }).click();
+  await list.locator('[data-memory-file-item="MEMORY.md"]').click();
   await expect(list).toBeHidden();
   const back = page.getByRole("button", { name: "Back to Memory files" });
   await expect(back).toBeFocused();
@@ -181,8 +181,8 @@ for (const scheme of ["light", "dark"] as const) test(`${scheme}: the Memory bro
   expect(await view.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
   await page.screenshot({ path: test.info().outputPath(`memory-768-file-${scheme}.png`) });
   await back.click();
-  await expect(list.getByRole("button", { name: /^MEMORY\.md/ })).toHaveAttribute("aria-current", "true");
-  await expect(list.getByRole("button", { name: /^MEMORY\.md/ })).toBeFocused();
+  await expect(list.locator('[data-memory-file-item="MEMORY.md"]')).toHaveAttribute("aria-current", "true");
+  await expect(list.locator('[data-memory-file-item="MEMORY.md"]')).toBeFocused();
 });
 
 test("Memory at 768 px: an edit in progress survives Back and picking the same file again", async ({ page }) => {
@@ -193,7 +193,7 @@ test("Memory at 768 px: an edit in progress survives Back and picking the same f
   await page.getByText("Memory & Storage", { exact: true }).first().click();
   const browser = page.locator("[data-memory-browser]");
   const list = browser.locator("[data-settings-ld-list]");
-  await list.getByRole("button", { name: /^MEMORY\.md/ }).click();
+  await list.locator('[data-memory-file-item="MEMORY.md"]').click();
   await browser.getByRole("button", { name: "Edit", exact: true }).click();
   const editor = browser.locator('[contenteditable="true"]').first();
   await expect(editor).toBeVisible();
@@ -201,7 +201,7 @@ test("Memory at 768 px: an edit in progress survives Back and picking the same f
   await page.keyboard.press("ControlOrMeta+End");
   await page.keyboard.type(" Draft line kept.");
   await page.getByRole("button", { name: "Back to Memory files" }).click();
-  await list.getByRole("button", { name: /^MEMORY\.md/ }).click();
+  await list.locator('[data-memory-file-item="MEMORY.md"]').click();
   await expect(browser.locator('[contenteditable="true"]').first()).toContainText("Draft line kept.");
 });
 

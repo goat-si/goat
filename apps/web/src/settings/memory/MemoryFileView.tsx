@@ -2,7 +2,8 @@ import { HostErrorText } from "../../i18n/HostErrorText";
 import { useState, type CSSProperties } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { MemoryFileDocument } from "../../host/memory.ts";
+import type { Element } from "hast";
+import type { MemoryFileDocument, MemoryFileEntry } from "../../host/memory.ts";
 import { useWebT, webT } from "../../i18n/index.ts";
 import { Button, FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import {
@@ -22,10 +23,18 @@ import {
   summarizeHistoryEntry,
   type MarkdownHistoryLine,
 } from "./memoryViewModel.ts";
+import {
+  FACT_META_PROPERTIES,
+  dropLeadingTitleHeading,
+  prepareMemoryReadView,
+  remarkMemoryMetadata,
+} from "./memoryReaderModel.ts";
 import "./memoryStyles.css";
 
 export interface MemoryFileViewProps {
   readonly file: MemoryFileDocument | null;
+  /** The tree entry for `file` (host title/subtitle); the header falls back to frontmatter, then path. */
+  readonly entry?: MemoryFileEntry | undefined;
   readonly loading: boolean;
   readonly loadingHistory: boolean;
   readonly error: string | null;
@@ -42,7 +51,65 @@ export interface MemoryFileViewProps {
   readonly onSelectFile?: ((path: string) => void) | undefined;
 }
 
-const REMARK_PLUGINS = [remarkGfm];
+const REMARK_PLUGINS = [remarkGfm, remarkMemoryMetadata];
+
+const FACT_BADGE_STYLE: CSSProperties = {
+  ...text(11, FAINT),
+  display: "inline-flex",
+  alignItems: "center",
+  height: 18,
+  paddingInline: 6,
+  marginLeft: 6,
+  borderRadius: 999,
+  border: "1px solid var(--goat2-border, #ECECEC)",
+  backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+  fontVariantNumeric: "tabular-nums",
+  whiteSpace: "nowrap",
+  verticalAlign: "1px",
+  maxWidth: "22ch",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+};
+
+function factProperty(node: Element | undefined, name: string): string | null {
+  const value = node?.properties[name];
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function MemoryFactBadges({ node }: { readonly node: Element | undefined }) {
+  const webT = useWebT();
+  const observed = factProperty(node, FACT_META_PROPERTIES.observed);
+  const source = factProperty(node, FACT_META_PROPERTIES.source);
+  const superseded = factProperty(node, FACT_META_PROPERTIES.superseded);
+  if (observed === null && source === null && superseded === null) return null;
+  return (
+    <span data-memory-fact-badges="" style={{ display: "inline" }}>
+      {observed !== null ? (
+        <span
+          data-memory-fact-observed={observed}
+          aria-label={webT("settings.memory.file.factObserved", { date: observed })}
+          style={FACT_BADGE_STYLE}
+        >
+          {observed}
+        </span>
+      ) : null}
+      {superseded !== null ? (
+        <span data-memory-fact-superseded={superseded} style={FACT_BADGE_STYLE}>
+          {webT("settings.memory.file.factSuperseded", { date: superseded })}
+        </span>
+      ) : null}
+      {source !== null ? (
+        <span
+          data-memory-fact-source={source}
+          aria-label={webT("settings.memory.file.factSource", { source })}
+          style={FACT_BADGE_STYLE}
+        >
+          {source}
+        </span>
+      ) : null}
+    </span>
+  );
+}
 
 const MARKDOWN_COMPONENTS: Components = {
   h1: ({ children }) => (
@@ -80,8 +147,11 @@ const MARKDOWN_COMPONENTS: Components = {
       {children}
     </ol>
   ),
-  li: ({ children }) => (
-    <li style={{ ...text(13, INK), lineHeight: 1.55, maxWidth: "65ch", overflowWrap: "anywhere" }}>{children}</li>
+  li: ({ children, node }) => (
+    <li style={{ ...text(13, INK), lineHeight: 1.55, maxWidth: "65ch", overflowWrap: "anywhere" }}>
+      {children}
+      <MemoryFactBadges node={node} />
+    </li>
   ),
   blockquote: ({ children }) => (
     <blockquote
@@ -319,6 +389,7 @@ function SectionLineList({
 
 export function MemoryFileView({
   file,
+  entry,
   loading,
   loadingHistory,
   error,
@@ -376,6 +447,10 @@ export function MemoryFileView({
 
   const markdownCurrentLines = extractMarkdownCurrentLines(file.content);
   const markdownHistoryLines = extractMarkdownHistoryLines(file.content);
+  const readView = prepareMemoryReadView(file.content);
+  const entryTitle = entry?.path === file.path ? (entry.title?.trim() ?? "") : "";
+  const displayTitle = entryTitle.length > 0 ? entryTitle : readView.title;
+  const readBody = dropLeadingTitleHeading(readView.body, displayTitle);
   const savedHistoryEntries = file.history ?? [];
   const updatedLabel = formatRelativeMemoryTime(file.updatedAt, nowMs);
   const showRemoveConfirm = Boolean(onRemoveFile) && confirmRemovePath === file.path;
@@ -383,7 +458,7 @@ export function MemoryFileView({
 
   return (
     <article
-      aria-label={file.path}
+      aria-label={displayTitle ?? file.path}
       data-memory-file-view=""
       style={{
         display: "flex",
@@ -404,15 +479,37 @@ export function MemoryFileView({
         }}
       >
         <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
-          <code
-            style={{
-              ...text(14, INK, 600),
-              fontFamily: "var(--font-mono, ui-monospace, monospace)",
-              overflowWrap: "anywhere",
-            }}
-          >
-            {file.path}
-          </code>
+          {displayTitle !== null ? (
+            <>
+              <h2
+                data-memory-file-title=""
+                style={{ ...text(15, INK, 600), lineHeight: 1.3, margin: 0, overflowWrap: "anywhere", textWrap: "balance" }}
+              >
+                {displayTitle}
+              </h2>
+              <code
+                data-memory-file-path=""
+                style={{
+                  ...text(12, FAINT),
+                  fontFamily: "var(--font-mono, ui-monospace, monospace)",
+                  overflowWrap: "anywhere",
+                }}
+              >
+                {file.path}
+              </code>
+            </>
+          ) : (
+            <code
+              data-memory-file-path=""
+              style={{
+                ...text(14, INK, 600),
+                fontFamily: "var(--font-mono, ui-monospace, monospace)",
+                overflowWrap: "anywhere",
+              }}
+            >
+              {file.path}
+            </code>
+          )}
           <span style={{ ...text(12, FAINT), fontVariantNumeric: "tabular-nums" }}>
             {webT("settings.memory.file.updated", { time: updatedLabel })} ·{" "}
             {formatMemoryBytes(file.bytes)} ·{" "}
@@ -629,7 +726,7 @@ export function MemoryFileView({
 
       <div data-memory-markdown-body="" style={{ minWidth: 0 }}>
         <Markdown remarkPlugins={REMARK_PLUGINS} components={MARKDOWN_COMPONENTS}>
-          {file.content}
+          {readBody}
         </Markdown>
       </div>
 
