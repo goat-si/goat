@@ -303,6 +303,21 @@ pub fn move_aside(input: &RemovalInput) -> Result<PathBuf, String> {
     Ok(target)
 }
 
+/// A moved folder that is not the one GOAT meant to remove: renamed to a name without the move
+/// stamp (`kept-not-goat-<id>`), which the cleanup run's trash expiry never removes. If the
+/// rename fails it stays where it is (and the warning says so).
+fn keep_out_of_expiry(moved: &Path) -> PathBuf {
+    let id = &uuid::Uuid::new_v4().simple().to_string()[..8];
+    let target = moved.with_file_name(format!("kept-not-goat-{id}"));
+    match std::fs::rename(moved, &target) {
+        Ok(()) => target,
+        Err(error) => {
+            tracing::warn!(path = %moved.display(), %error, "could not set a replaced worktree aside from trash expiry");
+            moved.to_path_buf()
+        }
+    }
+}
+
 /// The working tree of `moved` hashed the way the snapshot was (`git add -A` from the snapshot
 /// tree into a private index, so ignored files are left out as in the snapshot).
 async fn tree_of(
@@ -595,13 +610,15 @@ pub(crate) async fn remove_within(
         };
         if let Some(check) = input.moved_check.clone() {
             let probe = moved.clone();
-            let same = tokio::task::spawn_blocking(move || (check.0)(&probe))
-                .await
-                .unwrap_or(false);
-            if !same {
+            let kept = tokio::task::spawn_blocking(move || {
+                (!(check.0)(&probe)).then(|| keep_out_of_expiry(&probe))
+            })
+            .await
+            .unwrap_or_else(|_| Some(moved.clone()));
+            if let Some(kept) = kept {
                 return RemovalOutcome::Retained {
                     snapshot_ref: prepared.snapshot_ref.clone(),
-                    recoverable_path: moved,
+                    recoverable_path: kept,
                     why: RetainedWhy::Changed,
                     reason: "the folder was replaced before it moved, so it was kept".into(),
                 };

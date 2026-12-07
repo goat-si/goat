@@ -4866,14 +4866,20 @@ mod removal_tests {
         };
         assert_eq!(*why, RetainedWhy::Changed);
         assert!(recoverable_path.join("README.md").is_file(), "kept whole");
-        assert_eq!(
-            seen.lock().unwrap().as_deref(),
-            Some(recoverable_path.as_path())
-        );
+        let probed = seen.lock().unwrap().clone().unwrap();
+        assert!(probed.starts_with(&input.trash_root) && probed != *recoverable_path);
         assert!(
             recoverable_path.starts_with(&input.trash_root),
             "kept under the trash folder"
         );
+        // Without the move stamp in its name, so the trash expiry never deletes it.
+        let name = recoverable_path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(name.starts_with("kept-not-goat-"), "{name}");
+        assert!(!name.contains("Z-"), "{name}");
     }
 
     fn complete() -> OpenHandles {
