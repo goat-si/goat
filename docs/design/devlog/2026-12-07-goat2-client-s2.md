@@ -52,8 +52,10 @@ Terra (gpt-6.1-terra xhigh) P/A round 1 at `6a58c05b5aa`: CHANGES. Dispositions:
    seeded traces, mostly ids that are in no queue). No tracker-vs-fold assertion is committed; the web queue stays local;
    the divergences are listed below and the main one is pinned by tests.
 2. P1 caught-up fold replay differs (web replaces queue/starting after replay, phone seeds the whole tracker at the
-   fold seq): accepted, nothing unified there; the phone's seeding moved unchanged and is covered by the digest (35% of
-   the seeded traces start mid-log, half of them with no checkpoint line).
+   fold seq): accepted, nothing unified there; the phone's seeding moved unchanged. The committed digest seeds a
+   mid-log fold before the first line (it does not run `resolveCaughtUpFoldSeq` or the phone's projection); the
+   seq-boundary path (`deriveGoat2PendingQueueIds`: `resolveCaughtUpFoldSeq`, then seeding when the first later line
+   arrives) is covered by the scratch base-vs-new run below.
 3. P2 StoragePort error contract: accepted. Lazy lookup per call; missing key, throwing lookup, throwing `getItem`,
    invalid JSON, valid `null`/object, cyclic and BigInt values, throwing `setItem` all covered (package tests and a
    scratch base-vs-new run comparing results, call order and stored data).
@@ -76,6 +78,14 @@ From Terra's per-event matrix and the scratch run; "phone" is the tracker and Fo
 | `input.delivered refused` / `unknown` | phone clears the pending steer whatever `as` says; web and fold.rs only for a steer. |
 | `input.changed cancelled` | phone also leaves the active run; web keeps it there. |
 
+Terra C round 1 at `c8c725559c`: APPROVE, no P0/P1. Terra reproduced both digests from the base source with the same
+harness. Fixed forward:
+
+1. P2 the digest does not cover the caught-up seq seeding or an independent full replay: A2 above now says what it
+   covers. The trace generator builds checkpoints and picks later events with the moved Fold reducer, which is the base
+   reducer verbatim (fold digest 3ef264de equal on base and new), so it cannot hide a reducer change.
+2. P3 blank line at end of two new files: removed.
+
 ## Decisions
 
 - Web `deriveThread` does not move onto the shared tracker in this slice (Terra P1 + scratch evidence): converging the
@@ -89,11 +99,40 @@ From Terra's per-event matrix and the scratch run; "phone" is the tracker and Fo
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_r3_l2_goat2_client_s2` | R3-L2 | this slice | base `6a58c05b5aa` (2026-12-07) |
+| `goat2_r3_l2_goat2_client_s2` | R3-L2 | this slice | base `6a58c05b5aa`; `c8c725559c` (Terra C APPROVE), then the C-fix commit (2026-12-07) |
 
 ## Verification Proofs
 
-VERIFY_PLACEHOLDER
+Observed on this branch over base `6a58c05b5aa` (2026-12-07, one lane Mac, not the owner's daily machine).
+
+- Scratch differential checks (not committed; base files copied from `6a58c05b5aa` next to the new ones):
+  - Phone queue, 20,000 seeded traces of 50 lines (35% start mid-log, half of them with no checkpoint line):
+    `deriveGoat2PendingQueueIds` (incl. `resolveCaughtUpFoldSeq` and the caught-up seeding), the tracker's sets and
+    order, every draft and the pending ids after every line, the evicted-line Fold after every line, and
+    `resolveCaughtUpFoldSeq`: 812,368 checks, 0 mismatches.
+  - Phone child helpers and row builders (`parseChildCompletionWakeHeader`, `firstLine`, statuses,
+    `buildChildSubagentTurnItem` local and remote, `buildChildWakeNotificationItem`) over random strings and cards:
+    300,000 checks, 0 mismatches.
+  - Web child rows (helpers, `buildChildStartedSubagentItem`, `applyChildStarted/ReportedSubagentItem`, coalesced wake
+    sequences): 366,354 checks, 0 mismatches.
+  - Web `localStorageOutbox` with a fake global `localStorage` in 15 scenarios (missing, array, null, object, number,
+    bad JSON, empty string, throwing getItem / getter / setItem, missing global, cyclic, BigInt, normal save): result,
+    thrown or not, call order and stored data equal: 0 mismatches.
+  - Frozen digests from the base phone code over 2,000 seeds: tracker `710fa3b4`, fold `3ef264de` (also reproduced
+    independently by Terra); the committed `queue.test.ts` reaches the same values through the shared modules.
+- `pnpm -r --workspace-concurrency 4 typecheck`: exit 0 (web incl. `tsconfig.v1.json`, mobile, client-runtime).
+- `pnpm check:ratchets`: exit 0.
+- `pnpm --filter @goat2/client test`: 5 files, 33 tests passed; `tsc -p tsconfig.json` clean.
+- `apps/web` `vitest run --project unit`: 772 files, 5,271 passed, 1 skipped (incl. the new outbox StoragePort test).
+- `packages/v1/client-runtime` `pnpm test`: 449 files, 5,079 passed.
+- `pnpm --filter @goat/mobile test --maxWorkers=6`: 800 files, 7,788 passed, 1 skipped.
+- `expo export --platform ios` (scratch output): iOS bundled 6,141 modules; the Hermes bundle carries the shared
+  delegated-task text.
+- `node scripts/check-discipline.ts HEAD^1 HEAD`: 0 findings; `git diff --check` clean after the C fix.
+
+NOT RUN: Android Metro export; real phone or simulator session; live host / Dev app; Playwright and browser suites;
+Rust suites (no Rust changed). The full suites ran on `c8c725559c`; the C-fix commit changes only end-of-file
+blank lines and this devlog.
 
 ## Open Gaps
 

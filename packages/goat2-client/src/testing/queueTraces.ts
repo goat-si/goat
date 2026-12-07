@@ -281,4 +281,3 @@ export function foldReplayDigest(apply: (fold: Fold, line: LogLine) => Fold, emp
 
 /** 1..n */
 export const seedRange = (n: number): number[] => Array.from({ length: n }, (_, i) => i + 1);
-

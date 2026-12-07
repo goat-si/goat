@@ -89,4 +89,3 @@ export function delegatedTaskSummary(title: string, outcome: ChildNotificationOu
   if (outcome === "cancelled") return 'Delegated task "' + title + '" stopped';
   return 'Delegated task "' + title + '" finished';
 }
-
