@@ -41,6 +41,30 @@ impl LanParts {
         (key.to_owned(), value)
     }
 
+    /// At the start of a host run, before any Pen starts: with the setting undecided, a machine whose Pen node does not
+    /// exist yet (pen_initialized false: no channel record in its folder) is a fresh install with nothing to migrate, so
+    /// the setting is stored off now and its first Pen never listens before the person turns it on. An existing node
+    /// stays undecided and starts as before until Pen's advice decides (rule 5): a relayless fleet or a phone paired
+    /// directly keeps working through the migration (slice 2b review r2). Stored, so a later restart of a fresh install
+    /// never looks like a migration. True when it stored off.
+    pub fn settle_fresh_install(&self, pen_initialized: bool) -> bool {
+        if pen_initialized || self.settings.get().lan_connections.is_some() {
+            return false;
+        }
+        let stored = self.settings.update(|s| {
+            if s.lan_connections.is_none() {
+                s.lan_connections = Some(false);
+            }
+        });
+        match stored {
+            Ok(_) => true,
+            Err(err) => {
+                tracing::warn!(%err, "could not store connections on this network off for a fresh install");
+                false
+            }
+        }
+    }
+
     /// One snapshot: Pen's listener state, and while the setting is undecided its advice, stored once (rule 5). A Pen
     /// without the fields (older than v1.12) changes nothing.
     pub fn observe(&self, snapshot: &Snapshot) {
@@ -142,6 +166,46 @@ mod tests {
         }
     }
 
+    // Slice 2b review r2: a fresh install (no Pen node yet at host start) is settled off before its first Pen starts;
+    // an existing node stays undecided for the migration; a decided setting is never touched; the stored off holds
+    // across a restart that finds the node initialized.
+    #[test]
+    fn a_fresh_install_is_settled_off_and_an_existing_node_migrates() {
+        let (_dir, fresh) = parts(false);
+        assert!(fresh.settle_fresh_install(false));
+        assert_eq!(fresh.settings.get().lan_connections, Some(false));
+        assert_eq!(
+            fresh.spawn_env(PenChannel::Release),
+            ("GOAT2_PEN_DIRECT".into(), "off".into()),
+            "its first Pen never listens"
+        );
+        assert!(
+            !fresh.settle_fresh_install(true),
+            "a later run with the node initialized changes nothing"
+        );
+        assert_eq!(fresh.settings.get().lan_connections, Some(false));
+
+        let (_dir, existing) = parts(false);
+        assert!(!existing.settle_fresh_install(true));
+        assert_eq!(
+            existing.settings.get().lan_connections,
+            None,
+            "left to Pen's advice"
+        );
+
+        let (_dir, chosen) = parts(false);
+        chosen
+            .settings
+            .update(|s| s.lan_connections = Some(true))
+            .unwrap();
+        assert!(!chosen.settle_fresh_install(false));
+        assert_eq!(
+            chosen.settings.get().lan_connections,
+            Some(true),
+            "never over a person's choice"
+        );
+    }
+
     #[test]
     fn pens_advice_is_stored_once_and_never_over_a_persons_choice() {
         let (_dir, lan) = parts(false);
@@ -153,7 +217,8 @@ mod tests {
         );
         assert_eq!(
             lan.spawn_env(PenChannel::Release),
-            ("GOAT2_PEN_DIRECT".into(), "off".into())
+            ("GOAT2_PEN_DIRECT".into(), "lan".into()),
+            "an existing node migrating listens as before until the advice decides"
         );
         lan.observe(&snapshot(Some(":47021"), Some("lan")));
         assert_eq!(lan.settings.get().lan_connections, Some(true));

@@ -157,10 +157,11 @@ off), so a Pen started outside the host never changes before the person can turn
   phone router) answers `lanConnections`; `host_status.lanConnections` adds `setting` and `leased`, and host_status
   wakes on every switch change (lease, Pen's report, advice, an expired lease).
 - `tailnet_peers_list` peers carry `os` (`macos` / `linux` / `windows` / `other`, from Tailscale's "OS").
-- Review r1 of 2b: while the setting is undecided (a fresh install, or the first start after the update) the host starts
-  Pen `off` unless it inherited an explicit value, so nothing listens before the person or the advice asks; a relayless
-  fleet that the advice keeps on is without direct connections for at most the advice window (3 minutes), then the
-  host opens the listener with `direct.set`. mDNS runs only with the listener from startup on (a node started off is
+- Reviews r1 and r2 of 2b: a fresh install (no Pen node in its folder when the host starts) has nothing to migrate, so
+  the host stores the setting off before its first Pen starts and it never listens before the person turns it on; the
+  stored value keeps a later restart from looking like a migration. An existing node stays undecided and starts as
+  before (an inherited value, else `lan`) until Pen's advice decides, so a relayless fleet or a phone paired directly
+  keeps working through the migration. mDNS runs only with the listener from startup on (a node started off is
   never sent `direct.set`, since nothing differs). host_status compares the LAN status with the rest, so a lease or
   listener change alone sends. The dialog sends lease calls one at a time, so an end never overtakes a pending take.
   Pen's relay window counts from when a relay stopped being usable. The code-join gate keeps its list while it rescans.
