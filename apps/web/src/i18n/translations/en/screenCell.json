@@ -1,0 +1,11 @@
+{
+  "screenCell.closePreviewAria": "Close preview",
+  "screenCell.dialogAria": "Screen {current} of {total}",
+  "screenCell.loadingAria": "Loading screenshot",
+  "screenCell.nextAria": "Next screenshot",
+  "screenCell.openPreviewAria": "Open screen {index} preview",
+  "screenCell.previousAria": "Previous screenshot",
+  "screenCell.retry": "Retry",
+  "screenCell.screenLabel": "Screen {index}",
+  "screenCell.unavailable": "Screenshot unavailable"
+}

@@ -1103,6 +1103,7 @@ async fn unified_skills_and_zero_prompt_desktop_apps_over_ws() {
             ("agents-skill", "agents", "agents-skill"),
             ("goat-discipline", "builtin", "goat-discipline"),
             ("goat-docs", "builtin", "goat-docs"),
+            ("phone-use", "builtin", "phone-use"),
         ]
     );
 

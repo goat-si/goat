@@ -1,0 +1,20 @@
+{
+  "status.action.retry": "Erneut versuchen",
+  "status.action.switchModel": "Modell wechseln",
+  "status.fenced.detail": "Dieser Thread hat das Schreiben eingestellt. Starte GOAT neu, um fortzufahren.",
+  "status.fenced.label": "Thread gestoppt",
+  "status.hostDisconnected.detail": "Die Verbindung zum GOAT-Host wurde unterbrochen. Verbindung wird automatisch wiederhergestellt. Nicht gesendete Nachrichten warten hier sicher.",
+  "status.hostDisconnected.label": "Host getrennt",
+  "status.offline.detail": "Keine Verbindung zum GOAT-Host. Nachrichten, die du sendest, warten hier, bis die Verbindung steht.",
+  "status.offline.label": "Offline",
+  "status.pressureHold.label": "Ausführung wartet auf {machine}",
+  "status.pressureHold.thisMachine": "diesem Gerät",
+  "status.rateLimit.fallbackDetail": "Der Modellanbieter hat ein Raten- oder Nutzungslimit gemeldet.",
+  "status.rateLimit.label": "Ratenlimit",
+  "status.reconnecting.detail": "Verbindung zum GOAT-Host wird wiederhergestellt…",
+  "status.reconnecting.label": "Verbindung wird wiederhergestellt",
+  "status.usageLimit.defaultProvider": "Anbieter-Nutzung",
+  "status.usageLimit.detail": "{label} ist aufgebraucht. Wechsle das Modell oder warte auf das Zurücksetzen.",
+  "status.usageLimit.detailWithReset": "{label} ist aufgebraucht. Wird {resetTime} zurückgesetzt. Wechsle das Modell oder warte auf das Zurücksetzen.",
+  "status.usageLimit.label": "Nutzungslimit erreicht"
+}

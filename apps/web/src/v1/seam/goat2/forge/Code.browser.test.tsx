@@ -1,4 +1,5 @@
 import { createRoot } from "react-dom/client";
+import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { updateClientSettings } from "../../hooks/useSettings.ts";
@@ -10,6 +11,7 @@ import type { ConnectionState, Transport } from "../../../../host/transport.ts";
 import { createHostForgePort, installForgePort } from "./forgePort.ts";
 import { createTestForgePort, PR_DETAIL } from "./forgeUi.fixtures.ts";
 import { V1PullRequestDetailSurface } from "./V1PullRequestDetailSurface.tsx";
+import { toastManager } from "../../../components/ui/toast";
 
 const revision = { baseSha: "base123", headSha: "head123" };
 const patch = (path: string, line: string) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+${line}\n`;
@@ -31,6 +33,97 @@ function mount(port: ReturnType<typeof createTestForgePort>) {
   root.render(<V1Boundary><V1PullRequestDetailSurface threadId="t1" cwd="/repo" reference={{ host: "github.com", repository: "goat-si/goat", number: 7712 }} detailTab="code" visible onChangeDetailTab={() => {}} onBackToList={() => {}} /></V1Boundary>);
   cleanup = () => { root.unmount(); el.remove(); };
 }
+function mountWithTabs(port: ReturnType<typeof createTestForgePort>) {
+  installForgePort(port);
+  const el = document.createElement("div"); el.style.cssText = "width:1000px;height:800px;display:flex"; document.body.append(el);
+  const root = createRoot(el);
+  function Surface() {
+    const [tab, setTab] = useState<"summary" | "timeline" | "code">("code");
+    return <V1Boundary><V1PullRequestDetailSurface threadId="t1" cwd="/repo" reference={{ host: "github.com", repository: "goat-si/goat", number: 7712 }} detailTab={tab} visible onChangeDetailTab={(value) => { if (value === "summary" || value === "timeline" || value === "code") setTab(value); }} onBackToList={() => {}} /></V1Boundary>;
+  }
+  root.render(<Surface />); cleanup = () => { root.unmount(); el.remove(); };
+}
+it("keeps a viewed write locked when leaving and returning to Code", async () => {
+  const permissions = { capabilities: { diff: true, comment: false, actions: [], mergeMethods: [], search: false, viewedFiles: "host" as const, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: [], comment: false, resolve: false, verdicts: [], requestReviewers: false }, accountId: "42" };
+  let finish: () => void = () => {};
+  const setPrFileViewed = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+  mountWithTabs({ ...createTestForgePort({ enabled: true }), supportsPrMethod: () => true, getPrCapabilities: async () => permissions, supportsPullRequestDiff: () => true, getPullRequestDiff: async () => ({ patch: patch("src/a.ts", "first"), truncated: false, nextCursor: null, revision }), getPullRequestViewedFiles: async () => ({ files: [{ path: "src/a.ts", state: "unviewed" as const }], truncated: false }), setPrFileViewed } as ReturnType<typeof createTestForgePort>);
+  await page.getByRole("checkbox", { name: "Viewed src/a.ts" }).click();
+  await page.getByRole("tab", { name: "Summary" }).click();
+  await page.getByRole("tab", { name: "Code" }).click();
+  await expect.element(page.getByRole("checkbox", { name: "Viewed src/a.ts" })).toBeDisabled();
+  expect(setPrFileViewed).toHaveBeenCalledTimes(1); finish();
+});
+it("keeps unknown writes locked until a later viewed read succeeds", async () => {
+  const permissions = { capabilities: { diff: true, comment: false, actions: [], mergeMethods: [], search: false, viewedFiles: "host" as const, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: [], comment: false, resolve: false, verdicts: [], requestReviewers: false }, accountId: "42" };
+  let rejectWrite: (error: Error) => void = () => {}, finishRead: (value: { files: { path: string; state: "unviewed" }[]; truncated: boolean }) => void = () => {};
+  let readCount = 0;
+  const getPullRequestViewedFiles = vi.fn(() => { readCount++; return readCount < 3 ? Promise.resolve({ files: [{ path: "src/a.ts", state: "unviewed" as const }], truncated: false }) : new Promise<{ files: { path: string; state: "unviewed" }[]; truncated: boolean }>((resolve) => { finishRead = resolve; }); });
+  const setPrFileViewed = vi.fn(() => new Promise<void>((_resolve, reject) => { rejectWrite = reject; }));
+  mountWithTabs({ ...createTestForgePort({ enabled: true }), supportsPrMethod: () => true, getPrCapabilities: async () => permissions, supportsPullRequestDiff: () => true, getPullRequestDiff: async () => ({ patch: patch("src/a.ts", "first"), truncated: false, nextCursor: null, revision }), getPullRequestViewedFiles, setPrFileViewed } as ReturnType<typeof createTestForgePort>);
+  await page.getByRole("checkbox", { name: "Viewed src/a.ts" }).click();
+  await page.getByRole("button", { name: "Refresh pull request" }).click();
+  await expect.poll(() => readCount).toBeGreaterThanOrEqual(2);
+  rejectWrite(Object.assign(new Error("lost reply"), { code: "unknown_outcome" }));
+  await expect.poll(() => readCount).toBeGreaterThanOrEqual(3);
+  await expect.element(page.getByRole("checkbox", { name: "Viewed src/a.ts" })).toBeDisabled();
+  finishRead({ files: [{ path: "src/a.ts", state: "unviewed" }], truncated: false });
+  await expect.element(page.getByRole("checkbox", { name: "Viewed src/a.ts" })).toBeEnabled();
+});
+it("shows viewed and changed-since-viewed files with their count", async () => {
+  const permissions = { capabilities: { diff: true, comment: false, actions: [], mergeMethods: [], search: false, viewedFiles: "host" as const, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: [], comment: false, resolve: false, verdicts: [], requestReviewers: false } };
+  const getPullRequestViewedFiles = vi.fn(async () => ({ files: [{ path: "src/a.ts", state: "viewed" as const }, { path: "src/b.ts", state: "dismissed" as const }], truncated: false }));
+  mount({ ...createTestForgePort({ enabled: true }), supportsPrMethod: () => true, getPrCapabilities: async () => permissions, supportsPullRequestDiff: () => true, getPullRequestDiff: async () => ({ patch: patch("src/a.ts", "first") + patch("src/b.ts", "second"), truncated: false, nextCursor: null, revision }), getPullRequestViewedFiles } as ReturnType<typeof createTestForgePort>);
+  await expect.element(page.getByText(/1 \/ 2 viewed/)).toBeVisible();
+  await expect.element(page.getByText("Changed since viewed")).toBeVisible();
+  await expect.element(page.getByRole("checkbox", { name: "Viewed src/a.ts" })).toBeChecked();
+  await expect.element(page.getByRole("checkbox", { name: "Viewed src/b.ts" })).not.toBeChecked();
+  await expect.element(page.getByText("second")).toBeVisible();
+  const shown = [...document.querySelectorAll("diffs-container")].map((node) => node.shadowRoot?.textContent ?? "").join(" ");
+  expect(shown).not.toContain("first");
+  expect(getPullRequestViewedFiles).toHaveBeenCalled();
+});
+it("does not read viewed files when the provider does not offer host state", async () => {
+  const getPullRequestViewedFiles = vi.fn();
+  mount({ ...createTestForgePort({ enabled: true }), supportsPullRequestDiff: () => true, getPullRequestDiff: async () => ({ patch: patch("src/a.ts", "first"), truncated: false, nextCursor: null, revision }), getPullRequestViewedFiles } as ReturnType<typeof createTestForgePort>);
+  await expect.element(page.getByText("first")).toBeVisible();
+  expect(getPullRequestViewedFiles).not.toHaveBeenCalled();
+});
+it("hides viewed state on an older host without the method", async () => {
+  const permissions = { capabilities: { diff: true, comment: false, actions: [], mergeMethods: [], search: false, viewedFiles: "host" as const, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: [], comment: false, resolve: false, verdicts: [], requestReviewers: false } };
+  const getPullRequestViewedFiles = vi.fn(async () => { throw new Error("not supported"); });
+  mount({ ...createTestForgePort({ enabled: true }), supportsPrMethod: (method) => method === "pull_request_capabilities", getPrCapabilities: async () => permissions, supportsPullRequestDiff: () => true, getPullRequestDiff: async () => ({ patch: patch("src/a.ts", "first"), truncated: false, nextCursor: null, revision }), getPullRequestViewedFiles } as ReturnType<typeof createTestForgePort>);
+  await expect.element(page.getByText("first")).toBeVisible();
+  await expect.poll(() => getPullRequestViewedFiles.mock.calls.length).toBe(0);
+  expect(document.body.textContent).not.toContain("Could not load viewed states");
+});
+it("optimistically marks a file viewed and rolls back after a failed write", async () => {
+  const toast = vi.spyOn(toastManager, "add");
+  const permissions = { capabilities: { diff: true, comment: false, actions: [], mergeMethods: [], search: false, viewedFiles: "host" as const, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: [], comment: false, resolve: false, verdicts: [], requestReviewers: false } };
+  let rejectWrite: (reason: Error) => void = () => {};
+  const setPrFileViewed = vi.fn(() => new Promise<void>((_resolve, reject) => { rejectWrite = reject; }));
+  mount({ ...createTestForgePort({ enabled: true }), supportsPrMethod: () => true, getPrCapabilities: async () => permissions, supportsPullRequestDiff: () => true, getPullRequestDiff: async () => ({ patch: patch("src/a.ts", "first"), truncated: false, nextCursor: null, revision }), getPullRequestViewedFiles: async () => ({ files: [{ path: "src/a.ts", state: "unviewed" as const }], truncated: false }), setPrFileViewed } as ReturnType<typeof createTestForgePort>);
+  const checkbox = page.getByRole("checkbox", { name: "Viewed src/a.ts" });
+  await checkbox.click();
+  await expect.element(checkbox).toBeChecked();
+  rejectWrite(new Error("write failed"));
+  await expect.element(checkbox).not.toBeChecked();
+  expect(setPrFileViewed).toHaveBeenCalledTimes(1);
+  expect(toast).toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
+  toast.mockRestore();
+});
+it("warns when a viewed write has an unknown outcome", async () => {
+  const toast = vi.spyOn(toastManager, "add");
+  const permissions = { capabilities: { diff: true, comment: false, actions: [], mergeMethods: [], search: false, viewedFiles: "host" as const, review: { inlineComment: false, reply: false, resolve: false, verdicts: [] }, reviewers: { request: false, listCandidates: false } }, viewerPermissions: { actions: [], comment: false, resolve: false, verdicts: [], requestReviewers: false } };
+  const setPrFileViewed = vi.fn(async () => { throw Object.assign(new Error("lost reply"), { code: "unknown_outcome" }); });
+  mount({ ...createTestForgePort({ enabled: true }), supportsPrMethod: () => true, getPrCapabilities: async () => permissions, supportsPullRequestDiff: () => true, getPullRequestDiff: async () => ({ patch: patch("src/a.ts", "first"), truncated: false, nextCursor: null, revision }), getPullRequestViewedFiles: async () => ({ files: [{ path: "src/a.ts", state: "unviewed" as const }], truncated: false }), setPrFileViewed } as ReturnType<typeof createTestForgePort>);
+  await page.getByRole("checkbox", { name: "Viewed src/a.ts" }).click();
+  await expect.poll(() => toast.mock.calls.length).toBeGreaterThan(0);
+  expect(toast).toHaveBeenCalledWith(expect.objectContaining({ type: "error", title: expect.stringMatching(/may have/i) }));
+  expect(setPrFileViewed).toHaveBeenCalledTimes(1);
+  await expect.element(page.getByRole("checkbox", { name: "Viewed src/a.ts" })).toBeEnabled();
+  toast.mockRestore();
+});
 it("renders paged PR diffs and switches to a commit", async () => {
   const getPullRequestTimeline = vi.fn(async () => ({ comments: [], commentCount: 0, commentsTruncated: false, reviewThreads: [], commits: [{ oid: "abc12345", messageHeadline: "One commit", committedDate: "2026-01-01T00:00:00Z" }] }));
   const getPullRequestDiff = vi.fn(async (input: { cursor?: string; commit?: string }) => input.commit ? { patch: patch("src/commit.ts", "commit change"), truncated: false, nextCursor: null, revision } : input.cursor ? { patch: patch("src/b.ts", "second change"), truncated: false, nextCursor: null, revision } : { patch: patch("src/a.ts", "first change"), truncated: false, nextCursor: "page2", revision });

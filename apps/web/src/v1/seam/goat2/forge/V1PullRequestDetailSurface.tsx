@@ -48,6 +48,8 @@ import { usePrDiscussion } from "./usePrDiscussion.ts";
 import { usePrReview } from "./usePrReview.ts";
 import { usePrPeople } from "./usePrPeople.ts";
 import { usePrCheckout } from "./usePrCheckout.ts";
+import { useMachinePrWorktree } from "./useMachinePrWorktree.ts";
+import { useViewedFiles } from "./useViewedFiles.ts";
 import type { PrActionMethod } from "./forgePrActionsPort.ts";
 import type { ForgePort } from "./forgePort.ts";
 import { actionPolicy, PrActionMenu, PrApproveWorkflows, PrAutoMergeStatus, PrDeleteConfirmation, PrDescriptionEditor, PrMergeBox, PrRerunFailedChecks } from "./V1PullRequestActions.tsx";
@@ -55,6 +57,7 @@ import { V1PullRequestDescriptionReactions } from "./V1PullRequestDescriptionRea
 // Lazy: the Code tab pulls in the diff worker pool (a Vite ?worker import), which must not load with the panel.
 const V1PullRequestCode = lazy(() => import("./V1PullRequestCode.tsx").then((m) => ({ default: m.V1PullRequestCode })));
 import { V1PullRequestTimeline } from "./V1PullRequestTimeline.tsx";
+import { WorkflowRuns } from "./WorkflowRuns.tsx";
 import { pullRequestKey, resolveScopeMachineNodeId, summaryToRef, useForgePort } from "./forgePort.ts";
 import {
   PullRequestLabelChip,
@@ -99,6 +102,30 @@ const DETAIL_TABS: ReadonlyArray<{ readonly id: PullRequestDetailTab; readonly l
 ];
 function supportsAtVersion(port: ForgePort, version: number, method: PrActionMethod): boolean {
   return Number.isFinite(version) && port.supportsPrMethod?.(method) === true;
+}
+
+const MERGE_STATE_LABELS: Readonly<Record<string, WebTranslationKey>> = {
+  CLEAN: "pullRequest.mergeState.clean",
+  BEHIND: "pullRequest.mergeState.behind",
+  DIRTY: "pullRequest.mergeState.dirty",
+  BLOCKED: "pullRequest.mergeState.blocked",
+  UNSTABLE: "pullRequest.mergeState.unstable",
+  DRAFT: "pullRequest.mergeState.draft",
+  HAS_HOOKS: "pullRequest.mergeState.hasHooks",
+};
+
+function PullRequestMergeState({ detail }: { readonly detail: PullRequestDetail }) {
+  const t = useWebT();
+  const { mergeStateStatus, behindBy } = detail;
+  const count = typeof behindBy === "number" && Number.isSafeInteger(behindBy) && behindBy > 0 ? behindBy : undefined;
+  const status = typeof mergeStateStatus === "string" ? mergeStateStatus.toUpperCase() : undefined;
+  // A known behind count already says what BEHIND says, so the panel shows only the count.
+  const label = status !== undefined && Object.hasOwn(MERGE_STATE_LABELS, status) && !(status === "BEHIND" && count !== undefined) ? MERGE_STATE_LABELS[status] : undefined;
+  if (!label && count === undefined) return null;
+  return <div data-pr-merge-state="" className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+    {label ? <span>{t(label, { base: detail.summary.baseBranch })}</span> : null}
+    {count !== undefined ? <span>{t(count === 1 ? "pullRequest.mergeState.behindOne" : "pullRequest.mergeState.behindOther", { count, base: detail.summary.baseBranch })}</span> : null}
+  </div>;
 }
 
 export function V1PullRequestDetailSurface({
@@ -232,7 +259,9 @@ export function V1PullRequestDetailSurface({
   const summary = activeDetail?.summary ?? null;
   const canWriteSource = useEnvironmentScope(GOAT2_ENVIRONMENT_ID, AuthSourceControlWriteScope);
   const canOperate = useEnvironmentScope(GOAT2_ENVIRONMENT_ID, AuthOrchestrationOperateScope);
-  const checkout = usePrCheckout(client, port, actionScopeKey, cwd, threadId, machine, summary, onOpenThread);
+  // Asked only while the Check out dialog is open: whether the owning machine prepares PR worktrees.
+  const machineWorktree = useMachinePrWorktree(checkoutScope === actionScopeKey ? machine : null);
+  const checkout = usePrCheckout(client, port, actionScopeKey, cwd, threadId, machine, summary, onOpenThread, machineWorktree === "yes");
   const review = usePrReview({ port, scopeKey: actionScopeKey, cwd, threadId, reference, headSha: activeDetail?.headSha, summaryUrl: summary?.url, permissions: prActions.permissions, visible: visible && !!activeDetail, version, discussion });
   const statePresentation = summary
     ? resolvePrStatePresentation({ state: summary.state, isDraft: summary.isDraft })
@@ -244,6 +273,8 @@ export function V1PullRequestDetailSurface({
   const checksPresentation = checksState ? pullRequestChecksStatePresentation(checksState) : null;
   const effectiveTab: PullRequestDetailTab = detailTab === "guide" ? "summary" : detailTab;
   const capabilities = prActions.permissions?.capabilities, viewer = prActions.permissions?.viewerPermissions;
+  const viewedEnabled = visible && !!cwd && capabilities?.viewedFiles === "host" && port.supportsPrMethod?.("pull_request_viewed_files") === true;
+  const viewed = useViewedFiles(port, { cwd: cwd ?? "", pullRequest: reference, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }, actionScopeKey, prActions.permissions?.accountId, viewedEnabled, version, refreshTick);
   const provider = summary ? sourceControlClients.findByChangeRequestUrl(summary.url)?.kind : undefined;
   const markdownDefinition = summary ? sourceControlClients.findByChangeRequestUrl(summary.url) : undefined;
   const markdownContext = { remarkPlugins: pullRequestMarkdownPlugins(markdownDefinition && summary ? { provider: markdownDefinition.kind, url: summary.url } : null), lineBreaks: markdownDefinition?.hardLineBreaks ?? false, threadRef: null, repository: reference.repository };
@@ -393,7 +424,7 @@ export function V1PullRequestDetailSurface({
         {activeDetail && !port.supportsPrMethod?.("pull_request_run_action") ? <p className="text-xs text-muted-foreground">{webT("pullRequestPanel.actionsUnavailable")}</p> : null}
         {activeDetail && !port.supportsPrMethod?.("pull_request_update") ? <p className="text-xs text-muted-foreground">{webT("pullRequestPanel.editingUnavailable")}</p> : null}
         {activeDetail ? <PrDeleteConfirmation key={confirmScopeKey} open={deleteScope === confirmScopeKey} setOpen={(open) => setDeleteScope(open ? confirmScopeKey : null)} detail={activeDetail} state={prActions} port={port} /> : null}
-        {summary && checkoutScope === actionScopeKey ? <PullRequestThreadDialog key={actionScopeKey} open onOpenChange={(open) => setCheckoutScope(open ? actionScopeKey : null)} summary={summary} canLocal={available("git_prepare_pull_request_thread") && !!cwd && !!threadId && canWriteSource && checkout.canStart && !checkout.uncertain && !checkout.unavailable} canWorktree={available("git_prepare_pull_request_thread") && !!cwd && !!threadId && canWriteSource && canOperate && checkout.canStart && !machine && !checkout.uncertain && !checkout.unavailable} pending={checkout.pending} mode={checkout.mode} message={checkout.message} prepared={!!checkout.prepared} started={!!checkout.startedThreadId} onPrepare={(mode) => void checkout.prepare(mode)} onOpenStarted={checkout.openStarted} onCheckoutAgain={checkout.checkoutAgain} remoteName={machine?.name || machine?.nodeId} /> : null}
+        {summary && checkoutScope === actionScopeKey ? <PullRequestThreadDialog key={actionScopeKey} open onOpenChange={(open) => setCheckoutScope(open ? actionScopeKey : null)} summary={summary} canLocal={available("git_prepare_pull_request_thread") && !!cwd && !!threadId && canWriteSource && checkout.canStart && !checkout.uncertain && !checkout.unavailable} canWorktree={available("git_prepare_pull_request_thread") && !!cwd && !!threadId && canWriteSource && canOperate && checkout.canStart && (!machine || machineWorktree === "yes") && !checkout.worktreeUnavailable && !checkout.uncertain && !checkout.unavailable} pending={checkout.pending} mode={checkout.mode} message={checkout.message} prepared={!!checkout.prepared} started={!!checkout.startedThreadId} onPrepare={(mode) => void checkout.prepare(mode)} onOpenStarted={checkout.openStarted} onCheckoutAgain={checkout.checkoutAgain} worktreeUnavailableOn={machine && (machineWorktree === "no" || checkout.worktreeUnavailable) ? machine.name || machine.nodeId : undefined} /> : null}
         {/* Detail tab strip: Summary / Timeline / Code */}
         <div className="flex items-center gap-1 pt-1" role="tablist" aria-label={webT("pullRequest.sections")}>
           {DETAIL_TABS.map((tab) => {
@@ -421,7 +452,7 @@ export function V1PullRequestDetailSurface({
 
       {/* Tab Body */}
       {effectiveTab === "code" && activeDetail && !error && enabled && visible && cwd && port.supportsPullRequestDiff?.() && port.getPullRequestDiff ? (
-        <PullRequestMarkdownContext value={markdownContext}><Suspense fallback={null}><V1PullRequestCode key={actionScopeKey} initialCommit={selectedCommit} onSelectedCommitChange={setSelectedCommit} revealUrl={revealUrl} onRevealSettled={onRevealSettled} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} /></Suspense></PullRequestMarkdownContext>
+        <PullRequestMarkdownContext value={markdownContext}><Suspense fallback={null}><V1PullRequestCode key={actionScopeKey} initialCommit={selectedCommit} onSelectedCommitChange={setSelectedCommit} revealUrl={revealUrl} onRevealSettled={onRevealSettled} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} viewedEnabled={viewedEnabled} viewedState={viewed} /></Suspense></PullRequestMarkdownContext>
       ) : <ScrollArea className="min-h-0 flex-1">
         <div className="min-w-0 space-y-4 p-3 text-sm">
           {error ? (
@@ -484,6 +515,22 @@ export function V1PullRequestDetailSurface({
 
               <div className="space-y-2 border-t border-border/60 pt-3">
                 {activeDetail.reviewers || (capabilities?.reviewers.request && capabilities.reviewers.listCandidates) ? <V1PullRequestReviewersRow reviewers={activeDetail.reviewers} picker={capabilities?.reviewers.request && capabilities.reviewers.listCandidates ? <PullRequestReviewerPicker /> : undefined} /> : null}
+                {activeDetail.closingIssues && activeDetail.closingIssues.issues.length > 0 && (provider === undefined || provider === "github") ? (
+                  <div data-closing-issues="" className="grid min-w-0 grid-cols-[6rem_minmax(0,1fr)] gap-2 text-xs">
+                    <span className="text-muted-foreground">{webT("pullRequestPanel.closingIssues")}</span>
+                    <div className="min-w-0 space-y-1">
+                      {activeDetail.closingIssues.issues.map((issue) => {
+                        const url = safeHttpUrl(issue.url);
+                        const label = `${issue.repository.toLowerCase() === reference.repository.toLowerCase() ? "" : `${issue.repository} `}#${issue.number} ${issue.title}`;
+                        return <div key={`${issue.repository}#${issue.number}`}>
+                          {url ? <a href={url} target="_blank" rel="noopener noreferrer" className="text-foreground underline">{label}</a> : <span>{label}</span>}
+                          <span className="text-muted-foreground"> {webT(issue.state === "open" ? "pullRequestPanel.issueOpen" : "pullRequestPanel.issueClosed")}</span>
+                        </div>;
+                      })}
+                      {activeDetail.closingIssues.totalCount > 10 ? <span className="text-muted-foreground">{webT("pullRequestPanel.issuesMore", { count: activeDetail.closingIssues.totalCount - activeDetail.closingIssues.issues.length })}</span> : null}
+                    </div>
+                  </div>
+                ) : null}
                 {capabilities?.labels === true ? (
                   <div className="grid min-h-7 min-w-0 grid-cols-[6rem_minmax(0,1fr)] items-center gap-2 text-xs sm:min-h-6">
                     <span className="flex items-center gap-1.5 text-muted-foreground">
@@ -534,6 +581,7 @@ export function V1PullRequestDetailSurface({
               </div>
 
               <section data-pr-detail-checks-section="" className="space-y-2 rounded-lg border border-border/60 p-3">
+                <PullRequestMergeState detail={activeDetail} />
                 <div className="flex items-center justify-between gap-2">
                   <h4 className="font-medium text-xs">
                     {checksPresentation?.label ?? webT("threadPr.checks.heading")}
@@ -545,6 +593,7 @@ export function V1PullRequestDetailSurface({
                   ) : null}
                 </div>
                 <PullRequestChecksList checks={activeDetail.checks ?? []} onLoadLog={cwd && port.getPullRequestCheckLog ? (checkUrl) => port.getPullRequestCheckLog?.({ cwd, pullRequest: reference, checkUrl, ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }) ?? Promise.reject(new Error("unavailable")) : undefined} />
+                {cwd && capabilities?.workflowRuns === true && port.supportsPullRequestWorkflowRuns?.() && port.getPullRequestWorkflowRuns ? <WorkflowRuns key={`${actionScopeKey}:${activeDetail.headSha ?? ""}:${actionPolicy(activeDetail, prActions, port).action("cancel-workflow-run")}`} load={(runId) => port.getPullRequestWorkflowRuns?.({ cwd, pullRequest: reference, ...(runId === undefined ? {} : { runId }), ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }) ?? Promise.reject(new Error("unavailable"))} disabled={prActions.pending || !!prActions.uncertain} cancel={activeDetail.headSha && actionPolicy(activeDetail, prActions, port).action("cancel-workflow-run") ? (runId) => prActions.perform("action", { action: "cancel-workflow-run", headSha: activeDetail.headSha ?? "", runId }) : undefined} /> : null}
                 <PrAutoMergeStatus detail={activeDetail} state={prActions} port={port} />
                 <PrApproveWorkflows key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} />
                 <PrRerunFailedChecks key={`rerun:${confirmScopeKey}:${activeDetail.headSha ?? ""}`} detail={activeDetail} state={prActions} port={port} />

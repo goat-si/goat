@@ -9,6 +9,8 @@ import {
 } from "@goat/contracts";
 import { createContext, useContext } from "react";
 import type { PluggableList } from "unified";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { useWebT } from "../../../i18n/index";
 
 import { useAssetUrlRefresh, useAssetUrlState } from "~/assets/assetUrls";
 import { cn } from "~/lib/utils";
@@ -187,19 +189,34 @@ export function PullRequestMarkdown({
   lineBreaks,
   className,
   onTaskListChange,
+  suggestions = false,
 }: {
   text: string;
   cwd: string;
   environmentId: EnvironmentId;
-  threadRef?: ScopedThreadRef | null;
-  lineBreaks?: boolean;
+  threadRef?: ScopedThreadRef | null | undefined;
+  lineBreaks?: boolean | undefined;
   className?: string;
   /** `markerOffset` is into `text`. Checkboxes stay read-only without it. */
   onTaskListChange?: ((input: { markerOffset: number; checked: boolean }) => void) | undefined;
+  suggestions?: boolean;
 }) {
+  const t = useWebT();
+  const blocks = suggestions ? fromMarkdown(text).children.filter((node) => node.type === "code" && node.lang === "suggestion" && node.position?.start.offset !== undefined && node.position.end.offset !== undefined) : [];
   const segments = splitPullRequestBody(text);
   const context = useContext(PullRequestMarkdownContext);
   const resolvedThreadRef = threadRef ?? context?.threadRef ?? undefined;
+  if (blocks.length > 0) {
+    let offset = 0;
+    const parts = blocks.flatMap((block) => {
+      if (block.type !== "code" || block.position?.start.offset === undefined || block.position.end.offset === undefined) return [];
+      const start = block.position.start.offset, end = block.position.end.offset;
+      const preceding = text.slice(offset, start), precedingOffset = offset;
+      offset = end;
+      return [<PullRequestMarkdown key={`text-${start}`} text={preceding} cwd={cwd} environmentId={environmentId} threadRef={threadRef} lineBreaks={lineBreaks} onTaskListChange={onTaskListChange ? (value) => onTaskListChange({ ...value, markerOffset: value.markerOffset + precedingOffset }) : undefined} />, <div key={`suggestion-${start}`} data-suggestion className="overflow-hidden rounded-md border border-border text-xs"><div className="bg-muted px-3 py-2 text-muted-foreground">{t("pullRequestPanel.suggestedChange")}</div><pre className="overflow-x-auto bg-diff-addition/10 px-3 py-2 font-mono text-diff-addition-foreground"><code>{block.value}</code></pre></div>];
+    });
+    return <div className={cn("space-y-3", className)}>{parts}<PullRequestMarkdown text={text.slice(offset)} cwd={cwd} environmentId={environmentId} threadRef={threadRef} lineBreaks={lineBreaks} onTaskListChange={onTaskListChange ? (value) => onTaskListChange({ ...value, markerOffset: value.markerOffset + offset }) : undefined} /></div>;
+  }
   return (
     <div
       className={cn(

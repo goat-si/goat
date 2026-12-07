@@ -1,0 +1,7 @@
+{
+  "threadDelete.toast.deletedDescription": "7 Tage lang wiederherstellbar unter Einstellungen › Archivierte Threads.",
+  "threadDelete.toast.deletedTitle": "{title} gelöscht",
+  "threadDelete.toast.restoreFailedGeneric": "Der Thread konnte nicht wiederhergestellt werden.",
+  "threadDelete.toast.restoreFailedTitle": "Löschen konnte nicht rückgängig gemacht werden",
+  "threadDelete.toast.undo": "Rückgängig"
+}

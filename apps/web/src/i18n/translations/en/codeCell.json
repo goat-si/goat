@@ -1,0 +1,16 @@
+{
+  "codeCell.approvalDetails": "Code Mode approval details",
+  "codeCell.approvalScope": "Approving applies to this single call only.",
+  "codeCell.completedOne": "{count} prior step completed",
+  "codeCell.completedOther": "{count} prior steps completed",
+  "codeCell.effectiveArguments": "Effective arguments",
+  "codeCell.fullScript": "Full Code Mode script",
+  "codeCell.hideScript": "Hide full script",
+  "codeCell.line": "Line {number}",
+  "codeCell.loadError": "Could not load script preview (HTTP {status}).",
+  "codeCell.loadingScript": "Loading script preview…",
+  "codeCell.scriptUnavailable": "Script preview is no longer available (already cleared).",
+  "codeCell.showScript": "Show full script",
+  "codeCell.step": "Step #{number}",
+  "codeCell.truncated": "Truncated"
+}

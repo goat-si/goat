@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
 const WRITE_OUTCOME_UNKNOWN: &str =
     "The pull request write may have been applied; refresh before trying again.";
+const HEAD_CHANGED: &str = "Pull request head changed.";
+const OPERATION_NOT_PERMITTED: &str = "Pull request operation is not permitted.";
 
 struct WriteCredentialGuard {
     state: Arc<Mutex<State>>,
@@ -164,6 +166,16 @@ impl ForgeHost {
         matches!(error, ForgeHostError::Failed(message) if message == WRITE_OUTCOME_UNKNOWN)
     }
 
+    /// The pull request's head moved away from the head the write was bound to; nothing was written.
+    pub fn is_pull_request_head_changed(error: &ForgeHostError) -> bool {
+        matches!(error, ForgeHostError::Precondition(message) if message == HEAD_CHANGED)
+    }
+
+    /// The provider or the signed-in account may not do this write; nothing was written.
+    pub fn is_pull_request_write_not_permitted(error: &ForgeHostError) -> bool {
+        matches!(error, ForgeHostError::Precondition(message) if message == OPERATION_NOT_PERMITTED)
+    }
+
     pub async fn pull_request_capabilities(
         &self,
         cwd: PathBuf,
@@ -247,7 +259,9 @@ impl ForgeHost {
             repository: pr.repository,
             number: pr.number,
         };
-        let (source, _) = self.resolve_credential_source(Some(&request.host)).await?;
+        let (source, _) = self
+            .resolve_credential_source(Some(&request.host), Some(request.repository.as_str()))
+            .await?;
         let snapshot = source
             .snapshot()
             .await
@@ -396,9 +410,7 @@ impl ForgeHost {
                 actual == expected
             };
             if !matches {
-                return Err(ForgeHostError::Precondition(
-                    "Pull request head changed.".into(),
-                ));
+                return Err(ForgeHostError::Precondition(HEAD_CHANGED.into()));
             }
             if method == "pr.submit_review" {
                 input["expectedHeadSha"] = Value::String(actual.to_owned());
@@ -576,7 +588,7 @@ host_methods! {
     pull_request_run_action => "pr.run_action", pull_request_update => "pr.update",
     pull_request_comment => "pr.comment", pull_request_update_comment => "pr.update_comment",
     pull_request_submit_review => "pr.submit_review", pull_request_reply_thread => "pr.reply_thread",
-    pull_request_set_thread_resolution => "pr.set_thread_resolution", pull_request_set_reaction => "pr.set_reaction",
+    pull_request_set_thread_resolution => "pr.set_thread_resolution", pull_request_set_reaction => "pr.set_reaction", pull_request_set_file_viewed => "pr.set_file_viewed",
     pull_request_reviewer_candidates => "pr.reviewer_candidates", pull_request_request_reviewers => "pr.request_reviewers",
     pull_request_label_candidates => "pr.label_candidates", pull_request_set_labels => "pr.set_labels",
 }
@@ -591,6 +603,7 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
             "stackNumber",
             "expectedStackHeads",
             "replyWithSummary",
+            "runId",
         ],
         "pr.update" => &["title", "body", "maintainerCanModify"],
         "pr.comment" => &["body"],
@@ -599,6 +612,7 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
         "pr.reply_thread" => &["threadId", "body"],
         "pr.set_thread_resolution" => &["threadId", "resolved"],
         "pr.set_reaction" => &["subjectId", "content", "reacted"],
+        "pr.set_file_viewed" => &["path", "viewed"],
         "pr.reviewer_candidates" => &["query"],
         "pr.request_reviewers" => &["reviewers", "requested"],
         "pr.label_candidates" => &[],
@@ -678,6 +692,10 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
             .subject_id
             .as_deref()
             .is_none_or(nonempty),
+        "pr.set_file_viewed" => {
+            let value = parse!(goat2_contracts::PullRequestFileViewedInput);
+            !value.path.is_empty() && value.path.len() <= 4096
+        }
         "pr.reviewer_candidates" => parse!(goat2_contracts::PullRequestReviewerCandidatesInput)
             .query
             .as_deref()
@@ -703,7 +721,7 @@ fn authorize(
     viewer: &PullRequestViewerPermissions,
     merge: Option<&MergeCapabilities>,
 ) -> Result<(), ForgeHostError> {
-    let deny = || ForgeHostError::Precondition("Pull request operation is not permitted.".into());
+    let deny = || ForgeHostError::Precondition(OPERATION_NOT_PERMITTED.into());
     let invalid = || ForgeHostError::InvalidRequest("Invalid pull request write input.".into());
     let input = input.as_object().ok_or_else(invalid)?;
     let includes = |items: &[String], value: &str| items.iter().any(|item| item == value);
@@ -719,12 +737,27 @@ fn authorize(
             if input.contains_key("headSha")
                 && (!matches!(
                     action,
-                    "merge" | "enable-auto-merge" | "rerun-failed-checks"
+                    "merge" | "enable-auto-merge" | "rerun-failed-checks" | "cancel-workflow-run"
                 ) || input.contains_key("stackNumber"))
             {
                 return Err(deny());
             }
             if action == "rerun-failed-checks" && !input.contains_key("headSha") {
+                return Err(invalid());
+            }
+            if action == "cancel-workflow-run" {
+                if !input.contains_key("headSha")
+                    || input
+                        .get("runId")
+                        .and_then(Value::as_u64)
+                        .is_none_or(|id| id == 0 || id > 9_007_199_254_740_991)
+                    || input
+                        .keys()
+                        .any(|key| !["action", "headSha", "runId"].contains(&key.as_str()))
+                {
+                    return Err(invalid());
+                }
+            } else if input.contains_key("runId") {
                 return Err(invalid());
             }
             if !includes(&caps.actions, action) || !includes(&viewer.actions, action) {
@@ -811,6 +844,7 @@ fn authorize(
         "pr.reply_thread" => caps.review.reply && viewer.comment,
         "pr.set_thread_resolution" => caps.review.resolve && viewer.resolve,
         "pr.set_reaction" => caps.reactions == Some(true) && viewer.comment,
+        "pr.set_file_viewed" => caps.viewed_files.as_deref() == Some("host"),
         "pr.reviewer_candidates" => caps.reviewers.list_candidates && viewer.request_reviewers,
         "pr.request_reviewers" => caps.reviewers.request && viewer.request_reviewers,
         "pr.label_candidates" | "pr.set_labels" => {

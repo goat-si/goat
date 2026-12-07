@@ -1863,7 +1863,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     use super::settings;
 
     let descriptors = settings::all_setting_descriptors();
-    assert_eq!(descriptors.len(), 38);
+    assert_eq!(descriptors.len(), 39);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -1932,7 +1932,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         assert_eq!(serialized["description"], desc.description);
     }
     assert_eq!(agent_count, 18);
-    assert_eq!(person_count, 20);
+    assert_eq!(person_count, 21);
 }
 
 #[test]
@@ -2048,6 +2048,8 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             new_worktrees_start_from_origin,
             text_generation_model_selection,
             source_control_writing_style,
+            github_account_choices: _,
+            github_account_choice_patch: _,
             source_control_custom_instructions,
             follow_change_request_templates,
             thread_title_instructions,
@@ -2610,6 +2612,8 @@ async fn machine_cordon_drain_placement_mcp_handlers_enforce_gate_wake_fleet_and
                 caller_thread_title: None,
                 launched_by: None,
                 bot_work_kind: None,
+                grant: None,
+                attachments: Vec::new(),
             },
         },
     )
@@ -2740,6 +2744,8 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 caller_thread_title: None,
                 launched_by: None,
                 bot_work_kind: None,
+                grant: None,
+                attachments: Vec::new(),
             },
         },
     )
@@ -2798,6 +2804,8 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                 caller_thread_title: None,
                 launched_by: None,
                 bot_work_kind: None,
+                grant: None,
+                attachments: Vec::new(),
             },
         },
     )
@@ -2880,6 +2888,8 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
                     caller_thread_title: None,
                     launched_by: None,
                     bot_work_kind: None,
+                    grant: None,
+                    attachments: Vec::new(),
                 },
             },
         )

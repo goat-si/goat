@@ -91,6 +91,7 @@ interface FrameTreeNode {
 interface DomNode {
   readonly backendNodeId: number;
   readonly frameId?: string;
+  readonly shadowRootType?: string;
   readonly children?: ReadonlyArray<DomNode>;
   readonly shadowRoots?: ReadonlyArray<DomNode>;
   readonly contentDocument?: DomNode;
@@ -102,6 +103,8 @@ interface FrameRecord {
   readonly sessionId: string | undefined;
   /** The top frame of the tab: a failure here refuses the capture. */
   readonly isTop: boolean;
+  /** True only after showOwner succeeded for this frame's element in its parent. */
+  ownerShown: boolean;
   contextId: number | undefined;
   state: "pending" | "installed" | "verified" | "failed";
 }
@@ -168,12 +171,38 @@ export const prepareCaptureRedaction = async (input: {
 
   const children = new Map<string, ChildSession>();
   const frames = new Map<string, FrameRecord>();
+  /** Non-top frames genuinely removed from the DOM (Page.frameDetached with reason === "remove"). */
+  const detachedFrames = new Set<string>();
+  /** Non-top frames that navigated during capture (never excused even if subsequently detached). */
+  const navigatedFrames = new Set<string>();
   const touchedSessions = new Set<string | undefined>([undefined]);
   const priorAutoAttach = (autoAttachHeld.get(debuggee) ?? false) || debuggeeHolds.has(debuggee);
   let autoAttachChanged = false;
   let cleaned = false;
   const snapshots = new Map<string | undefined, DomNode>();
   let domGeneration = 0;
+
+  const isFrameNavigated = (frame: FrameRecord): boolean => {
+    let cur: FrameRecord | undefined = frame;
+    const visited = new Set<string>();
+    while (cur && !cur.isTop && !visited.has(cur.frameId)) {
+      if (navigatedFrames.has(cur.frameId)) return true;
+      visited.add(cur.frameId);
+      cur = cur.parentId !== undefined ? frames.get(cur.parentId) : undefined;
+    }
+    return false;
+  };
+
+  const isFrameDetached = (frame: FrameRecord): boolean => {
+    let cur: FrameRecord | undefined = frame;
+    const visited = new Set<string>();
+    while (cur && !cur.isTop && !visited.has(cur.frameId)) {
+      if (detachedFrames.has(cur.frameId)) return true;
+      visited.add(cur.frameId);
+      cur = cur.parentId !== undefined ? frames.get(cur.parentId) : undefined;
+    }
+    return false;
+  };
 
   const onMessage: RedactionMessageListener = (_event, method, params, sessionId) => {
     if (method.startsWith("DOM.") || method.startsWith("Page.frame") || method.startsWith("Target.")) {
@@ -182,8 +211,18 @@ export const prepareCaptureRedaction = async (input: {
     }
     const value = params as {
       sessionId?: string;
+      frameId?: string;
+      reason?: string;
+      frame?: { id?: string };
       targetInfo?: { type?: string; targetId?: string; parentFrameId?: string };
     };
+    if (method === "Page.frameDetached" && typeof value?.frameId === "string" && value.reason === "remove") {
+      detachedFrames.add(value.frameId);
+    } else if (method === "Page.frameAttached" && typeof value?.frameId === "string") {
+      detachedFrames.delete(value.frameId);
+    } else if (method === "Page.frameNavigated" && typeof value?.frame?.id === "string") {
+      navigatedFrames.add(value.frame.id);
+    }
     if (method === "Target.attachedToTarget" && typeof value.sessionId === "string") {
       if (value.targetInfo?.type !== "iframe" || typeof value.targetInfo.targetId !== "string") {
         void send("Target.detachFromTarget", { sessionId: value.sessionId }, sessionId).catch(() => undefined);
@@ -246,13 +285,34 @@ export const prepareCaptureRedaction = async (input: {
     log(`capture redaction: frame ${frame.frameId} stays hidden (${step}: ${String(cause)})`);
   };
 
+  const collectShadowRoots = (
+    rootNode: DomNode,
+    topFrameId: string,
+  ): Array<{ readonly frameId: string; readonly backendNodeId: number }> => {
+    const found: Array<{ readonly frameId: string; readonly backendNodeId: number }> = [];
+    const walk = (node: DomNode, frameId: string) => {
+      for (const sr of node.shadowRoots ?? []) {
+        if (sr.shadowRootType === "user-agent") continue;
+        found.push({ frameId, backendNodeId: sr.backendNodeId });
+        walk(sr, frameId);
+      }
+      for (const child of node.children ?? []) walk(child, frameId);
+      // Only descend into a contentDocument whose frameId is tracked; unknown contentDocuments stay hidden behind OWNERS.
+      if (node.contentDocument && typeof node.frameId === "string" && frames.has(node.frameId)) {
+        walk(node.contentDocument, node.frameId);
+      }
+    };
+    walk(rootNode, topFrameId);
+    return found;
+  };
+
   // Step 2: every shadow root of every installed frame adopts the mask (closed roots too).
   const adoptShadowRoots = async (reuseSnapshot = false): Promise<void> => {
     for (const sessionId of touchedSessions) {
       const sessionFrames = [...frames.values()].filter((frame) => frame.sessionId === sessionId);
       const top = sessionFrames.find((frame) => frame.parentId === undefined || !frames.has(frame.parentId) || frames.get(frame.parentId)?.sessionId !== sessionId);
       if (!top) continue;
-      const roots: Array<{ readonly frameId: string; readonly backendNodeId: number }> = [];
+      let roots: Array<{ readonly frameId: string; readonly backendNodeId: number }> = [];
       try {
         let root = reuseSnapshot ? snapshots.get(sessionId) : undefined;
         if (!root) {
@@ -261,25 +321,44 @@ export const prepareCaptureRedaction = async (input: {
           root = document?.root;
           if (root && generation === domGeneration) snapshots.set(sessionId, root);
         }
-        const walk = (node: DomNode, frameId: string) => {
-          for (const root of node.shadowRoots ?? []) {
-            roots.push({ frameId, backendNodeId: root.backendNodeId });
-            walk(root, frameId);
-          }
-          for (const child of node.children ?? []) walk(child, frameId);
-          if (node.contentDocument) walk(node.contentDocument, node.frameId ?? frameId);
-        };
-        if (root) walk(root, top.frameId);
+        if (root) roots = collectShadowRoots(root, top.frameId);
       } catch (cause) {
         for (const frame of sessionFrames) if (frame.state !== "failed") failFrame(frame, "DOM.getDocument", cause);
         continue;
       }
+      const seenKeys = new Set(roots.map((r) => `${r.frameId}:${r.backendNodeId}`));
+      let refreshedRootIds: Set<number> | undefined;
+      const isRootStillPresent = async (backendNodeId: number): Promise<boolean> => {
+        if (refreshedRootIds === undefined) {
+          const generation = domGeneration;
+          const document = await send<{ root?: DomNode }>("DOM.getDocument", { depth: -1, pierce: true }, sessionId);
+          if (document?.root && generation === domGeneration) snapshots.set(sessionId, document.root);
+          const refreshed = document?.root ? collectShadowRoots(document.root, top.frameId) : [];
+          refreshedRootIds = new Set(refreshed.map((r) => r.backendNodeId));
+          for (const candidate of refreshed) {
+            const candidateKey = `${candidate.frameId}:${candidate.backendNodeId}`;
+            if (!seenKeys.has(candidateKey)) {
+              seenKeys.add(candidateKey);
+              roots.push(candidate);
+            }
+          }
+        }
+        return refreshedRootIds.has(backendNodeId);
+      };
       for (const root of roots) {
         const frame = frames.get(root.frameId);
         if (!frame || frame.state === "failed" || frame.state === "pending") continue;
         try {
           if (!(await callOnNode(frame, root.backendNodeId, "addRoot"))) throw new Error("shadow root not adopted");
         } catch (cause) {
+          try {
+            if (!(await isRootStillPresent(root.backendNodeId))) {
+              log(`capture redaction: shadow root ${root.backendNodeId} in frame ${frame.frameId} disappeared before adoption`);
+              continue;
+            }
+          } catch {
+            // Re-check failed: fall through and fail closed.
+          }
           failFrame(frame, "shadow root", cause);
         }
       }
@@ -290,17 +369,40 @@ export const prepareCaptureRedaction = async (input: {
     await adoptShadowRoots(reuseSnapshot);
     for (const frame of frames.values()) {
       if (frame.state !== "installed" && frame.state !== "verified") continue;
+      if (!frame.isTop && frame.ownerShown && isFrameNavigated(frame)) {
+        throw refuse("verification-mismatch", new Error(`shown frame ${frame.frameId} navigated during capture`));
+      }
+      if (!frame.isTop && isFrameDetached(frame)) {
+        frame.state = "failed";
+        log(`capture redaction: frame ${frame.frameId} detached during capture`);
+        continue;
+      }
       let result: FrameVerification;
       try {
         result = await callHelper<FrameVerification>(frame, "verify");
       } catch (cause) {
-        // The top frame, or a frame whose element is already shown, lost its world: it navigated, so its new
-        // document carries no masks.
-        if (frame.isTop || frame.state === "verified") throw refuse("verification-mismatch", cause);
+        if (!frame.isTop && frame.ownerShown && isFrameNavigated(frame)) {
+          throw refuse("verification-mismatch", cause);
+        }
+        if (!frame.isTop && isFrameDetached(frame)) {
+          frame.state = "failed";
+          log(`capture redaction: frame ${frame.frameId} detached during capture`);
+          continue;
+        }
+        // The top frame, or a frame whose element is already shown and still attached (e.g. navigated or swapped),
+        // lost its world: its new document carries no masks.
+        if (frame.isTop || frame.ownerShown) throw refuse("verification-mismatch", cause);
         failFrame(frame, "verify", cause);
         continue;
       }
-      if (!result?.ok) throw refuse("verification-mismatch", new Error(`${result?.failures ?? "?"} mask(s) did not hold in frame ${frame.frameId}`));
+      if (!result?.ok) {
+        const error = new Error(`${result?.failures ?? "?"} mask(s) did not hold in frame ${frame.frameId}`);
+        if (!frame.isTop && !frame.ownerShown) {
+          failFrame(frame, "verify", error);
+          continue;
+        }
+        throw refuse("verification-mismatch", error);
+      }
       if (result.forced > 0) log(`capture redaction: ${result.forced} inline mask(s) in frame ${frame.frameId}`);
       frame.state = "verified";
     }
@@ -371,6 +473,7 @@ export const prepareCaptureRedaction = async (input: {
           parentId: node.frame.parentId ?? parentId ?? (isSessionRoot ? sessionRoot?.parentFrameId : undefined),
           sessionId,
           isTop: sessionId === undefined && isSessionRoot,
+          ownerShown: false,
           contextId: undefined,
           state: "pending",
         });
@@ -434,6 +537,7 @@ export const prepareCaptureRedaction = async (input: {
         const owner = await send<{ backendNodeId?: unknown }>("DOM.getFrameOwner", { frameId: frame.frameId }, parent.sessionId);
         if (typeof owner?.backendNodeId !== "number" || !(await callOnNode(parent, owner.backendNodeId, "showOwner")))
           throw new Error("frame owner not found");
+        frame.ownerShown = true;
       } catch (cause) {
         log(`capture redaction: frame ${frame.frameId} stays hidden (owner: ${String(cause)})`);
       }

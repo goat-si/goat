@@ -498,8 +498,9 @@
       "path": "packages/source-control-core/src/server/PullRequestProvider.ts",
       "upstream": "packages/source-control-core/src/server/PullRequestProvider.ts",
       "upstreamSha256": "6d06cd1bed9cacbd8ea0274adf228eea82b14c3579a317b27e4508c845852ed9",
-      "sha256": "6d06cd1bed9cacbd8ea0274adf228eea82b14c3579a317b27e4508c845852ed9",
-      "kind": "verbatim"
+      "sha256": "dea134d4700cd68992ed017a4f69942917b8cb9dca82b2e166a8b2fedcda27d2",
+      "kind": "adapted",
+      "adaptation": "Expose GitHub merge state on provider detail."
     },
     {
       "path": "packages/source-control-core/src/server/SourceControlHost.ts",
@@ -1125,9 +1126,9 @@
       "path": "packages/source-control-github/src/server/GitHubPullRequestApi.ts",
       "upstream": "packages/source-control-github/src/server/GitHubPullRequestApi.ts",
       "upstreamSha256": "5144d5ceda548cc689e7c0f8259091be879e926ed8ed42266fcde3a132f86070",
-      "sha256": "66115316e380b3e2f5934de471e8081a6e74f71a299dc95cb528e8ec820fe4b8",
+      "sha256": "2b28ddaef184af868f426fe66907c955ed37f44f1f517b30e02019fe0720c6c8",
       "kind": "adapted",
-      "adaptation": "Split the ETag conditional into two yield statements so TypeScript can infer each Effect under the installed v1 dependency versions; cache behavior is unchanged. Use a fresh status identity and keep pinned reads on their own cancellable request lease instead of a shared batch."
+      "adaptation": "Split the ETag conditional into two yield statements so TypeScript can infer each Effect under the installed v1 dependency versions; cache behavior is unchanged. Use a fresh status identity and keep pinned reads on their own cancellable request lease instead of a shared batch. Adds a separate bounded closing-issues read so unsupported Enterprise schemas leave core details available."
     },
     {
       "path": "packages/source-control-github/src/server/GitHubPullRequestCursor.test.ts",
@@ -1526,8 +1527,9 @@
       "path": "packages/source-control-github/src/server/gitHubPullRequestJson.ts",
       "upstream": "packages/source-control-github/src/server/gitHubPullRequestJson.ts",
       "upstreamSha256": "b8be28ff0dda57aea21f8b765d3b24d4ab5b8a93bc016d54091f01a2f306f7e5",
-      "sha256": "b8be28ff0dda57aea21f8b765d3b24d4ab5b8a93bc016d54091f01a2f306f7e5",
-      "kind": "verbatim"
+      "sha256": "449559f2e2dcc4dba98bb97af5cf88b3d289e0803fe1298f3f6493b2f28945ba",
+      "kind": "adapted",
+      "adaptation": "Preserve the GraphQL merge state in GitHub detail."
     },
     {
       "path": "packages/source-control-github/src/server/gitHubPullRequestJsonTestFixtures.ts",
@@ -1779,15 +1781,17 @@
       "path": "packages/source-control-github/src/server/pullRequestReads.graphql",
       "upstream": "packages/source-control-github/src/server/pullRequestReads.graphql",
       "upstreamSha256": "478b601d44d3d0cd8dabb64859bf14075aab7bb0856c9a79bc8d55c0bd229700",
-      "sha256": "478b601d44d3d0cd8dabb64859bf14075aab7bb0856c9a79bc8d55c0bd229700",
-      "kind": "verbatim"
+      "sha256": "c6ca1688eb7cc61f98cc926e84aed52923bf75999830cacb559bf67c286977aa",
+      "kind": "adapted",
+      "adaptation": "Adds a separate bounded closing-issues read so unsupported Enterprise schemas leave core details available."
     },
     {
       "path": "packages/source-control-github/src/server/pullRequestReads.graphql.ts",
       "upstream": "packages/source-control-github/src/server/pullRequestReads.graphql.ts",
       "upstreamSha256": "0f0990b2cae320defedbb0a8d529a0ea8acdb91b24900708f16898f8f5e9ccf0",
-      "sha256": "0f0990b2cae320defedbb0a8d529a0ea8acdb91b24900708f16898f8f5e9ccf0",
-      "kind": "verbatim"
+      "sha256": "daf1efc6cf2305a158422b0019dff53a632d3061757f877a124022e88141d1e3",
+      "kind": "adapted",
+      "adaptation": "Adds a separate bounded closing-issues read so unsupported Enterprise schemas leave core details available."
     },
     {
       "path": "packages/source-control-github/src/server/pullRequestReviews.graphql",

@@ -124,6 +124,8 @@ export function DesktopAppRow({
   const t = useWebT();
   const machineName = formatMachineDisplayName(item.hostName, item.hostSubtitle);
   const state = desktop?.state ?? null;
+  // Why the last update did not install (the Windows installer's message and folder, #4262), whatever the row says now.
+  const failureNotice = desktop?.summary.failureNotice ?? null;
   const view = desktop
     ? describeDesktopAppRow(state, t)
     : {
@@ -184,6 +186,11 @@ export function DesktopAppRow({
               <span>{view.text}</span>
             </p>
           )}
+          {failureNotice ? (
+            <p role="alert" data-desktop-app-failure="" className="mt-1 text-xs text-error-foreground [overflow-wrap:anywhere]">
+              {failureNotice}
+            </p>
+          ) : null}
           {view.progress !== null ? (
             <div
               role="progressbar"

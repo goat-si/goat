@@ -132,11 +132,71 @@ This is the same on this machine and over Pen 2.
 
 ## Open Gaps
 
-- Defect C (`notifyOnCompletion: false` also drops failure wakes) is unchanged and documented in
-  the bundled guide. Next step: run the watcher whenever `reportDelivery` is `wake` and drop only
-  completed wakes when notify is off. That changes `watching` in launch results, so it gets its
-  own slice.
+- Defect C is fixed in its own slice (branch `goat2_fix_origin_wake_defect_c`, section below).
 - A dispatch or launch the lane re-engages with `thread.send` after it reported is not counted
   as awaited again. The worst case is one extra wake, never a lost one.
 - A held wake whose only remaining blocker is an awaited result past 24 h is released on the
   thread's next log line, not by a timer.
+
+## Defect C: opting out of completion wakes kept failures silent
+
+- Baseline: `origin/goat2` `6a58c05b5a` (2026-12-07). Checked first: no landed commit since
+  #4182 and no open PR changed these wakes. Lane AT's #4199 and #4231 add attachments only; open
+  #4228 and #4220 touch `remote_dispatch.rs` but not wakes.
+- Observed: every watcher spawn site (launch, remote launch, both restores) ran only when
+  `notifyOnCompletion && reportDelivery == wake`. A launch that opted out got no wake at all: a
+  crashed run, an open question and a failed workspace preparation were all silent. The origin
+  also dropped every report for a dispatch with `reportDelivery` other than `wake`.
+- GOAT 1: with `notifyOnCompletion: false` a local question still reaches the launcher, with no
+  completion-watch wake (`docs/parity/child-wake.md` scenario `local_question_opt_out`,
+  `apps/server/src/orchestration-v2/Orchestrator.ts:5511`).
+- Decisions:
+  - Every launch is watched, on this machine and on another one. `notifyOnCompletion: false` or
+    `reportDelivery` other than `wake` drops only completed run ends. Failed, interrupted and
+    unknown run ends, questions and failed workspace preparations still wake the launcher.
+  - The origin takes a report for a dispatch with `reportDelivery` `none` only when it comes
+    from GOAT, not the agent, and is `failed` or `needs_input`. The agent's own reports stay
+    suppressed.
+  - A terminal `origin.report` settles its run only when it was delivered as a wake. A report
+    that `reportDelivery: none` swallowed no longer hides a failed run end after it.
+  - A launch on this machine now also wakes its launcher for a failed workspace preparation
+    (key `local-preparation:<correlation>:<run>`). The remote watcher already did; the bundled
+    guide already promised it.
+  - Restart: an opted-out binding saved before this change has no `completionSeq`, so its
+    watcher starts at the log's end and does not replay old run ends. From then on it saves its
+    position like any other watcher.
+  - Contract: no new field, no new required input. `watching` in the launch result still means
+    completion wakes are on (its value is unchanged). `task.create` has no `notifyOnCompletion`
+    and always wakes, so it is unchanged.
+- Failing first, on `6a58c05b5a` with only the new tests:
+  - `cargo test -p goat2-host --test remote_dispatch_pen2 origin_wake_gate`: 9 failed (failure,
+    question and preparation wakes with `notifyOnCompletion: false`, local and remote; failure
+    with `reportDelivery: none`, local and remote; question with `reportDelivery: none`,
+    remote), 9 passed.
+  - `cargo test -p goat2-host-core --lib an_opted_out_launch`: failed (no watcher after a
+    restart).
+  - With only the `origin.report` settle change reverted, the two
+    `undelivered_terminal_report` tests fail.
+- Branch: the same commands pass: `origin_wake_gate` 20 passed (11 new), `completion_gate` 7
+  passed (1 new). Full touched crates (`cargo test -p goat2-host-core -p goat2-host
+  --no-fail-fast`): 2747 passed, 0 failed, 9 ignored. `cargo fmt --check` and `cargo clippy
+  -p goat2-host-core -p goat2-host --all-targets -- -D warnings` clean.
+- NOT RUN: full CI `lane=full` (batch-only); macOS post-merge host run; a cross-version
+  two-host test.
+- Review round 1 (terra xhigh, [Review r1](goat-thread://v1/thr_480768dbb9760ec2cae27b28a92d4629))
+  at `be9b9ee97c`: CHANGES, 2 P1. Both rebutted with evidence:
+  - Mixed versions: a new remote with an old origin still loses a failure for a
+    `reportDelivery: none` launch (the old origin suppresses it and answers ok), and an old
+    remote never watches an opted-out launch. Neither is a regression: both setups sent nothing
+    before this change. `notifyOnCompletion: false` with `wake` delivery, the common case, works
+    against an old origin. Recorded under Open Gaps; a capability handshake is a separate slice.
+  - A successful `thread.report_result` followed by a failed run reaching an opted-out origin as
+    completed: cannot happen. `thread.report_result` refuses a thread that is not a worker
+    (`not_a_worker`, shown by a test written for it and then dropped), and the only remote work
+    with workers, `task.create`, has no opt-out (always `notifyOnCompletion: true`, `wake`).
+- Review round 2 (same reviewer) at `cbff2d8e21`: APPROVE, both P1s withdrawn.
+- Open gaps from Defect C:
+  - Mixed-version peers, as above: both sides must run this change for a
+    `reportDelivery: none` launch on another machine.
+  - The preparation failure text says "its run end is reported then"; with completion wakes off a
+    completed run end after a Retry is not reported.

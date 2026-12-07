@@ -271,18 +271,24 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
         : status === "working" || previous?.status === "working"
           ? "working"
           : status;
+      const finalTabId = resolvedTabId ?? previous?.tabId;
+      const isPopupTab = target.kind === "tab" && Boolean(finalTabId?.includes(":popup:"));
+      const keepLive =
+        target.kind === "app"
+          ? true
+          : effectiveStatus !== "stopped" || (Boolean(finalTabId) && !isPopupTab);
       result.set(id, {
         id,
         threadId: card.id,
         target: target.label,
         thread: card.title,
         status: effectiveStatus,
-        keepLive: true,
+        keepLive,
         kind: target.kind === "tab" ? "browser" : "desktop",
         runId,
         ...(resolvedBundleId ? { bundleId: resolvedBundleId } : {}),
         ...(fallbackImage ? { imageRef: fallbackImage } : {}),
-        ...(resolvedTabId ? { tabId: resolvedTabId } : previous?.tabId ? { tabId: previous.tabId } : {}),
+        ...(finalTabId ? { tabId: finalTabId } : {}),
         ...(handoffReason ? { handoffReason } : {}),
       });
     };
@@ -388,6 +394,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
           ...found,
           tabId,
           status: openHandoff || cursor.needsYou ? "waiting" : "working",
+          keepLive: true,
         });
       }
     }
@@ -492,9 +499,26 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
     const timer = Number.isFinite(expiry) ? window.setTimeout(tick, Math.max(1, expiry - Date.now())) : null;
     return () => { if (timer !== null) window.clearTimeout(timer); };
   }, [client, activeRuns, expiry]);
+  const isClosedBrowserTabCard = (threadId: string | undefined, tabId: string | undefined): boolean => {
+    if (!tabId) return false;
+    if (isAgentBrowserTabClosed(closedTabs, threadId, tabId)) return true;
+    const popupIndex = tabId.indexOf(":popup:");
+    if (popupIndex > 0) {
+      const parentTabId = tabId.slice(0, popupIndex);
+      if (isAgentBrowserTabClosed(closedTabs, threadId, parentTabId)) return true;
+    }
+    for (const key of Object.keys(closedTabs)) {
+      const sep = key.indexOf("\0");
+      const keyThread = sep > 0 ? key.slice(0, sep) : undefined;
+      const keyId = sep > 0 ? key.slice(sep + 1) : key;
+      if (keyThread && threadId && keyThread !== threadId) continue;
+      if (extractRuntimeTabId(keyId) === tabId) return true;
+    }
+    return false;
+  };
   const cards = trackPreviewExpiry
     ? collectComputerUseSessions(active.state, cursors, now).filter(
-        (card) => !(card.kind === "browser" && card.tabId && isAgentBrowserTabClosed(closedTabs, card.threadId, card.tabId)),
+        (card) => !(card.kind === "browser" && card.tabId && isClosedBrowserTabCard(card.threadId, card.tabId)),
       )
     : [];
   if (trackPreviewExpiry) {
@@ -535,6 +559,7 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
           target: session.url ? target : existing.target,
           tabId: session.tabId,
           status: existing.status === "waiting" ? "waiting" : "working",
+          keepLive: true,
         };
       } else {
         cards.push({
@@ -562,6 +587,31 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
           domain !== null &&
           sameDomainCount === 1 &&
           normalizeBrowserDomain(candidate.target) === domain
+        ) {
+          cards.splice(i, 1);
+        }
+      }
+    }
+    // Suppress ghost completed browser cards without a tabId when this thread already has
+    // authoritative browser session state (live sessions or closed tabs).
+    const authoritativeBrowserThreads = new Set<string>();
+    for (const entry of eligibleSessions) {
+      authoritativeBrowserThreads.add(entry.session.threadId);
+    }
+    for (const key of Object.keys(closedTabs)) {
+      const sep = key.indexOf("\0");
+      if (sep > 0) authoritativeBrowserThreads.add(key.slice(0, sep));
+    }
+    if (authoritativeBrowserThreads.size > 0) {
+      for (let i = cards.length - 1; i >= 0; i -= 1) {
+        const candidate = cards[i];
+        if (
+          candidate &&
+          candidate.kind === "browser" &&
+          candidate.status === "stopped" &&
+          !candidate.tabId &&
+          candidate.threadId &&
+          authoritativeBrowserThreads.has(candidate.threadId)
         ) {
           cards.splice(i, 1);
         }

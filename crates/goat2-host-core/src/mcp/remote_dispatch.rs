@@ -258,6 +258,45 @@ pub struct OriginReportReceipt {
     pub sequence: u64,
     pub correlation_id: String,
     pub delivery: String,
+    /// The attachment paths the report was first sent with (lane AT): a keyed retry with others
+    /// is a mismatch, and the first answer is given again without reading the files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<String>>,
+    /// Reserved before the report was delivered, not yet answered (lane AT PR 3 review r1): a
+    /// retry with the same report finishes it under the same sequence, any other is a mismatch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
+}
+
+/// The answer a keyed `origin.report` already has: a mismatch when the status, summary or
+/// attachment paths differ, else its first receipt again; `None` for a reservation of the same
+/// report (the retry finishes it).
+fn report_replay(
+    receipt: &OriginReportReceipt,
+    status: OriginReportStatus,
+    summary: &str,
+    paths: &Option<Vec<String>>,
+) -> Option<SurfaceResult> {
+    if receipt.status != status || receipt.summary != summary || &receipt.attachments != paths {
+        return Some(SurfaceResult::err(
+            ErrorCode::Conflict,
+            "idempotency_mismatch",
+            "clientRequestId already used with a different origin report",
+            false,
+        ));
+    }
+    if receipt.pending {
+        return None;
+    }
+    Some(SurfaceResult::ok(json!({
+        "recorded": true,
+        "delivered": true,
+        "deduplicated": true,
+        "delivery": receipt.delivery,
+        "correlationId": receipt.correlation_id,
+        "sequence": receipt.sequence,
+        "status": receipt.status,
+    })))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -330,6 +369,167 @@ pub struct DispatchedThread {
 struct LaunchReceipt {
     fingerprint: String,
     response: Value,
+    /// Digest of the launch's attachment manifest (lane AT): a retry with other files is a mismatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attachments: Option<String>,
+}
+
+/// A digest of an ordered attachment manifest (name, size, SHA-256); `None` without files.
+fn manifest_digest(
+    manifest: &[goat2_host_peer::rpc::AgentAttachmentManifestEntry],
+) -> Option<String> {
+    if manifest.is_empty() {
+        return None;
+    }
+    let mut text = String::new();
+    for m in manifest {
+        text.push_str(&format!(
+            "{}
+{}
+{}
+",
+            m.name, m.size_bytes, m.sha256
+        ));
+    }
+    Some(
+        Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
+}
+
+/// Whether a stored launch receipt is only a reservation (its launch may not have finished).
+fn receipt_pending(receipt: &LaunchReceipt) -> bool {
+    receipt.response.get("pending").is_some()
+}
+
+/// The fingerprint of a launch's arguments, the key left out (attachment paths are in it).
+fn args_fingerprint<T: Serialize>(unkeyed: &T) -> String {
+    let json = serde_json::to_string(unkeyed).unwrap_or_default();
+    Sha256::digest(json.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The sender's receipt of a keyed launch on another machine (lane AT, PR 2 review r2). Its
+/// fingerprint is every argument but the key, attachment paths included: a retry with other
+/// arguments (other paths, or none) is a mismatch, and a finished launch answers again before its
+/// files are read, so a file changed or gone since does not matter. The owner checks the bytes it
+/// staged against its own receipt.
+struct SentLaunch {
+    key: String,
+    fingerprint: String,
+    _guard: crate::mcp::agent_attachments::KeyGuard,
+}
+
+impl SentLaunch {
+    /// `Ok(None)` without a key; `Err` is the answer: a mismatch, a busy key or the first answer.
+    #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
+    fn check(
+        host: &Host,
+        caller: &Caller,
+        client_request_id: Option<&str>,
+        fingerprint: String,
+    ) -> Result<Option<Self>, SurfaceResult> {
+        let Some(k) = client_request_id else {
+            return Ok(None);
+        };
+        let key = format!("sent:{}:{k}", caller.thread_id);
+        let guard = crate::mcp::agent_attachments::guard(host, &key)?;
+        let state = host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(existing) = state.persisted.launch_receipts.get(&key) {
+            if existing.fingerprint != fingerprint {
+                return Err(SurfaceResult::err(
+                    ErrorCode::Conflict,
+                    "idempotency_mismatch",
+                    "clientRequestId already used with different launch arguments",
+                    false,
+                ));
+            }
+            if !receipt_pending(existing) {
+                let mut value = existing.response.clone();
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert("deduplicated".to_owned(), json!(true));
+                }
+                return Err(SurfaceResult::ok(value));
+            }
+        }
+        Ok(Some(Self {
+            key,
+            fingerprint,
+            _guard: guard,
+        }))
+    }
+
+    /// Reserved on disk before anything leaves for the peer; storage that cannot be written
+    /// refuses the call.
+    #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
+    fn reserve(&self, host: &Host) -> Result<(), SurfaceResult> {
+        let mut state = host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if state.persisted.launch_receipts.contains_key(&self.key) {
+            return Ok(());
+        }
+        state.persisted.launch_receipts.insert(
+            self.key.clone(),
+            LaunchReceipt {
+                fingerprint: self.fingerprint.clone(),
+                response: json!({ "pending": true }),
+                attachments: None,
+            },
+        );
+        if let Err(error) = host.inner.remote_dispatch.persist_checked(&state.persisted) {
+            state.persisted.launch_receipts.remove(&self.key);
+            tracing::warn!(%error, "keyed remote launch not recorded");
+            return Err(SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "not_available",
+                "This machine could not record the launch, so nothing was sent; try again.",
+                true,
+            ));
+        }
+        Ok(())
+    }
+
+    /// A launch that went through is final; any other answer leaves the reservation, so only the
+    /// same arguments may try again.
+    fn record(&self, host: &Host, result: &SurfaceResult) {
+        let SurfaceResult::Ok { value, .. } = result else {
+            return;
+        };
+        let mut response = value.clone();
+        if let Some(obj) = response.as_object_mut() {
+            obj.remove("deduplicated");
+        }
+        let mut state = host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        state.persisted.launch_receipts.insert(
+            self.key.clone(),
+            LaunchReceipt {
+                fingerprint: self.fingerprint.clone(),
+                response,
+                attachments: None,
+            },
+        );
+        if let Err(error) = host.inner.remote_dispatch.persist_checked(&state.persisted) {
+            tracing::warn!(%error, "keyed remote launch answer not recorded");
+        }
+    }
 }
 
 /// A cancel of a dispatched thread waiting to reach its machine ([PersistedState::pending_cancels]).
@@ -1235,13 +1435,17 @@ impl RemoteDispatchService {
                     );
                 }
             }
-            if binding.notify_on_completion && binding.report_delivery == ReportDeliveryMode::Wake {
-                let mut binding = binding;
-                if binding.completion_seq.is_none() {
-                    binding.completion_seq = legacy_resume_seq(host, &binding.thread_id);
-                }
-                spawn_remote_completion_watcher(host.clone(), binding);
+            // Every launch is watched: one that turned completion wakes off is still woken by
+            // failures, questions and failed preparations (Defect C of #4182). Such a binding
+            // saved before it was watched has no position and starts at the log's end, so its
+            // old run ends are not replayed.
+            let mut binding = binding;
+            if binding.completion_seq.is_none()
+                && completion_wakes(binding.notify_on_completion, binding.report_delivery)
+            {
+                binding.completion_seq = legacy_resume_seq(host, &binding.thread_id);
             }
+            spawn_remote_completion_watcher(host.clone(), binding);
         }
         for binding in local_bindings {
             let Some(card) = host.inner.store.card(&binding.thread_id) else {
@@ -1276,18 +1480,21 @@ impl RemoteDispatchService {
                     );
                 }
             }
-            if binding.notify_on_completion
-                && binding.report_delivery == ReportDeliveryMode::Wake
-                && launcher_card.is_some()
-            {
-                let resume = binding
-                    .completion_seq
-                    .or_else(|| legacy_resume_seq(host, &binding.thread_id));
+            if launcher_card.is_some() {
+                let wakes = completion_wakes(binding.notify_on_completion, binding.report_delivery);
+                // As for a remote origin: an opted-out binding with no saved position starts at
+                // the log's end.
+                let resume = binding.completion_seq.or_else(|| {
+                    wakes
+                        .then(|| legacy_resume_seq(host, &binding.thread_id))
+                        .flatten()
+                });
                 spawn_local_completion_watcher(
                     host.clone(),
                     binding.thread_id,
                     binding.launcher_thread_id,
                     binding.correlation_id,
+                    wakes,
                     resume,
                 );
             }
@@ -1418,6 +1625,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_list_refs: bool,
     supports_ui_thread_control: bool,
     supports_ui_remote_panels: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PR_WORKTREE].
+    supports_ui_remote_pr_worktree: bool,
     supports_ui_remote_settings: bool,
     supports_ui_mark_read: bool,
     supports_ui_attachments: bool,
@@ -1446,6 +1655,10 @@ pub(crate) struct PeerRpcClient {
     supports_opencodex_child_sync: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_WAIT_REPLY].
     supports_wait_reply: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_ATTACHMENTS].
+    supports_agent_attachments: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_REPORT_ATTACHMENTS].
+    supports_report_attachments: bool,
     deadline: tokio::time::Instant,
 }
 
@@ -1742,6 +1955,11 @@ async fn open_and_handshake_peer_rpc(
         supports_ui_list_refs,
         supports_ui_thread_control,
         supports_ui_remote_panels,
+        supports_ui_remote_pr_worktree: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PR_WORKTREE),
         supports_ui_remote_settings,
         supports_ui_mark_read,
         supports_ui_attachments,
@@ -1802,6 +2020,16 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_WAIT_REPLY),
+        supports_agent_attachments: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_ATTACHMENTS),
+        supports_report_attachments: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_REPORT_ATTACHMENTS),
         deadline,
     })
 }
@@ -2109,6 +2337,9 @@ pub(crate) async fn ui_new_thread_options(
             ),
         ));
     }
+    // The PR panel offers a worktree checkout on this machine only when the owner prepares one there.
+    let supports_pr_worktree =
+        client.supports_ui_remote_panels && client.supports_ui_remote_pr_worktree;
     let (response, _, _) = send_peer_rpc(client, PeerRpcBody::UiNewThreadOptions {})
         .await
         .map_err(|_| {
@@ -2127,12 +2358,17 @@ pub(crate) async fn ui_new_thread_options(
             format!("Cannot load new thread options from {name}: {detail}"),
         ));
     }
-    serde_json::from_value(response.value.unwrap_or_default()).map_err(|_| {
-        Refused::passing(
-            Reason::NotAvailable,
-            format!("{name} returned invalid new thread options"),
-        )
-    })
+    let mut options: goat2_contracts::MachineNewThreadOptions =
+        serde_json::from_value(response.value.unwrap_or_default()).map_err(|_| {
+            Refused::passing(
+                Reason::NotAvailable,
+                format!("{name} returned invalid new thread options"),
+            )
+        })?;
+    // This host's answer from the owner's hello in this handshake; whatever the owner's reply says is
+    // replaced (owners never send it: an older origin's MachineNewThreadOptions denies unknown fields).
+    options.pr_worktree_checkout = supports_pr_worktree;
+    Ok(options)
 }
 
 /// UI peer ref listing (`list_refs` with `machine`): lists a remote machine's Git refs through
@@ -2540,11 +2776,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     let launch_fingerprint = {
         let mut unkeyed = args.clone();
         unkeyed.client_request_id = None;
-        let json = serde_json::to_string(&unkeyed).unwrap_or_default();
-        Sha256::digest(json.as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
+        args_fingerprint(&unkeyed)
     };
     if args.interaction_mode == Some(goat2_contracts::LaunchInteractionMode::Plan)
         && !host.inner.opts.plan_mode_enabled
@@ -2686,9 +2918,31 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     };
 
     if let Some(peer_host) = remote_host {
-        if args.attachments.as_ref().is_some_and(|a| !a.is_empty()) {
-            return crate::mcp::agent_attachments::remote_refusal(&peer_host);
-        }
+        // A keyed launch's receipt on this machine decides first (a finished one answers before
+        // its files are read).
+        let sent = match SentLaunch::check(
+            host,
+            caller,
+            args.client_request_id.as_deref(),
+            launch_fingerprint.clone(),
+        ) {
+            Ok(sent) => sent,
+            Err(answer) => return answer,
+        };
+        // Attachments (lane AT): this machine's files, admitted against this thread's boundary
+        // and carried to the peer before the launch.
+        let admitted = if args.attachments.as_ref().is_some_and(|a| !a.is_empty()) {
+            Some(
+                crate::mcp::agent_attachments::admit_for_caller(
+                    host,
+                    caller,
+                    args.attachments.as_deref(),
+                )
+                .await,
+            )
+        } else {
+            None
+        };
         // A peer cannot be trusted to keep Plan (older peers ignore it), so a Plan caller launches
         // nothing remote; the caller's runtime mode travels as the peer's ceiling.
         if caller_is_plan {
@@ -2704,7 +2958,14 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         } else {
             args.runtime_mode
         };
-        return launch_on_remote_peer(
+        // Files refused here reserve nothing: the call can be made again with others.
+        if let Some(sent) = &sent
+            && !matches!(admitted, Some(Err(_)))
+            && let Err(refused) = sent.reserve(host)
+        {
+            return refused;
+        }
+        let result = launch_on_remote_peer(
             host,
             caller,
             caller_card.as_ref(),
@@ -2726,8 +2987,13 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             bot_work_kind,
             None,
             requires_session_caps,
+            admitted,
         )
         .await;
+        if let Some(sent) = &sent {
+            sent.record(host, &result);
+        }
+        return result;
     }
 
     // Wait for the provider's Plan status before taking the fence; it is re-read under the fence.
@@ -2777,7 +3043,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             .persisted
             .launch_receipts
             .get(key)
-            .filter(|r| r.response.get("pending").is_none())
+            .filter(|r| !receipt_pending(r))
         {
             let mut value = existing.response.clone();
             if let Some(obj) = value.as_object_mut() {
@@ -2962,6 +3228,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 LaunchReceipt {
                     fingerprint: launch_fingerprint.clone(),
                     response: json!({ "pending": true }),
+                    attachments: None,
                 },
             );
             if let Err(error) = host.inner.remote_dispatch.persist_checked(&guard.persisted) {
@@ -3082,15 +3349,16 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 .scheduled_tasks
                 .mark_scheduled_descendant(card.id.clone());
         }
-        if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
-            spawn_local_completion_watcher(
-                host.clone(),
-                card.id.clone(),
-                caller.thread_id.clone(),
-                correlation_id.clone(),
-                None,
-            );
-        }
+        // Watched whatever the launch asked: completion wakes are its choice, failures,
+        // questions and failed preparations always wake it (Defect C of #4182).
+        spawn_local_completion_watcher(
+            host.clone(),
+            card.id.clone(),
+            caller.thread_id.clone(),
+            correlation_id.clone(),
+            completion_wakes(notify_on_completion, report_delivery),
+            None,
+        );
     }
 
     let mut run_id: Option<RunId> = None;
@@ -3203,6 +3471,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             LaunchReceipt {
                 fingerprint: launch_fingerprint,
                 response: out.clone(),
+                attachments: None,
             },
         );
         host.inner.remote_dispatch.persist_locked(&guard.persisted);
@@ -3240,9 +3509,29 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
     };
 
     if let Some(peer_host) = remote_host {
-        if args.attachments.as_ref().is_some_and(|a| !a.is_empty()) {
-            return crate::mcp::agent_attachments::remote_refusal(&peer_host);
-        }
+        // A keyed task's receipt on this machine decides first, as a launch's (SentLaunch).
+        let sent = match SentLaunch::check(host, caller, args.client_request_id.as_deref(), {
+            let mut unkeyed = args.clone();
+            unkeyed.client_request_id = None;
+            args_fingerprint(&unkeyed)
+        }) {
+            Ok(sent) => sent,
+            Err(answer) => return answer,
+        };
+        // Attachments (lane AT): this machine's files, admitted against this thread's boundary
+        // and carried to the peer before the launch.
+        let admitted = if args.attachments.as_ref().is_some_and(|a| !a.is_empty()) {
+            Some(
+                crate::mcp::agent_attachments::admit_for_caller(
+                    host,
+                    caller,
+                    args.attachments.as_deref(),
+                )
+                .await,
+            )
+        } else {
+            None
+        };
         if args.continue_from.is_some() {
             return SurfaceResult::err(
                 ErrorCode::InvalidRequest,
@@ -3433,7 +3722,13 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
             Ok(lane) => lane,
             Err(answer) => return *answer,
         };
-        return launch_on_remote_peer(
+        if let Some(sent) = &sent
+            && !matches!(admitted, Some(Err(_)))
+            && let Err(refused) = sent.reserve(host)
+        {
+            return refused;
+        }
+        let result = launch_on_remote_peer(
             host,
             caller,
             Some(&caller_card),
@@ -3455,8 +3750,13 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
             bot_work_kind,
             lane,
             requires_session_caps,
+            admitted,
         )
         .await;
+        if let Some(sent) = &sent {
+            sent.record(host, &result);
+        }
+        return result;
     }
 
     // Local task.create -> delegate to existing thread_start.
@@ -3675,6 +3975,7 @@ async fn launch_on_remote_peer(
     bot_work_kind: Option<goat2_contracts::BotWorkKind>,
     mut lane: Option<crate::bot::work_ledger::RemoteLaneHold>,
     requires_session_caps: bool,
+    admitted: Option<Result<Vec<crate::assets::agent_files::AdmittedFile>, SurfaceResult>>,
 ) -> SurfaceResult {
     // Check caller run liveness and IMMEDIATELY drop fence_lock before any network I/O (P0-1).
     if let Err(e) = verify_caller_active(host, caller).await {
@@ -3798,6 +4099,33 @@ async fn launch_on_remote_peer(
     if let Err(error) = client.stamp(stamp).await {
         return error;
     }
+    // An agent's files (lane AT): staged on the peer before the launch, on this stream, before any
+    // ledger entry, so a refused transfer leaves nothing behind.
+    let files = match admitted {
+        None => AgentFiles::default(),
+        Some(admitted) => {
+            let key = client_request_id
+                .clone()
+                .unwrap_or_else(|| correlation_id.clone());
+            match carry_agent_files(
+                host,
+                &mut client,
+                caller,
+                caller_runtime_mode.clone(),
+                goat2_host_peer::rpc::AgentAttachmentOp::Launch {
+                    correlation_id: correlation_id.clone(),
+                },
+                &key,
+                client_request_id.is_some(),
+                admitted,
+            )
+            .await
+            {
+                Ok(files) => files,
+                Err(refusal) => return refusal,
+            }
+        }
+    };
     let peer_node_id = client.peer_node_id.clone();
     let peer_device_id = client.peer_device_id.clone();
     let peer_name = client.peer_name.clone();
@@ -3935,6 +4263,8 @@ async fn launch_on_remote_peer(
         caller_thread_title,
         launched_by: outbound_launched_by,
         bot_work_kind: outbound_bot_work_kind,
+        grant: files.grant,
+        attachments: files.attachments,
     };
     // Phase 2: Send RPC frame. If transport fails post-send (uncertain outcome), KEEP the
     // provisional dispatched entry so reports from a remotely-started thread are still accepted!
@@ -4096,6 +4426,7 @@ pub async fn thread_send_remote(
     caller: &Caller,
     peer_host: &str,
     args: ThreadSendArgs,
+    admitted: Option<Result<Vec<crate::assets::agent_files::AdmittedFile>, SurfaceResult>>,
 ) -> SurfaceResult {
     if let Err(err) = precheck_thread_send(&args) {
         return err;
@@ -4209,6 +4540,33 @@ pub async fn thread_send_remote(
     } else {
         args.text
     };
+    // An agent's files (lane AT): carried on this stream right before the message.
+    let files = match admitted {
+        None => AgentFiles::default(),
+        Some(admitted) => {
+            let key = args
+                .client_request_id
+                .clone()
+                .unwrap_or_else(|| new_id("call"));
+            match carry_agent_files(
+                host,
+                &mut client,
+                caller,
+                caller_runtime_mode.clone(),
+                goat2_host_peer::rpc::AgentAttachmentOp::Send {
+                    thread_id: args.thread_id.clone(),
+                },
+                &key,
+                args.client_request_id.is_some(),
+                admitted,
+            )
+            .await
+            {
+                Ok(files) => files,
+                Err(refusal) => return refusal,
+            }
+        }
+    };
     let body = PeerRpcBody::SendThread {
         caller_thread_id: caller.thread_id.clone(),
         caller_runtime_mode: Some(caller_runtime_mode),
@@ -4217,6 +4575,8 @@ pub async fn thread_send_remote(
         mode: crate::core::actor::agent_send_mode(args.mode),
         client_request_id: args.client_request_id,
         reply_to: verified_reply_to.as_ref().map(|m| m.peer_id.clone()),
+        grant: files.grant,
+        attachments: files.attachments,
     };
     match send_peer_rpc(client, body).await {
         Ok((resp, _, peer_name)) => {
@@ -5653,6 +6013,96 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
         Err(e) => return e,
     };
 
+    // Attachments (lane AT PR 3): their paths fix a keyed report as its status and summary do. A
+    // keyed report runs one at a time (with files or without) through its receipt, which is
+    // reserved before anything is delivered and answers a retry before a file is read.
+    let paths = args.attachments.clone().filter(|a| !a.is_empty());
+    let _report_guard = match &args.client_request_id {
+        Some(key) => match crate::mcp::agent_attachments::guard(
+            host,
+            &format!("report:{}:{key}", caller.thread_id),
+        ) {
+            Ok(guard) => Some(guard),
+            Err(refusal) => return refusal,
+        },
+        None => None,
+    };
+    let (remote_origin_peer, reserved) = {
+        let guard = host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let remote = guard
+            .persisted
+            .origin_bindings
+            .get(caller.thread_id.as_str());
+        let mut reserved = false;
+        if let Some(key) = args.client_request_id.as_deref() {
+            let receipt = match remote {
+                Some(binding) => binding.report_receipts.get(key),
+                None => guard
+                    .persisted
+                    .local_launches
+                    .get(caller.thread_id.as_str())
+                    .and_then(|binding| binding.report_receipts.get(key)),
+            };
+            if let Some(receipt) = receipt {
+                match report_replay(receipt, args.status, &summary, &paths) {
+                    Some(answer) => return answer,
+                    None => reserved = true,
+                }
+            }
+        }
+        (
+            remote.map(|binding| binding.origin_peer_node_id.clone()),
+            reserved,
+        )
+    };
+    // Files that cannot be read now refuse a new report; a reserved one may already have been
+    // delivered with them, so its retry still asks (the origin answers done, or the refusal stands).
+    let admitted = match &paths {
+        Some(_) => {
+            match crate::mcp::agent_attachments::admit_for_caller(host, caller, paths.as_deref())
+                .await
+            {
+                Ok(files) => Ok(files),
+                Err(refusal) if reserved => Err(refusal),
+                Err(refusal) => return refusal,
+            }
+        }
+        None => Ok(Vec::new()),
+    };
+    // A remote origin that cannot take files with a report is refused before the sequence moves.
+    let mut files_client = None;
+    if paths.is_some()
+        && let Some(node) = &remote_origin_peer
+    {
+        let mut client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, node).await
+        {
+            Ok(client) => client,
+            Err(error) => return error,
+        };
+        if !client.supports_report_attachments {
+            let name = client.peer_name.clone();
+            let _ =
+                tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+            return SurfaceResult::err(
+                ErrorCode::FailedPrecondition,
+                "remote_outdated",
+                format!(
+                    "Update GOAT 2 on {name} to send it files with a report: it cannot take them yet, so nothing was sent"
+                ),
+                false,
+            );
+        }
+        if let Err(error) = client.stamp(stamp.clone()).await {
+            return error;
+        }
+        files_client = Some(client);
+    }
+
     // 1. Check remote origin binding first.
     let remote_step = {
         let mut guard = host
@@ -5666,32 +6116,25 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
             .origin_bindings
             .get_mut(caller.thread_id.as_str())
         {
-            if let Some(key) = args.client_request_id.as_deref()
-                && let Some(receipt) = binding.report_receipts.get(key)
-            {
-                if receipt.status == args.status && receipt.summary == summary {
-                    return SurfaceResult::ok(json!({
-                        "recorded": true,
-                        "delivered": true,
-                        "deduplicated": true,
-                        "delivery": receipt.delivery,
-                        "correlationId": receipt.correlation_id,
-                        "sequence": receipt.sequence,
-                        "status": receipt.status,
-                    }));
-                }
-                return SurfaceResult::err(
-                    ErrorCode::Conflict,
-                    "idempotency_mismatch",
-                    "clientRequestId already used with a different origin report",
-                    false,
-                );
-            }
-            binding.next_report_seq += 1;
-            let seq = binding.next_report_seq;
+            let seq = match reserve_report(
+                &mut binding.report_receipts,
+                &args,
+                &summary,
+                &paths,
+                || {
+                    binding.next_report_seq += 1;
+                    binding.next_report_seq
+                },
+            ) {
+                Ok(seq) => seq,
+                Err(answer) => return answer,
+            };
             let cloned = binding.clone();
-            // Persist bumped sequence immediately so unkeyed reports never collide after restart (P1-5).
-            host.inner.remote_dispatch.persist_locked(&guard.persisted);
+            // Persist the sequence (and a keyed report's reservation) before anything is sent, so
+            // unkeyed reports never collide after a restart (P1-5) and a keyed one is recoverable.
+            if let Err(refusal) = persist_report_step(host, &guard.persisted, &args) {
+                return refusal;
+            }
             Some((cloned, seq))
         } else {
             None
@@ -5699,7 +6142,7 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
     };
 
     if let Some((binding, sequence)) = remote_step {
-        let body = PeerRpcBody::DeliverOriginReport {
+        let mut body = PeerRpcBody::DeliverOriginReport {
             correlation_id: binding.correlation_id.clone(),
             remote_thread_id: caller.thread_id.clone(),
             run_id: Some(caller.run_id.clone()),
@@ -5708,22 +6151,81 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
             summary: summary.clone(),
             source: OriginReportSource::Agent,
             idempotency_key: args.client_request_id.clone(),
+            grant: None,
+            attachments: Vec::new(),
         };
-        let (resp, _, _) = match call_peer_rpc(
-            &host.inner.remote_dispatch,
-            &binding.origin_peer_node_id,
-            body,
-            stamp,
-        )
-        .await
-        {
+        let sent = match files_client {
+            Some(mut client) => {
+                let Some(card) = host.inner.store.card(&caller.thread_id) else {
+                    return SurfaceResult::err(
+                        ErrorCode::NotFound,
+                        "thread_not_found",
+                        "calling thread not found",
+                        false,
+                    );
+                };
+                // The owner's key for this report, as its wake's request key spells it.
+                let report_key = args
+                    .client_request_id
+                    .as_deref()
+                    .map(|k| format!("key:{k}"))
+                    .unwrap_or_else(|| format!("seq:{sequence}"));
+                let files = match carry_agent_files(
+                    host,
+                    &mut client,
+                    caller,
+                    card.engine.runtime_mode.clone(),
+                    goat2_host_peer::rpc::AgentAttachmentOp::Report {
+                        correlation_id: binding.correlation_id.clone(),
+                        remote_thread_id: caller.thread_id.clone(),
+                    },
+                    &report_key,
+                    args.client_request_id.is_some(),
+                    admitted,
+                )
+                .await
+                {
+                    Ok(files) => files,
+                    Err(refusal) => return refusal,
+                };
+                if let PeerRpcBody::DeliverOriginReport {
+                    grant, attachments, ..
+                } = &mut body
+                {
+                    *grant = files.grant;
+                    *attachments = files.attachments;
+                }
+                send_peer_rpc(client, body).await
+            }
+            // The binding came after the files were checked: nothing is sent without them.
+            None if paths.is_some() => {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "not_available",
+                    "This thread's origin changed while its report was prepared; try again.",
+                    true,
+                );
+            }
+            None => {
+                call_peer_rpc(
+                    &host.inner.remote_dispatch,
+                    &binding.origin_peer_node_id,
+                    body,
+                    stamp,
+                )
+                .await
+            }
+        };
+        let (resp, _, _) = match sent {
             Ok(ok) => ok,
             Err(err) => return err,
         };
         if !resp.ok {
             return resp.into_surface();
         }
-        if is_terminal_report(args.status) {
+        // A report the origin did not take (reportDelivery none) settles nothing: a failed run
+        // end after it still wakes the origin.
+        if is_terminal_report(args.status) && binding.report_delivery == ReportDeliveryMode::Wake {
             host.inner
                 .remote_dispatch
                 .record_terminal_report(&caller.thread_id, &caller.run_id);
@@ -5748,6 +6250,8 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
                         sequence,
                         correlation_id: binding.correlation_id.clone(),
                         delivery: "origin".to_owned(),
+                        attachments: paths,
+                        pending: false,
                     },
                 );
                 host.inner.remote_dispatch.persist_locked(&guard.persisted);
@@ -5776,31 +6280,23 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
             .local_launches
             .get_mut(caller.thread_id.as_str())
         {
-            if let Some(key) = args.client_request_id.as_deref()
-                && let Some(receipt) = binding.report_receipts.get(key)
-            {
-                if receipt.status == args.status && receipt.summary == summary {
-                    return SurfaceResult::ok(json!({
-                        "recorded": true,
-                        "delivered": true,
-                        "deduplicated": true,
-                        "delivery": receipt.delivery,
-                        "correlationId": receipt.correlation_id,
-                        "sequence": receipt.sequence,
-                        "status": receipt.status,
-                    }));
-                }
-                return SurfaceResult::err(
-                    ErrorCode::Conflict,
-                    "idempotency_mismatch",
-                    "clientRequestId already used with a different origin report",
-                    false,
-                );
-            }
-            binding.next_report_seq += 1;
-            let seq = binding.next_report_seq;
+            let seq = match reserve_report(
+                &mut binding.report_receipts,
+                &args,
+                &summary,
+                &paths,
+                || {
+                    binding.next_report_seq += 1;
+                    binding.next_report_seq
+                },
+            ) {
+                Ok(seq) => seq,
+                Err(answer) => return answer,
+            };
             let cloned = binding.clone();
-            host.inner.remote_dispatch.persist_locked(&guard.persisted);
+            if let Err(refusal) = persist_report_step(host, &guard.persisted, &args) {
+                return refusal;
+            }
             Some((cloned, seq))
         } else {
             None
@@ -5808,6 +6304,7 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
     };
 
     if let Some((binding, sequence)) = local_step {
+        // A launcher that takes no wake gets no files either (nothing is uploaded).
         if binding.report_delivery == ReportDeliveryMode::Wake {
             let local_label = crate::api::WsHost::this_machine(host)
                 .map(|m| m.name)
@@ -5824,37 +6321,95 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
             let req_key = args
                 .client_request_id
                 .as_deref()
-                .map(|k| format!("local-report:{}:{k}", binding.correlation_id))
+                // Keyed and unkeyed wakes never share a key (a clientRequestId `seq:2` is not
+                // sequence 2), as the remote spellings `key:`/`seq:` keep them apart (PR 3 review r2).
+                .map(|k| format!("local-report:{}:key:{k}", binding.correlation_id))
                 .unwrap_or_else(|| {
                     format!("local-report:{}:seq:{sequence}", binding.correlation_id)
                 });
-            let wake = NewInput {
-                context_records: Vec::new(),
-                caller_run: None,
-                from: InputSource::Child {
-                    thread_id: caller.thread_id.clone(),
-                },
-                created_by: None,
-                sender_thread_id: None,
-                creation_source: None,
-                kind: None,
-                source: None,
-                request_hash: None,
-                target_boundary: None,
-                text: framed,
-                attachments: Vec::new(),
-                mode: None,
-                client_request_id: req_key,
-                model_override: None,
+            // A reserved report's wake may already be in the launcher's log (its answer was lost).
+            let delivered = if reserved {
+                match host
+                    .input_with_key(&binding.launcher_thread_id, &req_key)
+                    .await
+                {
+                    Ok(found) => found.is_some(),
+                    Err(refusal) => return *refusal,
+                }
+            } else {
+                false
             };
-            if let Err(r) = ask(host, &binding.launcher_thread_id, |tx| Msg::Wake(wake, tx)).await {
-                return SurfaceResult::err(ErrorCode::Internal, "internal", r.message, true);
+            if !delivered {
+                // The files go into the launcher's thread under this report's keys (a keyed retry
+                // finds the uploads it made).
+                let files = match admitted {
+                    Ok(files) if files.is_empty() => Vec::new(),
+                    Ok(files) => {
+                        let scope = format!("agent:{}:{req_key}", caller.thread_id);
+                        match crate::mcp::agent_attachments::upload_into(
+                            host,
+                            Some(&binding.launcher_thread_id),
+                            files,
+                            &scope,
+                        )
+                        .await
+                        {
+                            Ok(files) => files,
+                            Err(refusal) => return refusal,
+                        }
+                    }
+                    Err(refusal) => return refusal,
+                };
+                let wake = NewInput {
+                    context_records: Vec::new(),
+                    caller_run: None,
+                    from: InputSource::Child {
+                        thread_id: caller.thread_id.clone(),
+                    },
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    target_boundary: None,
+                    text: framed,
+                    attachments: Vec::new(),
+                    mode: None,
+                    client_request_id: req_key,
+                    model_override: None,
+                };
+                match crate::mcp::agent_attachments::deliver(
+                    host,
+                    &binding.launcher_thread_id,
+                    wake,
+                    files,
+                    crate::mcp::agent_attachments::Delivery::Wake,
+                )
+                .await
+                {
+                    Ok(_) => {}
+                    Err(crate::mcp::agent_attachments::DeliverError::Surface(refusal)) => {
+                        return refusal;
+                    }
+                    Err(crate::mcp::agent_attachments::DeliverError::Refused(r)) => {
+                        return SurfaceResult::err(
+                            ErrorCode::Internal,
+                            "internal",
+                            r.message,
+                            true,
+                        );
+                    }
+                }
             }
         }
         if is_terminal_report(args.status) {
-            host.inner
-                .remote_dispatch
-                .record_terminal_report(&caller.thread_id, &caller.run_id);
+            // As for a remote origin: only a report the launcher received settles its run.
+            if binding.report_delivery == ReportDeliveryMode::Wake {
+                host.inner
+                    .remote_dispatch
+                    .record_terminal_report(&caller.thread_id, &caller.run_id);
+            }
             host.inner
                 .remote_dispatch
                 .settle_awaited(host, &binding.correlation_id);
@@ -5879,6 +6434,8 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
                         sequence,
                         correlation_id: binding.correlation_id.clone(),
                         delivery: "launcher".to_owned(),
+                        attachments: paths,
+                        pending: false,
                     },
                 );
                 host.inner.remote_dispatch.persist_locked(&guard.persisted);
@@ -5900,6 +6457,68 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
         "This thread has no remote origin or local launcher binding",
         false,
     )
+}
+
+/// The sequence of a report about to be delivered: a keyed report's reservation (made now, or by
+/// an earlier attempt of the same report), or the next one. \`Err\` is the answer a keyed report
+/// already has (its receipt, or a mismatch).
+#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
+fn reserve_report(
+    receipts: &mut HashMap<String, OriginReportReceipt>,
+    args: &OriginReportArgs,
+    summary: &str,
+    paths: &Option<Vec<String>>,
+    next: impl FnOnce() -> u64,
+) -> Result<u64, SurfaceResult> {
+    let Some(key) = args.client_request_id.as_deref() else {
+        return Ok(next());
+    };
+    if let Some(receipt) = receipts.get(key) {
+        return match report_replay(receipt, args.status, summary, paths) {
+            Some(answer) => Err(answer),
+            None => Ok(receipt.sequence),
+        };
+    }
+    let sequence = next();
+    receipts.insert(
+        key.to_owned(),
+        OriginReportReceipt {
+            status: args.status,
+            summary: summary.to_owned(),
+            sequence,
+            correlation_id: String::new(),
+            delivery: String::new(),
+            attachments: paths.clone(),
+            pending: true,
+        },
+    );
+    Ok(sequence)
+}
+
+/// Writes the report's step (its sequence, a keyed report's reservation) to disk; a keyed report
+/// that cannot be recorded is refused before it is sent.
+#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
+fn persist_report_step(
+    host: &Host,
+    persisted: &PersistedState,
+    args: &OriginReportArgs,
+) -> Result<(), SurfaceResult> {
+    if args.client_request_id.is_none() {
+        host.inner.remote_dispatch.persist_locked(persisted);
+        return Ok(());
+    }
+    host.inner
+        .remote_dispatch
+        .persist_checked(persisted)
+        .map_err(|error| {
+            tracing::warn!(%error, "keyed origin report not recorded");
+            SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "not_available",
+                "This machine could not record the report, so nothing was sent; try again.",
+                true,
+            )
+        })
 }
 
 // ------------------------------------------------------------------ Remote decisions
@@ -6889,6 +7508,7 @@ async fn handle_peer_rpc_body(
                 host,
                 frame,
                 allow_guard,
+                &peer.node_id,
             ))
             .await;
             return match serde_json::to_value(reply) {
@@ -6965,6 +7585,8 @@ async fn handle_peer_rpc_body(
             caller_thread_title,
             launched_by,
             bot_work_kind,
+            grant,
+            attachments,
         } => {
             // Boxed: the launch future is the largest branch, and keeping it out of this future
             // keeps every peer RPC (panels, git status) within a test thread's stack in debug.
@@ -6991,6 +7613,7 @@ async fn handle_peer_rpc_body(
                 caller_thread_title,
                 launched_by,
                 bot_work_kind,
+                AgentFiles { grant, attachments },
             ))
             .await
         }
@@ -7002,6 +7625,8 @@ async fn handle_peer_rpc_body(
             mode,
             client_request_id,
             reply_to: _,
+            grant,
+            attachments,
         } => {
             handle_remote_send(
                 host,
@@ -7013,6 +7638,56 @@ async fn handle_peer_rpc_body(
                 mode,
                 client_request_id,
                 access.map(Arc::as_ref),
+                AgentFiles { grant, attachments },
+            )
+            .await
+        }
+        PeerRpcBody::AgentAttachmentPrepare {
+            caller_thread_id,
+            caller_runtime_mode,
+            operation: op,
+            key,
+            manifest,
+        } => {
+            handle_agent_attachment_prepare(
+                host,
+                peer,
+                caller_thread_id,
+                caller_runtime_mode,
+                op,
+                key,
+                manifest,
+                access.map(Arc::as_ref),
+            )
+            .await
+        }
+        PeerRpcBody::AgentAttachmentOffer {
+            grant,
+            index,
+            source_id,
+            attachment,
+            sha256,
+        } => {
+            crate::mcp::remote_attachments::agent_offer(
+                host, peer, grant, index, source_id, attachment, sha256,
+            )
+            .await
+        }
+        PeerRpcBody::AgentAttachmentChunk {
+            grant,
+            attachment_id,
+            offset,
+            data,
+            last,
+        } => {
+            crate::mcp::remote_attachments::agent_chunk(
+                host,
+                peer,
+                grant,
+                attachment_id,
+                offset,
+                data,
+                last,
             )
             .await
         }
@@ -7180,6 +7855,8 @@ async fn handle_peer_rpc_body(
             summary,
             source,
             idempotency_key,
+            grant,
+            attachments,
         } => {
             handle_deliver_origin_report(
                 host,
@@ -7192,6 +7869,7 @@ async fn handle_peer_rpc_body(
                 summary,
                 source,
                 idempotency_key,
+                AgentFiles { grant, attachments },
             )
             .await
         }
@@ -8496,6 +9174,26 @@ pub(crate) async fn ui_thread_panel(
             details: None,
         });
     }
+    // An owner without MESH_CAP_UI_REMOTE_PR_WORKTREE refuses a worktree checkout; it is never sent one.
+    if matches!(
+        frame,
+        goat2_contracts::ClientFrame::GitPreparePullRequestThread {
+            mode: goat2_contracts::GitPreparePullRequestThreadMode::Worktree,
+            ..
+        }
+    ) && !client.supports_ui_remote_pr_worktree
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!(
+                "Update GOAT 2 on {label} to check out pull requests into a worktree there"
+            ),
+            retryable: false,
+            details: None,
+        });
+    }
     let actual_machine = client.peer_machine.clone();
     let mutating = crate::ws::remote_panel::is_mutating_panel_frame(&frame);
     let forge_write = crate::ws::remote_panel::is_forge_write_panel_frame(&frame);
@@ -8783,6 +9481,7 @@ async fn handle_remote_launch(
     caller_thread_title: Option<String>,
     incoming_launched_by: Option<LaunchLineage>,
     incoming_bot_work_kind: Option<BotWorkKindKnown>,
+    files: AgentFiles,
 ) -> SurfaceResult {
     let title = title.trim().to_owned();
     if title.is_empty() || title.chars().count() > 200 {
@@ -8954,20 +9653,24 @@ async fn handle_remote_launch(
                 .state
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
+            // Any receipt fixes the key's arguments (PR 2 review r2); a reservation is not an
+            // answer: the launch it holds is finished below, with its own files.
             if let Some(existing) = guard.persisted.launch_receipts.get(&key) {
-                if existing.fingerprint == fingerprint {
+                if existing.fingerprint != fingerprint {
+                    return SurfaceResult::err(
+                        ErrorCode::Conflict,
+                        "idempotency_mismatch",
+                        "clientRequestId already used with different launch arguments",
+                        false,
+                    );
+                }
+                if !receipt_pending(existing) {
                     let mut value = existing.response.clone();
                     if let Some(obj) = value.as_object_mut() {
                         obj.insert("deduplicated".to_owned(), json!(true));
                     }
                     return SurfaceResult::ok(value);
                 }
-                return SurfaceResult::err(
-                    ErrorCode::Conflict,
-                    "idempotency_mismatch",
-                    "clientRequestId already used with different launch arguments",
-                    false,
-                );
             }
             if let Some((fp, rx)) = guard.in_flight_launches.get(&key) {
                 if fp != &fingerprint {
@@ -9029,6 +9732,7 @@ async fn handle_remote_launch(
                     incoming_bot_work_kind,
                     Some(&key_bg),
                     &fp_bg,
+                    files,
                 );
                 let result = match brain_bg {
                     Some(deadline) => {
@@ -9094,8 +9798,45 @@ async fn handle_remote_launch(
         incoming_bot_work_kind,
         None,
         &fingerprint,
+        files,
     )
     .await
+}
+
+/// The refusal of a worktree launch without cwd or projectId, unless this host's default folder
+/// is inside a Git repository. A default folder that cannot be read (an unmounted or stalled
+/// volume, a privacy refusal) is named as such with its retryable folder reason, never as "not a
+/// Git repository" (#4106).
+async fn default_folder_refusal(default_cwd: &std::path::Path) -> Option<SurfaceResult> {
+    if let Err(problem) = goat2_host_worktree::folder_access::probe_folder(default_cwd).await {
+        use goat2_host_worktree::folder_access::FolderProblem;
+        let code = match problem.problem {
+            FolderProblem::Missing => ErrorCode::FailedPrecondition,
+            FolderProblem::PermissionDenied => ErrorCode::PermissionDenied,
+            FolderProblem::Io => ErrorCode::Unavailable,
+        };
+        return Some(SurfaceResult::err(
+            code,
+            problem.problem.reason_code(),
+            format!(
+                "A worktree launch without cwd or projectId uses this host's default folder. {}",
+                problem.describe(&format!("That folder ({})", default_cwd.display()))
+            ),
+            true,
+        ));
+    }
+    if default_cwd.ancestors().any(|d| d.join(".git").exists()) {
+        return None;
+    }
+    Some(SurfaceResult::err(
+        ErrorCode::InvalidRequest,
+        "target_required",
+        format!(
+            "A worktree launch on this host needs cwd or projectId: its default folder {} is not a Git repository.",
+            default_cwd.display()
+        ),
+        false,
+    ))
 }
 
 /// A launch result's `cwd` (MCP-T3 S6): where the thread works, absent while its worktree is still
@@ -9157,7 +9898,27 @@ async fn execute_remote_launch(
     incoming_bot_work_kind: Option<BotWorkKindKnown>,
     dedupe_key: Option<&str>,
     fingerprint: &str,
+    files: AgentFiles,
 ) -> SurfaceResult {
+    // An agent's files (lane AT): staged under a grant prepared for this very launch, checked
+    // before anything is made.
+    let granted = match granted_files(
+        host,
+        peer,
+        &caller_thread_id,
+        &goat2_host_peer::rpc::AgentAttachmentOp::Launch {
+            correlation_id: correlation_id.clone(),
+        },
+        Some(
+            client_request_id
+                .as_deref()
+                .unwrap_or(correlation_id.as_str()),
+        ),
+        &files,
+    ) {
+        Ok(granted) => granted,
+        Err(refusal) => return refusal,
+    };
     let bound_project_id = match scratch == Some(true) {
         true => None,
         false => match place_project(host, project_id.clone(), cwd.as_deref()) {
@@ -9170,17 +9931,9 @@ async fn execute_remote_launch(
     if wants_worktree
         && bound_project_id.is_none()
         && cwd.is_none()
-        && !default_cwd.ancestors().any(|d| d.join(".git").exists())
+        && let Some(refusal) = default_folder_refusal(default_cwd).await
     {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "target_required",
-            format!(
-                "A worktree launch on this host needs cwd or projectId: its default folder {} is not a Git repository.",
-                default_cwd.display()
-            ),
-            false,
-        );
+        return refusal;
     }
     let mut resolved_cwd = cwd;
     if let Some(pid) = &bound_project_id
@@ -9297,29 +10050,86 @@ async fn execute_remote_launch(
     if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
         return refused;
     }
-    let card = match create_thread_with_workspace(
-        host,
-        None,
-        NewThread {
-            project_id: bound_project_id.clone(),
-            kind: thread_kind,
-            side_chat_of: None,
-            title: title.clone(),
-            bot_id: None,
-            parent: None,
-            launched_by,
-            engine: EngineConfig {
-                interaction_mode,
-                provider_instance_id: selection.instance_id.clone(),
-                model_selection: selection.clone(),
-                runtime_mode: effective_runtime_mode.clone(),
-                cwd: resolved_cwd,
+    // A keyed launch has a thread id of its key and a reservation on disk before anything is made:
+    // a retry after a crash or a refused first input finds that thread and finishes it (PR 2 review).
+    let launch_id = dedupe_key.map(|key| {
+        let digest: String = Sha256::digest(format!("remote-launch\n{key}").as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        ThreadId::new(format!("thr_{}", &digest[..32]))
+    });
+    // The files' identity is reserved with the launch: a recovery names the same files, and the
+    // final receipt keeps them (PR 2 review r2).
+    let files_digest = granted
+        .as_ref()
+        .and_then(|(_, g)| manifest_digest(&g.manifest));
+    if let Some(key) = dedupe_key {
+        let mut guard = host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(existing) = guard.persisted.launch_receipts.get(key) {
+            if existing.fingerprint != fingerprint || existing.attachments != files_digest {
+                return SurfaceResult::err(
+                    ErrorCode::Conflict,
+                    "idempotency_mismatch",
+                    "clientRequestId already used with different launch arguments or attachments",
+                    false,
+                );
+            }
+        } else {
+            guard.persisted.launch_receipts.insert(
+                key.to_owned(),
+                LaunchReceipt {
+                    fingerprint: fingerprint.to_owned(),
+                    response: json!({ "pending": true }),
+                    attachments: files_digest.clone(),
+                },
+            );
+            if let Err(error) = host.inner.remote_dispatch.persist_checked(&guard.persisted) {
+                guard.persisted.launch_receipts.remove(key);
+                tracing::warn!(%error, "keyed remote launch not recorded");
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "not_available",
+                    "This machine could not record the launch, so nothing was made; try again.",
+                    true,
+                );
+            }
+        }
+    }
+    let recovered = launch_id.as_ref().and_then(|id| host.inner.store.card(id));
+    let is_recovered = recovered.is_some();
+    let created = match recovered {
+        Some(card) => Ok(card),
+        None => create_thread_with_workspace(
+            host,
+            launch_id.clone(),
+            NewThread {
+                project_id: bound_project_id.clone(),
+                kind: thread_kind,
+                side_chat_of: None,
+                title: title.clone(),
+                bot_id: None,
+                parent: None,
+                launched_by,
+                engine: EngineConfig {
+                    interaction_mode,
+                    provider_instance_id: selection.instance_id.clone(),
+                    model_selection: selection.clone(),
+                    runtime_mode: effective_runtime_mode.clone(),
+                    cwd: resolved_cwd,
+                },
+                // The origin host decided and checked the kind for its bot (S1b).
+                bot_work_kind: incoming_bot_work_kind.map(Into::into),
             },
-            // The origin host decided and checked the kind for its bot (S1b).
-            bot_work_kind: incoming_bot_work_kind.map(Into::into),
-        },
-        workspace_strategy.map(|s| (workspace_root.as_path(), s)),
-    ) {
+            workspace_strategy.map(|s| (workspace_root.as_path(), s)),
+        ),
+    };
+    let card = match created {
         Ok(card) => card,
         Err(e) => {
             return SurfaceResult::err(
@@ -9331,6 +10141,21 @@ async fn execute_remote_launch(
         }
     };
 
+    // A recovered launch keeps the binding (and correlation id) its first attempt made.
+    let kept = is_recovered
+        .then(|| {
+            host.inner
+                .remote_dispatch
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .persisted
+                .origin_bindings
+                .get(card.id.as_str())
+                .map(|b| b.correlation_id.clone())
+        })
+        .flatten();
+    let correlation_id = kept.clone().unwrap_or(correlation_id);
     let binding = RemoteOriginBinding {
         thread_id: card.id.clone(),
         origin_peer_node_id: peer.node_id.clone(),
@@ -9347,28 +10172,55 @@ async fn execute_remote_launch(
         created_at: now_rfc3339(),
         completion_seq: None,
     };
-    {
-        let mut guard = host
-            .inner
-            .remote_dispatch
-            .state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        guard
-            .persisted
-            .origin_bindings
-            .insert(card.id.as_str().to_owned(), binding.clone());
-        host.inner.remote_dispatch.persist_locked(&guard.persisted);
-    }
+    if kept.is_none() {
+        {
+            let mut guard = host
+                .inner
+                .remote_dispatch
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            guard
+                .persisted
+                .origin_bindings
+                .insert(card.id.as_str().to_owned(), binding.clone());
+            host.inner.remote_dispatch.persist_locked(&guard.persisted);
+        }
 
-    // Subscribe to thread completion BEFORE dispatching initial input so fast runs are never missed.
-    if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
+        // Subscribe to thread completion BEFORE dispatching initial input so fast runs are never missed.
+        // Every launch is watched; the binding says whether completed run ends wake the origin.
         spawn_remote_completion_watcher(host.clone(), binding);
     }
 
     let mut run_id: Option<RunId> = None;
     let mut launch_status: Option<&'static str> = None;
-    if let Some(message) = message.filter(|m| !m.trim().is_empty()) {
+    let message = message.filter(|m| !m.trim().is_empty());
+    let first_key = client_request_id
+        .as_deref()
+        .map(|k| format!("remote:{}:{}:launch:{k}", peer.node_id, caller_thread_id))
+        .unwrap_or_else(|| format!("remote:{}:launch", card.id));
+    let first_sent = if is_recovered {
+        match host.input_with_key(&card.id, &first_key).await {
+            Ok(found) => found.is_some(),
+            Err(refusal) => return *refusal,
+        }
+    } else {
+        false
+    };
+    if first_sent {
+        // The files were bound by the first input; this attempt's copies are not used.
+        if let Some((grant, _)) = &granted {
+            host.inner
+                .remote_dispatch
+                .attachment_receiver()
+                .finish(grant);
+        }
+        launch_status = Some(match host.inner.store.card(&card.id).map(|c| c.status) {
+            Some(goat2_contracts::ThreadStatus::Running) => "running",
+            _ => "queued",
+        });
+    } else if message.is_some() || !files.attachments.is_empty() {
+        let message = message.unwrap_or_default();
         // Append the v1 remote reporting note to the launched thread's initial message so the
         // remote agent knows how to call `origin.report` back to its origin.
         let initial_text = format!("{message}\n\n{REPORTING_NOTE}");
@@ -9388,14 +10240,25 @@ async fn execute_remote_launch(
             text: initial_text,
             attachments: Vec::new(),
             mode: None,
-            client_request_id: client_request_id
-                .as_deref()
-                .map(|k| format!("remote:{}:{}:launch:{k}", peer.node_id, caller_thread_id))
-                .unwrap_or_else(|| format!("remote:{}:launch", card.id)),
+            client_request_id: first_key.clone(),
             model_override: None,
         };
-        match ask(host, &card.id, |tx| Msg::Input(input, tx)).await {
+        match crate::mcp::agent_attachments::deliver(
+            host,
+            &card.id,
+            input,
+            files.attachments,
+            crate::mcp::agent_attachments::Delivery::Input,
+        )
+        .await
+        {
             Ok(InputAck { run_id: rid, .. }) => {
+                if let Some((grant, _)) = &granted {
+                    host.inner
+                        .remote_dispatch
+                        .attachment_receiver()
+                        .finish(grant);
+                }
                 run_id = rid;
                 launch_status = Some(if run_id.is_some() {
                     "running"
@@ -9403,7 +10266,8 @@ async fn execute_remote_launch(
                     "queued"
                 });
             }
-            Err(r) => {
+            Err(crate::mcp::agent_attachments::DeliverError::Surface(refusal)) => return refusal,
+            Err(crate::mcp::agent_attachments::DeliverError::Refused(r)) => {
                 return SurfaceResult::err(ErrorCode::Internal, "internal", r.message, false);
             }
         }
@@ -9439,6 +10303,7 @@ async fn execute_remote_launch(
             LaunchReceipt {
                 fingerprint: fingerprint.to_owned(),
                 response: out.clone(),
+                attachments: files_digest,
             },
         );
         host.inner.remote_dispatch.persist_locked(&guard.persisted);
@@ -9539,6 +10404,368 @@ fn authorize_bound_peer(host: &Host, peer: &Peer, caller: &ThreadId) -> Result<(
 /// mode ceiling it runs under: the thread's launcher on that peer (launch binding ceiling, never
 /// above `caller_runtime_mode`), or, only for a full peer (`RemoteThreads`), any thread at most
 /// `caller_runtime_mode` (`ApprovalRequired` when absent). The bool is true for the launcher.
+/// An agent's admitted files carried to the peer behind `client` for `op` (lane AT): the grant and
+/// the owner's uploads for the operation that follows on the same stream, or none when the owner
+/// says the operation already happened. A peer without [goat2_host_peer::peer::MESH_CAP_REMOTE_ATTACHMENTS]
+/// is refused with nothing sent. A keyed call whose files cannot be admitted now still gets its
+/// first answer when the operation already happened (the owner is asked with an empty manifest).
+#[allow(clippy::too_many_arguments)] // reason: one remote operation's identity, as its callers hold it
+async fn carry_agent_files(
+    host: &Host,
+    client: &mut PeerRpcClient,
+    caller: &Caller,
+    caller_runtime_mode: RuntimeMode,
+    op: goat2_host_peer::rpc::AgentAttachmentOp,
+    key: &str,
+    keyed: bool,
+    admitted: Result<Vec<crate::assets::agent_files::AdmittedFile>, SurfaceResult>,
+) -> Result<AgentFiles, SurfaceResult> {
+    let name = client.peer_name.clone();
+    if !client.supports_agent_attachments {
+        return Err(SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "remote_outdated",
+            format!(
+                "Update GOAT 2 on {name} to send it attachments: it cannot take them yet, so nothing was sent"
+            ),
+            false,
+        ));
+    }
+    let (files, refusal) = match admitted {
+        Ok(files) => (files, None),
+        Err(refusal) if keyed => (Vec::new(), Some(refusal)),
+        Err(refusal) => return Err(refusal),
+    };
+    let forwarded = crate::mcp::remote_attachments::forward_agent_files(
+        host,
+        client,
+        &name,
+        &caller.thread_id,
+        caller_runtime_mode,
+        op,
+        key,
+        files,
+    )
+    .await;
+    // The transfer had its own deadlines; the operation gets a full one of its own.
+    client.deadline = tokio::time::Instant::now() + host.inner.remote_dispatch.rpc_timeout();
+    match forwarded {
+        Ok(None) => Ok(AgentFiles::default()),
+        Ok(Some(_)) if refusal.is_some() => Err(refusal.expect("refusal")),
+        Ok(Some((grant, attachments))) => Ok(AgentFiles {
+            grant: Some(grant),
+            attachments,
+        }),
+        Err(error) => Err(SurfaceResult::Error {
+            error: crate::api::SurfaceError {
+                code: error.code,
+                reason: error.reason,
+                message: error.message,
+                retryable: error.retryable,
+                details: error.details,
+            },
+        }),
+    }
+}
+
+/// An agent's files with an operation (lane AT, docs/design/agent-attachments.md): the grant they
+/// were uploaded under and the owner's uploads the operation names.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct AgentFiles {
+    pub grant: Option<String>,
+    pub attachments: Vec<goat2_contracts::ChatAttachment>,
+}
+
+/// The grant an operation's files were uploaded under, checked against this very operation: the
+/// same Pen-proved peer, calling thread, operation and key, one upload per manifest entry, each made
+/// under the grant's keys. `None` without files.
+#[allow(clippy::result_large_err)] // reason: SurfaceResult is the peer handlers' refusal type
+fn granted_files(
+    host: &Host,
+    peer: &Peer,
+    caller_thread_id: &ThreadId,
+    op: &goat2_host_peer::rpc::AgentAttachmentOp,
+    key: Option<&str>,
+    files: &AgentFiles,
+) -> Result<Option<(String, crate::mcp::remote_attachments::Grant)>, SurfaceResult> {
+    use goat2_host_peer::rpc::AgentAttachmentOp;
+    if files.attachments.is_empty() {
+        return Ok(None);
+    }
+    let refused = || {
+        SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "attachment_not_granted",
+            "these attachments were not prepared for this call; send it again",
+            false,
+        )
+    };
+    let Some(id) = files.grant.as_deref() else {
+        return Err(refused());
+    };
+    let Some(grant) = host
+        .inner
+        .remote_dispatch
+        .attachment_receiver()
+        .grant(&peer.node_id, id)
+    else {
+        return Err(refused());
+    };
+    // A launch's grant is its key's (each attempt has its own correlation id).
+    let same_op = match (&grant.op, op) {
+        (AgentAttachmentOp::Launch { .. }, AgentAttachmentOp::Launch { .. }) => true,
+        (granted, asked) => granted == asked,
+    };
+    if &grant.caller != caller_thread_id
+        || !same_op
+        || key.is_some_and(|k| k != grant.key)
+        || !crate::mcp::remote_attachments::granted(host, &grant, &files.attachments)
+    {
+        return Err(refused());
+    }
+    Ok(Some((id.to_owned(), grant)))
+}
+
+/// Whether a peer's keyed send already reached `thread` (either key spelling, as the send's own
+/// dedupe reads it).
+async fn remote_send_delivered(
+    host: &Host,
+    thread: &ThreadId,
+    peer: &Peer,
+    caller_thread_id: &ThreadId,
+    key: &str,
+) -> Result<bool, SurfaceResult> {
+    let rest = format!("{}:{}:send:{key}", peer.node_id, caller_thread_id);
+    let spellings = [
+        format!("remote:{rest}"),
+        format!(
+            "{FOREIGN}:{rest}",
+            FOREIGN = crate::core::actor::FOREIGN_PEER_SEND
+        ),
+    ];
+    let store = host.inner.store.clone();
+    let tid = thread.clone();
+    match tokio::task::spawn_blocking(move || store.read_after(&tid, 0)).await {
+        Ok(Ok(lines)) => Ok(lines.iter().any(|l| {
+            matches!(&l.event, LogEvent::InputAccepted(i) if spellings.contains(&i.client_request_id))
+        })),
+        // Unreadable: nothing is staged on a guess (fail closed, retryable).
+        _ => Err(SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "log_unreadable",
+            "the thread's log could not be read; try again",
+            true,
+        )),
+    }
+}
+
+/// `agent_attachment_prepare` on the owner: the caller is authorized for `op` as the operation
+/// itself would authorize it; `done` when the operation already happened, else a grant for these
+/// files.
+#[allow(clippy::too_many_arguments)] // reason: one wire op's fields, as the other peer handlers
+async fn handle_agent_attachment_prepare(
+    host: &Host,
+    peer: &Peer,
+    caller_thread_id: ThreadId,
+    caller_runtime_mode: RuntimeMode,
+    op: goat2_host_peer::rpc::AgentAttachmentOp,
+    key: String,
+    manifest: Vec<goat2_host_peer::rpc::AgentAttachmentManifestEntry>,
+    access: Option<&PeerAccess>,
+) -> SurfaceResult {
+    use goat2_host_peer::rpc::{AgentAttachmentOp, AgentAttachmentPrepared};
+    if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
+        return e;
+    }
+    let sha_ok = |s: &str| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    // A report's key is its clientRequestId (or sequence) behind a `key:`/`seq:` prefix.
+    let key_ok = match &op {
+        AgentAttachmentOp::Report { .. } => key
+            .strip_prefix("key:")
+            .or_else(|| key.strip_prefix("seq:"))
+            .is_some_and(valid_id_token),
+        _ => valid_id_token(&key),
+    };
+    if !key_ok
+        || manifest.len() > crate::assets::agent_files::AGENT_ATTACHMENTS_MAX
+        || manifest.iter().any(|m| {
+            m.name.trim().is_empty()
+                || m.name.chars().count() > 255
+                || !sha_ok(&m.sha256)
+                || m.size_bytes == 0
+                || m.size_bytes > goat2_contracts::limits::ATTACHMENT_FILE_MAX_BYTES
+        })
+    {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "invalid attachment manifest",
+            false,
+        );
+    }
+    let (target, done) = match &op {
+        AgentAttachmentOp::Send { thread_id } => {
+            let (card, _, _) = match remote_write_target(
+                host,
+                peer,
+                &caller_thread_id,
+                Some(caller_runtime_mode),
+                thread_id,
+                access,
+            ) {
+                Ok(target) => target,
+                Err(e) => return *e,
+            };
+            let done =
+                match remote_send_delivered(host, &card.id, peer, &caller_thread_id, &key).await {
+                    Ok(done) => done,
+                    Err(refusal) => return refusal,
+                };
+            (Some(card.id), done)
+        }
+        AgentAttachmentOp::Launch { correlation_id } => {
+            if !valid_id_token(correlation_id) {
+                return SurfaceResult::err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "invalid correlationId",
+                    false,
+                );
+            }
+            let dedupe = format!("{}:{}:launch:{key}", peer.node_id, caller_thread_id);
+            // A launch under this key names its files: others are a mismatch, for a reservation
+            // too (PR 2 review r2). A finished one is done; a reservation takes the files again.
+            let receipt = host
+                .inner
+                .remote_dispatch
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .persisted
+                .launch_receipts
+                .get(&dedupe)
+                .map(|r| (receipt_pending(r), r.attachments.clone()));
+            if let Some((pending, stored)) = &receipt
+                && (*pending || !manifest.is_empty())
+                && *stored != manifest_digest(&manifest)
+            {
+                return SurfaceResult::err(
+                    ErrorCode::Conflict,
+                    "idempotency_mismatch",
+                    "clientRequestId already used with other attachments",
+                    false,
+                );
+            }
+            (None, receipt.is_some_and(|(pending, _)| !pending))
+        }
+        AgentAttachmentOp::Report {
+            correlation_id,
+            remote_thread_id,
+        } => {
+            // The report's own thread, for a dispatch of this peer, as delivery checks it.
+            let not_authorized = || {
+                SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "not_authorized",
+                    "Remote peer is not authorized for this report",
+                    false,
+                )
+            };
+            if remote_thread_id != &caller_thread_id || !valid_id_token(correlation_id) {
+                return not_authorized();
+            }
+            let dispatched = host
+                .inner
+                .remote_dispatch
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .persisted
+                .dispatched
+                .get(correlation_id)
+                .cloned();
+            let Some(dispatched) = dispatched.filter(|d| {
+                d.remote_peer_node_id == peer.node_id
+                    && d.remote_thread_id
+                        .as_ref()
+                        .is_none_or(|bound| bound == remote_thread_id)
+            }) else {
+                return not_authorized();
+            };
+            if host
+                .inner
+                .store
+                .card(&dispatched.origin_thread_id)
+                .is_none()
+            {
+                return SurfaceResult::err(
+                    ErrorCode::NotFound,
+                    "thread_not_found",
+                    "origin thread no longer exists",
+                    false,
+                );
+            }
+            // An origin that takes no wakes gets no files (the report is answered as suppressed).
+            let done = if dispatched.report_delivery != ReportDeliveryMode::Wake {
+                true
+            } else {
+                let wanted = format!("remote-report:{correlation_id}:{key}");
+                let store = host.inner.store.clone();
+                let origin = dispatched.origin_thread_id.clone();
+                match tokio::task::spawn_blocking(move || store.read_after(&origin, 0)).await {
+                    Ok(Ok(lines)) => lines.iter().any(|l| {
+                        matches!(&l.event, LogEvent::InputAccepted(i) if i.client_request_id == wanted)
+                    }),
+                    _ => {
+                        return SurfaceResult::err(
+                            ErrorCode::Unavailable,
+                            "log_unreadable",
+                            "the thread's log could not be read; try again",
+                            true,
+                        );
+                    }
+                }
+            };
+            (Some(dispatched.origin_thread_id), done)
+        }
+    };
+    let answer = |prepared: AgentAttachmentPrepared| {
+        SurfaceResult::ok(serde_json::to_value(prepared).unwrap_or_default())
+    };
+    if done || manifest.is_empty() {
+        return answer(AgentAttachmentPrepared { done, grant: None });
+    }
+    let grant = crate::mcp::remote_attachments::Grant::new(
+        peer.node_id.clone(),
+        caller_thread_id,
+        op,
+        key,
+        manifest,
+        target,
+    );
+    match host
+        .inner
+        .remote_dispatch
+        .attachment_receiver()
+        .issue(grant)
+    {
+        Some(id) => answer(AgentAttachmentPrepared {
+            done: false,
+            grant: Some(id),
+        }),
+        None => SurfaceResult::err(
+            ErrorCode::ResourceExhausted,
+            "busy",
+            "this machine is taking other attachments from yours; try again in a moment",
+            true,
+        ),
+    }
+}
+
 fn remote_write_target(
     host: &Host,
     peer: &Peer,
@@ -9937,6 +11164,7 @@ async fn handle_remote_send(
     mode: Option<InputMode>,
     client_request_id: Option<String>,
     access: Option<&PeerAccess>,
+    files: AgentFiles,
 ) -> SurfaceResult {
     if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
         return e;
@@ -10058,6 +11286,20 @@ async fn handle_remote_send(
         ..Default::default()
     };
     let text = crate::core::instructions::with_message_sender_note(&sender, &text);
+    // An agent's files (lane AT): uploaded under a grant prepared for this very send.
+    let granted = match granted_files(
+        host,
+        peer,
+        &caller_thread_id,
+        &goat2_host_peer::rpc::AgentAttachmentOp::Send {
+            thread_id: thread_id.clone(),
+        },
+        client_request_id.as_deref(),
+        &files,
+    ) {
+        Ok(granted) => granted,
+        Err(refusal) => return refusal,
+    };
     let input = NewInput {
         context_records: Vec::new(),
         caller_run: None,
@@ -10089,12 +11331,23 @@ async fn handle_remote_send(
     if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
         return refused;
     }
-    match ask(host, &card.id, |tx| {
-        Msg::InputWithCeiling(input, effective_ceiling, tx)
-    })
+    match crate::mcp::agent_attachments::deliver(
+        host,
+        &card.id,
+        input,
+        files.attachments,
+        crate::mcp::agent_attachments::Delivery::InputWithCeiling(effective_ceiling),
+    )
     .await
     {
+        Err(crate::mcp::agent_attachments::DeliverError::Surface(refusal)) => refusal,
         Ok(InputAck { input_id, run_id }) => {
+            if let Some((grant, _)) = &granted {
+                host.inner
+                    .remote_dispatch
+                    .attachment_receiver()
+                    .finish(grant);
+            }
             let mut value = json!({
                 "threadId": card.id,
                 "inputId": input_id,
@@ -10104,13 +11357,19 @@ async fn handle_remote_send(
                 .await;
             SurfaceResult::ok(value)
         }
-        Err(r) if r.code == crate::api::Reason::RuntimeModeEscalationDenied => SurfaceResult::err(
-            ErrorCode::PermissionDenied,
-            "runtime_mode_escalation_denied",
-            r.message,
-            false,
-        ),
-        Err(r) => crate::core::mcp_ops::thread_send_refusal(r),
+        Err(crate::mcp::agent_attachments::DeliverError::Refused(r))
+            if r.code == crate::api::Reason::RuntimeModeEscalationDenied =>
+        {
+            SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "runtime_mode_escalation_denied",
+                r.message,
+                false,
+            )
+        }
+        Err(crate::mcp::agent_attachments::DeliverError::Refused(r)) => {
+            crate::core::mcp_ops::thread_send_refusal(r)
+        }
     }
 }
 
@@ -10546,6 +11805,7 @@ async fn handle_deliver_origin_report(
     summary: String,
     source: OriginReportSource,
     idempotency_key: Option<String>,
+    files: AgentFiles,
 ) -> SurfaceResult {
     if !valid_id_token(&correlation_id) || !valid_id_token(remote_thread_id.as_str()) {
         return SurfaceResult::err(
@@ -10622,6 +11882,45 @@ async fn handle_deliver_origin_report(
         }
         cloned
     };
+    // Files with the report (lane AT PR 3): uploads of the origin thread made under a grant for
+    // exactly this report (this peer, its thread, this correlation and the report's key).
+    let granted = if files.attachments.is_empty() {
+        None
+    } else {
+        let report_key = idempotency_key
+            .as_deref()
+            .map(|k| format!("key:{k}"))
+            .or_else(|| sequence.map(|s| format!("seq:{s}")));
+        let op = goat2_host_peer::rpc::AgentAttachmentOp::Report {
+            correlation_id: correlation_id.clone(),
+            remote_thread_id: remote_thread_id.clone(),
+        };
+        let granted = match report_key.as_deref() {
+            Some(key) => granted_files(host, peer, &remote_thread_id, &op, Some(key), &files),
+            None => Err(SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "attachment_not_granted",
+                "these attachments were not prepared for this call; send it again",
+                false,
+            )),
+        };
+        match granted {
+            Ok(Some((id, grant)))
+                if grant.target.as_ref() == Some(&dispatched.origin_thread_id) =>
+            {
+                Some(id)
+            }
+            Ok(_) => {
+                return SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "attachment_not_granted",
+                    "these attachments were not prepared for this call; send it again",
+                    false,
+                );
+            }
+            Err(refusal) => return refusal,
+        }
+    };
     // The report is this correlation's, from the peer that holds it: a bot's work it names is
     // settled whether or not the wake below reaches the origin thread (a result frees the lane,
     // anything else restarts its silence clock).
@@ -10640,7 +11939,9 @@ async fn handle_deliver_origin_report(
             false,
         );
     }
-    if dispatched.report_delivery != ReportDeliveryMode::Wake {
+    if dispatched.report_delivery != ReportDeliveryMode::Wake
+        && !wakes_without_delivery(source, status)
+    {
         return SurfaceResult::ok(json!({
             "delivered": false,
             "suppressed": true,
@@ -10670,6 +11971,12 @@ async fn handle_deliver_origin_report(
                 _ => None,
             })
         {
+            if let Some(grant) = &granted {
+                host.inner
+                    .remote_dispatch
+                    .attachment_receiver()
+                    .finish(grant);
+            }
             if is_terminal_report(status) {
                 host.inner
                     .remote_dispatch
@@ -10715,8 +12022,22 @@ async fn handle_deliver_origin_report(
     if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
         return refused;
     }
-    match ask(host, &dispatched.origin_thread_id, |tx| Msg::Wake(wake, tx)).await {
+    match crate::mcp::agent_attachments::deliver(
+        host,
+        &dispatched.origin_thread_id,
+        wake,
+        files.attachments,
+        crate::mcp::agent_attachments::Delivery::Wake,
+    )
+    .await
+    {
         Ok(InputAck { input_id, .. }) => {
+            if let Some(grant) = &granted {
+                host.inner
+                    .remote_dispatch
+                    .attachment_receiver()
+                    .finish(grant);
+            }
             // Settled once its wake is in the origin's log, so the origin never looks idle between.
             if is_terminal_report(status) {
                 host.inner
@@ -10729,7 +12050,10 @@ async fn handle_deliver_origin_report(
                 "originThreadId": dispatched.origin_thread_id,
             }))
         }
-        Err(r) => SurfaceResult::err(ErrorCode::Internal, "internal", r.message, true),
+        Err(crate::mcp::agent_attachments::DeliverError::Surface(refusal)) => refusal,
+        Err(crate::mcp::agent_attachments::DeliverError::Refused(r)) => {
+            SurfaceResult::err(ErrorCode::Internal, "internal", r.message, true)
+        }
     }
 }
 
@@ -10738,12 +12062,14 @@ async fn handle_deliver_origin_report(
 #[path = "completion_gate.rs"]
 mod completion_gate;
 use completion_gate::{
-    AwaitedResult, CompletionGate, RunEndDecision, due_held_completion, gate_run_end,
-    is_terminal_report, recheck_after,
+    AwaitedResult, CompletionGate, RunEndDecision, completion_wakes, due_held_completion,
+    gate_run_end, is_terminal_report, recheck_after, wakes_without_delivery,
 };
 
 fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding) {
     let thread_id = binding.thread_id.clone();
+    let wakes_on_completion =
+        completion_wakes(binding.notify_on_completion, binding.report_delivery);
     // Subscribe synchronously BEFORE returning so we never miss a fast completion.
     let (mut rx, _) = host.watch_thread(&thread_id);
     let now_seq = host.inner.store.last_seq(&thread_id).unwrap_or(0);
@@ -10797,6 +12123,12 @@ fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding) {
                 }
                 last_seq = line.seq;
                 let handled = match &line.event {
+                    // The origin turned completion wakes off: a completed run end is not sent.
+                    LogEvent::RunFinished(finished)
+                        if !wakes_on_completion && finished.outcome == RunOutcome::Completed =>
+                    {
+                        true
+                    }
                     LogEvent::RunFinished(finished)
                         if seen_runs.insert(finished.run_id.clone()) =>
                     {
@@ -10832,14 +12164,17 @@ fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding) {
                     // it (GOAT 1 PR #4031, `preparationAttempt`).
                     LogEvent::ItemCompleted(completed) => match &completed.item.body {
                         TurnItemBody::WorkspacePreparation {
-                            error, can_retry, ..
+                            error,
+                            can_retry,
+                            reason,
+                            ..
                         } => {
                             deliver_remote_wake(
                                 &watched_host,
                                 &binding,
                                 Some(completed.run_id.clone()),
                                 OriginReportStatus::Failed,
-                                preparation_failure_summary(error, *can_retry),
+                                preparation_failure_summary(error, *can_retry, reason.as_ref()),
                                 Some(format!("preparation:{}", completed.run_id)),
                                 None,
                             )
@@ -10965,16 +12300,26 @@ fn legacy_resume_seq(host: &Host, thread_id: &ThreadId) -> Option<u64> {
     })
 }
 
-/// What the origin reads when a delegated task's workspace preparation failed on this machine.
-fn preparation_failure_summary(error: &str, can_retry: bool) -> String {
+/// What the origin reads when a delegated task's workspace preparation failed on this machine: the
+/// reason (`folder_io_error` for a stalled volume, #4106), the error and whether Retry can help.
+fn preparation_failure_summary(
+    error: &str,
+    can_retry: bool,
+    reason: Option<&goat2_contracts::PreparationFailureReason>,
+) -> String {
+    let failed = match reason {
+        Some(reason) => format!(
+            "Workspace preparation failed ({}): {error}",
+            reason.as_str()
+        ),
+        None => format!("Workspace preparation failed: {error}"),
+    };
     if can_retry {
         format!(
-            "Workspace preparation failed: {error}\nNothing was sent to the agent. Retry on this machine prepares it again and runs the same task; its run end is reported then."
+            "{failed}\nNothing was sent to the agent. Retry on this machine prepares it again and runs the same task; its run end is reported then."
         )
     } else {
-        format!(
-            "Workspace preparation failed: {error}\nNothing was sent to the agent, and this preparation cannot be retried."
-        )
+        format!("{failed}\nNothing was sent to the agent, and this preparation cannot be retried.")
     }
 }
 
@@ -11012,6 +12357,8 @@ async fn deliver_remote_wake(
             summary: summary.clone(),
             source: OriginReportSource::Runtime,
             idempotency_key: idempotency_key.clone(),
+            grant: None,
+            attachments: Vec::new(),
         };
         // The origin answering with a non-retryable refusal is final. Anything else (offline,
         // unknown while Pen reconnects, busy, timed out) is transient until the deadline.
@@ -11071,6 +12418,7 @@ fn spawn_local_completion_watcher(
     thread_id: ThreadId,
     launcher_thread_id: ThreadId,
     correlation_id: String,
+    wakes_on_completion: bool,
     completion_seq: Option<u64>,
 ) {
     let (mut rx, _) = host.watch_thread(&thread_id);
@@ -11127,6 +12475,12 @@ fn spawn_local_completion_watcher(
                 }
                 last_seq = line.seq;
                 let delivered = match &line.event {
+                    // The launcher turned completion wakes off: a completed run end is not sent.
+                    LogEvent::RunFinished(finished)
+                        if !wakes_on_completion && finished.outcome == RunOutcome::Completed =>
+                    {
+                        true
+                    }
                     LogEvent::RunFinished(finished)
                         if seen_runs.insert(finished.run_id.clone()) =>
                     {
@@ -11155,6 +12509,28 @@ fn spawn_local_completion_watcher(
                         )
                         .await
                     }
+                    // A failed workspace preparation ends no run, so it wakes the launcher by
+                    // itself, once per attempt, as it wakes a remote origin.
+                    LogEvent::ItemCompleted(completed) => match &completed.item.body {
+                        TurnItemBody::WorkspacePreparation {
+                            error,
+                            can_retry,
+                            reason,
+                            ..
+                        } => {
+                            deliver_local_wake(
+                                &watched_host,
+                                &watched,
+                                &launcher_thread_id,
+                                &correlation_id,
+                                OriginReportStatus::Failed,
+                                &preparation_failure_summary(error, *can_retry, reason.as_ref()),
+                                format!("local-preparation:{correlation_id}:{}", completed.run_id),
+                            )
+                            .await
+                        }
+                        _ => continue,
+                    },
                     _ => continue,
                 };
                 position_held |= !delivered;
@@ -11474,6 +12850,107 @@ fn status_json(host: &Host, card: ThreadCard) -> Value {
 mod unit_tests {
     use super::*;
 
+    /// #4106: the origin of a remote worktree launch reads which folder problem stopped the
+    /// preparation and that Retry on that machine can still run the task.
+    #[test]
+    fn a_remote_preparation_failure_names_its_reason_and_whether_retry_helps() {
+        use goat2_contracts::PreparationFailureReason as R;
+        let error = "Project \"goat2\" (/Volumes/SSD/goat2) could not be read (git: Unable to read current working directory: Interrupted system call).";
+        let summary = preparation_failure_summary(error, true, Some(&R::FolderIoError));
+        assert!(
+            summary.starts_with(&format!(
+                "Workspace preparation failed (folder_io_error): {error}\n"
+            )),
+            "{summary}"
+        );
+        assert!(summary.contains("Retry on this machine"), "{summary}");
+        assert!(!summary.contains("cannot be retried"), "{summary}");
+        for (reason, code) in [
+            (R::FolderMissing, "folder_missing"),
+            (R::FolderPermissionDenied, "folder_permission_denied"),
+        ] {
+            let summary = preparation_failure_summary("x", true, Some(&reason));
+            assert!(
+                summary.starts_with(&format!("Workspace preparation failed ({code}): x\n")),
+                "{summary}"
+            );
+        }
+        let summary = preparation_failure_summary(
+            "Project \"p\" (/p) is not a Git repository.",
+            false,
+            Some(&R::InvalidInput),
+        );
+        assert!(
+            summary.starts_with("Workspace preparation failed (invalid_input): Project"),
+            "{summary}"
+        );
+        assert!(summary.ends_with("cannot be retried."), "{summary}");
+        // An item without a reason (an older host wrote it) reads as before.
+        assert!(
+            preparation_failure_summary("x", true, None)
+                .starts_with("Workspace preparation failed: x\n")
+        );
+    }
+
+    /// #4106: a worktree launch without cwd or projectId on a host whose default folder cannot be
+    /// read says so, instead of calling that folder "not a Git repository".
+    #[tokio::test]
+    async fn a_default_folder_that_cannot_be_read_is_not_called_a_non_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("Volumes/SSD/home");
+        let refusal = default_folder_refusal(&missing).await.expect("refused");
+        assert_eq!(refusal_reason(&refusal), "folder_missing");
+        assert!(
+            refusal_retryable(&refusal),
+            "retryable once the volume is back"
+        );
+        let text = refusal_message(&refusal);
+        assert!(text.contains("cannot be found"), "{text}");
+        assert!(!text.contains("is not a Git repository"), "{text}");
+
+        let plain = dir.path().join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        let refusal = default_folder_refusal(&plain).await.expect("refused");
+        assert_eq!(refusal_reason(&refusal), "target_required");
+        assert!(!refusal_retryable(&refusal));
+        assert!(refusal_message(&refusal).contains("is not a Git repository"));
+
+        let checkout = dir.path().join("checkout");
+        std::fs::create_dir_all(checkout.join(".git")).unwrap();
+        assert!(
+            default_folder_refusal(&checkout.join("sub"))
+                .await
+                .is_some()
+        );
+        std::fs::create_dir(checkout.join("sub")).unwrap();
+        assert!(
+            default_folder_refusal(&checkout.join("sub"))
+                .await
+                .is_none()
+        );
+    }
+
+    fn refusal_reason(result: &SurfaceResult) -> String {
+        match result {
+            SurfaceResult::Error { error } => error.reason.clone(),
+            other => panic!("expected an error, got {other:?}"),
+        }
+    }
+
+    fn refusal_retryable(result: &SurfaceResult) -> bool {
+        match result {
+            SurfaceResult::Error { error } => error.retryable,
+            other => panic!("expected an error, got {other:?}"),
+        }
+    }
+
+    fn refusal_message(result: &SurfaceResult) -> String {
+        match result {
+            SurfaceResult::Error { error } => error.message.clone(),
+            other => panic!("expected an error, got {other:?}"),
+        }
+    }
+
     /// S1b: the pending-cancel book a narrowed bot's remote work goes through.
     #[test]
     fn a_pending_cancel_is_kept_backs_off_and_survives_a_reopen() {
@@ -11754,6 +13231,7 @@ mod unit_tests {
             None,
             Some("rem-send-ok".into()),
             None,
+            AgentFiles::default(),
         )
         .await;
         assert!(
@@ -11793,6 +13271,7 @@ mod unit_tests {
             None,
             Some("rem-send-refuse-1".into()),
             None,
+            AgentFiles::default(),
         )
         .await;
         match refused_caller {
@@ -11815,6 +13294,7 @@ mod unit_tests {
             None,
             Some("rem-send-refuse-2".into()),
             None,
+            AgentFiles::default(),
         )
         .await;
         match refused_binding {
@@ -11955,6 +13435,9 @@ mod unit_tests {
     }
 }
 
+#[cfg(test)]
+#[path = "remote_dispatch_agent_files_tests.rs"]
+mod agent_files_tests;
 #[cfg(test)]
 #[path = "remote_dispatch_brain_tests.rs"]
 mod brain_tests;

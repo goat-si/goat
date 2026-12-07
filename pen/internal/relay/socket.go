@@ -139,6 +139,43 @@ func statusCode(err error) uint16 {
 	return 1006
 }
 
+// maxCloseReason bounds a relay's close reason kept for messages (a WebSocket close reason is at
+// most 123 bytes).
+const maxCloseReason = 123
+
+// relayRefusal maps a client or tunnel socket's read error to its close. The relay forwards a
+// node's close with the code alone; a close that carries a reason is the relay refusing the
+// socket itself at the upgrade (a missing, invalid or non-relaying entitlement), which relays send
+// as 4401. That 4401 is not the node's "not admitted" (contract "Relay entitlement"): it is
+// reported as 4403, so a path race goes on to the other relays and a joiner never reads it as a
+// member's refusal (issue #4252).
+func relayRefusal(err error) *CloseError {
+	var ce websocket.CloseError
+	if !errors.As(err, &ce) {
+		return &CloseError{Code: statusCode(err)}
+	}
+	out := &CloseError{Code: uint16(ce.Code)}
+	if ce.Reason == "" || out.Code != wire.CodeNotAdmitted {
+		return out
+	}
+	out.Code, out.Reason = wire.CodeRelayAuth, printableReason(ce.Reason)
+	return out
+}
+
+// printableReason keeps a relay's close reason for messages: printable ASCII only, bounded.
+func printableReason(s string) string {
+	b := make([]byte, 0, min(len(s), maxCloseReason))
+	for i := 0; i < len(s) && len(b) < maxCloseReason; i++ {
+		if c := s[i]; c >= 0x20 && c < 0x7f {
+			b = append(b, c)
+		}
+	}
+	if len(b) == 0 {
+		return "refused"
+	}
+	return string(b)
+}
+
 // DialRaceTimeout bounds a whole race, whatever the caller's context allows.
 const DialRaceTimeout = 15 * time.Second
 
@@ -431,7 +468,7 @@ func (c *clientConn) readLoop() {
 	for {
 		typ, p, err := c.ws.Read(c.ctx)
 		if err != nil {
-			c.in.fail(&CloseError{Code: statusCode(err)})
+			c.in.fail(relayRefusal(err))
 			return
 		}
 		if typ != websocket.MessageBinary {

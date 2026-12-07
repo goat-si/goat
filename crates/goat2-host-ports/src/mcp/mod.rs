@@ -20,6 +20,7 @@ pub mod key_domains;
 pub mod keys;
 pub mod outbound;
 pub mod part5_ops;
+pub mod pr_action;
 pub mod remote_dispatch;
 pub mod schedule;
 pub mod workspace_path;

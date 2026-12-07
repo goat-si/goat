@@ -426,3 +426,105 @@ it("deduplicates a single tab across domain navigations by tabId, updates its li
     });
   }
 });
+
+it("suppresses completed ghost prior-domain browser cards without tabId and disables keepLive on completed popup cards alongside a live session", async () => {
+  const at = "2026-12-07T00:00:00.000Z";
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(at));
+  const state = emptyState();
+  state.cards.t = {
+    ...thread_card__example,
+    id: "t",
+    title: "Daum news",
+    activeRunId: "r",
+    status: "running",
+    archivedAt: null,
+    fenced: null,
+    machine: null,
+  } as never;
+  const runtimeTabId = JSON.stringify([GOAT2_ENVIRONMENT_ID, "t", null, "tab-1"]);
+  const popupRuntimeTabId = `${runtimeTabId}:popup:1`;
+  const ghostNoTabIdCall = item("t", "r", "call-ghost", at, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+    outputMeta: { screenRun: { targets: [{ kind: "tab", label: "kakao.com" }] } },
+  });
+  const popupCall = item("t", "r", "call-popup", at, {
+    type: "dynamic_tool",
+    toolName: "goat_screen_run",
+    outputMeta: { screenRun: { targets: [{ kind: "tab", label: "accounts.kakaocorp.com", tabId: popupRuntimeTabId }] } },
+  });
+  state.threads.t = {
+    ...emptyThread("t", null),
+    lines: [
+      line(1, at, { type: "item.completed", runId: "r", engineLocator: null, item: ghostNoTabIdCall }),
+      line(2, at, { type: "item.completed", runId: "r", engineLocator: null, item: popupCall }),
+    ],
+    running: {},
+  };
+
+  // Pure collector: neither the tabId-less completed browser card nor the completed :popup: card gets keepLive: true.
+  const collected = collectComputerUseSessions(state, [], Date.parse(at) + 1_000);
+  const ghostCard = collected.find((card) => card.target === "kakao.com");
+  const popupCard = collected.find((card) => card.tabId === "tab-1:popup:1");
+  expect(ghostCard?.keepLive).toBe(false);
+  expect(popupCard).toMatchObject({ kind: "browser", status: "stopped", tabId: "tab-1:popup:1", keepLive: false });
+
+  // Hook with a live hosted v.daum.net session: ghost tabId-less kakao.com card is suppressed completely,
+  // and the completed popup card never remains as a keepLive ghost card (and is evicted when closed).
+  const snapshot = { state, connection: "open" };
+  const client = {
+    setDocumentHidden: () => {},
+    getSnapshot: () => snapshot,
+    subscribe: () => () => {},
+    watchThread: () => () => {},
+    subscribeAgentCursor: () => () => {},
+    subscribeAgentCursorReset: () => () => {},
+  };
+  const root = createRoot(document.createElement("div"));
+  let latest: ReturnType<typeof useComputerUseSessions> | undefined;
+  function Probe() { latest = useComputerUseSessions(); return null; }
+  try {
+    useAgentBrowserSessions.setState({ sessions: {}, closedTabs: {} });
+    await act(async () => {
+      useAgentBrowserSessions.getState().open({
+        environmentId: GOAT2_ENVIRONMENT_ID,
+        threadId: "t",
+        tabId: "tab-1",
+        runtimeTabId,
+        url: "https://v.daum.net/v/12345",
+      });
+      root.render(
+        <HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}>
+          <Probe />
+        </HostProvider>,
+      );
+    });
+    expect(latest?.cards.some((card) => card.target === "kakao.com" && !card.tabId)).toBe(false);
+    expect(latest?.cards.find((card) => card.tabId === "tab-1")).toMatchObject({
+      kind: "browser",
+      target: "v.daum.net",
+      status: "working",
+    });
+    const remainingPopup = latest?.cards.find((card) => card.tabId === "tab-1:popup:1");
+    expect(remainingPopup?.keepLive).not.toBe(true);
+
+    // Closing the popup evicts it immediately, leaving only v.daum.net.
+    await act(async () => {
+      useAgentBrowserSessions.getState().close(popupRuntimeTabId, "t");
+    });
+    expect(latest?.cards).toHaveLength(1);
+    expect(latest?.cards[0]).toMatchObject({ kind: "browser", tabId: "tab-1", target: "v.daum.net" });
+
+    // Closing the main tab leaves 0 cards (the tabId-less ghost stays suppressed because closedTabs exists for thread t).
+    await act(async () => {
+      useAgentBrowserSessions.getState().close(runtimeTabId);
+    });
+    expect(latest?.cards).toHaveLength(0);
+  } finally {
+    await act(async () => {
+      root.unmount();
+      useAgentBrowserSessions.setState({ sessions: {}, closedTabs: {} });
+    });
+  }
+});

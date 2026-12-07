@@ -1,0 +1,13 @@
+{
+  "fork.checkList": "Check the thread list for the fork. This fork remains blocked while its outcome is unknown.",
+  "fork.created": "Fork created",
+  "fork.failed": "Could not fork thread",
+  "fork.forking": "Forking thread…",
+  "fork.newWorktree": "Fork thread in new worktree",
+  "fork.noResult": "The host did not return a fork.",
+  "fork.open": "Open fork",
+  "fork.outcomeUnknown": "Fork outcome unknown",
+  "fork.sameWorktree": "Fork thread in same worktree",
+  "fork.stillForking": "Still forking…",
+  "fork.thread": "Fork thread"
+}

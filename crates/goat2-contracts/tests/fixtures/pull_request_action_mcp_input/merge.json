@@ -1,0 +1,7 @@
+{
+  "action": "merge",
+  "clientRequestId": "merge-42",
+  "headSha": "0123456789abcdef0123456789abcdef01234567",
+  "mergeMethod": "squash",
+  "url": "https://github.com/acme/repo/pull/42"
+}

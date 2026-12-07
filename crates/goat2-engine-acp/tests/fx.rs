@@ -51,22 +51,6 @@ fn spec(
         log.to_string_lossy().into_owned(),
     );
     SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: "t".into(),
-        engine: EngineConfig {
-            interaction_mode: None,
-            provider_instance_id: "agent".into(),
-            model_selection: model.clone(),
-            runtime_mode: mode,
-            cwd: cwd.to_string_lossy().into_owned(),
-        },
-        resume: None,
-        mcp: McpEndpoint {
-            url: "http://127.0.0.1:9/mcp".into(),
-            bearer_token: "fake".into(),
-        },
-        host_generation: 1,
-        process_generation: 1,
         instructions,
         instance: Some(goat2_engine_api::ProviderTarget {
             instance_id: goat2_contracts::ProviderInstanceId::new("test"),
@@ -80,9 +64,20 @@ fn spec(
             server_url: None,
             server_password: None,
         }),
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
+        ..SessionSpec::new(
+            "t".into(),
+            EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: "agent".into(),
+                model_selection: model.clone(),
+                runtime_mode: mode,
+                cwd: cwd.to_string_lossy().into_owned(),
+            },
+            McpEndpoint {
+                url: "http://127.0.0.1:9/mcp".into(),
+                bearer_token: "fake".into(),
+            },
+        )
     }
 }
 
@@ -138,15 +133,7 @@ async fn turn(
     let started = run
         .handle
         .session
-        .start_turn(
-            inputs,
-            &TurnSettings {
-                interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-                run_id: None,
-                model_selection: model.clone(),
-                runtime_mode: mode,
-            },
-        )
+        .start_turn(inputs, &TurnSettings::new(model.clone(), mode))
         .await;
     assert!(
         matches!(started, TurnStartResult::Accepted { .. }),
@@ -238,12 +225,10 @@ async fn first_mode_write_goes_out_even_when_reported() {
     assert_eq!(outcome, TurnOutcome::Done);
     run.handle
         .session
-        .set_config(&TurnSettings {
-            interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
-            run_id: None,
-            model_selection: model.clone(),
-            runtime_mode: RuntimeMode::ApprovalRequired,
-        })
+        .set_config(&TurnSettings::new(
+            model.clone(),
+            RuntimeMode::ApprovalRequired,
+        ))
         .await
         .unwrap();
     let log = read_log(&run.log);

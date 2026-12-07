@@ -1,0 +1,20 @@
+{
+  "status.action.retry": "Повторить",
+  "status.action.switchModel": "Сменить модель",
+  "status.fenced.detail": "Этот тред прекратил запись. Перезапустите GOAT, чтобы продолжить.",
+  "status.fenced.label": "Тред остановлен",
+  "status.hostDisconnected.detail": "Соединение с хостом GOAT потеряно. Идёт автоматическое переподключение, неотправленные сообщения надёжно хранятся здесь.",
+  "status.hostDisconnected.label": "Хост отключён",
+  "status.offline.detail": "Нет подключения к хосту GOAT. Отправленные сообщения подождут здесь до подключения.",
+  "status.offline.label": "Оффлайн",
+  "status.pressureHold.label": "Запуск ожидает на {machine}",
+  "status.pressureHold.thisMachine": "этом устройстве",
+  "status.rateLimit.fallbackDetail": "Провайдер модели сообщил о лимите запросов или использования.",
+  "status.rateLimit.label": "Лимит запросов",
+  "status.reconnecting.detail": "Восстановление соединения с хостом GOAT…",
+  "status.reconnecting.label": "Повторное подключение",
+  "status.usageLimit.defaultProvider": "Использование провайдера",
+  "status.usageLimit.detail": "{label}: лимит исчерпан. Смените модель или дождитесь сброса.",
+  "status.usageLimit.detailWithReset": "{label}: лимит исчерпан. Сброс {resetTime}. Смените модель или дождитесь сброса.",
+  "status.usageLimit.label": "Достигнут лимит использования"
+}

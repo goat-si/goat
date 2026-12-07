@@ -1,0 +1,14 @@
+{
+  "split.back": "Retour",
+  "split.close": "Fermer le fil divisé",
+  "split.default": "Par défaut",
+  "split.empty": "Aucun fil correspondant",
+  "split.full": "Ouvrir le fil complet",
+  "split.narrow": "Étroit",
+  "split.open": "Diviser le fil",
+  "split.paneWidth": "Largeur du volet",
+  "split.resize": "Redimensionner le volet du fil",
+  "split.search": "Rechercher des fils",
+  "split.unavailable": "Ce fil n’est pas disponible.",
+  "split.wide": "Large"
+}

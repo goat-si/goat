@@ -45,13 +45,16 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "pull_request_reply_thread",
     "pull_request_set_thread_resolution",
     "pull_request_set_reaction",
+    "pull_request_set_file_viewed",
     "pull_request_request_reviewers",
     "pull_request_set_labels",
     "pull_request_capabilities",
     "pull_request_reviewer_candidates",
     "pull_request_label_candidates",
+    "pull_request_workflow_runs",
     "pull_request_check_log",
     "pull_request_timeline",
+    "pull_request_viewed_files",
     "pull_request_diff",
     "pull_request_diff_file_contents",
     "pull_request_linked_threads",
@@ -127,13 +130,16 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::PullRequestReplyThread { thread_id, .. }
         | ClientFrame::PullRequestSetThreadResolution { thread_id, .. }
         | ClientFrame::PullRequestSetReaction { thread_id, .. }
+        | ClientFrame::PullRequestSetFileViewed { thread_id, .. }
         | ClientFrame::PullRequestRequestReviewers { thread_id, .. }
         | ClientFrame::PullRequestSetLabels { thread_id, .. }
         | ClientFrame::PullRequestCapabilities { thread_id, .. }
         | ClientFrame::PullRequestReviewerCandidates { thread_id, .. }
         | ClientFrame::PullRequestLabelCandidates { thread_id, .. }
         | ClientFrame::PullRequestCheckLog { thread_id, .. }
+        | ClientFrame::PullRequestWorkflowRuns { thread_id, .. }
         | ClientFrame::PullRequestTimeline { thread_id, .. }
+        | ClientFrame::PullRequestViewedFiles { thread_id, .. }
         | ClientFrame::PullRequestDiff { thread_id, .. }
         | ClientFrame::PullRequestDiffFileContents { thread_id, .. }
         | ClientFrame::PullRequestLinkedThreads { thread_id, .. }
@@ -206,13 +212,16 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::PullRequestReplyThread { machine, .. }
         | ClientFrame::PullRequestSetThreadResolution { machine, .. }
         | ClientFrame::PullRequestSetReaction { machine, .. }
+        | ClientFrame::PullRequestSetFileViewed { machine, .. }
         | ClientFrame::PullRequestRequestReviewers { machine, .. }
         | ClientFrame::PullRequestSetLabels { machine, .. }
         | ClientFrame::PullRequestCapabilities { machine, .. }
         | ClientFrame::PullRequestReviewerCandidates { machine, .. }
         | ClientFrame::PullRequestLabelCandidates { machine, .. }
         | ClientFrame::PullRequestCheckLog { machine, .. }
+        | ClientFrame::PullRequestWorkflowRuns { machine, .. }
         | ClientFrame::PullRequestTimeline { machine, .. }
+        | ClientFrame::PullRequestViewedFiles { machine, .. }
         | ClientFrame::PullRequestDiff { machine, .. }
         | ClientFrame::PullRequestDiffFileContents { machine, .. }
         | ClientFrame::PullRequestLinkedThreads { machine, .. }
