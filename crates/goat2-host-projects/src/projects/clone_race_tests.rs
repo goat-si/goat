@@ -53,7 +53,10 @@ impl Scratch {
             .join(".cache/goat2/scratch/cl")
             .join(format!("clone-race-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&path).unwrap();
-        Self(std::fs::canonicalize(&path).unwrap_or(path))
+        // Plain on Windows, as the clone result and stored roots are (R-FP-8a canonicalize-verbatim-path): hooks are
+        // keyed by the clone result's cwd.
+        let real = std::fs::canonicalize(&path).unwrap_or(path);
+        Self(goat2_engine_api::verbatim::plain_path(&real).into_owned())
     }
 }
 impl Drop for Scratch {
