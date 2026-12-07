@@ -192,7 +192,7 @@ function StatusBadgedIcon({
   // The status dot names itself on hover (owner 2026-12-04: every colored mark says what it is).
   return (
     <Tooltip>
-      <TooltipTrigger delay={200} render={badge} />
+      <TooltipTrigger delay={80} render={badge} />
       <TooltipPopup side="top">{lineageStatusLabel(status, t)}</TooltipPopup>
     </Tooltip>
   );

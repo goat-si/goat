@@ -5,7 +5,7 @@
 // or external activation changes.
 import { useEffect, useRef, useState } from "react";
 
-export const DEFAULT_HOVER_OPEN_DELAY_MS = 200;
+export const DEFAULT_HOVER_OPEN_DELAY_MS = 90;
 export const DEFAULT_HOVER_CLOSE_DELAY_MS = 180;
 
 interface ActiveGroupEntry {
