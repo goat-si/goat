@@ -94,3 +94,39 @@ PC1 through a delegated task.
 ## Progress
 
 - S0: PRD committed (`af646c85fb`); this plan sent for terra review.
+
+## Plan review R1 (terra gpt-6.1-terra xhigh, thr_dae9b1655159bea37757318a9987deb4): BLOCK, resolved as follows
+
+- P1 A2 scope: A2 counts **every** git process of the run through the runner (plan, pre-move checks,
+  snapshot, removal core, expiry, every pass), broken down by phase. The removal core is trimmed only where a
+  test proves equal safety (e.g. the three identity `rev-parse` calls answered by one). If the total still
+  misses ≤ 3/repository + ≤ 4/removal candidate, the measured gap goes to the owner before A2 is claimed.
+- P1 old-client semantics: the immediate answer is opt-in. `host_status.storageCleanupBackground` (capability)
+  and an optional `background: true` on `run_storage_cleanup` and `respond_worktree_cleanup_preview`. A
+  client sends it only when the host advertises it. Without it the host keeps today's meaning: the command
+  waits for the run it started or joined and answers with that run's report or its error (single flight
+  still applies, so repeated old confirms join one run instead of queueing).
+- P1 synchronization: one `preview_lock` (std mutex) around every preview-file read-modify-write (`gate`
+  and `respond`); a preview generation counter bumped by `respond` on a change under that lock, and each
+  pass records the generation it gated with. Lock order: preview_lock is never held while taking the flight
+  lock. `respond` writes, releases, then takes the flight lock: an active flight records the generation as
+  a follow-up request; no flight starts one. The run task decides "another pass" vs "finished, slot
+  cleared" in one flight-lock section, so a late change either lands before that decision (another pass) or
+  finds no flight (new run). A drop guard clears the slot and publishes `finished` with an error if the task
+  panics or is aborted; awaiters watch the run state and return an error when it ends without a report.
+- One logical report per run, published once at the end: the last pass's entries plus the removed/failed
+  entries of earlier passes; counts removed/failed summed, kept from the last pass. Progress `checked`/`total`
+  are cumulative across passes (monotonic); `counts.kept` is the current pass's.
+- P1 fresh authorization: the pre-move `scan_one` keeps its fresh `host_context` and fresh worktree list; the
+  run's cached root→repository map only picks which registered root to re-verify, and that root is re-read
+  fresh (one `worktree list`); any mismatch falls back to the full `registered()` walk. HEAD and
+  conditional `local_changes` re-checks stay. Only the unread status/ahead probe goes.
+- P2 batching: a positive batch answer only when the worktree HEAD equals the observed branch tip and the
+  default ref is the one `integrated_with_default` resolves; everything else (detached, advanced HEAD,
+  negative membership, no remotes, deleted default, detached project HEAD) uses the old per-worktree path.
+  Managed records are grouped by canonical main checkout.
+- P2 schedule: the loop never awaits the run. Tick arm: skip while a flight exists, else start. Wake arm:
+  follow-up request on the active flight, else start. No backlog of delayed ticks.
+- P2 phone: verify the phone denial with the existing `phone.rs` test rather than assert it; A4 includes
+  progress during a blocked plan; A1 timing includes the preview fsync under load; S3 runs all A8 checks and
+  PC1's console check.
