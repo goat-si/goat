@@ -1,0 +1,566 @@
+//! The host's background loops (flushers, sweeps, monitors and samplers): [Host] methods moved out of `core/mod.rs` unchanged (PART_HOT W3 slice 8).
+
+use super::*;
+
+impl Host {
+    /// Lane A batches in-run card writes until `flush`.
+    pub(super) fn spawn_flusher(&self) {
+        let host = self.clone();
+        let task = tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_millis(500));
+            loop {
+                tick.tick().await;
+                let store = host.inner.store.clone();
+                if let Ok(Err(err)) = tokio::task::spawn_blocking(move || store.flush()).await {
+                    tracing::warn!(target: "goat2_host_core::core", %err, "card flush failed");
+                }
+            }
+        });
+        self.track(&task);
+    }
+
+    /// The attachment uploads (C5-36).
+    pub fn attachment_uploads(&self) -> Arc<crate::assets::uploads::AttachmentUploads> {
+        self.inner.uploads.clone()
+    }
+
+    /// One pending upload sweep now (the periodic task runs the same): first the draft bindings
+    /// an hour old that no input here is making, settled from their thread logs, then the sweep.
+    pub async fn sweep_attachment_uploads(&self) -> crate::assets::uploads::SweepReport {
+        self.sweep_attachment_uploads_settling(Some(
+            crate::assets::uploads::PARTIAL_UPLOAD_MAX_AGE_MS,
+        ))
+        .await
+    }
+
+    pub(super) async fn sweep_attachment_uploads_settling(
+        &self,
+        older_than_ms: Option<u64>,
+    ) -> crate::assets::uploads::SweepReport {
+        commands::settle_tentative_bindings(self, older_than_ms).await;
+        let uploads = self.inner.uploads.clone();
+        tokio::task::spawn_blocking(move || uploads.sweep())
+            .await
+            .unwrap_or_default()
+    }
+
+    /// The pending upload sweep: at startup, then every [crate::assets::uploads::SWEEP_INTERVAL]
+    /// (v1 PendingAttachmentSweep.ts).
+    pub(super) fn spawn_upload_sweep(&self) {
+        let host = self.clone();
+        let task = tokio::spawn(async move {
+            let mut tick = tokio::time::interval(crate::assets::uploads::SWEEP_INTERVAL);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // At startup every draft binding left by the last run is settled, whatever its age
+            // (nothing of this process is binding yet).
+            let mut older_than_ms = None;
+            loop {
+                tick.tick().await;
+                let swept = host.sweep_attachment_uploads_settling(older_than_ms).await;
+                older_than_ms = Some(crate::assets::uploads::PARTIAL_UPLOAD_MAX_AGE_MS);
+                if swept != crate::assets::uploads::SweepReport::default() {
+                    tracing::info!(
+                        target: "goat2_host_core::core",
+                        uploads = swept.uploads,
+                        parts = swept.parts,
+                        "pending attachment uploads removed"
+                    );
+                }
+            }
+        });
+        self.track(&task);
+    }
+
+    /// Hourly sweep of expired one-use secret refs and shell secret files (v1
+    /// `SecretRequests.ts:644-648`). Startup already runs one sweep inside `SecretRequests::new`.
+    pub(super) fn spawn_secret_sweep(&self) {
+        const INTERVAL: Duration = Duration::from_secs(60 * 60);
+        let host = self.clone();
+        let task = tokio::spawn(async move {
+            let mut tick =
+                tokio::time::interval_at(tokio::time::Instant::now() + INTERVAL, INTERVAL);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                if let Some(secrets) = host.secret_requests() {
+                    let secrets = secrets.clone();
+                    let _ = tokio::task::spawn_blocking(move || secrets.sweep()).await;
+                }
+            }
+        });
+        self.track(&task);
+    }
+
+    /// P1:281 (GOAT 1 #3236 / P0-01.4): keeps every project's repository identity filled from its configured
+    /// git remote, without credentials ([crate::projects::repository_identity]).
+    pub(super) fn spawn_repository_identity_sync(&self) {
+        let Ok(projects) = &self.inner.projects else {
+            return;
+        };
+        let task = tokio::spawn(
+            crate::projects::repository_identity::sync_repository_identities(
+                Arc::downgrade(projects),
+                projects.subscribe(),
+            ),
+        );
+        self.track(&task);
+    }
+
+    /// Keeps the repository key of every card folder known, for cards served to other machines
+    /// ([repository_keys]).
+    pub(super) fn spawn_repository_keys(&self) {
+        let task = tokio::spawn(repository_keys::sync(Arc::downgrade(&self.inner)));
+        self.track(&task);
+    }
+
+    /// Startup, reactive (project update), and periodic fast-forward-only `auto_pull` sweep for
+    /// projects with `auto_pull == Some(true)`. Projects without `auto_pull == Some(true)` are
+    /// skipped without invoking git.
+    pub(super) fn spawn_auto_pull_sweep(&self) {
+        let Some(every) = self.inner.opts.auto_pull_sweep else {
+            return;
+        };
+        let Ok(projects) = &self.inner.projects else {
+            return;
+        };
+        let mut projects_rx = projects.subscribe();
+        let weak = Arc::downgrade(&self.inner);
+        let task = tokio::spawn(async move {
+            let mut known_enabled: HashSet<goat2_contracts::ProjectId> = projects_rx
+                .borrow()
+                .iter()
+                .filter(|p| p.auto_pull == Some(true) && p.archived_at.is_none())
+                .map(|p| p.id.clone())
+                .collect();
+
+            // Initial startup sweep for projects already configured with `auto_pull == Some(true)`.
+            if !known_enabled.is_empty()
+                && let Some(inner) = weak.upgrade()
+            {
+                let host = Host { inner };
+                let _ = crate::projects::auto_pull::sweep_auto_pull(&host).await;
+            }
+
+            let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {
+                        let Some(inner) = weak.upgrade() else { return };
+                        let host = Host { inner };
+                        if host.is_shutting_down() {
+                            return;
+                        }
+                        let _ = crate::projects::auto_pull::sweep_auto_pull(&host).await;
+                    }
+                    changed = projects_rx.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        let current_enabled: HashSet<goat2_contracts::ProjectId> = projects_rx
+                            .borrow()
+                            .iter()
+                            .filter(|p| p.auto_pull == Some(true) && p.archived_at.is_none())
+                            .map(|p| p.id.clone())
+                            .collect();
+                        let newly_enabled: Vec<goat2_contracts::ProjectId> = current_enabled
+                            .difference(&known_enabled)
+                            .cloned()
+                            .collect();
+                        known_enabled = current_enabled;
+                        if newly_enabled.is_empty() {
+                            continue;
+                        }
+                        let Some(inner) = weak.upgrade() else { return };
+                        let host = Host { inner };
+                        if host.is_shutting_down() {
+                            return;
+                        }
+                        for project_id in newly_enabled {
+                            let _ = crate::projects::auto_pull::run_auto_pull_for_project_id(
+                                &host,
+                                &project_id,
+                            )
+                            .await;
+                        }
+                    }
+                }
+            }
+        });
+        self.track(&task);
+    }
+
+    /// The agent cursor's frame flusher: sleeps until a held snapshot is due (no timer at rest).
+    pub(super) fn spawn_cursor_flusher(&self) {
+        let task = tokio::spawn(self.inner.cursor.clone().run());
+        self.track(&task);
+    }
+
+    /// Periodic 10-minute TTL sweeper for `<data_dir>/external_mailboxes.sqlite` (P2-B5-3).
+    /// Holds only a `Weak<Inner>` and is registered via `self.track(&task)` so it stops cleanly
+    /// when `Host` shuts down or drops.
+    pub(super) fn spawn_external_mailbox_sweeper(&self) {
+        let weak = Arc::downgrade(&self.inner);
+        let task = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(10 * 60));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                let Some(inner) = weak.upgrade() else {
+                    break;
+                };
+                if let Err(err) = inner
+                    .external_mailboxes
+                    .sweep_expired(external_mailbox::now_unix_ms())
+                {
+                    tracing::warn!(target: "goat2_host_core::core", error = ?err, "periodic external mailbox TTL sweep failed");
+                }
+            }
+        });
+        self.track(&task);
+    }
+
+    /// The host-owned agent cursor phases (`screen_run` P3-S and computer use P3-U report host calls,
+    /// points and ends here; the bot's `screen.cursor.*` cell API reads and toggles it).
+    pub fn cursor_phases(&self) -> crate::cursor::ScreenCursorPhases {
+        self.inner.cursor_phases.clone()
+    }
+
+    /// Toggles agent-requested native cursor visibility (`screen.cursor.setEnabled`) on both the
+    /// cursor phase tracker and the configured desktop app engine.
+    pub async fn set_agent_cursor_enabled(&self, run_id: &str, enabled: bool) -> bool {
+        self.inner.cursor_phases.set_enabled(run_id, enabled);
+        let overlay_enabled = self.inner.cursor_phases.native_overlay_enabled();
+        self.inner
+            .screen
+            .set_agent_cursor_enabled(overlay_enabled)
+            .await
+    }
+
+    /// Clears per-run cursor state synchronously when a run finishes and asynchronously restores
+    /// native cursor visibility if no other active run has disabled it (without blocking run-end
+    /// publication or the thread fence lock).
+    pub fn finish_cursor_run(&self, run_id: &str) {
+        self.inner.cursor_phases.finish_run(run_id);
+        self.inner.screen.finish_cursor_run(run_id);
+        let host = self.clone();
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                // Re-read the live multi-run overlay state inside the task so a delayed run-end
+                // cleanup cannot clobber a newer `setEnabled(false)` from another active run.
+                let overlay_enabled = host.inner.cursor_phases.native_overlay_enabled();
+                let _ = host
+                    .inner
+                    .screen
+                    .set_agent_cursor_enabled(overlay_enabled)
+                    .await;
+            });
+        }
+    }
+
+    pub(super) fn spawn_memory_sampler(&self) {
+        struct CancelOnDrop(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for CancelOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let host = self.clone();
+        let task = tokio::spawn(async move {
+            let mut tick = tokio::time::interval(host.inner.opts.memory_sample);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            tick.tick().await;
+            // Run on the blocking pool so `/bin/ps` never stalls a Tokio async worker thread,
+            // and never start a second sample while a slow one is still running.
+            let mut stuck: Option<tokio::task::JoinHandle<()>> = None;
+            loop {
+                tick.tick().await;
+                if stuck.as_ref().is_some_and(|handle| !handle.is_finished()) {
+                    continue;
+                }
+                let sampler = host.clone();
+                let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let guard = CancelOnDrop(cancelled.clone());
+                let sample_cancelled = cancelled.clone();
+                let mut read = tokio::task::spawn_blocking(move || {
+                    sampler
+                        .sample_memory_inner(read_os_group_rss_snapshot, Some(&sample_cancelled));
+                });
+                match tokio::time::timeout(Duration::from_secs(10), &mut read).await {
+                    Ok(_) => {
+                        drop(guard);
+                        stuck = None;
+                    }
+                    Err(_) => {
+                        // Drop guard marks `cancelled = true` so the late blocking read cannot
+                        // act on >10 s old RSS data once it finishes.
+                        drop(guard);
+                        stuck = Some(read);
+                    }
+                }
+            }
+        });
+        self.track(&task);
+    }
+
+    /// Read this machine every pressure interval (v1 HostPressureMonitor: 30 s) and hand the
+    /// level to run admission. The first reading is taken at once; a level only rises after
+    /// the sustain time, so a fresh host admits runs as before.
+    /// Keep the fleet's work counters (R-E slice F): seeded from the stored cards, then updated per card change; a
+    /// Start the code-mode sandbox probe off the request path. Code mode stays off while it runs
+    /// (gate reason `windows_sandbox_probe_pending`); its outcome is logged to the host log and the
+    /// providers list is republished, so a failure shows as the Auto code-mode note.
+    pub(super) fn spawn_sandbox_probe(&self) {
+        let runner = self
+            .inner
+            .opts
+            .sandbox_probe_runner
+            .clone()
+            .or_else(platform_sandbox_probe);
+        let Some(runner) = runner else {
+            return;
+        };
+        let state = self.inner.sandbox_probe.clone();
+        state.mark_pending();
+        let probe = runner(state, self.inner.screen.helper_path().to_path_buf());
+        let weak = Arc::downgrade(&self.inner);
+        let task = tokio::spawn(async move {
+            let result = probe.await;
+            let Some(inner) = weak.upgrade() else { return };
+            let host = Host { inner };
+            host.note_sandbox_probe(result);
+        });
+        self.track(&task);
+    }
+
+    pub(super) fn note_sandbox_probe(&self, result: Result<(), String>) {
+        let tag = crate::screen::win_sandbox::sandbox_tag();
+        match &result {
+            Ok(()) => {
+                tracing::info!(target: "goat2_host_core::core", sandbox = tag, "code mode sandbox probe passed")
+            }
+            Err(reason) => tracing::warn!(
+                target: "goat2_host_core::core",
+                sandbox = tag,
+                %reason,
+                "code mode is off: the sandbox probe failed"
+            ),
+        }
+        if let Some(diag) = self.inner.diagnostics.as_ref() {
+            let (level, message, reason) = match &result {
+                Ok(()) => (
+                    crate::diagnostics::HostLogLevel::Info,
+                    "code mode sandbox probe passed",
+                    None,
+                ),
+                Err(reason) => (
+                    crate::diagnostics::HostLogLevel::Warn,
+                    "code mode is off: the sandbox probe failed",
+                    Some(reason.clone()),
+                ),
+            };
+            diag.host_log().record(
+                level,
+                "sandbox",
+                message,
+                Some(serde_json::json!({ "sandbox": tag, "reason": reason })),
+            );
+        }
+        self.inner.providers.publish(self);
+    }
+
+    /// Keep the fleet's work counters (R-E slice F): seeded from the stored cards, then updated per card change; a
+    /// lagged card feed starts over from the store (as the snooze wake loop does). Fleet subscribers wake only when
+    /// a count changes.
+    pub(super) fn spawn_fleet_work(&self) {
+        let weak = Arc::downgrade(&self.inner);
+        let task = tokio::spawn(async move {
+            let mut rx = {
+                let Some(inner) = weak.upgrade() else { return };
+                // Subscribe before reading the index: no change falls between the two.
+                let rx = inner.cards_tx.subscribe();
+                let mut counter = goat2_fleet::work::WorkCounter::default();
+                counter.reset(inner.cards_with_fence().iter());
+                *inner.fleet_work.lock().expect("fleet work") = Some(counter);
+                inner.sched.touch();
+                rx
+            };
+            loop {
+                let msg = rx.recv().await;
+                let Some(inner) = weak.upgrade() else { return };
+                // Cards are counted as clients see them, so a fenced thread (C5-3) counts as
+                // stopped. The fence is read before the counter's lock, never under it.
+                let served = match &msg {
+                    Ok(CardUpdate::Changed(card) | CardUpdate::Refreshed(card)) => {
+                        Some(inner.with_fence((**card).clone()))
+                    }
+                    _ => None,
+                };
+                let reread = matches!(
+                    msg,
+                    Ok(CardUpdate::Reset(_)) | Err(broadcast::error::RecvError::Lagged(_))
+                )
+                .then(|| inner.cards_with_fence());
+                let changed = {
+                    let mut guard = inner.fleet_work.lock().expect("fleet work");
+                    let Some(counter) = guard.as_mut() else {
+                        return;
+                    };
+                    match msg {
+                        Ok(CardUpdate::Changed(_) | CardUpdate::Refreshed(_)) => {
+                            served.as_ref().is_some_and(|card| counter.update(card))
+                        }
+                        Ok(CardUpdate::Removed {
+                            thread_id,
+                            card_seq,
+                        }) => counter.remove(thread_id.as_str(), card_seq),
+                        // Cards were missed (this receiver or the host's card relay fell
+                        // behind): count again from the store.
+                        Ok(CardUpdate::Reset(_)) | Err(broadcast::error::RecvError::Lagged(_)) => {
+                            counter.reset(reread.iter().flatten());
+                            true
+                        }
+                        Ok(_) => false,
+                        Err(broadcast::error::RecvError::Closed) => return,
+                    }
+                };
+                if changed {
+                    inner.sched.touch();
+                }
+            }
+        });
+        self.track(&task);
+    }
+
+    /// This machine's work counters as lane C's FleetMachineWork; None until they are seeded.
+    pub fn fleet_work(&self) -> Option<goat2_contracts::FleetMachineWork> {
+        self.inner
+            .fleet_work
+            .lock()
+            .expect("fleet work")
+            .as_ref()
+            .map(|c| c.work())
+    }
+
+    pub(super) fn spawn_pressure_monitor(&self) {
+        // This machine's id and name for the fleet feed, read once beside the first pressure
+        // reading: the persisted device id (v1 environment-id, made once into the data dir) and
+        // v1's environment label (the probe runs scutil or hostnamectl, up to 5 s). Fleet
+        // subscribers wake when it lands; without an id the fleet feed stays off.
+        let named = self.clone();
+        let data_dir = self.inner.opts.data_dir.clone();
+        let label = tokio::spawn(async move {
+            let read = tokio::task::spawn_blocking(move || {
+                let id = goat2_fleet::identity::device_id(&data_dir, || {
+                    uuid::Uuid::new_v4().to_string()
+                });
+                id.map(|id| goat2_fleet::machine_ref(&id, &goat2_fleet::label::machine_label()))
+            });
+            let machine = match read.await {
+                Ok(Ok(Some(machine))) => Ok(machine),
+                Ok(Ok(None)) => Err("this machine's device id (environment-id in the data folder) is not a valid machine id".to_owned()),
+                Ok(Err(error)) => Err(format!("this machine's device id cannot be read: {error}")),
+                Err(error) => Err(format!("this machine's device id was not read: {error}")),
+            };
+            if let Err(reason) = &machine {
+                tracing::warn!(target: "goat2_host_core::core", %reason, "fleet feed off");
+            }
+            let _ = named.inner.machine.set(machine);
+            named.inner.sched.touch();
+        });
+        self.track(&label);
+        let host = self.clone();
+        let sampler: Arc<dyn crate::pressure::Sampler> = match &self.inner.opts.pressure_sampler {
+            Some(sampler) => sampler.clone(),
+            None => Arc::new(crate::pressure::SystemSampler::new(
+                self.inner.opts.data_dir.clone(),
+                Some(self.inner.stall.clone()),
+            )),
+        };
+        let configured = self.inner.opts.pressure_interval;
+        let disk_split = self.disk_preflight_enabled();
+        let adaptive = self.adaptive_resource_sampling_enabled();
+        let clock_origin = tokio::time::Instant::now();
+        if disk_split {
+            self.spawn_disk_monitor(clock_origin);
+        }
+        let events = self.inner.pressure_refresh.clone();
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if adaptive {
+            let events = events.clone();
+            let watcher = tokio::spawn(goat2_host_kit::pressure_events::watch(events));
+            self.track(&watcher);
+        }
+        let task = tokio::spawn(async move {
+            let mut schedule =
+                pressure_schedule::Schedule::new(clock_origin, (!adaptive).then_some(configured));
+            let mut active = host.inner.sched.watch_active();
+            let mut was_active = *active.borrow_and_update() > 0;
+            // At most one blocking read, including one that has timed out.
+            let mut stuck = None;
+            let mut last_start: Option<tokio::time::Instant> = None;
+            loop {
+                if !pressure_schedule::wait_for_sample(
+                    &mut schedule,
+                    &mut active,
+                    &mut was_active,
+                    &events,
+                    adaptive,
+                    last_start,
+                    &mut stuck,
+                )
+                .await
+                {
+                    return;
+                }
+                last_start = Some(tokio::time::Instant::now());
+                let sampler = sampler.clone();
+                let expected = schedule.interval();
+                let sample =
+                    pressure_schedule::read_once(&mut stuck, Duration::from_secs(10), move || {
+                        let sample = if disk_split {
+                            sampler.sample_resources()
+                        } else {
+                            sampler.sample()
+                        };
+                        let battery = if adaptive {
+                            goat2_host_kit::power::on_battery()
+                        } else {
+                            None
+                        };
+                        (sample, battery)
+                    })
+                    .await;
+                if let Some((sample, battery)) = sample {
+                    if disk_split {
+                        host.pressure_resources_at_interval(&sample, expected);
+                    } else {
+                        host.pressure_reading_at_interval(&sample, expected);
+                    }
+                    let pending = adaptive
+                        && (crate::pressure::classify(
+                            &sample,
+                            &host.inner.opts.pressure_settings,
+                            1.0,
+                        )
+                        .0 != crate::pressure::Level::Ok
+                            || host.pressure().level != crate::pressure::Level::Ok
+                            || host
+                                .inner
+                                .pressure
+                                .has_pending_stalls(std::time::SystemTime::now()));
+                    was_active = *active.borrow_and_update() > 0;
+                    schedule.sampled(tokio::time::Instant::now(), was_active, pending, battery);
+                    if host.new_run_pressure_held() {
+                        schedule.cap_hard_hold(tokio::time::Instant::now());
+                    }
+                } else {
+                    schedule.defer(tokio::time::Instant::now(), host.new_run_pressure_held());
+                }
+            }
+        });
+        self.track(&task);
+    }
+}
