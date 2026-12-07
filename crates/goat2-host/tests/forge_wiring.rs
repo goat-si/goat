@@ -2804,6 +2804,14 @@ async fn pr_reads_dispatch_over_websocket_and_reject_outside_cwd() {
         let response = recv_until(&mut ws, |v| v["reqId"] == kind).await;
         assert_eq!(response["ok"], true, "{response}");
         assert!(response["value"].get(field).is_some(), "{response}");
+        if kind == "issue_get" {
+            assert_eq!(response["value"][field]["number"], 42);
+            assert_eq!(response["value"][field]["title"], "Fixture issue");
+            assert_eq!(
+                response["value"][field]["url"],
+                "https://github.com/owner/repo/issues/42"
+            );
+        }
         if kind == "pull_request_workflow_runs" {
             assert_eq!(
                 response["value"][field]["workflows"][0]["inputs"][0]["type"],
