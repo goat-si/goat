@@ -40,7 +40,7 @@ export function isSummary(value: unknown): value is PullRequestSummary {
   if (!isObject(value) || !hasOnlyKeys(value, [
     "host", "repository", "number", "url", "state", "title", "headBranch", "baseBranch", "isDraft",
     "updatedAt", "syncedAt", "author", "additions", "deletions", "changedFiles", "reviewDecision",
-    "checksState", "mergeability", "rebaseRequired",
+    "checksState", "mergeability", "rebaseRequired", "labels",
   ])) return false;
   return nonempty(value.host) && nonempty(value.repository) && positiveU32(value.number) &&
     string(value.url) && string(value.state) && string(value.title) && string(value.headBranch) &&
@@ -49,7 +49,10 @@ export function isSummary(value: unknown): value is PullRequestSummary {
     optional(value, "additions", u32) && optional(value, "deletions", u32) &&
     optional(value, "changedFiles", u32) && optional(value, "reviewDecision", string) &&
     optional(value, "checksState", string) && optional(value, "mergeability", string) &&
-    optional(value, "rebaseRequired", boolean);
+    optional(value, "rebaseRequired", boolean) && optional(value, "labels", (labels) =>
+      Array.isArray(labels) && labels.length <= 20 && labels.every((label) => isObject(label) &&
+        hasOnlyKeys(label, ["name", "color"]) && metadata(label.name) &&
+        (label.color === null || (typeof label.color === "string" && /^[a-f\d]{6}$/i.test(label.color)))));
 }
 
 export function isDetail(value: unknown): value is PullRequestDetail {
@@ -200,15 +203,18 @@ function listRepository(repository: string): boolean {
 }
 
 export function parsePullRequestListRequest(value: unknown): { key: PullRequestListKey; context: ForgeRequestContext } {
-  if (!isObject(value) || !hasOnlyKeys(value, ["cwd", "host", "repository", "scopeId", "query", "state", "involvement", "limit", "cursor", "credential", "pauses"]) ||
+  if (!isObject(value) || !hasOnlyKeys(value, ["cwd", "host", "repository", "scopeId", "query", "author", "draft", "state", "involvement", "limit", "cursor", "credential", "pauses"]) ||
       !nonempty(value.cwd) || !metadata(value.host) || !metadata(value.repository) || !listRepository(value.repository) || !metadata(value.scopeId) ||
       !optional(value, "query", (q) => typeof q === "string" && q === q.trim() && q.length <= 200) ||
+      !optional(value, "author", (a) => typeof a === "string" && /^(?=.{1,39}$)[a-z\d]+(?:-[a-z\d]+)*$/i.test(a)) ||
+      !optional(value, "draft", boolean) ||
       !["all", "open", "closed", "merged"].includes(value.state as string) ||
       !["all", "reviewing", "authored"].includes(value.involvement as string) ||
       !positiveU32(value.limit) || value.limit > 50 || (Object.hasOwn(value, "pauses") && !Object.hasOwn(value, "credential"))) throw new ForgeError("bad_request");
   if (Object.hasOwn(value, "pauses")) parsePauses(value.pauses);
-  const { cwd, host, repository, scopeId, query, state, involvement, limit, cursor } = value;
+  const { cwd, host, repository, scopeId, query, author, draft, state, involvement, limit, cursor } = value;
   const key = { cwd, host, repository, scopeId, ...(query === undefined ? {} : { query }), state, involvement, limit,
+    ...(author === undefined ? {} : { author }), ...(draft === undefined ? {} : { draft }),
     ...(cursor === undefined ? {} : { cursor }) } as PullRequestListKey;
   if (Object.hasOwn(value, "cursor") && (!isObject(cursor) || !hasOnlyKeys(cursor, ["updatedBefore", "delivered", "seenAt", "resumeAfter", "scopeHash"]) ||
       !rfc3339(cursor.updatedBefore) || !u32(cursor.delivered) || !optional(cursor, "seenAt", (v) => Array.isArray(v) && v.length <= 128 && v.every(positiveU32)) ||

@@ -11,9 +11,10 @@ use ts_rs::TS;
 
 #[path = "subscribe_pr.rs"]
 mod subscribe_pr;
+pub use subscribe_pr::valid_pull_request_search_cursor;
 use subscribe_pr::{
     closed_pr_check_log, closed_pr_diff, closed_pr_diff_file_contents, closed_pr_linked_threads,
-    closed_pr_timeline, closed_pr_workflow_runs,
+    closed_pr_search, closed_pr_timeline, closed_pr_workflow_runs,
 };
 
 #[path = "subscribe_pr_write.rs"]
@@ -1759,6 +1760,18 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "Vec<String>")]
         disabled_built_in_skills: Option<Vec<String>>,
+        /// Sets [crate::HostSettings::provider_order] (goat-si/goat#4257): at most
+        /// [crate::MAX_PROVIDER_ORDER] provider instance ids, each listed once; `[]` returns to the
+        /// built-in order. Absent leaves it; null is invalid. A person's setting: this frame is the
+        /// only way to change it.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::settings::provider_order::deserialize_present"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "Vec<String>", length(max = 128))]
+        provider_order: Option<Vec<String>>,
         /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
         #[serde(
             default,
@@ -2298,6 +2311,15 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         instance_id: ProviderInstanceId,
+        /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     ProviderInstallCancel {
         #[serde(deserialize_with = "client_frame_id")]
@@ -2308,6 +2330,15 @@ pub enum ClientFrame {
         client_request_id: String,
         instance_id: ProviderInstanceId,
         operation_id: String,
+        /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     ProviderAuthStart {
         #[serde(deserialize_with = "client_frame_id")]
@@ -2358,6 +2389,15 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
         instance_id: ProviderInstanceId,
+        /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
     },
     AcceptAcpRegistryUrlAuth {
         #[serde(deserialize_with = "client_frame_id")]
@@ -3350,6 +3390,18 @@ pub enum ClientFrame {
             regex(pattern = r"^\s*(?:\S(?:[\s\S]{0,198}\S)?)?\s*$")
         )]
         query: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(
+            with = "String",
+            regex(pattern = "^[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*$"),
+            length(min = 1, max = 39)
+        )]
+        author: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        draft: Option<bool>,
         state: crate::PullRequestListState,
         involvement: crate::PullRequestInvolvement,
         #[schemars(range(min = 1, max = 50))]
@@ -3358,6 +3410,70 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "crate::PullRequestListCursor")]
         cursor: Option<crate::PullRequestListCursor>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        refresh: Option<bool>,
+    },
+    /// Search pull requests across repositories on one forge host (GitHub search, lane L5).
+    /// Answer: `command_result` with `pullRequestSearch`. Read outside the command lock.
+    #[serde(deserialize_with = "closed_pr_search")]
+    #[schemars(extend("additionalProperties" = false))]
+    PullRequestSearch {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 512))]
+        host: Option<String>,
+        relation: crate::PullRequestSearchRelation,
+        state: crate::PullRequestListState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "Vec<String>", length(min = 1, max = 25))]
+        repositories: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "Vec<String>", length(min = 1, max = 10))]
+        organizations: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(
+            with = "String",
+            regex(pattern = r"^\s*(?:\S(?:[\s\S]{0,198}\S)?)?\s*$")
+        )]
+        query: Option<String>,
+        #[schemars(range(min = 1, max = 50))]
+        limit: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::PullRequestSearchCursor")]
+        cursor: Option<crate::PullRequestSearchCursor>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -4748,6 +4864,29 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "RunId")]
         expected_run_id: Option<RunId>,
+    },
+    /// A person approves the setup script or `post-checkout` hook a refused workspace preparation
+    /// showed (its `workspace_preparation` item's `setupScriptApproval`, reason `setup_script` or
+    /// `worktree_hook`), then the preparation is retried (Approve & Run). The host records the
+    /// approval only when `expectedRunId` is that refusal's run, `expectedDigest` is the digest
+    /// it showed, and the script or hook still hashes to it; anything else is refused and nothing
+    /// is approved. Local threads only (no `machine`): never forwarded to a peer, offered to a
+    /// phone, or reachable from an agent's MCP tools.
+    #[serde(deserialize_with = "closed_approve_worktree_script")]
+    #[schemars(extend("additionalProperties" = false))]
+    ApproveWorktreeScript {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        /// Run ID of the refusal item the person saw.
+        expected_run_id: RunId,
+        /// Lowercase SHA-256 hex the refusal showed.
+        #[schemars(length(min = 64, max = 64), regex(pattern = r"^[0-9a-f]{64}$"))]
+        expected_digest: String,
     },
     /// Thread actions are answered by command_result; their effects arrive as thread.changed.
     #[serde(deserialize_with = "closed_settle_thread")]
@@ -7260,6 +7399,9 @@ impl ClientFrame {
             | Self::RetryThread {
                 client_request_id, ..
             }
+            | Self::ApproveWorktreeScript {
+                client_request_id, ..
+            }
             | Self::StopThread {
                 client_request_id, ..
             }
@@ -7492,6 +7634,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::PullRequestList {
+                client_request_id, ..
+            }
+            | Self::PullRequestSearch {
                 client_request_id, ..
             }
             | Self::PullRequestGet {
@@ -8181,6 +8326,14 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::PullRequestListResult")]
     pub pull_request_list: Option<crate::PullRequestListResult>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::PullRequestSearchResult")]
+    pub pull_request_search: Option<Box<crate::PullRequestSearchResult>>,
     /// Result of `pull_request_get` (P3-G). Absent-only; null is invalid.
     #[serde(
         default,
@@ -9154,6 +9307,13 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_settings: bool,
+        /// This host also routes machine-targeted `provider_install_start`,
+        /// `provider_install_cancel` and `provider_auth_logout` to the named Pen peer. Clients send
+        /// those frames with `machine` only when this is true: an older host drops the unknown
+        /// `machine` and would install or sign out on itself. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_provider_setup: bool,
         /// This host keeps this machine's custom keyboard shortcuts (`keybindings_get`,
         /// `keybindings_save`, `keybindings_updated`; Settings > Shortcuts saves to
         /// `<dataDir>/keybindings.json`). Clients send those frames only when this is true. Omitted
@@ -11408,6 +11568,22 @@ closed_frame!(closed_retry_thread, (String, String, ThreadId, Option<crate::Mach
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] skip_setup: Option<bool>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] expected_run_id: Option<RunId>
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.skip_setup, r.expected_run_id));
+fn lowercase_sha256<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let digest =
+        String::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(serde::de::Error::custom("invalid client frame"));
+    }
+    Ok(digest)
+}
+closed_frame!(closed_approve_worktree_script, (String, String, ThreadId, RunId, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+    expected_run_id: RunId, #[serde(deserialize_with = "lowercase_sha256")] expected_digest: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.expected_run_id, r.expected_digest));
 closed_frame!(closed_forget_machine, (String, String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(deserialize_with = "crate::machine::read_id")] node_id: String
@@ -12230,6 +12406,8 @@ type PullRequestListFields = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
+    Option<bool>,
     crate::PullRequestListState,
     crate::PullRequestInvolvement,
     u8,
@@ -12255,6 +12433,10 @@ fn closed_pull_request_list<'de, D: serde::Deserializer<'de>>(
         repository: Option<String>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         query: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        author: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        draft: Option<bool>,
         state: crate::PullRequestListState,
         involvement: crate::PullRequestInvolvement,
         limit: u8,
@@ -12279,6 +12461,14 @@ fn closed_pull_request_list<'de, D: serde::Deserializer<'de>>(
     if !valid_pr_ref(&reference)
         || repository.split('/').count() != 2
         || !(1..=50).contains(&r.limit)
+        || r.author.as_ref().is_some_and(|a| {
+            a.is_empty()
+                || a.len() > 39
+                || a.starts_with('-')
+                || a.ends_with('-')
+                || a.contains("--")
+                || !a.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
         || r.query
             .as_ref()
             .is_some_and(|q| q.trim().encode_utf16().count() > 200)
@@ -12308,6 +12498,8 @@ fn closed_pull_request_list<'de, D: serde::Deserializer<'de>>(
         r.host,
         r.repository,
         r.query.map(|q| q.trim().to_owned()),
+        r.author,
+        r.draft,
         r.state,
         r.involvement,
         r.limit,

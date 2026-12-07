@@ -100,3 +100,16 @@ it("renders as an attached ComposerBanner surface with collapse toggle and editi
   await act(async () => { toggle!.click(); });
   expect(container.querySelector('[aria-label="Expand queued messages"]')?.getAttribute("aria-expanded")).toBe("false");
 });
+
+it("shows a host wake as a compact notice with only Remove, and keeps an agent's system send a full row", async () => {
+  const run = vi.fn().mockResolvedValue({ ok: true });
+  const wake: QueuedInput = { inputId: "wake", text: "Updates on 3 pull requests GOAT is watching for you, oldest first:", mode: "followup", source: { kind: "system" } };
+  const agent: QueuedInput = { inputId: "agent", text: "Agent instruction", mode: "followup", source: { kind: "system" }, createdBy: "agent", senderThreadId: "parent" };
+  act(() => root.render(<QueuedMessages queued={[wake, agent]} threadId="t" running run={run} edit={() => {}} />));
+  const notice = container.querySelector('[data-queued-row-kind="system"]') as HTMLElement;
+  expect(notice.textContent).toContain("Updates on 3 pull requests");
+  expect(notice.querySelector('[aria-label="Edit queued message"], [aria-label="Steer now"], [aria-label="Reorder queued message (arrow keys)"]')).toBeNull();
+  expect(container.querySelectorAll('[data-queued-row-kind="user"]')).toHaveLength(1);
+  await act(async () => { (notice.querySelector('[aria-label="Delete queued message"]') as HTMLElement).click(); });
+  expect(run).toHaveBeenCalledWith({ type: "cancel_queued", threadId: "t", inputId: "wake" });
+});

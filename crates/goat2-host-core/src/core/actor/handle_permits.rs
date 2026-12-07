@@ -297,6 +297,12 @@ impl Actor {
                     };
                     let _ = reply.send(result);
                 }
+                Msg::ApproveWorktreeScript(expected_run_id, expected_digest, reply) => {
+                    let result = self
+                        .approve_worktree_script(expected_run_id, expected_digest)
+                        .await;
+                    let _ = reply.send(result);
+                }
                 Msg::ProviderWaitCheck => self.on_wait_check().await,
                 Msg::IdleCheck(gen_) => {
                     if gen_ == self.idle_gen

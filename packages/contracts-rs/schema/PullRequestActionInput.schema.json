@@ -15,7 +15,9 @@
             "disable-auto-merge",
             "revert",
             "approve-workflows",
-            "cancel-workflow-run"
+            "cancel-workflow-run",
+            "dismiss-review",
+            "rerun-all-checks"
           ],
           "type": "string"
         },
@@ -89,6 +91,9 @@
     "mergeMethod": {
       "$ref": "#/$defs/PullRequestMergeMethod"
     },
+    "message": {
+      "type": "string"
+    },
     "number": {
       "format": "uint32",
       "maximum": 4294967295,
@@ -102,6 +107,9 @@
       "const": true
     },
     "repository": {
+      "type": "string"
+    },
+    "reviewId": {
       "type": "string"
     },
     "runId": {

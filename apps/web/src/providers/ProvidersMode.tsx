@@ -3,7 +3,7 @@ import { localizeHostError } from "../i18n/hostErrors";
 // rail operates): the settings nav in the sidebar, and in the main pane a flat column of the providers you added next
 // to the selected one, the catalog or the first run. Data: the host's provider list through the provider port
 // (providers/context.tsx); look: the boards (providers/ui.tsx).
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
 import { useHostContext } from "../host/HostProvider.tsx";
 import type { UiState } from "../ui-state/uiState.ts";
@@ -15,10 +15,12 @@ import { isAddableCatalogItem, performCatalogItem, useAcpRegistrySearch, useCata
 import { ProviderDetail } from "./ProviderDetail.tsx";
 import { Catalog } from "./Catalog.tsx";
 import { FirstRun } from "./FirstRun.tsx";
-import { addedProviders, ago, catalog, iconOf, matches, providerState, rowLine, title } from "./view.ts";
+import { addedProviders, ago, catalog, iconOf, matches, moveProvider, providerState, rowLine, title } from "./view.ts";
 import { DotMark, ErrorLine, FAINT, INK, LINE, Logo, MUTED, Plus, text } from "./ui.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { SettingsBackToList, SettingsListDetail } from "../settings/SettingsListDetail.tsx";
+import { useProviderOrder } from "./providerOrder.ts";
+import { ProviderOrderList } from "./ProviderOrderList.tsx";
 
 type SetUi = (patch: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => void;
 
@@ -79,7 +81,29 @@ function ProvidersWorkspace({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
   const now = useHostContext().now().getTime();
   const keptOff = ui.providersKeptOff ?? [];
   const hidden = ui.providersHidden ?? [];
-  const added = entries ? addedProviders(entries, keptOff, hidden) : [];
+  // goat-si/goat#4257: the person's order (host setting providerOrder for the machine in scope).
+  const providerOrder = useProviderOrder({ scoped: true });
+  const added = entries ? addedProviders(entries, keptOff, hidden, providerOrder.order) : [];
+  const [orderStatus, setOrderStatus] = useState("");
+  const [orderError, setOrderError] = useState<string | null>(null);
+  // Only the newest move reports a refusal; an older move's late refusal says nothing about the order shown now.
+  const lastMove = useRef(0);
+  const saveOrder = providerOrder.save;
+  // The saved order lists the providers shown now, so one the host no longer reports drops out of it.
+  const moveTo = saveOrder
+    ? (instanceId: string, toIndex: number) => {
+        const ids = added.map((e) => e.instanceId);
+        const next = moveProvider(ids, instanceId, toIndex);
+        if (next.every((id, i) => id === ids[i])) return;
+        const moved = added.find((e) => e.instanceId === instanceId);
+        const move = ++lastMove.current;
+        setOrderError(null);
+        setOrderStatus(tr("providers.order.moved", { name: moved ? title(moved) : instanceId, position: next.indexOf(instanceId) + 1, count: next.length }));
+        void saveOrder(next).then((error) => {
+          if (error !== null && move === lastMove.current) setOrderError(error);
+        });
+      }
+    : null;
   const view = ui.settingsSearch?.view === "add" ? "add" : "detail";
   const wanted = ui.settingsSearch?.instanceId;
   const selected = added.find((e) => e.instanceId === wanted) ?? added[0] ?? null;
@@ -138,6 +162,9 @@ function ProvidersWorkspace({ ui, setUi }: { ui: UiState; setUi: SetUi }) {
       onAdd={openCatalog}
       onAdded={onAdded}
       onAddCustom={onAddCustom}
+      onMove={moveTo}
+      orderStatus={orderStatus}
+      orderError={orderError}
     />
   );
   return (
@@ -170,6 +197,9 @@ function ProvidersSidebar({
   onAdd,
   onAdded,
   onAddCustom,
+  onMove,
+  orderStatus,
+  orderError,
 }: {
   entries: ReturnType<typeof addedProviders>;
   allEntries: ReadonlyArray<ServerProviderEntry> | null;
@@ -183,6 +213,9 @@ function ProvidersSidebar({
   onAdd: () => void;
   onAdded: (instanceId: string) => void;
   onAddCustom: (name: string) => void;
+  onMove: ((instanceId: string, toIndex: number) => void) | null;
+  orderStatus: string;
+  orderError: string | null;
 }) {
   const tr = useWebT();
   const call = useProviderCall();
@@ -234,12 +267,13 @@ function ProvidersSidebar({
         ) : null}
       </label>
       <div data-providers-list="" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, overflow: "auto", minHeight: 0 }}>
-        {shown.map((e) => {
+        <ProviderOrderList status={orderStatus} onMove={trimmedQuery ? null : onMove} rows={shown.map((e) => {
           const s = providerState(e);
           const on = e.instanceId === selected;
-          return (
-            <button key={e.instanceId} type="button" data-provider-row={e.instanceId} aria-current={on ? "page" : undefined} onClick={() => onSelect(e.instanceId)}
-              style={{ all: "unset", boxSizing: "border-box", alignItems: "center", borderRadius: 8, display: "flex", flexShrink: 0, gap: 10, paddingBlock: 8, paddingInline: 10, cursor: "pointer", ...(on ? { backgroundColor: "var(--goat2-row-selected, #E9E9E9)" } : {}) }}>
+          const reorderable = onMove !== null && !trimmedQuery && shown.length > 1;
+          return { id: e.instanceId, name: title(e), row: (
+            <button type="button" data-provider-row={e.instanceId} aria-current={on ? "page" : undefined} onClick={() => onSelect(e.instanceId)}
+              style={{ all: "unset", boxSizing: "border-box", alignItems: "center", borderRadius: 8, display: "flex", flexShrink: 0, gap: 10, paddingBlock: 8, paddingInline: 10, cursor: "pointer", width: "100%", ...(reorderable ? { paddingInlineEnd: 28 } : {}), ...(on ? { backgroundColor: "var(--goat2-row-selected, #E9E9E9)" } : {}) }}>
               <Logo icon={iconOf(e)} />
               <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
                 <span style={{ ...text(13, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{title(e)}</span>
@@ -249,8 +283,13 @@ function ProvidersSidebar({
                 </span>
               </span>
             </button>
-          );
-        })}
+          ) };
+        })} />
+        {orderError ? (
+          <div data-providers-order-error="" style={{ flexShrink: 0, paddingInline: 10, paddingTop: 4 }}>
+            <ErrorLine error={tr("providers.order.saveFailed", { error: orderError })} />
+          </div>
+        ) : null}
         {!trimmedQuery ? (
           <div style={shown.length > 0 ? { borderTop: `1px solid ${LINE}`, marginTop: 6, paddingTop: 6, flexShrink: 0 } : { flexShrink: 0 }}>
             <button type="button" data-add-provider-row="" onClick={onAdd} aria-current={catalogOpen ? "page" : undefined}

@@ -133,6 +133,7 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::VcsRefreshUpstream { .. }
         | ClientFrame::ForgeProviders { .. }
         | ClientFrame::PullRequestList { .. }
+        | ClientFrame::PullRequestSearch { .. }
         | ClientFrame::PullRequestGet { .. }
         | ClientFrame::PullRequestRunAction { .. }
         | ClientFrame::PullRequestUpdate { .. }
@@ -866,6 +867,7 @@ async fn execute_forge_panel(
         | ClientFrame::VcsRefreshUpstream { .. }
         | ClientFrame::ForgeProviders { .. }
         | ClientFrame::PullRequestList { .. }
+        | ClientFrame::PullRequestSearch { .. }
         | ClientFrame::PullRequestGet { .. }
         | ClientFrame::PullRequestCapabilities { .. }
         | ClientFrame::PullRequestReviewerCandidates { .. }
@@ -882,6 +884,7 @@ async fn execute_forge_panel(
                 ClientFrame::GitStatus { cwd, .. }
                 | ClientFrame::VcsRefreshUpstream { cwd, .. }
                 | ClientFrame::PullRequestList { cwd, .. }
+                | ClientFrame::PullRequestSearch { cwd, .. }
                 | ClientFrame::PullRequestGet { cwd, .. }
                 | ClientFrame::PullRequestCapabilities { cwd, .. }
                 | ClientFrame::PullRequestReviewerCandidates { cwd, .. }
@@ -906,6 +909,7 @@ async fn execute_forge_panel(
                     ClientFrame::GitStatus { cwd, .. }
                     | ClientFrame::VcsRefreshUpstream { cwd, .. }
                     | ClientFrame::PullRequestList { cwd, .. }
+                    | ClientFrame::PullRequestSearch { cwd, .. }
                     | ClientFrame::PullRequestGet { cwd, .. }
                     | ClientFrame::PullRequestCapabilities { cwd, .. }
                     | ClientFrame::PullRequestReviewerCandidates { cwd, .. }

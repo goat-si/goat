@@ -169,10 +169,12 @@ impl Actor {
         // No await while holding this lock. Contention leaves the persisted wake pending for a
         // later sweep; successful admission and unwatch are serialized around the log append.
         let _watch_guard = if automatic && accepted.client_request_id.starts_with("pr-watch:") {
-            let guard =
-                self.host.inner.pr_watch_lock.try_lock().map_err(|_| {
-                    Refusal::new(Reason::NotAvailable, "pull request watch is busy")
-                })?;
+            let guard = self
+                .host
+                .inner
+                .pr_watch_lock
+                .try_lock()
+                .map_err(|_| Refusal::new(Reason::NotAvailable, crate::core::pr_watch::BUSY))?;
             if !crate::core::pr_watch::pending_wake(
                 &self.host,
                 &self.id,

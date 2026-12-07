@@ -39,6 +39,15 @@ export interface ComposerQueuedMessagesProps {
 const QUEUED_INPUT_DRAG_TYPE = "application/x-goat-queued-input";
 
 /**
+ * A wake the host made itself (a pull request watch update, a routine, a continuation): no person
+ * or agent wrote it, so it shows as a compact notice like a child's report, with only Remove and,
+ * at the head of a paused queue, Send now.
+ */
+export function isSystemNotice(item: QueuedInput): boolean {
+  return item.source.kind === "system" && item.createdBy === undefined && item.senderThreadId === undefined;
+}
+
+/**
  * Computes the reordered `inputIds` when moving `fromIndex` to `insertIndex` (0..queued.length),
  * returning `null` for no-op drops or any move that would cross a child wake row.
  */
@@ -188,6 +197,51 @@ export function ComposerQueuedMessages({
 
               const waiting = hasChildWake && q.mode !== "interrupt";
               const canResumeHere = !running && index === firstHumanIndex;
+              if (isSystemNotice(q)) {
+                return (
+                  <li key={q.inputId} data-queued-row-kind="system" className="relative rounded-sm">
+                    <ComposerBanner.Row>
+                      <ComposerBanner.Icon />
+                      <ComposerBanner.Content className="text-muted-foreground">
+                        <Tooltip>
+                          <TooltipTrigger render={<span className="min-w-0 flex-1 truncate" />}>
+                            {preview}
+                          </TooltipTrigger>
+                          <TooltipPopup side="top" className="max-w-96 break-words">
+                            {preview}
+                          </TooltipPopup>
+                        </Tooltip>
+                      </ComposerBanner.Content>
+                      <ComposerBanner.Actions>
+                        {canResumeHere ? (
+                          <Button
+                            size="xs"
+                            variant="ghost-muted"
+                            aria-label={webT("composer.queued.sendNowAria")}
+                            onClick={() => void run({ type: "resume_queue", threadId, ...scope })}
+                          >
+                            <CornerUpRightIcon />
+                            {webT("composer.queued.sendNow")}
+                          </Button>
+                        ) : null}
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <ComposerBanner.Dismiss
+                                aria-label={webT("composer.queued.deleteAria")}
+                                onClick={() => {
+                                  void run({ type: "cancel_queued", threadId, ...scope, inputId: q.inputId });
+                                }}
+                              />
+                            }
+                          />
+                          <TooltipPopup>{remoteLockedReason ?? webT("composer.queued.removeTooltip")}</TooltipPopup>
+                        </Tooltip>
+                      </ComposerBanner.Actions>
+                    </ComposerBanner.Row>
+                  </li>
+                );
+              }
               const showRefused = refused?.threadId === threadId && refused.inputId === q.inputId;
               const isEditing = editingInputId !== null && editingInputId === q.inputId;
               const canDragRow = reorderableHumanCount > 1;

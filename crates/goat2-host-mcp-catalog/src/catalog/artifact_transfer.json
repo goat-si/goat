@@ -1,0 +1,82 @@
+[
+  {
+    "path": "artifact.pull",
+    "name": "goat_artifact_pull",
+    "summary": "Copy a file of a thread on another machine into this thread's artifacts folder",
+    "description": "Copy one file (up to 1 GiB) of a thread on a linked machine over Pen 2 into this thread's artifacts/ folder, checked with SHA-256. The other machine serves only files in that thread's workspace, thread folder or scratch folder, never through a link and never secret-like files, for a thread this thread may read there (one it launched, or any on a full peer).",
+    "effect": "write",
+    "capability": "threads.remote",
+    "requires": "thread",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "workspace.list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "host": { "type": "string", "minLength": 1, "maxLength": 255, "pattern": "\\S", "description": "The linked machine: its name, nodeId or bound deviceId." },
+        "threadId": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "\\S", "description": "The thread on that machine whose folder holds the file." },
+        "path": { "type": "string", "minLength": 1, "maxLength": 4096, "pattern": "\\S", "description": "Absolute path of the file on that machine." },
+        "clientRequestId": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "\\S" }
+      },
+      "required": ["host", "threadId", "path", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Pull a build log from a worker on another machine",
+        "args": {
+          "host": "mac-mini",
+          "threadId": "thr_worker",
+          "path": "/Users/me/project/build/out.log",
+          "clientRequestId": "pull-log-1"
+        }
+      }
+    ],
+    "guide": "Pull one file from a thread on a linked machine into this thread's artifacts/ folder; the answer names the local path, size and SHA-256. Folders are refused: archive them first (tar or zip into the scratch folder there). A pull that stops part way resumes when called again with the same clientRequestId; a file that changed while it was read answers artifact_changed. The same clientRequestId with other arguments is refused. A machine whose GOAT 2 cannot serve artifacts answers remote_outdated.",
+    "annotations": {
+      "title": "Pull an artifact from another machine",
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "path": "artifact.push",
+    "name": "goat_artifact_push",
+    "summary": "Copy a file of this thread into a thread's artifacts folder on another machine",
+    "description": "Copy one file (up to 1 GiB) of this thread's workspace or worktree, thread folder or scratch folder over Pen 2 into the artifacts/ folder of a thread on a linked machine, checked with SHA-256. Only a thread this thread may write there (one it launched, or any on a full peer). Nothing is posted to that thread's conversation; send it the returned path with thread.send.",
+    "effect": "write",
+    "capability": "threads.remote",
+    "requires": "thread",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "host": { "type": "string", "minLength": 1, "maxLength": 255, "pattern": "\\S", "description": "The linked machine: its name, nodeId or bound deviceId." },
+        "threadId": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "\\S", "description": "The thread on that machine that receives the file." },
+        "path": { "type": "string", "minLength": 1, "maxLength": 4096, "pattern": "\\S", "description": "Absolute path of the file on this machine. Never through a link, never secret-like files (.env, keys, credential stores, .git)." },
+        "clientRequestId": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "\\S" }
+      },
+      "required": ["host", "threadId", "path", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Push a fixture archive to a worker on another machine",
+        "args": {
+          "host": "mac-mini",
+          "threadId": "thr_worker",
+          "path": "/Users/me/project/fixtures.tar.gz",
+          "clientRequestId": "push-fixtures-1"
+        }
+      }
+    ],
+    "guide": "Push one file of this thread to a thread's artifacts/ folder on a linked machine; the answer names the remote path and SHA-256 (a name already taken by other bytes gets a -N suffix; the same bytes answer the existing file). A dropped push starts over when called again. The same clientRequestId with other arguments is refused. A machine whose GOAT 2 cannot take artifacts answers remote_outdated.",
+    "annotations": {
+      "title": "Push an artifact to another machine",
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  }
+]

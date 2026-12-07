@@ -1,12 +1,14 @@
 //! This host's side of the fenced OpenCodex Child sync (P1-03.1, GOAT 1 #3004): as a Child, it serves its Home's
 //! request under its own hold of new work; as a Home, it asks each Child over Pen
-//! ([goat2_host_service::service::opencodex_child_sync]).
+//! ([goat2_host_service::service::opencodex_child_sync]). Also how the fleet check reaches Pen members' own update
+//! reports (#4264, [goat2_host_service::service::fleet_member]).
 
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::{OpenCodexChildSyncOutcome, OpenCodexSyncDeferralKnown};
+use goat2_host_service::service::fleet_member::{MemberReader, MemberReport};
 use goat2_host_service::service::fleet_updater::FleetTarget;
 use goat2_host_service::service::opencodex_child_sync::{ChildSyncAnswer, ChildSyncer};
 
@@ -70,5 +72,87 @@ impl ChildSyncer for PeerChildSyncer {
         }
         crate::mcp::remote_dispatch::opencodex_child_sync_rpc(&host, &child.id, link_id, deadline)
             .await
+    }
+}
+
+/// Asks Pen members' own hosts for their update report (#4264); the fleet target's id is the member's device id.
+pub struct PeerMemberReader {
+    inner: Weak<Inner>,
+}
+
+impl PeerMemberReader {
+    pub fn new(host: &Host) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Arc::downgrade(&host.inner),
+        })
+    }
+
+    fn host(&self) -> Option<Host> {
+        self.inner.upgrade().map(|inner| Host { inner })
+    }
+}
+
+#[async_trait]
+impl MemberReader for PeerMemberReader {
+    fn platform(&self, target: &FleetTarget) -> Option<String> {
+        let links = self
+            .host()?
+            .inner
+            .pen_links
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()?;
+        links
+            .cached_host_status(&target.id)
+            .map(|status| status.platform)
+    }
+
+    async fn report(
+        &self,
+        target: &FleetTarget,
+        include_runtimes: bool,
+        wait: Duration,
+    ) -> MemberReport {
+        let Some(host) = self.host() else {
+            return MemberReport::Unreachable("this host is shutting down".to_owned());
+        };
+        let links = host
+            .inner
+            .pen_links
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        // Membership: this host's Pen links, else (an in-process mesh without Pen) its dialer's bound peers.
+        let (member, relayed) = match links {
+            Some(links) => {
+                let node = links
+                    .bound_members()
+                    .into_iter()
+                    .find(|(_, device_id, _)| device_id == &target.id)
+                    .map(|(node, _, _)| node);
+                let relayed = node.as_deref().is_some_and(|node| {
+                    links.active_path_for_node(node) == Some(goat2_contracts::MachinePath::Relay)
+                });
+                (node.is_some(), relayed)
+            }
+            None => (
+                host.inner
+                    .remote_dispatch
+                    .current_dialer()
+                    .is_some_and(|dialer| dialer.is_bound_peer(&target.id)),
+                false,
+            ),
+        };
+        if !member {
+            return MemberReport::NotMember;
+        }
+        crate::mcp::remote_dispatch::fleet_update_report_rpc(
+            &host,
+            &target.id,
+            include_runtimes,
+            wait,
+            relayed,
+        )
+        .await
     }
 }

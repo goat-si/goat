@@ -428,6 +428,19 @@ pub(crate) fn check_outside_client_policy(
         ));
     }
 
+    // Searching the forge reaches every pull request the host's forge credential can see, not only
+    // GOAT's own links, so it stays with agent threads on this host (lane L5).
+    if path == "pull_request.list"
+        && args.is_some_and(|a| a.get("scope").and_then(Value::as_str) == Some("search"))
+    {
+        return Err(api::SurfaceError::new(
+            ErrorCode::Unauthenticated,
+            "thread_credential_required",
+            "pull_request.list with scope \"search\" searches the forge with this host's credential, so it needs an agent running inside GOAT. Outside clients can list linked pull requests (scope \"linked\").",
+            false,
+        ));
+    }
+
     // 3. SSH-reaching calls are always refused for read-only clients (v1 `McpToolAccess.ts:121-123`).
     if path.starts_with("ssh.") && client.is_read_only() {
         return Err(outside_client_capability_denied(
@@ -746,6 +759,8 @@ pub(crate) fn circuit_key_for_call(
             | "task.create"
             | "task.read"
             | "task.cancel"
+            | "artifact.pull"
+            | "artifact.push"
             | "host.status"
             | "host.diagnostics"
             | "environment.usage"
@@ -1213,6 +1228,14 @@ async fn run_handler(
         }
         "origin.report" => {
             host.origin_report(caller, decode!(args, e, api::OriginReportArgs))
+                .await
+        }
+        "artifact.pull" => {
+            host.artifact_pull(caller, decode!(args, e, api::ArtifactPullArgs))
+                .await
+        }
+        "artifact.push" => {
+            host.artifact_push(caller, decode!(args, e, api::ArtifactPushArgs))
                 .await
         }
         "memory.search" => {
@@ -1926,6 +1949,12 @@ impl Service {
             }
             "origin.report" => {
                 serde_json::from_value::<api::OriginReportArgs>(args.clone()).map(|_| ())
+            }
+            "artifact.pull" => {
+                serde_json::from_value::<api::ArtifactPullArgs>(args.clone()).map(|_| ())
+            }
+            "artifact.push" => {
+                serde_json::from_value::<api::ArtifactPushArgs>(args.clone()).map(|_| ())
             }
             "thread.fork" => {
                 serde_json::from_value::<api::ThreadForkArgs>(args.clone()).map(|_| ())

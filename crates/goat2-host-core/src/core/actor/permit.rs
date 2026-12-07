@@ -392,6 +392,7 @@ impl Actor {
                         browser_available,
                         computer_use_available,
                         code_mode_available: code_mode_listed,
+                        artifacts_available: has_goat_tools && host.artifact_store().is_some(),
                     };
                     let data_dir = host.inner.opts.data_dir.clone();
                     let home_dir = host.inner.opts.skills_home_dir.clone();
@@ -528,6 +529,11 @@ impl Actor {
                         computer_use_skill_path: session_skills.computer_use_skill_path.clone(),
                         code_mode_listed,
                         code_mode_skill_path: session_skills.code_mode_skill_path.clone(),
+                        artifacts: session_skills
+                            .built_in_skills
+                            .iter()
+                            .any(|s| s == "artifacts"),
+                        artifacts_skill_path: session_skills.artifacts_skill_path.clone(),
                         memory_block,
                     };
                     let screen_listed = has_goat_tools && crate::mcp::listed("screen.run");

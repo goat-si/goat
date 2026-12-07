@@ -59,6 +59,9 @@ mod gitea;
 mod pr_checkout;
 #[path = "pr_reads.rs"]
 mod pr_reads;
+#[path = "pr_search.rs"]
+mod pr_search;
+pub use pr_search::PullRequestSearchInput;
 #[path = "pr_writes.rs"]
 mod pr_writes;
 #[path = "publish_fence.rs"]
@@ -90,6 +93,8 @@ pub struct PullRequestListInput {
     pub host: Option<String>,
     pub repository: Option<String>,
     pub query: Option<String>,
+    pub author: Option<String>,
+    pub draft: Option<bool>,
     pub state: goat2_contracts::PullRequestListState,
     pub involvement: goat2_contracts::PullRequestInvolvement,
     pub limit: u8,
@@ -2789,6 +2794,8 @@ impl ForgeHost {
             host,
             repository,
             query,
+            author,
+            draft,
             state,
             involvement,
             limit,
@@ -2864,6 +2871,8 @@ impl ForgeHost {
             host,
             repository,
             query,
+            author,
+            draft,
             state,
             involvement,
             limit,
@@ -3638,6 +3647,7 @@ impl GhCliPrDriver {
                 checks_state: None,
                 mergeability: None,
                 rebase_required: None,
+                labels: None,
                 viewer_review_requested: None,
                 merged_at,
                 closed_at,
@@ -3862,6 +3872,7 @@ impl ForgePrDriver for GhCliPrDriver {
             checks_state: None,
             mergeability: None,
             rebase_required: None,
+            labels: None,
             viewer_review_requested: None,
             merged_at: None,
             closed_at: None,

@@ -52,7 +52,7 @@ import { useMachinePrWorktree } from "./useMachinePrWorktree.ts";
 import { useViewedFiles } from "./useViewedFiles.ts";
 import type { PrActionMethod } from "./forgePrActionsPort.ts";
 import type { ForgePort } from "./forgePort.ts";
-import { actionPolicy, PrActionMenu, PrApproveWorkflows, PrAutoMergeStatus, PrDeleteConfirmation, PrDescriptionEditor, PrMergeBox, PrRerunFailedChecks } from "./V1PullRequestActions.tsx";
+import { actionPolicy, PrActionMenu, PrApproveWorkflows, PrAutoMergeStatus, PrDeleteConfirmation, PrDescriptionEditor, PrMergeBox, PrRerunFailedChecks, PrRerunAllChecks } from "./V1PullRequestActions.tsx";
 import { V1PullRequestDescriptionReactions } from "./V1PullRequestDescriptionReactions.tsx";
 // Lazy: the Code tab pulls in the diff worker pool (a Vite ?worker import), which must not load with the panel.
 const V1PullRequestCode = lazy(() => import("./V1PullRequestCode.tsx").then((m) => ({ default: m.V1PullRequestCode })));
@@ -289,6 +289,7 @@ export function V1PullRequestDetailSurface({
     blocked: discussion.uncertain,
     canEdit: (comment) => available("pull_request_update_comment") && capabilities?.edit?.comment === true && (comment.kind === "issue-comment" || comment.kind === "review-comment") && comment.canEdit === true,
     canDelete: (comment) => available("pull_request_update_comment") && capabilities?.deleteComment === true && viewer?.comment === true && (comment.kind === "issue-comment" || comment.kind === "review-comment") && comment.canEdit === true,
+    canDismissReview: available("pull_request_run_action") && capabilities?.actions.includes("dismiss-review") === true && viewer?.actions.includes("dismiss-review") === true && viewer?.requestReviewers === true,
     canReact: (comment) => available("pull_request_set_reaction") && capabilities?.reactions === true && !(comment?.kind === "review" && (!provider || provider === "gitcafe")),
     canReply: available("pull_request_reply_thread") && capabilities?.review.reply === true && viewer?.comment === true,
     canResolve: (canResolve) => available("pull_request_set_thread_resolution") && capabilities?.review.resolve === true && viewer?.resolve === true && canResolve === true,
@@ -297,6 +298,7 @@ export function V1PullRequestDetailSurface({
     ...(mainComposer && summary ? { onAddToChat: (comment, replies) => mainComposer.insert(`Pull request #${summary.number}: ${summary.title}\n${comment.url ?? summary.url}\n${[comment, ...replies].map((entry) => `@${entry.author?.login ?? "ghost"}:\n${entry.body}`).join("\n\n")}`) } : {}),
     edit: (comment, body) => comment.kind === "issue-comment" || comment.kind === "review-comment" ? discussion.edit({ commentId: comment.id, kind: comment.kind, body }) : Promise.resolve(false),
     deleteComment: (comment) => comment.kind === "issue-comment" || comment.kind === "review-comment" ? discussion.deleteComment({ commentId: comment.id, kind: comment.kind === "issue-comment" ? "delete-issue-comment" : "delete-review-comment", body: "" }) : Promise.resolve(false),
+    dismissReview: (id, reason) => discussion.dismissReview({ action: "dismiss-review", reviewId: id, message: reason }),
     react: (subjectId, content, reacted) => discussion.react({ ...(subjectId ? { subjectId } : {}), content, reacted }),
     reply: (threadId, body) => discussion.reply({ threadId, body }),
     resolve: (threadId, resolved) => discussion.resolve({ threadId, resolved }),
@@ -598,7 +600,10 @@ export function V1PullRequestDetailSurface({
                 {cwd && capabilities?.workflowRuns === true && port.supportsPullRequestWorkflowRuns?.() && port.getPullRequestWorkflowRuns ? <WorkflowRuns key={`${actionScopeKey}:${activeDetail.headSha ?? ""}:${actionPolicy(activeDetail, prActions, port).action("cancel-workflow-run")}`} load={(runId) => port.getPullRequestWorkflowRuns?.({ cwd, pullRequest: reference, ...(runId === undefined ? {} : { runId }), ...(threadId ? { threadId } : {}), ...(machine ? { machine } : {}) }) ?? Promise.reject(new Error("unavailable"))} disabled={prActions.pending || !!prActions.uncertain} cancel={activeDetail.headSha && actionPolicy(activeDetail, prActions, port).action("cancel-workflow-run") ? (runId) => prActions.perform("action", { action: "cancel-workflow-run", headSha: activeDetail.headSha ?? "", runId }) : undefined} /> : null}
                 <PrAutoMergeStatus detail={activeDetail} state={prActions} port={port} />
                 <PrApproveWorkflows key={confirmScopeKey} detail={activeDetail} state={prActions} port={port} />
-                <PrRerunFailedChecks key={`rerun:${confirmScopeKey}:${activeDetail.headSha ?? ""}`} detail={activeDetail} state={prActions} port={port} />
+                <div className="flex flex-wrap justify-end gap-2">
+                  <PrRerunFailedChecks key={`rerun:${confirmScopeKey}:${activeDetail.headSha ?? ""}`} detail={activeDetail} state={prActions} port={port} />
+                  <PrRerunAllChecks key={`rerun-all:${confirmScopeKey}:${activeDetail.headSha ?? ""}`} detail={activeDetail} state={prActions} port={port} />
+                </div>
               </section>
             </>
           ) : effectiveTab === "timeline" && port.supportsPullRequestTimeline?.() && port.getPullRequestTimeline && cwd ? (

@@ -388,6 +388,33 @@ fn delete_comment_requires_capability_and_fresh_viewer_permission() {
     assert!(authorize("pr.update_comment", &input, &caps, &viewer, None).is_err());
 }
 
+#[test]
+fn dismiss_review_requires_writer_permission_and_bounded_reason() {
+    let capability = json!({"diff":true,"comment":true,"actions":["dismiss-review"],"mergeMethods":[],"search":false,"review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":true,"listCandidates":true}});
+    let permission = json!({"actions":["dismiss-review"],"comment":true,"resolve":false,"verdicts":[],"requestReviewers":false});
+    let caps: PullRequestCapabilities = serde_json::from_value(capability).unwrap();
+    let mut viewer: PullRequestViewerPermissions = serde_json::from_value(permission).unwrap();
+    let input = json!({"action":"dismiss-review","reviewId":"r1","message":"Outdated"});
+    assert!(validate_input("pr.run_action", &input).is_ok());
+    assert!(authorize("pr.run_action", &input, &caps, &viewer, None).is_err());
+    viewer.request_reviewers = true;
+    assert!(authorize("pr.run_action", &input, &caps, &viewer, None).is_ok());
+    assert!(
+        validate_input(
+            "pr.run_action",
+            &json!({"action":"dismiss-review","reviewId":"r1","message":"  "})
+        )
+        .is_err()
+    );
+    assert!(
+        validate_input(
+            "pr.run_action",
+            &json!({"action":"dismiss-review","reviewId":"r1","message":"a".repeat(1025)})
+        )
+        .is_err()
+    );
+}
+
 struct FakeWrites(AtomicUsize);
 impl ScopedForgeBackend for FakeWrites {
     fn dispatch(
@@ -567,6 +594,7 @@ impl ScopedForgeBackend for AllowedWrites {
                 checks_state: None,
                 mergeability: None,
                 rebase_required: None,
+                labels: None,
                 viewer_review_requested: None,
                 merged_at: None,
                 closed_at: None,
@@ -1045,7 +1073,7 @@ impl ScopedForgeBackend for AllWrites {
         _: DispatchFence,
     ) -> Result<BoxFuture<'static, Result<Value, ForgeBackendError>>, ForgeBackendError> {
         if method == "pr.capabilities" {
-            return Ok(async { Ok(json!({"capabilities":{"diff":true,"comment":true,"deleteComment":true,"actions":["close"],"mergeMethods":[],"search":false,"reactions":true,"labels":true,"edit":{"changeRequest":true,"comment":true,"maintainerEdits":true},"review":{"inlineComment":true,"rangeComment":true,"reply":true,"resolve":true,"verdicts":["approve"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close"],"comment":true,"resolve":true,"verdicts":["approve"],"requestReviewers":true,"labels":true,"editChangeRequest":true,"maintainerEdits":true},"accountId":"42","autoMergeEnabled":false,"autoMergeMethod":"squash","workflowApprovalsRequired":0})) }.boxed());
+            return Ok(async { Ok(json!({"capabilities":{"diff":true,"comment":true,"deleteComment":true,"actions":["close","dismiss-review"],"mergeMethods":[],"search":false,"reactions":true,"labels":true,"edit":{"changeRequest":true,"comment":true,"maintainerEdits":true},"review":{"inlineComment":true,"rangeComment":true,"reply":true,"resolve":true,"verdicts":["approve"]},"reviewers":{"request":true,"listCandidates":true}},"viewerPermissions":{"actions":["close","dismiss-review"],"comment":true,"resolve":true,"verdicts":["approve"],"requestReviewers":true,"labels":true,"editChangeRequest":true,"maintainerEdits":true},"accountId":"42","autoMergeEnabled":false,"autoMergeMethod":"squash","workflowApprovalsRequired":0})) }.boxed());
         }
         if method == "pr.routing_identity" {
             return Ok(async { Ok(json!({"accountId":"42","viewer":"fixture"})) }.boxed());
@@ -1108,6 +1136,13 @@ async fn each_host_write_method_dispatches_the_matching_operation() {
     host.pull_request_run_action(cwd.clone(), pr.clone(), json!({"action":"close"}))
         .await
         .unwrap();
+    host.pull_request_run_action(
+        cwd.clone(),
+        pr.clone(),
+        json!({"action":"dismiss-review", "reviewId":"r1", "message":"Outdated review"}),
+    )
+    .await
+    .unwrap();
     host.pull_request_update(cwd.clone(), pr.clone(), json!({"title":"title"}))
         .await
         .unwrap();
@@ -1175,6 +1210,7 @@ async fn each_host_write_method_dispatches_the_matching_operation() {
     assert_eq!(
         *backend.0.lock().unwrap(),
         [
+            "pr.run_action",
             "pr.run_action",
             "pr.update",
             "pr.comment",

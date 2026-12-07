@@ -223,6 +223,39 @@ fn fail(
     }
 }
 
+/// A `post-checkout` hook refusal (`create.rs` digest gate) with what a person needs to approve
+/// it: the hook's path and the SHA-256 of the whole file as it is now. The hook's content is not
+/// copied into the thread (like setup commands, shell text may hold credentials); the person
+/// reviews the file itself, and approving re-hashes it so only the content they saw is approved.
+async fn hook_refusal(
+    git: &Git,
+    req: &PrepareRequest,
+    log: &Log,
+    detail: &str,
+) -> PreparationFailure {
+    let mut failure = fail(
+        log,
+        PreparationFailureReason::WorktreeHook,
+        true,
+        super::redact::redact_preview(detail),
+    );
+    let hook =
+        super::create::resolve_post_checkout_hook(git, &req.project_root, req.home.as_deref())
+            .await
+            .ok()
+            .flatten();
+    if let Some(hook) = hook
+        && let Ok(digest) = super::setup_script::compute_file_sha256(&hook.path)
+    {
+        failure.setup_script_approval = Some(Box::new(goat2_contracts::SetupScriptApproval {
+            name: super::create::POST_CHECKOUT_HOOK.to_string(),
+            command: super::redact::redact_preview(&hook.path.to_string_lossy()),
+            digest,
+        }));
+    }
+    failure
+}
+
 fn clip(text: &str, units: usize) -> String {
     let mut out = String::new();
     let mut used = 0;
@@ -302,6 +335,23 @@ pub async fn prepare_cancellable(
         Some(cancel),
         false,
     ))
+    .await
+}
+
+/// [`prepare`] for a surface without the approval card (an agent's `worktree.handoff`): the
+/// setup-script and hook digest gates apply only when explicitly opted in (`GOAT2_ENFORCE_*=1`).
+/// The agent already runs commands in its own shell, so a gate here would protect nothing; a
+/// changed script it could not approve would only dead-end the handoff.
+pub async fn prepare_without_card(
+    git: &Git,
+    req: &PrepareRequest,
+) -> Result<Prepared, PreparationFailure> {
+    prepare_with_approval(
+        git,
+        req,
+        &SetupScriptApproval::FromDataDirOptIn,
+        &|_| Ok(()),
+    )
     .await
 }
 
@@ -758,6 +808,16 @@ async fn prepare_with_approval_inner(
                 submodules: submodule_mode(*submodules),
                 // GOAT runs the setup step itself (v1 skipSetupHook for thread launches).
                 skip_setup_hook: true,
+                // A thread's refusal card lets the person approve the hook; a deferred-setup
+                // checkout or an agent's handoff (opt-in policy) has no card, so it gates only
+                // when opted in.
+                gate_post_checkout_hook: if defer_setup
+                    || matches!(approval, SetupScriptApproval::FromDataDirOptIn)
+                {
+                    super::setup_script::worktree_hook_digest_enforcement_env_opted_in()
+                } else {
+                    super::setup_script::worktree_hook_digest_enforcement_env_enabled()
+                },
                 // A Retry continues what an earlier attempt left when that loses nothing.
                 reuse_existing_branch: true,
                 // ...but never a checkout of it: only one recorded as made is continued (above).
@@ -781,12 +841,17 @@ async fn prepare_with_approval_inner(
             if stop_requested(&cancel) {
                 return Err(stopped(&log, PreparationFailureReason::Add));
             }
-            let created = create_worktree_cancellable(git, &input, &sink, cancel.clone())
-                .await
-                .map_err(|e| {
-                    let (reason, can_retry) = git_reason(e.reason);
-                    fail(&log, reason, can_retry, e.detail)
-                })?;
+            let created =
+                match create_worktree_cancellable(git, &input, &sink, cancel.clone()).await {
+                    Ok(created) => created,
+                    Err(e) if e.reason == super::git::GitFailureReason::HookApproval => {
+                        return Err(hook_refusal(git, req, &log, &e.detail).await);
+                    }
+                    Err(e) => {
+                        let (reason, can_retry) = git_reason(e.reason);
+                        return Err(fail(&log, reason, can_retry, e.detail));
+                    }
+                };
             let checkout = CreatedCheckout {
                 path: created.path.to_string_lossy().into_owned(),
                 branch: branch.clone(),
@@ -1082,8 +1147,13 @@ async fn run_setup_outcome(
         failure
     };
     let verified_digest = match approval {
-        SetupScriptApproval::FromDataDir => {
-            if !setup_script_digest_enforcement_env_enabled() {
+        SetupScriptApproval::FromDataDir | SetupScriptApproval::FromDataDirOptIn => {
+            let enforce = if matches!(approval, SetupScriptApproval::FromDataDirOptIn) {
+                super::setup_script::setup_script_digest_enforcement_env_opted_in()
+            } else {
+                setup_script_digest_enforcement_env_enabled()
+            };
+            if !enforce {
                 None
             } else {
                 let approved =

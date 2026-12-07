@@ -288,6 +288,8 @@ async fn host_status_advertises_remote_settings_capability() {
     })
     .await;
     assert_eq!(frame["remoteSettings"], true, "{frame}");
+    // Clients send provider setup for another machine only to a host that says it forwards it.
+    assert_eq!(frame["remoteProviderSetup"], true, "{frame}");
     mesh.close().await;
 }
 
@@ -1354,6 +1356,7 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
             github_account_choice_patch: None,
             req_id: "local-b-after-downgrade".into(),
             client_request_id: "local-b-after-downgrade".into(),
+            provider_order: None,
             machine: None,
             goat_bot_alerts: None,
             storage_cleanup: None,
@@ -1744,4 +1747,217 @@ async fn remote_refresh_flushes_concurrent_late_subscribe_before_command_result(
 
     drop(ws);
     mesh.close().await;
+}
+
+fn provider_install_state(phase: &str) -> goat2_contracts::ProviderInstallState {
+    serde_json::from_value(json!({
+        "driver": "codex", "operationId": "op-1", "phase": phase, "downloadedBytes": 0,
+        "totalBytes": null, "version": "0.169.0", "installedVersion": "1.0.0", "canRemove": false,
+        "message": null
+    }))
+    .unwrap()
+}
+
+/// Owner rule #7: install, reinstall and cancel of a provider on another machine run there,
+/// and the person watches the progress live through that machine's providers feed.
+#[tokio::test]
+async fn remote_provider_install_runs_on_target_and_progress_streams_home() {
+    let mesh = Mesh::new().await;
+    mesh.b
+        .fake
+        .set_provider_setup(None, Some(provider_install_state("downloading")));
+    let mut ws = mesh.connect().await;
+    send_json(
+        &mut ws,
+        json!({"type": "subscribe_providers", "subId": "prov-setup", "machine": remote_machine()}),
+    )
+    .await;
+    read_until(&mut ws, |v| {
+        v["type"] == "providers" && v["subId"] == "prov-setup"
+    })
+    .await;
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "provider_install_start",
+            "reqId": "inst-1",
+            "clientRequestId": "inst-key-1",
+            "instanceId": "codex",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let started = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "inst-1"
+    })
+    .await;
+    assert_eq!(started["ok"], true, "{started}");
+    assert_eq!(
+        started["value"]["installState"]["phase"], "downloading",
+        "{started}"
+    );
+    assert!(
+        mesh.b.fake.install_updates().is_some(),
+        "install must start on the target"
+    );
+    assert!(
+        mesh.a.fake.install_updates().is_none(),
+        "nothing installs on the home machine"
+    );
+
+    // Progress the target reports reaches the home window through the remote providers feed.
+    mesh.b
+        .fake
+        .install_updates()
+        .unwrap()
+        .send(provider_install_state("succeeded"))
+        .unwrap();
+    let done = read_until(&mut ws, |v| {
+        v["type"] == "providers"
+            && v["subId"] == "prov-setup"
+            && v["providers"].as_array().is_some_and(|list| {
+                list.iter()
+                    .any(|p| p["instanceId"] == "codex" && p["install"]["phase"] == "succeeded")
+            })
+    })
+    .await;
+    assert_eq!(done["machine"], remote_machine(), "{done}");
+
+    // Cancel names the target's operation and answers from the target.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "provider_install_cancel",
+            "reqId": "inst-cancel",
+            "clientRequestId": "inst-cancel-key",
+            "instanceId": "codex",
+            "operationId": "op-1",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let cancelled = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "inst-cancel"
+    })
+    .await;
+    // The target answers exactly as it does for its own window (this fake driver has no cancel,
+    // as no shipping driver has today): the refusal comes from the target, not the home host.
+    let local = mesh
+        .b
+        .host
+        .command(ClientFrame::ProviderInstallCancel {
+            req_id: "r".into(),
+            client_request_id: "local-cancel".into(),
+            instance_id: "codex".into(),
+            operation_id: "op-1".into(),
+            machine: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(cancelled["ok"], false, "{cancelled}");
+    assert_eq!(cancelled["error"]["reason"], local.reason, "{cancelled}");
+    assert_eq!(cancelled["error"]["message"], local.message, "{cancelled}");
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn remote_provider_sign_out_reaches_only_the_target() {
+    let mesh = Mesh::new().await;
+    let mut ws = mesh.connect().await;
+    send_json(
+        &mut ws,
+        json!({
+            "type": "provider_auth_logout",
+            "reqId": "out-1",
+            "clientRequestId": "out-key-1",
+            "instanceId": "codex",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "out-1"
+    })
+    .await;
+    assert_eq!(mesh.b.fake.logouts(), 1, "sign-out must run on the target");
+    assert_eq!(mesh.a.fake.logouts(), 0, "the home machine stays signed in");
+
+    // Worker, voter and phone peers never get provider setup on the target.
+    for (label, role) in [
+        ("worker", PeerRole::Worker),
+        ("voter", PeerRole::Voter),
+        ("phone", PeerRole::Phone),
+    ] {
+        mesh.access.set_member_role("node-a", role);
+        let req_id = format!("out-deny-{label}");
+        send_json(
+            &mut ws,
+            json!({
+                "type": "provider_auth_logout",
+                "reqId": req_id,
+                "clientRequestId": format!("out-deny-key-{label}"),
+                "instanceId": "codex",
+                "machine": remote_machine()
+            }),
+        )
+        .await;
+        let denied = read_until(&mut ws, |v| {
+            v["type"] == "command_result" && v["reqId"] == req_id
+        })
+        .await;
+        assert_eq!(denied["ok"], false, "{label} must be denied: {denied}");
+    }
+    assert_eq!(
+        mesh.b.fake.logouts(),
+        1,
+        "denied peers never reach the target"
+    );
+
+    // A phone's own socket refuses provider setup for any machine.
+    for raw in [
+        json!({"type": "provider_install_start", "reqId": "r", "clientRequestId": "c", "instanceId": "codex", "machine": remote_machine()}),
+        json!({"type": "provider_install_cancel", "reqId": "r", "clientRequestId": "c", "instanceId": "codex", "operationId": "op-1", "machine": remote_machine()}),
+        json!({"type": "provider_auth_logout", "reqId": "r", "clientRequestId": "c", "instanceId": "codex", "machine": remote_machine()}),
+    ] {
+        let frame: ClientFrame = serde_json::from_value(raw).unwrap();
+        assert_eq!(phone_frame_policy(&frame), PhoneFramePolicy::LocalUiOnly);
+    }
+    mesh.close().await;
+}
+
+/// A target that serves remote settings but not provider setup answers `remote_outdated`
+/// before the request leaves this host (an older peer would refuse the whole frame).
+#[tokio::test]
+async fn provider_setup_on_peer_without_capability_is_remote_outdated() {
+    let a = open_test_host("device-a", "Mac A").await;
+    a.host.set_peer_dialer(Arc::new(DropAfterReceiveDialer));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws?token=ui-token", listener.local_addr().unwrap());
+    let app = router(Arc::new(a.host.clone()));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut ws = tokio_tungstenite::connect_async(&url).await.unwrap().0;
+    send_json(
+        &mut ws,
+        json!({
+            "type": "provider_install_start",
+            "reqId": "old-1",
+            "clientRequestId": "old-key-1",
+            "instanceId": "codex",
+            "machine": remote_machine()
+        }),
+    )
+    .await;
+    let res = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "old-1"
+    })
+    .await;
+    assert_eq!(res["ok"], false, "{res}");
+    assert_eq!(res["error"]["reason"], "remote_outdated", "{res}");
+    assert!(
+        a.fake.install_updates().is_none(),
+        "nothing runs on the home machine"
+    );
+    a.host.shutdown().await;
+    server.abort();
 }

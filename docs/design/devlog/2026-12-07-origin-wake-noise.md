@@ -183,6 +183,25 @@ This is the same on this machine and over Pen 2.
   -p goat2-host-core -p goat2-host --all-targets -- -D warnings` clean.
 - NOT RUN: full CI `lane=full` (batch-only); macOS post-merge host run; a cross-version
   two-host test.
+
+## Gate tests flaked under load (after #4290)
+
+- Reported: full CI on `goat2` `6054981ab4` (run 47843720893, host-it-1-of-3) timed out in
+  `origin_wake_gate::local_terminal_origin_report_is_its_runs_only_delivery` waiting for the
+  follow-up turn.
+- Reproduced on `80fddd10c9` (lane VM, 4 cores, `RUST_TEST_THREADS=4`, one busy loop per core,
+  one copy at a time): 20 of 50 module runs failed. Failures were in that test and in the two
+  local `..._still_wakes_on_failure` tests, which have the same pattern.
+- Cause (test race): the lane ends a turn with `FakeEngine::finish_turn`, and the test sends
+  it a message before the host has settled that run. The host steers the message into the turn
+  that already ended, and the fake engine accepts every steer, so no new turn starts. A logged
+  run showed it in all 9 failures: the follow-up text was among the fake's steer inputs. A real
+  engine refuses that steer and the host queues the input, so the product does not lose it.
+- Fix: `finish_and_settle` ends the turn and waits (bounded, 10 s) until the thread's card has
+  no active run. It is used wherever a lane gets input right after a turn ends: a send, or a
+  child's or remote worker's result.
+- After: 0 of 50 failed under the same load. `cargo fmt --check` and
+  `cargo clippy -p goat2-host --tests -- -D warnings` are clean.
 - Review round 1 (terra xhigh, [Review r1](goat-thread://v1/thr_480768dbb9760ec2cae27b28a92d4629))
   at `be9b9ee97c`: CHANGES, 2 P1. Both rebutted with evidence:
   - Mixed versions: a new remote with an old origin still loses a failure for a

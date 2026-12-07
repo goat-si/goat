@@ -30,9 +30,10 @@ read-only parity across engines and an additive `artifacts/1` socket capability;
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_artifacts_p1b_mcp` | ART-B | slice 1 store (#4225) | open (2026-12-07) |
-| `goat2_artifacts_p1b_tools` | ART-B | slice 2 tools, framing, parity (#4233, stacked on #4225) | open (2026-12-07) |
-| `goat2_artifacts_p1b_promote` | ART-B | slice 2b promote with a promote request ledger (stacked on #4233) | open (2026-12-07) |
+| `goat2_artifacts_p1b_mcp` | ART-B | slice 1 store (#4225; head 5e80e0643c) | open, lane F train (2026-12-07) |
+| `goat2_artifacts_p1b_tools` | ART-B | slice 2 tools, framing, parity (#4233, stacked on #4225; head 4115b2b1f8) | open, lane F train (2026-12-07) |
+| `goat2_artifacts_p1b_promote` | ART-B | slice 2b promote with a promote request ledger (#4238, stacked on #4233) | open (2026-12-07) |
+| `goat2_artifacts_p1b_prompt` | ART-B | slice 3 <artifacts> section + lazy builtin skill, with the 2b P2/P3 fix-forward (stacked on #4238) | open (2026-12-07) |
 
 ## Verification Proofs
 - slice 1: `cargo test -p goat2-host-store --lib artifacts` -> 46 passed (5 new) on the slice-1 tree.
@@ -47,6 +48,9 @@ slice 1: delete uses the existing writer transaction and GC).
 - Round 1 (terra xhigh, task thr_582fc4b07722c74de9d854ede838c548) on `72855ed618`: REQUEST_CHANGES, P1 router-key stranding, P1 long-line paging, P2 switch bypass by router replay. All three fixed in the round-1 fix commit (domain idempotency + keyed delete, startByte paging, on->off test).
 
 - Round 2 (same reviewer, continueFrom): APPROVE `5e80e0643c` (#4225); REQUEST_CHANGES `a94f7f2e66` (#4233) with one new P1: `artifact.promote` admitted and read the file before its key lookup and hashed derived content, so a lost answer plus a changed or removed file could not replay. Per the two-round rule promote was split out of #4233 (which keeps only approved content) into slice 2b with a promote request ledger, reviewed fresh.
+
+- Slice 2b review (fresh, terra xhigh, task thr_051452684edba1cabb8309c3ba1f91c9): APPROVE `3675f893a2`; P2 (a duplicate whose read is refused after the first committed answered the refusal) and P3 (`.env.*` wording) fixed forward in slice 3's first commit.
+- Found by the full goat2-host-core suite after review: `mcp_catalog_instructions_have_full_parity_with_implemented_registry` needs the artifact paths in `MCP_CATALOG_GROUPS` (#4233 `4115b2b1f8`, #4238 `035d1bf008`). Pre-existing on base `a1986fd87a`: goat2-host lib `ws::tests::unified_skills_and_zero_prompt_desktop_apps_over_ws` (extra builtin `phone-use`).
 
 ## Open Gaps
 1. Slices 2-4.

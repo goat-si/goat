@@ -28,8 +28,11 @@ import { actionJobId, fetchLogLocation, readCheckLog } from "./github-check-log.
 import { readWorkflowJobs, readWorkflowRuns } from "./github-workflow-runs.ts";
 import { cancelWorkflowRun } from "./github-cancel-run.ts";
 import { failedCheckRunIds, rerunFailedChecks } from "./github-rerun.ts";
+import { makeSearchClient, SearchCoverageCache, searchFailure, searchPullRequestsAcross } from "./github-search.ts";
+import { allCheckRunIds, rerunAllChecks } from "./github-rerun-all.ts";
 import { makeCommentWriteClient } from "./github-comment-graphql.ts";
 import { commentDeleteScope, deleteGitHubComment } from "./github-comment-writes.ts";
+import { dismissGitHubReview, reviewDismissScope } from "./github-review-writes.ts";
 import { isSubjectOfPullRequest } from "../../v1/packages/source-control-github/src/server/gitHubReviewThreadScope.ts";
 import type { ProviderRuntime } from "./runtime.ts";
 import type { ProviderChangeRequestActivity } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
@@ -190,6 +193,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
     rest: GitHubRest.GitHubRest,
     commentClient: makeCommentWriteClient,
     viewed: GraphQLClient.make(GraphQLGroup.make(PullRequestFilesViewed).middleware(GitHubGraphQlClient.GitHubGraphQlAuth)).pipe(Effect.provide(GitHubGraphQlClient.layer)),
+    search: makeSearchClient,
   }), services));
   const pr = instance.pullRequests;
   if (!pr || !pr.getChangeRequestSummary) throw new ForgeError("unavailable");
@@ -212,6 +216,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
   }
 
   const reads = prReaders(pr, read);
+  const searchCoverage = new SearchCoverageCache();
 
   async function quotaState(snapshot: CredentialSnapshot, signal: AbortSignal) {
     const host = normalizeDestination(snapshot.origin);
@@ -240,8 +245,8 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
         // v1's gitHubViewerPermissions grants ready/draft exactly when viewerAccess.canUpdate.
         // Re-running failed jobs needs write access, the same grant as approving workflow runs.
         const actions = viewerPermissions.actions.includes("approve-workflows")
-          ? [...viewerPermissions.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const] : viewerPermissions.actions;
-        return { capabilities: { ...pr.capabilities, deleteComment: true, workflowRuns: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const] },
+          ? [...viewerPermissions.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const] : viewerPermissions.actions;
+        return { capabilities: { ...pr.capabilities, deleteComment: true, workflowRuns: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const] },
           viewerPermissions: { ...failClosedPermissions({ ...viewerPermissions,
           editChangeRequest: viewerPermissions.actions.includes("ready"),
           maintainerEdits: detail.viewerPermissions.maintainerEdits === true }), actions }, ...capabilityMetadata(detail, identity) };
@@ -277,6 +282,19 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       };
       switch (method) {
         case "pr.run_action": {
+          if ((args as { action?: unknown }).action === "rerun-all-checks") {
+            const { headSha } = args as { headSha?: unknown };
+            const detail = await read(pr.getChangeRequest(key), key, credential, signal);
+            verifyUrl(key, detail.url);
+            if (typeof headSha !== "string" || detail.headSha !== headSha || !detail.headBranch || !detail.headRepositoryNameWithOwner) throw new WritePreconditionError();
+            const candidates = allCheckRunIds(detail.checks, key.host, key.repository);
+            if (!candidates.ids.length) throw new WritePreconditionError();
+            const outcome = await invoke(rerunAllChecks(instance.rest.rest, { host: key.host, repository: key.repository, headSha, runIds: candidates.ids, target: { number: key.number, headBranch: detail.headBranch, headRepository: detail.headRepositoryNameWithOwner } }));
+            if (outcome.rerun === 0 && outcome.failed === 0) throw new WritePreconditionError();
+            if (outcome.rerun > 0 && (outcome.failed > 0 || outcome.skipped > 0 || candidates.truncated)) throw new ForgeError("result_unknown");
+            if (outcome.failed > 0) throw new ForgeError(outcome.refused ? "forbidden" : "transport");
+            return {};
+          }
           if ((args as { action?: unknown }).action === "cancel-workflow-run") {
             const { headSha, runId } = args as { headSha?: unknown; runId?: unknown };
             const detail = await read(pr.getChangeRequest(key), key, credential, signal);
@@ -287,6 +305,22 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
             return {};
           }
           if ((args as { action?: unknown }).action === "rerun-failed-checks") return rerunChecks(args as { headSha?: unknown });
+          if (input.action === "dismiss-review") {
+            const [owner, name, ...extra] = key.repository.split("/");
+            if (!owner || !name || extra.length || typeof input.reviewId !== "string" || typeof input.message !== "string") throw new WritePreconditionError();
+            const id = input.reviewId, message = input.message;
+            const target = { host: key.host, operation: "dismissReview" };
+            await dismissGitHubReview(id, message, async () => {
+              const subject = await read(instance.commentClient.PullRequestSubject({ owner, name, number: key.number, subjectId: id }).pipe(GitHubGraphQlClient.call(target)), key, credential, signal);
+              if (!isSubjectOfPullRequest(subject)) return false;
+              const scope = await read(instance.commentClient.ReviewDismissScope({ owner, name, number: key.number, id }).pipe(GitHubGraphQlClient.call(target)), key, credential, signal);
+              return reviewDismissScope(scope);
+            }, async () => {
+              const result = await invoke(instance.commentClient.DismissReview({ id, message }).pipe(GitHubGraphQlClient.call(target)));
+              if (result.dismissPullRequestReview === null) throw new ForgeError("result_unknown");
+            });
+            return {};
+          }
           const result = await invoke(pr.runAction(args as Parameters<typeof pr.runAction>[0]));
           if (result === undefined) return {};
           verifyUrl(key, result.url);
@@ -476,6 +510,10 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       const page = await read(pr.listChangeRequests({ cwd: key.cwd, host: key.host, repository: key.repository,
         state: key.state, involvement: key.involvement, viewer, limit: key.limit,
         ...(key.query === undefined ? {} : { query: key.query }),
+        ...((key.author === undefined && key.draft === undefined) ? {} : { filters: {
+          ...(key.author === undefined ? {} : { author: key.author }),
+          ...(key.draft === undefined ? {} : { draft: key.draft ? "only" as const : "hide" as const }),
+        } }),
         ...(key.cursor === undefined ? {} : { cursor: key.cursor }) }), key, credential, signal, fail);
       const syncedAt = new Date().toISOString();
       const fetched = page.items.map((row) => {
@@ -487,6 +525,13 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       return { scopeId: key.scopeId, host: key.host, repository: key.repository, items,
         truncated: page.truncated, continues: page.continues,
         ...(page.continues && page.truncated && fetched.length ? { nextCursor: listCursorAt(key, fetched, page.cursorAdvance ?? items.length, page.resumeAfter) } : {}) };
+    },
+    searchPullRequests(key, credential, signal) {
+      return searchPullRequestsAcross({
+        client: instance.search, coverage: searchCoverage,
+        run: (effect, snapshot, abort) => read(effect, key, snapshot, abort, searchFailure),
+        viewer: (input) => instance.raw.getRoutingIdentity(input).pipe(Effect.map((identity) => identity.viewer)),
+      }, key, credential, signal);
     },
     async getPullRequestDetail(key, credential, signal) {
       const started = Date.now();

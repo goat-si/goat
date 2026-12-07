@@ -97,7 +97,7 @@ import {
 import { ComputerUseApprovalReceipt, ComputerUseEscStopHistoryLine, type CuaLocale } from "../cua/index.ts";
 import type { ComputerUseHistoryEntry } from "./cuaReceipts.ts";
 import { findThreadCard, threadKey as machineThreadKey, threadKeyParts } from "../../../../host/threadIdentity.ts";
-import { SetupRefusalContext } from "../worktree/setupRefusalContext.tsx";
+import { SetupRefusalContext, setupRefusalActions } from "../worktree/setupRefusalContext.tsx";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber, cachedScreenCellImagesByToolItem, cardActiveRun, latestRunOf, noop, renderComputerUseHistoryEntry, reportedUndecodable } from "./timelineHelpers.tsx";
 import { itemsMayNameSkills, useThreadMessageSkills } from "./messageSkills.ts";
@@ -134,7 +134,7 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionPro
   readonly onUnsettle?: (() => void) | undefined;
   /** P5-W: retry a failed workspace preparation (retry_thread; v1 retryWorkspacePreparation, useWorktreeSetup.ts:141-148). */
   readonly onRetryWorkspacePreparation?: ((runId: string) => void) | undefined;
-  readonly onSkipSetup?: ((runId: string) => Promise<void>) | null | undefined;
+  readonly onSkipSetup?: ((runId: string) => Promise<void>) | null | undefined; readonly onApproveSetup?: ((runId: string, digest: string) => Promise<void>) | null | undefined;
   readonly onCancelSetup?: ((runId: string) => Promise<void>) | null | undefined;
   readonly setupWorkspace?: { readonly worktreePath: string | null; readonly branch: string | null } | undefined;
   /** Runs a fenced shell code block in the thread's drawer terminal (v1 useChatTerminalActions.ts:308-315). */
@@ -192,7 +192,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     parentThreadLink, forkedFromLink, variant = "thread", footer, history, cwd, awaitingUser = null,
     awaitingRequestId = null, isCompacting = false, runs: runsProp, onUnsnooze, onUnsettle, pending,
     starting = false, stopped = false, onRetryWorkspacePreparation,
-    onSkipSetup, onCancelSetup, setupWorkspace, onRunShellCommand, onOpenTurnDiff: onOpenTurnDiffProp,
+    onSkipSetup, onApproveSetup, onCancelSetup, setupWorkspace, onRunShellCommand, onOpenTurnDiff: onOpenTurnDiffProp,
     onShowTurnDiff, onForkFromRun: onForkFromRunProp, enableTurnFork, enableCheckpointRollback,
     isGitRepo: isGitRepoProp, onSetComposerDraft, rowsFilter, botResultSeed, firstSeen,
     enableFind = false, skills,
@@ -439,11 +439,11 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
       const line = lines[i];
       if (line?.type !== "item.completed" || !isKnownTurnItem(line.item) || line.item.type !== "workspace_preparation") continue;
       const runId = line.item.runId ?? line.runId;
-      const details = line.item.setupScriptApproval;
+      const details = line.item.setupScriptApproval, kind = line.item.reason;
       const projectedRunId = runId && composed ? qualifyHistoryId(threadId, runId) : runId;
-      if (line.item.reason !== "setup_script" || !runId || !projectedRunId || !projected.retryablePreparationRunIds.has(projectedRunId) || !details || onSkipSetup === undefined) return null;
+      if ((kind !== "setup_script" && kind !== "worktree_hook") || !runId || !projectedRunId || !projected.retryablePreparationRunIds.has(projectedRunId) || !details || onSkipSetup === undefined) return null;
       if (typeof details.name !== "string" || typeof details.command !== "string" || typeof details.digest !== "string") return null;
-      return { refusal: details, runId: projectedRunId, skip: onSkipSetup ? () => onSkipSetup(runId) : null, cancel: onCancelSetup ? () => onCancelSetup(runId) : null, ...setupWorkspace };
+      return setupRefusalActions({ ...details, kind: kind === "worktree_hook" ? "worktree_hook" : "setup_script" }, runId, projectedRunId, { approve: onApproveSetup, skip: onSkipSetup, cancel: onCancelSetup }, setupWorkspace);
     }
     return null;
   })();

@@ -34,6 +34,7 @@ import type {
   PullRequestRef,
   PullRequestSummary,
   PullRequestListResult,
+  PullRequestSearchResult,
   ThreadId,
   ThreadPullRequestStatus,
 } from "@goat2/contracts-rs";
@@ -166,6 +167,7 @@ export interface ForgePort extends PrActionsPort {
   getPullRequestWorkflowRuns?(input: ForgePullRequestGetInput & { runId?: number }): Promise<import("@goat2/contracts-rs").PullRequestWorkflowRuns>;
   getPullRequestTimeline?(input: ForgePullRequestGetInput): Promise<PullRequestActivity>;
   supportsPullRequestLabels?(): boolean;
+  supportsPullRequestListFilters?(): boolean;
   listPullRequestLabels?(input: {
     readonly cwd: string;
     readonly pullRequest: PullRequestRef;
@@ -177,6 +179,8 @@ export interface ForgePort extends PrActionsPort {
   getPullRequestDiff?(input: Omit<CommandBody<"pull_request_diff">, "type"> & { refresh?: boolean }): Promise<PullRequestDiffResult>;
   getPullRequestDiffFileContents?(input: Omit<CommandBody<"pull_request_diff_file_contents">, "type"> & { refresh?: boolean; cacheRevision?: PullRequestDiffRevision }): Promise<PullRequestDiffFileContentsResult>;
   listPullRequests?(input: Omit<CommandBody<"pull_request_list">, "type">): Promise<PullRequestListResult>;
+  /** Cross-repository search (GitHub); the host caches each page for 30 s per credential. */
+  searchPullRequests?(input: Omit<CommandBody<"pull_request_search">, "type">): Promise<PullRequestSearchResult>;
   subscribePullRequest(
     input: ForgePullRequestSubscribeInput,
     cb: (detail: PullRequestDetail) => void,
@@ -617,14 +621,30 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     async listPullRequests(input) {
       if (!enabled) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
-      const cursor = input.cursor;
-      const key = JSON.stringify([machineNodeId ?? null, input.threadId ?? null, input.cwd, input.host ?? null, input.repository ?? null, input.query ?? null,
-        input.state, input.involvement, input.limit, cursor ? [cursor.updatedBefore, cursor.delivered, cursor.seenAt ?? null, cursor.resumeAfter ?? null, cursor.scopeHash] : null]);
+      // Host status describes the connected host, not an independently versioned peer.
+      const { author, draft, ...base } = input;
+      const forwardFilters = machineNodeId === undefined && prWriteMethods.has("pull_request_list_filters");
+      const wireInput = { ...base, ...(forwardFilters && author !== undefined ? { author } : {}),
+        ...(forwardFilters && draft !== undefined ? { draft } : {}) };
+      const cursor = wireInput.cursor;
+      const key = JSON.stringify([machineNodeId ?? null, wireInput.threadId ?? null, wireInput.cwd, wireInput.host ?? null, wireInput.repository ?? null, wireInput.query ?? null,
+        wireInput.author ?? null, wireInput.draft ?? null, wireInput.state, wireInput.involvement, wireInput.limit, cursor ? [cursor.updatedBefore, cursor.delivered, cursor.seenAt ?? null, cursor.resumeAfter ?? null, cursor.scopeHash] : null]);
       return coalesced(`pull_request_list:${key}`, async () => {
-        const result = await client.pullRequestList(input);
+        const result = await client.pullRequestList(wireInput);
         if (!result.ok) throw Object.assign(new Error(result.error?.message ?? webT("pullRequest.loadFailed")), result.error);
         if (!result.value?.pullRequestList) throw new Error(webT("forge.invalidResponse", { operation: "pull_request_list" }));
         return result.value.pullRequestList;
+      });
+    },
+    async searchPullRequests(input) {
+      if (!enabled) throw unavailableError();
+      const { machineNodeId } = resolveScopeMachineNodeId(client, input);
+      const key = JSON.stringify([machineNodeId ?? null, input]);
+      return coalesced(`pull_request_search:${key}`, async () => {
+        const result = await client.pullRequestSearch(input);
+        if (!result.ok) throw Object.assign(new Error(result.error?.message ?? webT("pullRequest.loadFailed")), result.error);
+        if (!result.value?.pullRequestSearch) throw new Error(webT("forge.invalidResponse", { operation: "pull_request_search" }));
+        return result.value.pullRequestSearch;
       });
     },
     supportsPullRequestDiff: () => enabled && diffSupported,
@@ -671,6 +691,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     },
     supportsPullRequestTimeline: () => enabled && timelineSupported,
     supportsPullRequestLabels: () => enabled && prWriteMethods.has("pull_request_label_candidates"),
+    supportsPullRequestListFilters: () => enabled && prWriteMethods.has("pull_request_list_filters"),
     async listPullRequestLabels(input) {
       if (!enabled || !prWriteMethods.has("pull_request_label_candidates")) return [];
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);

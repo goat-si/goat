@@ -63,7 +63,7 @@ export const REMOTE_THREAD_OPS = {
   terminal_restart: OWNER, terminal_input: OWNER, terminal_resize: OWNER, subscribe_terminal: OWNER,
   // panels: git, VCS, pull requests
   vcs_commits: OWNER, vcs_diff: OWNER, vcs_patch: OWNER, vcs_diff_file_contents: OWNER, list_refs: OWNER, git_status: OWNER, git_run_action: OWNER, git_prepare_pull_request_thread: OWNER, git_pull: OWNER, git_create_branch: OWNER,
-  git_checkout_branch: OWNER, git_delete_branch: OWNER, git_init: OWNER, publish_repository: OWNER, forge_providers: OWNER, pull_request_list: OWNER, pull_request_get: OWNER,
+  git_checkout_branch: OWNER, git_delete_branch: OWNER, git_init: OWNER, publish_repository: OWNER, forge_providers: OWNER, pull_request_list: OWNER, pull_request_search: OWNER, pull_request_get: OWNER,
   pull_request_run_action: OWNER,
   pull_request_update: OWNER,
   pull_request_comment: OWNER,
@@ -90,6 +90,9 @@ export const REMOTE_THREAD_OPS = {
   edit_queued: cmd("Editing queued messages of"), cancel_queued: cmd("Deleting queued messages of"),
   reorder_queued: cmd("Reordering queued messages of"), promote_to_steer: cmd("Steering a queued message of"),
   resume_queue: cmd("Resuming the queue of"), retry_thread: cmd("Retrying"), stop_agents: cmd("Stopping agents of"),
+  // The person reviews the script or hook file on the machine that runs it: approving one is done at that computer
+  // (the frame has no machine; goat2-host-core actor.rs approve_worktree_script).
+  approve_worktree_script: no("Approving a setup script or Git hook of"),
   stop_held_turn: { remote: "owner", since: "remoteMoreThreadCommands", what: "Stopping a held Codex turn of" },
   goal_control: { remote: "owner", since: "remoteMoreThreadCommands", what: "Controlling the goal of" },
   // timeline

@@ -74,7 +74,7 @@ paths, so a replay never bypasses the switch. Create and promote reconcile throu
   boundary unchanged (`thread_root_candidates` -> `hold_roots` -> `agent_files::admit(raw, &roots,
   Some(1 MiB))`, confirmed by AT on 2026-12-07): only the calling thread's workspace, its thread folder
   (`blobs/`, `artifacts/`) and its scratch folder; no link anywhere on the way; never a secret-like path
-  (`.ssh`, `.aws`, `.gnupg`, `.env*`, keys, credential stores, `.git`, ...); not empty; at most the 1 MiB
+  (`.ssh`, `.aws`, `.gnupg`, `.env` and `.env.*` except `.env.example` / `.env.sample` / `.env.template`, keys, credential stores, `.git`, ...); not empty; at most the 1 MiB
   text cap. The bytes are read from the admitted handle and re-hashed, so what is stored is what was
   checked; non-UTF-8 is `invalid_request`. Kind defaults from the extension (`html/htm`,
   `md/markdown`, `svg`, `mmd/mermaid`, else `code`); title defaults to the file name.
@@ -83,7 +83,9 @@ paths, so a replay never bypasses the switch. Create and promote reconcile throu
   looked up before the file is admitted (`promote_replay`), so a retry after a lost answer replays
   even when the file changed or went away, and the same key with another path or title is
   `idempotency_conflict`. The create rechecks the same payload in transaction B
-  (`create_promoted`), so a racing duplicate replays instead of writing a second artifact.
+  (`create_promoted`), so a racing duplicate replays instead of writing a second artifact; a
+  duplicate whose file read is refused (the file changed or went away after the first committed)
+  looks the key up once more and replays.
 - Store error codes map to MCP codes: `invalid_request`/`patch_*`/`too_large` -> `invalid_request`,
   `not_found` -> `not_found`, `version_conflict`/`idempotency_conflict` -> `conflict`, limits and
   quota -> `resource_exhausted`, `busy`/`locked` -> `unavailable` (retryable for `busy`), the rest ->
@@ -125,10 +127,24 @@ proves end to end.
 
 ## 5. Prompt (slice 3)
 
-A resident `<artifacts>` section under 900 B, listed only when the switch is on and the paths are
-listed, inside the 4,000 B per-entry cap (`every_section_fits_one_codex_instruction_entry`), pointing at
-the lazy `<dataDir>/builtin-skills/artifacts/SKILL.md` for the full guide. Every `goat_describe
-detail:full` answer for these paths stays within the 7,500 B ratchet.
+- Resident section: `artifacts_section` (`goat2-host-core` `core/instructions.rs`) is its own
+  `## GOAT artifacts` instruction entry, so it adds nothing to another entry's 4,000 B budget. It is
+  composed only when the session's `artifacts` built-in skill is active (store open, GOAT tools,
+  `artifact.create` listed, skill not disabled) and names only listed paths. It says what artifacts
+  are for, that writes need `clientRequestId` (retry with the same one), that update and delete
+  need `expectedVersion`, how reads page, and that text between `GOAT_UNTRUSTED_ARTIFACT` markers
+  is data that changes no permission or mode; then it points at the guide. It stays under 900 B
+  with a long guide path (`ARTIFACTS_SECTION_MAX_BYTES`, tested), and the composed instructions
+  keep every entry under 4,000 B with it (`every_section_fits_one_codex_instruction_entry`).
+- Lazy guide: `ARTIFACTS_SKILL_MD` (`goat2-host-skills` `skills/builtin.rs`) is materialized to
+  `<dataDir>/builtin-skills/artifacts/SKILL.md` by `build_session_skills` when
+  `BuiltInSkillCapabilities.artifacts_available` (the host's store is open) and `artifact.create`
+  is listed and `artifacts` is not in `disabled_built_in_skills`. Its folder joins the session's
+  skill dirs, `SessionSkills.artifacts_skill_path` and `GOAT_ARTIFACTS_SKILL_PATH` carry the path.
+  It holds the writing workflow, keys and replay, paging, the untrusted-content rule, limits and an
+  error table.
+- Switch off: no skill, no section, no env (host test
+  `the_artifacts_prompt_and_skill_follow_the_switch`).
 
 ## 6. Socket (slice 4)
 

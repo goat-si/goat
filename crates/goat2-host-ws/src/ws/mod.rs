@@ -2028,6 +2028,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 }
                                 | ClientFrame::ForgeProviders { .. }
                                 | ClientFrame::PullRequestList { .. }
+                                | ClientFrame::PullRequestSearch { .. }
                                 | ClientFrame::PullRequestGet { .. }
                                 | ClientFrame::PullRequestRunAction { .. }
                                 | ClientFrame::PullRequestUpdate { .. }
@@ -2066,6 +2067,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     | ClientFrame::VcsRefreshUpstream { .. }
                                     | ClientFrame::ForgeProviders { .. }
                                     | ClientFrame::PullRequestList { .. }
+                                    | ClientFrame::PullRequestSearch { .. }
                                     | ClientFrame::PullRequestGet { .. }
                                     | ClientFrame::PullRequestCapabilities { .. }
                                     | ClientFrame::PullRequestReviewerCandidates { .. }
@@ -3913,6 +3915,8 @@ async fn host_status(
                         remote_merge_and_receipts: true,
                         soft_delete_receipts: host.soft_delete_receipts(),
                         remote_settings: true,
+                        // R2 remote parity S1: provider install, cancel and sign-out for another machine.
+                        remote_provider_setup: true,
                         // P6-K: keybindings_get / keybindings_save / keybindings_updated (Settings > Shortcuts).
                         keybindings: host.watch_keybindings().is_some(),
                         storage_measure: local
@@ -3990,6 +3994,7 @@ async fn host_status(
                         pull_request_methods: if host.serves_forge() {
                             [
                                 "pull_request_list",
+                                "pull_request_search",
                                 "pull_request_get",
                                 "thread_pull_request",
                                 "link_thread_pull_request",
@@ -4017,6 +4022,7 @@ async fn host_status(
                                 "pull_request_diff_file_contents",
                                 "pull_request_linked_threads",
                                 "git_prepare_pull_request_thread",
+                                "pull_request_list_filters",
                             ]
                             .into_iter()
                             .map(str::to_owned)

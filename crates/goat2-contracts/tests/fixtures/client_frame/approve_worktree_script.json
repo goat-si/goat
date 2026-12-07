@@ -1,0 +1,1 @@
+{"type":"approve_worktree_script", "reqId":"r", "clientRequestId":"c", "threadId":"t", "expectedRunId":"prep-1", "expectedDigest":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}

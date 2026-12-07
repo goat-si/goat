@@ -1041,6 +1041,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::VcsRefreshUpstream { .. }
         | ClientFrame::ForgeProviders { .. }
         | ClientFrame::PullRequestList { .. }
+        | ClientFrame::PullRequestSearch { .. }
         | ClientFrame::PullRequestGet { .. }
         | ClientFrame::PullRequestCapabilities { .. }
         | ClientFrame::PullRequestReviewerCandidates { .. }
@@ -1353,7 +1354,10 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::UnlinkThreadPullRequest { .. }
         // GitHub App sign-in writes this host's forge credentials (forge lane L2).
         | ClientFrame::ForgeGithubApp { .. }
-        | ClientFrame::LocateThread { .. } => PhoneFramePolicy::LocalUiOnly,
+        | ClientFrame::LocateThread { .. }
+        // Approving a setup script or Git hook runs repository code on this computer: the person
+        // reviews the file here, so a paired phone never approves (R1-L1b).
+        | ClientFrame::ApproveWorktreeScript { .. } => PhoneFramePolicy::LocalUiOnly,
 
         ClientFrame::SlackChannel { request, .. } => slack_channel_policy(request),
     }
@@ -1641,6 +1645,18 @@ mod tests {
             assert_eq!(phone_frame_policy(&frame), PhoneFramePolicy::LocalUiOnly);
             assert!(!phone_frame_allowed_for_scopes(&frame, &every_scope));
         }
+    }
+
+    #[test]
+    fn a_paired_phone_never_approves_a_worktree_script() {
+        let approve: ClientFrame = serde_json::from_value(json!({
+            "type": "approve_worktree_script", "reqId": "r", "clientRequestId": "c",
+            "threadId": "t", "expectedRunId": "prep-1", "expectedDigest": "a".repeat(64),
+        }))
+        .unwrap();
+        let every_scope: Vec<&str> = goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES.to_vec();
+        assert_eq!(phone_frame_policy(&approve), PhoneFramePolicy::LocalUiOnly);
+        assert!(!phone_frame_allowed_for_scopes(&approve, &every_scope));
     }
 
     #[test]
@@ -2001,6 +2017,7 @@ mod tests {
             json!({"type": "list_desktop_apps", "reqId": "r28", "clientRequestId": "c28"}),
             json!({"type": "list_computer_use_apps", "reqId": "r29", "clientRequestId": "c29", "threadId": "th-1"}),
             json!({"type": "pull_request_list", "reqId": "r30", "clientRequestId": "c30", "cwd": "/repo", "state": "all", "involvement": "all", "limit": 20}),
+            json!({"type": "pull_request_search", "reqId": "r31", "clientRequestId": "c31", "cwd": "/repo", "relation": "involved", "state": "open", "limit": 20}),
             json!({"type":"git_create_branch", "reqId":"create", "clientRequestId":"create", "cwd":"/tmp", "branch":"feature"}),
             json!({"type":"git_checkout_branch", "reqId":"checkout", "clientRequestId":"checkout", "cwd":"/tmp", "branch":"main"}),
         ];

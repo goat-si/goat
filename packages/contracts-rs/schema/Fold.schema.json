@@ -1602,6 +1602,7 @@
             "fetch",
             "add",
             "setup_script",
+            "worktree_hook",
             "disk_space",
             "branch_conflict",
             "invalid_input",
@@ -2441,13 +2442,13 @@
       ]
     },
     "SetupScriptApproval": {
-      "description": "Exact setup script offered for a person's approval after workspace preparation is refused.",
+      "description": "What a refused workspace preparation offers for a person's approval (`approve_worktree_script`).\n\nReason `setup_script`: the setup script's `name`, its `command` preview (`***` unless it is a\nknown safe command: shell text may hold credentials) and the digest of the command plus the\nlocal files it references. Reason `worktree_hook`: `name` is the hook (`post-checkout`),\n`command` the hook file's path, and `digest` the SHA-256 of that whole file. The preview is\nnever the complete approved content; the digest is what gets approved.",
       "properties": {
         "command": {
           "type": "string"
         },
         "digest": {
-          "description": "Lowercase SHA-256 of the effective script and its referenced files.",
+          "description": "Lowercase SHA-256 of the effective script and its referenced files, or of the hook file.",
           "type": "string"
         },
         "name": {
@@ -3382,7 +3383,7 @@
             },
             "setupScriptApproval": {
               "$ref": "#/$defs/SetupScriptApproval",
-              "description": "Present when the effective setup script requires a person's approval."
+              "description": "Present when the effective setup script (reason `setup_script`) or the repository's\n`post-checkout` hook (reason `worktree_hook`) requires a person's approval."
             },
             "type": {
               "const": "workspace_preparation",

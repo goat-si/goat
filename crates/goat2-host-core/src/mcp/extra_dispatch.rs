@@ -48,6 +48,9 @@ const REVIEW_ROLE_PROMPT_PREFIX: &str = "Act as the review sub-agent for this ta
 // goat2-host-ports (PART_HOT Wave 2 W2-ports): the router validates with them and the host handlers decode
 // with them. This path keeps resolving them.
 pub use goat2_host_ports::mcp::extra_dispatch::*;
+
+#[path = "extra_dispatch_pr_search.rs"]
+mod pr_search;
 // The router half (`validate`, `dispatch`) lives in goat2-host-mcp (PART_HOT Wave 2 W2-mcp).
 // goat2-host re-exports it beside this half at `goat2_host::mcp::extra_dispatch` (PART_HOT Wave 2 W2-core).
 
@@ -1133,6 +1136,7 @@ fn fallback_pr_summary(parsed: &ParsedPrUrl) -> PullRequestSummary {
         checks_state: None,
         mergeability: None,
         rebase_required: None,
+        labels: None,
         viewer_review_requested: None,
         merged_at: None,
         closed_at: None,
@@ -1305,6 +1309,22 @@ async fn handle_pr_list(host: &Host, caller: &Caller, args: Value) -> SurfaceRes
         Ok(v) => v,
         Err(err) => return invalid_params(err.to_string()),
     };
+    match args.scope.as_deref() {
+        None | Some("linked") => {}
+        Some("search") => return pr_search::handle(host, caller, args).await,
+        Some(_) => return invalid_params("scope must be \"linked\" or \"search\"."),
+    }
+    if args.relation.is_some()
+        || args.query.is_some()
+        || args.repositories.is_some()
+        || args.organizations.is_some()
+        || args.host.is_some()
+        || args.limit.is_some()
+    {
+        return invalid_params(
+            "relation, query, repositories, organizations, host and limit apply to scope \"search\".",
+        );
+    }
     let offset = match args.cursor.as_deref() {
         Some(raw) => match raw.trim().parse::<usize>() {
             Ok(n) => n,
@@ -5442,6 +5462,65 @@ mod tests {
         start_thread_with_mode(host, codex, key, cwd, RuntimeMode::FullAccess).await
     }
 
+    /// Ends the thread's running turn and waits until it is idle: a pull request watch update
+    /// waits while a turn runs and reaches the thread only after it.
+    async fn end_turn(host: &Host, codex: &FakeEngine, tid: &ThreadId) {
+        let start = Instant::now();
+        // A run that is still starting shows as Queued with no active run yet.
+        while host.store().card(tid).is_some_and(|card| {
+            card.active_run_id.is_some()
+                || matches!(
+                    card.status,
+                    goat2_contracts::ThreadStatus::Queued | goat2_contracts::ThreadStatus::Running
+                )
+        }) {
+            // The engine may not have taken a just-started turn yet: ask again until it ends.
+            let _ = codex.finish_turn(tid, "done");
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "the run never ended"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// The MCP caller of the thread's current run (a watch update started a new one).
+    async fn current_caller(host: &Host, codex: &FakeEngine, tid: &ThreadId) -> Caller {
+        let start = Instant::now();
+        loop {
+            let token = codex.calls().into_iter().rev().find_map(|c| match c {
+                crate::engine::fake::FakeCall::Start {
+                    thread_id,
+                    mcp_token,
+                    ..
+                } if &thread_id == tid => Some(mcp_token),
+                _ => None,
+            });
+            if let Some(grant) = token.and_then(|token| host.grant(&token))
+                && let Ok(caller) = host.caller(&grant).await
+                && host
+                    .store()
+                    .card(tid)
+                    .is_some_and(|card| card.active_run_id.as_ref() == Some(&caller.run_id))
+            {
+                return caller;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "no caller for the current run"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Holds the thread's queue with no run (as a provider sign-out does, watches kept): a watch
+    /// update then queues as it did before updates waited for the turn.
+    async fn hold_queue(host: &Host, tid: &ThreadId) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        assert!(host.send(tid, crate::core::actor::Msg::StopForProviderLogout(tx)));
+        assert!(rx.await.unwrap(), "the thread held its queue");
+    }
+
     #[test]
     fn parse_pr_url_handles_github_gitlab_and_rejects_malformed() {
         let gh = parse_pr_url("https://github.com/acme/goat/pull/42/files").unwrap();
@@ -6105,6 +6184,7 @@ mod tests {
             watches[0]["retry_at_ms"].as_i64().unwrap() > chrono::Utc::now().timestamp_millis()
         );
         backend.mode.store(1, Ordering::SeqCst);
+        end_turn(&host, &codex, &tid).await;
         for failure in 1..=8 {
             watches[0]["retry_at_ms"] = json!(0);
             std::fs::write(&path, serde_json::to_vec(&watches).unwrap()).unwrap();
@@ -6183,6 +6263,7 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
+        end_turn(&host, &codex, &tid).await;
         expire();
         crate::core::pr_watch::sweep(&host).await.unwrap();
         assert_eq!(wakes().len(), 1);
@@ -6192,6 +6273,7 @@ mod tests {
         backend.inner.detail.lock().unwrap().head_sha = Some("def".into());
         crate::core::pr_watch::sweep(&host).await.unwrap();
         assert_eq!(wakes().len(), 1);
+        end_turn(&host, &codex, &tid).await;
         expire();
         crate::core::pr_watch::sweep(&host).await.unwrap();
         assert_eq!(wakes().len(), 2);
@@ -6349,18 +6431,26 @@ mod tests {
             target_boundary: None,
             model_override: None,
         };
+        hold_queue(&host, &tid).await;
         let ack = crate::core::commands::ask(&host, &tid, |tx| Msg::Wake(input(), tx))
             .await
             .unwrap();
         watches[0]["delivered_wakes"] = json!(["pr-watch:queued"]);
         watches[0]["pending"]["id"] = json!("pr-watch:inflight");
         std::fs::write(&path, serde_json::to_vec(&watches).unwrap()).unwrap();
+        // The held thread runs no turn, so the person unwatches from the app.
+        let parsed = parse_pr_url(url).unwrap();
+        let pr = goat2_contracts::PullRequestRef {
+            host: parsed.host,
+            repository: parsed.repository,
+            number: parsed.number,
+        };
         assert!(
-            handle_host(&host, &caller, "pull_request.unwatch", json!({"url":url}))
+            crate::core::pr_watch::unregister_ui(&host, &tid, &pr)
                 .await
                 .unwrap()
-                .is_ok()
         );
+        let _ = &caller;
         let mut inflight = input();
         inflight.client_request_id = "pr-watch:inflight".into();
         assert!(
@@ -6423,6 +6513,7 @@ mod tests {
             target_boundary: None,
             model_override: None,
         };
+        hold_queue(&host, &tid).await;
         let ack = crate::core::commands::ask(&host, &tid, |tx| Msg::Wake(input, tx))
             .await
             .unwrap();
@@ -6702,10 +6793,13 @@ mod tests {
                 path: None,
                 review_state: Some("APPROVED".into()),
             });
+        end_turn(&host, &codex, &tid).await;
         crate::core::pr_watch::sweep(&host).await.unwrap();
         assert_eq!(wakes(), 1);
         crate::core::pr_watch::sweep(&host).await.unwrap();
         assert_eq!(wakes(), 1);
+        // The update started a run; the agent unwatches from that run.
+        let caller = current_caller(&host, &codex, &tid).await;
         let removed = handle_host(&host, &caller, "pull_request.unwatch", json!({"url":url}))
             .await
             .unwrap();
@@ -10677,3 +10771,7 @@ mod tests {
 #[cfg(test)]
 #[path = "extra_dispatch_pr_action_tests.rs"]
 mod pr_action_tests;
+
+#[cfg(test)]
+#[path = "extra_dispatch_pr_watch_hold_tests.rs"]
+mod pr_watch_hold_tests;

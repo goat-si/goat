@@ -12,7 +12,7 @@ import { ProvidersProvider } from "./context.tsx";
 import type { HostProviderPort } from "./hostProviderPort.ts";
 import { ProviderDetail, UsageSection } from "./ProviderDetail.tsx";
 import { ProvidersMode } from "./ProvidersMode.tsx";
-import { DotMark, ErrorLine } from "./ui.tsx";
+import { Button, DotMark, ErrorLine } from "./ui.tsx";
 import { DOT_COLOR, type Dot } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
@@ -64,13 +64,14 @@ function makePort(
 }
 
 describe("W7-3c Slice 5: providers raw hex -> same-hex :root CSS tokens", () => {
-  it("defines exact same-hex :root tokens in app.css with no html.dark overrides", () => {
+  it("defines provider tokens in :root and dark/high-contrast danger overrides in app.css", () => {
     const appCss = readFileSync(path.resolve(import.meta.dirname, "../app.css"), "utf8");
     const rootBlock = appCss.match(/:root\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
     const darkBlock = appCss.match(/html\.dark\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+    const darkHighContrastBlock =
+      appCss.match(/html\.dark\[data-high-contrast="true"\]\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
 
-    const expectedTokens: ReadonlyArray<readonly [string, string]> = [
-      ["--goat2-danger", "#D83A3A"],
+    const sharedTokens: ReadonlyArray<readonly [string, string]> = [
       ["--goat2-status-ready", "#1F9D55"],
       ["--goat2-status-info", "#2F6FED"],
       ["--goat2-status-warn", "#C27A0E"],
@@ -78,16 +79,50 @@ describe("W7-3c Slice 5: providers raw hex -> same-hex :root CSS tokens", () => 
       ["--goat2-focus-ring", "#0169CC"],
     ];
 
-    for (const [token, hex] of expectedTokens) {
+    for (const [token, hex] of sharedTokens) {
       expect(rootBlock).toContain(`${token}: ${hex};`);
       expect(darkBlock).not.toContain(`${token}:`);
     }
 
-    // Canonical placement: --goat2-danger sits right above --goat2-danger-border.
+    // Light :root danger tokens and canonical placement (--goat2-danger right above --goat2-danger-border).
     const dangerIdx = rootBlock.indexOf("--goat2-danger: #D83A3A;");
     const dangerBorderIdx = rootBlock.indexOf("--goat2-danger-border: #F2C9C9;");
     expect(dangerIdx).toBeGreaterThan(-1);
     expect(dangerBorderIdx).toBeGreaterThan(dangerIdx);
+
+    // Dark-mode danger tokens lifted for OLED dark-surface legibility (including disabled destructive buttons).
+    const darkDangerIdx = darkBlock.indexOf("--goat2-danger: #F87171;");
+    const darkDangerBorderIdx = darkBlock.indexOf("--goat2-danger-border: rgb(248 113 113 / 48%);");
+    expect(darkDangerIdx).toBeGreaterThan(-1);
+    expect(darkDangerBorderIdx).toBeGreaterThan(darkDangerIdx);
+
+    // Dark high-contrast danger tokens.
+    expect(darkHighContrastBlock).toContain("--goat2-danger: #FCA5A5;");
+    expect(darkHighContrastBlock).toContain("--goat2-danger-border: rgb(252 165 165 / 64%);");
+  });
+
+  it("uses higher opacity for disabled danger Button while preserving standard disabled opacity", () => {
+    const container = mount(
+      <div>
+        <Button disabled>Cancel</Button>
+        <Button danger disabled>
+          Delete bot
+        </Button>
+        <Button danger>Delete active</Button>
+        <Button primary disabled>
+          Save
+        </Button>
+      </div>,
+    );
+
+    const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button"));
+    const [standardDisabled, dangerDisabled, dangerEnabled, primaryDisabled] = buttons;
+
+    expect(standardDisabled?.style.opacity).toBe("0.5");
+    expect(dangerDisabled?.style.opacity).toBe("0.65");
+    expect(dangerDisabled?.style.color).toBe("var(--goat2-danger, #D83A3A)");
+    expect(dangerEnabled?.style.opacity).toBe("1");
+    expect(primaryDisabled?.style.opacity).toBe("0.5");
   });
 
   it("leaves zero raw non-fallback UI hex literals in the 5 providers files", () => {

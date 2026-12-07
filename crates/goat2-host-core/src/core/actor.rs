@@ -629,6 +629,12 @@ pub struct CancelTaskOutcome {
     pub stopped_run_id: Option<RunId>,
 }
 
+/// The reason and approval details of the workspace refusal a person saw.
+type ObservedRefusal = (
+    Option<goat2_contracts::PreparationFailureReason>,
+    Option<goat2_contracts::SetupScriptApproval>,
+);
+
 pub enum Msg {
     /// A message sent inside an MCP call of the Pool's main bot (GOAT2_POOL=1, [crate::core::commands::ask]
     /// wraps it): handled inside that call's brain deadline, and dropped unanswered (the asker then
@@ -859,6 +865,8 @@ pub enum Msg {
     InspectPreparation(Box<dyn FnOnce(&mut Actor) + Send>),
     /// `retry_thread`: prepare a failed workspace again, without a new message.
     RetryPreparation(bool, Option<RunId>, Reply<()>),
+    /// `approve_worktree_script`: approve the shown setup script or hook (run, digest), then retry.
+    ApproveWorktreeScript(RunId, String, Reply<()>),
     IdleCheck(u64),
     /// The run's wait on its model is due a look ([super::provider_wait]).
     ProviderWaitCheck,
@@ -930,6 +938,7 @@ impl std::fmt::Debug for Msg {
             #[cfg(test)]
             Msg::InspectPreparation(_) => "inspect_preparation",
             Msg::RetryPreparation(_, _, _) => "retry_preparation",
+            Msg::ApproveWorktreeScript(..) => "approve_worktree_script",
             Msg::IdleCheck(_) => "idle_check",
             Msg::ProviderWaitCheck => "provider_wait_check",
             Msg::RestartIfStale(_) => "restart_if_stale",
@@ -1604,6 +1613,9 @@ struct Actor {
     /// Queued input IDs accepted from non-terminal PR watch progress wakes (`pr-watch:progress:`),
     /// so `start_run` marks `Runtime.latest_run_background_wake` accurately.
     progress_wake_inputs: std::collections::HashSet<InputId>,
+    /// Set when this actor held a pull request watch update because a turn ran: once the thread
+    /// is idle it asks the watch to send its updates (`pr_watch::flush_soon`).
+    watch_updates_held: bool,
     /// Set when a write to this thread's log fails. A failed write can leave the store refusing
     /// writes until restart, and an engine request nobody can see must not wait: the fenced
     /// thread stops its engine session and starts no run until the host restarts.
@@ -1724,6 +1736,7 @@ fn msg_part(msg: &Msg) -> u8 {
         | Msg::Prepared(..)
         | Msg::PreparationCreated(..)
         | Msg::RetryPreparation(..)
+        | Msg::ApproveWorktreeScript(..)
         | Msg::ProviderWaitCheck
         | Msg::IdleCheck(..) => 4,
         #[cfg(test)]
@@ -1806,6 +1819,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         forgotten: false,
         continuations: Vec::new(),
         progress_wake_inputs: std::collections::HashSet::new(),
+        watch_updates_held: false,
         tx: tx.clone(),
         brief_due: None,
         deferred_bot_switch,
@@ -1886,6 +1900,11 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
                 continue;
             }
             actor.withdraw_stale_starts();
+            // Watch updates held during a turn go now, together, once nothing runs.
+            if actor.watch_updates_held && matches!(actor.phase, Phase::Idle) {
+                actor.watch_updates_held = false;
+                crate::core::pr_watch::flush_soon(&actor.host, &actor.id);
+            }
             if actor.deferred_bot_switch.is_some()
                 && matches!(actor.phase, Phase::Idle)
                 && actor.apply_deferred_bot_switch().await

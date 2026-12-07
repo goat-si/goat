@@ -4991,6 +4991,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::MarkRead { .. }
         | Command::OpenProjectFolder { .. }
         | Command::RetryThread { .. }
+        | Command::ApproveWorktreeScript { .. }
         | Command::UpdateProject { .. } => 8,
         Command::ClientSettingsUpdate { .. }
         | Command::RemoveMcpServer { .. }
@@ -5068,6 +5069,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::ForgeProviders { .. }
         | Command::ForgeGithubApp { .. }
         | Command::PullRequestList { .. }
+        | Command::PullRequestSearch { .. }
         | Command::PullRequestGet { .. }
         | Command::PullRequestCapabilities { .. }
         | Command::PullRequestReviewerCandidates { .. }
@@ -8511,6 +8513,21 @@ async fn execute_8(
             .await?;
             Ok(thread_value(&thread_id))
         }
+        // Person-only: reachable from an authenticated UI/WS connection alone. No MCP op builds
+        // this frame, peers never forward it (no `machine`; goat2-host-peer rpc allowlist), and a
+        // paired phone's scope policy does not admit it.
+        Command::ApproveWorktreeScript {
+            thread_id,
+            expected_run_id,
+            expected_digest,
+            ..
+        } => {
+            ask(host, &thread_id, |reply| {
+                Msg::ApproveWorktreeScript(expected_run_id, expected_digest, reply)
+            })
+            .await?;
+            Ok(thread_value(&thread_id))
+        }
         Command::CloneProject {
             client_request_id,
             remote_url,
@@ -8624,6 +8641,7 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             memory_dream_require_l1_approval,
             memory_semantic_enabled,
             automatic_git_fetch_interval,
+            provider_order,
             ..
         } => {
             if github_account_choices.is_some() && github_account_choice_patch.is_some() {
@@ -8748,6 +8766,11 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     }
                     if let Some(disabled) = disabled_built_in_skills {
                         s.disabled_built_in_skills = disabled;
+                    }
+                    // goat-si/goat#4257: a person's setting; this UI-socket frame is the only way to
+                    // change it. The frame decoder already refused a malformed list.
+                    if let Some(order) = provider_order {
+                        s.provider_order = order;
                     }
                     if let Some(patch) = storage_cleanup {
                         patch.apply(&mut s.storage_cleanup);
@@ -9720,6 +9743,7 @@ async fn execute_16(host: &Host, frame: Command) -> Executed {
                     checks_state: None,
                     mergeability: None,
                     rebase_required: None,
+                    labels: None,
                     viewer_review_requested: None,
                     merged_at: None,
                     closed_at: None,

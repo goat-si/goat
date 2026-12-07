@@ -134,6 +134,14 @@ pub enum PeerRpcBody {
     OpencodexChildSync {
         link_id: String,
     },
+    /// Another machine's Update dialog asks this machine for its own update check
+    /// ([crate::peer::MESH_CAP_FLEET_UPDATE_REPORT], #4264). Read-only; needs
+    /// [crate::peer::PeerCapability::RemoteUpdate] (full peers only). The answer is a
+    /// [goat2_contracts::FleetUpdateCheckResult] of this machine (rows keyed `local`), `checkingMore` while its
+    /// runtime probe still runs.
+    FleetUpdateReport {
+        include_runtimes: bool,
+    },
     /// A person's attachment for one of the receiving host's threads ([crate::peer::MESH_CAP_UI_ATTACHMENTS]):
     /// the receiver makes (or finds) its own upload for these bytes and answers
     /// [UiAttachmentOffered]. Needs the same peer capability as [PeerRpcBody::UiThreadControl].
@@ -197,6 +205,44 @@ pub enum PeerRpcBody {
     AgentAttachmentChunk {
         grant: String,
         attachment_id: String,
+        offset: u64,
+        /// Base64 (standard alphabet, padded).
+        data: String,
+        last: bool,
+    },
+    /// `artifact.pull` ([crate::peer::MESH_CAP_REMOTE_ARTIFACTS]): the owner admits `path` inside
+    /// `threadId`'s boundary (a thread the caller may read), hashes it from the opened handle and
+    /// keeps that handle in a session. Answer: [ArtifactOpened].
+    ArtifactOpen {
+        caller_thread_id: ThreadId,
+        thread_id: ThreadId,
+        path: String,
+    },
+    /// Bytes of an open artifact session from `offset`, at most [ARTIFACT_CHUNK_BYTES], read from
+    /// its pinned handle. Answer: [ArtifactBytes].
+    ArtifactRead {
+        session: String,
+        offset: u64,
+        len: u32,
+    },
+    /// `artifact.push`: a file of `sizeBytes` bytes with this digest for `threadId`'s
+    /// `artifacts/` folder under `name` (one path component). Answer: [ArtifactPutStarted].
+    ArtifactPutBegin {
+        caller_thread_id: ThreadId,
+        caller_runtime_mode: RuntimeMode,
+        thread_id: ThreadId,
+        name: String,
+        size_bytes: u64,
+        /// SHA-256 of the bytes, lower-case hex.
+        sha256: String,
+        /// The caller's clientRequestId: the owner answers a retry of it with the file it
+        /// published for it.
+        key: String,
+    },
+    /// The next bytes of a put session, at `offset` = the bytes received so far. Answer:
+    /// [ArtifactPutProgress].
+    ArtifactPutChunk {
+        session: String,
         offset: u64,
         /// Base64 (standard alphabet, padded).
         data: String,
@@ -413,6 +459,9 @@ impl PeerRpcBody {
             | Self::AgentAttachmentPrepare { .. }
             | Self::AgentAttachmentOffer { .. }
             | Self::AgentAttachmentChunk { .. }
+            // A file into a thread's artifacts/ folder on the receiver: a write.
+            | Self::ArtifactPutBegin { .. }
+            | Self::ArtifactPutChunk { .. }
             | Self::StopThread { .. }
             | Self::InterruptThread { .. }
             // task.cancel of a thread the caller launched on the peer: a write.
@@ -430,7 +479,10 @@ impl PeerRpcBody {
             // A reply wait only waits and reads the thread (Host::reply_wait_on): no write.
             | Self::WaitThread { .. }
             | Self::DecisionList { .. }
-            | Self::DecisionRead { .. } => false,
+            | Self::DecisionRead { .. }
+            // Reading a file of a thread the caller may read: no write.
+            | Self::ArtifactOpen { .. }
+            | Self::ArtifactRead { .. } => false,
             // Person-origin (another machine's UI) and host-origin operations: never a bot's.
             Self::UiNewThreadOptions {}
             | Self::UiListRefs { .. }
@@ -441,6 +493,7 @@ impl PeerRpcBody {
             | Self::UiProjects { .. }
             | Self::UiPatchProviderInstance { .. }
             | Self::OpencodexChildSync { .. }
+            | Self::FleetUpdateReport { .. }
             | Self::UiAttachmentOffer { .. }
             | Self::UiAttachmentChunk { .. }
             | Self::UiAssetOpen { .. }
@@ -709,6 +762,52 @@ pub const REMOTE_ATTACHMENT_CHUNK_BYTES: usize = 1024 * 1024;
 /// Most bytes one [PeerRpcBody::UiAssetRead] asks for (base64 grows them by a third, under the
 /// peer frame limit).
 pub const REMOTE_ASSET_CHUNK_BYTES: u32 = 1024 * 1024;
+
+/// Most bytes one [PeerRpcBody::ArtifactRead] or [PeerRpcBody::ArtifactPutChunk] carries (about
+/// 1.4 MB as base64, under the 8 MiB frame cap).
+pub const ARTIFACT_CHUNK_BYTES: u32 = 1024 * 1024;
+
+/// The answer to [PeerRpcBody::ArtifactOpen]: the session the bytes are read from, and the file's
+/// name (its last path component), size and digest as hashed from that handle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArtifactOpened {
+    pub session: String,
+    pub name: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+}
+
+/// The answer to [PeerRpcBody::ArtifactRead]: base64 bytes from the offset (fewer than asked only
+/// at the end).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArtifactBytes {
+    pub data: String,
+}
+
+/// The answer to [PeerRpcBody::ArtifactPutBegin]: a session for the bytes, or the path of the file
+/// the owner already published for this key (nothing to send).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArtifactPutStarted {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+/// The answer to [PeerRpcBody::ArtifactPutChunk]: bytes received so far and, after the last chunk,
+/// the file's absolute path on the owner (its name may have a `-N` suffix) and its digest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArtifactPutProgress {
+    pub received: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
 
 /// The answer to [PeerRpcBody::UiAssetRead]: the bytes from `offset` (fewer than asked at the
 /// end), the whole asset's size and type, and its strong ETag when the owner has one (a changed
@@ -1058,6 +1157,7 @@ mod tests {
             json!({"op":"wait_thread", "callerThreadId":"a", "args": {"threadId":"b", "returnReply": true}}),
             json!({"op":"ui_new_thread_options"}),
             json!({"op":"opencodex_child_sync", "linkId":"l"}),
+            json!({"op":"fleet_update_report", "includeRuntimes": true}),
         ] {
             assert!(!body(read.clone()).is_agent_write(), "{read}");
         }

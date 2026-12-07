@@ -53,7 +53,9 @@ function RowNote({
           ? t("fleetUpdates.dialog.latestVersionFeedUnreachable")
           : note.kind === "platform_unknown"
             ? t("fleetUpdates.dialog.latestVersionPlatformUnknown")
-            : t("fleetUpdates.dialog.latestVersionUnknown");
+            : note.kind === "update_on_machine"
+              ? t("fleetUpdates.dialog.updateOnMachineRow")
+              : t("fleetUpdates.dialog.latestVersionUnknown");
     return <p className="mt-1 text-xs text-muted-foreground">{text}</p>;
   }
   if (quiet && note.message !== null) {
