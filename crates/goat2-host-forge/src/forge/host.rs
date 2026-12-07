@@ -264,6 +264,9 @@ fn existing_publish_error(
 // Adapted from v1 packages/shared/src/git.ts:157-198 @ 916b5ccc1b2.
 fn parse_origin(remote: &str) -> Option<(String, String)> {
     let remote = remote.trim();
+    if let Some(server) = azure_server_origin(remote) {
+        return Some(server);
+    }
     let (host, path) = if remote.contains("://") {
         let url = url::Url::parse(remote).ok()?;
         if !matches!(url.scheme(), "https" | "http" | "ssh" | "git") {
@@ -332,6 +335,40 @@ fn azure_origin(host: &str, path: &str) -> Option<(String, String)> {
         }
         _ => None,
     }
+}
+
+/// Azure DevOps Server runs on any host; its HTTP(S) remotes are known by the _git route
+/// (v1 definition.ts:12, Orca repository-ref.ts parseGitHttpPath). The key keeps the port, since
+/// servers on different ports are different servers (v1 parseChangeRequestUrl).
+fn azure_server_origin(remote: &str) -> Option<(String, String)> {
+    let url = url::Url::parse(remote).ok()?;
+    if !matches!(url.scheme(), "https" | "http")
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let name = url.host_str()?.to_ascii_lowercase();
+    if is_azure_devops_host(&name) {
+        return None;
+    }
+    let path = url.path().trim_matches('/').to_ascii_lowercase();
+    let parts: Vec<&str> = path.split('/').collect();
+    // <collection path...>/<project>/_git/<repo>: at least a collection and a project before _git.
+    if parts.len() < 4
+        || parts.len() > 6
+        || parts[parts.len() - 2] != "_git"
+        || parts
+            .iter()
+            .any(|part| part.is_empty() || *part == "." || *part == "..")
+    {
+        return None;
+    }
+    let host = match url.port() {
+        Some(port) => format!("{name}:{port}"),
+        None => name,
+    };
+    Some((host, path))
 }
 
 /// Maximum number of linked pull request detail fetches executed concurrently.

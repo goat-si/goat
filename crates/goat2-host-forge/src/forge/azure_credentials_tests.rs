@@ -514,3 +514,22 @@ fn connection_data_accounts_and_debug_carry_no_values() {
         "{debug}"
     );
 }
+
+#[tokio::test]
+async fn an_unbuildable_identity_client_means_no_snapshot() {
+    let fake = Fake::new();
+    let creds = AzureCredentials::new(AzureCredentialConfig {
+        probe: Some(Arc::new(NoProbe)),
+        ..AzureCredentialConfig {
+            env: Some(fake.env(&[(PAT_VARIABLE, "pat-alice")])),
+            search_dirs: Some(Vec::new()),
+            ..Default::default()
+        }
+    });
+    assert_eq!(
+        creds.resolve("dev.azure.com", REPO).await.unwrap_err(),
+        AzureCredentialProblem::Unreachable {
+            host: "dev.azure.com".into()
+        }
+    );
+}

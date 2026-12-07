@@ -131,6 +131,16 @@ impl IdentityProbe for HttpProbe {
     }
 }
 
+/// Stands in when the HTTPS client cannot be built: every identity check fails closed.
+struct NoProbe;
+
+#[async_trait]
+impl IdentityProbe for NoProbe {
+    async fn get(&self, _url: &str, _authorization: &str) -> Result<ProbeResponse, ProbeError> {
+        Err(ProbeError::Unreachable)
+    }
+}
+
 /// Where the login is read from. Production uses the defaults; tests inject a fake az, a fixed
 /// environment and a fake identity probe.
 #[derive(Clone, Default)]
@@ -322,13 +332,17 @@ impl std::fmt::Debug for AzureCredentials {
 impl AzureCredentials {
     pub fn new(config: AzureCredentialConfig) -> Arc<Self> {
         let probe = config.probe.clone().unwrap_or_else(|| {
-            let client = reqwest::Client::builder()
+            // A client without the redirect refusal, HTTPS-only rule and timeout is never used:
+            // if it cannot be built, no identity can be verified and no snapshot is made.
+            match reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(PROBE_TIMEOUT)
                 .https_only(true)
                 .build()
-                .unwrap_or_default();
-            Arc::new(HttpProbe { client }) as Arc<dyn IdentityProbe>
+            {
+                Ok(client) => Arc::new(HttpProbe { client }) as Arc<dyn IdentityProbe>,
+                Err(_) => Arc::new(NoProbe),
+            }
         });
         Arc::new(Self {
             config,

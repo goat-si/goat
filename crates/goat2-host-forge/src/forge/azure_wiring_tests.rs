@@ -336,6 +336,34 @@ fn azure_remotes_parse_to_v1_repository_keys() {
             "{remote}"
         );
     }
+    // Azure DevOps Server: any host, known by its _git route; the port stays in the key.
+    for (remote, host, repository) in [
+        (
+            "https://ado.example.com/tfs/Coll/Proj/_git/Repo",
+            "ado.example.com",
+            "tfs/coll/proj/_git/repo",
+        ),
+        (
+            "https://ado.example.com:8443/Coll/proj/_git/repo",
+            "ado.example.com:8443",
+            "coll/proj/_git/repo",
+        ),
+    ] {
+        assert_eq!(
+            parse_origin(remote),
+            Some((host.to_owned(), repository.to_owned())),
+            "{remote}"
+        );
+    }
+    assert_eq!(
+        parse_origin("https://ado.example.com/proj/_git/repo"),
+        None,
+        "a server key names its collection"
+    );
+    assert_eq!(
+        parse_origin("https://ado.example.com/tfs/coll/proj/_git/repo?x=1"),
+        None
+    );
     assert_eq!(parse_origin("https://dev.azure.com/org/proj/repo"), None);
     assert_eq!(parse_origin("git@ssh.dev.azure.com:v3/org/../repo"), None);
     // Other forges keep the owner/name rule.

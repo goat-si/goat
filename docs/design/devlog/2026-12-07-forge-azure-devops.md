@@ -26,6 +26,10 @@ summary, detail with policy checks, timeline comments and the Code tab diff, rea
 - Identity: `_apis/connectionData` on the organization's own origin; the anonymous/public identity and
   sign-in answers are rejections; no account means no snapshot.
 - Writes (comment, approve, complete with exact source commit) are not in this slice.
+- Code review terra xhigh R1 CHANGES: P1 Azure DevOps Server remotes (any host, known by the _git route)
+  were not parsed by parse_origin -> fixed (port kept in the key, at least a collection before the project);
+  P2 the identity client fell back to a default reqwest client if the configured one could not be built ->
+  now no client means no verified account (fail closed).
 
 ## Active Branches/SHAs
 
