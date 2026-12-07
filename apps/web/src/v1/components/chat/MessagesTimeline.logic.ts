@@ -1,3 +1,4 @@
+import { webT, getWebLocale, workSummaryPhrase, workSummaryList, workSummaryExtra, workSummaryGoat, type WebLocale } from "~/seam/goat2/timeline/webI18n";
 import { replaceStreamingMessageRows } from "./timelineStreamingRows";
 import type { CloudRunCard } from "@goat/client-runtime/state/cloud-task";
 import { worktreeSetupAgentStarted } from "@goat/client-runtime/worktree-setup";
@@ -18,7 +19,6 @@ import {
 } from "@goat/client-runtime/work-log/command-label";
 import {
   formatCommandActionsLabel,
-  commandVerb,
   commandlessCommandLabel,
   liveActivityToolStatus,
   normalizeCompactToolLabel,
@@ -167,6 +167,14 @@ function workEntryReadPaths(entry: WorkLogEntry, workspaceRoot: string | undefin
   );
 }
 
+function commandLabel(status: ReturnType<typeof liveActivityToolStatus>, command: string, locale?: WebLocale): string {
+  const key = status === "inProgress" ? "ux.runtime.commandRunning"
+    : status === "failed" ? "ux.runtime.commandFailed"
+      : status === "declined" ? "ux.runtime.commandDeclined"
+        : status === "stopped" ? "ux.runtime.commandStopped" : "ux.runtime.commandRan";
+  return webT(key, { command }, locale);
+}
+
 export function workEntryDisplayLabel(entry: WorkLogEntry, workspaceRoot: string | undefined) {
   if (entry.itemType === "system_notice") return entry.label;
   if (entry.itemType === "reasoning" || entry.tone === "thinking") {
@@ -184,7 +192,7 @@ export function workEntryDisplayLabel(entry: WorkLogEntry, workspaceRoot: string
   if (entry.command?.trim()) {
     const command = commandDisplayText(entry.command);
     return entry.itemType === "command_execution"
-      ? `${commandVerb(liveActivityToolStatus(entry.toolLifecycleStatus, false))} ${command}`
+      ? commandLabel(liveActivityToolStatus(entry.toolLifecycleStatus, false), command)
       : command;
   }
   const commandless = commandlessCommandLabel(
@@ -285,6 +293,7 @@ export function liveWorkEntryLabel(
   entry: WorkLogEntry,
   workspaceRoot: string | undefined,
   active: boolean,
+  locale?: WebLocale,
 ) {
   const status = liveActivityToolStatus(entry.toolLifecycleStatus, active);
   if (entry.itemType === "reasoning") {
@@ -307,7 +316,7 @@ export function liveWorkEntryLabel(
   }
   const command = entry.command?.trim();
   if (command) {
-    return `${commandVerb(status)} ${commandProgramName(command) ?? "command"}`;
+    return commandLabel(status, commandProgramName(command) ?? "command", locale);
   }
   return commandlessCommandLabel(entry, status) ?? workEntryDisplayLabel(entry, workspaceRoot);
 }
@@ -1846,7 +1855,7 @@ export function deriveMessagesTimelineRows(input: {
               ? singleToolCallLabel(singleEntry)
               : singleEntry !== null && !workLogEntryIsToolLike(singleEntry)
                 ? singleEntry.label
-                : summarizeToolGroup(visibleGroupedEntries).summary,
+                : summarizeToolGroup(visibleGroupedEntries, getWebLocale() === "en" ? undefined : { action: workSummaryPhrase, list: workSummaryList, extra: workSummaryExtra, goat: workSummaryGoat }).summary,
             summaryKind,
             ...(groupToolSurface ? { toolSurface: groupToolSurface } : {}),
             ...(groupToolIcon ? { toolIcon: groupToolIcon } : {}),

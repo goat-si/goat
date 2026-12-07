@@ -1,7 +1,7 @@
 # lane F (goat2_ui): timeline, work log, queue, composer closure (devlog 070)
 adapted:apps/web/src/components/chat/WorkLog.tsx a7153566b280d3036a1c9825da22d36ddef5213f53cbce37f15848ba64a769ae  # GOAT 2: tool activity text at full secondary-label ink (WCAG AA)
 apps/web/src/components/chat/TurnFoldLabel.tsx
-adapted:apps/web/src/components/chat/TimelineWorkGroupRows.tsx 7a6a74e0d3d962687362fc69bc22caa78c4946742fd578a93aa685999c7e19c1  # GOAT 2 desktop redesign adaptation; Working line from GOAT 2 catalogs at full ink
+adapted:apps/web/src/components/chat/TimelineWorkGroupRows.tsx 381caface66bc40a486a2accac95e18cc983a53001cacffeb1f25f35edc45d6f  # GOAT 2 desktop redesign adaptation; Working line from GOAT 2 catalogs at full ink; UX2 runtime i18n
 apps/web/src/components/chat/TimelineWorkGroupRows.logic.ts
 adapted:apps/web/src/components/chat/TimelineWorkEntryRow.tsx 64e021c25e61b7bf543f2034e09c6fbce5d330b52a0c5f19e1c77a5f083babab  # GOAT 2 (goat2_chat_media_parity S2): render inline promoted generated/viewed tool images via seam ViewedToolImages (2-line hook, timelineWorkEntryRowAdaptation.test.ts)
 apps/web/src/components/chat/TimelineWorkEntryRow.logic.ts
@@ -9,7 +9,7 @@ apps/web/src/components/chat/TimelineRowParts.tsx
 apps/web/src/components/chat/TimelineToolActivityIcon.tsx
 apps/web/src/components/chat/selectionClick.ts
 apps/web/src/components/chat/timelineRowContext.ts
-adapted:apps/web/src/components/chat/MessagesTimeline.logic.ts d517ea94509d28044c59bb8633797b689afe9055a32a74338aef5b1c1c6abadd  # GOAT 2: memory activity in timeline work; goat2_chat_media_parity S2: promote completed generated/viewed tool output images inline below collapsed work groups; multi-segment turn copy text
+adapted:apps/web/src/components/chat/MessagesTimeline.logic.ts 5b4c5d08ec5c6dfd2ff3a194244e9905787a5cc32eabdf2e9f9f9e688e8197ef  # GOAT 2: memory activity in timeline work; goat2_chat_media_parity S2: promote completed generated/viewed tool output images inline below collapsed work groups; multi-segment turn copy text; UX2 runtime i18n
 adapted:apps/web/src/components/ui/button.tsx 0fe61e17595ca8ee47a85431633690f8ac3f47eeebb79bfa53061044e5da8403  # GOAT 2 PERF-P0-04: no standing will-change (docs/parity/button-will-change.md)
 apps/web/src/components/ui/spinner.tsx
 apps/web/src/components/ui/popover.tsx
@@ -129,7 +129,7 @@ apps/web/src/components/ProjectMonogram.tsx
 apps/web/src/projectIdentity.ts
 apps/web/src/projectIconColors.ts
 # wp7 (owner 2026-11-29 direction: the whole thread view from v1): MessagesTimeline and its message rows
-adapted:apps/web/src/components/chat/MessagesTimeline.tsx ee85e77b0eab2ce2f7334fd54c0674e9200383179d8e899d7d530a5f2abd1cc3  # GOAT 2: memory activity in timeline work; useTimelineEndPin viewport binding, liveFollowEnabled initialScrollAtEnd guard, data-timeline-ready (b741d5754e5)
+adapted:apps/web/src/components/chat/MessagesTimeline.tsx 79f6557573943d73db3cfc108b2c014f1c786668ac19ebeb104bec1715dc92ec  # GOAT 2: memory activity in timeline work; useTimelineEndPin viewport binding, liveFollowEnabled initialScrollAtEnd guard, data-timeline-ready (b741d5754e5); UX2 runtime i18n
 adapted:apps/web/src/components/chat/TimelineAssistantRows.tsx f09997ba217cae376d883b2b6bb793d3cf41744d6b03f48463f7e635be23fc6f  # GOAT 2: plan card live-html visuals keyed by the plan row (ChatMarkdownVisualScopeContext); show the final-answer card with run-specific host diff statistics and checkpoint-reverted badge; goat2_chat_media_parity S2: render assistant_message attachments inline via MessageMediaGrid / InlineAudioPreview / file chips; multi-segment turn copy text
 adapted:apps/web/src/components/chat/TimelineUserMessageRow.tsx cf379ca26b09f1f35c7e756f334d7473b8ed0b389915b7436eb3608a021c7292  # GOAT 2: composer action in the message footer; memory rendered as timeline work; focusable unavailable checkpoint controls while checkpoints load or fail; goat2_chat_media_parity S2: standalone natural-aspect-ratio and 2/3/4+ collage attachments via MessageMediaGrid
 adapted:apps/web/src/components/chat/TimelineUserMessageRow.logic.ts bee8166c8066339a0aa5ddad7d33c7a3a6335d7926f897a053f46a9b9e9d862c  # GOAT 2: a bare @path file mention links like a composer-picked file (seam/goat2/timeline/messageFileMentions.ts)
@@ -175,3 +175,5 @@ apps/web/src/hooks/useIncrementalTimelineEntries.ts
 # L5 a0364d2e17c (owner 2026-12-03 changed-files card, review APPROVE 5a1c255bc): transitive lifts with recorded adaptations
 adapted:apps/web/src/sessionRevert.ts dbca92a31abcccc2f7d9d75122f7fa5e99da8fa0b85dcb24583b89aa36c54ea1  # GOAT 2: revert mapping skips unresolved summaries (checkpointTurnCount -1); type narrowed for optional stats
 adapted:apps/web/src/types.ts f1ea2184dbc241867f5e75c2227ad6a40a8368dd7bcc76f83dc52b9e3d6f2c66  # GOAT 2: TurnDiffFileChange/turn totals additions and deletions optional so unknown stats stay unknown, plus optional TurnDiffSummary.reverted
+
+adapted:packages/client-runtime/src/work-log/presentation.ts 6a1d14dac9b7a62694db5e972f12266380cb51ddabdf07c023b5d8cbe7414f21  # UX2 localizes work summaries via a web callback

@@ -809,14 +809,30 @@ function summaryActionPriority(action: ToolGroupAction | GoatMcpToolSummaryActio
   }
 }
 
-export function summarizeToolGroup(entries: ReadonlyArray<WorkLogPresentationEntry>): {
+function localizedGoatSummary(
+  action: GoatMcpToolSummaryAction,
+  calls: ReadonlyArray<GoatToolSummaryCall>,
+  localization?: { readonly goat: (action: "browser" | "device", count: number, completed: boolean) => string },
+) {
+  const result = summarizeGoatToolCalls(action, calls);
+  if (!localization || (action !== "browser" && action !== "device")) return result;
+  const completed = calls.filter((call) => call.outcome === "completed" && !goatToolResultIndicatesFailure(call.output));
+  return { ...result, label: localization.goat(action, completed.length || calls.length, completed.length > 0) };
+}
+
+export function summarizeToolGroup(entries: ReadonlyArray<WorkLogPresentationEntry>, localization?: {
+  readonly action: (action: ToolGroupAction, count: number) => string;
+  readonly list: (labels: string[]) => string;
+  readonly goat: (action: "browser" | "device", count: number, completed: boolean) => string;
+  readonly extra: (kind: "thought" | "remaining" | "sources" | "integration" | "explored", value: number | string, count?: number) => string;
+}): {
   summary: string;
   hasFailure: boolean;
 } {
   const toolEntries = entries.filter((entry) => entry.itemType !== "reasoning");
   if (entries.length > 0 && toolEntries.length === 0) {
     return {
-      summary: entries.length === 1 ? "Thought" : `Thought (×${entries.length})`,
+      summary: localization ? localization.extra("thought", entries.length) : entries.length === 1 ? "Thought" : `Thought (×${entries.length})`,
       hasFailure: false,
     };
   }
@@ -861,7 +877,7 @@ export function summarizeToolGroup(entries: ReadonlyArray<WorkLogPresentationEnt
           index,
           entries: exploreEntries,
           priority: summaryActionPriority(action),
-          label: exploreSummaryLabel(exploreGroups),
+          label: localization ? localization.extra("explored", localization.list(exploreGroups.map(({ action, entries }) => localization.action(action, toolGroupActionCount(action, entries))))) : exploreSummaryLabel(exploreGroups),
           failedCount: exploreEntries.filter(workEntryDisplayIndicatesToolFailure).length,
         },
       ];
@@ -872,12 +888,11 @@ export function summarizeToolGroup(entries: ReadonlyArray<WorkLogPresentationEnt
         entries: group.entries,
         priority: summaryActionPriority(action),
         ...(group.goatAction
-          ? summarizeGoatToolCalls(group.goatAction, group.entries.map(goatToolSummaryCall))
+          ? localizedGoatSummary(group.goatAction, group.entries.map(goatToolSummaryCall), localization)
           : {
-              label: toolGroupActionLabel(
-                group.action,
-                toolGroupActionCount(group.action, group.entries),
-              ),
+              label: localization
+                ? localization.action(group.action, toolGroupActionCount(group.action, group.entries))
+                : toolGroupActionLabel(group.action, toolGroupActionCount(group.action, group.entries)),
               failedCount: group.entries.filter(workEntryDisplayIndicatesToolFailure).length,
             }),
       },
@@ -899,7 +914,9 @@ export function summarizeToolGroup(entries: ReadonlyArray<WorkLogPresentationEnt
           : `${sourceNames.slice(0, -1).join(", ")}, and ${sourceNames.at(-1)}`;
     const allIntegrations = sourceValues.every((source) => source.kind === "integration");
     labels.unshift(
-      `Used ${formattedNames}${allIntegrations ? ` ${sourceNames.length === 1 ? "integration" : "integrations"}` : ""}`,
+      localization
+        ? localization.extra(allIntegrations ? "integration" : "sources", localization.list(sourceNames), sourceNames.length)
+        : `Used ${formattedNames}${allIntegrations ? ` ${sourceNames.length === 1 ? "integration" : "integrations"}` : ""}`,
     );
   }
   const sourcedCount = entries.filter(
@@ -911,13 +928,14 @@ export function summarizeToolGroup(entries: ReadonlyArray<WorkLogPresentationEnt
   const summarizedCount = entries.filter((entry) => summarizedMembers.has(entry)).length;
   const remainingCount = entries.length - sourcedCount - summarizedCount;
   if (remainingCount > 0) {
-    labels.push(`Performed ${remainingCount} other ${remainingCount === 1 ? "action" : "actions"}`);
+    labels.push(localization ? localization.extra("remaining", remainingCount) : `Performed ${remainingCount} other ${remainingCount === 1 ? "action" : "actions"}`);
   }
   const sentenceLabels = labels.map((label, index) =>
     index === 0 ? label : label.charAt(0).toLowerCase() + label.slice(1),
   );
-  const summary =
-    sentenceLabels.length < 3
+  const summary = localization
+    ? localization.list(labels)
+    : sentenceLabels.length < 3
       ? sentenceLabels.join(" and ")
       : `${sentenceLabels.slice(0, -1).join(", ")}, and ${sentenceLabels.at(-1)}`;
   return { summary, hasFailure: summaries.some((group) => group.failedCount > 0) };

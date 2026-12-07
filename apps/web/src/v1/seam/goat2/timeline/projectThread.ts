@@ -410,7 +410,7 @@ export function projectGoat2Lines(
     }
     return resolved
       ? `Asked: ${r.summary.split("\n")[0] ?? ""} · ${askAnswer(r, resolved)}`
-      : `Asked: ${r.summary.split("\n")[0] ?? ""} · waiting`;
+      : webT("ux.runtime.askWaiting", { question: r.summary.split("\n")[0] ?? "" });
   };
   const asks = new Map<string, { opened: RequestOpened; entry: Encoded }>();
   const ask = (r: RequestOpened, at: string) => {
@@ -446,7 +446,7 @@ export function projectGoat2Lines(
     // A system input (engine continuation 'continuation:<key>', a wake after a late child result) is never a
     // person's message: owner rule, a quiet system line, which in v1 is a system_notice event row.
     if (a.from === "system") {
-      order.push({ ...base(threadId, `input:${inputId}`, runId, a.at, "completed", ordinal++), type: "system_notice", message: a.text, severity: "info" });
+      order.push({ ...base(threadId, `input:${inputId}`, runId, a.at, "completed", ordinal++), type: "system_notice", message: localizeSystemFrame(a.text), severity: "info" });
       return;
     }
     if (a.from === "child") {
@@ -801,4 +801,10 @@ function decodeInto(
       undecodable.push({ itemId: item.id, message: String(exit.cause) });
     }
   });
+}
+
+// Only the known host notice frame is translated; its routine name remains untouched.
+function localizeSystemFrame(text: string): string {
+  const routine = /^Routine (.+) ran$/u.exec(text);
+  return routine?.[1] ? webT("ux.runtime.routineRan", { name: routine[1] }) : text;
 }

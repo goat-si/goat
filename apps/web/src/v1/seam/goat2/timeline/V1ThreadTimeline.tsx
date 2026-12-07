@@ -38,7 +38,7 @@ import { forkOperation } from "../forkOperation.ts";
 import { ScreenCellImagesContext } from "./screenCellThumbnails.tsx";
 import { ToolRowDecorationsContext, cachedToolRowDecorations } from "./toolRowDecorations.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
-import { useWebT } from "../../../../i18n/index.ts";
+import { useWebT, useWebLocale } from "../../../../i18n/index.ts";
 import { useMainComposer } from "../../../../threads/mainComposer.ts";
 import { useProviderEntries } from "../../../../providers/context.tsx";
 import { collapseCapabilityContextForDraft } from "../composer/composerCapabilityContext.ts";
@@ -201,6 +201,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     composerArea = null, scrollToEndDock = null, threadMachineProviders = null, replyCaptions,
   } = props;
   const webT = useWebT();
+  const webLocale = useWebLocale();
   const listRef = useRef<LegendListRef | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const scrollToEndButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -373,7 +374,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
 
   // Lines project once per new line, decoding only the items it changed (DecodeCache); a streamed delta decodes only the streaming items.
   const [decodeCache] = useState(createDecodeCache);
-  const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards, decodeCache, variant === "bot" || card?.kind === "bot", botResultSeed), [threadId, lines, childCards, decodeCache, variant, card?.kind, botResultSeed]);
+  const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards, decodeCache, variant === "bot" || card?.kind === "bot", botResultSeed), [threadId, lines, childCards, decodeCache, variant, card?.kind, botResultSeed, webLocale]);
   const screenCellImages = cachedScreenCellImagesByToolItem(lines);
   const toolRowDecorations = cachedToolRowDecorations(lines, running);
   let latestEscStopAttachmentId: string | null = null;
