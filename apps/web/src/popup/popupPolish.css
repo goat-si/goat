@@ -1,0 +1,129 @@
+/* GOAT 2 Elevated Precision Surfaces for popups, dialogs, menus, selects, tooltips, toasts, and Command Palette.
+   Harmonizes Light Carbon (#FFFFFF / #FAFAFA / #F5F5F5) and OLED Dark (#0B0B0C / #070708 / #020203) without
+   legacy translucent frosted glass, 1px inner bevel pseudo-shadows, or heavy drop shadows. */
+
+:root {
+  --goat2-overlay-surface: color-mix(in srgb, #FFFFFF 96%, transparent);
+  --goat2-overlay-surface-solid: #FFFFFF;
+  --goat2-overlay-dialog-surface: #FFFFFF;
+  --goat2-overlay-tooltip-surface: #FFFFFF;
+  --goat2-overlay-border: rgb(0 0 0 / 8%);
+  --goat2-overlay-border-dialog: rgb(0 0 0 / 9%);
+  --goat2-overlay-divider: rgb(0 0 0 / 6.5%);
+  --goat2-overlay-shadow: 0 10px 28px -8px rgb(0 0 0 / 12%), 0 2px 6px -1px rgb(0 0 0 / 6%);
+  --goat2-overlay-shadow-dialog: 0 18px 48px -12px rgb(0 0 0 / 16%), 0 4px 12px -2px rgb(0 0 0 / 7%);
+  --goat2-overlay-shadow-tooltip: 0 4px 14px -3px rgb(0 0 0 / 12%), 0 1px 3px rgb(0 0 0 / 6%);
+  --goat2-overlay-shadow-toast: 0 10px 26px -8px rgb(0 0 0 / 13%), 0 2px 6px -1px rgb(0 0 0 / 6%);
+  --goat2-overlay-scrim: rgb(0 0 0 / 24%);
+  --goat2-overlay-item-hover: rgb(0 0 0 / 4.5%);
+  --goat2-overlay-item-selected: rgb(0 0 0 / 6.5%);
+  --goat2-overlay-kbd-bg: rgb(0 0 0 / 5.5%);
+  --goat2-overlay-kbd-fg: var(--fg-muted, #595D66);
+  --goat2-overlay-footer-bg: rgb(0 0 0 / 2.2%);
+  --goat2-overlay-radius-popup: 12px;
+  --goat2-overlay-radius-dialog: 14px;
+  --goat2-overlay-radius-tooltip: 8px;
+  --goat2-overlay-radius-item: 7px;
+}
+
+html.dark {
+  --goat2-overlay-surface: #161618;
+  --goat2-overlay-surface-solid: #161618;
+  --goat2-overlay-dialog-surface: #111113;
+  --goat2-overlay-tooltip-surface: #1C1C1F;
+  --goat2-overlay-border: rgb(255 255 255 / 10%);
+  --goat2-overlay-border-dialog: rgb(255 255 255 / 10%);
+  --goat2-overlay-divider: rgb(255 255 255 / 7.5%);
+  --goat2-overlay-shadow: 0 14px 36px -10px rgb(0 0 0 / 65%), 0 0 0 1px rgb(255 255 255 / 4%);
+  --goat2-overlay-shadow-dialog: 0 22px 56px -12px rgb(0 0 0 / 76%), 0 0 0 1px rgb(255 255 255 / 4.5%);
+  --goat2-overlay-shadow-tooltip: 0 8px 20px -6px rgb(0 0 0 / 58%), 0 0 0 1px rgb(255 255 255 / 4%);
+  --goat2-overlay-shadow-toast: 0 14px 36px -10px rgb(0 0 0 / 65%), 0 0 0 1px rgb(255 255 255 / 4%);
+  --goat2-overlay-scrim: rgb(0 0 0 / 52%);
+  --goat2-overlay-item-hover: rgb(255 255 255 / 6%);
+  --goat2-overlay-item-selected: rgb(255 255 255 / 8.5%);
+  --goat2-overlay-kbd-bg: rgb(255 255 255 / 7.5%);
+  --goat2-overlay-kbd-fg: var(--fg-muted, #9EA3B0);
+  --goat2-overlay-footer-bg: rgb(255 255 255 / 2.5%);
+}
+
+html[data-high-contrast="true"] {
+  --goat2-overlay-border: var(--goat2-border-strong, #8F8F8F);
+  --goat2-overlay-border-dialog: var(--goat2-border-strong, #8F8F8F);
+  --goat2-overlay-divider: var(--goat2-line, #CCCCCC);
+}
+
+html.dark[data-high-contrast="true"] {
+  --goat2-overlay-border: var(--goat2-border-strong, rgb(255 255 255 / 38%));
+  --goat2-overlay-border-dialog: var(--goat2-border-strong, rgb(255 255 255 / 38%));
+  --goat2-overlay-divider: var(--goat2-line, rgb(255 255 255 / 24%));
+}
+
+@keyframes goat2-popup-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes goat2-popup-enter {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Harmonize AnchoredPopup-hosted GOAT 2 surfaces (ModelPicker, EffortLayer, ContextUsageRing) via scoped tokens
+   so inline styles pick up the crisp elevated carbon surface and optical shadow without fighting specificity. */
+[data-goat2-popup] {
+  --goat2-popover: var(--goat2-overlay-surface-solid);
+  --goat2-shadow-popover: var(--goat2-overlay-shadow);
+  animation: goat2-popup-fade 110ms ease-out;
+}
+
+[data-goat2-popup] [data-model-panel],
+[data-goat2-popup] [data-effort-layer],
+[data-goat2-popup] [data-context-usage-popover],
+[data-rail-more-popover] {
+  animation: goat2-popup-enter 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Pure CSS snappy hover for RailMorePopover rows and icon controls (MOTION-HOVER-01). */
+[data-rail-more-popover] [data-rail-more-item],
+[data-rail-more-popover] [data-rail-more-icon-btn] {
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+}
+
+[data-rail-more-popover] [data-rail-more-item]:not([disabled]):not([aria-disabled="true"]):hover,
+[data-rail-more-popover] [data-rail-more-icon-btn]:not([disabled]):not([aria-disabled="true"]):hover {
+  transition-duration: 0ms;
+  background-color: var(--goat2-overlay-item-hover);
+}
+
+[data-rail-more-popover] [data-rail-more-item]:focus-visible,
+[data-rail-more-popover] [data-rail-more-icon-btn]:focus-visible,
+[data-rail-more-popover] [data-rail-reset]:focus-visible,
+[data-rail-more-popover] [data-rail-toggle]:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-goat2-popup],
+  [data-goat2-popup] [data-model-panel],
+  [data-goat2-popup] [data-effort-layer],
+  [data-goat2-popup] [data-context-usage-popover],
+  [data-rail-more-popover] {
+    animation: none;
+  }
+
+  [data-rail-more-popover] [data-rail-more-item],
+  [data-rail-more-popover] [data-rail-more-icon-btn] {
+    transition: none;
+  }
+}

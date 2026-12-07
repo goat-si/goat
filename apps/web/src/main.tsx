@@ -4,6 +4,7 @@ import "./app.css";
 // v1 CSS scoped to [data-v1] (postcss.config.js); loaded with the app so the bot-home baselines prove it leaks nothing.
 import "./v1/index.css";
 import "./v1/seam/v1-entry.css";
+import "./popup/popupPolish.css";
 import { initializeAppearance, V1I18n } from "@v1/surfaces";
 import { App } from "./App.tsx";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";

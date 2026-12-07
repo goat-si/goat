@@ -162,7 +162,7 @@ export function SearchStatusFooter(props: SearchStatusFooterProps) {
             type="button"
             data-testid="search-retry-button"
             aria-disabled={retryingHosts ? "true" : undefined}
-            className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[12px] font-medium text-foreground/80 underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-1 focus-visible:outline-ring aria-disabled:cursor-default aria-disabled:opacity-60"
+            className="shrink-0 cursor-pointer rounded-[7px] px-1.5 py-0.5 text-[12px] font-medium text-foreground/80 underline-offset-2 hover:bg-accent hover:text-foreground focus-visible:outline-1 focus-visible:outline-ring aria-disabled:cursor-default aria-disabled:opacity-60"
             onClick={() => {
               if (retryingHosts) return;
               onRetryAll();
@@ -203,7 +203,7 @@ export function SearchStatusFooter(props: SearchStatusFooterProps) {
               type="button"
               data-testid="search-retry-button"
               aria-disabled={retryingHosts ? "true" : undefined}
-              className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[12px] font-medium text-foreground/80 underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-1 focus-visible:outline-ring aria-disabled:cursor-default aria-disabled:opacity-60"
+              className="shrink-0 cursor-pointer rounded-[7px] px-1.5 py-0.5 text-[12px] font-medium text-foreground/80 underline-offset-2 hover:bg-accent hover:text-foreground focus-visible:outline-1 focus-visible:outline-ring aria-disabled:cursor-default aria-disabled:opacity-60"
               onClick={() => {
                 if (retryingHosts) return;
                 onRetryFailedPeers();
@@ -218,7 +218,12 @@ export function SearchStatusFooter(props: SearchStatusFooterProps) {
               data-testid="search-unavailable-popover"
               role="region"
               aria-label={t("search.unreachableDetailsLabel")}
-              className="mt-1 rounded-md border border-border/70 bg-popover px-2.5 py-1.5 text-[12px] leading-4 text-popover-foreground shadow-sm"
+              className="mt-1 rounded-[10px] border border-border/70 bg-popover px-2.5 py-1.5 text-[12px] leading-4 text-popover-foreground"
+              style={{
+                backgroundColor: "var(--goat2-overlay-surface-solid, var(--popover))",
+                borderColor: "var(--goat2-overlay-border, var(--border))",
+                boxShadow: "var(--goat2-overlay-shadow-tooltip)",
+              }}
             >
               <ul className="flex flex-col gap-1">
                 {unavailableHosts.map((host) => (
