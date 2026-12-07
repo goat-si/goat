@@ -596,6 +596,194 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+  # Cross-builds the Rust host binaries of the slow hosted legs on lidge (release run 47716032240: "Build Rust host
+  # binaries" took 2737 s on windows-2025 and 1332 s on ubuntu-24.04-arm). Same command, toolchain, GOAT2_BUILD_*,
+  # RUSTFLAGS path remapping and features as desktop_other; desktop_other then packages, verifies and smoke-tests these
+  # binaries on the real platform runner. This workflow only runs on tag pushes and workflow_dispatch in goat-si/goat
+  # (no pull_request trigger), so lidge only builds this repository's own commits. With LIDGE_RUNNERS off the job is
+  # skipped and desktop_other builds natively as before. A new target is one matrix entry; xwin_args carries per-target
+  # cargo-xwin flags (e.g. --cross-compiler clang).
+  host_xbuild:
+    name: Cross-build host ${{ matrix.key }}
+    needs: [prepare]
+    if: needs.prepare.result == 'success' && vars.LIDGE_RUNNERS == 'on'
+    runs-on: [self-hosted, linux, x64, lidge]
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - key: win-x64
+            platform: windows
+            rust_target: x86_64-pc-windows-msvc
+            xwin_args: ""
+          - key: linux-arm64
+            platform: linux
+            rust_target: aarch64-unknown-linux-gnu
+            xwin_args: ""
+    env:
+      SHA: ${{ needs.prepare.outputs.sha }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      PLATFORM: ${{ matrix.platform }}
+      MATRIX_KEY: ${{ matrix.key }}
+      RUST_TARGET: ${{ matrix.rust_target }}
+      XWIN_ARGS: ${{ matrix.xwin_args }}
+      CARGO_BUILD_JOBS: "8"
+      CARGO_INCREMENTAL: "0"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Prepare the lidge slot
+        working-directory: ${{ github.workspace }}
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          mkdir -p /tmp/t
+          echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
+
+      - name: Checkout tagged commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+          clean: true
+
+      - name: Setup Rust 1.95
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95"
+          targets: ${{ matrix.rust_target }}
+
+      - name: Keep build paths out of Rust binaries
+        run: bash scripts/release/rust-path-remap.sh
+
+      # Job-local tools only (RUNNER_TEMP); nothing is installed into the runner's shared homes.
+      - name: Install pinned cargo-xwin and the LLVM tools path
+        if: matrix.platform == 'windows'
+        run: |
+          set -euo pipefail
+          llvm_bin=""
+          for d in /usr/lib/llvm-*/bin; do [ -x "$d/llvm-ar" ] && [ -x "$d/lld-link" ] && [ -x "$d/llvm-readobj" ] && llvm_bin="$d"; done
+          [ -n "$llvm_bin" ] || { echo "::error::no /usr/lib/llvm-*/bin with llvm-ar, lld-link and llvm-readobj on this runner"; exit 1; }
+          echo "$llvm_bin" >> "$GITHUB_PATH"
+          tools_dir="$RUNNER_TEMP/xbuild-tools"
+          rm -rf "$tools_dir"
+          mkdir -p "$tools_dir/bin"
+          archive="$tools_dir/cargo-xwin.tar.gz"
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 2 \
+            https://github.com/rust-cross/cargo-xwin/releases/download/v0.24.2/cargo-xwin-v0.24.2.x86_64-unknown-linux-musl.tar.gz \
+            -o "$archive"
+          echo "b17075336a26dbbb11e6ad02c91b198da175f2fab7e252ca60cce532ab61337d  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$tools_dir/bin" cargo-xwin
+          chmod 0755 "$tools_dir/bin/cargo-xwin"
+          echo "$tools_dir/bin" >> "$GITHUB_PATH"
+          echo "XWIN_CACHE_DIR=$RUNNER_TEMP/xwin-cache" >> "$GITHUB_ENV"
+          "$tools_dir/bin/cargo-xwin" --version
+
+      # rust-path-remap.sh adds +crt-static and keeps GCC-style prefix maps only when it runs on a Windows host. On
+      # lidge: +crt-static makes cargo-xwin link the static CRT and libucrt (the native exes import no vcruntime or
+      # api-ms-win-crt DLLs); clang-cl ignores bare -ffile-prefix-map, so the target C/C++ flags pass it through
+      # /clang: (cargo-xwin appends CFLAGS/CXXFLAGS to CFLAGS_<target>), while host build scripts keep GCC-style
+      # flags through HOST_CFLAGS/HOST_CXXFLAGS (cc-rs reads them before CFLAGS).
+      - name: Windows target flags (static CRT, clang-cl prefix maps)
+        if: matrix.platform == 'windows'
+        run: |
+          set -euo pipefail
+          host_flags=""
+          cl_flags=""
+          for map in "$HOME=~" "${CARGO_HOME:-$HOME/.cargo}=/cargo" "$GITHUB_WORKSPACE=/goat2-build" "$RUNNER_TEMP=/runner-temp"; do
+            host_flags="$host_flags -ffile-prefix-map=$map"
+            cl_flags="$cl_flags /clang:-ffile-prefix-map=$map"
+          done
+          {
+            echo "RUSTFLAGS=$RUSTFLAGS -C target-feature=+crt-static"
+            echo "HOST_CFLAGS=${host_flags# }"
+            echo "HOST_CXXFLAGS=${host_flags# }"
+            echo "CFLAGS=${cl_flags# }"
+            echo "CXXFLAGS=${cl_flags# }"
+          } >> "$GITHUB_ENV"
+
+      - name: Setup pinned Zig + cargo-zigbuild (Linux glibc 2.28 floor)
+        if: matrix.platform == 'linux'
+        run: bash scripts/release/setup-zigbuild.sh
+
+      - name: Build Rust host binaries
+        run: |
+          set -euo pipefail
+          if [ "$PLATFORM" = "linux" ]; then
+            GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo zigbuild --release --locked \
+              --target "${RUST_TARGET}.2.28" \
+              -p goat2-host \
+              --features goat2-host/semantic-onnx-dynamic \
+              -p goat2-acp-mcp-bridge \
+              -p goat2-screen-cell
+          else
+            read -r -a xwin_args <<< "${XWIN_ARGS:-}"
+            GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo xwin build "${xwin_args[@]}" --release --locked \
+              --target "$RUST_TARGET" \
+              -p goat2-host \
+              --features goat2-host/semantic-onnx-dynamic \
+              -p goat2-acp-mcp-bridge \
+              -p goat2-screen-cell
+          fi
+
+      # The packaged set is GOAT2_CLI_BINARIES (scripts/release/release-types.ts): goat2-host and goat2 come from the
+      # goat2-host package. desktop_other verifies arch and the forbidden-import list again after packaging.
+      - name: Check and bundle the host binaries
+        run: |
+          set -euo pipefail
+          bin_dir="target/$RUST_TARGET/release"
+          suffix=""
+          [ "$PLATFORM" != "windows" ] || suffix=".exe"
+          names=()
+          for b in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell; do names+=("$b$suffix"); done
+          fail=0
+          for n in "${names[@]}"; do
+            path="$bin_dir/$n"
+            [ -f "$path" ] || { echo "::error::$n was not built"; fail=1; continue; }
+            echo "$n: $(file -b "$path" | cut -c1-100)"
+            # No absolute lidge build path may reach a release binary (the native builds carry only /cargo, ~ and
+            # /goat2-build remaps and /rustc/<hash>).
+            for prefix in "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "${CARGO_HOME:-$HOME/.cargo}" "$HOME/"; do
+              hits="$(LC_ALL=C grep -aoF -- "$prefix" "$path" | wc -l | tr -d ' ')"
+              if [ "$hits" != 0 ]; then echo "::error::$n embeds $hits absolute build path(s) of the lidge runner"; fail=1; fi
+            done
+            if [ "$PLATFORM" = "windows" ]; then
+              dlls="$(llvm-readobj --coff-imports "$path" | sed -n 's/^ *Name: //p' | sort -u)"
+              echo "$n imports: $(printf '%s' "$dlls" | tr '\n' ' ')"
+              bad="$(printf '%s\n' "$dlls" | grep -iE '^(vcruntime|msvcp|concrt|ucrtbase|api-ms-win-crt-)' || true)"
+              if [ -n "$bad" ]; then echo "::error::$n imports the dynamic CRT: $(printf '%s' "$bad" | tr '\n' ' ')"; fail=1; fi
+            fi
+          done
+          # goat2-host embeds crates/goat2-host/windows.manifest (build.rs, /MANIFEST:EMBED); lld-link must keep it.
+          if [ "$PLATFORM" = "windows" ] && [ -f crates/goat2-host/windows.manifest ]; then
+            if llvm-readobj --coff-resources "$bin_dir/goat2-host.exe" | grep -q 'MANIFEST (ID 24)' \
+              && LC_ALL=C grep -aqF consoleAllocationPolicy "$bin_dir/goat2-host.exe"; then
+              echo "goat2-host.exe: embedded application manifest present"
+            else
+              echo "::error::goat2-host.exe lacks the embedded crates/goat2-host/windows.manifest"
+              fail=1
+            fi
+          fi
+          [ "$fail" = 0 ] || exit 1
+          out="$RUNNER_TEMP/host-bin"
+          rm -rf "$out"
+          mkdir -p "$out"
+          # tar keeps the Linux executable bits that the artifact zip would drop.
+          tar -cf "$out/host-bin.tar" -C "$bin_dir" "${names[@]}"
+          (cd "$bin_dir" && sha256sum "${names[@]}") > "$out/SHA256SUMS"
+          cat "$out/SHA256SUMS"
+
+      - name: Upload the host binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.key }}-host-bin
+          path: ${{ runner.temp }}/host-bin/*
+          retention-days: 1
+          if-no-files-found: error
+
   # Lifted from v1 .github/workflows/goat-nightly.yml:683-913 and goat-ci.yml:117.
   desktop_other:
     name: Desktop ${{ matrix.platform }} ${{ matrix.arch }}
@@ -606,6 +794,8 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
+      # Reads this run's job list while waiting for host_xbuild (step "Wait for the lidge host binaries").
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -615,21 +805,25 @@ jobs:
             key: linux-x64
             rust_target: x86_64-unknown-linux-gnu
             runner_default: ubuntu-24.04
+            xbuild: false
           - platform: linux
             arch: arm64
             key: linux-arm64
             rust_target: aarch64-unknown-linux-gnu
             runner_default: ubuntu-24.04-arm
+            xbuild: true
           - platform: windows
             arch: x64
             key: win-x64
             rust_target: x86_64-pc-windows-msvc
             runner_default: windows-2025
+            xbuild: true
           - platform: windows
             arch: arm64
             key: win-arm64
             rust_target: aarch64-pc-windows-msvc
             runner_default: windows-11-arm
+            xbuild: false
     env:
       SHA: ${{ needs.prepare.outputs.sha }}
       SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
@@ -643,6 +837,9 @@ jobs:
       RUST_TARGET: ${{ matrix.rust_target }}
       # Windows and Linux desktop artifacts are unsigned, matching v1 goat-nightly.yml:379,722.
       GOAT_DESKTOP_SIGNED: "false"
+      # 'true' when host_xbuild cross-builds this leg's Rust host binaries on lidge: the leg skips its own Rust build
+      # and packages those binaries instead. Kept in step with host_xbuild's matrix and its LIDGE_RUNNERS condition.
+      HOST_PREBUILT: ${{ matrix.xbuild && vars.LIDGE_RUNNERS == 'on' && 'true' || 'false' }}
     defaults:
       run:
         shell: bash
@@ -695,6 +892,7 @@ jobs:
           fi
 
       - name: Setup Rust 1.95
+        if: env.HOST_PREBUILT != 'true'
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.95"
@@ -747,18 +945,18 @@ jobs:
       # restore the dependency cache goat2-release-cache.yml saves on goat2 with the same toolchain set, RUST_TARGET,
       # RUSTFLAGS and command; a tag run never saves (its cache would be scoped to the tag and never reused).
       - name: Remove toolchains other than the pinned 1.95
-        if: ${{ runner.environment == 'github-hosted' }}
+        if: ${{ runner.environment == 'github-hosted' && env.HOST_PREBUILT != 'true' }}
         run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
 
       - name: Restore the Rust build cache
-        if: ${{ runner.environment == 'github-hosted' }}
+        if: ${{ runner.environment == 'github-hosted' && env.HOST_PREBUILT != 'true' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: goat2-release-v2-${{ matrix.key }}
           save-if: ${{ github.ref == 'refs/heads/goat2' }}
 
       - name: Setup pinned Zig + cargo-zigbuild (Linux glibc 2.28 floor)
-        if: matrix.platform == 'linux'
+        if: matrix.platform == 'linux' && env.HOST_PREBUILT != 'true'
         run: bash scripts/release/setup-zigbuild.sh
 
       # Keep Electron binary download enabled (do not set ELECTRON_SKIP_BINARY_DOWNLOAD=1) for desktop packaging.
@@ -772,6 +970,7 @@ jobs:
           fi
 
       - name: Build Rust host binaries
+        if: env.HOST_PREBUILT != 'true'
         run: |
           set -euo pipefail
           if [ "$PLATFORM" = "linux" ]; then
@@ -839,6 +1038,53 @@ jobs:
             *) echo "::error::unsupported cua-driver target ${PLATFORM}-${ARCH}" >&2; exit 1 ;;
           esac
           bash scripts/fetch-cua-driver.sh --platform "$cua_platform" "$RUNNER_TEMP/cua-driver" >/dev/null
+
+      # host_xbuild runs beside this leg (no job-level needs, so legs without a lidge build never wait for lidge); the
+      # leg prepares everything else first and waits here, bounded, for its own cross-build to finish.
+      - name: Wait for the lidge host binaries
+        if: env.HOST_PREBUILT == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          XBUILD_JOB: Cross-build host ${{ matrix.key }}
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS + 75 * 60))
+          while :; do
+            # A failed poll is retried; tr drops the CR a Windows jq may print.
+            state="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?filter=latest&per_page=100" \
+              | jq -r '.jobs[] | select(.name == env.XBUILD_JOB) | "\(.status)/\(.conclusion // "")"' | tr -d '\r' | head -n1)" \
+              || state=""
+            case "$state" in
+              completed/success) echo "$XBUILD_JOB finished"; break ;;
+              completed/*)
+                echo "::error::$XBUILD_JOB ended as $state; rerun it, or set LIDGE_RUNNERS=off to build this leg natively"
+                exit 1 ;;
+            esac
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::$XBUILD_JOB not finished after 75 min (state '${state:-not started}'); is lidge online? LIDGE_RUNNERS=off builds natively"
+              exit 1
+            fi
+            sleep 30
+          done
+
+      - name: Download the lidge host binaries
+        if: env.HOST_PREBUILT == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.key }}-host-bin
+          path: ${{ runner.temp }}/host-bin
+
+      - name: Unpack the lidge host binaries
+        if: env.HOST_PREBUILT == 'true'
+        run: |
+          set -euo pipefail
+          bin_dir="target/$RUST_TARGET/release"
+          host_bin="$RUNNER_TEMP/host-bin"
+          # GNU tar in Git Bash reads D:\... as host:file; give it a POSIX path.
+          if command -v cygpath >/dev/null 2>&1; then host_bin="$(cygpath -u "$host_bin")"; fi
+          mkdir -p "$bin_dir"
+          tar -xf "$host_bin/host-bin.tar" -C "$bin_dir"
+          (cd "$bin_dir" && sha256sum -c "$host_bin/SHA256SUMS")
 
       - name: Package platform desktop and server release
         run: |
