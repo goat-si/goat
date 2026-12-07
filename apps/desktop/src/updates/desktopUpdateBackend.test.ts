@@ -374,8 +374,9 @@ describe("createDesktopUpdaterBackend", () => {
       signWith: privateKey,
     });
     // The backend asks before staging and again right before the handoff. First attempt: away, then back at the
-    // computer by the time staging is done. Second attempt: away both times.
-    const awayAnswers = [AUTO_RESTART_AWAY_SECONDS, 0, AUTO_RESTART_AWAY_SECONDS, AUTO_RESTART_AWAY_SECONDS];
+    // computer by the time staging is done. Second attempt: away, but installs were paused meanwhile. Third: away
+    // both times.
+    const awayAnswers = [AUTO_RESTART_AWAY_SECONDS, 0, AUTO_RESTART_AWAY_SECONDS, AUTO_RESTART_AWAY_SECONDS, AUTO_RESTART_AWAY_SECONDS];
     let quitCalls = 0;
     const inPlace = makeFakeInPlaceDeps({ appName: "GOAT 2.app" });
     const backend = createDesktopUpdaterBackend({
@@ -414,6 +415,10 @@ describe("createDesktopUpdaterBackend", () => {
       assert.equal(inPlace.spawns.length, 0, "no helper was started");
       assert.equal(quitCalls, 0);
       assert.equal(backend.isQuittingForUpdate(), false);
+      backend.updates.setInstallPolicy("paused");
+      assert.equal(await backend.adapter.quitAndInstall({ automatic: true }), "deferred", "a paused policy stops it at the handoff");
+      assert.equal(inPlace.spawns.length, 0);
+      backend.updates.setInstallPolicy("restart-when-idle");
       // Away again: the next automatic attempt hands off and relaunches in the background.
       const next = await backend.adapter.quitAndInstall({ automatic: true });
       assert.equal(next, undefined);

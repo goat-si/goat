@@ -473,6 +473,19 @@ export async function applyVerifiedUpdateInPlace(
       },
       deps,
     );
+    // Readiness can take up to helperReadyTimeoutMs: ask again right before the caller quits. The helper is only
+    // waiting for this app to exit, so ending it now leaves the installed app untouched (its lock is a file-share
+    // lock the OS releases with the process).
+    if (request.beforeHandoff !== undefined && !(await request.beforeHandoff())) {
+      if (started.helperPid !== undefined) {
+        try {
+          deps.killProcess?.(started.helperPid);
+        } catch {
+          // Already gone.
+        }
+      }
+      return { kind: "deferred" };
+    }
     return { kind: "helper-spawned", method, targetPath: win32.dirname(request.execPath), logPath: started.logPath };
   }
 

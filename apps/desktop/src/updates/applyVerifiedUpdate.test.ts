@@ -324,6 +324,19 @@ describe("applyVerifiedUpdateInPlace: Windows", () => {
     assert.ok(Date.now() - started >= 1_000, "waits for the ready marker before giving up");
     assert.deepEqual(deps.kills, [FAKE_WINDOWS_HELPER_PID]);
   });
+
+  it("asks again once the helper is ready, and ends the waiting helper when the person came back meanwhile", async () => {
+    const deps = makeFakeInPlaceDeps();
+    const answers = [true, false];
+    const result = await applyVerifiedUpdateInPlace(
+      await windowsRequest({ relaunchInBackground: true, beforeHandoff: () => answers.shift() ?? false }),
+      deps,
+    );
+    assert.deepEqual(result, { kind: "deferred" });
+    assert.equal(answers.length, 0, "asked before starting the helper and again after it was ready");
+    assert.equal(deps.spawns.length, 1);
+    assert.deepEqual(deps.kills, [FAKE_WINDOWS_HELPER_PID], "the helper only waited for the app; it is ended before anything ran");
+  });
 });
 
 describe("applyVerifiedUpdateInPlace: Linux", () => {

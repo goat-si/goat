@@ -1862,6 +1862,8 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on("activate", () => {
+    // The person activated the app (Dock click): a window still loading after a background relaunch shows normally.
+    startedInBackground.take();
     if (liveAppWindows().length === 0) createWindow();
   });
 }

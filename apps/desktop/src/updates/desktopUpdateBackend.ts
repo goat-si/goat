@@ -526,10 +526,15 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         quittingForUpdate = false;
         throw releasePublicKeyError(releaseKeyResolution);
       }
-      // An automatic install (never one the person asked for) gives way when the person is back at the computer:
-      // before staging, and again after it, right before the irreversible helper handoff and quit.
+      // An automatic install (never one the person asked for) gives way when the person is back at the computer, the
+      // policy is no longer restart-when-idle or work started: before staging, and again after it, right before the
+      // irreversible helper handoff and quit.
       const automatic = request.automatic === true;
-      const personAway = (): boolean => !automatic || isPersonAway(options.presence);
+      const personAway = (): boolean =>
+        !automatic ||
+        (isPersonAway(options.presence) &&
+          updates.getState().installPolicy === "restart-when-idle" &&
+          options.runningWork.count() === 0);
       const deferred = (): "deferred" => {
         quittingForUpdate = false;
         options.log?.(`updates: the automatic install of ${info.version} waits: this computer is in use`);
