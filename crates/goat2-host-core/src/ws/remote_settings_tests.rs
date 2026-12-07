@@ -870,3 +870,188 @@ async fn peer_mcp_upsert_keeps_what_the_sender_saw_redacted_and_echoes_no_secret
     };
     assert_eq!(args[1], format!("--key={LONG_SECRET}"));
 }
+
+#[tokio::test]
+async fn peer_storage_cleanup_snapshot_filters_target_secrets_and_fails_closed_on_ids() {
+    let (host, _codex, _dir) = open_test_host().await;
+    const LONG_SECRET: &str = "targetOnlyCleanupSecret445566";
+    const APPROVAL_SECRET: &str = "liveCleanupApproval998877";
+    WsHost::command(
+        &host,
+        ClientFrame::SetProviderInstance {
+            req_id: "s1".into(),
+            client_request_id: "s1".into(),
+            machine: None,
+            instance_id: ProviderInstanceId::new("codex-sec"),
+            driver: "codex".into(),
+            acp_agent_id: None,
+            enabled: true,
+            display_name: Some("Sec".into()),
+            config: Default::default(),
+            environment: vec![ProviderEnvironmentPatch {
+                name: "LONG_KEY".into(),
+                value: Some(LONG_SECRET.into()),
+                sensitive: Some(true),
+            }],
+        },
+    )
+    .await
+    .unwrap();
+    let _approval = host.register_approval_value(APPROVAL_SECRET).unwrap();
+    let run = |id: &str,
+               number: u64,
+               error: Option<String>|
+     -> goat2_contracts::storage_cleanup::StorageCleanupRun {
+        let mut v = json!({
+            "runId": id, "number": number, "state": "finished", "trigger": "manual",
+            "startedAt": "2026-12-07T00:00:00.000Z", "finishedAt": "2026-12-07T00:00:01.000Z",
+            "checked": 1, "total": 1, "counts": {"removed": 1, "kept": 0, "failed": 0}
+        });
+        if let Some(error) = error {
+            v["error"] = json!(error);
+        }
+        serde_json::from_value(v).unwrap()
+    };
+    let report = |id: &str| -> goat2_contracts::storage_cleanup::StorageCleanupReport {
+        serde_json::from_value(json!({
+            "runId": id, "trigger": "manual", "startedAt": "2026-12-07T00:00:00.000Z",
+            "finishedAt": "2026-12-07T00:00:01.000Z",
+            "entries": [{
+                "kind": "worktree", "outcome": "failed",
+                "reason": format!("git said {LONG_SECRET} and {APPROVAL_SECRET}"),
+                "path": format!("/w/{LONG_SECRET}"), "projectPath": "/repo",
+                "threadId": null, "threadTitle": format!("deploy {APPROVAL_SECRET}"),
+                "bytes": null, "files": null
+            }],
+            "counts": {"removed": 0, "kept": 0, "failed": 1}, "omittedCount": 0, "bytesFreed": 0
+        }))
+        .unwrap()
+    };
+    host.inner
+        .storage_cleanup
+        .publish_run(run("run-1", 1, Some(format!("failed: {LONG_SECRET}"))));
+    host.inner.storage_cleanup.publish(report("run-1"));
+
+    let snapshot = execute_peer_settings_frame(
+        &host,
+        Box::new(ClientFrame::SubscribeStorageCleanup {
+            sub_id: "s".into(),
+            machine: None,
+        }),
+        "node-a",
+    )
+    .await
+    .unwrap();
+    let text = snapshot.to_string();
+    assert!(!text.contains(LONG_SECRET), "{text}");
+    assert!(!text.contains(APPROVAL_SECRET), "{text}");
+    assert_eq!(snapshot["report"]["runId"], "run-1", "{snapshot}");
+    let runs = snapshot["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1, "{snapshot}");
+    assert_eq!(runs[0]["runId"], "run-1");
+    assert!(
+        runs[0]["error"].as_str().unwrap().contains("[REDACTED]"),
+        "{snapshot}"
+    );
+
+    // A run whose id or state the filter would change refuses the whole read (fail closed): the
+    // asking host never reads a changed state as an ended run, nor a feed with a run missing.
+    for odd in [
+        serde_json::to_value(run(&format!("run-{LONG_SECRET}"), 2, None)).unwrap(),
+        {
+            let mut v = serde_json::to_value(run("run-3", 3, None)).unwrap();
+            v["state"] = json!(format!("running-{LONG_SECRET}"));
+            v
+        },
+    ] {
+        host.inner
+            .storage_cleanup
+            .publish_run(serde_json::from_value(odd).unwrap());
+        let refused = execute_peer_settings_frame(
+            &host,
+            Box::new(ClientFrame::SubscribeStorageCleanup {
+                sub_id: "s".into(),
+                machine: None,
+            }),
+            "node-a",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.reason, "internal", "{refused:?}");
+        assert!(!refused.message.contains(LONG_SECRET));
+        host.inner
+            .storage_cleanup
+            .publish_run(run("run-9", 9, None));
+    }
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn peer_cleanup_run_key_is_durable_across_a_restart_and_never_runs_twice() {
+    let (host, _codex, dir) = open_test_host().await;
+    let run_frame = |key: &str| {
+        Box::new(ClientFrame::RunStorageCleanup {
+            req_id: "r".into(),
+            client_request_id: key.into(),
+            background: true,
+            machine: None,
+        })
+    };
+    let first = execute_peer_settings_frame(&host, run_frame("k1"), "node-a")
+        .await
+        .unwrap();
+    let run_id = first["storageCleanupRun"]["runId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Let the run end so a second run could start: wait on the run feed, bounded.
+    let mut runs = host.inner.storage_cleanup.watch_run();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while host.inner.storage_cleanup.active_run().is_some() {
+            runs.changed().await.expect("run feed open");
+        }
+    })
+    .await
+    .expect("the cleanup run ends");
+    let started = host.inner.storage_cleanup.runs_started();
+    // Same key again: the same run, now in its current state; nothing new starts.
+    let again = execute_peer_settings_frame(&host, run_frame("k1"), "node-a")
+        .await
+        .unwrap();
+    assert_eq!(
+        again["storageCleanupRun"]["runId"],
+        run_id.as_str(),
+        "{again}"
+    );
+    assert_eq!(host.inner.storage_cleanup.runs_started(), started);
+
+    // After a restart the receipt survives: the run is gone from the new feed, so the key answers
+    // "already ran" and still starts nothing.
+    host.shutdown().await;
+    drop(host);
+    let path = dir.path().to_path_buf();
+    let opts = HostOptions {
+        memory_sample: Duration::from_secs(3600),
+        grant_wait: Duration::ZERO,
+        ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+    };
+    let (store, _) = LaneAStore::open(&path).unwrap();
+    let stall = StallRecorder::open(&path).unwrap();
+    let factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::from([(
+        "codex".to_owned(),
+        Arc::new(FakeEngine::new(FakeScript::default())) as Arc<dyn EngineFactory>,
+    )]);
+    let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+    host.start(&[]).await.unwrap();
+    let after = execute_peer_settings_frame(&host, run_frame("k1"), "node-a")
+        .await
+        .unwrap_err();
+    assert_eq!(after.reason, "cleanup_already_ran", "{after:?}");
+    assert_eq!(host.inner.storage_cleanup.runs_started(), 0);
+    // A new key is a new run.
+    execute_peer_settings_frame(&host, run_frame("k2"), "node-a")
+        .await
+        .unwrap();
+    assert_eq!(host.inner.storage_cleanup.runs_started(), 1);
+    host.shutdown().await;
+}

@@ -16,6 +16,10 @@ const ALLOWED_SETTINGS_TYPES: &[&str] = &[
     "provider_install_start",
     "provider_install_cancel",
     "provider_auth_logout",
+    // Settings > Storage on the target (MESH_CAP_UI_REMOTE_STORAGE): a cleanup run and the
+    // filtered snapshot of its cleanup feed (latest report and the run states it keeps).
+    "subscribe_storage_cleanup",
+    "run_storage_cleanup",
     // Settings > Skills & MCP on the target (MESH_CAP_UI_REMOTE_SKILLS_MCP): its own global skills
     // (no thread, no cwd) and MCP servers on/off, dropped keys and removal. No MCP command,
     // argument, URL or secret text crosses (`upsert_mcp_server` stays off this list).
@@ -87,6 +91,8 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::ProviderInstallStart { machine, .. }
         | ClientFrame::ProviderInstallCancel { machine, .. }
         | ClientFrame::ProviderAuthLogout { machine, .. }
+        | ClientFrame::SubscribeStorageCleanup { machine, .. }
+        | ClientFrame::RunStorageCleanup { machine, .. }
         | ClientFrame::RescanGlobalSkills {
             machine,
             thread_id: None,
@@ -113,6 +119,8 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::ProviderInstallStart { machine, .. }
         | ClientFrame::ProviderInstallCancel { machine, .. }
         | ClientFrame::ProviderAuthLogout { machine, .. }
+        | ClientFrame::SubscribeStorageCleanup { machine, .. }
+        | ClientFrame::RunStorageCleanup { machine, .. }
         | ClientFrame::RescanGlobalSkills {
             machine,
             thread_id: None,
@@ -138,6 +146,16 @@ pub fn is_provider_setup_frame(frame: &ClientFrame) -> bool {
         ClientFrame::ProviderInstallStart { .. }
             | ClientFrame::ProviderInstallCancel { .. }
             | ClientFrame::ProviderAuthLogout { .. }
+    )
+}
+
+/// True for the Settings > Storage frames that only a peer advertising
+/// [crate::peer::MESH_CAP_UI_REMOTE_STORAGE] accepts (older peers refuse them in the closed
+/// allowlist, so they are answered `remote_outdated` before anything is sent).
+pub fn is_storage_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::SubscribeStorageCleanup { .. } | ClientFrame::RunStorageCleanup { .. }
     )
 }
 
@@ -171,6 +189,7 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::ProviderInstallStart { .. }
             | ClientFrame::ProviderInstallCancel { .. }
             | ClientFrame::ProviderAuthLogout { .. }
+            | ClientFrame::RunStorageCleanup { .. }
             | ClientFrame::RemoveGlobalSkill { .. }
             | ClientFrame::PatchMcpServer { .. }
             | ClientFrame::RemoveMcpServer { .. }

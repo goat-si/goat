@@ -1705,6 +1705,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_remote_provider_setup: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_FLOWS].
     supports_ui_remote_provider_flows: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_STORAGE].
+    supports_ui_remote_storage: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP].
     supports_ui_remote_skills_mcp: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MCP_EDIT].
@@ -2073,6 +2075,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_FLOWS),
+        supports_ui_remote_storage: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_STORAGE),
         supports_ui_remote_skills_mcp: hello
             .hello
             .capabilities
@@ -9718,7 +9725,9 @@ pub(crate) async fn ui_remote_settings(
         return Box::pin(ui_remote_provider_flow(host, machine, frame)).await;
     }
     let mutating = crate::ws::remote_settings::is_mutating_settings_frame(&frame);
-    let surface = if goat2_host_peer::remote_settings::is_provider_setup_frame(&frame) {
+    let surface = if goat2_host_peer::remote_settings::is_storage_frame(&frame) {
+        RemoteMachineSurface::Storage
+    } else if goat2_host_peer::remote_settings::is_provider_setup_frame(&frame) {
         RemoteMachineSurface::ProviderSetup
     } else if goat2_host_peer::remote_settings::is_mcp_edit_frame(&frame) {
         RemoteMachineSurface::McpEdit
@@ -9747,7 +9756,7 @@ pub(crate) async fn ui_remote_settings(
             "Unsupported remote settings request",
         ));
     }
-    ui_remote_settings_rpc(
+    ui_remote_machine_rpc(
         host,
         machine,
         PeerRpcBody::UiSettings {
@@ -9958,12 +9967,14 @@ enum RemoteMachineSurface {
     /// Add or change an MCP server (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MCP_EDIT]).
     McpEdit,
     ProviderFlows,
+    /// Settings > Storage (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_STORAGE]).
+    Storage,
 }
 
 impl RemoteMachineSurface {
     fn outdated_message(self, label: &str) -> String {
         match self {
-            Self::Settings | Self::ProviderSetup | Self::SkillsMcp => {
+            Self::Settings | Self::ProviderSetup | Self::SkillsMcp | Self::Storage => {
                 format!("{label} runs an older GOAT 2; update it to change its settings")
             }
             Self::McpEdit => format!(
@@ -9990,6 +10001,9 @@ impl RemoteMachineSurface {
                     && client.supports_ui_remote_mcp_edit
             }
             Self::ProviderFlows => client.supports_ui_remote_provider_flows,
+            Self::Storage => {
+                client.supports_ui_remote_settings && client.supports_ui_remote_storage
+            }
         }
     }
 }

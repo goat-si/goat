@@ -148,6 +148,11 @@ pub const MESH_CAP_UI_REMOTE_PROVIDER_SETUP: &str = "ui_remote_settings.provider
 /// ([PeerCapability::ControlThreads]). Older peers refuse the body (`deny_unknown_fields`), so a
 /// host sends it only to a peer that advertises this and answers `remote_outdated` otherwise.
 pub const MESH_CAP_UI_REMOTE_PROVIDER_FLOWS: &str = "ui_remote_panels.provider_flows/1";
+/// Peer serves Settings > Storage for another machine in `PeerRpcBody::UiSettings`: a filtered
+/// snapshot of its cleanup feed (`subscribe_storage_cleanup`) and `run_storage_cleanup` (same
+/// `ManageSettings` gate as [MESH_CAP_UI_REMOTE_SETTINGS]). Older peers decode the settings
+/// allowlist closed and refuse the whole request, so a host sends these only to a peer advertising this.
+pub const MESH_CAP_UI_REMOTE_STORAGE: &str = "ui_remote_settings.storage/1";
 /// Peer runs Settings > Skills & MCP for a person on another machine: its own global skill
 /// inventory (`rescan_global_skills` without a thread or folder), `remove_global_skill`,
 /// `patch_mcp_server` (on/off, dropped keys) and `remove_mcp_server` in `PeerRpcBody::UiSettings`, same
@@ -255,6 +260,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_REMOTE_SETTINGS,
     MESH_CAP_UI_REMOTE_PROVIDER_SETUP,
     MESH_CAP_UI_REMOTE_PROVIDER_FLOWS,
+    MESH_CAP_UI_REMOTE_STORAGE,
     MESH_CAP_UI_REMOTE_SKILLS_MCP,
     MESH_CAP_UI_REMOTE_MCP_EDIT,
     MESH_CAP_UI_ATTACHMENTS,
