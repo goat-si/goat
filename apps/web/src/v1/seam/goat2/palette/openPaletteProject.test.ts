@@ -41,4 +41,25 @@ describe("palette project creation", () => {
     expect(keys[1]).toBe(keys[0]);
     expect(keys[2]).not.toBe(keys[0]);
   });
+  // Review r2 P2s: a Create & Add with an unknown outcome is sent again first under its key; a send refused here before
+  // anything left (not connected) keeps the key of the unknown one.
+  it("replays an uncertain create first and keeps an uncertain key through a refusal that sent nothing", async () => {
+    __resetPaletteProjectKeysForTests();
+    const machine = { nodeId: "cc-07", name: "cc-07" };
+    const unknown = { ok: false, error: { code: "unknown_outcome", reason: "unknown_outcome", message: "may have" } };
+    const offline = { ok: false, error: { code: "unavailable", reason: "not_connected", message: "Not connected to the host." } };
+    const command = vi.fn()
+      .mockResolvedValueOnce(missing)
+      .mockResolvedValueOnce(unknown)
+      .mockResolvedValueOnce(offline)
+      .mockResolvedValueOnce({ ok: true, value: { projectCreated: project } });
+    const add = () => openPaletteProject(client(command), "/new", { createIfMissing: true, title: "new" }, machine);
+    expect(await add()).toEqual({ error: "may have" });
+    expect(await add()).toEqual({ error: "Not connected to the host." });
+    expect(await add()).toEqual({ project, created: true });
+    const calls = command.mock.calls.map(([frame, key]) => [frame.type, key]);
+    expect(calls.map(([type]) => type)).toEqual(["open_project_folder", "create_project", "create_project", "create_project"]);
+    expect(calls[2]![1]).toBe(calls[1]![1]);
+    expect(calls[3]![1]).toBe(calls[1]![1]);
+  });
 });
