@@ -690,27 +690,22 @@ jobs:
           echo "XWIN_CACHE_DIR=$RUNNER_TEMP/xwin-cache" >> "$GITHUB_ENV"
           "$tools_dir/bin/cargo-xwin" --version
 
-      # rust-path-remap.sh adds +crt-static and keeps GCC-style prefix maps only when it runs on a Windows host. On
-      # lidge: +crt-static makes cargo-xwin link the static CRT and libucrt (the native exes import no vcruntime or
-      # api-ms-win-crt DLLs); clang-cl ignores bare -ffile-prefix-map, so the target C/C++ flags pass it through
-      # /clang: (cargo-xwin appends CFLAGS/CXXFLAGS to CFLAGS_<target>), while host build scripts keep GCC-style
-      # flags through HOST_CFLAGS/HOST_CXXFLAGS (cc-rs reads them before CFLAGS).
+      # rust-path-remap.sh adds +crt-static only when it runs on a Windows host. On lidge: +crt-static makes cargo-xwin
+      # link the static CRT and libucrt (the native exes import no vcruntime or api-ms-win-crt DLLs). clang-cl ignores
+      # the GCC-style -ffile-prefix-map in CFLAGS/CXXFLAGS (which host build scripts still need: cc-rs combines CFLAGS
+      # with HOST_CFLAGS), so the prefix maps reach clang-cl through /clang: in CL_FLAGS, which cargo-xwin appends only
+      # to CFLAGS_<target> and CXXFLAGS_<target>.
       - name: Windows target flags (static CRT, clang-cl prefix maps)
         if: matrix.platform == 'windows'
         run: |
           set -euo pipefail
-          host_flags=""
           cl_flags=""
           for map in "$HOME=~" "${CARGO_HOME:-$HOME/.cargo}=/cargo" "$GITHUB_WORKSPACE=/goat2-build" "$RUNNER_TEMP=/runner-temp"; do
-            host_flags="$host_flags -ffile-prefix-map=$map"
             cl_flags="$cl_flags /clang:-ffile-prefix-map=$map"
           done
           {
             echo "RUSTFLAGS=$RUSTFLAGS -C target-feature=+crt-static"
-            echo "HOST_CFLAGS=${host_flags# }"
-            echo "HOST_CXXFLAGS=${host_flags# }"
-            echo "CFLAGS=${cl_flags# }"
-            echo "CXXFLAGS=${cl_flags# }"
+            echo "CL_FLAGS=${cl_flags# }"
           } >> "$GITHUB_ENV"
 
       - name: Setup pinned Zig + cargo-zigbuild (Linux glibc 2.28 floor)
