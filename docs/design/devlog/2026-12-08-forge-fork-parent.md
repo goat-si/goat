@@ -42,3 +42,6 @@ The target peer's options handshake test passed. A temporary Vite demo fixture c
 `gh34-fork-parent.png`; the underlying demo emitted ResizeObserver and duplicate-key console
 warnings. The fixture files were removed after capture. Clippy and the complete Rust suites are
 still in progress.
+After rebasing onto `71ff7ddfb2`, the helper test exposed that a GitHub response naming the
+repository as its own parent was accepted by the JS layer. It failed first, and now both the
+reader and helper RPC reject that contradiction; all three helper tests pass again.

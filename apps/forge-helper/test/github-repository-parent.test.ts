@@ -20,6 +20,7 @@ test("distinguishes non-forks from missing or inconsistent fork evidence", async
   for (const body of [
     { full_name: "other/project", fork: false },
     { full_name: "fork/project", fork: true, parent: null },
+    { full_name: "fork/project", fork: true, parent: { full_name: "fork/project", owner: { login: "fork" }, name: "project" } },
     { full_name: "fork/project", fork: true, parent: { full_name: "upstream/project", owner: { login: "other" }, name: "project" } },
     { full_name: "fork/project", fork: true, parent: { full_name: "../project", owner: { login: ".." }, name: "project" } },
   ]) await assert.rejects(readRepositoryParent({ ...key, rest: async () => response(body) }));

@@ -22,7 +22,7 @@ export async function readRepositoryParent(input: { host: string; repository: st
   if (!row || typeof row.full_name !== "string" || row.full_name.toLowerCase() !== input.repository.toLowerCase() || typeof row.fork !== "boolean") throw new ForgeError("transport");
   if (!row.fork) return { repository: input.repository, parent: null };
   const parent = object(row.parent), owner = object(parent?.owner);
-  if (!parent || !part(parent.name) || !part(owner?.login) || typeof parent.full_name !== "string" || parent.full_name.toLowerCase() !== `${owner.login}/${parent.name}`.toLowerCase() || !repositoryParts(parent.full_name)) throw new ForgeError("transport");
+  if (!parent || !part(parent.name) || !part(owner?.login) || typeof parent.full_name !== "string" || parent.full_name.toLowerCase() !== `${owner.login}/${parent.name}`.toLowerCase() || !repositoryParts(parent.full_name) || parent.full_name.toLowerCase() === input.repository.toLowerCase()) throw new ForgeError("transport");
   return { repository: input.repository, parent: parent.full_name };
 }
 
@@ -30,5 +30,5 @@ export function isRepositoryParent(value: unknown, expected: string): value is {
   const row = object(value);
   return !!row && Object.keys(row).length === 2 && typeof row.repository === "string" &&
     row.repository.toLowerCase() === expected.toLowerCase() &&
-    (row.parent === null || (typeof row.parent === "string" && repositoryParts(row.parent) !== null));
+    (row.parent === null || (typeof row.parent === "string" && repositoryParts(row.parent) !== null && row.parent.toLowerCase() !== expected.toLowerCase()));
 }
