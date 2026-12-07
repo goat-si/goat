@@ -207,6 +207,9 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
                 ..
             }
             | ClientFrame::ForgeGithubApp { .. }
+            | ClientFrame::ComputerUsePermissions { .. }
+            | ClientFrame::ListComputerUseApps { .. }
+            | ClientFrame::RevokeComputerUseApp { .. }
     ) || is_provider_flow_frame(frame)
 }
 
@@ -406,6 +409,9 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::UpsertMcpServer { req_id, .. }
                 | ClientFrame::ForgeProviders { req_id, .. }
                 | ClientFrame::ForgeGithubApp { req_id, .. }
+                | ClientFrame::ComputerUsePermissions { req_id, .. }
+                | ClientFrame::ListComputerUseApps { req_id, .. }
+                | ClientFrame::RevokeComputerUseApp { req_id, .. }
                 | ClientFrame::RemoveMcpServer { req_id, .. } => req_id.clone(),
                 _ => return Some(other),
             };

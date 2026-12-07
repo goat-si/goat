@@ -467,7 +467,9 @@ macro_rules! client_frame_thread_lifecycle {
             /// it, macOS first). Answer: `command_result` with `computerUsePermissions`, or `not_available`
             /// (passing) where `host_status.computerUsePermissions` is not true. A read: the host asks the
             /// driver each time, a repeat with the same `clientRequestId` asks again and is never replayed.
-            /// Local UI; closed, with one fixed error that never echoes input.
+            /// Closed, with one fixed error that never echoes input. With `machine` (only when
+            /// `host_status.remoteComputerUse`) it reads that Pen-linked machine's permissions instead;
+            /// granting them still happens at that machine's screen.
             #[serde(deserialize_with = "closed_computer_use_permissions")]
             #[schemars(extend("additionalProperties" = false))]
             ComputerUsePermissions {
@@ -477,6 +479,15 @@ macro_rules! client_frame_thread_lifecycle {
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]
                 client_request_id: String,
+                /// Settings > Computer use for another Pen-linked machine.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Reserved read: identical repeats rerun, never replay. Other commands or arguments under
             /// the key yield idempotency_conflict. Answer: computerUseApps, or not_available.
@@ -490,6 +501,16 @@ macro_rules! client_frame_thread_lifecycle {
                 #[schemars(length(min = 1, max = 256))]
                 client_request_id: String,
                 thread_id: ThreadId,
+                /// The thread's machine when it runs on another Pen-linked machine (Settings > Computer use
+                /// for that machine; `host_status.remoteComputerUse`).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Reserved read for the composer `@` picker: lists running GUI apps (plus visible window
             /// titles only when already permitted without triggering any OS TCC prompt) and installed
@@ -536,6 +557,16 @@ macro_rules! client_frame_thread_lifecycle {
                     )
                 )]
                 app: String,
+                /// The thread's machine when it runs on another Pen-linked machine (Settings > Computer use
+                /// for that machine; `host_status.remoteComputerUse`).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Person-only UI command: immediately halts all active computer-use sessions and leases on
             /// this host (or on `machine`, when forwarded by an owner-trusted full peer) until a person

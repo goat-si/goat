@@ -124,6 +124,7 @@
   "settings.computerUse.readiness.troubleshootingToggle": "Setup & troubleshooting",
   "settings.computerUse.remote.aria": "ローカルの権限とアプリ",
   "settings.computerUse.remote.body": "ヘルパーの診断、OS の権限、スレッドごとの許可済みアプリは、{target} 上で直接管理されます。上のコンピューター操作の有効化とエージェントのカーソルの設定は {target} に適用されます。",
+  "settings.computerUse.remote.grantThere": "{target} が報告している状態です。権限は {target} 本体で許可してください。ヘルパーとシステム設定はそちらで開きます。",
   "settings.computerUse.remote.title": "権限と許可済みアプリ",
   "settings.computerUse.revealFailed": "Finder でヘルパーを表示できませんでした。",
   "settings.computerUse.saveFailed": "コンピューター操作の設定を保存できませんでした。",

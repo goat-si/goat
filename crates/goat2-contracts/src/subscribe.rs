@@ -2028,6 +2028,12 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(as = "Option<bool>", optional)]
         remote_source_control: bool,
+        /// This host also routes machine-targeted `computer_use_permissions` to the named Pen peer
+        /// (Settings > Computer use for another machine: its permissions, helper and readiness).
+        /// Clients send `machine` on it only when this is true. Omitted when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        remote_computer_use: bool,
         /// This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`
         /// without `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to
         /// the named Pen peer. Clients send those frames with `machine` only

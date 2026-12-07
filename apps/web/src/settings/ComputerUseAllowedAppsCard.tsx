@@ -3,7 +3,8 @@
 // scans all non-archived local conversations with bounded concurrency,
 // and revokes per-thread Always-allow grants via `revoke_computer_use_app`.
 import { useEffect, useRef, useState } from "react";
-import type { ComputerUseApp, ThreadCard, ThreadId } from "@goat2/contracts-rs";
+import type { ComputerUseApp, MachineRef, ThreadCard, ThreadId } from "@goat2/contracts-rs";
+import type { CommandBody } from "../host/wire.ts";
 import { readComputerUseApps, revokeComputerUseApp } from "../host/computerUseApps.ts";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { useWebT, webT } from "../i18n/index.ts";
@@ -54,10 +55,14 @@ export function ComputerUseAllowedAppsCard({
   onOpenThread,
   isAllEnvironments = false,
   localLabel,
+  machine = null,
 }: {
   readonly onOpenThread?: (threadId: ThreadId) => void;
   readonly isAllEnvironments?: boolean;
   readonly localLabel?: string;
+  /** Another machine whose threads' always-allowed apps this card lists and revokes (that machine runs both;
+   * host_status remoteComputerUse). Null or absent: this machine's threads. */
+  readonly machine?: MachineRef | null;
 }) {
   const t = useWebT();
   const client = useClient();
@@ -85,10 +90,17 @@ export function ComputerUseAllowedAppsCard({
   }, []);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to external HostClient host_status.computerUseApps capability feed.
-  useEffect(() => client.watchComputerUseAppsCapability(setCapability), [client]);
+  useEffect(() => (machine ? (setCapability(true), undefined) : client.watchComputerUseAppsCapability(setCapability)), [client, machine?.nodeId]);
+  // Every list and revoke goes to the threads' own machine.
+  const send = (body: CommandBody, id?: string) => {
+    const scoped = machine ? ({ ...body, machine } as CommandBody) : body;
+    return id === undefined ? client.command(scoped) : client.command(scoped, id);
+  };
 
   const sortedCards = Object.values(cards)
-    .filter((card) => card.archivedAt === null && card.machine == null)
+    .filter((card) =>
+      card.archivedAt === null && (machine ? card.machine?.nodeId === machine.nodeId : card.machine == null),
+    )
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const targetCards = sortedCards;
   const targetKey = targetCards.map((card) => card.id).sort().join("|");
@@ -127,7 +139,7 @@ export function ComputerUseAllowedAppsCard({
           const target = snapshotTargets[idx];
           if (!target) continue;
           try {
-            const result = await readComputerUseApps(true, target.id, (body) => client.command(body));
+            const result = await readComputerUseApps(true, target.id, (body) => send(body));
             results[idx] =
               result === null || result.apps.length === 0
                 ? { ok: true, entry: null }
@@ -174,9 +186,7 @@ export function ComputerUseAllowedAppsCard({
     setRevokingKey(key);
     setRevokeError(null);
     try {
-      const updated = await revokeComputerUseApp(true, threadId, app, (body, id) =>
-        id === undefined ? client.command(body) : client.command(body, id),
-      );
+      const updated = await revokeComputerUseApp(true, threadId, app, (body, id) => send(body, id));
       if (!mountedRef.current || capabilityRef.current !== true || loadSeqRef.current !== startedSeq) {
         return;
       }

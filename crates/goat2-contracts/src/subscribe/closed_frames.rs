@@ -676,11 +676,12 @@ closed_frame!(closed_subscribe_phones, String, { #[serde(deserialize_with = "cli
 closed_frame!(closed_create_phone_invite, (String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String
 }, |r: Raw| (r.req_id, r.client_request_id));
-closed_frame!(closed_list_computer_use_apps, (String, String, ThreadId), {
+closed_frame!(closed_list_computer_use_apps, (String, String, ThreadId, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
-    thread_id: ThreadId
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+    thread_id: ThreadId,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine));
 closed_frame!(closed_list_desktop_apps, (String, String, Option<ThreadId>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
@@ -691,12 +692,13 @@ closed_frame!(closed_native_app_icon_url, (String, String, crate::desktop_apps::
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     app: crate::desktop_apps::NativeAppIconRef
 }, |r: Raw| (r.req_id, r.client_request_id, r.app));
-closed_frame!(closed_revoke_computer_use_app, (String, String, ThreadId, String), {
+closed_frame!(closed_revoke_computer_use_app, (String, String, ThreadId, String, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     thread_id: ThreadId,
-    #[serde(deserialize_with = "crate::computer_use_permissions::read_app")] app: String
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.app));
+    #[serde(deserialize_with = "crate::computer_use_permissions::read_app")] app: String,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.app, r.machine));
 closed_frame!(closed_stop_computer_use, (String, String, Option<String>, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
@@ -708,9 +710,10 @@ closed_frame!(closed_resume_computer_use, (String, String, Option<crate::Machine
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
 }, |r: Raw| (r.req_id, r.client_request_id, r.machine));
-closed_frame!(closed_computer_use_permissions, (String, String), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String
-}, |r: Raw| (r.req_id, r.client_request_id));
+closed_frame!(closed_computer_use_permissions, (String, String, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.machine));
 closed_frame!(closed_answer_phone_pairing, (String, String, String, bool), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(deserialize_with = "crate::phone::read_phone_id")] pairing_id: String, accept: bool

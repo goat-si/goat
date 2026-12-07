@@ -113,6 +113,7 @@ export type HostCapabilityField =
   | "remoteSkillsMcp"
   | "remoteMcpEdit"
   | "remoteSourceControl"
+  | "remoteComputerUse"
   | "botModelPolicy"
   | "botTools"
   | "botWorkLedger"
@@ -144,6 +145,7 @@ const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   remoteSkillsMcp: null,
   remoteMcpEdit: null,
   remoteSourceControl: null,
+  remoteComputerUse: null,
   botModelPolicy: null,
   botTools: null,
   botWorkLedger: null,
@@ -263,6 +265,8 @@ export class HostCapabilityFeed {
       remoteMcpEdit: value === null ? (errored ? false : null) : value.remoteMcpEdit === true,
       // Settings > Source Control for another machine (its git and forge CLIs, its GitHub App sign-in).
       remoteSourceControl: value === null ? (errored ? false : null) : value.remoteSourceControl === true,
+      // Settings > Computer use for another machine (its permissions and its threads' allowed apps).
+      remoteComputerUse: value === null ? (errored ? false : null) : value.remoteComputerUse === true,
       // S5c-C1b: read without the generated field so this builds before and after it lands.
       botModelPolicy: value === null ? null : hostStatusBotModelPolicy(value),
       // goat2_p7_host_events S1: BotProfile.tools and update_bot.tools (GOAT2_BOT_TOOLS on the host).

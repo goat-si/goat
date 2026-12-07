@@ -917,7 +917,21 @@ machine?: MachineRef, } | { "type": "delete_thread", reqId: string, clientReques
 /**
  * Machine that owns the thread; omitted for this host.
  */
-machine?: MachineRef, } | { "type": "list_delete_receipts", reqId: string, clientRequestId: string, } | { "type": "restore_deleted_thread", reqId: string, clientRequestId: string, receiptId: string, } | { "type": "purge_delete_receipt", reqId: string, clientRequestId: string, receiptId: string, } | { "type": "forget_machine", reqId: string, clientRequestId: string, nodeId: string, } | { "type": "trust_machine", reqId: string, clientRequestId: string, penNodeId: string, deviceId: string, } | { "type": "computer_use_permissions", reqId: string, clientRequestId: string, } | { "type": "list_computer_use_apps", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "list_desktop_apps", reqId: string, clientRequestId: string, threadId?: ThreadId, } | { "type": "revoke_computer_use_app", reqId: string, clientRequestId: string, threadId: ThreadId, app: string, } | { "type": "stop_computer_use", reqId: string, clientRequestId: string, reason?: string,
+machine?: MachineRef, } | { "type": "list_delete_receipts", reqId: string, clientRequestId: string, } | { "type": "restore_deleted_thread", reqId: string, clientRequestId: string, receiptId: string, } | { "type": "purge_delete_receipt", reqId: string, clientRequestId: string, receiptId: string, } | { "type": "forget_machine", reqId: string, clientRequestId: string, nodeId: string, } | { "type": "trust_machine", reqId: string, clientRequestId: string, penNodeId: string, deviceId: string, } | { "type": "computer_use_permissions", reqId: string, clientRequestId: string,
+/**
+ * Settings > Computer use for another Pen-linked machine.
+ */
+machine?: MachineRef, } | { "type": "list_computer_use_apps", reqId: string, clientRequestId: string, threadId: ThreadId,
+/**
+ * The thread's machine when it runs on another Pen-linked machine (Settings > Computer use
+ * for that machine; `host_status.remoteComputerUse`).
+ */
+machine?: MachineRef, } | { "type": "list_desktop_apps", reqId: string, clientRequestId: string, threadId?: ThreadId, } | { "type": "revoke_computer_use_app", reqId: string, clientRequestId: string, threadId: ThreadId, app: string,
+/**
+ * The thread's machine when it runs on another Pen-linked machine (Settings > Computer use
+ * for that machine; `host_status.remoteComputerUse`).
+ */
+machine?: MachineRef, } | { "type": "stop_computer_use", reqId: string, clientRequestId: string, reason?: string,
 /**
  * Target machine when stopping computer use on another linked peer instead of this host.
  */

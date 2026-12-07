@@ -23,6 +23,7 @@ import {
   ComputerUseStatusPill,
 } from "./ComputerUsePlatformReadinessCard.tsx";
 import { ComputerUseRemoteNoticeCard } from "./ComputerUseRemoteNoticeCard.tsx";
+import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import { useScopedHostSettingsFeed } from "./scopedHostSettings.ts";
 import { SettingsScopeSentence } from "./settingsScope.tsx";
 import {
@@ -107,6 +108,7 @@ export function ComputerUseSettingsMain({
     unavailableReason,
     isRemoteScope,
     isAllEnvironments,
+    remoteMachine,
     targetLabel,
     localLabel,
     scopeGeneration,
@@ -127,6 +129,11 @@ export function ComputerUseSettingsMain({
   });
   const isRemoteScopeRef = useRef(isRemoteScope);
   isRemoteScopeRef.current = isRemoteScope;
+  // Another machine: its permissions, helper, readiness and threads' allowed apps are read there when this home
+  // host forwards them (host_status remoteComputerUse). Granting OS permissions still happens at its own screen.
+  const remoteComputerUse = useHostCapability(client, "remoteComputerUse") === true;
+  const remoteTarget = isRemoteScope && !isAllEnvironments && remoteComputerUse ? remoteMachine : null;
+  const remoteBlocked = isRemoteScope && !remoteTarget;
   const scopeGenRef = useRef(scopeGeneration);
   scopeGenRef.current = scopeGeneration;
   const hostSettings: HostSettingsWithCursor | null = liveSettings;
@@ -152,7 +159,7 @@ export function ComputerUseSettingsMain({
 
   // oxlint-disable-next-line goat/react-effect-budget -- Polls host computer-use permissions only while mounted, visible, and focused or watching an active guide.
   useEffect(() => {
-    if (!permissionsCapability || isRemoteScope) {
+    if (remoteBlocked || (!remoteTarget && !permissionsCapability)) {
       triggerCheckRef.current = null;
       permissionsRef.current = null;
       activeGuideRef.current = null;
@@ -162,7 +169,7 @@ export function ComputerUseSettingsMain({
       return;
     }
     const poller = startComputerUsePermissionPolling({
-      sendCommand: (body) => client.command(body),
+      sendCommand: (body) => client.command(remoteTarget ? ({ ...body, machine: remoteTarget } as typeof body) : body),
       hasPermissions: () => permissionsRef.current !== null,
       pollWhileUnfocused: () => isActiveGuideWatching(activeGuideRef),
       onBusyChange: setCheckingNow,
@@ -185,9 +192,10 @@ export function ComputerUseSettingsMain({
       triggerCheckRef.current = null;
       poller.stop();
     };
-  }, [client, permissionsCapability, isRemoteScope]);
+  }, [client, permissionsCapability, remoteBlocked, remoteTarget?.nodeId]);
 
-  const desktopBridge = typeof window !== "undefined" ? window.goat2Desktop : undefined;
+  // The desktop bridge acts on this computer only: another machine's helper is never revealed or opened from here.
+  const desktopBridge = typeof window !== "undefined" && !remoteTarget ? window.goat2Desktop : undefined;
   const localDesktopPlatform = resolveComputerUsePlatform(desktopBridge?.platform, undefined);
   const isLocalMacDesktop = desktopBridge?.platform === "darwin";
   const platform = resolveComputerUsePlatform(desktopBridge?.platform, permissions?.platform);
@@ -199,7 +207,7 @@ export function ComputerUseSettingsMain({
   const effectiveEnabled = pendingEnabled ?? serverEnabled;
 
   const helper = deriveComputerUseHelperStatus(permissions, {
-    capability: permissionsCapability,
+    capability: remoteTarget ? true : permissionsCapability,
     enabled: effectiveEnabled,
     platform,
     permissionsError,
@@ -255,7 +263,7 @@ export function ComputerUseSettingsMain({
         if (result.ok) {
           setLiveSettings((prev) => (prev ? { ...prev, computerUseEnabled: next } : prev));
           setPendingEnabled(null);
-          if (!isRemoteScopeRef.current && permissionsCapabilityRef.current === true) {
+          if ((!isRemoteScopeRef.current && permissionsCapabilityRef.current === true) || remoteTarget) {
             triggerCheckRef.current?.({ showBusy: false, force: true });
           }
         } else {
@@ -492,10 +500,15 @@ export function ComputerUseSettingsMain({
           onSettingsUpdated={setHostSettings}
         />
 
-        {isRemoteScope ? (
+        {remoteBlocked ? (
           <ComputerUseRemoteNoticeCard targetLabel={targetLabel} />
         ) : (
           <>
+        {remoteTarget ? (
+          <p data-cua-remote-grant-note="" style={{ ...text(12, MUTED), margin: 0 }}>
+            {t("settings.computerUse.remote.grantThere", { target: targetLabel })}
+          </p>
+        ) : null}
         {isAllEnvironments ? (
           <section
             aria-label={t("settings.computerUse.allEnvironments.title")}
@@ -754,9 +767,11 @@ export function ComputerUseSettingsMain({
 
         {/* Allowed Apps & Revoke */}
         <ComputerUseAllowedAppsCard
+          key={remoteTarget?.nodeId ?? "local"}
           {...(onOpenThread ? { onOpenThread } : {})}
           isAllEnvironments={isAllEnvironments}
           localLabel={localLabel}
+          machine={remoteTarget}
         />
           </>
         )}

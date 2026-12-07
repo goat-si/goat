@@ -35,6 +35,12 @@ const ALLOWED_SETTINGS_TYPES: &[&str] = &[
     // only the user code and verification URL GitHub shows a person come back.
     "forge_providers",
     "forge_github_app",
+    // Settings > Computer use on the target (MESH_CAP_UI_REMOTE_COMPUTER_USE): a read of its
+    // computer-use permissions, helper and readiness. Granting them stays at its own screen.
+    "computer_use_permissions",
+    // And a thread's always-allowed apps there (list, revoke): thread control on the target.
+    "list_computer_use_apps",
+    "revoke_computer_use_app",
 ];
 
 /// Closed deserializer for `PeerRpcBody::UiSettings`: accepts only the allowlisted settings and
@@ -117,7 +123,10 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
             thread_id: None,
             ..
         }
-        | ClientFrame::ForgeGithubApp { machine, .. } => machine.as_ref(),
+        | ClientFrame::ForgeGithubApp { machine, .. }
+        | ClientFrame::ComputerUsePermissions { machine, .. }
+        | ClientFrame::ListComputerUseApps { machine, .. }
+        | ClientFrame::RevokeComputerUseApp { machine, .. } => machine.as_ref(),
         _ => None,
     }
 }
@@ -151,7 +160,10 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
             thread_id: None,
             ..
         }
-        | ClientFrame::ForgeGithubApp { machine, .. } => {
+        | ClientFrame::ForgeGithubApp { machine, .. }
+        | ClientFrame::ComputerUsePermissions { machine, .. }
+        | ClientFrame::ListComputerUseApps { machine, .. }
+        | ClientFrame::RevokeComputerUseApp { machine, .. } => {
             *machine = None;
             true
         }
@@ -219,6 +231,26 @@ pub fn is_source_control_frame(frame: &ClientFrame) -> bool {
     )
 }
 
+/// True for the Settings > Computer use read that only a peer advertising
+/// [crate::peer::MESH_CAP_UI_REMOTE_COMPUTER_USE] accepts (older peers decode the allowlist closed).
+pub fn is_computer_use_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::ComputerUsePermissions { .. }
+            | ClientFrame::ListComputerUseApps { .. }
+            | ClientFrame::RevokeComputerUseApp { .. }
+    )
+}
+
+/// True for the Settings > Computer use frames that act on one of the target's threads (its
+/// always-allowed apps): the target asks the same trust as starting a thread there.
+pub fn needs_thread_control(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::ListComputerUseApps { .. } | ClientFrame::RevokeComputerUseApp { .. }
+    )
+}
+
 /// True for settings or provider frames that mutate persisted state on the owning host
 /// (transport drop mid-flight must report `unknown_outcome`, and the receiving peer must finish
 /// its dedupe record even if the stream closes).
@@ -236,6 +268,7 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::PatchMcpServer { .. }
             | ClientFrame::RemoveMcpServer { .. }
             | ClientFrame::UpsertMcpServer { .. }
+            | ClientFrame::RevokeComputerUseApp { .. }
     ) || matches!(
         frame,
         ClientFrame::ForgeGithubApp { action, .. }

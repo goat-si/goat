@@ -27990,6 +27990,10 @@
           "description": "This host serves images, files and pages of a thread on another machine\n(`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and\nthis host streams its bytes over the direct peer link. Clients send `machine` on them only\nwhen this is true. Omitted when false.",
           "type": "boolean"
         },
+        "remoteComputerUse": {
+          "description": "This host also routes machine-targeted `computer_use_permissions` to the named Pen peer\n(Settings > Computer use for another machine: its permissions, helper and readiness).\nClients send `machine` on it only when this is true. Omitted when false.",
+          "type": "boolean"
+        },
         "remoteDeleteArchive": {
           "description": "This host forwards `delete_thread` and `archive_thread` naming another machine to that\nmachine (a host before this field refuses the `machine` field). Omitted when false.",
           "type": "boolean"

@@ -1018,6 +1018,17 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             thread_id: None,
             ..
         } => PhoneFramePolicy::LocalUiOnly,
+        // Another machine's computer-use permissions (Settings > Computer use) are desktop-only: a
+        // phone reaches every machine itself (1-hop) and never pivots through a host to another.
+        ClientFrame::ComputerUsePermissions {
+            machine: Some(_), ..
+        }
+        | ClientFrame::ListComputerUseApps {
+            machine: Some(_), ..
+        }
+        | ClientFrame::RevokeComputerUseApp {
+            machine: Some(_), ..
+        } => PhoneFramePolicy::LocalUiOnly,
 
         // orchestration:read (includes remote-thread reads routed to bound peers)
         ClientFrame::SubscribeThread { .. }
