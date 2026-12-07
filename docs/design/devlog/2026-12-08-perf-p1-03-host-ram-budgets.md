@@ -94,12 +94,12 @@ and `send` would report the thread as missing. A safe version needs retry on a c
 site, plus a list of the in-memory actor state that must survive (`settle_after`, `last_run_end`, `fork_holds`,
 `deferred_bot_switch`, `restore_failure`). That is a separate C3 slice.
 
-Local checks at the reviewed head: the 9 `live_residency` tests pass; the `goat2-host-core` lib suite gives
-1262 passed and 12 failed. Eleven are `terminal::tui_tests`, which fail the same way at base `30c5532dcf7`
-(`tui_tests.rs:161`, `Arc::get_mut` on the host). That file is outside this lane. The twelfth,
-`verify_restore_setup_script_handles_distinct_project_root_and_worktree_path_fail_closed`, fails only under the full
-parallel run and passes alone at base and at the head. `pnpm check:ratchets` reports `rust-file-lines-over-1000`
-at 251/250 at base already; this slice adds no file over 1000 lines (new files are under 400).
+Local checks after rebasing onto `origin/goat2` `437dec85581`: `cargo test -p goat2-host-core --lib` 1279 passed,
+0 failed (the 9 `live_residency` tests among them); `cargo test -p goat2-host-ws` 256 passed, 0 failed;
+`cargo clippy -p goat2-host-core --tests --no-deps -- -D warnings` and the lib-only clippy clean; `cargo fmt --all --check`
+clean; `pnpm check:ratchets` passes (`rust-file-lines-over-1000` 249/250; this slice adds no file over 1000 lines, its new
+files are under 400); `scripts/check-discipline.ts` 0 findings; `scripts/check-layers.py` ok. Before the rebase, at
+`30c5532dcf7`, 11 `terminal::tui_tests` failed at base as well (`tui_tests.rs:161`); they pass at the rebased base.
 
 Review: gpt-6.1-terra xhigh, round 1 REQUEST_CHANGES (P1 viewers leaving together, fixed with the sweep; P2 table
 capacity, fixed), round 2 APPROVE at `69164f0a4f8`. GOAT 1 unloads idle Codex threads and clears per-thread runtime
