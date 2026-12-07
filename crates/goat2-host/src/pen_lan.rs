@@ -1,0 +1,193 @@
+//! Connections on this network, the host side of Pen's switch (docs/design/pen-lan-off.md): the GOAT2_PEN_DIRECT a
+//! started Pen gets, the one-time adoption of Pen's advice (rule 5), and keeping Pen's listener where the switch wants
+//! it with op direct.set.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use goat2_host_kit::lan_switch::LanSwitch;
+use goat2_host_kit::settings::SettingsStore;
+use goat2_mesh::pen::{PenChannel, PenNode, Snapshot, set_direct};
+
+/// How long to wait after a direct.set that failed (an older Pen without the op, a busy socket).
+const RETRY_AFTER_ERROR: Duration = Duration::from_secs(30);
+/// Wake at least this often to drop expired leases.
+const IDLE_WAKE: Duration = Duration::from_secs(60);
+
+/// What the Pen service needs to drive the switch.
+#[derive(Clone)]
+pub struct LanParts {
+    pub switch: Arc<LanSwitch>,
+    pub settings: Arc<SettingsStore>,
+}
+
+impl LanParts {
+    /// The variable and value for a Pen this host starts.
+    pub fn spawn_env(&self, channel: PenChannel) -> (String, String) {
+        let value = self
+            .switch
+            .spawn_value(self.settings.get().lan_connections, Instant::now());
+        (channel.direct_env().to_owned(), value.to_owned())
+    }
+
+    /// One snapshot: Pen's listener state, and while the setting is undecided its advice, stored once (rule 5). A Pen
+    /// without the fields (older than v1.12) changes nothing.
+    pub fn observe(&self, snapshot: &Snapshot) {
+        if snapshot.direct.is_some() {
+            self.switch
+                .report(snapshot.direct.clone(), snapshot.direct_error.clone());
+        }
+        if self.settings.get().lan_connections.is_some() {
+            return;
+        }
+        let decided = if self.switch.is_relay_only() {
+            Some(false)
+        } else {
+            snapshot
+                .lan_advice
+                .as_deref()
+                .and_then(|a| self.switch.adopt_advice(a))
+        };
+        if let Some(on) = decided {
+            let stored = self.settings.update(|s| {
+                if s.lan_connections.is_none() {
+                    s.lan_connections = Some(on);
+                }
+            });
+            if let Err(err) = stored {
+                tracing::warn!(%err, "could not store the connections-on-this-network decision");
+            }
+        }
+    }
+}
+
+/// Whether Pen's listener (have: "off", "failed" or its address) differs from want. A failed open is not retried until
+/// something changes, so a taken port does not spin.
+fn needs_set(want: bool, have: &str) -> bool {
+    let open = have != "off" && have != "failed";
+    want != open && !(want && have == "failed")
+}
+
+/// Keeps Pen's listener where the switch wants it for one run of the Pen service; ends when its task is aborted.
+pub async fn reconcile(node: PenNode, lan: LanParts) {
+    let mut settings = lan.settings.watch();
+    let mut changes = lan.switch.subscribe();
+    loop {
+        let setting = settings.borrow_and_update().lan_connections;
+        changes.borrow_and_update();
+        let want = lan.switch.desired(setting, Instant::now());
+        let mut wait = IDLE_WAKE;
+        if let (Some(want), Some(have)) = (want, lan.switch.direct()) {
+            if needs_set(want, &have) {
+                match set_direct(&node, want).await {
+                    Ok(state) => lan.switch.report(Some(state), None),
+                    Err(err) => {
+                        tracing::debug!(%err, want, "direct.set failed; retrying later");
+                        wait = RETRY_AFTER_ERROR;
+                    }
+                }
+            }
+        }
+        if let Some(expiry) = lan.switch.next_expiry() {
+            wait = wait
+                .min(expiry.saturating_duration_since(Instant::now()) + Duration::from_millis(10));
+        }
+        tokio::select! {
+            r = settings.changed() => if r.is_err() { return },
+            r = changes.changed() => if r.is_err() { return },
+            () = tokio::time::sleep(wait) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parts(relay_only: bool) -> (tempfile::TempDir, LanParts) {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Arc::new(SettingsStore::open(dir.path()));
+        (
+            dir,
+            LanParts {
+                switch: Arc::new(LanSwitch::new(relay_only)),
+                settings,
+            },
+        )
+    }
+
+    fn snapshot(direct: Option<&str>, advice: Option<&str>) -> Snapshot {
+        Snapshot {
+            generation: 1,
+            mesh: "m".into(),
+            self_id: "s".into(),
+            members: Vec::new(),
+            revoked: Vec::new(),
+            relays: Vec::new(),
+            direct: direct.map(str::to_owned),
+            direct_error: None,
+            lan_advice: advice.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn pens_advice_is_stored_once_and_never_over_a_persons_choice() {
+        let (_dir, lan) = parts(false);
+        lan.observe(&snapshot(Some(":47021"), None));
+        assert_eq!(
+            lan.settings.get().lan_connections,
+            None,
+            "undecided until Pen advises"
+        );
+        assert_eq!(
+            lan.spawn_env(PenChannel::Release),
+            ("GOAT2_PEN_DIRECT".into(), "lan".into())
+        );
+        lan.observe(&snapshot(Some(":47021"), Some("lan")));
+        assert_eq!(lan.settings.get().lan_connections, Some(true));
+        assert_eq!(
+            lan.switch
+                .status(Some(true), Instant::now())
+                .reason
+                .as_deref(),
+            Some("relayless")
+        );
+        lan.settings
+            .update(|s| s.lan_connections = Some(false))
+            .unwrap();
+        lan.observe(&snapshot(Some("off"), Some("lan")));
+        assert_eq!(
+            lan.settings.get().lan_connections,
+            Some(false),
+            "a later advice never overrides the person"
+        );
+        assert_eq!(
+            lan.spawn_env(PenChannel::Dev),
+            ("GOAT2_DEV_PEN_DIRECT".into(), "off".into())
+        );
+    }
+
+    #[test]
+    fn an_older_pen_changes_nothing_and_windows_decides_off() {
+        let (_dir, lan) = parts(false);
+        lan.observe(&snapshot(None, None));
+        assert_eq!(lan.settings.get().lan_connections, None);
+        assert_eq!(lan.switch.direct(), None);
+        let (_dir, win) = parts(true);
+        win.observe(&snapshot(None, None));
+        assert_eq!(win.settings.get().lan_connections, Some(false));
+    }
+
+    #[test]
+    fn only_a_real_difference_asks_pen_to_change() {
+        assert!(needs_set(true, "off"));
+        assert!(!needs_set(true, "[::]:47021"));
+        assert!(
+            !needs_set(true, "failed"),
+            "a failed open waits for the next change"
+        );
+        assert!(needs_set(false, "[::]:47021"));
+        assert!(!needs_set(false, "off"));
+        assert!(!needs_set(false, "failed"));
+    }
+}

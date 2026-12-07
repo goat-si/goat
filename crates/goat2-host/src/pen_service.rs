@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use goat2_contracts::MachinePath;
 use goat2_mesh::pen::{
-    DeliveryListener, PenNode, Registration, RegistrationEvent,
-    ServiceKey, WatchStale, listen_deliveries, register, watch_snapshots,
+    DeliveryListener, PenNode, Registration, RegistrationEvent, ServiceKey, WatchStale,
+    listen_deliveries, register, watch_snapshots,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -210,6 +210,7 @@ pub fn spawn_managed(
     mesh: MeshParts,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let lan = mesh.lan.clone();
         let _service = AbortOnDrop(spawn(host, data_dir.clone(), options, mesh));
         let node = pen_node(&data_dir);
         let mut supervisor: Option<crate::pen_supervisor::PenSupervisor> = None;
@@ -226,8 +227,11 @@ pub fn spawn_managed(
                     sup.stop().await;
                 }
             } else if supervisor.is_none()
-                && let Some(config) = supervisor_config(&data_dir)
+                && let Some(mut config) = supervisor_config(&data_dir)
             {
+                if let Some(lan) = &lan {
+                    config.extra_env.push(lan.spawn_env(node.channel));
+                }
                 tracing::info!(
                     dir = %node.dir.display(),
                     channel = ?node.channel,
@@ -252,6 +256,8 @@ pub struct MeshParts {
     pub phones: Arc<crate::phones::Phones>,
     /// Optional fleet wake callback (wired to host scheduler touch so `subscribe_fleet` wakes immediately).
     pub on_change: Option<crate::pen_links::ChangeHook>,
+    /// Connections on this network (docs/design/pen-lan-off.md); None leaves Pen's listener alone.
+    pub lan: Option<crate::pen_lan::LanParts>,
     /// Optional embedded Raft control plane. When present and active, this Pen service run also
     /// registers [`RAFT_SERVICE`] (`goat2-raft`) and wires peer discovery and outbound dialing.
     pub control_plane: Option<Arc<crate::control_plane::ControlPlaneHandle>>,
@@ -356,6 +362,15 @@ async fn session(
     }
     let first_members = member_ids(&first);
     access.set_members(first_members.clone());
+    // Connections on this network (docs/design/pen-lan-off.md): Pen's report and advice, and its listener kept where the
+    // switch wants it for this run.
+    if let Some(lan) = &mesh.lan {
+        lan.observe(&first);
+    }
+    let _lan = mesh
+        .lan
+        .clone()
+        .map(|lan| AbortOnDrop(tokio::spawn(crate::pen_lan::reconcile(node.clone(), lan))));
     let phone_gate = PhoneGate::new();
     // axum runs each accepted stream in its own task, so aborting the server does not end them: when this run ends
     // (returned or aborted on shutdown), every stream it admitted closes through its access / gate (review of
@@ -639,6 +654,9 @@ async fn session(
                 }
                 let next_members = member_ids(&snapshot);
                 access.set_members(next_members.clone());
+                if let Some(lan) = &mesh.lan {
+                    lan.observe(&snapshot);
+                }
                 mesh.phones.set_node(node_info(node, &snapshot));
                 if let Some(links) = &pen_links {
                     links.sync(&snapshot.members);
@@ -1270,6 +1288,7 @@ mod tests {
             current: Arc::new(std::sync::Mutex::new(None)),
             phones: phones.clone(),
             on_change: None,
+            lan: None,
             control_plane: None,
             drain_registry: None,
             local_device_id: None,
@@ -1805,6 +1824,7 @@ mod tests {
             current: Arc::new(std::sync::Mutex::new(None)),
             phones,
             on_change: None,
+            lan: None,
             control_plane: Some(cp.clone()),
             drain_registry: None,
             local_device_id: None,
@@ -1881,6 +1901,7 @@ mod tests {
             current: Arc::new(std::sync::Mutex::new(None)),
             phones: Arc::new(crate::phones::Phones::in_memory()),
             on_change: None,
+            lan: None,
             control_plane: None,
             drain_registry: None,
             local_device_id: None,
@@ -2065,6 +2086,7 @@ mod tests {
             current: Arc::new(std::sync::Mutex::new(None)),
             phones: Arc::new(crate::phones::Phones::in_memory()),
             on_change: None,
+            lan: None,
             control_plane: Some(cp.clone()),
             drain_registry: None,
             local_device_id: None,
@@ -2249,6 +2271,7 @@ mod tests {
             }],
             relays: Vec::new(),
             direct: None,
+            direct_error: None,
             lan_advice: None,
         };
 
@@ -2396,6 +2419,7 @@ mod tests {
             current: Arc::new(std::sync::Mutex::new(None)),
             phones: phones.clone(),
             on_change: None,
+            lan: None,
             control_plane: Some(cp.clone()),
             drain_registry: None,
             local_device_id: None,
@@ -2561,6 +2585,7 @@ mod tests {
                 current: Arc::new(std::sync::Mutex::new(None)),
                 phones: phones.clone(),
                 on_change: None,
+                lan: None,
                 control_plane: None,
                 drain_registry: None,
                 local_device_id: None,
@@ -2712,6 +2737,7 @@ mod tests {
             current: Arc::new(std::sync::Mutex::new(None)),
             phones: Arc::new(crate::phones::Phones::in_memory()),
             on_change: None,
+            lan: None,
             control_plane: None,
             drain_registry: None,
             local_device_id: None,

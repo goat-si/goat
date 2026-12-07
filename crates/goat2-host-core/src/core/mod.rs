@@ -1122,6 +1122,8 @@ pub struct Inner {
     pub project_scripts: Arc<crate::projects::ProjectScripts>,
     /// <dataDir>/settings.json (subscribe_settings / update_settings).
     pub settings: Arc<crate::settings::SettingsStore>,
+    /// Connections on this network (docs/design/pen-lan-off.md): the Pen service applies it, host_status shows it.
+    pub lan: Arc<goat2_host_kit::lan_switch::LanSwitch>,
     /// Live host-wide computer-use emergency stop control state broadcast to UI connections.
     pub computer_use_state: tokio::sync::watch::Sender<goat2_contracts::ComputerUseControlState>,
     /// <dataDir>/settings/{client,keybindings}.json (appearance theme, machine color, keybindings).
@@ -1941,6 +1943,7 @@ impl Host {
                 project_clones,
                 project_scripts,
                 settings,
+                lan: Default::default(),
                 computer_use_state,
                 appearance,
                 skills,

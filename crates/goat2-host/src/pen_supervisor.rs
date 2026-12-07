@@ -167,6 +167,8 @@ pub struct SupervisorConfig {
     pub channel: PenChannel,
     /// Additional arguments appended to the spawned command.
     pub extra_args: Vec<String>,
+    /// Environment set on the spawned command (the direct listener's GOAT2_PEN_DIRECT, docs/design/pen-lan-off.md).
+    pub extra_env: Vec<(String, String)>,
     /// Initial restart delay after a crash or spawn failure.
     pub initial_backoff: Duration,
     /// Maximum restart delay after repeated rapid crashes.
@@ -200,6 +202,7 @@ impl SupervisorConfig {
             pen_home,
             channel,
             extra_args: Vec::new(),
+            extra_env: Vec::new(),
             initial_backoff: Duration::from_secs(1),
             max_backoff: Duration::from_secs(30),
             stable_run_threshold: Duration::from_secs(60),
@@ -366,6 +369,12 @@ impl ProcessSpawner for RealProcessSpawner {
             cmd.args(["up", "--foreground", "--service", "--zero-relay-anonymous"]);
         }
         cmd.args(&config.extra_args)
+            .envs(
+                config
+                    .extra_env
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str())),
+            )
             .env(config.channel.home_env(), &config.pen_home)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

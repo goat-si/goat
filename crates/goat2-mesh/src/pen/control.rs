@@ -710,7 +710,11 @@ pub async fn set_direct(node: &PenNode, lan: bool) -> Result<String, ControlErro
     set_direct_on(stream, lan, deadline).await
 }
 
-pub(crate) async fn set_direct_on<S>(stream: S, lan: bool, deadline: Instant) -> Result<String, ControlError>
+pub(crate) async fn set_direct_on<S>(
+    stream: S,
+    lan: bool,
+    deadline: Instant,
+) -> Result<String, ControlError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
@@ -727,7 +731,9 @@ where
             .get("direct")
             .and_then(|d| d.as_str())
             .map(str::to_owned)
-            .ok_or(ControlError::Unexpected("a direct.set answer without direct")),
+            .ok_or(ControlError::Unexpected(
+                "a direct.set answer without direct",
+            )),
         Ok(Ok(None)) => Err(ControlError::Unexpected("closed before answering")),
         Ok(Err(e)) => Err(e),
         Err(_) => Err(ControlError::Timeout),

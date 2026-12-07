@@ -11493,6 +11493,11 @@ impl WsHost for Host {
         true
     }
 
+    fn lan_connections_status(&self) -> Option<goat2_contracts::LanConnectionsStatus> {
+        let setting = self.inner.settings.get().lan_connections;
+        Some(self.inner.lan.status(setting, std::time::Instant::now()))
+    }
+
     fn current_providers(&self) -> crate::providers::ProviderList {
         self.inner.providers.current()
     }

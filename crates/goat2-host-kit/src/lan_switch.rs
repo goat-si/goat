@@ -107,6 +107,11 @@ impl LanSwitch {
         }
     }
 
+    /// Pen's last reported listener state ("off", "failed" or its address), None before a v1.12 Pen reports.
+    pub fn direct(&self) -> Option<String> {
+        self.inner.lock().unwrap().direct.clone()
+    }
+
     /// Why migration kept connections on (REASON_RELAYLESS), shown until the person changes the setting.
     pub fn set_reason(&self, reason: Option<&str>) {
         let mut inner = self.inner.lock().unwrap();
