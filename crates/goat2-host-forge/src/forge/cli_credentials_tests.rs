@@ -2,6 +2,81 @@
 
 use super::*;
 
+#[cfg(unix)]
+#[tokio::test]
+async fn gitlab_env_token_is_host_bound_and_verified_in_an_empty_config() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let stored = dir.path().join("stored");
+    std::fs::create_dir(&stored).unwrap();
+    std::fs::write(stored.join("stored-login"), "mallory").unwrap();
+    let glab = dir.path().join("glab");
+    std::fs::write(
+        &glab,
+        r#"#!/bin/sh
+PATH=/usr/bin:/bin; export PATH
+[ "$1 $2 $3 $4" = "api user --hostname gitlab.example" ] || exit 1
+[ -d "$GLAB_CONFIG_DIR" ] && [ ! -e "$GLAB_CONFIG_DIR/stored-login" ] || exit 1
+[ "$GITLAB_HOST" = gitlab.example ] && [ "$GITLAB_TOKEN" = tok-test ] || exit 1
+printf '{"username":"alice"}'
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&glab, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let creds = CliCredentials::new(CliCredentialConfig {
+        env: Some(HashMap::from([
+            ("PATH".into(), dir.path().as_os_str().to_owned()),
+            ("GITLAB_HOST".into(), "GitLab.Example".into()),
+            ("GITLAB_TOKEN".into(), "tok-test".into()),
+            ("HOME".into(), stored.as_os_str().to_owned()),
+            ("GLAB_CONFIG_DIR".into(), stored.as_os_str().to_owned()),
+        ])),
+        search_dirs: Some(vec![]),
+        ..Default::default()
+    });
+    assert!(creds.gitlab_environment_token("other.example").is_none());
+    assert!(creds.gitlab_environment_token("gitlab.example").is_some());
+    let snapshot = creds.resolve_gitlab_env("gitlab.example").await.unwrap();
+    assert_eq!(snapshot.identity().origin(), "https://gitlab.example");
+    assert_eq!(account(&snapshot), "alice");
+    assert!(!format!("{snapshot:?}").contains("tok-test"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn gitlab_env_missing_binary_rejected_token_and_invalid_host_fail_closed() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let config = CliCredentialConfig {
+        env: Some(HashMap::from([
+            ("PATH".into(), dir.path().as_os_str().to_owned()),
+            ("GITLAB_TOKEN".into(), "tok-rejected".into()),
+        ])),
+        search_dirs: Some(vec![]),
+        ..Default::default()
+    };
+    let creds = CliCredentials::new(config);
+    assert!(matches!(
+        creds.resolve_gitlab_env("gitlab.com").await,
+        Err(CliCredentialProblem::GhMissing { .. })
+    ));
+    let glab = dir.path().join("glab");
+    std::fs::write(
+        &glab,
+        "#!/bin/sh\nPATH=/usr/bin:/bin; export PATH\necho 'HTTP 401' >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&glab, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(
+        creds.resolve_gitlab_env("gitlab.com").await,
+        Err(CliCredentialProblem::Rejected { .. })
+    ));
+    assert!(matches!(
+        creds.resolve_gitlab_env("bad/host").await,
+        Err(CliCredentialProblem::InvalidHost)
+    ));
+}
+
 const FAKE_GH: &str = r#"#!/bin/sh
 # The fake finds its own tools; the PATH it was given may hold none (and never a real gh).
 PATH=/usr/bin:/bin:$PATH; export PATH

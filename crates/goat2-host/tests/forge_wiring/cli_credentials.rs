@@ -159,3 +159,50 @@ async fn without_the_cli_login_an_empty_store_keeps_the_old_answer() {
     host.shutdown().await;
     server.abort();
 }
+
+#[tokio::test]
+async fn gitlab_environment_token_enables_pull_request_reads() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_repo_dir, _bare, work) = init_repo_with_origin();
+    run_git(
+        &work,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@gitlab.com:owner/repo.git",
+        ],
+    );
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let glab = home.path().join("glab");
+    std::fs::write(&glab, "#!/bin/sh\nPATH=/usr/bin:/bin; export PATH\n[ \"$1 $2 $3 $4\" = 'api user --hostname gitlab.com' ] || exit 1\n[ \"$GITLAB_TOKEN\" = tok-test ] || exit 1\n[ -d \"$GLAB_CONFIG_DIR\" ] || exit 1\nprintf '{\"username\":\"alice\"}'\n").unwrap();
+    std::fs::set_permissions(&glab, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cli = CliCredentialConfig {
+        env: Some(std::collections::HashMap::from([
+            ("PATH".into(), home.path().as_os_str().to_owned()),
+            ("GITLAB_TOKEN".into(), "tok-test".into()),
+        ])),
+        search_dirs: Some(vec![]),
+        ..Default::default()
+    };
+    let backend = Arc::new(MockScopedBackend {
+        calls: AtomicUsize::new(0),
+        detail: Mutex::new(sample_detail(PullRequestChecksState::Passing, "success")),
+        expected_token: "tok-test".into(),
+    });
+    let (host, mut ws, server) = start_ws_host_with_config(
+        data.path(),
+        Some(cli_host_config(backend.clone(), Some(cli))),
+    )
+    .await;
+    let _thread = start_thread(&host, &work).await;
+    let mut request = get_frame("gitlab-env", &work.to_string_lossy());
+    request["pullRequest"]["host"] = json!("gitlab.com");
+    send_json(&mut ws, request).await;
+    let reply = recv_until(&mut ws, |v| v["reqId"] == "gitlab-env").await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(backend.calls.load(Ordering::SeqCst) > 0);
+    host.shutdown().await;
+    server.abort();
+}
