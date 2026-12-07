@@ -4630,3 +4630,12 @@ Forge lanes port working code from T3 Code (https://github.com/pingdotgg/t3code,
 | --- | --- | --- |
 | `LICENSES/Orca-MIT.txt` | Orca `LICENSE` @ `1ff2ea4ccf43` | Verbatim. |
 | `crates/goat2-host-forge/src/forge/host.rs` | Orca `src/main/source-control/hosted-review-creation-provider.ts:42-70` @ `1ff2ea4ccf43` | Adapted host-scoped GitLab login selection (gitlab.com or the configured host only); the forge helper verifies the glab binary, token and account. |
+
+## Forge L1 `pull_request.action` (`goat2_forge_pr_action_mcp`, 2026-12-07)
+
+T3 Code and Orca have no agent-facing pull request write tool (Orca's bot guide uses `gh pr merge`), so nothing is copied from them here.
+
+| GOAT 2 path | GOAT 1 source @ `916b5ccc1b2` | Treatment |
+| --- | --- | --- |
+| `crates/goat2-contracts/src/forge_pr_action_mcp.rs`, `crates/goat2-host-ports/src/mcp/pr_action.rs` | `packages/contracts/src/agentSurface/entries/pull_request_writes.ts:79-154` | GOAT 1's `pull_request.action`, `.merge`, `.close`, `.review_submit`, `.labels` and `.reviewers` adapted into one keyed path; the merge head pin and a named target are required, and reviews carry the reviewed head. |
+| `crates/goat2-host-mcp-catalog/src/catalog/pull_request.json` (`pull_request.action`) | `packages/contracts/src/agentSurface/entries/pull_request_writes.ts:3-12,79-93,130-146` | Guide adapted: accepted is not merged, per-action reconciliation, never resend after an unknown outcome. |

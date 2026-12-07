@@ -431,7 +431,7 @@ pub fn pull_requests(listed: impl Fn(&str) -> bool) -> Option<String> {
         ));
     }
     if listed("pull_request.action") {
-        parts.push("Change PR state (merge, review, re-run failed checks, ready/draft, close, labels, reviewers) with `pull_request.action`, never the `gh` CLI; pass the head SHA you read, and reconcile an unknown outcome before acting again.".to_owned());
+        parts.push("Change PR state (merge, review, re-run failed checks, ready/draft, close, labels, reviewers) with `pull_request.action` rather than a forge CLI: pass the head SHA you read, and reconcile an unknown outcome before acting again.".to_owned());
     }
     if parts.is_empty() {
         return None;
