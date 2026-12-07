@@ -98,6 +98,9 @@ test("repository list accepts only provider-applied requested filter markers", a
   fields = ["labels", "labels"];
   h.request(4, "pr.list", input);
   assert.equal(((await h.waitFor(4)).error as { code: string }).code, "transport");
+  fields = ["labels"];
+  h.request(5, "pr.list", { ...input, credential: { ...credential, provider: "forgejo" } });
+  assert.equal(((await h.waitFor(5)).error as { code: string }).code, "transport");
   await h.server.close();
 });
 
