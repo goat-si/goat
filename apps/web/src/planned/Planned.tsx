@@ -36,7 +36,7 @@ export function Planned({ id, style }: { id: PlannedId; style?: React.CSSPropert
   const tooltip = t("planned.tooltip", { what: t(plannedKeys[id]) });
   return (
     <span title={tooltip} data-planned-tag={id} aria-label={t("planned.aria", { what: tooltip })}
-      style={{ display: "inline-flex", alignItems: "center", height: 16, paddingInline: 5, borderRadius: 4, background: "var(--goat2-surface-muted, #F3F3F3)", color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 10.5, lineHeight: "16px", fontWeight: 500, letterSpacing: 0.1, whiteSpace: "nowrap", cursor: "default", ...style }}>
+      style={{ display: "inline-flex", alignItems: "center", height: 16, paddingInline: 5, borderRadius: 4, background: "var(--goat2-surface-muted)", color: "var(--fg-muted)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px", fontWeight: 500, letterSpacing: 0.1, whiteSpace: "nowrap", cursor: "default", ...style }}>
       {PLANNED[id].state === "undecided" ? t("planned.undecided") : t("settings.account.plannedBadge")}
     </span>
   );
