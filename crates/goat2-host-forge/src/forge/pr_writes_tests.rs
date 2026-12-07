@@ -737,6 +737,8 @@ impl ScopedForgeBackend for HeldMerge {
                     head_sha: Some("abcdef123".into()),
                     reviewers: None,
                     checks: None,
+                    merge_state_status: None,
+                    behind_by: None,
                     merge_capabilities: Some(crate::forge::protocol::MergeCapabilities {
                         merge: false,
                         squash: true,
@@ -849,6 +851,8 @@ impl ScopedForgeBackend for AllWrites {
                     head_sha: Some("abcdef123".into()),
                     reviewers: None,
                     checks: None,
+                    merge_state_status: None,
+                    behind_by: None,
                     merge_capabilities: Some(crate::forge::protocol::MergeCapabilities {
                         merge: true,
                         squash: true,

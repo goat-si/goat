@@ -13,8 +13,8 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import { SourceControlHost } from "../../v1/packages/source-control-core/src/server/SourceControlHost.ts";
 import * as SourceControlRateLimit from "../../v1/packages/source-control-core/src/server/SourceControlRateLimit.ts";
 import { coreResponse } from "../../v1/packages/source-control-github/src/server/gitHubPullRequestTestFixtures.ts";
-import { PullRequestActivity as ActivityQuery } from "../../v1/packages/source-control-github/src/server/pullRequestReads.graphql.ts";
-import { toPullRequestActivityPage } from "../../v1/packages/source-control-github/src/server/gitHubPullRequestJson.ts";
+import { PullRequestActivity as ActivityQuery, PullRequestCore } from "../../v1/packages/source-control-github/src/server/pullRequestReads.graphql.ts";
+import { toPullRequestActivityPage, toPullRequestCore } from "../../v1/packages/source-control-github/src/server/gitHubPullRequestJson.ts";
 import { completeReviewThreadTails, makeGitHubAdapter, parseCheckRunPage } from "../../src/drivers/github.ts";
 import { createServer } from "../../src/server.ts";
 import { HostRequestContext, makeHost } from "../../src/host/index.ts";
@@ -433,6 +433,61 @@ test("real driver normalizes summary and detail, including nullable author and h
     assert.deepEqual(h.requests.map((r) => r.authorization), ["Bearer synthetic-one", "Bearer synthetic-one", "Bearer synthetic-one"]);
     assert.deepEqual(h.processes, [["gh", "config", "get", "http_unix_socket"]]);
   } finally { await h.runtime.dispose(); }
+});
+
+test("GitHub detail preserves merge state and the base comparison count", async () => {
+  for (const status of ["BEHIND", "BLOCKED", "UNSTABLE", "DIRTY", "HAS_HOOKS", "CLEAN", "UNKNOWN", "DRAFT"]) {
+    const h = harness((request) => response(request, "PR", { state: "OPEN", mergeStateStatus: status, baseRef: { compare: { behindBy: 2 } } }));
+    try {
+      const detail = await (await makeGitHubAdapter(h.runtime)).getPullRequestDetail(key, credential("fixture"), signal());
+      assert.equal(detail.mergeStateStatus, status);
+      assert.equal(detail.behindBy, 2);
+      assert.ok(h.requests.some((request) => request.query.includes("mergeStateStatus") && request.query.includes("behindBy")));
+    } finally { await h.runtime.dispose(); }
+  }
+  for (const [state, baseRef, expected] of [["OPEN", { compare: { behindBy: 0 } }, 0], ["OPEN", null, undefined], ["CLOSED", { compare: { behindBy: 2 } }, undefined]] as const) {
+    const h = harness((request) => response(request, "PR", { state, baseRef }));
+    try {
+      const detail = await (await makeGitHubAdapter(h.runtime)).getPullRequestDetail(key, credential("fixture"), signal());
+      assert.equal(detail.mergeStateStatus, "BLOCKED");
+      assert.equal(detail.behindBy, expected);
+    } finally { await h.runtime.dispose(); }
+  }
+});
+
+test("future GitHub merge states survive GraphQL decoding and the detail response", async () => {
+  let status: unknown = "FUTURE_MERGE_STATE";
+  const decoded = Schema.decodeUnknownSync(PullRequestCore.result)(coreResponse({ state: "OPEN", mergeStateStatus: status }).data);
+  assert.equal(toPullRequestCore(decoded)?.viewerAccess.canMergeNow, false);
+  const h = harness((request) => response(request, "PR", { state: "OPEN", mergeStateStatus: status }));
+  let server: ReturnType<typeof createServer> | undefined;
+  try {
+    const adapter = await makeGitHubAdapter(h.runtime);
+    const waiters = new Map<number, (frame: any) => void>();
+    server = createServer({
+      makeDriver: () => ({
+        getPullRequest: (input, abort, context) => adapter.getPullRequest(input, context.credential!, abort),
+        getPullRequestDetail: (input, abort, context) => adapter.getPullRequestDetail(input, context.credential!, abort),
+      }),
+      write: (line, done) => { const frame = JSON.parse(line); waiters.get(frame.id)?.(frame); done(); },
+      diagnostic: () => {}, exit: () => {},
+    });
+    const send = (id: number, method: string, params: unknown) => new Promise<any>((resolve) => {
+      waiters.set(id, resolve); server!.handleLine(JSON.stringify({ id, method, params }));
+    });
+    await send(1, "initialize", { protocol: 1, driver: "real" });
+    const frame = await send(2, "pr.detail", { ...key, credential: credential("fixture") });
+    assert.equal(frame.result?.mergeStateStatus, "FUTURE_MERGE_STATE");
+    assert.equal(frame.result?.behindBy, 2);
+    for (const [id, invalidStatus] of [[3, null], [4, 42]] as const) {
+      status = invalidStatus;
+      const invalid = await send(id, "pr.detail", { ...key, credential: credential("fixture") });
+      assert.deepEqual(invalid.error, { code: "transport", message: "Forge request failed" });
+    }
+  } finally {
+    await server?.close();
+    await h.runtime.dispose();
+  }
 });
 
 test("checkout info reads the fork through the admitted provider credential", async () => {

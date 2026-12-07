@@ -102,6 +102,30 @@ function supportsAtVersion(port: ForgePort, version: number, method: PrActionMet
   return Number.isFinite(version) && port.supportsPrMethod?.(method) === true;
 }
 
+const MERGE_STATE_LABELS: Readonly<Record<string, WebTranslationKey>> = {
+  CLEAN: "pullRequest.mergeState.clean",
+  BEHIND: "pullRequest.mergeState.behind",
+  DIRTY: "pullRequest.mergeState.dirty",
+  BLOCKED: "pullRequest.mergeState.blocked",
+  UNSTABLE: "pullRequest.mergeState.unstable",
+  DRAFT: "pullRequest.mergeState.draft",
+  HAS_HOOKS: "pullRequest.mergeState.hasHooks",
+};
+
+function PullRequestMergeState({ detail }: { readonly detail: PullRequestDetail }) {
+  const t = useWebT();
+  const { mergeStateStatus, behindBy } = detail;
+  const count = typeof behindBy === "number" && Number.isSafeInteger(behindBy) && behindBy > 0 ? behindBy : undefined;
+  const status = typeof mergeStateStatus === "string" ? mergeStateStatus.toUpperCase() : undefined;
+  // A known behind count already says what BEHIND says, so the panel shows only the count.
+  const label = status !== undefined && Object.hasOwn(MERGE_STATE_LABELS, status) && !(status === "BEHIND" && count !== undefined) ? MERGE_STATE_LABELS[status] : undefined;
+  if (!label && count === undefined) return null;
+  return <div data-pr-merge-state="" className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+    {label ? <span>{t(label, { base: detail.summary.baseBranch })}</span> : null}
+    {count !== undefined ? <span>{t(count === 1 ? "pullRequest.mergeState.behindOne" : "pullRequest.mergeState.behindOther", { count, base: detail.summary.baseBranch })}</span> : null}
+  </div>;
+}
+
 export function V1PullRequestDetailSurface({
   surfaceId,
   threadId,
@@ -553,6 +577,7 @@ export function V1PullRequestDetailSurface({
               </div>
 
               <section data-pr-detail-checks-section="" className="space-y-2 rounded-lg border border-border/60 p-3">
+                <PullRequestMergeState detail={activeDetail} />
                 <div className="flex items-center justify-between gap-2">
                   <h4 className="font-medium text-xs">
                     {checksPresentation?.label ?? webT("threadPr.checks.heading")}

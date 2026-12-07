@@ -13028,6 +13028,7 @@ export const pull_request_commit__example = {
 } satisfies PullRequestCommit;
 
 export const pull_request_detail__full = {
+  "behindBy": 3,
   "body": "body",
   "checks": [
     {
@@ -13046,6 +13047,7 @@ export const pull_request_detail__full = {
     "rebase": true,
     "squash": false
   },
+  "mergeStateStatus": "BLOCKED",
   "reviewers": [
     {
       "avatarUrl": null,

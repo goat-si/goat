@@ -146,6 +146,8 @@ impl ForgeBackend for FakeBackend {
             head_sha: None,
             reviewers: None,
             checks: None,
+            merge_state_status: None,
+            behind_by: None,
             merge_capabilities: None,
         })
     }
@@ -1445,6 +1447,8 @@ impl ScopedForgeBackend for DetailBackend {
                 head_sha: None,
                 reviewers: None,
                 checks: None,
+                merge_state_status: None,
+                behind_by: None,
                 merge_capabilities: None,
             }))
         }
@@ -1847,6 +1851,8 @@ impl ForgeBackend for MultiPrBackend {
             head_sha: Some(format!("sha-{}", request.number)),
             reviewers: None,
             checks: None,
+            merge_state_status: None,
+            behind_by: None,
             merge_capabilities: None,
         })
     }
@@ -2643,6 +2649,8 @@ async fn thread_pull_request_fetches_linked_prs_with_bounded_concurrency_and_sta
                 head_sha: Some(format!("sha-{num}")),
                 reviewers: None,
                 checks: None,
+                merge_state_status: None,
+                behind_by: None,
                 merge_capabilities: None,
             })
         }

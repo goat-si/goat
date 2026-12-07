@@ -5739,6 +5739,8 @@ mod tests {
                     head_sha: Some("abc".into()),
                     reviewers: None,
                     checks: Some(vec![]),
+                    merge_state_status: None,
+                    behind_by: None,
                     merge_capabilities: None,
                 })),
                 activity: Arc::new(Mutex::new(crate::forge::protocol::PullRequestActivity {
@@ -6133,6 +6135,8 @@ mod tests {
                 head_sha: Some("abc".into()),
                 reviewers: None,
                 checks: Some(vec![]),
+                merge_state_status: None,
+                behind_by: None,
                 merge_capabilities: None,
             })),
             activity: Arc::new(Mutex::new(crate::forge::protocol::PullRequestActivity {
@@ -6280,6 +6284,8 @@ mod tests {
                     required: Some(true),
                     placeholder: None,
                 }]),
+                merge_state_status: None,
+                behind_by: None,
                 merge_capabilities: None,
             })),
             activity: Arc::new(Mutex::new(PullRequestActivity {
