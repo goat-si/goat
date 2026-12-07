@@ -1105,6 +1105,8 @@ pub struct Inner {
     pub forge: Arc<crate::forge::host::ForgeHost>,
     pub(crate) pr_watch_lock: tokio::sync::Mutex<()>,
     pub(crate) pr_watch_cache: Mutex<HashMap<ThreadId, Vec<pr_watch::WatchCardState>>>,
+    /// Threads whose pending pull request watch updates are being sent (one send at a time).
+    pub(crate) pr_watch_flushing: Mutex<std::collections::HashSet<ThreadId>>,
     /// Files a thread keeps for its frames and the URLs that serve them (P3-R).
     pub assets: Arc<crate::assets::AssetService>,
     /// Attachment uploads (C5-36): upload records, the PUT and send_input's resolution.
@@ -1992,6 +1994,7 @@ impl Host {
                 forge,
                 pr_watch_lock: tokio::sync::Mutex::new(()),
                 pr_watch_cache: Mutex::new(pr_watch_cache),
+                pr_watch_flushing: Mutex::new(std::collections::HashSet::new()),
                 assets,
                 uploads,
                 reply_inbox: Mutex::new(crate::api::ReplyInbox::new(

@@ -511,6 +511,19 @@ impl Actor {
                     };
                     let result = match prior {
                         Ok(Some(ack)) => Ok(ack),
+                        // While a turn runs a watch update never becomes a queued row: it waits
+                        // with the watch, which sends the thread's updates together when this
+                        // actor is idle again. A person's Stop with hold keeps them queued as
+                        // before (they see them when they resume).
+                        Ok(None)
+                            if automatic && !self.held && !matches!(self.phase, Phase::Idle) =>
+                        {
+                            self.watch_updates_held = true;
+                            Err(Refusal::new(
+                                Reason::NotAvailable,
+                                crate::core::pr_watch::HELD,
+                            ))
+                        }
                         Ok(None) => self.accept_with(input, Vec::new(), automatic).await,
                         Err(error) => Err(error),
                     };

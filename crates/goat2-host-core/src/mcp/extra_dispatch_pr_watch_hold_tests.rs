@@ -1,0 +1,392 @@
+//! Pull request watch updates and a running turn (owner bug 2026-12-07): while a turn runs, watch
+//! updates never become queued follow-up rows. They wait in `pr-watches.json`, a newer state of a
+//! PR replaces its older pending update, and the thread gets them together as one input when the
+//! turn ends. Delivery stays exactly once across a restart, and unwatching drops a held update.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
+
+use goat2_contracts::{InputSource, LogEvent, PullRequestState, RuntimeMode, ThreadId};
+use serde_json::{Value, json};
+
+use super::test_support::*;
+use super::*;
+use crate::core::HostOptions;
+use crate::engine::fake::{FakeEngine, FakeScript};
+use crate::forge::protocol::{
+    PullRequestActivity, PullRequestCheck, PullRequestDetail, PullRequestRemark,
+};
+use crate::stall::StallRecorder;
+use crate::store::LaneAStore;
+
+fn url(number: u32) -> String {
+    format!("https://github.com/acme/repo/pull/{number}")
+}
+
+#[derive(Clone, Default)]
+struct Prs(Arc<StdMutex<HashMap<u32, (PullRequestDetail, PullRequestActivity)>>>);
+
+impl Prs {
+    fn add(&self, number: u32) {
+        let detail = PullRequestDetail {
+            merge_queue_removal: None,
+            closing_issues: None,
+            summary: fallback_pr_summary(&parse_pr_url(&url(number)).unwrap()),
+            body: None,
+            head_sha: Some("abc".into()),
+            reviewers: None,
+            checks: Some(vec![check("pending")]),
+            merge_state_status: None,
+            behind_by: None,
+            merge_capabilities: None,
+        };
+        let activity = PullRequestActivity {
+            comments: vec![],
+            comments_truncated: false,
+            review_threads_truncated: false,
+            viewer: "agent".into(),
+            check_runs: vec![],
+        };
+        self.0.lock().unwrap().insert(number, (detail, activity));
+    }
+    fn edit(&self, number: u32, f: impl FnOnce(&mut PullRequestDetail, &mut PullRequestActivity)) {
+        let mut prs = self.0.lock().unwrap();
+        let (detail, activity) = prs.get_mut(&number).unwrap();
+        f(detail, activity);
+    }
+    fn get(&self, pr: &crate::forge::PullRequestRef) -> (PullRequestDetail, PullRequestActivity) {
+        self.0.lock().unwrap()[&pr.number.get()].clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::forge::ForgeBackend for Prs {
+    async fn read_pull_request(
+        &self,
+        pr: &crate::forge::PullRequestRef,
+    ) -> Result<PullRequestSummary, crate::forge::ForgeBackendError> {
+        Ok(self.get(pr).0.summary)
+    }
+    async fn read_detail(
+        &self,
+        pr: &crate::forge::PullRequestRef,
+    ) -> Result<PullRequestDetail, crate::forge::ForgeBackendError> {
+        Ok(self.get(pr).0)
+    }
+    async fn read_activity(
+        &self,
+        pr: &crate::forge::PullRequestRef,
+    ) -> Result<PullRequestActivity, crate::forge::ForgeBackendError> {
+        Ok(self.get(pr).1)
+    }
+}
+
+fn check(status: &str) -> PullRequestCheck {
+    PullRequestCheck {
+        name: "build".into(),
+        status: status.into(),
+        description: None,
+        url: None,
+        required: Some(true),
+        placeholder: None,
+    }
+}
+
+fn comment(id: &str, body: &str) -> PullRequestRemark {
+    PullRequestRemark {
+        id: id.into(),
+        kind: "issue-comment".into(),
+        author: Some(goat2_contracts::PullRequestActor {
+            login: "reviewer".into(),
+            name: None,
+            avatar_url: None,
+            is_bot: None,
+        }),
+        body: body.into(),
+        created_at: "2099-01-01T00:00:00Z".into(),
+        edited_at: None,
+        url: None,
+        path: None,
+        review_state: None,
+    }
+}
+
+fn forge(prs: &Prs) -> crate::forge::host::ForgeHostConfig {
+    crate::forge::host::ForgeHostConfig {
+        service: Some(crate::forge::ForgeService::new(Arc::new(prs.clone()))),
+        ..Default::default()
+    }
+}
+
+async fn watch(host: &Host, caller: &Caller, number: u32) {
+    let result = handle_host(
+        host,
+        caller,
+        "pull_request.watch",
+        json!({"url": url(number)}),
+    )
+    .await
+    .unwrap();
+    assert!(result.is_ok(), "{result:?}");
+}
+
+/// Every input a PR watch wake put in the thread's log: (client request id, text).
+fn watch_inputs(host: &Host, tid: &ThreadId) -> Vec<(String, String)> {
+    host.store()
+        .read_after(tid, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|line| match line.event {
+            LogEvent::InputAccepted(input) if input.client_request_id.starts_with("pr-watch:") => {
+                Some((input.client_request_id, input.text))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Queued inputs a host wake left waiting (the queue rows the owner saw).
+fn queued_system_rows(host: &Host, tid: &ThreadId) -> usize {
+    host.store().fold(tid).map_or(0, |fold| {
+        fold.queued_inputs
+            .iter()
+            .filter(|q| matches!(q.source, InputSource::System))
+            .count()
+    })
+}
+
+async fn wait_for_watch_inputs(host: &Host, tid: &ThreadId, count: usize) {
+    let start = Instant::now();
+    while watch_inputs(host, tid).len() < count {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "expected {count} watch inputs, saw {:?}",
+            watch_inputs(host, tid)
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn wait_idle(host: &Host, tid: &ThreadId) {
+    let start = Instant::now();
+    // A run that is still starting shows as Queued with no active run yet.
+    while host.store().card(tid).is_some_and(|card| {
+        card.active_run_id.is_some()
+            || matches!(
+                card.status,
+                goat2_contracts::ThreadStatus::Queued | goat2_contracts::ThreadStatus::Running
+            )
+    }) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the run never ended"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn watches_file(host: &Host) -> std::path::PathBuf {
+    host.options().data_dir.join("pr-watches.json")
+}
+
+#[tokio::test]
+async fn watch_updates_wait_for_the_turn_and_arrive_as_one_block_with_the_newest_state() {
+    let prs = Prs::default();
+    for number in [7, 8, 9] {
+        prs.add(number);
+    }
+    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let cwd = dir.path().display().to_string();
+    let (tid, caller) =
+        start_thread_with_mode(&host, &codex, "watch-hold", &cwd, RuntimeMode::FullAccess).await;
+    for number in [7, 8, 9] {
+        watch(&host, &caller, number).await;
+    }
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    assert!(watch_inputs(&host, &tid).is_empty());
+
+    // Three PR events while the agent's turn runs.
+    prs.edit(7, |detail, _| detail.checks = Some(vec![check("failure")]));
+    prs.edit(8, |_, activity| {
+        activity
+            .comments
+            .push(comment("c1", "Please rename the flag."))
+    });
+    prs.edit(9, |detail, _| {
+        detail.summary.state = PullRequestState::Merged
+    });
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    // A newer state of PR 7 (a new head whose checks pass) replaces its older update.
+    prs.edit(7, |detail, _| {
+        detail.head_sha = Some("def".into());
+        detail.checks = Some(vec![check("success")]);
+    });
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+
+    assert!(
+        watch_inputs(&host, &tid).is_empty(),
+        "no watch update reaches the thread while its turn runs: {:?}",
+        watch_inputs(&host, &tid)
+    );
+    assert_eq!(queued_system_rows(&host, &tid), 0);
+
+    assert!(codex.finish_turn(&tid, "done"));
+    wait_for_watch_inputs(&host, &tid, 1).await;
+    // Later sweeps add nothing: the block carried every update.
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    let inputs = watch_inputs(&host, &tid);
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    let text = &inputs[0].1;
+    let at = |needle: &str| {
+        text.find(needle)
+            .unwrap_or_else(|| panic!("missing {needle:?} in {text}"))
+    };
+    assert!(at("pull request #7") < at("pull request #8"));
+    assert!(at("pull request #8") < at("Pull request #9"));
+    assert!(text.contains("All 1 required check passed on def."));
+    assert!(!text.contains("Checks failed"), "{text}");
+    assert!(text.contains("Please rename the flag."));
+    assert!(text.contains("was merged, so GOAT stopped watching it."));
+    assert_eq!(
+        text.matches("End your turn when you are done").count(),
+        1,
+        "one closing note for the whole block: {text}"
+    );
+    let watches: Value =
+        serde_json::from_slice(&std::fs::read(watches_file(&host)).unwrap()).unwrap();
+    assert_eq!(
+        watches.as_array().unwrap().len(),
+        2,
+        "the merged PR's watch ended"
+    );
+    assert!(
+        watches
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|w| w["pending"].is_null())
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_held_watch_update_is_delivered_once_across_a_restart() {
+    let prs = Prs::default();
+    prs.add(7);
+    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let cwd = dir.path().display().to_string();
+    let (tid, caller) = start_thread_with_mode(
+        &host,
+        &codex,
+        "watch-restart",
+        &cwd,
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    watch(&host, &caller, 7).await;
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    prs.edit(7, |detail, _| detail.checks = Some(vec![check("success")]));
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    assert!(
+        watch_inputs(&host, &tid).is_empty(),
+        "held while the turn runs"
+    );
+    let held: Value = serde_json::from_slice(&std::fs::read(watches_file(&host)).unwrap()).unwrap();
+    assert!(held[0]["pending"].is_object(), "the held update is on disk");
+    host.shutdown().await;
+    drop(host);
+
+    let open = || {
+        let opts = HostOptions {
+            forge: Some(forge(&prs)),
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(dir.path().to_owned(), 2, "ui-token".into(), cwd.clone())
+        };
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap()
+    };
+    let restarted = open();
+    restarted.start(&[]).await.unwrap();
+    wait_idle(&restarted, &tid).await;
+    crate::core::pr_watch::sweep(&restarted).await.unwrap();
+    wait_for_watch_inputs(&restarted, &tid, 1).await;
+    crate::core::pr_watch::sweep(&restarted).await.unwrap();
+    let inputs = watch_inputs(&restarted, &tid);
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    assert!(inputs[0].1.contains("All 1 required check passed on abc."));
+
+    // A crash after the thread took the update but before the watch recorded it: the file still
+    // names the delivery. The next sweep records it and sends nothing again.
+    let mut crashed = held.clone();
+    crashed[0]["pending"]["batch"] = json!(inputs[0].0);
+    std::fs::write(
+        watches_file(&restarted),
+        serde_json::to_vec(&crashed).unwrap(),
+    )
+    .unwrap();
+    restarted.shutdown().await;
+    drop(restarted);
+    let again = open();
+    again.start(&[]).await.unwrap();
+    wait_idle(&again, &tid).await;
+    crate::core::pr_watch::sweep(&again).await.unwrap();
+    crate::core::pr_watch::sweep(&again).await.unwrap();
+    assert_eq!(watch_inputs(&again, &tid).len(), 1);
+    let watches: Value =
+        serde_json::from_slice(&std::fs::read(watches_file(&again)).unwrap()).unwrap();
+    assert!(watches[0]["pending"].is_null(), "{watches}");
+    assert!(
+        watches[0]["delivered_wakes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(inputs[0].0))
+    );
+    again.shutdown().await;
+}
+
+#[tokio::test]
+async fn unwatching_drops_a_held_watch_update() {
+    let prs = Prs::default();
+    prs.add(7);
+    let (host, codex, dir) = make_host_with_forge(None, None, Some(forge(&prs))).await;
+    let cwd = dir.path().display().to_string();
+    let (tid, caller) = start_thread_with_mode(
+        &host,
+        &codex,
+        "watch-unwatch",
+        &cwd,
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    watch(&host, &caller, 7).await;
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    prs.edit(7, |detail, _| detail.checks = Some(vec![check("failure")]));
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    let removed = handle_host(
+        &host,
+        &caller,
+        "pull_request.unwatch",
+        json!({"url": url(7)}),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(removed, SurfaceResult::Ok { ref value, .. } if value["wasWatching"] == true));
+    assert!(codex.finish_turn(&tid, "done"));
+    wait_idle(&host, &tid).await;
+    crate::core::pr_watch::sweep(&host).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        watch_inputs(&host, &tid).is_empty(),
+        "{:?}",
+        watch_inputs(&host, &tid)
+    );
+    assert_eq!(queued_system_rows(&host, &tid), 0);
+    host.shutdown().await;
+}
