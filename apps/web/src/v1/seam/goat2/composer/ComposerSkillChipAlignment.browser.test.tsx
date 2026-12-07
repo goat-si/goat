@@ -22,9 +22,10 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-function flushFrames(): Promise<void> {
-  return new Promise((resolve) => {
-    requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 60)));
+async function flushFrames(): Promise<void> {
+  await document.fonts.ready;
+  await new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
   });
 }
 
@@ -66,6 +67,7 @@ describe("Composer inline chip SVG vs label vertical alignment (real Chromium)",
         </V1Boundary>
       </V1I18n>,
     );
+    await expect.poll(() => editorRef.current !== null).toBe(true);
     await flushFrames();
 
     editorRef.current!.insertChips([
@@ -82,6 +84,9 @@ describe("Composer inline chip SVG vs label vertical alignment (real Chromium)",
         attrs: createCapabilityChipAttrs("browser"),
       },
     ]);
+    await expect
+      .poll(() => host.querySelector('[data-test-composer] [data-composer-skill-chip="true"] svg') !== null)
+      .toBe(true);
     await flushFrames();
 
     const measureChip = (selector: string) => {
