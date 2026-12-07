@@ -313,13 +313,27 @@ async fn the_sweep_task_trims_idle_rings_within_one_interval() {
         .collect();
     host.spawn_live_sweep();
     drop(held);
-    tokio::time::sleep(live_residency::LIVE_SWEEP_INTERVAL / 2).await;
+    let interval = live_residency::LIVE_SWEEP_INTERVAL;
+    // Let the task start and arm its first tick (current-thread runtime, paused clock).
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(interval - std::time::Duration::from_millis(1)).await;
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
     assert_eq!(
         host.live_residency().idle_entries,
         5,
         "no sweep before the interval"
     );
-    tokio::time::sleep(live_residency::LIVE_SWEEP_INTERVAL).await;
+    tokio::time::advance(std::time::Duration::from_millis(1)).await;
+    for _ in 0..100 {
+        if host.live_residency().idle_entries == 1 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
     assert_eq!(host.live_residency().idle_entries, 1);
 }
 
