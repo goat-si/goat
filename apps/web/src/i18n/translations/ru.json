@@ -7109,5 +7109,11 @@
   "sidebar.archived.empty": "Нет архивных веток",
   "sidebar.archived.unarchive": "Вернуть из архива",
   "sidebar.archived.unarchiveAria": "Вернуть из архива: {title}",
-  "sidebar.archived.unarchiveFailed": "Не удалось вернуть ветку из архива: {reason}"
+  "sidebar.archived.unarchiveFailed": "Не удалось вернуть ветку из архива: {reason}",
+  "settings.section.fleet": "Парк машин",
+  "settings.search.pageFleet.description": "Просмотр подключённых машин, топологии парка, маршрутизации прокси Tailscale и анализа активности.",
+  "settings.search.fleetRouting.title": "Прокси и маршрутизация Tailscale",
+  "settings.search.fleetRouting.description": "Настройка маршрутизации прокси Tailscale, правил Managed Relay и удалённого MCP.",
+  "settings.search.fleetAnalysis.title": "Анализ парка",
+  "settings.search.fleetAnalysis.description": "Просмотр активных потоков, нагрузки агентов и управления узлами в парке."
 }

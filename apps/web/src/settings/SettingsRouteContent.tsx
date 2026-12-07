@@ -1,5 +1,5 @@
-// Unified 4-group · 10-page Settings router with permanent legacy redirects, ?scopeMachine= preservation,
-// and universal returnContext wiring (IA-RULE-02/03/04).
+// Unified 4-group · 13-page Settings router with permanent legacy redirects, ?scopeMachine= preservation,
+// first-class Fleet / Machines / Devices pages inside Settings, and universal returnContext wiring (IA-RULE-02/03/04).
 import { Suspense, useEffect, type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
 import { TopBarTitle } from "../shell/TopBar.tsx";
@@ -7,13 +7,16 @@ import type { BotRowData } from "../host/store.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { buildReturnPatch, resetRailPrefs, type SettingsReturnContext, type UiState, type UiStore } from "../ui-state/uiState.ts";
 import { useWebLocale, useWebT, type WebTranslationKey } from "../i18n/index.ts";
-import { SkillsMcpSettingsScreen, V1Boundary } from "@v1/surfaces";
+import { SkillsMcpSettingsScreen, V1Boundary, targetNewThreadMachine } from "@v1/surfaces";
 import {
   SETTINGS_ACCOUNT_PATH,
   SETTINGS_APPEARANCE_PATH,
   SETTINGS_BOTS_CHANNELS_PATH,
   SETTINGS_COMPUTER_USE_PATH,
+  SETTINGS_DEVICES_PATH,
+  SETTINGS_FLEET_PATH,
   SETTINGS_GENERAL_PATH,
+  SETTINGS_MACHINES_PATH,
   SETTINGS_MEMORY_STORAGE_PATH,
   SETTINGS_PROJECTS_GIT_PATH,
   SETTINGS_PROVIDERS_PATH,
@@ -21,6 +24,7 @@ import {
   SETTINGS_SKILLS_MCP_PATH,
   resolveSettingsRoute,
   withPreservedScope,
+  type FleetSettingsTab,
   type GeneralSettingsTab,
   type MemoryStorageTab,
   type SecuritySystemTab,
@@ -35,6 +39,10 @@ import { BotsChannelsSettingsMain } from "./BotsChannelsSettingsPage.tsx";
 import { ProjectsGitSettingsMain } from "./ProjectsGitSettingsPage.tsx";
 import { MemoryStorageSettingsMain } from "./MemoryStorageSettingsPage.tsx";
 import { SecuritySystemSettingsMain } from "./SecuritySystemSettingsPage.tsx";
+import { FleetSettingsMain } from "./FleetSettingsPage.tsx";
+import { MachinesSettingsMain } from "./MachinesSettingsPage.tsx";
+import { DevicesSettingsMain } from "./DevicesSettingsPage.tsx";
+import { parseMachinesSubpage } from "./machines/MachinesSubpages.tsx";
 import { SettingsScopeProvider } from "./settingsScope.tsx";
 import { LazyRouteLoaded, RootErrorBoundary } from "../components/RootErrorBoundary.tsx";
 import { RouteSuspenseFallback } from "../components/RouteSuspenseFallback.tsx";
@@ -101,7 +109,7 @@ export function SettingsRouteContent({
   const webT = useWebT();
   const resolved = resolveSettingsRoute(ui.settingsPath ?? SETTINGS_GENERAL_PATH, ui.settingsSearch, settingsHash);
 
-  // Permanent mode redirects (/settings/machines -> Fleet, /settings/devices -> Fleet Devices, /settings/routines -> Routines)
+  // Permanent mode redirects (/settings/routines -> Routines)
   // oxlint-disable-next-line goat/react-effect-budget -- executes permanent redirect when navigating to retired Dual-Home settings paths
   useEffect(() => {
     if (resolved.kind === "redirect-mode") {
@@ -153,10 +161,6 @@ export function SettingsRouteContent({
       path={activeSettingsPath}
       memoryReviewPending={memoryReviewPending}
       returnControl={returnControl}
-      onOpenFleet={() => {
-        setUi({ mode: "fleet", fleetTab: "table" });
-        if (responsiveSidebar.overlayOpen) responsiveSidebar.closeOverlay();
-      }}
       onOpen={(path, hash) => navigateSettings(path, hash)}
     />
   );
@@ -192,8 +196,8 @@ export function SettingsRouteContent({
       page = (
         <AccountSettingsMain
           cloudAuthEnabled={true}
-          onOpenMachines={() => setUi({ mode: "fleet", fleetTab: "table" })}
-          onOpenFleetControlCenter={() => setUi({ mode: "fleet", fleetTab: "table" })}
+          onOpenMachines={() => navigateSettings(SETTINGS_MACHINES_PATH)}
+          onOpenFleetControlCenter={() => navigateSettings(SETTINGS_FLEET_PATH)}
         />
       );
       break;
@@ -300,6 +304,61 @@ export function SettingsRouteContent({
       );
       break;
     }
+    case SETTINGS_FLEET_PATH: {
+      const activeTab = (resolved.tab ?? "table") as FleetSettingsTab;
+      page = (
+        <FleetSettingsMain
+          tab={activeTab}
+          onSelectTab={(tab) => {
+            setSettingsHash(tab === "table" ? "" : `#${tab}`);
+            setUi((s) => ({ settingsSearch: withPreservedScope(s.settingsSearch, { tab }) }));
+          }}
+          onOpenAccount={() => navigateSettings(SETTINGS_ACCOUNT_PATH)}
+          onOpenDevices={() => navigateSettings(SETTINGS_DEVICES_PATH)}
+          onOpenMachineSettings={(machineId, subpage) => {
+            const extra: Record<string, string> = {};
+            if (machineId) extra.machineId = machineId;
+            if (subpage) extra.subpage = subpage;
+            navigateSettings(SETTINGS_MACHINES_PATH, undefined, extra);
+          }}
+          onNewThreadMachine={(machine) => {
+            targetNewThreadMachine(machine);
+            setUi({ mode: "threads", threadId: null });
+            if (responsiveSidebar.overlayOpen) responsiveSidebar.closeOverlay();
+          }}
+        />
+      );
+      break;
+    }
+    case SETTINGS_MACHINES_PATH: {
+      const activeHash = resolvedAnchor ? `#${resolvedAnchor}` : settingsHash;
+      const activeSubpage = parseMachinesSubpage(resolvedSearch.subpage, activeHash);
+      page = (
+        <MachinesSettingsMain
+          machineId={resolvedSearch.machineId ?? null}
+          subpage={activeSubpage}
+          hash={activeHash}
+          onSelect={(machineId) => {
+            setSettingsHash("");
+            setUi((s) => ({ settingsSearch: withPreservedScope(s.settingsSearch, { machineId }) }));
+          }}
+          onSubpageChange={(subpage) => {
+            setSettingsHash(subpage ? `#machines-${subpage}` : "");
+            setUi((s) => ({
+              settingsSearch: withPreservedScope(
+                s.settingsSearch,
+                subpage ? { subpage } : resolvedSearch.machineId ? { machineId: resolvedSearch.machineId } : {},
+              ),
+            }));
+          }}
+          onOpenFleetControlCenter={() => navigateSettings(SETTINGS_FLEET_PATH)}
+        />
+      );
+      break;
+    }
+    case SETTINGS_DEVICES_PATH:
+      page = <DevicesSettingsMain onOpenFleetControlCenter={() => navigateSettings(SETTINGS_FLEET_PATH)} />;
+      break;
   }
 
   return (

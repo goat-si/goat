@@ -22,7 +22,7 @@ Read root `DESIGN.md` before editing anything under `apps/web/`, `apps/desktop/`
    - Threads Sidebar: `236px` default / `168px` min; Row 1 Search + Folder View; Row 2 `+ New chat` keycap + Activity View; `Pinned` before `Priority`; `12px` pinned 1-line truncated launch fold; clickable bottom `Threads N ^` shelf; no fake `Recent`; strict 2-line row truncation (`ROW-TRUNCATE-01`).
    - Composer & New Chat: single-layer `14px` unified composer for Threads and Bots, compact `NewThreadToolbar` (`What should we build in [project v] ?` + GOAT logo above), and `NEW-CHAT-MODEL-01` last-used model pre-selection.
 8. **Settings & Memory IA.**
-   - 4 groups · 10 pages + `Fleet & Devices ↗` jump to unified `Fleet` (zero setting loss, permanent redirects for legacy routes).
+   - 4 groups · 13 pages with `Fleet`, `Machines`, and `Devices` as separate first-class pages under `System` (zero setting loss, permanent redirects for legacy routes).
    - Strict `max-width: 720px` single-column vertical stack inside `<SettingsPageShell>` with `>` inner drill-down sub-settings — **never** horizontal 2-column splits inside Settings.
    - Universal `<- Back to [prev] (Esc)` and `?scopeMachine=` preservation across all links.
    - Memory: folder-accordion file tree + open editorial TipTap 3 Live WYSIWYG canvas (zero `B/I/H2` developer toolbar, zero `WYSIWYG | Markdown` toggle).

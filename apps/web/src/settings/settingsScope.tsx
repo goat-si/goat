@@ -24,6 +24,7 @@ export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
   "/settings/keybindings",
   "/settings/snap-shot",
   "/settings/voice",
+  "/settings/fleet",
   "/settings/machines",
   "/settings/account",
   "/settings/about",

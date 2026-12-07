@@ -1,4 +1,4 @@
-// 4-group · 10-page Settings sidebar + `Fleet & Devices ↗` jump + universal `← Back to [prev] (Esc)` (IA-RULE-03/04).
+// 4-group · 13-page Settings sidebar + universal `← Back to [prev] (Esc)` (IA-RULE-03/04).
 // Uses unified 1.75px monochrome SVG glyphs and the single Settings search registry (no vertical scroll on 13" screens).
 import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { scrollToSettingsTarget, setV1Location } from "@v1/surfaces";
@@ -9,7 +9,10 @@ import {
   SETTINGS_APPEARANCE_PATH,
   SETTINGS_BOTS_CHANNELS_PATH,
   SETTINGS_COMPUTER_USE_PATH,
+  SETTINGS_DEVICES_PATH,
+  SETTINGS_FLEET_PATH,
   SETTINGS_GENERAL_PATH,
+  SETTINGS_MACHINES_PATH,
   SETTINGS_MEMORY_STORAGE_PATH,
   SETTINGS_PROJECTS_GIT_PATH,
   SETTINGS_PROVIDERS_PATH,
@@ -26,8 +29,9 @@ import {
   SettingsArrowLeftSvg,
   SettingsBotsChannelsSvg,
   SettingsComputerUseSvg,
-  SettingsExternalArrowSvg,
+  SettingsDevicesSvg,
   SettingsFleetSvg,
+  SettingsMachinesSvg,
   SettingsMemoryStorageSvg,
   SettingsProjectsGitSvg,
   SettingsProvidersSvg,
@@ -44,7 +48,6 @@ export interface SettingsSection {
   readonly labelKey?: WebTranslationKey;
   readonly icon: ComponentType<{ size?: number }>;
   readonly live: boolean;
-  readonly jumpTo?: "fleet";
 }
 
 export interface SettingsGroup {
@@ -61,9 +64,7 @@ export function settingsSectionDisplayLabel(
   return item.labelKey ? translate(item.labelKey) : item.label;
 }
 
-export const SETTINGS_FLEET_JUMP_PATH = "/fleet";
-
-/** 4 groups · 10 canonical pages + 1 Fleet & Devices jump (fits 13" screens with zero scroll). */
+/** 4 groups · 13 canonical pages (App, Agents, Workspace, System incl. Fleet, Machines, Devices). */
 export const SETTINGS_GROUPS: ReadonlyArray<SettingsGroup> = [
   {
     label: "App",
@@ -97,14 +98,9 @@ export const SETTINGS_GROUPS: ReadonlyArray<SettingsGroup> = [
     sections: [
       { path: SETTINGS_COMPUTER_USE_PATH, label: "Computer use", labelKey: "settings.section.computerUse", icon: SettingsComputerUseSvg, live: true },
       { path: SETTINGS_SECURITY_SYSTEM_PATH, label: "Security & System", labelKey: "settings.section.securitySystem", icon: SettingsSecuritySystemSvg, live: true },
-      {
-        path: SETTINGS_FLEET_JUMP_PATH,
-        label: "Fleet & Devices",
-        labelKey: "settings.section.fleetDevices",
-        icon: SettingsFleetSvg,
-        live: true,
-        jumpTo: "fleet",
-      },
+      { path: SETTINGS_FLEET_PATH, label: "Fleet", labelKey: "settings.section.fleet", icon: SettingsFleetSvg, live: true },
+      { path: SETTINGS_MACHINES_PATH, label: "Machines", labelKey: "settings.section.machines", icon: SettingsMachinesSvg, live: true },
+      { path: SETTINGS_DEVICES_PATH, label: "Devices", labelKey: "settings.section.devices", icon: SettingsDevicesSvg, live: true },
     ],
   },
 ];
@@ -114,9 +110,6 @@ export function settingsSection(path: string): SettingsSection | null {
   if (direct) return direct;
   const resolved = resolveSettingsRoute(path);
   if (resolved.kind === "redirect-mode") {
-    if (resolved.patch.mode === "fleet") {
-      return SETTINGS_GROUPS.flatMap((g) => g.sections).find((s) => s.jumpTo === "fleet") ?? null;
-    }
     return null;
   }
   return SETTINGS_GROUPS.flatMap((g) => g.sections).find((s) => s.path === resolved.canonicalPath) ?? null;
@@ -203,13 +196,11 @@ export interface SettingsNavReturnProps {
 export function SettingsNav({
   path,
   onOpen,
-  onOpenFleet,
   returnControl,
   memoryReviewPending = false,
 }: {
   readonly path: string;
   readonly onOpen: (path: string, hash?: string) => void;
-  readonly onOpenFleet?: (() => void) | undefined;
   readonly returnControl?: SettingsNavReturnProps | null | undefined;
   readonly memoryReviewPending?: boolean;
 }) {
@@ -548,8 +539,7 @@ export function SettingsNav({
                 {g.displayLabel}
               </div>
               {g.sections.map((s) => {
-                const isJump = s.jumpTo === "fleet";
-                const on = !isJump && s.path === canonicalActivePath;
+                const on = s.path === canonicalActivePath;
                 const Icon = s.icon;
                 return (
                   <button
@@ -558,11 +548,7 @@ export function SettingsNav({
                     aria-current={on ? "page" : undefined}
                     data-settings-section={s.path}
                     data-settings-live="true"
-                    data-settings-jump={isJump ? s.jumpTo : undefined}
-                    onClick={() => {
-                      if (isJump && onOpenFleet) onOpenFleet();
-                      else onOpen(s.path);
-                    }}
+                    onClick={() => onOpen(s.path)}
                     style={{
                       all: "unset",
                       boxSizing: "border-box",
@@ -614,11 +600,6 @@ export function SettingsNav({
                         }}
                       >
                         {webT("settings.memory.dreamReview.pendingBadge")}
-                      </span>
-                    ) : null}
-                    {isJump ? (
-                      <span aria-hidden="true" style={{ color: FAINT, display: "inline-flex", flexShrink: 0 }}>
-                        <SettingsExternalArrowSvg size={13} />
                       </span>
                     ) : null}
                   </button>

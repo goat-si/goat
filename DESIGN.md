@@ -220,8 +220,7 @@ The `44px` rail renders pure monochrome `1.75px` SVGs (plus the main bot `@goat2
 | 5 (Mid) | **Pulls** (`mode: "pulls"`) | None (single wide well) | `Open · Needs review · Ready` segment + full-width PR list | Top-right `Source Control ->` (`/settings/projects-git`) |
 | 6 (Mid) | **Memory** | Unified 4-group Settings sidebar (`Memory & Storage` active, `<- Back` + `Esc`) | Folder-accordion tree + open TipTap 3 Live WYSIWYG canvas (see §7) | Uses Settings shell directly (zero duplicate screen) |
 | 7 (Mid) | **Routines** (`mode: "routines"`) | `+ New routine` keycap + active/inactive routine list | Routine details (bot, Cron, last runs) + `Run now` + top-right `Defaults` sheet | Single home (no duplicate Settings page) |
-| 8 (Mid) | **Fleet** (`mode: "fleet"`) | None (single wide well; no duplicate sidebar table) | Unified Control Center: `+ Add machine or phone`, `Table · Devices · Routing · Analysis` 4 tabs, flat hairline `FleetControlBand`, topology & table | Reachable from Settings `System -> Fleet & Devices ↗` |
-| 9 (Bottom) | **Settings** (`⌘,` / Avatar) | `<- Back to [prev] (Esc)`, single `/` search, 4 groups · 10 pages + `Fleet & Devices ↗` (zero scroll) | `720px` single-column `<SettingsPageShell>` + `>` inner drill-down (`Providers` preserves side-by-side master-detail; see §6) | Returns to `ui.returnContext` in 1 action |
+| 8 (Bottom) | **Settings** (`⌘,` / Avatar) | `<- Back to [prev] (Esc)`, single `/` search, 4 groups · 13 pages (incl. `Fleet`, `Machines`, `Devices`; zero scroll) | `720px` single-column `<SettingsPageShell>` + `>` inner drill-down (`Providers` master-detail, `Memory & Storage` editorial split, `Fleet` & `Machines` wide responsive panels; see §6) | Returns to `ui.returnContext` in 1 action |
 
 ### 4.3 Threads Sidebar (`236px` default / `168px` min)
 
@@ -269,16 +268,16 @@ Threads and Bots share **one** unified composer component (`ComposerSurface` / `
 
 ## 6. Settings IA Contract (`IA-RULE-01`..`05`)
 
-### 6.1 Four-Group · Ten-Page Taxonomy (Zero Setting Loss)
+### 6.1 Four-Group · Thirteen-Page Taxonomy (Zero Setting Loss)
 
 All desktop and mobile Settings share one canonical registry (`SETTINGS_ROUTES`) and one unified search index. The entire desktop navigation fits on a 13-inch display without vertical scrolling; every retired legacy route resolves via permanent anchor redirect.
 
-| # | Group | Canonical Pages (10 + 1 Jump) | Absorbed Sections & Drill-Down Structure |
+| # | Group | Canonical Pages (13) | Absorbed Sections & Drill-Down Structure |
 |---|---|---|---|
-| **1** | **App** (3) | `General` · `Appearance` · `Account` | `General` includes `#notifications`, `#shortcuts`, `#voice`, `#snapshots`; `/settings` defaults to `/settings/general`. `Account` keeps identity, plan, and deletion with a 1-row link to `Fleet`. |
+| **1** | **App** (3) | `General` · `Appearance` · `Account` | `General` includes `#notifications`, `#shortcuts`, `#voice`, `#snapshots`; `/settings` defaults to `/settings/general`. `Account` keeps identity, plan, and deletion with direct links to `Fleet` and `Machines`. |
 | **2** | **Agents** (3) | `Providers` · `Bots & Channels` · `Skills & MCP` | `Providers` preserves a side-by-side master-detail layout (provider list on the left, selected account/model/probe config immediately editable on the right) for rapid multi-provider switching. `Bots & Channels` and `Skills & MCP` stay in the clean `720px` single-column layout with `>` drill-downs. |
 | **3** | **Workspace** (2) | `Projects & Git` · `Memory & Storage` | `Projects & Git` combines `Tracked Projects` + `Source Control & Worktrees` with per-project `>` drill-down. `Memory & Storage` hosts `Memory · Storage · Archived` tabs (see §7). |
-| **4** | **System** (2 + 1) | `Computer Use` · `Security & System` · **`Fleet & Devices ↗`** | `Computer Use` holds local screen control, OS permissions, and safety toggles (`blockSensitiveApps`). `Security & System` unifies `#secrets`, `#os-permissions` (single consolidated macOS permissions surface), `#developer`, and `#about`. **`Fleet & Devices ↗`** jumps directly to the unified `Fleet` rail workspace (`/settings/machines` and `/settings/devices` redirect to `Fleet`). |
+| **4** | **System** (5) | `Computer Use` · `Security & System` · `Fleet` · `Machines` · `Devices` | `Computer Use` holds local screen control, OS permissions, and safety toggles (`blockSensitiveApps`). `Security & System` unifies `#secrets`, `#os-permissions` (single consolidated macOS permissions surface), `#developer`, and `#about`. `Fleet` (`/settings/fleet`) hosts cluster overview, topology, Tailscale proxy routing, and activity analysis. `Machines` (`/settings/machines`) hosts individual machine configuration, Home voters, and Relay transfer. `Devices` (`/settings/devices`) hosts physical iOS/Android devices, simulators, live preview & agent device access, and paired mobile devices. |
 
 ### 6.2 Structural Invariants
 
@@ -387,7 +386,7 @@ Full motion choreography lives in [docs/MOTION.md](docs/MOTION.md). Binding rule
 
 > **Phase 1 Scope Freeze:** `apps/mobile/` is intentionally untouched during Phase 1 Desktop delivery. Phase 2 applies this baseline alongside before/after verification on the shared `GOAT Dev iPhone` simulator.
 
-- Shares all Phase 1 Light/Dark surface & ink tokens, `FE-COLOR-RESTRAINT-01`, `ICON-SYSTEM-01`, `ICON-PROVIDER-01`, `4-group / 10-page` `SETTINGS_ROUTES`, `Pinned -> Priority` ordering, strict 2-line row truncation, `12px` typography floor (`400/500/600` weights), and inline code well styling.
+- Shares all Phase 1 Light/Dark surface & ink tokens, `FE-COLOR-RESTRAINT-01`, `ICON-SYSTEM-01`, `ICON-PROVIDER-01`, `4-group / 13-page` `SETTINGS_ROUTES`, `Pinned -> Priority` ordering, strict 2-line row truncation, `12px` typography floor (`400/500/600` weights), and inline code well styling.
 - Preserves mobile ergonomics: `44px` single-line hairline pill composer (`[ +  Message (16px)  [Provider SVG]  [Mic]  (↑) ]`, `16px` minimum input font size to prevent iOS auto-zoom), full-screen pushed chat screens without bottom 4-tab bar, Bottom Sheets (`20px` top radius, `36×4px` grab bar), and `44×44pt` (iOS) / `48×48dp` (Android) touch targets.
 
 ---
@@ -401,5 +400,5 @@ Before landing any UI change, verify Light & Dark modes (plus narrow `768px` des
 - [ ] **Monochrome & Iconography:** Zero chromatic primary buttons/tabs, zero side-accent bars, zero 2-letter uppercase monograms, unified `1.75px` SVGs, `@goat2/provider-icons` on all model surfaces, `@goat2/bot-face` on all bots.
 - [ ] **Typography & Truncation:** `14px` base, `>= 12px` floor everywhere, `12px` 1-line truncated launch fold, strict 2-line sidebar rows (`ROW-TRUNCATE-01`), `400/500/600` weights only.
 - [ ] **Motion & Stability:** Pure CSS `:hover` (`0ms`/`90ms`), `55ms` unified resize handles, zero streaming remount/opacity flicker (`RENDER-STABILITY-01`), zero bot-send scroll jump (`RENDER-STABILITY-02`), `NEW-CHAT-MODEL-01` pre-selected model.
-- [ ] **Settings & Memory IA:** 4 groups · 10 pages + `Fleet & Devices ↗`, `720px` single-column stack + `>` drill-down (`Providers` side-by-side master-detail preserved), `<- Back to [prev] (Esc)`, `?scopeMachine=` preserved, open TipTap 3 Live WYSIWYG Memory (no dev toolbar, no mode toggle).
+- [ ] **Settings & Memory IA:** 4 groups · 13 pages (incl. first-class `Fleet`, `Machines`, `Devices` under `System`), `720px` single-column stack + `>` drill-down (`Providers`, `Memory & Storage`, `Fleet`, and `Machines` wide responsive layouts preserved), `<- Back to [prev] (Esc)`, `?scopeMachine=` preserved, open TipTap 3 Live WYSIWYG Memory (no dev toolbar, no mode toggle).
 - [ ] **Content & Hygiene:** AA syntax/diff washes (`11–13%`), unified inline thread reference pills across Composer + Markdown + Mobile (`INLINE-THREAD-REF-01`), synced Inline Visualize Web/Rust bootstrap, zero raw literals, zero stale stubs, `pnpm check:ratchets` green.

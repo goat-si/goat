@@ -1,7 +1,8 @@
 import { localizeHostError } from "../i18n/hostErrors";
-// Fleet mode (unified single-wide control center): Table, Devices, Routing, and Analysis tabs over the host's
-// fleet feed with inline machine/control-plane detail drill-down (no redundant secondary sidebar).
+// Fleet workspace content + legacy FleetMode shell: Table, Routing, and Analysis tabs (plus optional Devices tab
+// for legacy standalone mode) over the host's fleet feed with clean settings navigation.
 import type { ReactNode } from "react";
+import type { MachineRef } from "@goat2/contracts-rs";
 import * as P from "../paper/parts.tsx";
 import { V1Boundary, V1FleetScreen, targetNewThreadMachine } from "@v1/surfaces";
 import type { UiState, UiStore } from "../ui-state/uiState.ts";
@@ -20,28 +21,34 @@ import { FleetControlBand } from "./FleetControlBand.tsx";
 import { FleetDevicesTab } from "./FleetDevicesTab.tsx";
 import { TailscaleProxyRoutingSection } from "./TailscaleProxyRoutingSection.tsx";
 
-export function FleetMode(props: {
-  readonly ui: UiState;
-  readonly setUi: UiStore["set"];
-  readonly top: ReactNode;
-  readonly rail: ReactNode;
-  readonly onDismissOverlay?: (() => void) | undefined;
-  readonly returnBanner?: {
-    readonly targetId: string;
-    readonly label: string;
-    readonly onReturn: () => void;
-    readonly onDismiss: () => void;
-  } | null;
-}) {
-  const { ui, setUi, onDismissOverlay, returnBanner = null } = props;
+export type FleetWorkspaceTab = "table" | "devices" | "routing" | "analysis";
+
+export interface FleetWorkspaceContentProps {
+  readonly tab: FleetWorkspaceTab;
+  readonly onTab: (tab: FleetWorkspaceTab) => void;
+  readonly onOpenAccount: () => void;
+  readonly onOpenDevices: () => void;
+  readonly onOpenMachineSettings: (machineId?: string, subpage?: MachinesSubpage) => void;
+  readonly onNewThreadMachine: (machine: MachineRef) => void;
+  readonly showDevicesTab?: boolean;
+  readonly dataSettingsPage?: string;
+}
+
+/** Shared Fleet overview / topology / routing / analysis workspace rendered inside Settings > Fleet (and legacy FleetMode). */
+export function FleetWorkspaceContent({
+  tab,
+  onTab,
+  onOpenAccount,
+  onOpenDevices,
+  onOpenMachineSettings,
+  onNewThreadMachine,
+  showDevicesTab = false,
+  dataSettingsPage,
+}: FleetWorkspaceContentProps) {
   const client = useClient();
   const feed = useFleetFeed();
   const fleetControl = useFleetControlSync(feed.snapshot, feed.live);
   const [selected, setSelected] = useState<string | null>(null);
-  const [detailsState, setDetailsState] = useState<{ readonly open: boolean; readonly machineId: string | null; readonly subpage?: MachinesSubpage }>({
-    open: false,
-    machineId: null,
-  });
   const machines = feed.snapshot?.machines ?? [];
   const alerts = identityAlerts(feed.snapshot);
   const selectedRemoteMachine =
@@ -53,10 +60,7 @@ export function FleetMode(props: {
   const actions = useMachineActions();
   const webT = useWebT();
   const addMachine = useAddMachine();
-  const openMachineDetails = (machineId?: string, subpage?: MachinesSubpage) => {
-    onDismissOverlay?.();
-    setDetailsState({ open: true, machineId: machineId ?? null, ...(subpage !== undefined ? { subpage } : {}) });
-  };
+
   // Kept while the alerts, open-machine error and action state are unchanged, so a snapshot tick does not redraw the alert area.
   const alertsNode = useMemo(() => {
     const openErrorMessage =
@@ -122,16 +126,13 @@ export function FleetMode(props: {
           <IdentityAlertList
             alerts={alerts}
             actions={actions}
-            onOpenSettings={(alert) => setDetailsState({ open: true, machineId: alert.machine.nodeId })}
+            onOpenSettings={(alert) => onOpenMachineSettings(alert.machine.nodeId)}
           />
         ) : null}
       </div>
     );
-  }, [alerts, actions, client, openState, selectedRemoteMachine, webT]);
-  const openDevicesTab = () => {
-    setUi({ fleetTab: "devices" });
-    onDismissOverlay?.();
-  };
+  }, [alerts, actions, client, onOpenMachineSettings, openState, selectedRemoteMachine, webT]);
+
   const tableFooter = (
     <div
       data-fleet-devices-footer=""
@@ -153,7 +154,7 @@ export function FleetMode(props: {
       <button
         type="button"
         data-fleet-manage-devices=""
-        onClick={openDevicesTab}
+        onClick={onOpenDevices}
         style={{
           background: "none",
           border: "none",
@@ -171,6 +172,82 @@ export function FleetMode(props: {
       </button>
     </div>
   );
+
+  return (
+    <V1Boundary
+      data-fleet-main=""
+      {...(dataSettingsPage ? { "data-settings-page": dataSettingsPage } : {})}
+      style={{
+        backgroundColor: "var(--goat2-canvas, #FFFFFF)",
+        display: "flex",
+        flex: "1 1 0%",
+        flexDirection: "column",
+        minHeight: 0,
+        minWidth: 0,
+        height: "100%",
+        overflow: "hidden",
+      }}
+    >
+      <V1FleetScreen
+        snapshot={fleetControl.snapshot}
+        unavailable={feed.unavailable}
+        live={feed.live}
+        tab={tab}
+        onTab={onTab}
+        selectedMachineId={selected}
+        onSelectMachine={setSelected}
+        onOpenSettings={(machineId) => onOpenMachineSettings(machineId)}
+        onNewThread={(machineId) => {
+          const machine = machines.slice(1).find((m) => m.status.machine.nodeId === machineId)?.status.machine;
+          if (machine) onNewThreadMachine(machine);
+        }}
+        controlPlane={fleetControl.controlPlane}
+        onCordonMachine={fleetControl.onCordonMachine}
+        onDrainMachine={fleetControl.onDrainMachine}
+        onRetryControlPlane={fleetControl.onRetryControlPlane}
+        onOpenControlPlaneDetails={() => onOpenMachineSettings(undefined, "home")}
+        alerts={alertsNode}
+        controlBand={
+          <FleetControlBand
+            onOpenAccount={onOpenAccount}
+            onOpenRouting={() => onTab("routing")}
+          />
+        }
+        {...(showDevicesTab ? { devicesPanel: <FleetDevicesTab /> } : {})}
+        routingPanel={<TailscaleProxyRoutingSection />}
+        tableFooter={tableFooter}
+        headerAction={addMachine.available ? <span data-fleet-add-machine=""><Button onClick={addMachine.open}>{webT("fleet.add.open")}</Button></span> : null}
+      />
+      {addMachine.dialog}
+    </V1Boundary>
+  );
+}
+
+export function FleetMode(props: {
+  readonly ui: UiState;
+  readonly setUi: UiStore["set"];
+  readonly top: ReactNode;
+  readonly rail: ReactNode;
+  readonly onDismissOverlay?: (() => void) | undefined;
+  readonly returnBanner?: {
+    readonly targetId: string;
+    readonly label: string;
+    readonly onReturn: () => void;
+    readonly onDismiss: () => void;
+  } | null;
+}) {
+  const { ui, setUi, onDismissOverlay, returnBanner = null } = props;
+  const webT = useWebT();
+  const [detailsState, setDetailsState] = useState<{ readonly open: boolean; readonly machineId: string | null; readonly subpage?: MachinesSubpage }>({
+    open: false,
+    machineId: null,
+  });
+
+  const openMachineDetails = (machineId?: string, subpage?: MachinesSubpage) => {
+    onDismissOverlay?.();
+    setDetailsState({ open: true, machineId: machineId ?? null, ...(subpage !== undefined ? { subpage } : {}) });
+  };
+
   const main = detailsState.open ? (
     <div
       data-fleet-machine-details=""
@@ -219,29 +296,22 @@ export function FleetMode(props: {
       </div>
     </div>
   ) : (
-    <V1Boundary data-fleet-main="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, height: "100%" }}>
-      <V1FleetScreen snapshot={fleetControl.snapshot} unavailable={feed.unavailable} live={feed.live}
-        tab={ui.fleetTab ?? "table"} onTab={(tab) => setUi({ fleetTab: tab })}
-        selectedMachineId={selected} onSelectMachine={setSelected} onOpenSettings={(machineId) => openMachineDetails(machineId)}
-        onNewThread={(machineId) => { const machine = machines.slice(1).find((m) => m.status.machine.nodeId === machineId)?.status.machine; if (machine) { targetNewThreadMachine(machine); setUi({ mode: "threads", threadId: null }); onDismissOverlay?.(); } }}
-        controlPlane={fleetControl.controlPlane}
-        onCordonMachine={fleetControl.onCordonMachine}
-        onDrainMachine={fleetControl.onDrainMachine}
-        onRetryControlPlane={fleetControl.onRetryControlPlane}
-        onOpenControlPlaneDetails={() => openMachineDetails(undefined, "home")}
-        alerts={alertsNode}
-        controlBand={
-          <FleetControlBand
-            onOpenAccount={() => setUi({ mode: "settings", settingsPath: SETTINGS_ACCOUNT_PATH, settingsSearch: {} })}
-            onOpenRouting={() => setUi({ fleetTab: "routing" })}
-          />
-        }
-        devicesPanel={<FleetDevicesTab />}
-        routingPanel={<TailscaleProxyRoutingSection />}
-        tableFooter={tableFooter}
-        headerAction={addMachine.available ? <span data-fleet-add-machine=""><Button onClick={addMachine.open}>{webT("fleet.add.open")}</Button></span> : null} />
-      {addMachine.dialog}
-    </V1Boundary>
+    <FleetWorkspaceContent
+      tab={ui.fleetTab ?? "table"}
+      onTab={(tab) => setUi({ fleetTab: tab })}
+      onOpenAccount={() => setUi({ mode: "settings", settingsPath: SETTINGS_ACCOUNT_PATH, settingsSearch: {} })}
+      onOpenDevices={() => {
+        setUi({ fleetTab: "devices" });
+        onDismissOverlay?.();
+      }}
+      onOpenMachineSettings={openMachineDetails}
+      onNewThreadMachine={(machine) => {
+        targetNewThreadMachine(machine);
+        setUi({ mode: "threads", threadId: null });
+        onDismissOverlay?.();
+      }}
+      showDevicesTab
+    />
   );
   const returnBar = returnBanner ? (
     <div

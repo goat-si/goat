@@ -7109,5 +7109,11 @@
   "sidebar.archived.empty": "Aucun fil archivé",
   "sidebar.archived.unarchive": "Désarchiver",
   "sidebar.archived.unarchiveAria": "Désarchiver {title}",
-  "sidebar.archived.unarchiveFailed": "Impossible de désarchiver le fil : {reason}"
+  "sidebar.archived.unarchiveFailed": "Impossible de désarchiver le fil : {reason}",
+  "settings.section.fleet": "Parc de machines",
+  "settings.search.pageFleet.description": "Consultez les machines connectées, la topologie du parc, le routage proxy Tailscale et l'analyse d'activité.",
+  "settings.search.fleetRouting.title": "Proxy et routage Tailscale",
+  "settings.search.fleetRouting.description": "Configurez le routage proxy Tailscale, les règles Managed Relay et le MCP distant.",
+  "settings.search.fleetAnalysis.title": "Analyse du parc",
+  "settings.search.fleetAnalysis.description": "Inspectez les fils en cours, la charge des agents et les contrôles d'hôte du parc."
 }

@@ -7109,5 +7109,11 @@
   "sidebar.archived.empty": "Keine archivierten Threads",
   "sidebar.archived.unarchive": "Aus Archiv holen",
   "sidebar.archived.unarchiveAria": "{title} aus dem Archiv holen",
-  "sidebar.archived.unarchiveFailed": "Thread konnte nicht aus dem Archiv geholt werden: {reason}"
+  "sidebar.archived.unarchiveFailed": "Thread konnte nicht aus dem Archiv geholt werden: {reason}",
+  "settings.section.fleet": "Geräteflotte",
+  "settings.search.pageFleet.description": "Verbundene Maschinen, Flottentopologie, Tailscale-Proxy-Routing und Aktivitätsanalyse prüfen.",
+  "settings.search.fleetRouting.title": "Tailscale-Proxy & Routing",
+  "settings.search.fleetRouting.description": "Tailscale-Proxy-Routing, Managed-Relay-Regeln und Remote-MCP konfigurieren.",
+  "settings.search.fleetAnalysis.title": "Flottenanalyse",
+  "settings.search.fleetAnalysis.description": "Laufende Threads, Agentenlast und Host-Steuerung in Ihrer Flotte prüfen."
 }

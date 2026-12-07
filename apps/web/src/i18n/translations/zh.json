@@ -7109,5 +7109,11 @@
   "sidebar.archived.empty": "没有已归档的会话",
   "sidebar.archived.unarchive": "取消归档",
   "sidebar.archived.unarchiveAria": "取消归档 {title}",
-  "sidebar.archived.unarchiveFailed": "取消归档会话失败：{reason}"
+  "sidebar.archived.unarchiveFailed": "取消归档会话失败：{reason}",
+  "settings.section.fleet": "设备集群",
+  "settings.search.pageFleet.description": "查看已连接机器、集群拓扑、Tailscale 代理路由和活动分析。",
+  "settings.search.fleetRouting.title": "Tailscale 代理与路由",
+  "settings.search.fleetRouting.description": "配置 Tailscale 代理路由、Managed Relay 规则和远程 MCP。",
+  "settings.search.fleetAnalysis.title": "集群分析",
+  "settings.search.fleetAnalysis.description": "查看集群中正在运行的线程、代理负载和主机控制。"
 }

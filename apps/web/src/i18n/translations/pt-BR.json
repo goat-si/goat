@@ -7109,5 +7109,11 @@
   "sidebar.archived.empty": "Nenhuma thread arquivada",
   "sidebar.archived.unarchive": "Desarquivar",
   "sidebar.archived.unarchiveAria": "Desarquivar {title}",
-  "sidebar.archived.unarchiveFailed": "Não foi possível desarquivar a thread: {reason}"
+  "sidebar.archived.unarchiveFailed": "Não foi possível desarquivar a thread: {reason}",
+  "settings.section.fleet": "Frota",
+  "settings.search.pageFleet.description": "Inspecione máquinas conectadas, topologia da frota, roteamento proxy Tailscale e análise de atividade.",
+  "settings.search.fleetRouting.title": "Proxy e roteamento Tailscale",
+  "settings.search.fleetRouting.description": "Configure o roteamento proxy Tailscale, as regras de Managed Relay e o MCP remoto.",
+  "settings.search.fleetAnalysis.title": "Análise da frota",
+  "settings.search.fleetAnalysis.description": "Inspecione threads em execução, carga de agentes e controles de host na frota."
 }

@@ -7109,5 +7109,11 @@
   "sidebar.archived.empty": "No hay hilos archivados",
   "sidebar.archived.unarchive": "Desarchivar",
   "sidebar.archived.unarchiveAria": "Desarchivar {title}",
-  "sidebar.archived.unarchiveFailed": "No se pudo desarchivar el hilo: {reason}"
+  "sidebar.archived.unarchiveFailed": "No se pudo desarchivar el hilo: {reason}",
+  "settings.section.fleet": "Flota",
+  "settings.search.pageFleet.description": "Inspecciona máquinas conectadas, topología de flota, enrutamiento proxy Tailscale y análisis de actividad.",
+  "settings.search.fleetRouting.title": "Proxy y enrutamiento Tailscale",
+  "settings.search.fleetRouting.description": "Configura el enrutamiento proxy Tailscale, las reglas de Managed Relay y MCP remoto.",
+  "settings.search.fleetAnalysis.title": "Análisis de flota",
+  "settings.search.fleetAnalysis.description": "Inspecciona hilos en ejecución, carga de agentes y controles de host en tu flota."
 }

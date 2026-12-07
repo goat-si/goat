@@ -35,10 +35,10 @@ export function sceneUi(scene: string): Partial<UiState> {
     case "auth-gate-waitlist":
       return base;
     case "fleet-unified":
-      return { ...base, mode: "fleet", fleetTab: "table" };
+      return { ...base, mode: "settings", settingsPath: "/settings/fleet", settingsSearch: { tab: "table" } };
     // M5 Remote MCP Connect & M6 Hosted Browser Workspace verification scenes (#363, #364 §4).
     case "fleet-remote-mcp":
-      return { ...base, mode: "fleet", fleetTab: "routing" };
+      return { ...base, mode: "settings", settingsPath: "/settings/fleet", settingsSearch: { tab: "routing" } };
     case "hosted-workspace":
     case "hosted-all-offline":
     case "hosted-mobile-handoff":

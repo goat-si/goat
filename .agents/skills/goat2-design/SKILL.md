@@ -24,7 +24,7 @@ Read the repository's canonical specification in [`DESIGN.md`](../../../DESIGN.m
    - Topbar (`40px`): `[● ● ●][◧][<][>]` beside traffic lights, `[GOAT logo SVG]` flush to sidebar edge, no topbar bell, lineless breadcrumb alignment.
    - Threads Sidebar (`236px`/`168px` min): Row 1 Search+Folder / Row 2 `+ New chat` + Activity View; `Pinned` -> `Priority` (`12px` 1-line truncated launch fold) -> clickable `Threads N ^` shelf; no fake `Recent`; strict 2-line row truncation (`ROW-TRUNCATE-01`).
    - Composer & New Chat: single-layer `14px` unified composer, GOAT logo above `What should we build in [project v] ?`, and `NEW-CHAT-MODEL-01` last-used model pre-selection.
-   - Settings IA: 4 groups · 10 pages + `Fleet & Devices ↗`; strict `720px` single-column vertical stack + `>` inner drill-down sub-settings (no 2-column splits inside Settings); `<- Back to [prev] (Esc)`; preserve `?scopeMachine=`.
+   - Settings IA: 4 groups · 13 pages (with `Fleet`, `Machines`, and `Devices` as separate first-class pages under `System`); `720px` single-column vertical stack + `>` inner drill-down sub-settings (plus responsive workspace layouts for `Providers`, `Memory & Storage`, `Fleet`, and `Machines`); `<- Back to [prev] (Esc)`; preserve `?scopeMachine=`.
    - Memory: folder-accordion file tree + open editorial TipTap 3 Live WYSIWYG canvas (zero `B/I/H2` developer toolbar, zero `WYSIWYG | Markdown` toggle).
 6. **Enforce snappy motion, zero-flicker streaming & zero-stub hygiene:**
    - Pure CSS `:hover` (`0ms` enter / `90ms` leave), zero `onMouseMove` hover state, `55ms` intent-delay resize handles.

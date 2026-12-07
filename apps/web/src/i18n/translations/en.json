@@ -7109,5 +7109,11 @@
   "sidebar.archived.empty": "No archived threads",
   "sidebar.archived.unarchive": "Unarchive",
   "sidebar.archived.unarchiveAria": "Unarchive {title}",
-  "sidebar.archived.unarchiveFailed": "Could not unarchive thread: {reason}"
+  "sidebar.archived.unarchiveFailed": "Could not unarchive thread: {reason}",
+  "settings.section.fleet": "Fleet",
+  "settings.search.pageFleet.description": "Inspect connected machines, fleet topology, Tailscale proxy routing, and activity analysis.",
+  "settings.search.fleetRouting.title": "Tailscale Proxy & Routing",
+  "settings.search.fleetRouting.description": "Configure Tailscale proxy routing, Managed Relay invariants, and Remote MCP.",
+  "settings.search.fleetAnalysis.title": "Fleet Analysis",
+  "settings.search.fleetAnalysis.description": "Inspect running threads, agent load, and host controls across your fleet."
 }

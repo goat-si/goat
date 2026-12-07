@@ -129,6 +129,24 @@ export function SettingsFleetSvg({ size = 16, style }: IconProps) {
   );
 }
 
+export function SettingsMachinesSvg({ size = 16, style }: IconProps) {
+  return (
+    <svg {...SVG_BASE(size, style)}>
+      <path d="M4 6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5V16H4Z" />
+      <path d="M2 19h20" />
+    </svg>
+  );
+}
+
+export function SettingsDevicesSvg({ size = 16, style }: IconProps) {
+  return (
+    <svg {...SVG_BASE(size, style)}>
+      <rect x="6.5" y="2.5" width="11" height="19" rx="2.5" />
+      <path d="M10.5 18.5h3" />
+    </svg>
+  );
+}
+
 export function SettingsArrowLeftSvg({ size = 14, style }: IconProps) {
   return (
     <svg {...SVG_BASE(size, style)}>

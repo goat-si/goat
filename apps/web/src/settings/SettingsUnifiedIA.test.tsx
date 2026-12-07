@@ -7,7 +7,10 @@ import {
   SETTINGS_APPEARANCE_PATH,
   SETTINGS_BOTS_CHANNELS_PATH,
   SETTINGS_COMPUTER_USE_PATH,
+  SETTINGS_DEVICES_PATH,
+  SETTINGS_FLEET_PATH,
   SETTINGS_GENERAL_PATH,
+  SETTINGS_MACHINES_PATH,
   SETTINGS_MEMORY_STORAGE_PATH,
   SETTINGS_PROJECTS_GIT_PATH,
   SETTINGS_PROVIDERS_PATH,
@@ -16,7 +19,7 @@ import {
   resolveSettingsRoute,
   withPreservedScope,
 } from "./SettingsMode.tsx";
-import { SETTINGS_FLEET_JUMP_PATH, SETTINGS_GROUPS, SettingsNav } from "./SettingsNav.tsx";
+import { SETTINGS_GROUPS, SettingsNav } from "./SettingsNav.tsx";
 import { UiStore, buildReturnPatch } from "../ui-state/uiState.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 
@@ -48,14 +51,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("Settings 4-group · 10-page IA + permanent redirects", () => {
-  it("exposes exactly 4 groups, 10 canonical pages, and 1 Fleet & Devices jump with SVG icons", () => {
+describe("Settings 4-group · 13-page IA + permanent redirects", () => {
+  it("exposes exactly 4 groups and 13 canonical pages (including separate Fleet, Machines, Devices) with SVG icons and zero external jumps", () => {
     expect(SETTINGS_GROUPS.map((g) => g.label)).toEqual(["App", "Agents", "Workspace", "System"]);
     const allSections = SETTINGS_GROUPS.flatMap((g) => g.sections);
-    const canonicalPages = allSections.filter((s) => !s.jumpTo);
-    const jumps = allSections.filter((s) => s.jumpTo);
 
-    expect(canonicalPages.map((s) => s.path)).toEqual([
+    expect(allSections.map((s) => s.path)).toEqual([
       SETTINGS_GENERAL_PATH,
       SETTINGS_APPEARANCE_PATH,
       SETTINGS_ACCOUNT_PATH,
@@ -66,37 +67,74 @@ describe("Settings 4-group · 10-page IA + permanent redirects", () => {
       SETTINGS_MEMORY_STORAGE_PATH,
       SETTINGS_COMPUTER_USE_PATH,
       SETTINGS_SECURITY_SYSTEM_PATH,
+      SETTINGS_FLEET_PATH,
+      SETTINGS_MACHINES_PATH,
+      SETTINGS_DEVICES_PATH,
     ]);
-    expect(jumps.map((s) => s.path)).toEqual([SETTINGS_FLEET_JUMP_PATH]);
 
-    const onOpenFleet = vi.fn();
+    const onOpen = vi.fn();
     const container = mount(
-      <SettingsNav path={SETTINGS_GENERAL_PATH} onOpen={() => {}} onOpenFleet={onOpenFleet} />,
+      <SettingsNav path={SETTINGS_GENERAL_PATH} onOpen={onOpen} />,
     );
     const navButtons = container.querySelectorAll<HTMLButtonElement>("[data-settings-section]");
-    expect(navButtons.length).toBe(11);
+    expect(navButtons.length).toBe(13);
+    expect(container.querySelector("[data-settings-jump]")).toBeNull();
     for (const btn of navButtons) {
       expect(btn.querySelector("svg")).not.toBeNull();
     }
 
-    const fleetBtn = container.querySelector<HTMLButtonElement>('[data-settings-jump="fleet"]');
-    expect(fleetBtn).not.toBeNull();
-    act(() => fleetBtn?.click());
-    expect(onOpenFleet).toHaveBeenCalledTimes(1);
+    for (const target of [SETTINGS_FLEET_PATH, SETTINGS_MACHINES_PATH, SETTINGS_DEVICES_PATH]) {
+      const btn = container.querySelector<HTMLButtonElement>(`[data-settings-section="${target}"]`);
+      expect(btn).not.toBeNull();
+      act(() => btn?.click());
+      expect(onOpen).toHaveBeenCalledWith(target);
+    }
   });
 
-  it("permanently redirects all legacy /settings/* routes with zero loss and preserves scopeMachine", () => {
+  it("keeps Fleet, Machines, and Devices inside Settings and permanently redirects retired legacy /settings/* routes while preserving scopeMachine", () => {
     const scope = { scopeMachine: "mac-studio-1" };
 
-    // Mode redirects (reset settingsPath to General so re-opening Settings never loops)
-    expect(resolveSettingsRoute("/settings/machines", scope)).toEqual({
-      kind: "redirect-mode",
-      patch: { mode: "fleet", fleetTab: "table", settingsPath: SETTINGS_GENERAL_PATH },
+    // First-class Settings infrastructure routes (stay inside Settings, zero mode bounce)
+    expect(resolveSettingsRoute("/settings/fleet", scope)).toMatchObject({
+      kind: "settings",
+      canonicalPath: SETTINGS_FLEET_PATH,
+      tab: "table",
+      search: { scopeMachine: "mac-studio-1" },
+      redirected: false,
     });
-    expect(resolveSettingsRoute("/settings/devices", scope)).toEqual({
-      kind: "redirect-mode",
-      patch: { mode: "fleet", fleetTab: "devices", settingsPath: SETTINGS_GENERAL_PATH },
+    expect(resolveSettingsRoute("/settings/fleet", { ...scope, tab: "routing" })).toMatchObject({
+      kind: "settings",
+      canonicalPath: SETTINGS_FLEET_PATH,
+      tab: "routing",
+      search: { scopeMachine: "mac-studio-1", tab: "routing" },
+      redirected: false,
     });
+    expect(resolveSettingsRoute("/settings/fleet", { ...scope, tab: "devices" })).toMatchObject({
+      kind: "settings",
+      canonicalPath: SETTINGS_DEVICES_PATH,
+      search: { scopeMachine: "mac-studio-1" },
+      redirected: true,
+    });
+    expect(resolveSettingsRoute("/settings/machines", scope)).toMatchObject({
+      kind: "settings",
+      canonicalPath: SETTINGS_MACHINES_PATH,
+      search: { scopeMachine: "mac-studio-1" },
+      redirected: false,
+    });
+    expect(resolveSettingsRoute("/settings/connections", scope)).toMatchObject({
+      kind: "settings",
+      canonicalPath: SETTINGS_MACHINES_PATH,
+      search: { scopeMachine: "mac-studio-1" },
+      redirected: true,
+    });
+    expect(resolveSettingsRoute("/settings/devices", scope)).toMatchObject({
+      kind: "settings",
+      canonicalPath: SETTINGS_DEVICES_PATH,
+      search: { scopeMachine: "mac-studio-1" },
+      redirected: false,
+    });
+
+    // Mode redirect (Routines stays on rail; reset settingsPath to General so re-opening Settings never loops)
     expect(resolveSettingsRoute("/settings/routines", scope)).toEqual({
       kind: "redirect-mode",
       patch: { mode: "routines", settingsPath: SETTINGS_GENERAL_PATH },
@@ -239,5 +277,24 @@ describe("Settings 4-group · 10-page IA + permanent redirects", () => {
     });
     expect(onReturn).toHaveBeenCalledTimes(1);
     expect(store.get()).toMatchObject({ mode: "threads", threadId: "thr-42", returnContext: null });
+  });
+
+  it("migrates legacy persisted mode=fleet in localStorage into Settings > Fleet or Settings > Devices", () => {
+    const key = "goat2-test-legacy-fleet-migration";
+    localStorage.setItem(key, JSON.stringify({ mode: "fleet", fleetTab: "routing" }));
+    const migratedFleet = new UiStore({}, key);
+    expect(migratedFleet.get()).toMatchObject({
+      mode: "settings",
+      settingsPath: SETTINGS_FLEET_PATH,
+      settingsSearch: { tab: "routing" },
+    });
+
+    localStorage.setItem(key, JSON.stringify({ mode: "fleet", fleetTab: "devices" }));
+    const migratedDevices = new UiStore({}, key);
+    expect(migratedDevices.get()).toMatchObject({
+      mode: "settings",
+      settingsPath: SETTINGS_DEVICES_PATH,
+    });
+    localStorage.removeItem(key);
   });
 });

@@ -7109,5 +7109,11 @@
   "sidebar.archived.empty": "보관된 스레드가 없습니다",
   "sidebar.archived.unarchive": "보관 해제",
   "sidebar.archived.unarchiveAria": "{title} 보관 해제",
-  "sidebar.archived.unarchiveFailed": "스레드 보관 해제에 실패했습니다: {reason}"
+  "sidebar.archived.unarchiveFailed": "스레드 보관 해제에 실패했습니다: {reason}",
+  "settings.section.fleet": "플릿",
+  "settings.search.pageFleet.description": "연결된 머신, 플릿 토폴로지, Tailscale 프록시 라우팅 및 활동 분석을 확인합니다.",
+  "settings.search.fleetRouting.title": "Tailscale 프록시 및 라우팅",
+  "settings.search.fleetRouting.description": "Tailscale 프록시 라우팅, Managed Relay 불변 규칙 및 원격 MCP를 구성합니다.",
+  "settings.search.fleetAnalysis.title": "플릿 분석",
+  "settings.search.fleetAnalysis.description": "플릿 전반의 실행 중인 스레드, 에이전트 부하 및 호스트 제어를 확인합니다."
 }

@@ -606,6 +606,8 @@ export declare const DeviceSettingsScreen: ComponentType<{
   readonly target: V1DeviceSettingsTarget;
   /** Project titles by id, for the project override rows. */
   readonly projectTitles: Readonly<Record<string, string>>;
+  /** Optional content rendered below the device sections inside the same 720px SettingsPageContainer. */
+  readonly afterDevicesSlot?: ReactNode;
 }>;
 
 /** Where the GOAT 2 frame is, for v1 code that reads its router location (settings paths, ?instanceId=). */

@@ -81,7 +81,7 @@ import { useDesktopStrings } from "./desktop/useDesktopStrings.ts";
 import { ConfirmUpdateWorkspace } from "./desktop/ConfirmUpdateWorkspace.tsx";
 import { t as webTForLocale, useWebLocale, useWebT } from "./i18n/index.ts";
 
-import { SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROVIDERS_PATH, withPreservedScope } from "./settings/SettingsMode.tsx";
+import { SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_FLEET_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_MACHINES_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROVIDERS_PATH, withPreservedScope } from "./settings/SettingsMode.tsx";
 import { useMemoryDreamReview } from "./settings/memory/useMemoryDreamReview.ts";
 import { routineBotOptions } from "./settings/routines/types.ts";
 import { RouteSuspenseFallback } from "./components/RouteSuspenseFallback.tsx";
@@ -619,17 +619,17 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           <rect x="2" y="13" width="20" height="8" rx="2" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       ),
-      onOpen: () => setUi({ mode: "fleet" }),
+      onOpen: () => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_FLEET_PATH, settingsSearch: withPreservedScope(s.settingsSearch) })),
       renderRailItem: (trigger) => (
         <P.RailMachines
           key="fleet"
           button={railTrigger(btn(
             webTForLocale("nav.fleet", undefined, locale),
-            () => setUi({ mode: "fleet" }),
+            () => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_FLEET_PATH, settingsSearch: withPreservedScope(s.settingsSearch) })),
             {
-              "data-active": ui.mode === "fleet",
+              "data-active": ui.mode === "settings" && ui.settingsPath === SETTINGS_FLEET_PATH,
               title: webTForLocale("nav.fleet", undefined, locale),
-              ...(ui.mode === "fleet" ? { "aria-current": "page" as const } : {}),
+              ...(ui.mode === "settings" && ui.settingsPath === SETTINGS_FLEET_PATH ? { "aria-current": "page" as const } : {}),
             },
           ), trigger)}
         />
@@ -722,7 +722,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           build={build ? `${build.commit.slice(0, 7)}${build.dirty ? "+" : ""} · ${build.branch}` : demo ? "Demo" : null}
           settingsPath={ui.settingsPath ?? SETTINGS_GENERAL_PATH}
           onOpen={(path) => setUi((s) => ({ mode: "settings", settingsPath: path, settingsSearch: withPreservedScope(s.settingsSearch) }))}
-          onOpenMachines={() => setUi({ mode: "fleet" })}
+          onOpenMachines={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_MACHINES_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))}
         />
         </div>
       }
