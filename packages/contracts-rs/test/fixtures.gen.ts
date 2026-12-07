@@ -736,6 +736,21 @@ export const client_frame__artb_subscribe_artifacts = {
   "type": "subscribe_artifacts"
 } satisfies ClientFrame;
 
+export const client_frame__artc_artifact_render_open = {
+  "artifactId": "art_0123456789abcdef0123456789abcdef",
+  "capabilities": {
+    "storage": true
+  },
+  "clientRequestId": "c",
+  "reqId": "r",
+  "shell": {
+    "kind": "desktop",
+    "origin": "goat2://app"
+  },
+  "type": "artifact_render_open",
+  "version": 2
+} satisfies ClientFrame;
+
 export const client_frame__browse_directory = {
   "clientRequestId": "c",
   "cwd": "/Users/demo/Developer/web",
@@ -5020,6 +5035,27 @@ export const host_frame__command_result = {
   "ok": true,
   "reqId": "example",
   "type": "command_result"
+} satisfies HostFrame;
+
+export const host_frame__command_result_artifact_render = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "artifactRender": {
+      "artifactId": "art_0123456789abcdef0123456789abcdef",
+      "bridgeHandle": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "capabilities": {
+        "storage": true
+      },
+      "contentSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "expiresAt": 1796650000000,
+      "frameGeneration": 1,
+      "renderUrl": "/api/artifacts/render/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/index.html",
+      "version": 2,
+      "versionId": "artv_0123456789abcdef0123456789abcdef"
+    }
+  }
 } satisfies HostFrame;
 
 export const host_frame__command_result_asset_url = {

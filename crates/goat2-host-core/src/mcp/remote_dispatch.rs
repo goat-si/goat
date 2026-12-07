@@ -1433,6 +1433,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_secret_answers: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_ASSETS].
     supports_ui_assets: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_ARTIFACTS] (GOAT Artifacts P1-C).
+    supports_ui_artifacts: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS].
     supports_ui_remote_skills: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_SIDE_CHAT_FORK].
@@ -1772,6 +1774,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_ASSETS),
+        supports_ui_artifacts: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_ARTIFACTS),
         supports_ui_side_chat_fork: hello
             .hello
             .capabilities
@@ -6797,6 +6804,23 @@ async fn handle_peer_rpc_body(
             }
             return ui_asset_read(host, req_id, token, offset, len).await;
         }
+        PeerRpcBody::UiArtifactRead {
+            artifact_id,
+            version,
+            offset,
+            len,
+        } => {
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
+                return PeerRpcResponse::err(
+                    req_id,
+                    ErrorCode::PermissionDenied,
+                    "not_allowed",
+                    "Peer is not permitted to read artifacts on this machine",
+                    false,
+                );
+            }
+            return ui_artifact_read(host, req_id, artifact_id, version, offset, len).await;
+        }
         PeerRpcBody::OpencodexChildSync { link_id } => {
             // Fleet maintenance from this machine's OpenCodex Home: full peers only (checked again here for
             // callers without the stream gate).
@@ -10732,6 +10756,13 @@ async fn handle_deliver_origin_report(
         Err(r) => SurfaceResult::err(ErrorCode::Internal, "internal", r.message, true),
     }
 }
+
+// ------------------------------------------------------------------ Durable artifacts (P1-C)
+
+#[path = "remote_dispatch_artifacts.rs"]
+mod artifacts_peer;
+pub(crate) use artifacts_peer::artifact_render_remote;
+use artifacts_peer::ui_artifact_read;
 
 // ------------------------------------------------------------------ Completion watchers
 

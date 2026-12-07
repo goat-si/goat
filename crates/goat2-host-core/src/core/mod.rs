@@ -928,6 +928,10 @@ pub struct Inner {
     /// The private local artifact store when `artifacts_store_enabled` is on and it opened
     /// ([crate::artifacts]).
     pub(crate) artifacts: Option<goat2_host_store::artifacts::ArtifactStore>,
+    /// Rendered artifact frames and their storage bridge (GOAT Artifacts P1-C), while the store is
+    /// open.
+    pub(crate) artifact_render:
+        Option<Arc<goat2_host_assets::artifact_render::ArtifactRenderService>>,
     /// Committed artifact changes for `subscribe_artifacts` (GOAT Artifacts P1-B).
     pub(crate) artifact_updates: tokio::sync::broadcast::Sender<crate::api::ArtifactUpdate>,
     /// Serializes each artifact write with its publication, so subscribers see changes in commit
@@ -1934,6 +1938,15 @@ impl Host {
                 starts_settled: tokio::sync::Notify::new(),
                 bots: Mutex::new(Vec::new()),
                 bot: crate::bot::BotState::with_model_policy(bot_model_policy),
+                artifact_render: artifacts.as_ref().map(|store| {
+                    Arc::new(
+                        goat2_host_assets::artifact_render::ArtifactRenderService::new(
+                            store.clone(),
+                            // The same rule as the HTTP guard's default dev origins.
+                            cfg!(debug_assertions),
+                        ),
+                    )
+                }),
                 artifacts,
                 artifact_updates: tokio::sync::broadcast::channel(
                     crate::artifacts::UPDATES_CAPACITY,
@@ -2491,6 +2504,7 @@ impl Host {
         }
         self.spawn_memory_sampler();
         crate::thread_actions::timers::start(self);
+        crate::artifacts::start_maintenance(self);
         self.spawn_pressure_monitor();
         self.spawn_route_monitor();
         self.spawn_fleet_work();

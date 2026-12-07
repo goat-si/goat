@@ -14,6 +14,8 @@ pub(super) fn limits() -> ArtifactLimits {
     ArtifactLimits {
         // Tests must not depend on the free space of the machine they run on.
         min_free_disk_bytes: 0,
+        // Tests of the P1-A/P1-B protocol expect GC at once; `gc_tests.rs` sets the real grace.
+        blob_gc_grace_ms: 0,
         ..ArtifactLimits::default()
     }
 }
@@ -36,6 +38,7 @@ pub(super) fn create_req(title: &str, text: &str) -> CreateArtifact {
         project_id: None,
         thread_id: None,
         origin: Default::default(),
+        capabilities: Default::default(),
         text: text.into(),
     }
 }
@@ -100,22 +103,22 @@ pub(super) fn assert_exact(store: &ArtifactStore) {
     let files = blob_files(store.root());
     let conn = store.reader().unwrap();
     let mut stmt = conn
-        .prepare("SELECT blob_sha256, stored_bytes, ref_count FROM blobs ORDER BY blob_sha256")
+        .prepare("SELECT blob_sha256, stored_bytes, ref_count, unreferenced_at_ms FROM blobs ORDER BY blob_sha256")
         .unwrap();
-    let rows: Vec<(String, i64, i64)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+    let rows: Vec<(String, i64, i64, Option<i64>)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
     let row_files: Vec<(String, u64)> = rows
         .iter()
-        .map(|(s, b, _)| (s.clone(), *b as u64))
+        .map(|(s, b, _, _)| (s.clone(), *b as u64))
         .collect();
     assert_eq!(
         row_files, files,
         "blob rows and blob files match one to one"
     );
-    for (sha, _, refs) in &rows {
+    for (sha, _, refs, unreferenced_at) in &rows {
         let versions: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM artifact_versions WHERE blob_sha256 = ?1",
@@ -124,7 +127,12 @@ pub(super) fn assert_exact(store: &ArtifactStore) {
             )
             .unwrap();
         assert_eq!(*refs, versions, "ref_count matches versions");
-        assert!(*refs > 0, "no unreferenced blob at rest");
+        // P1-C: an unreferenced blob at rest is one inside its GC grace, and it says since when.
+        assert_eq!(
+            *refs == 0,
+            unreferenced_at.is_some(),
+            "a blob is unreferenced exactly when its grace is stamped"
+        );
     }
     assert_eq!(
         usage.committed_bytes,

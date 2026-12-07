@@ -50,6 +50,17 @@
           "maxLength": 256,
           "description": "Optional owning project."
         },
+        "capabilities": {
+          "type": "object",
+          "properties": {
+            "storage": {
+              "type": "boolean",
+              "description": "An html artifact may keep data with window.goat.storage (get, set, delete, keys)."
+            }
+          },
+          "additionalProperties": false,
+          "description": "What the artifact may do when it runs; all off by default."
+        },
         "clientRequestId": {
           "type": "string",
           "minLength": 1,

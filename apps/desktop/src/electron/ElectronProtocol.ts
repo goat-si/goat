@@ -52,6 +52,8 @@ export function makeDesktopContentSecurityPolicy(scheme: string): string {
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
+    // Top-level shell: nothing may embed it (artifact frames name this origin, never the reverse).
+    "frame-ancestors 'none'",
   ].join("; ");
 }
 

@@ -20,6 +20,9 @@ mod crash_tests;
 mod diff;
 mod disk;
 #[cfg(test)]
+mod gc_tests;
+pub mod kv;
+#[cfg(test)]
 mod list_delete_tests;
 mod recovery;
 mod sqlite;
@@ -32,14 +35,14 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use goat2_contracts::{
-    ARTIFACT_HARD_STORED_BYTES, ARTIFACT_MAX_ARTIFACTS, ARTIFACT_MAX_CLIENT_REQUEST_ID_LEN,
-    ARTIFACT_MAX_CONCURRENT_READS, ARTIFACT_MAX_CONCURRENT_WRITES, ARTIFACT_MAX_DECODE_BYTES,
-    ARTIFACT_MAX_PINNED_VERSIONS, ARTIFACT_MAX_REQUEST_ENTRIES, ARTIFACT_MAX_ROLLING_VERSIONS,
-    ARTIFACT_MAX_TEXT_BYTES, ARTIFACT_MAX_TITLE_CHARS, ARTIFACT_MIN_FREE_DISK_BYTES,
-    ARTIFACT_REQUEST_RETENTION_MS, ARTIFACT_SCHEMA_VERSION, ARTIFACT_SOFT_STORED_BYTES,
-    ArtifactCapabilities, ArtifactChange, ArtifactErrorCode, ArtifactId, ArtifactKind,
-    ArtifactOrigin, ArtifactRecord, ArtifactStatus, ArtifactVersionId, ArtifactVersionRecord,
-    ThreadId,
+    ARTIFACT_BLOB_GC_GRACE_MS, ARTIFACT_HARD_STORED_BYTES, ARTIFACT_MAX_ARTIFACTS,
+    ARTIFACT_MAX_CLIENT_REQUEST_ID_LEN, ARTIFACT_MAX_CONCURRENT_READS,
+    ARTIFACT_MAX_CONCURRENT_WRITES, ARTIFACT_MAX_DECODE_BYTES, ARTIFACT_MAX_PINNED_VERSIONS,
+    ARTIFACT_MAX_REQUEST_ENTRIES, ARTIFACT_MAX_ROLLING_VERSIONS, ARTIFACT_MAX_TEXT_BYTES,
+    ARTIFACT_MAX_TITLE_CHARS, ARTIFACT_MIN_FREE_DISK_BYTES, ARTIFACT_REQUEST_RETENTION_MS,
+    ARTIFACT_SCHEMA_VERSION, ARTIFACT_SOFT_STORED_BYTES, ArtifactCapabilities, ArtifactChange,
+    ArtifactErrorCode, ArtifactId, ArtifactKind, ArtifactOrigin, ArtifactRecord, ArtifactStatus,
+    ArtifactVersionId, ArtifactVersionRecord, ThreadId,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -105,6 +108,8 @@ pub struct ArtifactLimits {
     pub max_concurrent_reads: u32,
     pub request_retention_ms: u64,
     pub max_request_entries: u64,
+    /// How long a blob no version names stays before GC may unlink it (P1-C).
+    pub blob_gc_grace_ms: u64,
 }
 
 impl Default for ArtifactLimits {
@@ -122,6 +127,7 @@ impl Default for ArtifactLimits {
             max_concurrent_reads: ARTIFACT_MAX_CONCURRENT_READS,
             request_retention_ms: ARTIFACT_REQUEST_RETENTION_MS,
             max_request_entries: ARTIFACT_MAX_REQUEST_ENTRIES,
+            blob_gc_grace_ms: ARTIFACT_BLOB_GC_GRACE_MS,
         }
     }
 }
@@ -151,6 +157,8 @@ pub struct ArtifactStoreConfig {
     /// close-on-exec), and a host restart can overlap the old process's exit; both release it
     /// within moments, while another live owner keeps it for the whole wait.
     pub lock_wait: std::time::Duration,
+    /// `window.goat.storage` limits (P1-C).
+    pub kv_limits: kv::KvLimits,
     #[cfg(test)]
     pub(crate) fail: Option<FailHook>,
 }
@@ -163,6 +171,7 @@ impl ArtifactStoreConfig {
             limits: ArtifactLimits::default(),
             clock: system_clock(),
             lock_wait: DEFAULT_LOCK_WAIT,
+            kv_limits: kv::KvLimits::default(),
             #[cfg(test)]
             fail: None,
         }
@@ -255,6 +264,8 @@ pub struct CreateArtifact {
     pub thread_id: Option<ThreadId>,
     /// Where the text came from (`local` for text written by the caller).
     pub origin: ArtifactOrigin,
+    /// What it may do when it runs (P1-C: only storage can be declared yet).
+    pub capabilities: ArtifactCapabilities,
     pub text: String,
 }
 
@@ -398,6 +409,8 @@ struct Inner {
     writes: Permits,
     reads: Permits,
     writes_since_maintenance: AtomicU64,
+    /// Per-artifact `window.goat.storage` files under `kv/` (P1-C).
+    kv: kv::ArtifactKv,
     /// Held for the store's life: one process owns the store.
     _lock: File,
     #[cfg(test)]
@@ -472,6 +485,7 @@ enum Target {
         project_id: Option<String>,
         thread_id: Option<ThreadId>,
         origin: ArtifactOrigin,
+        capabilities: ArtifactCapabilities,
     },
     Update {
         artifact_id: ArtifactId,
@@ -582,6 +596,12 @@ fn create_payload(req: &CreateArtifact, title: &str) -> String {
     {
         list.push(serde_json::json!(req.origin.as_str()));
     }
+    // P1-C: declared capabilities join the hash only when some are on, so earlier keys still replay.
+    if req.capabilities != ArtifactCapabilities::default()
+        && let Some(list) = fields.as_array_mut()
+    {
+        list.push(serde_json::json!(["capabilities", req.capabilities]));
+    }
     payload_hash(&fields)
 }
 
@@ -657,6 +677,11 @@ impl ArtifactStore {
                 .map_err(io_err("could not sync the artifact store directories"))?;
         }
         let limits = config.limits;
+        let kv = kv::ArtifactKv::new(
+            root.join(kv::KV_DIR),
+            config.kv_limits,
+            config.clock.clone(),
+        );
         let store = Self {
             inner: Arc::new(Inner {
                 root,
@@ -671,6 +696,7 @@ impl ArtifactStore {
                 writer: Mutex::new(writer),
                 readers: Mutex::new(Vec::new()),
                 writes_since_maintenance: AtomicU64::new(0),
+                kv,
                 _lock: lock_file,
                 #[cfg(test)]
                 fail: config.fail,
@@ -684,6 +710,12 @@ impl ArtifactStore {
     /// The store's directory.
     pub fn root(&self) -> &Path {
         &self.inner.root
+    }
+
+    /// The `window.goat.storage` files of this store's artifacts (P1-C). Callers check that the
+    /// artifact exists and declares storage; deleting an artifact deletes its file.
+    pub fn kv(&self) -> &kv::ArtifactKv {
+        &self.inner.kv
     }
 
     /// This host's id (the `hostId` of local requests).
@@ -935,6 +967,14 @@ impl ArtifactStore {
         {
             return Err(err(Code::InvalidRequest, "invalid artifact fields"));
         }
+        // P1-C serves the storage bridge only; the other bridges are not built yet.
+        let caps = req.capabilities;
+        if caps.ai || caps.offline_snapshot || caps.share {
+            return Err(err(
+                Code::InvalidRequest,
+                "only the storage capability can be declared",
+            ));
+        }
         self.check_text(&req.text)?;
         let (key, payload_sha256) = match promote_payload {
             Some(payload) => (ledger_key(&req.request, "promote"), payload),
@@ -963,6 +1003,7 @@ impl ArtifactStore {
                 project_id: req.project_id,
                 thread_id: req.thread_id,
                 origin: req.origin,
+                capabilities: req.capabilities,
             },
             prepared,
         };
@@ -1186,7 +1227,7 @@ impl ArtifactStore {
         match blob_row(&tx, sha)? {
             Some((_, _, true)) => {
                 tx.execute(
-                    "UPDATE blobs SET ref_count = ref_count + 1 WHERE blob_sha256 = ?1",
+                    "UPDATE blobs SET ref_count = ref_count + 1, unreferenced_at_ms = NULL WHERE blob_sha256 = ?1",
                     params![sha],
                 )
                 .map_err(sql)?;
@@ -1195,7 +1236,7 @@ impl ArtifactStore {
             // its own file after that (publication waits for GC's publish lock), so revive it.
             Some((_, _, false)) if writes_file => {
                 tx.execute(
-                    "UPDATE blobs SET state = 'live', ref_count = 1, stored_bytes = ?2, raw_bytes = ?3 WHERE blob_sha256 = ?1",
+                    "UPDATE blobs SET state = 'live', ref_count = 1, unreferenced_at_ms = NULL, stored_bytes = ?2, raw_bytes = ?3 WHERE blob_sha256 = ?1",
                     params![sha, to_i64(plan.prepared.compressed.len() as u64), to_i64(plan.prepared.raw_bytes)],
                 )
                 .map_err(sql)?;
@@ -1219,6 +1260,7 @@ impl ArtifactStore {
                 project_id,
                 thread_id,
                 origin,
+                capabilities,
             } => {
                 let version_id = new_version_id();
                 tx.execute(
@@ -1231,7 +1273,7 @@ impl ArtifactStore {
                         project_id,
                         thread_id.as_ref().map(ThreadId::as_str),
                         version_id.as_str(),
-                        serde_json::to_string(&ArtifactCapabilities::default()).unwrap_or_else(|_| "{}".into()),
+                        serde_json::to_string(capabilities).unwrap_or_else(|_| "{}".into()),
                         to_i64(now),
                         origin.as_str(),
                     ],
@@ -1277,6 +1319,7 @@ impl ArtifactStore {
             }
         };
         let pruned = prune_rolling(&tx, &artifact_id, limits.max_rolling_versions)?;
+        stamp_unreferenced(&tx, now)?;
         let artifact = load_artifact(&tx, &artifact_id)?
             .ok_or_else(|| err(Code::Corrupt, "artifact row disappeared"))?;
         let version_record = load_version(&tx, &artifact_id, version)?
@@ -1350,10 +1393,15 @@ impl ArtifactStore {
         }
     }
 
-    /// GC (design section 5): releases `aborted` intents whose files can now go and unlinks blobs
-    /// whose `ref_count` is 0 and that no intent names. Returns how many blob rows it removed.
+    /// GC (design section 5, P1-C section 6): releases `aborted` intents whose files can now go
+    /// and unlinks blobs that no version and no intent names and that lost their last version at
+    /// least [ArtifactLimits::blob_gc_grace_ms] ago. Returns how many blob rows it removed.
     fn gc(&self) -> Result<u64, Stop> {
         let root = &self.inner.root;
+        let cutoff = to_i64(
+            self.now()
+                .saturating_sub(self.inner.limits.blob_gc_grace_ms),
+        );
         let _gate = self.inner.gate.write().unwrap_or_else(|p| p.into_inner());
         let _publish = lock(&self.inner.publish);
         let mut conn = self.writer();
@@ -1387,12 +1435,15 @@ impl ArtifactStore {
         // Unreferenced blobs, in two steps so a row never claims a file that is gone while it
         // still looks live: mark it `deleting` (still counted, never a dedup target), unlink,
         // then drop the row. A failure between the steps leaves a counted `deleting` row that
-        // the next pass (or open) finishes, or that a writer of the same text revives.
+        // the next pass (or open) finishes, or that a writer of the same text revives. Marking
+        // checks the version rows themselves, not only the counter, and waits out the grace.
         let zero: Vec<String> = {
             let mut stmt = conn
-                .prepare("SELECT blob_sha256 FROM blobs WHERE (ref_count <= 0 OR state = 'deleting') AND NOT EXISTS (SELECT 1 FROM pending_blob_writes p WHERE p.blob_sha256 = blobs.blob_sha256)")
+                .prepare(&format!(
+                    "SELECT blob_sha256 FROM blobs WHERE {COLLECTABLE}"
+                ))
                 .map_err(sql)?;
-            stmt.query_map([], |r| r.get(0))
+            stmt.query_map(params![cutoff], |r| r.get(0))
                 .map_err(sql)?
                 .collect::<Result<_, _>>()
                 .map_err(sql)?
@@ -1404,8 +1455,8 @@ impl ArtifactStore {
                 .map_err(sql)?;
             let marked = tx
                 .execute(
-                    "UPDATE blobs SET state = 'deleting' WHERE blob_sha256 = ?1 AND (ref_count <= 0 OR state = 'deleting') AND NOT EXISTS (SELECT 1 FROM pending_blob_writes p WHERE p.blob_sha256 = ?1)",
-                    params![sha],
+                    &format!("UPDATE blobs SET state = 'deleting' WHERE blob_sha256 = ?2 AND {COLLECTABLE}"),
+                    params![cutoff, sha],
                 )
                 .map_err(sql)?;
             tx.commit().map_err(sql)?;
@@ -1551,6 +1602,7 @@ impl ArtifactStore {
                 params![req.artifact_id.as_str()],
             )
             .map_err(sql)?;
+            stamp_unreferenced(&tx, now)?;
             tx.execute(
                 "DELETE FROM artifact_versions WHERE artifact_id = ?1",
                 params![req.artifact_id.as_str()],
@@ -1569,7 +1621,10 @@ impl ArtifactStore {
             tx.commit().map_err(sql)?;
             record
         };
-        // Unreferenced blobs go now; a failed pass leaves counted rows the next pass finishes.
+        // Its storage goes with it (a failure leaves an orphan the next open sweeps).
+        let _ = self.inner.kv.remove_artifact(&req.artifact_id);
+        // Unreferenced blobs past their grace go now (none of this delete's: their grace just
+        // started); a failed pass leaves counted rows the next pass finishes.
         let _ = self.gc();
         self.after_write();
         Ok(DeleteOutcome {
@@ -1837,6 +1892,24 @@ fn insert_version(
             change.as_str(),
             to_i64(now)
         ],
+    )
+    .map_err(sql)?;
+    Ok(())
+}
+
+/// Blob rows GC may mark `deleting` (and rows already marked), with `?1` the grace cutoff: no
+/// intent names the hash, and either the row is being deleted already or no version row names
+/// it (checked against the versions, not only the counter) and it lost its last version at or
+/// before the cutoff. Pinned versions are never pruned and held ones block delete, so their blobs
+/// always have a version row.
+const COLLECTABLE: &str = "NOT EXISTS (SELECT 1 FROM pending_blob_writes p WHERE p.blob_sha256 = blobs.blob_sha256) AND (state = 'deleting' OR (ref_count <= 0 AND unreferenced_at_ms IS NOT NULL AND unreferenced_at_ms <= ?1 AND NOT EXISTS (SELECT 1 FROM artifact_versions v WHERE v.blob_sha256 = blobs.blob_sha256)))";
+
+/// Starts the GC grace of every blob that just lost its last version (`ref_count` reached 0 in
+/// this transaction); a row already counting keeps its older stamp.
+fn stamp_unreferenced(tx: &Transaction<'_>, now: u64) -> Result<(), ArtifactStoreError> {
+    tx.execute(
+        "UPDATE blobs SET unreferenced_at_ms = ?1 WHERE ref_count <= 0 AND unreferenced_at_ms IS NULL",
+        params![to_i64(now)],
     )
     .map_err(sql)?;
     Ok(())

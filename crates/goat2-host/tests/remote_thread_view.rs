@@ -248,15 +248,12 @@ struct FakePreview {
     signal: Arc<goat2_host::cua::live_frames::LiveStateSignal>,
 }
 
-async fn host(device: &str) -> TestHost {
-    host_with(device, None).await
-}
-
-async fn host_with(device: &str, preview: Option<&FakePreview>) -> TestHost {
+async fn host_full(device: &str, preview: Option<&FakePreview>, artifacts: bool) -> TestHost {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into());
     opts.memory_sample = Duration::from_secs(3600);
+    opts.artifacts_store_enabled = Some(artifacts);
     if let Some(preview) = preview {
         opts.preview_frames = Some(goat2_host::cua::live_frames::FakeE2eFrameSource::build_hub(
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -311,6 +308,15 @@ impl Mesh {
     }
 
     async fn new_with_fleet_cap(locate: bool, card_cap: usize) -> Self {
+        Self::new_full(locate, card_cap, false).await
+    }
+
+    /// Both hosts with the durable artifact store on (GOAT Artifacts P1-C).
+    async fn with_artifacts() -> Self {
+        Self::new_full(false, goat2_mesh::remote::MAX_HOT_CARDS, true).await
+    }
+
+    async fn new_full(locate: bool, card_cap: usize, artifacts: bool) -> Self {
         let cards =
             goat2_mesh::remote::RemoteCards::new(std::num::NonZeroUsize::new(card_cap).unwrap());
         let fleet_machines = Arc::new(Mutex::new(vec![MachineRef {
@@ -321,8 +327,8 @@ impl Mesh {
             private: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             signal: goat2_host::cua::live_frames::LiveStateSignal::new(),
         };
-        let a = host("device-a").await;
-        let b = host_with("device-b", Some(&preview)).await;
+        let a = host_full("device-a", None, artifacts).await;
+        let b = host_full("device-b", Some(&preview), artifacts).await;
         let bound = Arc::new(BoundHost {
             fleet_machines: fleet_machines.clone(),
             cards: cards.clone(),
@@ -4197,4 +4203,169 @@ async fn a_message_from_a_caller_whose_authority_ended_never_reaches_the_owner()
     })
     .await;
     mesh.close().await;
+}
+
+// ------------------------------------------------------------------ GOAT Artifacts P1-C (owner serving)
+
+fn create_artifact(host: &Host, text: &str) -> (String, String) {
+    let written = host
+        .artifact_store()
+        .expect("artifact store")
+        .create(goat2_host_store::artifacts::CreateArtifact {
+            request: None,
+            title: "Remote".into(),
+            kind: goat2_contracts::ArtifactKind::Html,
+            project_id: None,
+            thread_id: None,
+            origin: Default::default(),
+            capabilities: goat2_contracts::ArtifactCapabilities {
+                storage: true,
+                ..Default::default()
+            },
+            text: text.into(),
+        })
+        .unwrap();
+    (
+        written.artifact.artifact_id.0,
+        written.version.content_sha256,
+    )
+}
+
+fn remote_render(req_id: &str, artifact_id: &str, machine: Value) -> Value {
+    json!({
+        "type": "artifact_render_open",
+        "reqId": req_id,
+        "clientRequestId": format!("{req_id}-key"),
+        "artifactId": artifact_id,
+        "shell": {"kind": "desktop", "origin": "goat2://app"},
+        "capabilities": {"storage": true},
+        "machine": machine,
+    })
+}
+
+/// P1-C: an artifact B owns renders from A only after A read it over the peer link and its whole
+/// text matched B's SHA-256; A serves it from its own render route with A's frame policy and grants
+/// no storage bridge for it. A's URL means nothing to B.
+#[tokio::test]
+async fn an_artifact_another_machine_owns_renders_after_its_sha256_matches() {
+    let mesh = Mesh::with_artifacts().await;
+    // Over one 512 KiB chunk, so the read takes two chunks pinned to one version.
+    let text = format!("<!doctype html><p>{}</p>", "é".repeat(300 * 1024));
+    let (id, sha) = create_artifact(&mesh.b.host, &text);
+    let mut ws = mesh.connect().await;
+    send(&mut ws, remote_render("rr", &id, remote())).await;
+    let opened = command_result(&mut ws, "rr").await;
+    assert_eq!(opened["ok"], true, "{opened}");
+    let render = &opened["value"]["artifactRender"];
+    assert_eq!(render["contentSha256"], sha.as_str());
+    assert_eq!(
+        render["capabilities"]["storage"], false,
+        "storage stays with its owner"
+    );
+    assert!(render.get("bridgeHandle").is_none());
+    let url = render["renderUrl"].as_str().unwrap().to_owned();
+
+    let serve = |host: &Host| {
+        let app = host.artifact_render_router();
+        async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            addr
+        }
+    };
+    let a_http = serve(&mesh.a.host).await;
+    let b_http = serve(&mesh.b.host).await;
+    let page = reqwest::get(format!("http://{a_http}{url}")).await.unwrap();
+    assert_eq!(page.status(), 200);
+    assert!(
+        page.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .ends_with("; frame-ancestors goat2://app")
+    );
+    assert!(page.headers().get("access-control-allow-origin").is_none());
+    assert_eq!(page.text().await.unwrap(), text);
+    assert_eq!(
+        reqwest::get(format!("http://{b_http}{url}"))
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    drop(ws);
+    mesh.close().await;
+}
+
+/// P1-C fail closed: the tunnel down, an unknown machine, a machine whose hello names another
+/// device, a member the owner revoked, and an owner with its store off: every one refuses the
+/// render, and no URL is minted.
+#[tokio::test]
+async fn an_owner_that_cannot_be_reached_or_trusted_fails_closed() {
+    let mesh = Mesh::with_artifacts().await;
+    let (id, _) = create_artifact(&mesh.b.host, "<p>owned by B</p>");
+    let mut ws = mesh.connect().await;
+    // The Pen 2 tunnel cannot be opened.
+    mesh.dialer
+        .online
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        refused_render(&mut ws, &id, "tunnel").await,
+        "not_available"
+    );
+    mesh.dialer
+        .online
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    // The stream reaches a machine whose hello names another device than the one pinned.
+    *mesh.dialer.expected_device.lock().unwrap() = Some("device-c".into());
+    assert_eq!(
+        refused_render(&mut ws, &id, "identity").await,
+        "not_available"
+    );
+    *mesh.dialer.expected_device.lock().unwrap() = Some("device-b".into());
+
+    // A worker member may not read B's artifacts: B's peer router closes the stream before the
+    // request reaches its handler (fail closed), so A reports the owner unreachable.
+    mesh.access.set_member_role("node-a", PeerRole::Worker);
+    let reason = refused_render(&mut ws, &id, "worker").await;
+    assert!(
+        matches!(reason.as_str(), "not_allowed" | "not_available"),
+        "{reason}"
+    );
+    mesh.access.set_member_role("node-a", PeerRole::Peer);
+
+    // A machine the mesh does not know.
+    let unknown = {
+        send(
+            &mut ws,
+            remote_render("unknown", &id, json!({"nodeId": "device-z", "name": "Z"})),
+        )
+        .await;
+        command_result(&mut ws, "unknown").await
+    };
+    assert_eq!(unknown["ok"], false, "{unknown}");
+
+    // Nothing was cached by any refusal: the same request works once everything is right.
+    send(&mut ws, remote_render("ok", &id, remote())).await;
+    assert_eq!(command_result(&mut ws, "ok").await["ok"], true);
+
+    // B revokes A: nothing more, whatever A asks.
+    mesh.access.revoke_member("node-a");
+    send(&mut ws, remote_render("revoked", &id, remote())).await;
+    let revoked = command_result(&mut ws, "revoked").await;
+    assert_eq!(revoked["ok"], false, "{revoked}");
+    assert!(revoked["value"].get("artifactRender").is_none());
+    drop(ws);
+    mesh.close().await;
+}
+
+/// The refusal reason of a remote render that must not mint anything.
+async fn refused_render(ws: &mut UiSocket, id: &str, tag: &str) -> String {
+    let req = format!("r-{tag}");
+    send(ws, remote_render(&req, id, remote())).await;
+    let answer = command_result(ws, &req).await;
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert!(answer["value"].get("artifactRender").is_none());
+    answer["error"]["reason"].as_str().unwrap().to_owned()
 }

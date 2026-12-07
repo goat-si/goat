@@ -600,6 +600,79 @@
       ],
       "type": "object"
     },
+    "ArtifactRender": {
+      "description": "The answer to `artifact_render_open`: a frame URL for one version and, when a bridge was\ngranted, the handle the shell (never the frame) presents for it.",
+      "properties": {
+        "artifactId": {
+          "$ref": "#/$defs/ArtifactId"
+        },
+        "bridgeHandle": {
+          "description": "Bearer credential for `/api/artifacts/storage/{op}`; present only when a bridge was granted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "capabilities": {
+          "$ref": "#/$defs/ArtifactRenderCapabilities",
+          "description": "The bridges granted (the asked ones the artifact declared)."
+        },
+        "contentSha256": {
+          "description": "SHA-256 (lowercase hex) of the text the frame serves.",
+          "type": "string"
+        },
+        "expiresAt": {
+          "description": "Unix ms after which the URL and the handle stop working.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "frameGeneration": {
+          "description": "Render opens of this artifact by this connection so far; a newer open makes older handles stale.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "renderUrl": {
+          "description": "`/api/artifacts/render/{renderToken}/index.html` on this host.",
+          "type": "string"
+        },
+        "version": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "versionId": {
+          "$ref": "#/$defs/ArtifactVersionId"
+        }
+      },
+      "required": [
+        "renderUrl",
+        "expiresAt",
+        "artifactId",
+        "version",
+        "versionId",
+        "contentSha256",
+        "frameGeneration",
+        "capabilities"
+      ],
+      "type": "object"
+    },
+    "ArtifactRenderCapabilities": {
+      "additionalProperties": false,
+      "description": "The bridges a shell asks for when it renders an artifact. A bridge is granted only when the\nartifact declared the capability too (`ArtifactCapabilities`).",
+      "properties": {
+        "storage": {
+          "default": false,
+          "description": "`window.goat.storage` (per-artifact key-value storage through the shell).",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "ArtifactStatus": {
       "anyOf": [
         {
@@ -2253,6 +2326,17 @@
             "boolean",
             "null"
           ]
+        },
+        "artifactRender": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRender"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`artifact_render_open` (GOAT Artifacts P1-C): the frame URL and any bridge handle."
         },
         "assetUrl": {
           "anyOf": [

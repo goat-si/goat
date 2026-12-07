@@ -262,14 +262,17 @@ fn a_schema_1_database_migrates_with_every_artifact_local() {
         .unwrap()
         .artifact
         .artifact_id;
-    // Back to the P1-A schema, as a P1-A build left it.
+    // Back to the P1-A schema, as a P1-A build left it (also without the P1-C column).
     exec(
         &store,
-        "ALTER TABLE artifacts DROP COLUMN origin; PRAGMA user_version = 1;",
+        "ALTER TABLE artifacts DROP COLUMN origin; ALTER TABLE blobs DROP COLUMN unreferenced_at_ms; PRAGMA user_version = 1;",
     );
     drop(store);
     let store = open(dir.path());
-    assert_eq!(sqlite::user_version(&store.writer()).unwrap(), 2);
+    assert_eq!(
+        sqlite::user_version(&store.writer()).unwrap(),
+        ARTIFACT_SCHEMA_VERSION
+    );
     assert_eq!(store.get(&id).unwrap().origin, ArtifactOrigin::Local);
     assert_eq!(store.read(&id, None).unwrap().text, "x");
 }

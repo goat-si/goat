@@ -2251,6 +2251,7 @@ fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBody) -> bool
         | PeerRpcBody::UiAttachmentOffer { .. }
         | PeerRpcBody::UiAssetOpen { .. }
         | PeerRpcBody::UiAssetRead { .. }
+        | PeerRpcBody::UiArtifactRead { .. }
         | PeerRpcBody::LaunchThread { .. }
         | PeerRpcBody::SendThread { .. }
         | PeerRpcBody::ReadThread { .. }

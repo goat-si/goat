@@ -2173,6 +2173,43 @@ pub enum ClientFrame {
         machine: Option<crate::MachineRef>,
         attachment_id: String,
     },
+    /// Render one version of a durable artifact in a frame (GOAT Artifacts P1-C, capability
+    /// [crate::ARTIFACTS_CAPABILITY]): the host mints `/api/artifacts/render/{token}/index.html`,
+    /// served with `frame-ancestors` set to `shell`'s exact origin, and, when `capabilities` asks
+    /// for a bridge the artifact declared, a bridge handle for `/api/artifacts/storage/{op}` bound to
+    /// this connection, the artifact, the version, the granted bridges and a new frame generation.
+    /// Answer: `command_result` with `artifactRender`; `not_available` with the store off. With
+    /// `machine` the artifact lives on that machine and is read over Pen 2 and verified against its
+    /// SHA-256 before anything is served. Local UI connections only. Never replayed: every open is a
+    /// new frame generation.
+    #[serde(deserialize_with = "closed_artifact_render_open")]
+    #[schemars(extend("additionalProperties" = false))]
+    ArtifactRenderOpen {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        artifact_id: crate::ArtifactId,
+        /// The version to render; none = the latest.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        version: Option<u32>,
+        shell: crate::ArtifactRenderShell,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        capabilities: Option<crate::ArtifactRenderCapabilities>,
+        /// The machine that owns the artifact when it is another one.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
+    },
     /// Ask for a URL to upload one attachment's bytes to (C5-36; v1 `attachment.createUploadUrl`,
     /// assets.ts:110-148 @916b5ccc1b2). Answer: `command_result` with `attachmentUpload`
     /// ({attachmentId, relativeUrl, expiresAt}); `not_found` / `thread_not_found` for a missing
@@ -7279,6 +7316,9 @@ impl ClientFrame {
             | Self::CreateAssetUrl {
                 client_request_id, ..
             }
+            | Self::ArtifactRenderOpen {
+                client_request_id, ..
+            }
             | Self::McpAppRequest {
                 client_request_id, ..
             }
@@ -8036,6 +8076,10 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub asset_url: Option<crate::mcp_app::AssetUrl>,
+    /// `artifact_render_open` (GOAT Artifacts P1-C): the frame URL and any bridge handle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub artifact_render: Option<crate::ArtifactRender>,
     /// `mcp_app_request` `call_tool`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -11289,6 +11333,14 @@ closed_frame!(closed_create_asset_url, (String, String, ThreadId, Option<crate::
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
     attachment_id: String
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.attachment_id));
+closed_frame!(closed_artifact_render_open, (String, String, crate::ArtifactId, Option<u32>, crate::ArtifactRenderShell, Option<crate::ArtifactRenderCapabilities>, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    artifact_id: crate::ArtifactId,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] version: Option<u32>,
+    shell: crate::ArtifactRenderShell,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] capabilities: Option<crate::ArtifactRenderCapabilities>,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.artifact_id, r.version, r.shell, r.capabilities, r.machine));
 closed_frame!(closed_create_attachment_upload_url, (String, String, Option<ThreadId>, crate::AttachmentUploadRequest), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] thread_id: Option<ThreadId>,

@@ -165,6 +165,17 @@ pub enum PeerRpcBody {
         offset: u64,
         len: u32,
     },
+    /// Bytes of one version of a durable artifact the receiver owns ([crate::peer::MESH_CAP_UI_ARTIFACTS],
+    /// GOAT Artifacts P1-C), at most [REMOTE_ASSET_CHUNK_BYTES] from `offset`; `version` none = the
+    /// latest. Answer: [UiArtifactChunk]. The sender hashes the whole text against its
+    /// `contentSha256` before it serves anything.
+    UiArtifactRead {
+        artifact_id: goat2_contracts::ArtifactId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<u32>,
+        offset: u64,
+        len: u32,
+    },
     LaunchThread {
         caller_thread_id: ThreadId,
         caller_runtime_mode: RuntimeMode,
@@ -384,7 +395,8 @@ impl PeerRpcBody {
             | Self::UiAttachmentOffer { .. }
             | Self::UiAttachmentChunk { .. }
             | Self::UiAssetOpen { .. }
-            | Self::UiAssetRead { .. } => false,
+            | Self::UiAssetRead { .. }
+            | Self::UiArtifactRead { .. } => false,
         }
     }
 }
@@ -662,6 +674,21 @@ pub struct UiAssetChunk {
     pub content_type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub etag: Option<String>,
+}
+
+/// The answer to [PeerRpcBody::UiArtifactRead]: bytes of the version's UTF-8 text from `offset`
+/// (fewer than asked at the end) and what the whole version is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UiArtifactChunk {
+    /// Base64 (standard alphabet, padded).
+    pub data: String,
+    pub total: u64,
+    pub version: u32,
+    pub version_id: goat2_contracts::ArtifactVersionId,
+    /// SHA-256 (lowercase hex) of the whole text.
+    pub content_sha256: String,
+    pub kind: goat2_contracts::ArtifactKind,
 }
 
 /// [PeerRpcBody::UiAssetOpen]'s frame: a person's asset URL request with `machine` cleared, each

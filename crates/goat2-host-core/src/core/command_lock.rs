@@ -124,6 +124,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::MarkRead { .. } => "MarkRead",
         crate::api::Command::GetTurnItem { .. } => "GetTurnItem",
         crate::api::Command::CreateAssetUrl { .. } => "CreateAssetUrl",
+        crate::api::Command::ArtifactRenderOpen { .. } => "ArtifactRenderOpen",
         crate::api::Command::CreateAttachmentUploadUrl { .. } => "CreateAttachmentUploadUrl",
         crate::api::Command::McpAppRequest { .. } => "McpAppRequest",
         crate::api::Command::RefreshProviders { .. } => "RefreshProviders",

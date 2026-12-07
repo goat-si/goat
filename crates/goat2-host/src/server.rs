@@ -958,6 +958,7 @@ async fn start_inner(
         ))
         .merge(crate::assets::router(host.inner.assets.clone()))
         .merge(crate::assets::upload_router(host.inner.uploads.clone()))
+        .merge(host.artifact_render_router())
         .merge(code_cell_scripts_router(host.clone(), http_guard.clone()))
         .merge(crate::control::repl::router(
             host.clone(),

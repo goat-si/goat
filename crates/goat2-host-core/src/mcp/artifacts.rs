@@ -201,6 +201,7 @@ async fn create(
         project_id: a.project_id,
         thread_id: Some(caller.thread_id.clone()),
         origin: ArtifactOrigin::Local,
+        capabilities: a.capabilities.unwrap_or_default(),
         text: a.text,
     };
     let store = store.clone();
@@ -557,6 +558,7 @@ async fn promote(
         project_id: a.project_id,
         thread_id: Some(caller.thread_id.clone()),
         origin: ArtifactOrigin::Imported,
+        capabilities: Default::default(),
         text,
     };
     let store = store.clone();

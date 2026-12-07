@@ -2,6 +2,9 @@
 import type { AbsoluteWorktreePath } from "./AbsoluteWorktreePath.ts";
 import type { AgentToolListing } from "./AgentToolListing.ts";
 import type { ApprovedFallback } from "./ApprovedFallback.ts";
+import type { ArtifactId } from "./ArtifactId.ts";
+import type { ArtifactRenderCapabilities } from "./ArtifactRenderCapabilities.ts";
+import type { ArtifactRenderShell } from "./ArtifactRenderShell.ts";
 import type { AttachmentUploadRequest } from "./AttachmentUploadRequest.ts";
 import type { BotFace } from "./BotFace.ts";
 import type { BotId } from "./BotId.ts";
@@ -416,7 +419,15 @@ runId?: RunId, } | { "type": "create_asset_url", reqId: string, clientRequestId:
  * The thread's machine when it runs on another one: this host asks that machine for the URL
  * and serves its bytes itself (host status `remoteAssets`). A host before it refuses the field.
  */
-machine?: MachineRef, attachmentId: string, } | { "type": "create_attachment_upload_url", reqId: string, clientRequestId: string,
+machine?: MachineRef, attachmentId: string, } | { "type": "artifact_render_open", reqId: string, clientRequestId: string, artifactId: ArtifactId,
+/**
+ * The version to render; none = the latest.
+ */
+version?: number, shell: ArtifactRenderShell, capabilities?: ArtifactRenderCapabilities,
+/**
+ * The machine that owns the artifact when it is another one.
+ */
+machine?: MachineRef, } | { "type": "create_attachment_upload_url", reqId: string, clientRequestId: string,
 /**
  * The thread the bytes are for. Absent for a new-thread draft (v1 minted per environment,
  * attachmentUploadQueue.ts:287): the upload is then bound to the thread of the first

@@ -394,7 +394,8 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         | PeerRpcBody::UiAttachmentOffer { .. }
         | PeerRpcBody::UiAttachmentChunk { .. }
         | PeerRpcBody::UiAssetOpen { .. }
-        | PeerRpcBody::UiAssetRead { .. } => PeerCapability::ControlThreads,
+        | PeerRpcBody::UiAssetRead { .. }
+        | PeerRpcBody::UiArtifactRead { .. } => PeerCapability::ControlThreads,
         // Machine-scoped settings and provider configuration: owner-trusted full peers only.
         PeerRpcBody::UiSettings { .. } | PeerRpcBody::UiPatchProviderInstance { .. } => {
             PeerCapability::ManageSettings

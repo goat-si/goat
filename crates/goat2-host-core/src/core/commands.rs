@@ -1756,6 +1756,20 @@ fn box_handle_merge_back_inner<'a>(
     if let Some(err) = reject_unrouted_remote_settings(host, &frame) {
         return Box::pin(std::future::ready(Err(err)));
     }
+    // GOAT Artifacts P1-C: a render open belongs to the UI connection that sent it (its bridge
+    // handle ends with that connection), never deduplicated: every open is a new frame generation.
+    if matches!(frame, Command::ArtifactRenderOpen { .. }) {
+        let conn = conn_alive.map(|alive| (conn_id, alive));
+        return Box::pin(async move {
+            if caller_run.is_some() {
+                return Err(command_error(
+                    Reason::NotAllowed,
+                    "a run cannot open an artifact frame",
+                ));
+            }
+            host.artifact_render_open(conn, frame).await
+        });
+    }
     if matches!(
         frame,
         Command::MergeBack { .. }
@@ -4944,6 +4958,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SearchAcpRegistry { .. } => 7,
         Command::ChangeThreadWorkspace { .. }
         | Command::CreateAssetUrl { .. }
+        | Command::ArtifactRenderOpen { .. }
         | Command::NativeAppIconUrl { .. }
         | Command::CreateProject { .. }
         | Command::CloneProject { .. }
@@ -11392,6 +11407,7 @@ impl WsHost for Host {
     }
 
     fn disconnect_ui(&self, conn_id: u64) {
+        self.artifact_render_disconnect(conn_id);
         if let Some(links) = self.inner.pen_links.lock().expect("pen links").clone() {
             links.disconnect_ui(conn_id);
         }

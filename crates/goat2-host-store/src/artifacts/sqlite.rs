@@ -190,9 +190,15 @@ const SCHEMA_V2: &str = "
 ALTER TABLE artifacts ADD COLUMN origin TEXT NOT NULL DEFAULT 'local';
 ";
 
+/// P1-C: when a blob lost its last version (NULL while some version names it). GC unlinks a blob
+/// only a grace period after this; startup recovery stamps rows that are already unreferenced.
+const SCHEMA_V3: &str = "
+ALTER TABLE blobs ADD COLUMN unreferenced_at_ms INTEGER;
+";
+
 /// Forward-only migrations, each in one transaction. Index `i` moves `user_version` from `i` to
 /// `i + 1`.
-const MIGRATIONS: [&str; 2] = [SCHEMA_V1, SCHEMA_V2];
+const MIGRATIONS: [&str; 3] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3];
 
 /// Brings the schema to [ARTIFACT_SCHEMA_VERSION]. A newer database was already refused.
 pub(super) fn migrate(conn: &mut Connection) -> Result<(), ArtifactStoreError> {
