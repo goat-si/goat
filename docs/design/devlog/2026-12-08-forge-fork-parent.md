@@ -31,3 +31,6 @@ The generated contract gate passed six tests, and `cargo check -p goat2-host-cor
 first and passed with peer capability gating; a known GitLab test failed first and passed after
 suppressing the GitHub-only read. Nine picker browser tests pass. Full gates and a real helper
 transport test remain outstanding.
+The helper transport test now verifies the credential-fenced `repository.parent` frame contains
+no fabricated PR number, and the decoder rejects wrong, malformed and self-referential parent
+identities. `cargo test -p goat2-host-forge repository_parent_` passed both focused tests.

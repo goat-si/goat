@@ -117,4 +117,91 @@ mod tests {
             assert!(decode(value, &request).is_err());
         }
     }
+    #[tokio::test]
+    async fn repository_parent_dispatch_uses_bound_helper_frame() {
+        use crate::forge::credentials::CredentialMetadata;
+        use futures_util::poll;
+        let (writer, mut receiver) = mpsc::channel(QUEUE_CAPACITY + 1);
+        let (status, _) = watch::channel(Status::Ready);
+        let (stop, _) = watch::channel(false);
+        let generation = Arc::new(Generation {
+            owner: Weak::new(),
+            pending: Mutex::new(PendingState {
+                calls: HashMap::new(),
+                late: HashMap::new(),
+            }),
+            writer,
+            frame_slots: Arc::new(Semaphore::new(QUEUE_CAPACITY)),
+            frame_bytes: Arc::new(Semaphore::new(QUEUE_BYTES)),
+            shutdown_slot: Arc::new(Semaphore::new(1)),
+            shutdown_bytes: Arc::new(Semaphore::new(SHUTDOWN_BYTES)),
+            status,
+            stop,
+            reader_done: watch::channel(false).0,
+            retired: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
+            timeout: Duration::from_secs(10),
+        });
+        let backend = HelperBackend::new(HelperConfig {
+            program: "unused".into(),
+            args: vec![],
+            initialize: json!({}),
+            timeout: Duration::from_secs(10),
+            initialization_timeout: None,
+            run_as_node: false,
+        });
+        *backend.inner.machine.lock().unwrap() = Machine::Ready(generation.clone());
+        let snapshot = CredentialSnapshot::external(
+            CredentialMetadata {
+                provider: "github".into(),
+                origin: "https://github.com".into(),
+                account: Some("fixture".into()),
+                secret_kind: None,
+            },
+            SecretValue::new("fixture-secret"),
+        )
+        .unwrap();
+        let request = RepositoryRef {
+            cwd: "/repo".into(),
+            host: "github.com".into(),
+            repository: "fork/project".into(),
+        };
+        let context = ExecutionContext {
+            execution: "local".into(),
+            operation: ForgeOperation::RepositoryParent,
+        };
+        let fence = DispatchFence {
+            snapshot: snapshot.clone(),
+            state: Arc::new(Mutex::new(crate::forge::State::default())),
+            invalidated: Arc::new(AtomicBool::new(false)),
+        };
+        let mut read = backend
+            .dispatch_repository_parent(
+                &request,
+                &context,
+                snapshot.identity(),
+                snapshot.value(),
+                fence,
+            )
+            .unwrap();
+        assert!(poll!(read.as_mut()).is_pending());
+        let frame = receiver.recv().await.unwrap();
+        let input: Value = serde_json::from_slice(&frame.bytes).unwrap();
+        assert_eq!(input["method"], "repository.parent");
+        assert_eq!(input["params"]["host"], "github.com");
+        assert_eq!(input["params"]["repository"], "fork/project");
+        assert!(input["params"].get("number").is_none());
+        generation
+            .pending
+            .lock()
+            .unwrap()
+            .calls
+            .get_mut(&frame.id)
+            .unwrap()
+            .dispatched = true;
+        assert!(receive_frame(&generation, &serde_json::to_vec(&json!({"id":frame.id,"result":{"repository":"fork/project","parent":"upstream/project"}})).unwrap()));
+        assert!(
+            matches!(read.await.unwrap(), ForgeRead::RepositoryParent(value) if value.parent.as_deref() == Some("upstream/project"))
+        );
+    }
 }
