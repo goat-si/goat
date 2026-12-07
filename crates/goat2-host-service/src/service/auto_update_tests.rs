@@ -87,6 +87,8 @@ struct FakeFleet {
     feed_reads: AtomicU64,
     /// The runtime probe of this machine fails with this error (as it does on Windows).
     runtime_error: Mutex<Option<String>>,
+    /// The server probe of this machine fails with this error.
+    server_error: Mutex<Option<String>>,
 }
 
 impl FakeFleet {
@@ -107,6 +109,15 @@ impl FleetBackend for FakeFleet {
         self.targets.clone()
     }
     async fn probe_server(&self, target: &FleetTarget) -> Result<Vec<ServerProbeSnapshot>, String> {
+        if let Some(error) = self
+            .server_error
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|_| target.is_local)
+        {
+            return Err(error);
+        }
         Ok(self
             .servers
             .lock()
@@ -988,6 +999,17 @@ async fn a_failing_runtime_probe_never_holds_back_the_server() {
         "{confirmed:?}"
     );
 
+    // With nothing left to do, the failing part stays visible instead of "up to date".
+    next_round(&host).await;
+    let after = runner.run_round().await;
+    assert_eq!(after.outcome, FleetAutoUpdateOutcome::Waiting, "{after:?}");
+    assert_eq!(
+        after.detail.as_deref(),
+        Some(
+            "Could not check part of this machine: GOAT cannot tell how runtimes are installed on Windows yet"
+        )
+    );
+
     // Nothing at all read for this machine is still never "up to date".
     let fleet = Arc::new(FakeFleet {
         targets: vec![target("local", true)],
@@ -1000,6 +1022,64 @@ async fn a_failing_runtime_probe_never_holds_back_the_server() {
     assert_eq!(
         state.detail.as_deref(),
         Some("Could not check this machine: probe failed")
+    );
+}
+
+/// A replacement is judged only on a round that read this machine's server version: a server probe
+/// that fails (while the runtime rows still read) neither confirms nor fails it, even past
+/// SERVER_CONFIRM_MS, so a lost probe never counts against the target (three would give it up).
+#[tokio::test(start_paused = true)]
+async fn a_replacement_is_never_judged_on_a_round_that_could_not_read_the_server() {
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true)],
+        ..FakeFleet::default()
+    });
+    fleet.set_runtimes("local", vec![runtime("codex", None, "0.174.0", "0.174.0")]);
+    fleet
+        .servers
+        .lock()
+        .unwrap()
+        .insert("local".into(), server("0.4.0", "0.5.0"));
+    let host = Arc::new(FakeHost::new(true));
+    let runner = runner(&fleet, &host, None);
+    assert_eq!(
+        runner.run_round().await.outcome,
+        FleetAutoUpdateOutcome::Updating
+    );
+    end_updater(&host);
+
+    *fleet.server_error.lock().unwrap() = Some("ssh: connection reset".to_owned());
+    next_round(&host).await;
+    host.later(SERVER_CONFIRM_MS);
+    let unknown = runner.run_round().await;
+    assert_eq!(
+        unknown.outcome,
+        FleetAutoUpdateOutcome::Waiting,
+        "{unknown:?}"
+    );
+    let detail = unknown.detail.unwrap_or_default();
+    assert!(
+        detail.contains("could not read this machine's server version"),
+        "{detail}"
+    );
+    {
+        let record = runner.lock();
+        assert!(record.pending_server.is_some(), "still pending");
+        assert!(record.failures.is_empty(), "no failure on a guess");
+    }
+
+    *fleet.server_error.lock().unwrap() = None;
+    fleet
+        .servers
+        .lock()
+        .unwrap()
+        .insert("local".into(), server("0.5.0", "0.5.0"));
+    next_round(&host).await;
+    let confirmed = runner.run_round().await;
+    assert_eq!(
+        confirmed.outcome,
+        FleetAutoUpdateOutcome::Updated,
+        "{confirmed:?}"
     );
 }
 

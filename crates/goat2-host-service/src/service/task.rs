@@ -563,6 +563,37 @@ mod xml_tests {
         }
     }
 
+    /// A task written with the verbatim canonical path (older builds) and one written with the plain
+    /// path (this build, the installer) both verify; another file in either form does not.
+    #[cfg(windows)]
+    #[test]
+    fn a_task_command_verifies_in_either_windows_form_only_for_the_same_file() {
+        let spec = |exe: &str| super::super::Spec {
+            exe: PathBuf::from(exe),
+            data_dir: PathBuf::from(r"C:\Users\u\.goat2"),
+            port: 0,
+            path_env: String::new(),
+        };
+        let verbatim = r"\\?\C:\Users\u\AppData\Local\goat2-host\versions\v\goat2-host.exe";
+        let plain = r"C:\Users\u\AppData\Local\goat2-host\versions\v\goat2-host.exe";
+        let other = r"\\?\C:\Users\u\AppData\Local\goat2-host\versions\w\goat2-host.exe";
+        let unc = r"\\?\UNC\srv\share\versions\v\goat2-host.exe";
+        for (written, expected) in [(verbatim, plain), (plain, verbatim), (plain, plain)] {
+            let xml = super::super::render_task(&spec(written), "S").unwrap();
+            assert!(
+                verify_xml_owned(&xml, &spec(expected), "S", "S").is_ok(),
+                "{written} vs {expected}"
+            );
+        }
+        for (written, expected) in [(other, plain), (unc, plain)] {
+            let xml = super::super::render_task(&spec(written), "S").unwrap();
+            assert!(
+                verify_xml_owned(&xml, &spec(expected), "S", "S").is_err(),
+                "{written} vs {expected}"
+            );
+        }
+    }
+
     #[test]
     fn captured_pen_and_rendered_task() {
         // Exercised here on every OS; the Windows host compares task commands in this form.

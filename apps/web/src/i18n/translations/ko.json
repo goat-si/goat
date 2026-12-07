@@ -2493,7 +2493,7 @@
   "fleetUpdates.auto.serversAria": "이 기기의 GOAT 2 서버 자동 업데이트",
   "fleetUpdates.auto.appAndServer": "GOAT 2 앱 및 서버",
   "fleetUpdates.auto.appAndServerAria": "이 GOAT 2 앱과 서버 자동 업데이트",
-  "fleetUpdates.auto.help": "작업 중인 스레드가 없을 때만 업데이트해요. OpenCodex Home이 Child보다 먼저 업데이트하고, Child는 이 설정을 따라요.",
+  "fleetUpdates.auto.help": "작업 중인 스레드가 없을 때만 업데이트해요. OpenCodex는 Home이 Child보다 먼저 업데이트하고, Child는 Home의 런타임 설정을 따라요.",
   "fleetUpdates.auto.followsHome": "이 기기는 런타임 업데이트에서 OpenCodex Home인 {home}의 설정을 따라요. 그 설정은 그 기기에서 바꿔 주세요.",
   "fleetUpdates.auto.off": "자동 업데이트가 꺼져 있어요",
   "fleetUpdates.auto.upToDate": "자동 업데이트: 최신 상태",

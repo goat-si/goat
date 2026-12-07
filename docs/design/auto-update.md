@@ -56,14 +56,25 @@ Findings, by severity:
 - service/task.rs, service/windows.rs: task commands are compared and written in their plain Win32 form
   (plain_windows_path, local drive paths only). Tasks written with either form keep passing the ownership
   check, and new tasks get the plain path a person reads in Task Scheduler.
-- Update dialog: the server switch stays the machine's own on a Child, and the follow text names runtime updates.
+- service/auto_update.rs, review round 1: a whole-fleet check never replaces this machine's rows (with_local_rows).
+  A pending server replacement is judged only on a round that read the server version, so a failed server probe
+  neither confirms nor fails it and never counts toward giving up. A round with nothing else to do shows the part
+  of the check that failed ("Could not check part of this machine: ...") instead of "up to date". The "Waiting to
+  read ..." detail depends only on a runtime held because the Home's switches are unread.
+- Update dialog: the server switch stays the machine's own on a Child, and the follow and help texts name runtime
+  updates.
 
 ## C: checks
 
 - cargo test -p goat2-fleet auto_update, cargo test -p goat2-host-service (auto_update, task, windows).
 - New tests: a_child_replaces_its_server_without_waiting_for_its_home, a_failing_runtime_probe_never_holds_back_the_server,
-  the plain_windows_path cases in task.rs, and the dialog test for a Child's server switch.
-- The Windows build and the real Task Scheduler path run on DESKTOP-7ITA50E after landing.
+  a_replacement_is_never_judged_on_a_round_that_could_not_read_the_server, the plain_windows_path cases in task.rs,
+  the Windows-only verify test for both command forms, the Windows update test with a plain and a verbatim old
+  command, and the dialog test for a Child's server switch.
+- Red-first: with the old local_check, a_failing_runtime_probe_never_holds_back_the_server fails with the exact
+  message DESKTOP-7ITA50E recorded. On Windows the old update test failed once the task command became plain.
+- cargo test -p goat2-host-service on DESKTOP-7ITA50E (real Windows paths) for service::windows, service::task and
+  auto_update.
 
 ## D: after landing
 

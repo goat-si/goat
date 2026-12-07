@@ -1283,11 +1283,27 @@ mod tests {
         (prefix, old, new)
     }
 
+    /// The old task's command may be the verbatim canonical path (written by older builds) or the
+    /// plain one (written by this build, the installer or a person, as on DESKTOP-7ITA50E, whose
+    /// every update failed "installed executable path is not canonical"): both update, and the new
+    /// task gets the plain path.
     #[test]
     fn update_replaces_only_owned_task_and_verifies_new_pid_and_version() {
+        for plain_old_command in [false, true] {
+            update_replaces_owned_task(plain_old_command);
+        }
+    }
+
+    fn update_replaces_owned_task(plain_old_command: bool) {
         let tmp = temp();
         let fake = Fake::default();
-        let (prefix, _, new) = update_fixture(tmp.path(), &fake);
+        let (prefix, old, new) = update_fixture(tmp.path(), &fake);
+        if plain_old_command {
+            let mut ctx = context(&fake, tmp.path());
+            ctx.spec.exe = task::plain_windows_path(&old);
+            let xml = super::super::render_task(&ctx.spec, &ctx.account).unwrap();
+            fake.0.borrow_mut().xml = Some(xml);
+        }
         let report = update_with(
             &fake,
             tmp.path(),
@@ -1303,7 +1319,7 @@ mod tests {
         let state = fake.0.borrow();
         assert_eq!(
             task::task_executable(state.xml.as_ref().unwrap()).unwrap(),
-            new
+            task::plain_windows_path(&new)
         );
         let stop = state
             .calls
