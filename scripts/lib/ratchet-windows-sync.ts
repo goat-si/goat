@@ -5,12 +5,20 @@ import type { RatchetFinding } from "./ratchets.ts";
 // FlushFileBuffers needs write access. On Windows `File::open` opens read-only: a folder opened this way fails
 // with ERROR_ACCESS_DENIED and a read-only file handle cannot be flushed, so `File::open(dir)?.sync_all()` fails
 // a write that already succeeded (fuck-powershell fsync-readonly-handle-eperm;
-// docs/design/windows-landmine-audit.md WA-1). NTFS journals renames, so such a sync stays Unix-only:
-// `#[cfg(unix)]`, or best effort whose result is ignored (`if let Ok(folder) = File::open(dir)`,
-// `let _ = File::open(dir).and_then(..)`). One statement that opens with File::open and syncs in the same
-// chain is the pattern.
-const READONLY_SYNC =
-  /(?<!\blet\s+_\s*=\s*(?:\w+\s*::\s*)*)\bFile\s*::\s*open\s*\([^;{}]*?\)[^;{}]*?\.\s*sync_(?:all|data)\s*\(\s*\)/gu;
+// docs/design/windows-landmine-audit.md WA-1). NTFS journals renames, so such a sync stays Unix-only
+// (`#[cfg(unix)]`) or is best effort: its error neither propagates (`?`) nor becomes a value
+// (`let _ = ...;`, an expression statement `....ok();`, or `if let Ok(folder) = File::open(dir) { .. }`).
+// The pattern is one statement that opens with File::open and syncs in the same chain; an open and a sync in
+// two statements, or a closure with braces in between, is not seen.
+const READONLY_SYNC = /\bFile\s*::\s*open\s*\([^;{}]*?\)[^;{}]*?\.\s*sync_(?:all|data)\s*\(\s*\)/gu;
+
+function statementAround(code: string, start: number, end: number): { prefix: string; rest: string; terminated: boolean } {
+  let from = start;
+  while (from > 0 && !";{}".includes(code[from - 1] ?? "")) from--;
+  let to = end;
+  while (to < code.length && !";{}".includes(code[to] ?? "")) to++;
+  return { prefix: code.slice(from, start), rest: code.slice(end, to), terminated: code[to] === ";" };
+}
 
 /** Production Rust that syncs a read-only `File::open` handle outside Unix-only code. */
 export function windowsReadonlySyncFindings(file: string, text: string): RatchetFinding[] {
@@ -18,8 +26,12 @@ export function windowsReadonlySyncFindings(file: string, text: string): Ratchet
   const code = maskUnixRustItems(text, rustProductionMask(text));
   const findings: RatchetFinding[] = [];
   for (const m of code.matchAll(READONLY_SYNC)) {
-    const line = code.slice(0, m.index).split("\n").length;
-    findings.push({ ratchet: "windows-readonly-sync", file, line, detail: "sync of a read-only File::open handle outside cfg(unix)" });
+    const start = m.index ?? 0;
+    const { prefix, rest, terminated } = statementAround(code, start, start + m[0].length);
+    const propagates = /\?/u.test(prefix + m[0] + rest);
+    const discarded = terminated && (/\blet\s+_\s*=\s*(?:\w+\s*::\s*)*$/u.test(prefix) || /^\s*(?:\w+\s*::\s*)*$/u.test(prefix));
+    if (!propagates && discarded) continue;
+    findings.push({ ratchet: "windows-readonly-sync", file, line: code.slice(0, start).split("\n").length, detail: "sync of a read-only File::open handle outside cfg(unix)" });
   }
   return findings;
 }

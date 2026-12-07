@@ -20,8 +20,11 @@ test('Windows read-only sync ratchet flags folder syncs outside Unix-only code',
     'fn best_effort(dir: &Path) { if let Ok(folder) = std::fs::File::open(dir) { let _ = folder.sync_all(); } }',
     'fn written(p: &Path) -> io::Result<()> { let f = File::create(p)?; f.sync_all() }',
     'fn ignored(dir: &Path) { let _ = std::fs::File::open(dir).and_then(|d| d.sync_all()); }',
+    'fn propagated(dir: &Path) -> io::Result<()> { let _ = File::open(dir)?.sync_all()?; Ok(()) }',
+    'fn dropped(dir: &Path) { File::open(dir).and_then(|f| f.sync_all()).ok(); }',
+    'fn bound(dir: &Path) { let r = File::open(dir).and_then(|f| f.sync_all()); log(r); }',
     '#[cfg(test)] mod t { fn t(d: &Path) { File::open(d).unwrap().sync_all().unwrap(); } }',
-  ].join('\n')), [2, 4]);
+  ].join('\n')), [2, 4, 13, 15]);
   assert.deepEqual(check('crates/a/src/unix.rs', '#![cfg(unix)]\nfn f(d: &Path) { File::open(d).unwrap().sync_all().unwrap(); }'), []);
   assert.deepEqual(check('crates/a/tests/it.rs', 'fn f(d: &Path) { File::open(d).unwrap().sync_all().unwrap(); }'), []);
 });
