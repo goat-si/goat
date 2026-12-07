@@ -3603,20 +3603,80 @@ impl GhCliPrDriver {
         &self,
         cwd: &Path,
         remote: &str,
+        push: bool,
     ) -> Result<String, GitActionError> {
-        let key = format!("remote.{remote}.url");
+        let args = if push {
+            vec!["remote", "get-url", "--push", "--all", "--", remote]
+        } else {
+            vec!["remote", "get-url", "--", remote]
+        };
         let url = Git::default()
-            .stdout("forge.base_remote_url", cwd, &["config", "--get", &key])
+            .stdout("forge.pr_remote_url", cwd, &args)
             .await
             .map_err(|_| {
                 GitActionError::Precondition("Could not resolve the PR base remote.".into())
             })?;
-        let (host, repository) = parse_origin(&url).ok_or_else(|| {
+        let mut urls = url.lines();
+        let first = urls.next().unwrap_or("");
+        if urls.next().is_some() {
+            return Err(GitActionError::Precondition(
+                "A PR head remote must have exactly one push URL.".into(),
+            ));
+        }
+        let (host, repository) = parse_origin(first).ok_or_else(|| {
             GitActionError::Precondition(
                 "The PR base remote is not a supported GitHub repository URL.".into(),
             )
         })?;
+        if host.is_empty()
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
+            || !repository
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
+        {
+            return Err(GitActionError::Precondition(
+                "The PR remote has an invalid GitHub repository identity.".into(),
+            ));
+        }
         Ok(format!("{host}/{repository}"))
+    }
+
+    fn github_head_selector(
+        base: &str,
+        head: &str,
+        branch: &str,
+    ) -> Result<String, GitActionError> {
+        if base == head {
+            return Ok(branch.to_owned());
+        }
+        let mut base_parts = base.split('/');
+        let mut head_parts = head.split('/');
+        let (Some(base_host), Some(_), Some(base_name), None) = (
+            base_parts.next(),
+            base_parts.next(),
+            base_parts.next(),
+            base_parts.next(),
+        ) else {
+            return Err(GitActionError::Precondition(
+                "Could not identify the PR base repository.".into(),
+            ));
+        };
+        let (Some(head_host), Some(owner), Some(head_name), None) = (
+            head_parts.next(),
+            head_parts.next(),
+            head_parts.next(),
+            head_parts.next(),
+        ) else {
+            return Err(GitActionError::Precondition(
+                "Could not identify the PR head repository.".into(),
+            ));
+        };
+        if base_host != head_host || base_name != head_name {
+            return Err(GitActionError::Precondition("The pushed head repository cannot be addressed as a fork of the selected base repository.".into()));
+        }
+        Ok(format!("{owner}:{branch}"))
     }
 
     async fn list_open_prs(
@@ -3625,12 +3685,18 @@ impl GhCliPrDriver {
         head_branch: &str,
         limit: &str,
         repository: Option<&str>,
+        expected_head: Option<&str>,
     ) -> Result<Vec<PullRequestSummary>, GitActionError> {
         if head_branch.is_empty() || head_branch.starts_with('-') {
             return Err(GitActionError::InvalidRequest(
                 "Invalid head branch name.".to_owned(),
             ));
         }
+        let fields = if expected_head.is_some() {
+            "number,title,url,state,isDraft,headRefName,baseRefName,updatedAt,mergedAt,closedAt,headRepository,headRepositoryOwner"
+        } else {
+            "number,title,url,state,isDraft,headRefName,baseRefName,updatedAt,mergedAt,closedAt"
+        };
         let mut args = vec![
             "pr",
             "list",
@@ -3641,7 +3707,7 @@ impl GhCliPrDriver {
             "--limit",
             limit,
             "--json",
-            "number,title,url,state,isDraft,headRefName,baseRefName,updatedAt,mergedAt,closedAt",
+            fields,
         ];
         if let Some(repository) = repository {
             args.extend(["--repo", repository]);
@@ -3651,20 +3717,47 @@ impl GhCliPrDriver {
             GitActionError::ForgeFailed("Failed to parse forge pull request response.".to_owned())
         })?;
         let synced_at = now_rfc3339();
+        let full_page = expected_head.is_some() && list.len() >= 100;
         let mut results = Vec::with_capacity(list.len());
         for item in list {
-            let (host, repository, parsed_number) =
+            if let Some(expected) = expected_head {
+                let owner = item
+                    .head_repository_owner
+                    .as_ref()
+                    .map(|value| value.login.as_str());
+                let name = item
+                    .head_repository
+                    .as_ref()
+                    .map(|value| value.name.as_str());
+                let (Some(owner), Some(name)) = (owner, name) else {
+                    return Err(GitActionError::ForgeFailed(
+                        "Forge did not identify a pull request head repository.".into(),
+                    ));
+                };
+                let expected_path = expected.split_once('/').map(|(_, path)| path).unwrap_or("");
+                if !format!("{owner}/{name}").eq_ignore_ascii_case(expected_path) {
+                    continue;
+                }
+            }
+            let (host, repo_name, parsed_number) =
                 parse_pr_url_identity(&item.url).ok_or_else(|| {
                     GitActionError::ForgeFailed(
                         "Forge returned an invalid pull request URL.".to_owned(),
                     )
                 })?;
+            if repository
+                .is_some_and(|target| !format!("{host}/{repo_name}").eq_ignore_ascii_case(target))
+            {
+                return Err(GitActionError::ForgeFailed(
+                    "Forge returned a pull request from a different repository.".into(),
+                ));
+            }
             let number = NonZeroU32::new(item.number).unwrap_or(parsed_number);
             let merged_at = item.merged_at.filter(|s| !s.trim().is_empty());
             let closed_at = item.closed_at.filter(|s| !s.trim().is_empty());
             results.push(PullRequestSummary {
                 host,
-                repository,
+                repository: repo_name,
                 number,
                 url: item.url,
                 state: gh_state(&item.state),
@@ -3688,6 +3781,9 @@ impl GhCliPrDriver {
                 closed_at,
             });
         }
+        if full_page && results.is_empty() {
+            return Err(GitActionError::Precondition("Too many pull requests matched the head branch; narrow the repository's open requests first.".into()));
+        }
         Ok(results)
     }
 }
@@ -3702,11 +3798,24 @@ struct GhPrJson {
     is_draft: bool,
     head_ref_name: String,
     base_ref_name: String,
+    #[serde(default)]
+    head_repository: Option<GhHeadRepository>,
+    #[serde(default)]
+    head_repository_owner: Option<GhHeadOwner>,
     updated_at: Option<String>,
     #[serde(default)]
     merged_at: Option<String>,
     #[serde(default)]
     closed_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GhHeadRepository {
+    name: String,
+}
+#[derive(Deserialize)]
+struct GhHeadOwner {
+    login: String,
 }
 
 fn parse_pr_url_identity(raw_url: &str) -> Option<(String, String, NonZeroU32)> {
@@ -3833,7 +3942,7 @@ impl ForgePrDriver for GhCliPrDriver {
         head_branch: &str,
     ) -> Result<Option<PullRequestSummary>, GitActionError> {
         Ok(self
-            .list_open_prs(cwd, head_branch, "1", None)
+            .list_open_prs(cwd, head_branch, "1", None, None)
             .await?
             .into_iter()
             .next())
@@ -3844,10 +3953,23 @@ impl ForgePrDriver for GhCliPrDriver {
         cwd: &Path,
         head_branch: &str,
         base_remote: &str,
+        head_remote: &str,
     ) -> Result<Option<PullRequestSummary>, GitActionError> {
-        let repository = self.github_repository_for_remote(cwd, base_remote).await?;
+        let repository = self
+            .github_repository_for_remote(cwd, base_remote, false)
+            .await?;
+        let head_repository = self
+            .github_repository_for_remote(cwd, head_remote, true)
+            .await?;
+        Self::github_head_selector(&repository, &head_repository, head_branch)?;
         Ok(self
-            .list_open_prs(cwd, head_branch, "1", Some(&repository))
+            .list_open_prs(
+                cwd,
+                head_branch,
+                "100",
+                Some(&repository),
+                Some(&head_repository),
+            )
             .await?
             .into_iter()
             .next())
@@ -3858,7 +3980,7 @@ impl ForgePrDriver for GhCliPrDriver {
         cwd: &Path,
         head_branch: &str,
     ) -> Result<Vec<PullRequestSummary>, GitActionError> {
-        self.list_open_prs(cwd, head_branch, GH_DISCOVER_OPEN_PRS_LIMIT, None)
+        self.list_open_prs(cwd, head_branch, GH_DISCOVER_OPEN_PRS_LIMIT, None, None)
             .await
     }
 
@@ -3867,18 +3989,23 @@ impl ForgePrDriver for GhCliPrDriver {
         cwd: &Path,
         input: CreatePrInput,
     ) -> Result<PullRequestSummary, GitActionError> {
-        let repository = self
-            .github_repository_for_remote(cwd, &input.base_remote)
+        let target_repository = self
+            .github_repository_for_remote(cwd, &input.base_remote, false)
             .await?;
+        let head_repository = self
+            .github_repository_for_remote(cwd, &input.head_remote, true)
+            .await?;
+        let head =
+            Self::github_head_selector(&target_repository, &head_repository, &input.head_branch)?;
         let mut args = vec![
             "pr",
             "create",
             "--repo",
-            repository.as_str(),
+            target_repository.as_str(),
             "--base",
             input.base_branch.as_str(),
             "--head",
-            input.head_branch.as_str(),
+            head.as_str(),
             "--title",
             input.title.as_str(),
             "--body-file",
@@ -3889,7 +4016,12 @@ impl ForgePrDriver for GhCliPrDriver {
         }
         let stdout = self.run_gh(cwd, &args, Some(input.body.as_str())).await?;
         if let Ok(Some(found)) = self
-            .find_open_pr_for_base(cwd, &input.head_branch, &input.base_remote)
+            .find_open_pr_for_base(
+                cwd,
+                &input.head_branch,
+                &input.base_remote,
+                &input.head_remote,
+            )
             .await
         {
             return Ok(found);
@@ -3909,6 +4041,9 @@ impl ForgePrDriver for GhCliPrDriver {
                 "Pull request was created, but its URL could not be parsed.".to_owned(),
             )
         })?;
+        if !format!("{host}/{repository}").eq_ignore_ascii_case(&target_repository) {
+            return Err(GitActionError::ForgeFailed("A pull request may have been created, but its URL names a different repository. Check GitHub before retrying.".into()));
+        }
         Ok(PullRequestSummary {
             host,
             repository,

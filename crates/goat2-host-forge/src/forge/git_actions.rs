@@ -69,6 +69,8 @@ const PUSH_TIMEOUT: Duration = Duration::from_secs(180);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreatePrInput {
     pub head_branch: String,
+    /// The remote that received the head branch.
+    pub head_remote: String,
     pub base_branch: String,
     /// The remote whose tracking ref was used to validate the base.
     pub base_remote: String,
@@ -139,6 +141,7 @@ pub trait ForgePrDriver: Send + Sync + 'static {
         cwd: &Path,
         head_branch: &str,
         _base_remote: &str,
+        _head_remote: &str,
     ) -> Result<Option<PullRequestSummary>, GitActionError> {
         self.find_open_pr(cwd, head_branch).await
     }
@@ -1112,6 +1115,7 @@ pub async fn run_stacked_action_with_text_options(
         upstream_branch: None,
         set_upstream: None,
     };
+    let mut pushed_head: Option<(String, String)> = None;
     let mut pr_step = GitPrStep {
         status: GitPrStepStatus::SkippedNotRequested,
         url: None,
@@ -1517,11 +1521,12 @@ pub async fn run_stacked_action_with_text_options(
         // Conservatively mark an attempted push as mutated: it may have reached the remote
         // or preserved base configuration before an error was returned.
         match push::execute(git, &repo_root, &branch, &details).await {
-            Ok(step) => {
+            Ok((step, remote, head)) => {
                 if step.status == GitPushStepStatus::Pushed {
                     mutated = true;
                 }
                 push_step = step;
+                pushed_head = Some((remote, head));
             }
             Err(err) => {
                 push_step.status = GitPushStepStatus::Unknown("failed".to_owned());
@@ -1596,8 +1601,9 @@ pub async fn run_stacked_action_with_text_options(
 
         let (base_branch, base_remote) =
             resolved_pr_base.expect("PR base resolved before mutation");
+        let (head_remote, head_branch) = pushed_head.expect("PR head pushed before creation");
         let existing = match pr_driver
-            .find_open_pr_for_base(&repo_root, &branch, &base_remote)
+            .find_open_pr_for_base(&repo_root, &head_branch, &base_remote, &head_remote)
             .await
         {
             Ok(v) => v,
@@ -1768,7 +1774,8 @@ pub async fn run_stacked_action_with_text_options(
                 .create_pr(
                     &repo_root,
                     CreatePrInput {
-                        head_branch: branch.clone(),
+                        head_branch: head_branch.clone(),
+                        head_remote: head_remote.clone(),
                         base_branch: base_branch.clone(),
                         base_remote: base_remote.clone(),
                         title: title.clone(),

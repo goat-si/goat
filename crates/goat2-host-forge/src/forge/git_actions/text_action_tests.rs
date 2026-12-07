@@ -465,9 +465,12 @@ async fn pr_context_uses_selected_base_remote_not_fork_upstream() {
     let mut action = input(cwd);
     action.action = GitStackedAction::CreatePr;
     action.pr_base_branch = Some("main".into());
-    run_stacked_action_with_text(&Git::default(), &FakePr::default(), Some(&text), action)
+    let driver = FakePr::default();
+    run_stacked_action_with_text(&Git::default(), &driver, Some(&text), action)
         .await
         .unwrap();
+    assert_eq!(driver.created.lock().unwrap()[0].head_remote, "fork");
+    assert_eq!(driver.created.lock().unwrap()[0].base_remote, "origin");
     let prompts = text.prompts.lock().unwrap();
     let commits = prompts[0]
         .split("Commits:\n")

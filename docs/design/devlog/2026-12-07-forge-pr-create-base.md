@@ -42,6 +42,12 @@ pr_context_uses_selected_base_remote_not_fork_upstream` failed before the change
 prompt included the fork-only base commit, and passed afterward. The nested-branch browser test
 failed before the substring fix and the complete picker browser file passed four tests afterward.
 
+The follow-up also resolves Git's rewritten fetch URL for the base and the actual push URL for the
+head. It retains the push destination, qualifies a fork head for `gh pr create`, and filters
+existing PRs by head repository. Ambiguous push URLs and incompatible head repositories fail
+closed. The fake-`gh` fork test failed before Git URL rewriting was honored and passed after the
+change, including a distinct push URL and two forks with the same branch name.
+
 The temporary Playwright spec passed and captured `gh16-base-picker.png` using the Vite demo
 host. Its create dialog was mounted with an in-memory forge fixture after opening a demo PR;
 it is a UI rendering proof, not a live Git integration test.
