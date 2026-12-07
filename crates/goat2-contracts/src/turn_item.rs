@@ -450,6 +450,8 @@ crate::open_enum! {
         Fetch => "fetch",
         Add => "add",
         SetupScript => "setup_script",
+        /// The repository's `post-checkout` hook is unapproved or changed since its approval.
+        WorktreeHook => "worktree_hook",
         DiskSpace => "disk_space",
         BranchConflict => "branch_conflict",
         InvalidInput => "invalid_input",
@@ -465,13 +467,19 @@ crate::open_enum! {
     }
 }
 
-/// Exact setup script offered for a person's approval after workspace preparation is refused.
+/// What a refused workspace preparation offers for a person's approval (`approve_worktree_script`).
+///
+/// Reason `setup_script`: the setup script's `name`, its `command` preview (`***` unless it is a
+/// known safe command: shell text may hold credentials) and the digest of the command plus the
+/// local files it references. Reason `worktree_hook`: `name` is the hook (`post-checkout`),
+/// `command` the hook file's path, and `digest` the SHA-256 of that whole file. The preview is
+/// never the complete approved content; the digest is what gets approved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SetupScriptApproval {
     pub name: String,
     pub command: String,
-    /// Lowercase SHA-256 of the effective script and its referenced files.
+    /// Lowercase SHA-256 of the effective script and its referenced files, or of the hook file.
     pub digest: String,
 }
 
@@ -2239,7 +2247,8 @@ pub enum TurnItemBody {
         #[ts(optional)]
         #[schemars(with = "PreparationFailureReason")]
         reason: Option<PreparationFailureReason>,
-        /// Present when the effective setup script requires a person's approval.
+        /// Present when the effective setup script (reason `setup_script`) or the repository's
+        /// `post-checkout` hook (reason `worktree_hook`) requires a person's approval.
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",

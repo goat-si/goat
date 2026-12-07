@@ -158,6 +158,9 @@ pub enum GitFailureReason {
     InvalidInput,
     /// The checkout is being cleaned up (worktree/lease.rs exclusive holder): nothing was done.
     WorkspaceBusy,
+    /// The repository's `post-checkout` hook is unapproved or changed since its approval
+    /// (`create.rs` hook digest gate): a person may review and approve it.
+    HookApproval,
 }
 
 /// v1 `GitCommandError` (operation, command, cwd, detail, reason, exit code).
@@ -242,6 +245,14 @@ impl Drop for ExitGate {
     }
 }
 
+/// The error for a git command whose working folder is missing on this machine.
+pub fn missing_folder_message(cwd: &Path) -> String {
+    format!(
+        "Project folder \"{}\" does not exist on this machine.",
+        cwd.display()
+    )
+}
+
 /// Whether a process id still names a process (zombies included).
 fn process_alive(pid: Option<u32>) -> bool {
     #[cfg(unix)]
@@ -323,6 +334,15 @@ impl Git {
                     tokio::time::sleep(Duration::from_millis(20 * attempts)).await;
                 }
                 Err(e) => {
+                    // `current_dir` that does not exist makes the spawn fail with ENOENT, which
+                    // reads as "git is missing": name the missing folder instead.
+                    if e.kind() == std::io::ErrorKind::NotFound && !cwd.is_dir() {
+                        return Err(fail(
+                            GitFailureReason::Spawn,
+                            missing_folder_message(cwd),
+                            None,
+                        ));
+                    }
                     return Err(fail(
                         GitFailureReason::Spawn,
                         format!("Failed to spawn Git process: {e}"),

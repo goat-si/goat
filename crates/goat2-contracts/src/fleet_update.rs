@@ -146,6 +146,32 @@ pub struct FleetRuntimeUpdateEntry {
 pub struct FleetHostError {
     pub host: String,
     pub error: String,
+    /// Why, when the host knows (#4264): clients word it in the person's language and keep
+    /// `error` (English, with the details) as the fallback. Absent from hosts before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<FleetHostErrorReason>,
+}
+
+crate::open_enum! {
+    /// Why a machine's update check said what it said (#4264).
+    pub enum FleetHostErrorReason => FleetHostErrorReasonKnown {
+        /// The machine's GOAT 2 is older than the update report over Pen, and the check could not reach it another
+        /// way: update GOAT 2 on that machine itself.
+        HostTooOld => "host_too_old",
+        /// The machine is linked through the Pen relay and did not answer the update check in time; the relay may be
+        /// slow. Checking again usually works.
+        RelaySlow => "relay_slow",
+        /// The machine did not answer the update check in time.
+        NoAnswer => "no_answer",
+        /// The machine answered with what it already knows and is still checking its runtimes; they follow.
+        StillChecking => "still_checking",
+        /// The machine could not be reached over Pen.
+        Unreachable => "unreachable",
+        /// The machine has updates that cannot be applied from this machine (a Windows machine, or one this
+        /// machine cannot reach over SSH): update them on that machine.
+        UpdateOnMachine => "update_on_machine",
+    }
 }
 
 /// Result of `fleet_update_check`.

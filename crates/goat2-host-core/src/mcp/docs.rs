@@ -112,6 +112,11 @@ GOAT abstracts coding-agent runtimes behind configured provider instances so thr
 - `provider.set_enabled`: Enables or disables a provider instance on the host (requires `providers.manage` capability and a `clientRequestId`).
 - `provider.set_default`: Sets the default provider instance used when a thread or task omits explicit model selection.
 
+## New Machines
+
+- A newly joined machine turns on only the built-in providers installed on it. One that is not installed stays off (`enabled: false`, `installed: false`) and turns on by itself at the next check after it is installed. Once a person turns a provider on or off, GOAT keeps that choice.
+- In `host.status`, a switched-on provider that still needs setup reports `needs: "install"` or `needs: "sign_in"` next to its `status`; these are setup steps, not failures.
+
 ## Selecting Models per Thread
 
 - Pass `modelSelection` (`instanceId`, `model`, and optional `options`) to `thread.launch`, or `target` (`providerInstanceId`, `model`, `options`) to `task.create` and `thread.start`, to pin a specific provider instance and model. Example: `task.create` with `target:{providerInstanceId:"codex", model:"gpt-6.1-terra", options:[{id:"reasoningEffort", value:"xhigh"}]}`; `thread.launch` with `modelSelection:{instanceId:"codex", model:"gpt-6.1-terra", options:[...]}`. Each tool also accepts the other's provider field as an alias (`target.instanceId`, `modelSelection.providerInstanceId`); sending both with different values is refused.

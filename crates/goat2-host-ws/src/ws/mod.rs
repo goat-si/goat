@@ -3915,6 +3915,8 @@ async fn host_status(
                         remote_merge_and_receipts: true,
                         soft_delete_receipts: host.soft_delete_receipts(),
                         remote_settings: true,
+                        // R2 remote parity S1: provider install, cancel and sign-out for another machine.
+                        remote_provider_setup: true,
                         // P6-K: keybindings_get / keybindings_save / keybindings_updated (Settings > Shortcuts).
                         keybindings: host.watch_keybindings().is_some(),
                         storage_measure: local

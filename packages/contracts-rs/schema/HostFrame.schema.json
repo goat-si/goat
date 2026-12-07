@@ -5259,6 +5259,17 @@
         },
         "host": {
           "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FleetHostErrorReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why, when the host knows (#4264): clients word it in the person's language and keep\n`error` (English, with the details) as the fallback. Absent from hosts before it."
         }
       },
       "required": [
@@ -5266,6 +5277,24 @@
         "error"
       ],
       "type": "object"
+    },
+    "FleetHostErrorReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "host_too_old",
+            "relay_slow",
+            "no_answer",
+            "still_checking",
+            "unreachable",
+            "update_on_machine"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "FleetMachine": {
       "properties": {
@@ -12428,6 +12457,7 @@
             "fetch",
             "add",
             "setup_script",
+            "worktree_hook",
             "disk_space",
             "branch_conflict",
             "invalid_input",
@@ -19966,13 +19996,13 @@
       ]
     },
     "SetupScriptApproval": {
-      "description": "Exact setup script offered for a person's approval after workspace preparation is refused.",
+      "description": "What a refused workspace preparation offers for a person's approval (`approve_worktree_script`).\n\nReason `setup_script`: the setup script's `name`, its `command` preview (`***` unless it is a\nknown safe command: shell text may hold credentials) and the digest of the command plus the\nlocal files it references. Reason `worktree_hook`: `name` is the hook (`post-checkout`),\n`command` the hook file's path, and `digest` the SHA-256 of that whole file. The preview is\nnever the complete approved content; the digest is what gets approved.",
       "properties": {
         "command": {
           "type": "string"
         },
         "digest": {
-          "description": "Lowercase SHA-256 of the effective script and its referenced files.",
+          "description": "Lowercase SHA-256 of the effective script and its referenced files, or of the hook file.",
           "type": "string"
         },
         "name": {
@@ -24484,7 +24514,7 @@
             },
             "setupScriptApproval": {
               "$ref": "#/$defs/SetupScriptApproval",
-              "description": "Present when the effective setup script requires a person's approval."
+              "description": "Present when the effective setup script (reason `setup_script`) or the repository's\n`post-checkout` hook (reason `worktree_hook`) requires a person's approval."
             },
             "type": {
               "const": "workspace_preparation",
@@ -27180,6 +27210,10 @@
         },
         "remotePreview": {
           "description": "This host relays the live preview frames of a thread on another machine\n(`subscribe_preview_frames` with `machine`). Clients send `machine` on it only when\nthis is true. Omitted when false.",
+          "type": "boolean"
+        },
+        "remoteProviderSetup": {
+          "description": "This host also routes machine-targeted `provider_install_start`,\n`provider_install_cancel` and `provider_auth_logout` to the named Pen peer. Clients send\nthose frames with `machine` only when this is true: an older host drops the unknown\n`machine` and would install or sign out on itself. Omitted when false.",
           "type": "boolean"
         },
         "remoteRemoveWorktree": {

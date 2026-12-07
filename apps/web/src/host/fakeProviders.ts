@@ -118,6 +118,23 @@ export function firstRunProviderEntries(at: string): ServerProviderEntry[] {
   });
 }
 
+/**
+ * Issue 4258 (scene "new-machine"): a newly joined machine as its host lists it. Codex is ready; Claude is installed but
+ * signed out; the person switched Cursor on though it is not installed and OpenCode off. GOAT switched the other
+ * built-ins off because they are not installed there (status "disabled", installed: false, cli: "missing").
+ */
+export function newMachineProviderEntries(at: string): ServerProviderEntry[] {
+  const missing = (p: ProviderProbeResult): ProviderProbeResult => ({ ...p, installed: false, cli: "missing", status: "error", version: null,
+    auth: { status: "unknown" }, models: [], message: "The CLI was not found on PATH." });
+  return demoProviderEntries(at).filter((e) => e.driver !== "acpRegistry" && e.instanceId === e.driver).map((e) => {
+    const { displayName: _name, install: _install, ...rest } = e;
+    if (e.driver === "codex" || e.driver === "claudeAgent") return { ...rest, enabled: true };
+    if (e.driver === "cursor") return { ...rest, enabled: true, setup: setup(false, false), probe: missing(rest.probe) };
+    if (e.driver === "opencode") return { ...rest, enabled: false, probe: { ...rest.probe, status: "disabled", auth: { status: "unknown" }, models: [], message: "Turned off in settings." } };
+    return { ...rest, enabled: false, probe: { ...missing(rest.probe), status: "disabled" } };
+  });
+}
+
 const agent = (id: string, name: string, version: string, description: string, distribution: "binary" | "npx" | "uvx"): AcpRegistrySearchAgent =>
   ({ id, name, version, description, authors: [], license: null, website: null, repository: null,
     icon: `https://cdn.agentclientprotocol.com/registry/v1/latest/${id}.svg`, distribution, integrity: "registry" });
