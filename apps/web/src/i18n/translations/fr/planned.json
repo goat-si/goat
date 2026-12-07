@@ -1,0 +1,18 @@
+{
+  "planned.activity": "Ce que chaque bot a fait, sous forme de flux",
+  "planned.aria": "Prévu : {what}",
+  "planned.files-archive": "Répertoriez le contenu des archives zip et des fichiers SQLite",
+  "planned.files-office": "Aperçu des fichiers Word, Excel et PowerPoint",
+  "planned.machines": "Choisissez et réveillez les machines sur lesquelles vos robots fonctionnent",
+  "planned.machines-add": "Ajouter une machine via SSH ou un lien de couplage",
+  "planned.machines-connect": "Autoriser les téléphones et les ordinateurs à s'associer à cette machine",
+  "planned.machines-pairing": "Associer et révoquer des appareils",
+  "planned.machines-phone-notifications": "Envoyer l'activité du robot sur votre téléphone",
+  "planned.machines-run-agents": "Choisissez si cette machine exécute des agents",
+  "planned.panel-pull-requests": "Pull requests du fil",
+  "planned.pull-requests": "Pull requests ouvertes ou examinées par vos bots",
+  "planned.routines": "Planifications et déclencheurs qui démarrent les robots",
+  "planned.settings-section": "Cette partie des paramètres",
+  "planned.tooltip": "{what} · pas encore disponible",
+  "planned.undecided": "À définir"
+}

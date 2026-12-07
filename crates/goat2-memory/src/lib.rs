@@ -14,11 +14,14 @@ pub mod history;
 pub mod hlc;
 pub mod index;
 pub mod io;
+pub mod labels;
 pub mod lww;
 #[cfg(feature = "semantic-onnx")]
 pub mod onnx_backend;
+pub mod parts;
 pub mod paths;
 pub mod search;
+pub mod search_meta;
 pub mod secrets;
 pub mod semantic;
 pub mod sync_db;
@@ -463,6 +466,11 @@ impl MemoryStore {
                     entries.push(entry);
                 }
             }
+            for rel in parts::list_member_pages(&self.root, dir_name)? {
+                if let Some(entry) = self.build_regular_entry(&rel, &conflicts_by_slug)? {
+                    entries.push(entry);
+                }
+            }
         }
 
         // 2b. Bot directories (`bots/<botId>/MEMORY.md` and `bots/<botId>/routines/<id>.md`)
@@ -553,6 +561,7 @@ impl MemoryStore {
         // 3. Episodic virtual merged views (`episodic/YYYY-MM-DD.md`)
         for date in list_dates(&self.root)? {
             if let Some(merged) = render_merged_date(&self.root, &date)? {
+                let labels = labels::derive_file_labels(&merged.path, &merged.content);
                 entries.push(MemoryFileEntry {
                     path: merged.path,
                     kind: MemoryFileKind::Episodic,
@@ -563,6 +572,9 @@ impl MemoryStore {
                     virtual_merged: true,
                     has_conflict: false,
                     provenance: None,
+                    title: labels.title,
+                    subtitle: labels.subtitle,
+                    summary: labels.summary,
                 });
             }
         }
@@ -1396,8 +1408,10 @@ impl MemoryStore {
         let mut skipped_tombstoned: u32 = 0;
 
         for file_diff in &target_run.files {
+            // A split moves claims between a page and its part/history pages in one run, so a
+            // filter on any member reverts the whole family together (never half of a move).
             if let Some(ref filter) = normalized_filter
-                && &file_diff.path != filter
+                && !parts::same_page_family(&file_diff.path, filter)
             {
                 continue;
             }
@@ -2249,7 +2263,7 @@ impl MemoryStore {
             Some(tid) => ThreadPurgeScope::OnlyThread(tid),
             None => ThreadPurgeScope::All,
         };
-        let res = self.execute_forget_scoped(
+        let mut res = self.execute_forget_scoped(
             &tombstone,
             !unsynced_path_target,
             !unsynced_path_target,
@@ -2258,6 +2272,35 @@ impl MemoryStore {
             None,
             now_ms(),
         )?;
+
+        // Forgetting a whole page forgets the whole logical page: every part and history page
+        // existing now gets its own whole-path tombstone (own HLC and content hash), so each member
+        // keeps the same causal checks as any page against delayed Puts, snapshots and newer
+        // writes, and no content the page moved into a member survives the forget.
+        if is_whole_path
+            && let Some(main) = path.as_deref()
+            && parts::member_page_path(main, parts::FamilyMember::History).is_some()
+        {
+            for (_, member) in parts::list_family_members(&self.root, main)? {
+                let sub = self.forget_with_bot_scope(
+                    ForgetRequest {
+                        path: Some(member),
+                        actor: tombstone.actor.clone(),
+                        caller_thread_id: req.caller_thread_id.clone(),
+                        ..ForgetRequest::default()
+                    },
+                    bot_scope,
+                )?;
+                res.removed_files.extend(sub.removed_files);
+                res.updated_files.extend(sub.updated_files);
+                res.scrubbed_history_entries = res
+                    .scrubbed_history_entries
+                    .saturating_add(sub.scrubbed_history_entries);
+                res.purged_ops = res.purged_ops.saturating_add(sub.purged_ops);
+                res.removed_conflicts = res.removed_conflicts.saturating_add(sub.removed_conflicts);
+                res.noop &= sub.noop;
+            }
+        }
         Ok(res)
     }
 
@@ -3653,6 +3696,7 @@ impl MemoryStore {
         let fm = parse_frontmatter(&content);
         let slug = path_to_slug(&info.path);
         let has_conflict = conflicts_by_slug.get(&slug).is_some_and(|v| !v.is_empty());
+        let labels = labels::derive_file_labels(&info.path, &content);
 
         Ok(Some(MemoryFileEntry {
             path: info.path,
@@ -3664,6 +3708,9 @@ impl MemoryStore {
             virtual_merged: false,
             has_conflict,
             provenance: fm.provenance().map(str::to_owned),
+            title: labels.title,
+            subtitle: labels.subtitle,
+            summary: labels.summary,
         }))
     }
 
@@ -3734,6 +3781,11 @@ impl MemoryStore {
                 if let Ok(info) = classify_path(&rel)
                     && info.synced
                 {
+                    out.push(rel);
+                }
+            }
+            for rel in parts::list_member_pages(&self.root, dir_name)? {
+                if classify_path(&rel).is_ok_and(|info| info.synced) {
                     out.push(rel);
                 }
             }

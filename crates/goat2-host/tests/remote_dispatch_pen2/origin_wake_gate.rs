@@ -35,6 +35,27 @@ async fn wait_turn(fake: &FakeEngine, tid: &ThreadId) {
     }
 }
 
+/// Ends the running turn of `tid` and waits (bounded) until its host has settled that run. Input
+/// that reaches the thread before then is steered into the turn that already ended: the fake
+/// engine accepts every steer, so no new turn would start (a real engine refuses it and the host
+/// queues the input). Under load that window is wide enough to fail a test.
+async fn finish_and_settle(host: &Host, fake: &FakeEngine, tid: &ThreadId, answer: &str) {
+    assert!(fake.finish_turn(tid, answer), "no turn running on {tid}");
+    let start = Instant::now();
+    while host
+        .store()
+        .card(tid)
+        .is_some_and(|card| card.active_run_id.is_some())
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "timed out waiting for the run of {tid} to settle"
+        );
+        // discipline-allow: test-fixed-sleep bounded poll until the run settles (10 s deadline above)
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 fn launch_args(host: Option<&str>, key: &str) -> ThreadLaunchArgs {
     ThreadLaunchArgs {
         capabilities: None,
@@ -78,27 +99,13 @@ struct Setup {
 
 impl Setup {
     async fn new(remote: bool, key: &str) -> Self {
-        let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-        let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
-        connect(&peer_a, &peer_b);
-        let (coord_id, coord_caller) = create_active_thread(
-            &peer_a.host,
-            &peer_a.fake,
-            &format!("coord-{key}"),
-            "Coordinator",
-            RuntimeMode::FullAccess,
-        )
-        .await;
-        let launched = unwrap_ok(
-            peer_a
-                .host
-                .thread_launch(
-                    &coord_caller,
-                    launch_args(remote.then_some("peer-b"), &format!("launch-{key}")),
-                )
-                .await,
-        );
-        let lane_id = ThreadId::new(launched["threadId"].as_str().unwrap().to_owned());
+        Self::with(remote, key, |_| {}).await
+    }
+
+    /// A lane launched with `adjust` applied to its launch arguments, its first turn running.
+    async fn with(remote: bool, key: &str, adjust: impl FnOnce(&mut ThreadLaunchArgs)) -> Self {
+        let (peer_a, peer_b, coord_id, coord_caller, lane_id) =
+            launch_lane(remote, key, adjust).await;
         let lane_peer = if remote { &peer_b } else { &peer_a };
         let lane_caller = wait_for_active_caller(&lane_peer.host, &lane_peer.fake, &lane_id).await;
         Self {
@@ -126,6 +133,30 @@ impl Setup {
     }
 }
 
+/// Two connected peers, a coordinator on peer-a, and the lane it launched on peer-a or peer-b.
+async fn launch_lane(
+    remote: bool,
+    key: &str,
+    adjust: impl FnOnce(&mut ThreadLaunchArgs),
+) -> (PeerNodeHarness, PeerNodeHarness, ThreadId, Caller, ThreadId) {
+    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    connect(&peer_a, &peer_b);
+    let (coord_id, coord_caller) = create_active_thread(
+        &peer_a.host,
+        &peer_a.fake,
+        &format!("coord-{key}"),
+        "Coordinator",
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let mut args = launch_args(remote.then_some("peer-b"), &format!("launch-{key}"));
+    adjust(&mut args);
+    let launched = unwrap_ok(peer_a.host.thread_launch(&coord_caller, args).await);
+    let lane_id = ThreadId::new(launched["threadId"].as_str().unwrap().to_owned());
+    (peer_a, peer_b, coord_id, coord_caller, lane_id)
+}
+
 /// A1: the lane ends a turn while its child runs (no wake), the child's result wakes the lane, and
 /// the lane's last turn ends: exactly one wake, carrying that last answer.
 async fn child_case(remote: bool) {
@@ -139,7 +170,7 @@ async fn child_case(remote: bool) {
     let child_id = ThreadId::new(child["childThreadId"].as_str().unwrap().to_owned());
     wait_turn(&lane.fake, &child_id).await;
 
-    assert!(lane.fake.finish_turn(&s.lane_id, "Waiting on my worker"));
+    finish_and_settle(&lane.host, &lane.fake, &s.lane_id, "Waiting on my worker").await;
     assert!(lane.fake.finish_turn(&child_id, "Worker result"));
     wait_turn(&lane.fake, &s.lane_id).await;
     assert!(lane.fake.finish_turn(&s.lane_id, "Lane finished for real"));
@@ -177,6 +208,7 @@ async fn report_case(remote: bool) {
                     status: OriginReportStatus::Completed,
                     summary: "Lane landed abc123".into(),
                     client_request_id: Some("final-report".into()),
+                    attachments: None,
                 },
             )
             .await,
@@ -185,7 +217,13 @@ async fn report_case(remote: bool) {
         t.contains("> Lane landed abc123")
     })
     .await;
-    assert!(lane.fake.finish_turn(&s.lane_id, "Goodbye after reporting"));
+    finish_and_settle(
+        &lane.host,
+        &lane.fake,
+        &s.lane_id,
+        "Goodbye after reporting",
+    )
+    .await;
 
     unwrap_ok(
         s.peer_a
@@ -276,8 +314,8 @@ async fn remote_failed_turn_wakes_at_once_with_a_running_child() {
 
 /// A4: a question the launched thread opens wakes the launcher at once (the remote path already
 /// did; a thread launched on this machine now does too).
-async fn question_case(remote: bool) {
-    let s = Setup::new(remote, if remote { "ask-r" } else { "ask-l" }).await;
+async fn question_case(remote: bool, opt: OptOut, key: &str) {
+    let s = Setup::with(remote, key, |a| opt.apply(a)).await;
     let lane = s.lane_peer();
     assert!(lane.fake.emit(
         &s.lane_id,
@@ -300,12 +338,221 @@ async fn question_case(remote: bool) {
 
 #[tokio::test]
 async fn local_question_wakes_the_launcher_at_once() {
-    question_case(false).await;
+    question_case(false, OptOut::NONE, "ask-l").await;
 }
 
 #[tokio::test]
 async fn remote_question_wakes_the_origin_at_once() {
-    question_case(true).await;
+    question_case(true, OptOut::NONE, "ask-r").await;
+}
+
+/// How a launch opts out of completion wakes (Defect C of #4182).
+#[derive(Clone, Copy)]
+struct OptOut {
+    notify: Option<bool>,
+    delivery: Option<ReportDeliveryMode>,
+}
+
+impl OptOut {
+    const NONE: Self = Self {
+        notify: None,
+        delivery: None,
+    };
+    const NOTIFY_OFF: Self = Self {
+        notify: Some(false),
+        delivery: None,
+    };
+    const DELIVERY_NONE: Self = Self {
+        notify: None,
+        delivery: Some(ReportDeliveryMode::None),
+    };
+
+    fn apply(self, args: &mut ThreadLaunchArgs) {
+        args.notify_on_completion = self.notify.or(args.notify_on_completion);
+        args.report_delivery = self.delivery.or(args.report_delivery);
+    }
+}
+
+/// Defect C: a launch that opted out of completion wakes is not woken when a run completes, but
+/// a run that fails still wakes it at once. Wakes reach the launcher in run order, so a wake for
+/// the completed first run would be in the log before the failure's.
+async fn opted_out_failure_case(remote: bool, opt: OptOut, key: &str) {
+    let s = Setup::with(remote, key, |a| opt.apply(a)).await;
+    let lane = s.lane_peer();
+    finish_and_settle(
+        &lane.host,
+        &lane.fake,
+        &s.lane_id,
+        "First turn done quietly",
+    )
+    .await;
+    unwrap_ok(
+        s.peer_a
+            .host
+            .thread_send(
+                &s.coord_caller,
+                ThreadSendArgs {
+                    thread_id: s.lane_id.clone(),
+                    host: s.remote.then(|| "peer-b".to_owned()),
+                    text: "Try the risky part".into(),
+                    mode: None,
+                    client_request_id: Some(format!("{key}-follow-up")),
+                    wait_for_reply: None,
+                    wait_timeout_ms: None,
+                    reply_to: None,
+                    attachments: None,
+                },
+            )
+            .await,
+    );
+    wait_turn(&lane.fake, &s.lane_id).await;
+    let turn_id = lane.fake.active_turn(&s.lane_id).unwrap();
+    assert!(lane.fake.emit(
+        &s.lane_id,
+        EngineEvent::TurnFinished {
+            turn_id,
+            outcome: TurnOutcome::Failed {
+                reason: "provider exploded".into(),
+            },
+        },
+    ));
+    wait_for_log_matching(&s.peer_a.host, &s.coord_id, "failure wake", |t| {
+        t.contains("(observed by GOAT)") && t.contains("provider exploded")
+    })
+    .await;
+    let wakes = observed_wakes(&s.peer_a.host, &s.coord_id);
+    assert_eq!(wakes.len(), 1, "only the failure wakes: {wakes:#?}");
+    assert!(wakes[0].contains("failed"), "{}", wakes[0]);
+    s.shutdown().await;
+}
+
+#[tokio::test]
+async fn local_launch_without_completion_wakes_still_wakes_on_failure() {
+    opted_out_failure_case(false, OptOut::NOTIFY_OFF, "oo-fail-l").await;
+}
+
+#[tokio::test]
+async fn remote_launch_without_completion_wakes_still_wakes_on_failure() {
+    opted_out_failure_case(true, OptOut::NOTIFY_OFF, "oo-fail-r").await;
+}
+
+#[tokio::test]
+async fn local_launch_with_report_delivery_none_still_wakes_on_failure() {
+    opted_out_failure_case(false, OptOut::DELIVERY_NONE, "dn-fail-l").await;
+}
+
+#[tokio::test]
+async fn remote_launch_with_report_delivery_none_still_wakes_on_failure() {
+    opted_out_failure_case(true, OptOut::DELIVERY_NONE, "dn-fail-r").await;
+}
+
+/// With `reportDelivery: "none"` the lane's own terminal `origin.report` never reaches the
+/// launcher, so it does not settle its run: the run failing afterwards still wakes the launcher.
+async fn undelivered_report_then_failure_case(remote: bool, key: &str) {
+    let s = Setup::with(remote, key, |a| OptOut::DELIVERY_NONE.apply(a)).await;
+    let lane = s.lane_peer();
+    unwrap_ok(
+        lane.host
+            .origin_report(
+                &s.lane_caller,
+                OriginReportArgs {
+                    status: OriginReportStatus::Completed,
+                    summary: "Nearly done".into(),
+                    client_request_id: Some(format!("{key}-report")),
+                    attachments: None,
+                },
+            )
+            .await,
+    );
+    let turn_id = lane.fake.active_turn(&s.lane_id).unwrap();
+    assert!(lane.fake.emit(
+        &s.lane_id,
+        EngineEvent::TurnFinished {
+            turn_id,
+            outcome: TurnOutcome::Failed {
+                reason: "provider exploded".into(),
+            },
+        },
+    ));
+    wait_for_log_matching(&s.peer_a.host, &s.coord_id, "failure wake", |t| {
+        t.contains("(observed by GOAT)") && t.contains("provider exploded")
+    })
+    .await;
+    assert!(
+        observed_wakes(&s.peer_a.host, &s.coord_id)
+            .iter()
+            .all(|wake| !wake.contains("Nearly done")),
+        "the undelivered report reached the launcher"
+    );
+    s.shutdown().await;
+}
+
+#[tokio::test]
+async fn local_undelivered_terminal_report_does_not_silence_a_failure() {
+    undelivered_report_then_failure_case(false, "dn-rpt-l").await;
+}
+
+#[tokio::test]
+async fn remote_undelivered_terminal_report_does_not_silence_a_failure() {
+    undelivered_report_then_failure_case(true, "dn-rpt-r").await;
+}
+
+#[tokio::test]
+async fn local_launch_without_completion_wakes_still_wakes_on_a_question() {
+    question_case(false, OptOut::NOTIFY_OFF, "oo-ask-l").await;
+}
+
+#[tokio::test]
+async fn remote_launch_without_completion_wakes_still_wakes_on_a_question() {
+    question_case(true, OptOut::NOTIFY_OFF, "oo-ask-r").await;
+}
+
+#[tokio::test]
+async fn remote_launch_with_report_delivery_none_still_wakes_on_a_question() {
+    question_case(true, OptOut::DELIVERY_NONE, "dn-ask-r").await;
+}
+
+/// Defect C: a launch that opted out of completion wakes is still told that its lane's
+/// workspace preparation failed (nothing reached the agent, so no run end follows).
+async fn opted_out_preparation_case(remote: bool, key: &str) {
+    // A repository with no commit yet: its HEAD cannot be the base of a worktree.
+    let repo_dir = tempfile::tempdir().unwrap();
+    let repo = repo_dir.path().to_path_buf();
+    let status = std::process::Command::new("git")
+        .current_dir(&repo)
+        .args(["init", "-q", "-b", "main"])
+        .status()
+        .unwrap();
+    assert!(status.success(), "git init");
+    let (peer_a, peer_b, coord_id, _, lane_id) = launch_lane(remote, key, |a| {
+        OptOut::NOTIFY_OFF.apply(a);
+        a.scratch = None;
+        a.cwd = Some(repo.to_string_lossy().into_owned());
+        a.workspace_strategy = Some(goat2_contracts::WorkspaceStrategy::Worktree {
+            base_ref: serde_json::from_str("\"HEAD\"").unwrap(),
+            branch: None,
+            start_from_origin: None,
+            submodules: None,
+        });
+    })
+    .await;
+    let wake = wait_for_log_matching(&peer_a.host, &coord_id, "preparation failure wake", |t| {
+        t.contains(lane_id.as_str()) && t.contains("Workspace preparation failed")
+    })
+    .await;
+    assert!(wake.contains("]: failed (observed by GOAT)"), "{wake}");
+    peer_a.host.shutdown().await;
+    peer_b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn local_launch_without_completion_wakes_still_wakes_on_a_failed_preparation() {
+    opted_out_preparation_case(false, "oo-prep-l").await;
+}
+
+#[tokio::test]
+async fn remote_launch_without_completion_wakes_still_wakes_on_a_failed_preparation() {
+    opted_out_preparation_case(true, "oo-prep-r").await;
 }
 
 /// A remote worker the lane dispatched counts as work in flight: the lane's turn that ends while
@@ -322,11 +569,13 @@ async fn a_lane_waiting_on_its_remote_worker_wakes_its_launcher_once() {
     let worker_id = ThreadId::new(task["threadId"].as_str().unwrap().to_owned());
     wait_turn(&s.peer_b.fake, &worker_id).await;
 
-    assert!(
-        s.peer_a
-            .fake
-            .finish_turn(&s.lane_id, "Waiting on the reviewer")
-    );
+    finish_and_settle(
+        &s.peer_a.host,
+        &s.peer_a.fake,
+        &s.lane_id,
+        "Waiting on the reviewer",
+    )
+    .await;
     assert!(s.peer_b.fake.finish_turn(&worker_id, "Review: approve"));
     wait_turn(&s.peer_a.fake, &s.lane_id).await;
     assert!(

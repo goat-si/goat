@@ -6,6 +6,7 @@ import type {
 import type { PullRequestListResult } from "@goat2/contracts-rs";
 import type { ProviderRuntime } from "./runtime.ts";
 import type { DiffKey, ContentsKey, CheckLogKey } from "../pr-reads.ts";
+import type { WorkflowRunsKey, WorkflowRunsResult } from "../pr-reads.ts";
 import type { PullRequestActivity as Timeline, PullRequestDiffResult, PullRequestDiffFileContentsResult } from "@goat2/contracts-rs";
 import type { CheckoutInfo } from "../checkout-info.ts";
 
@@ -23,9 +24,11 @@ export interface ProviderStatusRequest {
  * throws ForgeError("unavailable") from every read.
  */
 export interface ProviderAdapter {
+  getPullRequestViewedFiles?(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<import("../pr-reads.ts").ViewedFiles>;
   getCheckoutInfo?(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<CheckoutInfo>;
   writePullRequest?(method: import("../pr-writes.ts").WriteMethod, key: PullRequestKey, input: Record<string, unknown>, credential: CredentialSnapshot, signal: AbortSignal): Promise<unknown>;
   getPullRequestCheckLog?(key: CheckLogKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<{ log: string | null; detail: string | null }>;
+  getPullRequestWorkflowRuns?(key: WorkflowRunsKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<WorkflowRunsResult>;
   getPullRequestTimeline?(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<Timeline>;
   getPullRequestDiff?(key: DiffKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestDiffResult>;
   getPullRequestDiffFileContents?(key: ContentsKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestDiffFileContentsResult>;
@@ -36,6 +39,7 @@ export interface ProviderAdapter {
   status(request: ProviderStatusRequest, signal: AbortSignal): Promise<ForgeProviderStatus>;
   getPullRequest(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestSummary>;
   listPullRequests?(key: PullRequestListKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestListResult>;
+  searchPullRequests?(key: import("../search-request.ts").PullRequestSearchKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<import("@goat2/contracts-rs").PullRequestSearchResult>;
   getPullRequestDetail(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestDetail>;
   getPullRequestActivity?(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestActivity>;
 }

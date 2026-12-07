@@ -24,3 +24,27 @@
   background-color: color-mix(in srgb, var(--goat2-danger, #D83A3A) 8%, transparent);
 }
 
+
+/* goat-si/goat#4257: a provider row's reorder grip shows on hover, on keyboard focus and while dragging; always on
+   touch screens. Hovering the grip keeps its row's hover tint. */
+[data-providers-sidebar] [data-provider-grip] {
+  opacity: 0;
+  transition: opacity 90ms ease-out;
+}
+
+[data-providers-sidebar] :is([data-provider-row-wrap]:hover, [data-provider-row-wrap][data-dragging]) [data-provider-grip],
+[data-providers-sidebar] [data-provider-grip]:focus-visible {
+  opacity: 1;
+  transition-duration: 0ms;
+}
+
+[data-providers-sidebar] [data-provider-row-wrap]:hover [data-provider-row]:not([aria-current="page"]) {
+  background-color: var(--goat2-surface-muted, #F3F3F3);
+  transition-duration: 0ms;
+}
+
+@media (hover: none) {
+  [data-providers-sidebar] [data-provider-grip] {
+    opacity: 1;
+  }
+}

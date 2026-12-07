@@ -1,0 +1,19 @@
+{
+  "settings.fleet.backToFleet": "플릿으로 돌아가기",
+  "settings.fleet.machineDetailsTitle": "머신 세부 정보 및 컨트롤 플레인",
+  "settings.listDetail.backTo": "{list} 목록으로 돌아가기",
+  "settings.nav.ariaLabel": "설정",
+  "settings.nav.backDefault": "뒤로",
+  "settings.nav.backTo": "{target}(으)로 돌아가기",
+  "settings.nav.backToAria": "{target}(으)로 돌아가기 (Esc)",
+  "settings.nav.clearSearchAria": "설정 검색 지우기",
+  "settings.nav.escKey": "Esc",
+  "settings.nav.noMatches": "일치하는 설정이 없어요.",
+  "settings.nav.resultsAria": "설정 검색 결과",
+  "settings.nav.searchPlaceholder": "설정 검색",
+  "settings.planned.description": "이 설정은 다음 GOAT 2 업데이트에서 지원할 예정이에요.",
+  "settings.securitySystem.osPermissionsTitle": "OS 권한",
+  "settings.securitySystem.osPermissionsUnavailable": "OS 권한 확인은 데스크톱 앱에서 사용할 수 있습니다.",
+  "settings.subpage.backTo": "{page}(으)로 돌아가기",
+  "settings.topbar.breadcrumb": "설정 › {section}"
+}

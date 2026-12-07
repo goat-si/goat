@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod adapter;
+mod adapter_helpers;
 mod engine;
 mod guards;
 pub mod pin;
@@ -20,11 +21,11 @@ mod tests;
 
 pub use adapter::{
     DeviceDiscoveryReport, Goat2PhoneAdapter, Goat2PhoneConfig, Goat2PhoneRuntime,
-    PlatformDiscoveryError, SwipeRequest,
+    PlatformDiscoveryError, SwipeRequest, select_preferred_device_id,
 };
 pub use engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
 pub use guards::{
-    ControlLockDenied, ControlLockLease, ControlLockState, ControlLockTable,
+    ControlLockDenied, ControlLockLease, ControlLockState, ControlLockTable, CurtainSnapshot,
     EmergencyStopDeviceError, EmergencyStopReport, InMemorySecretProvider, InMemoryVault,
     NeutralPolicyGuard, PixelGuard, PixelGuardConfig, PrivacyCurtainGate, PrivacyCurtainHold,
     ResumeToken, SecretScopePolicy, TaintState, TaintTracker, WaitAuthChallenge,
@@ -42,13 +43,13 @@ pub use protocol::{
     LockStateReport, Observation, ObservationMedia, ObserveCapture, ObservedElement, Orientation,
     PhoneCommand, PhoneDriver, PhoneError, Platform, PolicyContext, PolicyDecision, PolicyGuard,
     SecretAccessScope, SecretAliasMeta, SecretHandle, SecretProvider, SecretValue, SnapshotId,
-    SwipeMotion,
+    SwipeMotion, redact_secure_element_values,
 };
 pub use provision::{
     ANDROID_DEX_ENV, AUTO_INSTALL_ENV, DEV_BIN_ENV, LEGACY_DEV_BIN_ENV, ProvisionError,
     ProvisionOps, ProvisionRequest, ProvisionSource, ProvisionedSidecar, SystemProvisionOps,
-    TargetPlatform, auto_install_enabled_from_env, cache_dir_for, is_packaged_host,
-    provision_sidecar, provision_sidecar_with_ops,
+    TargetPlatform, auto_install_enabled_from_env, auto_install_override_from_env, cache_dir_for,
+    is_packaged_host, provision_sidecar, provision_sidecar_with_ops,
 };
 pub use sidecar::{
     MAX_UDS_LINE_BYTES, PhysicalIosSidecarHandle, SidecarConfig, SidecarTransport, UdsError,

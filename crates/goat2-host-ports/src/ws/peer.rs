@@ -71,6 +71,7 @@ pub fn build_peer_host_status_with_telemetry(
             enabled: entry.enabled,
             status: entry.probe.status,
             installed: entry.probe.installed,
+            needs: PeerProviderNeed::of(entry.enabled, &entry.probe),
             usage: entry.usage,
         })
         .collect();

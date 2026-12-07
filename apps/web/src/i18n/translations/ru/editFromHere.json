@@ -1,0 +1,8 @@
+{
+  "editFromHere.forkAndEdit": "Создать ответвление и изменить отсюда",
+  "editFromHere.forkUnavailableFirstMessage": "Недоступно для первого сообщения",
+  "editFromHere.forking": "Создание ответвления…",
+  "editFromHere.menuLabel": "Изменить отсюда",
+  "editFromHere.restoreFiles": "Восстановить файлы в этом треде",
+  "editFromHere.restoreFilesSubtitle": "Перезаписывает только файлы, разговор сохраняется"
+}

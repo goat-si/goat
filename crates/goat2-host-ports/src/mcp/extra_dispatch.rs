@@ -59,6 +59,28 @@ pub struct PullRequestListArgs {
     pub states: Option<Vec<String>>,
     #[serde(default)]
     pub cursor: Option<String>,
+    /// `linked` (default): pull requests linked to the caller's threads. `search`: a bounded
+    /// cross-repository forge search (docs/design/forge-cross-repo-search.md).
+    #[serde(default)]
+    pub scope: Option<String>,
+    /// Search only: `involved` (default), `authored`, `review-requested`, `assigned` or `all`.
+    #[serde(default)]
+    pub relation: Option<String>,
+    /// Search only: free text, matched as one phrase.
+    #[serde(default)]
+    pub query: Option<String>,
+    /// Search only: `owner/name` repositories (any of them).
+    #[serde(default)]
+    pub repositories: Option<Vec<String>>,
+    /// Search only: organization logins (any of them).
+    #[serde(default)]
+    pub organizations: Option<Vec<String>>,
+    /// Search only: forge host, default `github.com`.
+    #[serde(default)]
+    pub host: Option<String>,
+    /// Search only: page size, default 20, at most 50.
+    #[serde(default)]
+    pub limit: Option<u8>,
 }
 
 /// `pull_request.read` arguments.
@@ -369,6 +391,7 @@ pub fn is_approval_gated_write_path(path: &str) -> bool {
     matches!(
         path,
         "pull_request.link"
+            | "pull_request.action"
             | "queue.edit"
             | "queue.cancel"
             | "queue.reorder"

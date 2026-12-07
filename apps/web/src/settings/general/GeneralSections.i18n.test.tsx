@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Settings › General sections, quick-jump chips, search and machine scope read the GOAT 2 catalog, so Korean shows Korean.
+// Settings › General sections, search and machine scope read the GOAT 2 catalog, so Korean shows Korean.
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
@@ -10,7 +10,6 @@ import { searchGeneralPageAndOtherSettings } from "../settingsSearch.ts";
 import { GeneralBrowserSection } from "./GeneralBrowserSection.tsx";
 import { GeneralDiffSection } from "./GeneralDiffSection.tsx";
 import { GeneralDisplayReadingSection } from "./GeneralDisplayReadingSection.tsx";
-import { GeneralSettingsSearchBar } from "./GeneralSettingsSearchBar.tsx";
 import { GeneralSidebarSection } from "./GeneralSidebarSection.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -20,7 +19,7 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-it("renders the General sections and quick-jump chips in Korean from the catalog", async () => {
+it("renders the General sections in Korean from the catalog", async () => {
   await loadWebLocale("ko");
   setWebLocaleForTest("ko");
   const container = document.createElement("div");
@@ -29,7 +28,6 @@ it("renders the General sections and quick-jump chips in Korean from the catalog
   await act(async () => {
     root.render(
       <V1I18n>
-        <GeneralSettingsSearchBar />
         <GeneralDisplayReadingSection />
         <GeneralDiffSection />
         <GeneralSidebarSection />
@@ -45,11 +43,6 @@ it("renders the General sections and quick-jump chips in Korean from the catalog
   expect(text).toContain("사이드바 및 탐색");
   expect(text).toContain("링크 및 브라우저");
   expect(text).not.toContain("Reading & accessibility");
-  const chips = Array.from(container.querySelectorAll("[data-general-section-jumps] button")).map(
-    (button) => button.textContent,
-  );
-  expect(chips).toContain("링크 및 브라우저");
-  expect(chips).toContain("관련 설정");
   expect(container.querySelector('[role="switch"][aria-label="수식 렌더링"]')).not.toBeNull();
 
   await act(async () => root.unmount());

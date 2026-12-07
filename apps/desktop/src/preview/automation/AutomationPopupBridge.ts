@@ -4,6 +4,7 @@
 import type { ManagedPopupTabRecord } from "../PopupLifecycle.ts";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import type { createDeliverySessions } from "./DeliverySession.ts";
+import { canonicalLoopbackOrigin } from "./egressGuard.ts";
 import { DEFAULT_OBSERVATION_LIMITS, maskAndCapSlots, type Slot } from "./Observation.ts";
 import {
   refusal,
@@ -20,6 +21,10 @@ export interface PopupBridgeTabRecord {
   generation: number;
   controller: AutomationController;
   surfaceGeneration: number;
+  humanInputActive: boolean;
+  webContentsId: number | null;
+  authorizedLoopbackOrigin: string | null;
+  inFlightAgentNavOrigin: string | null;
   kept: boolean;
   keptReason?: string | undefined;
   closed: boolean;
@@ -30,6 +35,7 @@ export interface PopupBridgeTabRecord {
   adopted?: boolean | undefined;
   hidden?: boolean | undefined;
   logs?: { stop(): void } | undefined;
+  logsStarting?: boolean | undefined;
 }
 
 export type PopupBridgeSessionPort = Pick<ReturnType<typeof createDeliverySessions>, "masking" | "admit">;
@@ -43,6 +49,8 @@ export interface PopupBridgeContext {
   readonly listPopups?: (openerTabId?: string) => ReadonlyArray<ManagedPopupTabRecord>;
   readonly getPopup?: (popupTabId: string) => ManagedPopupTabRecord | undefined;
   readonly adoptPopup?: (popupTabId: string) => boolean;
+  readonly onPopupAdopted?: (popup: ManagedPopupTabRecord, record: PopupBridgeTabRecord) => void;
+  readonly onPopupClosed?: (popup: ManagedPopupTabRecord, record: PopupBridgeTabRecord) => void;
 }
 
 function maskStrings(
@@ -161,10 +169,11 @@ export function syntheticPopupTabState(popup: ManagedPopupTabRecord): DesktopPre
   const wc = popup.webContents;
   if (!wc || wc.isDestroyed()) return null;
   const { url, title } = popupLiveUrlAndTitle(popup);
+  const loading = wc.isLoadingMainFrame?.() === true;
   return {
     tabId: popup.tabId,
     webContentsId: wc.id,
-    navStatus: { kind: "Success", url, title },
+    navStatus: loading ? { kind: "Loading", url, title } : { kind: "Success", url, title },
     canGoBack: wc.navigationHistory?.canGoBack?.() === true,
     canGoForward: wc.navigationHistory?.canGoForward?.() === true,
     zoomFactor: 1,
@@ -193,16 +202,43 @@ export function createAutomationPopupActions(
       existing.isPopup = true;
       existing.adopted = true;
       existing.hidden = popup.hidden;
+      existing.webContentsId = popup.webContents.id;
       if (popup.openerTabId !== undefined) existing.openerTabId = popup.openerTabId;
       if (url) existing.url = url;
       return existing;
     }
+    const openerTab = popup.openerTabId
+      ? (ctx.agentTabs.get(popup.openerTabId) ??
+        [...ctx.agentTabs.values()].find(
+          (candidate) =>
+            candidate.threadKey === ctx.threadKey &&
+            !candidate.closed &&
+            candidate.tabId === popup.openerTabId,
+        ))
+      : undefined;
+    const openerLoopback = openerTab?.authorizedLoopbackOrigin ?? null;
+    const popupLoopback = canonicalLoopbackOrigin(url);
+    // Fail closed: a popup whose opener cannot be verified never inherits or self-grants loopback access.
+    const authorizedLoopbackOrigin =
+      openerTab === undefined
+        ? null
+        : popupLoopback !== null
+          ? popupLoopback === openerLoopback
+            ? popupLoopback
+            : null
+          : url === "" || url === "about:blank"
+            ? openerLoopback
+            : null;
     const record: PopupBridgeTabRecord = {
       threadKey: ctx.threadKey,
       tabId: popup.tabId,
       generation: 1,
       controller: "agent",
       surfaceGeneration: 1,
+      humanInputActive: false,
+      webContentsId: popup.webContents.id,
+      authorizedLoopbackOrigin,
+      inFlightAgentNavOrigin: null,
       kept: false,
       closed: false,
       url,
@@ -214,11 +250,16 @@ export function createAutomationPopupActions(
     };
     ctx.agentTabs.set(popup.tabId, record);
     popup.webContents.once?.("destroyed", () => {
-      record.closed = true;
-      record.logs?.stop();
-      record.logs = undefined;
-      ctx.agentTabs.delete(popup.tabId);
+      if (ctx.onPopupClosed) {
+        ctx.onPopupClosed(popup, record);
+      } else if (!record.closed) {
+        record.closed = true;
+        record.logs?.stop();
+        record.logs = undefined;
+        ctx.agentTabs.delete(popup.tabId);
+      }
     });
+    ctx.onPopupAdopted?.(popup, record);
     return record;
   };
 
@@ -233,22 +274,28 @@ export function createAutomationPopupActions(
     }
     const masked = maskStrings(ctx.sessions, ctx.threadKey, raw);
     if ("kind" in masked) return masked;
-    return popups.map((popup, index) => ({
-      tabId: popup.tabId,
-      url: masked[index * 2] ?? "",
-      title: masked[index * 2 + 1] ?? "",
-      loading: false,
-      canGoBack: popup.webContents.navigationHistory?.canGoBack?.() === true,
-      canGoForward: popup.webContents.navigationHistory?.canGoForward?.() === true,
-      controller: "agent" as const,
-      navPhase: "loaded" as const,
-      surfaceGeneration: 1,
-      kept: false,
-      isPopup: true,
-      ...(popup.openerTabId !== undefined ? { openerTabId: popup.openerTabId } : {}),
-      adopted: popup.adopted,
-      hidden: popup.hidden,
-    }));
+    return popups.map((popup, index) => {
+      const existing = ctx.agentTabs.get(popup.tabId);
+      const activeTab = existing && !existing.closed ? existing : undefined;
+      const loading = popup.webContents.isLoadingMainFrame?.() === true;
+      return {
+        tabId: popup.tabId,
+        url: masked[index * 2] ?? "",
+        title: masked[index * 2 + 1] ?? "",
+        loading,
+        canGoBack: popup.webContents.navigationHistory?.canGoBack?.() === true,
+        canGoForward: popup.webContents.navigationHistory?.canGoForward?.() === true,
+        controller: activeTab?.controller ?? ("agent" as const),
+        navPhase: loading ? ("loading" as const) : ("loaded" as const),
+        surfaceGeneration: activeTab?.surfaceGeneration ?? 1,
+        kept: activeTab?.kept ?? false,
+        ...(activeTab?.keptReason !== undefined ? { keptReason: activeTab.keptReason } : {}),
+        isPopup: true,
+        ...(popup.openerTabId !== undefined ? { openerTabId: popup.openerTabId } : {}),
+        adopted: popup.adopted,
+        hidden: popup.hidden,
+      };
+    });
   };
 
   return {
@@ -335,4 +382,72 @@ export function createAutomationPopupActions(
       };
     },
   };
+}
+
+/** Attaches navigation listeners on an adopted popup WebContents so surfaceGeneration, loopback auth, and secret-fence stay current. */
+export function attachAdoptedPopupLifecycle(input: {
+  readonly popup: ManagedPopupTabRecord;
+  readonly tab: PopupBridgeTabRecord;
+  readonly isDestroyed: () => boolean;
+  readonly popupCleanups: Map<string, () => void>;
+  readonly emit: (
+    runtimeTabId: string,
+    tab: PopupBridgeTabRecord,
+    state: DesktopPreviewTabState | null,
+    reset: "opened" | "navigated",
+  ) => void;
+  readonly startLogs: (runtimeTabId: string, tab: PopupBridgeTabRecord) => Promise<unknown>;
+  readonly onNavigated?: (tabId: string) => void;
+}): void {
+  const { popup, tab, isDestroyed, popupCleanups, emit, startLogs, onNavigated } = input;
+  emit(popup.tabId, tab, syntheticPopupTabState(popup), "opened");
+  if (tab.webContentsId !== null && tab.logs === undefined && !tab.logsStarting) {
+    tab.logsStarting = true;
+    void startLogs(popup.tabId, tab).finally(() => {
+      tab.logsStarting = false;
+    });
+  }
+  const prevCleanup = popupCleanups.get(popup.tabId);
+  if (prevCleanup) {
+    popupCleanups.delete(popup.tabId);
+    prevCleanup();
+  }
+  const onNavigate = (_event?: unknown, navigatedUrl?: unknown) => {
+    if (tab.closed || isDestroyed()) return;
+    tab.surfaceGeneration += 1;
+    let rawUrl = typeof navigatedUrl === "string" && navigatedUrl.length > 0 ? navigatedUrl : "";
+    if (!rawUrl && !popup.webContents.isDestroyed()) {
+      try {
+        rawUrl = typeof popup.webContents.getURL === "function" ? popup.webContents.getURL() : "";
+      } catch {
+        rawUrl = "";
+      }
+    }
+    const scrubbed = scrubPopupUrl(rawUrl);
+    if (scrubbed) {
+      tab.url = scrubbed;
+      const committedLoopback = canonicalLoopbackOrigin(scrubbed);
+      if (tab.inFlightAgentNavOrigin !== null && committedLoopback === tab.inFlightAgentNavOrigin) {
+        tab.inFlightAgentNavOrigin = null;
+      } else if (
+        tab.inFlightAgentNavOrigin === null &&
+        tab.authorizedLoopbackOrigin !== null &&
+        committedLoopback !== tab.authorizedLoopbackOrigin
+      ) {
+        tab.authorizedLoopbackOrigin = null;
+      }
+    }
+    onNavigated?.(popup.tabId);
+    emit(popup.tabId, tab, syntheticPopupTabState(popup), "navigated");
+  };
+  popup.webContents.on?.("did-navigate", onNavigate as never);
+  popup.webContents.on?.("did-navigate-in-page", onNavigate as never);
+  popupCleanups.set(popup.tabId, () => {
+    try {
+      popup.webContents.off?.("did-navigate", onNavigate as never);
+      popup.webContents.off?.("did-navigate-in-page", onNavigate as never);
+    } catch {
+      // Ignore listener detach errors on destroyed popup WebContents.
+    }
+  });
 }

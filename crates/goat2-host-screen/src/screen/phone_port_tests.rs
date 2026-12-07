@@ -899,3 +899,205 @@ async fn denied_policy_blocks_readiness_and_mutations_with_zero_driver_actions()
     assert!(driver.filled_secret_sha256s().is_empty());
     assert!(driver.live_input_events().is_empty());
 }
+
+#[tokio::test]
+async fn phone_bind_surfaces_honest_phone_unavailable_when_sidecar_not_provisioned() {
+    let dir = tempfile::tempdir().unwrap();
+    let packaged_host = dir
+        .path()
+        .join("GOAT.app")
+        .join("Contents")
+        .join("MacOS")
+        .join("goat2-host");
+    let adapter = Arc::new(Goat2PhoneAdapter::new(goat2_phone::Goat2PhoneConfig {
+        sidecar: goat2_phone::SidecarConfig {
+            socket_path: None,
+            attach_existing_socket: false,
+            data_dir: Some(dir.path().to_path_buf()),
+            host_exe: Some(packaged_host),
+            dex_path: None,
+            auto_install: false,
+            request_timeout: std::time::Duration::from_secs(5),
+        },
+        ..goat2_phone::Goat2PhoneConfig::default()
+    }));
+    let engine = Goat2PhoneEngine::with_access_policy(adapter, Arc::new(AllowAllPhonePolicy));
+    let ctx = || PhoneCallCtx {
+        thread: goat2_contracts::ThreadId::new("t-unprov"),
+        run_id: goat2_contracts::RunId::new("run-unprov"),
+        turn_id: "turn-1".into(),
+        cell_id: "cell-1".into(),
+        call_id: 1,
+        binding: None,
+        target_ref: None,
+        limits: AppLimits::default(),
+        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+    };
+
+    let auto_err = engine
+        .call(ctx(), PhoneMethod::PhoneBind, json!({}))
+        .await
+        .expect_err("unprovisioned auto bind must fail honestly");
+    assert_eq!(
+        auto_err.code(),
+        "phone_unavailable",
+        "auto bind must surface phone_unavailable rather than generic phone_refused"
+    );
+
+    let explicit_err = engine
+        .call(
+            ctx(),
+            PhoneMethod::PhoneBind,
+            json!({ "deviceId": "7F48C86F-2ED9-4006-9172-0D77F2046F44" }),
+        )
+        .await
+        .expect_err("unprovisioned explicit bind must fail honestly");
+    assert_eq!(
+        explicit_err.code(),
+        "phone_unavailable",
+        "explicit bind must surface phone_unavailable rather than misleading device_not_found"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn phone_bind_prefers_booted_simulator_and_matches_explicit_udid_case_insensitively() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let sock_path = dir.path().join("bind-sim.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+
+    let server = tokio::spawn(async move {
+        let devices = json!({
+            "devices": [
+                {
+                    "deviceId": "30C23765-8343-4876-AD49-DF62F02084A4",
+                    "hostId": "local",
+                    "platform": "ios_simulator",
+                    "name": "iPad Air 13-inch (M4)",
+                    "osVersion": "iOS 27.0",
+                    "transport": "simctl",
+                    "locked": null,
+                    "orientation": "landscape_left",
+                    "scaleFactor": 2.0
+                },
+                {
+                    "deviceId": "7F48C86F-2ED9-4006-9172-0D77F2046F44",
+                    "hostId": "local",
+                    "platform": "ios_simulator",
+                    "name": "iPhone 17e",
+                    "osVersion": "iOS 27.0",
+                    "transport": "simctl",
+                    "locked": false,
+                    "orientation": "portrait",
+                    "scaleFactor": 3.0
+                }
+            ]
+        });
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                continue;
+            }
+            let req: Value = serde_json::from_str(&line).unwrap();
+            let method = req["method"].as_str().unwrap_or_default();
+            let resp = match method {
+                "list_devices" | "refresh_devices" => {
+                    json!({ "id": req["id"], "ok": true, "result": devices })
+                }
+                "control" => json!({
+                    "id": req["id"],
+                    "ok": true,
+                    "result": {
+                        "deviceId": "7F48C86F-2ED9-4006-9172-0D77F2046F44",
+                        "controlEpoch": 1,
+                        "holder": null,
+                        "paused": false
+                    }
+                }),
+                _ => json!({
+                    "id": req["id"],
+                    "ok": false,
+                    "error": { "code": "method_not_found", "message": method }
+                }),
+            };
+            let mut out = serde_json::to_string(&resp).unwrap();
+            out.push('\n');
+            let _ = write_half.write_all(out.as_bytes()).await;
+        }
+    });
+
+    let adapter = Arc::new(Goat2PhoneAdapter::with_sidecar_socket(&sock_path));
+    let engine = Goat2PhoneEngine::with_access_policy(adapter, Arc::new(AllowAllPhonePolicy));
+    let ctx = || PhoneCallCtx {
+        thread: goat2_contracts::ThreadId::new("t-sim-bind"),
+        run_id: goat2_contracts::RunId::new("run-sim-bind"),
+        turn_id: "turn-1".into(),
+        cell_id: "cell-1".into(),
+        call_id: 1,
+        binding: None,
+        target_ref: None,
+        limits: AppLimits::default(),
+        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+    };
+
+    let auto_reply = engine
+        .call(ctx(), PhoneMethod::PhoneBind, json!({}))
+        .await
+        .expect("auto bind should select booted iPhone 17e");
+    assert_eq!(
+        auto_reply.value["deviceId"],
+        json!("7F48C86F-2ED9-4006-9172-0D77F2046F44")
+    );
+
+    let explicit_reply = engine
+        .call(
+            ctx(),
+            PhoneMethod::PhoneBind,
+            json!({ "deviceId": "7f48c86f-2ed9-4006-9172-0d77f2046f44" }),
+        )
+        .await
+        .expect("case-insensitive explicit UDID bind should resolve canonical deviceId");
+    assert_eq!(
+        explicit_reply.value["deviceId"],
+        json!("7F48C86F-2ED9-4006-9172-0D77F2046F44")
+    );
+    server.abort();
+}
+
+/// Regression for R1 P1: host `DeviceService` state broadcasts (paused / read-only physical
+/// devices) must never trigger unsolicited `agent-iphone` HTTPS auto-install or child spawn
+/// when no sidecar is attached or running.
+#[tokio::test]
+async fn sync_device_paused_and_control_disabled_never_provision_or_spawn_idle_sidecar() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Goat2PhoneEngine::for_host(dir.path());
+    assert!(
+        !engine.adapter().has_active_sidecar().await,
+        "fresh host engine must start with no active sidecar"
+    );
+
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        engine.sync_device_paused("phys-readonly-01").await;
+        engine
+            .sync_device_control_disabled("phys-readonly-01")
+            .await;
+    })
+    .await;
+    assert!(
+        result.is_ok(),
+        "sync calls must return immediately without triggering HTTPS auto-install"
+    );
+    assert!(
+        !engine.adapter().has_active_sidecar().await,
+        "sync calls must not spawn a sidecar child"
+    );
+    assert!(
+        !dir.path().join("tools").exists(),
+        "sync calls must not create or download into <data_dir>/tools"
+    );
+}

@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -11,6 +10,7 @@ import {
   untranslatableGtStrings,
   untranslatableGtText,
 } from "./web-i18n.ts";
+import { readWebCatalog } from "./web-i18n-layout.ts";
 
 const repoRoot = NodePath.resolve(NodePath.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -21,7 +21,7 @@ test("a catalog missing a key, with an empty value, other placeholders or an ext
     "placeholders de a.one: {count} in en, {n} here",
     "empty de a.two",
     "missing de a.three",
-    "extra de a.four (not in en.json)",
+    "extra de a.four (not in en)",
   ]);
   assert.match(compareCatalog("ja", en, null)[0] ?? "", /^no catalog for ja/);
 });
@@ -104,7 +104,7 @@ test("GOAT 2 seam text sent to gt-react without a GOAT 1 translation only shrink
 // The owner's Korean uses one word per concept across the catalog (lane goat2_ts_p6_i18n_sweep): \uD504\uB85C\uBC14\uC774\uB354 for
 // provider (Settings > Providers) and \uBD84\uAE30 for fork (\"\uBD84\uAE30\uD558\uB294 \uC911\u2026\"); a second word for the same thing reads as two features.
 test("the Korean catalog keeps one word per concept (provider, fork)", () => {
-  const ko = JSON.parse(NodeFS.readFileSync(NodePath.join(repoRoot, "apps/web/src/i18n/translations/ko.json"), "utf8")) as Record<string, string>;
+  const ko = readWebCatalog(NodePath.join(repoRoot, "apps/web/src/i18n/translations"), "ko") ?? {};
   const offenders = Object.entries(ko).filter(([, value]) => /\uC81C\uACF5\uC5C5\uCCB4|\uD3EC\uD06C/.test(value)).map(([key, value]) => key + ": " + value);
   assert.deepEqual(offenders, []);
 });

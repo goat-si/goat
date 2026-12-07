@@ -50,6 +50,12 @@ export function toSummary(
   const safeUrl = safeHttpUrl(value.url);
   if (safeUrl === null) throw new ForgeError("transport");
   const changedFiles = "changedFiles" in value ? value.changedFiles : undefined;
+  const labels = "labels" in value && Array.isArray(value.labels)
+    ? value.labels.slice(0, 20).flatMap((label: { name: string; color?: string | null }) =>
+      label.name.trim() && Buffer.byteLength(label.name, "utf8") <= 512 && !/\p{Cc}/u.test(label.name) &&
+      (label.color == null || (typeof label.color === "string" && /^[a-f\d]{6}$/i.test(label.color)))
+        ? [{ name: label.name.trim(), color: label.color ?? null }] : [])
+    : undefined;
   return {
     host: key.host,
     repository: key.repository,
@@ -62,6 +68,7 @@ export function toSummary(
     isDraft: value.isDraft ?? false,
     updatedAt: value.updatedAt,
     syncedAt,
+    ...(labels === undefined ? {} : { labels }),
     ...(value.author == null ? {} : { author: actor(value.author) }),
     ...(value.additions === undefined ? {} : { additions: value.additions }),
     ...(value.deletions === undefined ? {} : { deletions: value.deletions }),
@@ -76,6 +83,8 @@ export function toSummary(
 export function toDetail(key: PullRequestKey, value: ProviderChangeRequestDetail, syncedAt: string): PullRequestDetail {
   return {
     summary: toSummary(key, value, syncedAt),
+    ...(value.mergeStateStatus === undefined ? {} : { mergeStateStatus: value.mergeStateStatus }),
+    ...(value.behindBy === undefined ? {} : { behindBy: value.behindBy }),
     ...(key.host.toLowerCase() === "github.com" && value.mergeQueueRemoval !== undefined
       ? { mergeQueueRemoval: { id: value.mergeQueueRemoval.id, removedAt: value.mergeQueueRemoval.removedAt, reason: value.mergeQueueRemoval.reason } } : {}),
     body: value.body,

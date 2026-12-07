@@ -1744,6 +1744,36 @@ fn reject_unrouted_remote_settings(host: &Host, frame: &Command) -> Option<Comma
     None
 }
 
+/// Lane RP: an Add project frame (`browse_directory`, `open_project_folder`, `create_project`)
+/// naming another machine goes to that machine over Pen 2 and never runs here; naming this machine it
+/// runs as if it named none. The UI socket routes the same way before a frame reaches the core
+/// (goat2-host-ws ws/remote_projects.rs); this covers every other caller of the command path.
+type RoutedCommand<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>>;
+
+#[inline(never)]
+fn route_remote_projects<'a>(host: &'a Host, frame: &mut Command) -> Option<RoutedCommand<'a>> {
+    let machine = goat2_host_peer::remote_projects::projects_machine(frame)?.clone();
+    if crate::api::WsHost::this_machine(host).is_some_and(|local| local.node_id == machine.node_id)
+    {
+        goat2_host_peer::remote_projects::clear_projects_machine(frame);
+        return None;
+    }
+    let frame = frame.clone();
+    Some(Box::pin(async move {
+        let value = Box::pin(crate::mcp::remote_dispatch::ui_remote_projects(
+            host, &machine, frame,
+        ))
+        .await?;
+        serde_json::from_value::<CommandValue>(value).map_err(|_| {
+            command_error(
+                Reason::Internal,
+                "the other machine returned an invalid project result",
+            )
+        })
+    }))
+}
+
 #[inline(never)]
 fn box_handle_merge_back_inner<'a>(
     host: &'a Host,
@@ -1755,6 +1785,10 @@ fn box_handle_merge_back_inner<'a>(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
     if let Some(err) = reject_unrouted_remote_settings(host, &frame) {
         return Box::pin(std::future::ready(Err(err)));
+    }
+    let mut frame = frame;
+    if let Some(routed) = route_remote_projects(host, &mut frame) {
+        return routed;
     }
     // GOAT Artifacts P1-C: a render open belongs to the UI connection that sent it (its bridge
     // handle ends with that connection), never deduplicated: every open is a new frame generation.
@@ -3380,6 +3414,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
             | Command::PullRequestReplyThread { .. }
             | Command::PullRequestSetThreadResolution { .. }
             | Command::PullRequestSetReaction { .. }
+            | Command::PullRequestSetFileViewed { .. }
             | Command::PullRequestRequestReviewers { .. }
             | Command::PullRequestSetLabels { .. }
             | Command::GitCreateBranch { .. }
@@ -3442,6 +3477,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
                 | Command::PullRequestReplyThread { .. }
                 | Command::PullRequestSetThreadResolution { .. }
                 | Command::PullRequestSetReaction { .. }
+                | Command::PullRequestSetFileViewed { .. }
                 | Command::PullRequestRequestReviewers { .. }
                 | Command::PullRequestSetLabels { .. }
         ),
@@ -3457,6 +3493,7 @@ async fn handle_merge_back_locked(host: &Host, passed: Box<PreLockCommand>) -> C
                     | Command::PullRequestReplyThread { .. }
                     | Command::PullRequestSetThreadResolution { .. }
                     | Command::PullRequestSetReaction { .. }
+                    | Command::PullRequestSetFileViewed { .. }
                     | Command::PullRequestRequestReviewers { .. }
                     | Command::PullRequestSetLabels { .. }
                     | Command::GitPull { .. }
@@ -4969,6 +5006,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::MarkRead { .. }
         | Command::OpenProjectFolder { .. }
         | Command::RetryThread { .. }
+        | Command::ApproveWorktreeScript { .. }
         | Command::UpdateProject { .. } => 8,
         Command::ClientSettingsUpdate { .. }
         | Command::RemoveMcpServer { .. }
@@ -4984,6 +5022,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::PullRequestReplyThread { .. }
         | Command::PullRequestSetThreadResolution { .. }
         | Command::PullRequestSetReaction { .. }
+        | Command::PullRequestSetFileViewed { .. }
         | Command::PullRequestRequestReviewers { .. }
         | Command::PullRequestSetLabels { .. } => 15,
         Command::RemoveGlobalSkill { .. }
@@ -5044,13 +5083,17 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::PublishRepository { .. }
         | Command::GitDeleteBranch { .. }
         | Command::ForgeProviders { .. }
+        | Command::ForgeGithubApp { .. }
         | Command::PullRequestList { .. }
+        | Command::PullRequestSearch { .. }
         | Command::PullRequestGet { .. }
         | Command::PullRequestCapabilities { .. }
         | Command::PullRequestReviewerCandidates { .. }
         | Command::PullRequestLabelCandidates { .. }
         | Command::PullRequestCheckLog { .. }
+        | Command::PullRequestWorkflowRuns { .. }
         | Command::PullRequestTimeline { .. }
+        | Command::PullRequestViewedFiles { .. }
         | Command::PullRequestDiff { .. }
         | Command::PullRequestDiffFileContents { .. }
         | Command::PullRequestLinkedThreads { .. }
@@ -8486,6 +8529,21 @@ async fn execute_8(
             .await?;
             Ok(thread_value(&thread_id))
         }
+        // Person-only: reachable from an authenticated UI/WS connection alone. No MCP op builds
+        // this frame, peers never forward it (no `machine`; goat2-host-peer rpc allowlist), and a
+        // paired phone's scope policy does not admit it.
+        Command::ApproveWorktreeScript {
+            thread_id,
+            expected_run_id,
+            expected_digest,
+            ..
+        } => {
+            ask(host, &thread_id, |reply| {
+                Msg::ApproveWorktreeScript(expected_run_id, expected_digest, reply)
+            })
+            .await?;
+            Ok(thread_value(&thread_id))
+        }
         Command::CloneProject {
             client_request_id,
             remote_url,
@@ -8567,6 +8625,8 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             new_worktrees_start_from_origin,
             text_generation_model_selection,
             source_control_writing_style,
+            github_account_choices,
+            github_account_choice_patch,
             source_control_custom_instructions,
             follow_change_request_templates,
             thread_title_instructions,
@@ -8597,8 +8657,52 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             memory_dream_require_l1_approval,
             memory_semantic_enabled,
             automatic_git_fetch_interval,
+            provider_order,
             ..
         } => {
+            if github_account_choices.is_some() && github_account_choice_patch.is_some() {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "Choose one GitHub account update form.",
+                )
+                .into());
+            }
+            let github_account_choice_patch = if let Some(patch) = github_account_choice_patch {
+                if patch.len() != 1 {
+                    return Err(command_error(
+                        Reason::InvalidRequest,
+                        "Choose exactly one GitHub account host.",
+                    )
+                    .into());
+                }
+                let (host, login) = patch.into_iter().next().expect("one host");
+                let host =
+                    crate::forge::cli_credentials::normalize_host(&host).ok_or_else(|| {
+                        command_error(Reason::InvalidRequest, "Invalid GitHub account host.")
+                    })?;
+                Some((host, login))
+            } else {
+                None
+            };
+            let github_account_choices = if let Some(choices) = github_account_choices {
+                let mut normalized = std::collections::BTreeMap::new();
+                for (host, login) in choices {
+                    let host =
+                        crate::forge::cli_credentials::normalize_host(&host).ok_or_else(|| {
+                            command_error(Reason::InvalidRequest, "Invalid GitHub account host.")
+                        })?;
+                    if normalized.insert(host, login).is_some() {
+                        return Err(command_error(
+                            Reason::InvalidRequest,
+                            "Duplicate GitHub account host.",
+                        )
+                        .into());
+                    }
+                }
+                Some(normalized)
+            } else {
+                None
+            };
             let mut next_memory_settings = None;
             let mut prev_auto_settle_on_merge = false;
             // P0-01.8 (v1 #3973): turning memory off waits (bounded) for provider writes that
@@ -8648,6 +8752,16 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     if let Some(style) = source_control_writing_style {
                         s.source_control_writing_style = style;
                     }
+                    if let Some(choices) = github_account_choices {
+                        s.github_account_choices = choices;
+                    }
+                    if let Some((host, login)) = github_account_choice_patch {
+                        if let Some(login) = login {
+                            s.github_account_choices.insert(host, login);
+                        } else {
+                            s.github_account_choices.remove(&host);
+                        }
+                    }
                     if let Some(instructions) = source_control_custom_instructions {
                         s.source_control_custom_instructions = instructions;
                     }
@@ -8668,6 +8782,11 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     }
                     if let Some(disabled) = disabled_built_in_skills {
                         s.disabled_built_in_skills = disabled;
+                    }
+                    // goat-si/goat#4257: a person's setting; this UI-socket frame is the only way to
+                    // change it. The frame decoder already refused a malformed list.
+                    if let Some(order) = provider_order {
+                        s.provider_order = order;
                     }
                     if let Some(patch) = storage_cleanup {
                         patch.apply(&mut s.storage_cleanup);
@@ -9640,6 +9759,7 @@ async fn execute_16(host: &Host, frame: Command) -> Executed {
                     checks_state: None,
                     mergeability: None,
                     rebase_required: None,
+                    labels: None,
                     viewer_review_requested: None,
                     merged_at: None,
                     closed_at: None,
@@ -11189,6 +11309,16 @@ impl WsHost for Host {
         frame: goat2_contracts::ClientFrame,
     ) -> Result<(serde_json::Value, goat2_contracts::MachineRef), CommandError> {
         Box::pin(crate::mcp::remote_dispatch::ui_remote_settings(
+            self, machine, frame,
+        ))
+        .await
+    }
+    async fn remote_projects_rpc(
+        &self,
+        machine: &goat2_contracts::MachineRef,
+        frame: goat2_contracts::ClientFrame,
+    ) -> Result<serde_json::Value, CommandError> {
+        Box::pin(crate::mcp::remote_dispatch::ui_remote_projects(
             self, machine, frame,
         ))
         .await

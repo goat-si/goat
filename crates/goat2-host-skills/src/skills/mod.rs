@@ -1584,14 +1584,36 @@ fn single_line_path(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// A path as prompts show it: one line, and `/` between components on every OS. The root table
+/// (`[r0]/...`) and the read-in-full notice already join with `/`, so a Windows path joined from
+/// native parts would otherwise mix separators (`[r0]/alpha\SKILL.md`) and the prompt would differ
+/// by OS. Windows file APIs, PowerShell and agents' file tools take `/`; these paths are read by
+/// agents and never handed to Explorer or cmd (which read `/` as a switch; they do not expand the
+/// leading `~` either). A verbatim `\\?\` prefix is dropped first. On other systems a backslash is
+/// a file-name character and stays.
+fn prompt_path(raw: &str, windows: bool) -> String {
+    let line = single_line_path(raw);
+    if !windows {
+        return line;
+    }
+    goat2_engine_api::verbatim::simplify_verbatim(&line)
+        .unwrap_or(line)
+        .replace('\\', "/")
+}
+
 /// Compresses a filesystem path by replacing a leading `home_dir` prefix with `~` (Codex `#65791`
-/// path compression) and collapsing embedded whitespace/newlines to a single line.
+/// path compression) and collapsing embedded whitespace/newlines to a single line, with `/`
+/// separators on every OS ([prompt_path]).
 pub fn compress_path_with_home(raw: &str, home_dir: Option<&Path>) -> String {
-    let clean = single_line_path(raw);
+    compress_path_with_home_on(raw, home_dir, cfg!(windows))
+}
+
+fn compress_path_with_home_on(raw: &str, home_dir: Option<&Path>, windows: bool) -> String {
+    let clean = prompt_path(raw, windows);
     let Some(home) = home_dir else {
         return clean;
     };
-    let home_str = single_line_path(&home.to_string_lossy());
+    let home_str = prompt_path(&home.to_string_lossy(), windows);
     let home_trimmed = home_str.trim_end_matches(['/', '\\']);
     if home_trimmed.is_empty() {
         return clean;
@@ -3183,6 +3205,41 @@ enabled = true
                 SkillSource::Claude,
                 SkillSource::Agents,
             ]
+        );
+    }
+
+    /// Prompt paths read the same on every OS: Windows paths (native, verbatim or joined from a
+    /// relative `a/b` part) get `/` between components; elsewhere a backslash is kept.
+    #[test]
+    fn windows_prompt_paths_use_forward_slashes_on_every_os() {
+        let home = Path::new(r"C:\Users\alice");
+        assert_eq!(
+            compress_path_with_home_on(
+                r"C:\Users\alice\.goat2\skills\alpha\SKILL.md",
+                Some(home),
+                true
+            ),
+            "~/.goat2/skills/alpha/SKILL.md"
+        );
+        assert_eq!(
+            compress_path_with_home_on(
+                r"\\?\C:\Users\alice\.goat2\builtin-skills\screen-code\SKILL.md",
+                Some(home),
+                true
+            ),
+            "~/.goat2/builtin-skills/screen-code/SKILL.md"
+        );
+        assert_eq!(
+            compress_path_with_home_on(r"C:\Temp\b\screen-code/SKILL.md", Some(home), true),
+            compress_path_with_home_on(r"C:\Temp\b\screen-code\SKILL.md", Some(home), true),
+        );
+        assert_eq!(
+            compress_path_with_home_on(r"D:\skills\x\SKILL.md", Some(home), true),
+            "D:/skills/x/SKILL.md"
+        );
+        assert_eq!(
+            compress_path_with_home_on("/srv/a\\b/SKILL.md", None, false),
+            "/srv/a\\b/SKILL.md"
         );
     }
 

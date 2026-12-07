@@ -101,6 +101,28 @@ it("merges with the selected supported method and expected head", async () => {
   await page.getByRole("button", { name: "Confirm merge?" }).click();
   expect(action).toHaveBeenCalledWith(expect.objectContaining({ input: expect.objectContaining({ action: "merge", mergeMethod: "squash", headSha: "deadbeef1234" }) }), expect.any(String));
 });
+it("lets an eligible author update maintainer edits", async () => {
+  const caps = { ...permissions, capabilities: { ...permissions.capabilities, edit: { ...permissions.capabilities.edit, maintainerEdits: true } }, viewerPermissions: { ...permissions.viewerPermissions, maintainerEdits: true } };
+  const { update } = show({ caps, detail: { ...PR_DETAIL, maintainerCanModify: false, canEditMaintainerEdits: true } });
+  await page.getByRole("button", { name: "More pull request actions" }).click();
+  await page.getByRole("menuitemcheckbox", { name: /Allow edits by maintainers/ }).click();
+  await expect.poll(() => update.mock.calls.length).toBe(1);
+  expect(update.mock.calls[0]?.[0]).toMatchObject({ input: { maintainerCanModify: true } });
+});
+it("hides maintainer edits when the author is ineligible", async () => {
+  show({ detail: { ...PR_DETAIL, maintainerCanModify: true, canEditMaintainerEdits: false } });
+  await page.getByRole("button", { name: "More pull request actions" }).click();
+  expect(document.body.textContent).not.toContain("Allow edits by maintainers");
+});
+it("does not resend a maintainer edit with unknown outcome", async () => {
+  const update = vi.fn(async () => { throw Object.assign(new Error("lost"), { code: "unknown_outcome" }); });
+  const caps = { ...permissions, capabilities: { ...permissions.capabilities, edit: { ...permissions.capabilities.edit, maintainerEdits: true } }, viewerPermissions: { ...permissions.viewerPermissions, maintainerEdits: true } };
+  show({ update, caps, detail: { ...PR_DETAIL, maintainerCanModify: false, canEditMaintainerEdits: true } });
+  await page.getByRole("button", { name: "More pull request actions" }).click();
+  await page.getByRole("menuitemcheckbox", { name: /Allow edits by maintainers/ }).click();
+  await expect.element(page.getByText(/may have applied/i)).toBeVisible();
+  expect(update).toHaveBeenCalledTimes(1);
+});
 it("only offers actions supported by method, capability and permission", async () => {
   show({ caps: { ...permissions, viewerPermissions: { ...permissions.viewerPermissions, actions: ["close"] } } });
   await page.getByRole("button", { name: "More pull request actions" }).click();
@@ -236,6 +258,14 @@ it("gates and executes ready, draft, update, close, reopen, revert and delete", 
 it("does not enable merge when authoritative inputs are missing", async () => {
   show({ detail: { ...PR_DETAIL, headSha: undefined, summary: { ...PR_OPEN, mergeability: undefined, checksState: undefined } } as typeof PR_DETAIL });
   await expect.element(page.getByRole("button", { name: "Merge pull request" })).toBeDisabled();
+});
+it.each(["BLOCKED", "UNKNOWN", "FUTURE_STATUS", "BEHIND", "DIRTY", "DRAFT"])("keeps merge disabled for explicit %s state despite a mergeable summary", async (mergeStateStatus) => {
+  show({ detail: { ...PR_DETAIL, mergeStateStatus, summary: { ...PR_OPEN, checksState: "passing" }, checks: [{ name: "build", status: "success", description: null, url: null }] } });
+  await expect.element(page.getByRole("button", { name: "Merge pull request" }), { timeout: 2500 }).toBeDisabled();
+});
+it.each(["CLEAN", "HAS_HOOKS", "UNSTABLE"])("allows an otherwise ready merge with %s state", async (mergeStateStatus) => {
+  show({ detail: { ...PR_DETAIL, mergeStateStatus, summary: { ...PR_OPEN, checksState: "passing" }, checks: [{ name: "build", status: "success", description: null, url: null }] } });
+  await expect.element(page.getByRole("button", { name: "Merge pull request" }), { timeout: 2500 }).toBeEnabled();
 });
 it("makes auto-merge the primary action while checks are pending", async () => {
   const caps = { ...permissions, autoMergeEnabled: false, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "enable-auto-merge"], expectedHeadMergeMethods: ["squash"] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "enable-auto-merge"] } };
@@ -433,6 +463,15 @@ it("re-runs failed checks on the head shown after a confirming second click", as
   await page.getByRole("button", { name: "Confirm re-run?" }).click();
   await expect.poll(() => action.mock.calls.length).toBe(1);
   expect(action.mock.calls[0]?.[0]).toMatchObject({ input: { action: "rerun-failed-checks", headSha: detail.headSha } });
+});
+it("re-runs all checks on the head shown after confirmation", async () => {
+  const caps = { ...permissions, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "rerun-all-checks"] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "rerun-all-checks"] } };
+  const { action } = show({ caps });
+  await page.getByRole("button", { name: "Re-run all checks" }).click();
+  expect(action.mock.calls.length).toBe(0);
+  await page.getByRole("button", { name: "Confirm re-run all?" }).click();
+  await expect.poll(() => action.mock.calls.length).toBe(1);
+  expect(action.mock.calls[0]?.[0]).toMatchObject({ input: { action: "rerun-all-checks", headSha: PR_DETAIL.headSha } });
 });
 it("offers no re-run when every check passed", async () => {
   const caps = { ...permissions, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "rerun-failed-checks"] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "rerun-failed-checks"] } };

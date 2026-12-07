@@ -21,6 +21,9 @@ export function SettingsPageShell({
       data-settings-page={dataPage}
       data-settings-shell-width={String(maxWidth)}
       style={{
+        // Top-aligned so a page taller than the window keeps its 48 px bottom padding under the last card (#4245: a
+        // stretched column clipped its overflow at the window's edge, the bot delete confirmation sat on it).
+        alignItems: "flex-start",
         backgroundColor: "var(--goat2-canvas, #FFFFFF)",
         display: "flex",
         flex: "1 1 0%",
@@ -37,6 +40,7 @@ export function SettingsPageShell({
           flexDirection: "column",
           gap: 18,
           maxWidth,
+          minHeight: "100%",
           padding: "28px 28px 48px",
           width: "100%",
         }}

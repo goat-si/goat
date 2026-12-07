@@ -1,0 +1,11 @@
+{
+  "residency.firstCloseDismiss": "Скрыть",
+  "residency.firstCloseNotice": "GOAT продолжает работать в строке меню · Изменить в настройках",
+  "residency.firstCloseSettingsAction": "Настройки",
+  "residency.quitBody": "Оставьте GOAT работать в фоне, чтобы активные запуски завершились, или выйдите сейчас.",
+  "residency.quitConfirm": "Выйти",
+  "residency.quitKeepBackground": "Оставить работать в фоне",
+  "residency.quitTitleMany": "Будут остановлены запуски: {count}",
+  "residency.quitTitleOne": "Будет остановлен 1 запуск",
+  "residency.quitTitleUnknown": "Активные запуски могут быть остановлены"
+}

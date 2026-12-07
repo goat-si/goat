@@ -40,7 +40,7 @@ export function isSummary(value: unknown): value is PullRequestSummary {
   if (!isObject(value) || !hasOnlyKeys(value, [
     "host", "repository", "number", "url", "state", "title", "headBranch", "baseBranch", "isDraft",
     "updatedAt", "syncedAt", "author", "additions", "deletions", "changedFiles", "reviewDecision",
-    "checksState", "mergeability", "rebaseRequired",
+    "checksState", "mergeability", "rebaseRequired", "labels",
   ])) return false;
   return nonempty(value.host) && nonempty(value.repository) && positiveU32(value.number) &&
     string(value.url) && string(value.state) && string(value.title) && string(value.headBranch) &&
@@ -49,7 +49,10 @@ export function isSummary(value: unknown): value is PullRequestSummary {
     optional(value, "additions", u32) && optional(value, "deletions", u32) &&
     optional(value, "changedFiles", u32) && optional(value, "reviewDecision", string) &&
     optional(value, "checksState", string) && optional(value, "mergeability", string) &&
-    optional(value, "rebaseRequired", boolean);
+    optional(value, "rebaseRequired", boolean) && optional(value, "labels", (labels) =>
+      Array.isArray(labels) && labels.length <= 20 && labels.every((label) => isObject(label) &&
+        hasOnlyKeys(label, ["name", "color"]) && metadata(label.name) &&
+        (label.color === null || (typeof label.color === "string" && /^[a-f\d]{6}$/i.test(label.color)))));
 }
 
 export function isDetail(value: unknown): value is PullRequestDetail {
@@ -64,9 +67,11 @@ export function isDetail(value: unknown): value is PullRequestDetail {
     boolean(merge.merge) && boolean(merge.squash) && boolean(merge.rebase) && optional(merge, "fast-forward", boolean);
   const removal = (item: unknown): boolean => isObject(item) && hasOnlyKeys(item, ["id", "removedAt", "reason"]) &&
     trimmed(item.id) && rfc3339(item.removedAt) && nullableString(item.reason);
-  return isObject(value) && hasOnlyKeys(value, ["summary", "body", "headSha", "reviewers", "checks", "mergeCapabilities", "mergeQueueRemoval"]) &&
-    isSummary(value.summary) && optional(value, "body", string) && optional(value, "headSha", trimmed) &&
+  return isObject(value) && hasOnlyKeys(value, ["summary", "body", "headSha", "reviewers", "checks", "mergeCapabilities", "mergeQueueRemoval", "closingIssues", "maintainerCanModify", "canEditMaintainerEdits", "mergeStateStatus", "behindBy"]) &&
+    optional(value, "maintainerCanModify", boolean) && optional(value, "canEditMaintainerEdits", boolean) &&
+    isSummary(value.summary) && optional(value, "closingIssues", (v) => isObject(v) && hasOnlyKeys(v, ["totalCount", "issues"]) && u32(v.totalCount) && Array.isArray(v.issues) && v.issues.length <= 10 && v.totalCount >= v.issues.length && v.issues.every((i) => isObject(i) && hasOnlyKeys(i, ["number", "title", "state", "url", "repository"]) && positiveU32(i.number) && string(i.title) && (i.state === "open" || i.state === "closed") && trimmed(i.url) && trimmed(i.repository))) && optional(value, "body", string) && optional(value, "headSha", trimmed) &&
     optional(value, "mergeQueueRemoval", removal) &&
+    optional(value, "mergeStateStatus", string) && optional(value, "behindBy", u32) &&
     optional(value, "reviewers", (items) => Array.isArray(items) && items.every(isActor)) &&
     optional(value, "checks", (items) => Array.isArray(items) && items.every(isCheck)) &&
     optional(value, "mergeCapabilities", isMerge);
@@ -190,17 +195,26 @@ export function parsePullRequestRequest(value: unknown): { key: PullRequestKey; 
   return { key, context: { credential } };
 }
 
+// owner/name, or an Azure DevOps path up to _git/<name> (v1 Azure repository keys, docs/design/forge-azure-devops.md).
+function listRepository(repository: string): boolean {
+  const parts = repository.split("/");
+  if (parts.some((part) => !part || part === "." || part === "..")) return false;
+  return parts.length === 2 || (parts.length >= 3 && parts.length <= 6 && parts.at(-2)?.toLowerCase() === "_git");
+}
+
 export function parsePullRequestListRequest(value: unknown): { key: PullRequestListKey; context: ForgeRequestContext } {
-  if (!isObject(value) || !hasOnlyKeys(value, ["cwd", "host", "repository", "scopeId", "query", "state", "involvement", "limit", "cursor", "credential", "pauses"]) ||
-      !nonempty(value.cwd) || !metadata(value.host) || !metadata(value.repository) || value.repository.split("/").length !== 2 ||
-      value.repository.split("/").some((part) => !part || part === "." || part === "..") || !metadata(value.scopeId) ||
+  if (!isObject(value) || !hasOnlyKeys(value, ["cwd", "host", "repository", "scopeId", "query", "author", "draft", "state", "involvement", "limit", "cursor", "credential", "pauses"]) ||
+      !nonempty(value.cwd) || !metadata(value.host) || !metadata(value.repository) || !listRepository(value.repository) || !metadata(value.scopeId) ||
       !optional(value, "query", (q) => typeof q === "string" && q === q.trim() && q.length <= 200) ||
+      !optional(value, "author", (a) => typeof a === "string" && /^(?=.{1,39}$)[a-z\d]+(?:-[a-z\d]+)*$/i.test(a)) ||
+      !optional(value, "draft", boolean) ||
       !["all", "open", "closed", "merged"].includes(value.state as string) ||
       !["all", "reviewing", "authored"].includes(value.involvement as string) ||
       !positiveU32(value.limit) || value.limit > 50 || (Object.hasOwn(value, "pauses") && !Object.hasOwn(value, "credential"))) throw new ForgeError("bad_request");
   if (Object.hasOwn(value, "pauses")) parsePauses(value.pauses);
-  const { cwd, host, repository, scopeId, query, state, involvement, limit, cursor } = value;
+  const { cwd, host, repository, scopeId, query, author, draft, state, involvement, limit, cursor } = value;
   const key = { cwd, host, repository, scopeId, ...(query === undefined ? {} : { query }), state, involvement, limit,
+    ...(author === undefined ? {} : { author }), ...(draft === undefined ? {} : { draft }),
     ...(cursor === undefined ? {} : { cursor }) } as PullRequestListKey;
   if (Object.hasOwn(value, "cursor") && (!isObject(cursor) || !hasOnlyKeys(cursor, ["updatedBefore", "delivered", "seenAt", "resumeAfter", "scopeHash"]) ||
       !rfc3339(cursor.updatedBefore) || !u32(cursor.delivered) || !optional(cursor, "seenAt", (v) => Array.isArray(v) && v.length <= 128 && v.every(positiveU32)) ||

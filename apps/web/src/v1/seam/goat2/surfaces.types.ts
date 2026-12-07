@@ -7,7 +7,7 @@ import type { ComponentType, HTMLAttributes, KeyboardEvent as ReactKeyboardEvent
 import type { El } from "../../../paper/parts";
 export type ComposerUploadItem = { id: string; type: "image" | "file"; name: string; mimeType: string; sizeBytes: number; previewUrl?: string; status: "uploading" | "ready" | "failed"; progress?: number; reason?: string; retryable?: boolean; snapShotContext?: import("../../../env.d.ts").DesktopSnapShotContext };
 export type ComposerUploads = { available: boolean; add: (files: File[]) => void; addSnapShot?: (result: Extract<import("../../../env.d.ts").DesktopSnapShotCaptureResult, { readonly ok: true }>) => void; remove: (id: string) => void; retry: (id: string) => void; clearSent: (sentAttachmentIds?: ReadonlyArray<string>) => void; items: ComposerUploadItem[]; attachments: import("@goat2/contracts-rs").ChatAttachmentInput[]; pending: boolean; hasFailed: boolean };
-export declare function useComposerAttachmentUploads(input: { threadId: string | null; machine?: import("@goat2/contracts-rs").MachineRef | null | undefined }): ComposerUploads;
+export declare function useComposerAttachmentUploads(input: { threadId: string | null; machine?: import("@goat2/contracts-rs").MachineRef | null | undefined; draftKey?: string | null | undefined }): ComposerUploads;
 export declare function projectTitleNeedsUpdate(title: string, custom: boolean, next: string, edited: boolean): boolean;
 export declare function projectSettingsToast(type: "error" | "warning", title: string, description?: string): void;
 export declare function shortcutActionToast(type: "success" | "error", title: string, description?: string): void;
@@ -188,8 +188,8 @@ export declare function resolveHostThreadSearcher(client: unknown): HostThreadSe
 export declare const V1CommandPalette: ComponentType<{
   readonly cloneProject?: import("./palette/palettePort").PaletteHostPort["cloneProject"];
   readonly cancelProjectClone?: import("./palette/palettePort").PaletteHostPort["cancelProjectClone"];
-  readonly browse: (partialPath: string, cwd?: string) => Promise<import("@goat2/contracts-rs").DirectoryBrowse | { readonly error: { readonly code?: string; readonly reason?: string; readonly message: string } }>;
-  readonly openProjectFolder: (workspaceRoot: string, options?: { readonly createIfMissing: boolean; readonly title: string }) => Promise<{ readonly project: import("@goat2/contracts-rs").Project; readonly created: boolean } | { readonly error: string }>;
+  readonly browse: (partialPath: string, cwd?: string, machine?: import("@goat2/contracts-rs").MachineRef) => Promise<import("@goat2/contracts-rs").DirectoryBrowse | { readonly error: { readonly code?: string; readonly reason?: string; readonly message: string } }>;
+  readonly openProjectFolder: (workspaceRoot: string, options?: { readonly createIfMissing: boolean; readonly title: string }, machine?: import("@goat2/contracts-rs").MachineRef) => Promise<{ readonly project: import("@goat2/contracts-rs").Project; readonly created: boolean } | { readonly error: string }>;
   readonly cards: () => Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
   readonly openThread: (threadId: string) => void;
   readonly openNewThread: () => void;
@@ -231,7 +231,7 @@ export declare function firstHealthyProviderSelection(
 export declare function resetNewThreadWorkspace(): void;
 export declare function targetNewThreadMachine(machine: import("@goat2/contracts-rs").MachineRef | null): void;
 /** The chosen remote machine's catalog (S1b picker; tests stand in for the peer options RPC). */
-export declare function setRemoteNewThreadOptions(machine: import("@goat2/contracts-rs").MachineRef, projects: import("@goat2/contracts-rs").Project[], providers: import("@goat2/contracts-rs").ServerProviderEntry[], worktreeProjectIds: string[]): void;
+export declare function setRemoteNewThreadOptions(machine: import("@goat2/contracts-rs").MachineRef, projects: import("@goat2/contracts-rs").Project[], providers: import("@goat2/contracts-rs").ServerProviderEntry[], worktreeProjectIds: string[], addProject?: boolean): void;
 /** Thread mode publishes the host's projects for v1's project lists (the hero's picker). */
 export declare function usePublishHostProjects(projects: ReadonlyArray<import("@goat2/contracts-rs").Project>, unavailable?: string | null): void;
 /** The new thread's start: the chosen project's folder (undefined without a project), its title and its default model. */
@@ -791,6 +791,7 @@ export declare const V1ThreadTimeline: ComponentType<{
   replyCaptions?: ReadonlyMap<string, import("react").ReactNode> | undefined;
   /** Bot threads: what the lines a thread_reset dropped showed about delivered results (host/botNotifyDedup.ts). */
   botResultSeed?: import("../../../host/botNotifyDedup.ts").BotResultWatermarkSeed | undefined;
+  firstSeen?: import("../../../host/firstSeen.ts").FirstSeen | undefined;
   /** A live-html visual's follow-up button (goat-viz `followUp`): the surface sends its prompt as the next message. */
   onVisualFollowUp?: ((request: { readonly prompt: string; readonly title?: string | undefined }) => void) | undefined;
   /** Older log pages (v1 TimelineHistoryControl). */
@@ -826,6 +827,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   /** P5-W: Retry on a failed workspace preparation (sends retry_thread). */
   onRetryWorkspacePreparation?: ((runId: string) => void) | undefined;
   onSkipSetup?: ((runId: string) => Promise<void>) | null | undefined;
+  /** Approve & Run on a setup script or Git hook refusal (sends approve_worktree_script; local threads only). */
+  onApproveSetup?: ((runId: string, digest: string) => Promise<void>) | null | undefined;
   onCancelSetup?: ((runId: string) => Promise<void>) | null | undefined;
   setupWorkspace?: { readonly worktreePath: string | null; readonly branch: string | null } | undefined;
   /** Runs a fenced shell code block in the thread's drawer terminal. */
@@ -1578,6 +1581,8 @@ export interface AboutUpdateStatusProps {
   readonly omittedReleaseCount?: number;
   /** After a failed install or download: the version's release page, to install it by hand (GOAT 1 #3993). */
   readonly manualDownload?: { readonly version: string; readonly url: string };
+  /** Why the last update did not install (the Windows installer's message and folder, #4262). */
+  readonly failureNotice?: string;
 }
 /** One release's notes as the desktop updater normalizes them (v1 DesktopUpdateReleaseNote, ipc.ts). */
 export interface AboutUpdateReleaseNote {

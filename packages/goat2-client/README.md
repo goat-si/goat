@@ -1,0 +1,28 @@
+# @goat2/client
+
+Platform-neutral GOAT 2 client core shared by the Web/Desktop UI (`apps/web`) and the phone
+(`packages/v1/client-runtime`, used by `apps/mobile`). It depends only on `@goat2/contracts-rs`: no DOM,
+Electron, React or React Native. Each client plugs its own socket into the ports in `src/ports.ts`.
+
+What lives here today (pilot, devlog `docs/design/devlog/2026-12-07-goat2-client-pilot.md`):
+
+- `MachineInterestCoordinator` (`src/machineInterest.ts`): per-machine Pen 2 interest holds folded to one
+  `set_machine_interest` / `open_machine` stream per connection.
+- `isFailedStartHold` (`src/failedStart.ts`): a card whose engine could not start reads as a failed run.
+
+Slice 2 (devlog `docs/design/devlog/2026-12-07-goat2-client-s2.md`):
+
+- Child subagent helpers (`src/childSubagents.ts`): the child wake header, title, status/outcome mapping, provider slug
+  rule and delegated-task text, used by the web timeline and the phone's thread projection.
+- Queue fold (`src/queueFold.ts`) and id-level queue tracker (`src/queueTracker.ts`): the phone's queue rules, generic
+  over its draft and time type. The web's `deriveThread` keeps its own rules for now (they differ; see the devlog).
+- Stored JSON over `StoragePort` (`src/storage.ts`): the web outbox persists through it.
+
+Slice 3 (devlog `docs/design/devlog/2026-12-07-goat2-client-s3.md`):
+
+- `utf8ByteLength` (`src/utf8.ts`): UTF-8 length without TextEncoder, with an early stop for frame caps; the phone
+  wire, the phone's hot shell store and the web Memory settings use it.
+- `PLAN_MODE_ENABLED` (`src/planMode.ts`): the one Plan mode switch the web and the phone both read.
+- Host capability stores (`src/capability.ts`): `createOwnedFlags`, a per-environment value owned by the connection
+  that set it (the phone's git pull, git text generation and remote panel flags), and `createClientWatch`, one shared
+  upstream watch per client and key (the web's host_status capability hooks).

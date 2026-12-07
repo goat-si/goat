@@ -9,8 +9,10 @@ import {
   formatMemoryBytes,
   groupEpisodicByMonth,
   groupMemoryFiles,
+  memoryFileRowLabel,
   type MemoryOverviewScopeFilter,
 } from "./memoryViewModel.ts";
+import { buildMemoryPageSlug } from "./memoryPageSlug.ts";
 import "./memoryStyles.css";
 
 export interface MemoryFileTreeProps {
@@ -59,20 +61,20 @@ function buildNewPagePath(prefix: string, rawName: string): {
   if (trimmed.length === 0) return null;
   const cleanTitle = trimmed.replace(/\.md$/i, "").replace(/[-_/]+/g, " ").trim() || trimmed;
   if (prefix === "bots/") {
-    const normalized = trimmed.endsWith(".md")
-      ? trimmed
-      : trimmed.includes("/")
-        ? `${trimmed}.md`
-        : `${trimmed}/MEMORY.md`;
+    const segments = trimmed
+      .replace(/\.md$/i, "")
+      .split("/")
+      .filter((segment) => segment.trim().length > 0);
+    if (segments.length === 0) return null;
+    const slugs = segments.map((segment) => buildMemoryPageSlug(segment));
+    if (slugs.some((segment) => segment === null)) return null;
+    const joined = slugs.join("/");
+    const normalized =
+      /\.md$/i.test(trimmed) || segments.length > 1 ? `${joined}.md` : `${joined}/MEMORY.md`;
     return { fullPath: `${prefix}${normalized}`, title: cleanTitle };
   }
-  const slug = trimmed
-    .replace(/\.md$/i, "")
-    .replace(/\s+/g, "-")
-    .replace(/[^a-zA-Z0-9._\-\u3131-\uD79D]/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "");
-  if (slug.length === 0) return null;
+  const slug = buildMemoryPageSlug(trimmed);
+  if (slug === null) return null;
   return { fullPath: `${prefix}${slug}.md`, title: cleanTitle };
 }
 
@@ -124,6 +126,7 @@ export function MemoryFileTree({
   const renderFileRow = (file: MemoryFileEntry, prefix: string | null) => {
     const isSelected = selectedPath === file.path;
     const isTaxonomy = file.path === "TAXONOMY.md";
+    const label = memoryFileRowLabel(file, displayFileName(file.path, prefix));
     return (
       <button
         key={file.path}
@@ -131,6 +134,7 @@ export function MemoryFileTree({
         className="memory-tree-btn"
         aria-current={isSelected ? "true" : undefined}
         data-memory-file-item={file.path}
+        title={label.tooltip}
         onClick={() => onSelectFile(file.path)}
         style={{
           all: "unset",
@@ -148,23 +152,35 @@ export function MemoryFileTree({
         <span
           style={{
             display: "inline-flex",
-            alignItems: "center",
-            gap: 6,
+            flexDirection: "column",
+            alignItems: "flex-start",
+            gap: 1,
             minWidth: 0,
             overflow: "hidden",
           }}
         >
           <span
             style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              minWidth: 0,
+              maxWidth: "100%",
+              overflow: "hidden",
+            }}
+          >
+          <span
+            data-memory-file-label={label.titled ? "title" : "path"}
+            style={{
               ...text(12, isSelected ? INK : MUTED, isSelected ? 600 : undefined),
-              fontFamily: "var(--font-mono, ui-monospace, monospace)",
+              ...(label.titled ? {} : { fontFamily: "var(--font-mono, ui-monospace, monospace)" }),
               overflow: "hidden",
               textOverflow: "ellipsis",
               whiteSpace: "nowrap",
               minWidth: 0,
             }}
           >
-            {displayFileName(file.path, prefix)}
+            {label.primary}
           </span>
           {isTaxonomy ? (
             <span
@@ -180,6 +196,22 @@ export function MemoryFileTree({
               }}
             >
               ({webT("settings.memory.tree.filingTag")})
+            </span>
+          ) : null}
+          </span>
+          {label.secondary !== null ? (
+            <span
+              data-memory-file-secondary=""
+              style={{
+                ...text(11, FAINT),
+                fontFamily: "var(--font-mono, ui-monospace, monospace)",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+                maxWidth: "100%",
+              }}
+            >
+              {label.secondary}
             </span>
           ) : null}
         </span>

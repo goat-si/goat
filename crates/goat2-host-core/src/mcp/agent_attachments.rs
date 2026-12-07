@@ -195,6 +195,32 @@ pub(crate) async fn admit_for_caller(
     })
 }
 
+/// One path admitted inside `thread`'s boundary with an explicit size cap (artifacts, lane AT PR 4):
+/// the same roots and walk as [admit_for_caller].
+pub(crate) async fn admit_in_thread(
+    host: &Host,
+    thread: &ThreadId,
+    raw: &str,
+    max_bytes: u64,
+) -> Result<AdmittedFile, SurfaceResult> {
+    let candidates = thread_root_candidates(host, thread).await;
+    let owned = host.clone();
+    let raw = raw.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let roots = hold_roots(&owned, &candidates);
+        admit(&raw, &roots, Some(max_bytes)).map_err(|e| admit_refusal(&raw, e))
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(refusal(
+            ErrorCode::Internal,
+            "internal",
+            "the file could not be checked",
+            true,
+        ))
+    })
+}
+
 fn in_flight() -> &'static Mutex<HashSet<String>> {
     static KEYS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     KEYS.get_or_init(Default::default)
@@ -395,6 +421,8 @@ async fn upload_one(
 pub(crate) enum Delivery {
     Input,
     InputWithCeiling(goat2_contracts::RuntimeMode),
+    /// A report waking its origin (`Msg::Wake`, lane AT PR 3).
+    Wake,
 }
 
 /// Why an input with attachments was not delivered.
@@ -427,6 +455,7 @@ pub(crate) async fn deliver(
                 Delivery::InputWithCeiling(ceiling) => {
                     ask(host, thread, |tx| Msg::InputWithCeiling(input, ceiling, tx)).await
                 }
+                Delivery::Wake => ask(host, thread, |tx| Msg::Wake(input, tx)).await,
             }
         }
     };
@@ -448,16 +477,4 @@ pub(crate) async fn deliver(
                 .into(),
             ),
         })
-}
-
-/// A remote target that cannot take this machine's attachments (no peer capability yet).
-pub(crate) fn remote_refusal(peer_host: &str) -> SurfaceResult {
-    refusal(
-        ErrorCode::FailedPrecondition,
-        "remote_outdated",
-        format!(
-            "{peer_host} cannot take attachments from this machine yet; nothing was sent. Send without attachments, or update GOAT 2 on both machines"
-        ),
-        false,
-    )
 }

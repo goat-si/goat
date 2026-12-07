@@ -1,0 +1,165 @@
+use super::*;
+
+/// Read directly (the item union hides the cause), every failure is the one fixed message.
+#[test]
+fn every_read_failure_is_the_fixed_message() {
+    let over = format!(r#"{{"futureKey":"{}"}}"#, "SENTINEL".repeat(1100));
+    for text in [
+        "null",
+        "[]",
+        r#""SENTINEL""#,
+        r#"{"isError":"SENTINEL"}"#,
+        r#"{"threads":[{"threadId":7}]}"#,
+        r#"{"futureKey":1,"futureKey":2}"#,
+        over.as_str(),
+    ] {
+        let err = read_output_meta(&mut serde_json::Deserializer::from_str(text))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, INVALID, "{text}");
+    }
+}
+
+/// The key lists match the structs: each struct with every field set serializes exactly the
+/// listed keys (lane C P3 on slice 15), so a new field cannot be left out of the check.
+#[test]
+fn key_lists_match_the_structs() {
+    fn names<T: Serialize>(value: &T) -> Vec<String> {
+        let mut out: Vec<String> = serde_json::to_value(value)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        out.sort();
+        out
+    }
+    fn sorted(list: &[&str]) -> Vec<String> {
+        let mut out: Vec<String> = list.iter().map(|s| s.to_string()).collect();
+        out.sort();
+        out
+    }
+    let map = || Some(serde_json::Map::new());
+    let csp = McpAppCsp {
+        connect_domains: Some(vec![]),
+        resource_domains: Some(vec![]),
+        frame_domains: Some(vec![]),
+        base_uri_domains: Some(vec![]),
+        extra: BTreeMap::new(),
+    };
+    let permissions = McpAppPermissions {
+        camera: map(),
+        microphone: map(),
+        geolocation: map(),
+        clipboard_write: map(),
+        extra: BTreeMap::new(),
+    };
+    let app = McpAppReference {
+        attachment_id: "a".into(),
+        server: "s".into(),
+        tool: "t".into(),
+        resource_uri: "u".into(),
+        csp: Some(csp.clone()),
+        permissions: Some(permissions.clone()),
+        prefers_border: Some(true),
+        extra: BTreeMap::new(),
+    };
+    let html = HtmlRenderReference {
+        attachment_id: "a".into(),
+        title: "t".into(),
+        height: Some(1.into()),
+        mode: WidgetDisplayMode::Wide,
+        extra: BTreeMap::new(),
+    };
+    let thread = CompactThreadRef {
+        thread_id: "t".into(),
+        extra: BTreeMap::new(),
+    };
+    let entry = CompactThreadEntry {
+        thread_id: Some("t".into()),
+        status: Some(CompactToolStatus::RolledBack),
+        host: Some("cc-02".into()),
+        peer_node_id: Some("p".into()),
+        extra: BTreeMap::new(),
+    };
+    let settle = ToolOutputSettle {
+        outcome: "o".into(),
+        reason: "r".into(),
+        extra: BTreeMap::new(),
+    };
+    let inner_call = CodeRunInnerCall {
+        path: "project.list".into(),
+        args_summary: Some("{}".into()),
+        status: "completed".into(),
+        duration_ms: Some(12.into()),
+        summary: Some("ok".into()),
+        error_code: Some("none".into()),
+        parallel: Some(false),
+        extra: BTreeMap::new(),
+    };
+    let screen_target = ScreenTargetLabel {
+        kind: "app".into(),
+        label: "Calculator".into(),
+        bundle_id: Some("com.apple.calculator".into()),
+        tab_id: Some("tab-1".into()),
+        extra: BTreeMap::new(),
+    };
+    let screen_run = ScreenRunMeta {
+        cell_id: Some("cell_1".into()),
+        title: Some("Calculator: 1 + 1".into()),
+        status: Some("completed".into()),
+        action: Some("input".into()),
+        action_count: Some(2.into()),
+        duration_ms: Some(100.into()),
+        steps: Some(vec!["bindApp".into(), "click".into()]),
+        targets: Some(vec![screen_target.clone()]),
+        error_code: Some("none".into()),
+        calls: Some(vec![]),
+        extra: BTreeMap::new(),
+    };
+    let top = CompactToolOutput {
+        is_error: Some(true),
+        thread_id: Some("t".into()),
+        message_id: Some("m".into()),
+        task_id: Some("k".into()),
+        scheduled_task_id: Some("s".into()),
+        host: Some("cc-02".into()),
+        peer_node_id: Some("p".into()),
+        status: Some(CompactToolStatus::RolledBack),
+        html_render: Some(html.clone()),
+        mcp_app: Some(app.clone()),
+        thread: Some(thread.clone()),
+        threads: Some(vec![entry.clone()]),
+        linked_count: Some(1.into()),
+        unlinked_count: Some(1.into()),
+        settle: Some(settle.clone()),
+        inner_calls: Some(vec![inner_call.clone()]),
+        inner_calls_total: Some(1.into()),
+        screen_run: Some(screen_run.clone()),
+        extra: BTreeMap::new(),
+    };
+    assert_eq!(names(&top), sorted(keys::TOP));
+    assert_eq!(names(&html), sorted(keys::HTML));
+    assert_eq!(names(&app), sorted(keys::APP));
+    assert_eq!(names(&csp), sorted(keys::CSP));
+    assert_eq!(names(&permissions), sorted(keys::PERMISSIONS));
+    assert_eq!(names(&thread), sorted(keys::THREAD));
+    assert_eq!(names(&entry), sorted(keys::ENTRY));
+    assert_eq!(names(&settle), sorted(keys::SETTLE));
+    assert_eq!(names(&inner_call), sorted(keys::INNER_CALL));
+    assert_eq!(names(&screen_target), sorted(keys::SCREEN_TARGET));
+    assert_eq!(names(&screen_run), sorted(keys::SCREEN_RUN));
+    assert!(compact_tool_output_is_writable(&top));
+
+    // A status built as Unknown with a known wire name is refused (it would read back known).
+    let mut odd = top.clone();
+    odd.status = Some(CompactToolStatus::Unknown("rolled_back".into()));
+    assert!(!compact_tool_output_is_writable(&odd));
+    let mut odd = top;
+    odd.threads = Some(vec![CompactThreadEntry {
+        status: Some(CompactToolStatus::Unknown("rolled_back".into())),
+        ..entry
+    }]);
+    assert!(!compact_tool_output_is_writable(&odd));
+}

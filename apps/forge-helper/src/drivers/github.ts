@@ -16,7 +16,7 @@ import * as GitHubQuota from "../../v1/packages/source-control-github/src/server
 import type { GitHubQuotaState } from "../../v1/packages/source-control-github/src/server/GitHubQuota.ts";
 import { PinnedGitHubCredential, gitHubApiUrls } from "../../v1/packages/source-control-github/src/server/GitHubRequestPolicy.ts";
 import { normalizeDestination } from "../host/index.ts";
-import { ForgeError, type CredentialSnapshot, type Pause, type PullRequestActivity, type PullRequestKey } from "../protocol.ts";
+import { ForgeError, type CredentialSnapshot, type Pause, type PullRequestActivity, type PullRequestDetail, type PullRequestKey } from "../protocol.ts";
 import { toDetail, toSummary } from "./mapping.ts";
 import { safeHttpUrl } from "../safeHttpUrl.ts";
 import { excludeSeenAtBoundary, listCursorAt } from "../list-cursor.ts";
@@ -25,10 +25,57 @@ import { failClosedPermissions, pullRequestHoldReason, WritePreconditionError } 
 import type { ProviderAdapter } from "./types.ts";
 import { prReaders } from "./pr-reads.ts";
 import { actionJobId, fetchLogLocation, readCheckLog } from "./github-check-log.ts";
+import { readWorkflowJobs, readWorkflowRuns } from "./github-workflow-runs.ts";
+import { cancelWorkflowRun } from "./github-cancel-run.ts";
 import { failedCheckRunIds, rerunFailedChecks } from "./github-rerun.ts";
+import { makeSearchClient, SearchCoverageCache, searchFailure, searchPullRequestsAcross } from "./github-search.ts";
+import { allCheckRunIds, rerunAllChecks } from "./github-rerun-all.ts";
+import { makeCommentWriteClient } from "./github-comment-graphql.ts";
+import { commentDeleteScope, deleteGitHubComment } from "./github-comment-writes.ts";
+import { dismissGitHubReview, reviewDismissScope } from "./github-review-writes.ts";
+import { isSubjectOfPullRequest } from "../../v1/packages/source-control-github/src/server/gitHubReviewThreadScope.ts";
 import type { ProviderRuntime } from "./runtime.ts";
 import type { ProviderChangeRequestActivity } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
 import type { PullRequestThreadCommentsResult } from "../../../web/src/v1/packages/contracts/src/pullRequest.ts";
+import { GraphQLClient, GraphQLGroup } from "effect/graphql";
+import * as GitHubGraphQlClient from "../../v1/packages/source-control-github/src/server/gitHubGraphQlClient.ts";
+import { PullRequestFilesViewed } from "../../v1/packages/source-control-github/src/server/pullRequestReads.graphql.ts";
+import { toFileViewedState } from "../../v1/packages/source-control-github/src/server/gitHubFileViewedState.ts";
+import { FILES_VIEWED_MAX_PAGES } from "../../v1/packages/source-control-github/src/server/gitHubPullRequestLimits.ts";
+
+const CLOSING_ISSUES_TIMEOUT_MS = 5_000;
+/** The host gives a detail read 30 s (crates/goat2-host-forge/src/forge/helper.rs); core plus optional reads stay within 20 s. */
+const DETAIL_READ_BUDGET_MS = 20_000;
+
+/** Time left for the optional closing-issues read after the core detail read took elapsedMs; 0 skips it. */
+export function closingIssuesBudgetMs(elapsedMs: number): number {
+  const left = DETAIL_READ_BUDGET_MS - Math.max(0, elapsedMs);
+  return left < 250 ? 0 : Math.min(CLOSING_ISSUES_TIMEOUT_MS, left);
+}
+
+function isIssueUrl(value: string): boolean {
+  try { const url = new URL(value); return (url.protocol === "https:" || url.protocol === "http:") && url.username === "" && url.password === ""; }
+  catch { return false; }
+}
+const MAX_ISSUE_TITLE_CHARS = 256;
+type ClosingIssues = NonNullable<PullRequestDetail["closingIssues"]>;
+
+/** Reject malformed optional data before it reaches the closed detail protocol. */
+export function boundedClosingIssues(value: ClosingIssues | undefined): ClosingIssues | undefined {
+  if (!value || !Number.isInteger(value.totalCount) || value.totalCount < 0 || value.totalCount > 0xffff_ffff ||
+      value.issues.length > 10 || value.totalCount < value.issues.length) return undefined;
+  const issues: ClosingIssues["issues"][number][] = [];
+  for (const issue of value.issues) {
+    const parts = issue.repository.split("/");
+    if (!Number.isInteger(issue.number) || issue.number < 1 || issue.number > 0xffff_ffff ||
+        (issue.state !== "open" && issue.state !== "closed") ||
+        !issue.url || issue.url !== issue.url.trim() || issue.url.length > 4096 || !isIssueUrl(issue.url) ||
+        parts.length !== 2 || parts.some((part) => !part || part.length > 100 || part === "." || part === ".." || !/^[A-Za-z0-9_.-]+$/u.test(part))) return undefined;
+    const title = Array.from(issue.title);
+    issues.push({ ...issue, title: title.length > MAX_ISSUE_TITLE_CHARS ? title.slice(0, MAX_ISSUE_TITLE_CHARS - 1).join("") + "…" : issue.title });
+  }
+  return { totalCount: value.totalCount, issues };
+}
 
 export function parseCheckRunPage(body: string): PullRequestActivity["checkRuns"] {
   let data: unknown;
@@ -144,6 +191,9 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
     quota: GitHubQuota.GitHubQuota,
     raw: GitHubPullRequestApi.GitHubPullRequestApi,
     rest: GitHubRest.GitHubRest,
+    commentClient: makeCommentWriteClient,
+    viewed: GraphQLClient.make(GraphQLGroup.make(PullRequestFilesViewed).middleware(GitHubGraphQlClient.GitHubGraphQlAuth)).pipe(Effect.provide(GitHubGraphQlClient.layer)),
+    search: makeSearchClient,
   }), services));
   const pr = instance.pullRequests;
   if (!pr || !pr.getChangeRequestSummary) throw new ForgeError("unavailable");
@@ -166,6 +216,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
   }
 
   const reads = prReaders(pr, read);
+  const searchCoverage = new SearchCoverageCache();
 
   async function quotaState(snapshot: CredentialSnapshot, signal: AbortSignal) {
     const host = normalizeDestination(snapshot.origin);
@@ -194,8 +245,8 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
         // v1's gitHubViewerPermissions grants ready/draft exactly when viewerAccess.canUpdate.
         // Re-running failed jobs needs write access, the same grant as approving workflow runs.
         const actions = viewerPermissions.actions.includes("approve-workflows")
-          ? [...viewerPermissions.actions, "rerun-failed-checks" as const] : viewerPermissions.actions;
-        return { capabilities: { ...pr.capabilities, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const] },
+          ? [...viewerPermissions.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const] : viewerPermissions.actions;
+        return { capabilities: { ...pr.capabilities, deleteComment: true, workflowRuns: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const] },
           viewerPermissions: { ...failClosedPermissions({ ...viewerPermissions,
           editChangeRequest: viewerPermissions.actions.includes("ready"),
           maintainerEdits: detail.viewerPermissions.maintainerEdits === true }), actions }, ...capabilityMetadata(detail, identity) };
@@ -231,7 +282,45 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       };
       switch (method) {
         case "pr.run_action": {
+          if ((args as { action?: unknown }).action === "rerun-all-checks") {
+            const { headSha } = args as { headSha?: unknown };
+            const detail = await read(pr.getChangeRequest(key), key, credential, signal);
+            verifyUrl(key, detail.url);
+            if (typeof headSha !== "string" || detail.headSha !== headSha || !detail.headBranch || !detail.headRepositoryNameWithOwner) throw new WritePreconditionError();
+            const candidates = allCheckRunIds(detail.checks, key.host, key.repository);
+            if (!candidates.ids.length) throw new WritePreconditionError();
+            const outcome = await invoke(rerunAllChecks(instance.rest.rest, { host: key.host, repository: key.repository, headSha, runIds: candidates.ids, target: { number: key.number, headBranch: detail.headBranch, headRepository: detail.headRepositoryNameWithOwner } }));
+            if (outcome.rerun === 0 && outcome.failed === 0) throw new WritePreconditionError();
+            if (outcome.rerun > 0 && (outcome.failed > 0 || outcome.skipped > 0 || candidates.truncated)) throw new ForgeError("result_unknown");
+            if (outcome.failed > 0) throw new ForgeError(outcome.refused ? "forbidden" : "transport");
+            return {};
+          }
+          if ((args as { action?: unknown }).action === "cancel-workflow-run") {
+            const { headSha, runId } = args as { headSha?: unknown; runId?: unknown };
+            const detail = await read(pr.getChangeRequest(key), key, credential, signal);
+            verifyUrl(key, detail.url);
+            if (typeof headSha !== "string" || detail.headSha !== headSha || typeof runId !== "number" || !detail.headBranch || !detail.headRepositoryNameWithOwner) throw new WritePreconditionError();
+            const cancelled = await invoke(cancelWorkflowRun(instance.rest.rest, { host: key.host, repository: key.repository, headSha, runId, target: { number: key.number, headBranch: detail.headBranch, headRepository: detail.headRepositoryNameWithOwner } }));
+            if (!cancelled) throw new WritePreconditionError();
+            return {};
+          }
           if ((args as { action?: unknown }).action === "rerun-failed-checks") return rerunChecks(args as { headSha?: unknown });
+          if (input.action === "dismiss-review") {
+            const [owner, name, ...extra] = key.repository.split("/");
+            if (!owner || !name || extra.length || typeof input.reviewId !== "string" || typeof input.message !== "string") throw new WritePreconditionError();
+            const id = input.reviewId, message = input.message;
+            const target = { host: key.host, operation: "dismissReview" };
+            await dismissGitHubReview(id, message, async () => {
+              const subject = await read(instance.commentClient.PullRequestSubject({ owner, name, number: key.number, subjectId: id }).pipe(GitHubGraphQlClient.call(target)), key, credential, signal);
+              if (!isSubjectOfPullRequest(subject)) return false;
+              const scope = await read(instance.commentClient.ReviewDismissScope({ owner, name, number: key.number, id }).pipe(GitHubGraphQlClient.call(target)), key, credential, signal);
+              return reviewDismissScope(scope);
+            }, async () => {
+              const result = await invoke(instance.commentClient.DismissReview({ id, message }).pipe(GitHubGraphQlClient.call(target)));
+              if (result.dismissPullRequestReview === null) throw new ForgeError("result_unknown");
+            });
+            return {};
+          }
           const result = await invoke(pr.runAction(args as Parameters<typeof pr.runAction>[0]));
           if (result === undefined) return {};
           verifyUrl(key, result.url);
@@ -239,11 +328,40 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
         }
         case "pr.update": if (!pr.updateChangeRequest) throw new ForgeError("unavailable"); await invoke(pr.updateChangeRequest(args as Parameters<NonNullable<typeof pr.updateChangeRequest>>[0])); break;
         case "pr.comment": await invoke(pr.comment(args as Parameters<typeof pr.comment>[0])); break;
-        case "pr.update_comment": if (!pr.updateComment) throw new ForgeError("unavailable"); await invoke(pr.updateComment(args as Parameters<NonNullable<typeof pr.updateComment>>[0])); break;
+        case "pr.update_comment": {
+          if (input.kind === "delete-issue-comment" || input.kind === "delete-review-comment") {
+            const [owner, name, ...extra] = key.repository.split("/");
+            if (!owner || !name || extra.length || typeof input.commentId !== "string") throw new WritePreconditionError();
+            const id = input.commentId;
+            const kind = input.kind === "delete-issue-comment" ? "issue-comment" : "review-comment";
+            const target = { host: key.host, operation: "deleteComment" };
+            await deleteGitHubComment({ id, kind }, async () => {
+              const subject = await read(instance.commentClient.PullRequestSubject({ owner, name, number: key.number, subjectId: id }).pipe(GitHubGraphQlClient.call(target)), key, credential, signal);
+              if (!isSubjectOfPullRequest(subject)) return { belongs: false, authored: false };
+              const scope = await read(instance.commentClient.CommentDeleteScope({ owner, name, number: key.number, id }).pipe(GitHubGraphQlClient.call(target)), key, credential, signal);
+              return commentDeleteScope(scope, kind);
+            }, async (commentKind) => {
+              const result = await invoke((commentKind === "issue-comment" ? instance.commentClient.DeleteIssueComment({ id }) : instance.commentClient.DeleteReviewComment({ id })).pipe(GitHubGraphQlClient.call(target)));
+              if (Object.values(result).some((value) => value === null)) throw new ForgeError("result_unknown");
+            });
+          } else {
+            if (!pr.updateComment) throw new ForgeError("unavailable");
+            await invoke(pr.updateComment(args as Parameters<NonNullable<typeof pr.updateComment>>[0]));
+          }
+          break;
+        }
         case "pr.submit_review": await invoke(pr.submitReview(args as Parameters<typeof pr.submitReview>[0])); break;
         case "pr.reply_thread": await invoke(pr.replyToThread(args as Parameters<typeof pr.replyToThread>[0])); break;
         case "pr.set_thread_resolution": await invoke(pr.setThreadResolution(args as Parameters<typeof pr.setThreadResolution>[0])); break;
         case "pr.set_reaction": await invoke(pr.setReaction(args as Parameters<typeof pr.setReaction>[0])); break;
+        case "pr.set_file_viewed": {
+          if (!pr.getFilesViewed || !pr.setFilesViewed || typeof input.path !== "string" || typeof input.viewed !== "boolean") throw new WritePreconditionError();
+          let files;
+          try { files = await read(pr.getFilesViewed(key), key, credential, signal); } catch { throw new WritePreconditionError(); }
+          if (!files.files.some((file) => file.path === input.path)) throw new WritePreconditionError();
+          await invoke(pr.setFilesViewed({ ...key, files: [{ path: input.path, viewed: input.viewed }] }));
+          break;
+        }
         case "pr.reviewer_candidates": return await invoke(pr.listReviewerCandidates(args as Parameters<typeof pr.listReviewerCandidates>[0]));
         case "pr.request_reviewers": await invoke(pr.setReviewerRequest(args as Parameters<typeof pr.setReviewerRequest>[0])); break;
         case "pr.label_candidates": if (!pr.listLabelCandidates) throw new ForgeError("unavailable"); return await invoke(pr.listLabelCandidates(args as Parameters<NonNullable<typeof pr.listLabelCandidates>>[0]));
@@ -251,13 +369,31 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       }
       return {};
     },
+    async getPullRequestWorkflowRuns(key, credential, signal) {
+      const detail = await read(pr.getChangeRequest(key), key, credential, signal);
+      verifyUrl(key, detail.url);
+      if (!detail.headSha || !/^[0-9a-f]{40,64}$/iu.test(detail.headSha)) throw new ForgeError("transport");
+      const input = { repository: key.repository, host: key.host, headSha: detail.headSha,
+        rest: (path: string) => read(instance.rest.rest({ host: key.host, operation: "readWorkflowRuns", method: "GET", path }), key, credential, signal, fixedFailure, true) };
+      return key.runId === undefined ? { ...await readWorkflowRuns(input), jobs: [] } : { runs: [], ...await readWorkflowJobs({ ...input, runId: key.runId }) };
+    },
     async getPullRequestCheckLog(key, credential, signal) {
       if (actionJobId(key.checkUrl, key.host, key.repository) === null) return { log: null, detail: "not a GitHub Actions job" };
       const detail = await read(pr.getChangeRequest(key), key, credential, signal);
       verifyUrl(key, detail.url);
       if (!detail.headSha) throw new ForgeError("transport");
       return readCheckLog({ host: key.host, repository: key.repository, checkUrl: key.checkUrl, headSha: detail.headSha, signal,
-        rest: (path) => read(instance.rest.rest({ host: key.host, operation: "readCheckJob", method: "GET", path }), key, credential, signal),
+        rest: async (path) => {
+          const metadata = path.includes("/check-runs/");
+          const mapRestFailure = (error: { readonly reason?: string; readonly retryAt?: number }) => {
+            const tag = (error as { _tag?: string })._tag;
+            if (tag === "GitHubApiRateLimitError" || tag === "SourceControlRateLimitPausedError") return new ForgeError("rate_limited", error.retryAt);
+            return fixedFailure(error);
+          };
+          const result = await read(instance.rest.rest({ host: key.host, operation: "readCheckJob", method: "GET", path, ...(metadata ? { maxResponseBytes: 1024 * 1024 } : {}) }), key, credential, signal, mapRestFailure, metadata);
+          if (metadata && result.truncated) throw new ForgeError("transport");
+          return result;
+        },
         location: async (path) => {
           const pinned = await read(instance.rest.credential(key.host), key, credential, signal);
           const response = await fetchLogLocation(gitHubApiUrls(key.host).rest, path, Redacted.value(pinned.token), signal);
@@ -269,6 +405,27 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       });
     },
     kind: "github",
+    async getPullRequestViewedFiles(key, credential, signal) {
+      const [owner, name, ...extra] = key.repository.split("/");
+      if (!owner || !name || extra.length) throw new ForgeError("bad_request");
+      const files: Array<{ path: string; state: "viewed" | "unviewed" | "dismissed" }> = [];
+      const cursors = new Set<string>();
+      let after: string | undefined;
+      for (let page = 0; page < FILES_VIEWED_MAX_PAGES; page++) {
+        const result = await read(instance.viewed.PullRequestFilesViewed({ owner, name, number: key.number, ...(after ? { after } : {}) }).pipe(GitHubGraphQlClient.call({ host: key.host, operation: "getPullRequestFilesViewed" })), key, credential, signal);
+        const connection = result.repository?.pullRequest?.files;
+        if (!connection || !connection.pageInfo || !connection.nodes) throw new ForgeError("transport");
+        for (const node of connection.nodes) {
+          if (!node || !node.path) throw new ForgeError("transport");
+          files.push({ path: node.path, state: toFileViewedState(node.viewerViewedState) });
+        }
+        if (!connection.pageInfo.hasNextPage) return { files, truncated: false };
+        const cursor = connection.pageInfo.endCursor;
+        if (!cursor || !cursor.trim() || cursors.has(cursor)) throw new ForgeError("transport");
+        cursors.add(cursor); after = cursor;
+      }
+      return { files, truncated: true };
+    },
     getCheckoutInfo: reads.checkout,
       getPullRequestTimeline: reads.timeline as NonNullable<ProviderAdapter["getPullRequestTimeline"]>,
     getPullRequestDiff: reads.diff as NonNullable<ProviderAdapter["getPullRequestDiff"]>,
@@ -353,6 +510,10 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       const page = await read(pr.listChangeRequests({ cwd: key.cwd, host: key.host, repository: key.repository,
         state: key.state, involvement: key.involvement, viewer, limit: key.limit,
         ...(key.query === undefined ? {} : { query: key.query }),
+        ...((key.author === undefined && key.draft === undefined) ? {} : { filters: {
+          ...(key.author === undefined ? {} : { author: key.author }),
+          ...(key.draft === undefined ? {} : { draft: key.draft ? "only" as const : "hide" as const }),
+        } }),
         ...(key.cursor === undefined ? {} : { cursor: key.cursor }) }), key, credential, signal, fail);
       const syncedAt = new Date().toISOString();
       const fetched = page.items.map((row) => {
@@ -365,10 +526,31 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
         truncated: page.truncated, continues: page.continues,
         ...(page.continues && page.truncated && fetched.length ? { nextCursor: listCursorAt(key, fetched, page.cursorAdvance ?? items.length, page.resumeAfter) } : {}) };
     },
+    searchPullRequests(key, credential, signal) {
+      return searchPullRequestsAcross({
+        client: instance.search, coverage: searchCoverage,
+        run: (effect, snapshot, abort) => read(effect, key, snapshot, abort, searchFailure),
+        viewer: (input) => instance.raw.getRoutingIdentity(input).pipe(Effect.map((identity) => identity.viewer)),
+      }, key, credential, signal);
+    },
     async getPullRequestDetail(key, credential, signal) {
+      const started = Date.now();
       const result = await read(pr.getChangeRequest(key), key, credential, signal);
       verifyUrl(key, result.url);
-      return toDetail(key, result, new Date().toISOString());
+      const detail = { ...toDetail(key, result, new Date().toISOString()),
+        ...(result.maintainerCanModify === undefined ? {} : { maintainerCanModify: result.maintainerCanModify }),
+        ...(result.viewerPermissions.maintainerEdits === undefined ? {} : { canEditMaintainerEdits: result.viewerPermissions.maintainerEdits }) };
+      // The optional read shares the host's deadline: it starts only with time left and never delays the core detail past it.
+      const budget = closingIssuesBudgetMs(Date.now() - started);
+      if (budget === 0) return detail;
+      try {
+        const optionalSignal = AbortSignal.any([signal, AbortSignal.timeout(budget)]);
+        const closingIssues = boundedClosingIssues(await read(instance.raw.getPullRequestClosingIssues(key), key, credential, optionalSignal, fixedFailure, true));
+        return closingIssues === undefined ? detail : { ...detail, closingIssues };
+      } catch {
+        if (signal.aborted) throw new ForgeError("cancelled");
+        return detail;
+      }
     },
     async getPullRequestActivity(key, credential, signal) {
       const [initialActivity, viewer, detail] = await Promise.all([

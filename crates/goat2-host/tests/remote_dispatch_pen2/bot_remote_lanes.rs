@@ -118,6 +118,7 @@ async fn a_bots_remote_task_holds_a_lane_until_the_peers_result() {
                     status: OriginReportStatus::Progress,
                     summary: "halfway".into(),
                     client_request_id: Some("progress-1".into()),
+                    attachments: None,
                 },
             )
             .await,

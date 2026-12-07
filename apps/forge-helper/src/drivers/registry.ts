@@ -185,6 +185,12 @@ export function createV1Driver(settings: V1Settings, overrides?: RegistryOverrid
       if (!adapter.listPullRequests) throw new ForgeError("unavailable");
       return adapter.listPullRequests(key, context.credential, signal);
     },
+    async searchPullRequests(key, signal, context) {
+      if (!context.credential) throw new ForgeError("unauthenticated");
+      const adapter = await select(context.credential.provider, signal);
+      if (!adapter.searchPullRequests) throw new ForgeError("unavailable");
+      return adapter.searchPullRequests(key, context.credential, signal);
+    },
     async getPullRequestDetail(key, signal, context) {
       const adapter = await select(context.credential?.provider, signal);
       if (signal.aborted) throw new ForgeError("cancelled");
@@ -203,12 +209,26 @@ export function createV1Driver(settings: V1Settings, overrides?: RegistryOverrid
       if (!adapter.getCheckoutInfo) throw new ForgeError("unavailable");
       return adapter.getCheckoutInfo(key, credential, signal);
     },
+    async getPullRequestWorkflowRuns(key, signal, context) {
+      const credential = context.credential;
+      if (!credential) throw new ForgeError("unauthenticated");
+      const adapter = await select(credential.provider, signal);
+      if (!adapter.getPullRequestWorkflowRuns) throw new ForgeError("unavailable");
+      return adapter.getPullRequestWorkflowRuns(key, credential, signal);
+    },
     async getPullRequestCheckLog(key, signal, context) {
       const credential = context.credential;
       if (!credential) throw new ForgeError("unauthenticated");
       const adapter = await select(credential.provider, signal);
       if (!adapter.getPullRequestCheckLog) throw new ForgeError("unavailable");
       return adapter.getPullRequestCheckLog(key, credential, signal);
+    },
+    async getPullRequestViewedFiles(key, signal, context) {
+      const credential = context.credential;
+      if (!credential) throw new ForgeError("unauthenticated");
+      const adapter = await select(credential.provider, signal);
+      if (!adapter.getPullRequestViewedFiles) throw new ForgeError("unavailable");
+      return adapter.getPullRequestViewedFiles(key, credential, signal);
     },
     async getPullRequestTimeline(key, signal, context) {
       const credential = context.credential;

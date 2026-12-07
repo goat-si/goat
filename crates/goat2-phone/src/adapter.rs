@@ -3,9 +3,12 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub use crate::adapter_helpers::{
+    DeviceDiscoveryReport, PlatformDiscoveryError, SwipeRequest, select_preferred_device_id,
+};
+use crate::adapter_helpers::{redact_batch_receipts, sidecar_error_receipt};
 use crate::engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
 use crate::guards::{
     ControlLockDenied, ControlLockLease, ControlLockState, EmergencyStopReport, PixelGuard,
@@ -47,40 +50,6 @@ impl fmt::Debug for Goat2PhoneConfig {
             )
             .finish()
     }
-}
-
-/// Non-fatal per-platform error recorded during [`Goat2PhoneAdapter::discover_devices`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlatformDiscoveryError {
-    pub platform: Platform,
-    pub error: String,
-}
-
-/// Aggregated device discovery and capability report.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeviceDiscoveryReport {
-    pub devices: Vec<DeviceDescriptor>,
-    pub capabilities: Vec<DeviceCapabilities>,
-    #[serde(default)]
-    pub errors: Vec<PlatformDiscoveryError>,
-}
-
-/// Typed swipe request supporting 60Hz host-paced kinematics (`Flick` vs `Place`) and
-/// system edge origin hints (`DigitizerEdge`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SwipeRequest {
-    pub start_x: f64,
-    pub start_y: f64,
-    pub end_x: f64,
-    pub end_y: f64,
-    pub duration_ms: u64,
-    #[serde(default)]
-    pub motion: SwipeMotion,
-    #[serde(default)]
-    pub edge: DigitizerEdge,
 }
 
 /// Alias matching the GOAT 2 Tier-1 runtime naming in PR-11 specs.
@@ -145,6 +114,15 @@ impl Goat2PhoneAdapter {
         }
     }
 
+    /// Builds a host-rooted adapter configured with `<data_dir>/tools/agent-iphone/...`
+    /// and SHA-256-verified sidecar auto-install enabled by default.
+    pub fn for_host(data_dir: impl Into<PathBuf>) -> Self {
+        Self::new(Goat2PhoneConfig {
+            sidecar: SidecarConfig::for_data_dir(data_dir),
+            ..Goat2PhoneConfig::default()
+        })
+    }
+
     /// Creates an adapter attached directly to an existing `agent-iphone` UDS socket
     /// (never spawning a child process).
     pub fn with_sidecar_socket(socket_path: impl Into<PathBuf>) -> Self {
@@ -191,6 +169,17 @@ impl Goat2PhoneAdapter {
         self.sidecar.is_attached_socket() || !self.engine.has_local_device(device_id).await
     }
 
+    /// Returns `true` when `device_id` is registered as an in-process local driver.
+    pub async fn has_local_device(&self, device_id: &str) -> bool {
+        self.engine.has_local_device(device_id).await
+    }
+
+    /// Returns `true` when the sidecar transport is attached to an existing socket or currently
+    /// has a live lazily spawned child process (never triggers provisioning or spawning).
+    pub async fn has_active_sidecar(&self) -> bool {
+        self.sidecar.is_attached_socket() || self.sidecar.has_running_child().await
+    }
+
     /// Gracefully shuts down any lazily spawned `agent-iphone` sidecar child process.
     pub async fn shutdown(&self) {
         self.sidecar.shutdown().await;
@@ -223,16 +212,24 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    /// Lists currently registered local devices, or queries the sidecar when attached.
+    /// Lists currently registered local devices, or queries the sidecar when attached or no
+    /// local in-process drivers are registered, propagating sidecar provisioning/transport errors.
+    pub async fn try_list_devices(&self) -> Result<Vec<DeviceDescriptor>, PhoneError> {
+        let local = self.engine.list_devices().await;
+        if !local.is_empty() && !self.sidecar.is_attached_socket() {
+            return Ok(local);
+        }
+        self.sidecar.list_devices().await
+    }
+
+    /// Lists currently registered local devices, or queries the sidecar when attached or no
+    /// local in-process drivers are registered.
     pub async fn list_devices(&self) -> Vec<DeviceDescriptor> {
         let local = self.engine.list_devices().await;
         if !local.is_empty() && !self.sidecar.is_attached_socket() {
             return local;
         }
-        if self.sidecar.is_attached_socket() {
-            return self.sidecar.list_devices().await.unwrap_or(local);
-        }
-        local
+        self.sidecar.list_devices().await.unwrap_or(local)
     }
 
     /// Returns the default registered device ID when a single target is implied.
@@ -241,10 +238,7 @@ impl Goat2PhoneAdapter {
             return Ok(id);
         }
         let devices = self.sidecar.list_devices().await?;
-        devices
-            .into_iter()
-            .next()
-            .map(|d| d.device_id)
+        select_preferred_device_id(&devices)
             .ok_or_else(|| PhoneError::DeviceNotFound("no phone devices available".to_owned()))
     }
 
@@ -255,9 +249,13 @@ impl Goat2PhoneAdapter {
 
     /// Builds a structured capability, device, lock, policy, and secret-alias summary.
     pub async fn describe_summary(&self, device_id: Option<&str>) -> Value {
-        if self.sidecar.is_attached_socket()
-            && let Ok(val) = self.sidecar.describe(device_id).await
-        {
+        let use_sidecar = match device_id {
+            Some(id) => self.use_sidecar_for(id).await,
+            None => {
+                self.sidecar.is_attached_socket() || self.engine.list_devices().await.is_empty()
+            }
+        };
+        if use_sidecar && let Ok(val) = self.sidecar.describe(device_id).await {
             return val;
         }
         self.engine.describe_summary(device_id).await
@@ -432,7 +430,7 @@ impl Goat2PhoneAdapter {
     pub async fn emergency_stop_all(&self) -> EmergencyStopReport {
         self.privacy_curtain.set_global_curtain(true);
         let mut report = self.engine.emergency_stop_all_report().await;
-        if self.sidecar.is_attached_socket()
+        if (self.sidecar.is_attached_socket() || self.sidecar.has_running_child().await)
             && let Ok(sidecar_report) = self.sidecar.emergency_stop_all().await
         {
             report.stopped_devices += sidecar_report.stopped_devices;
@@ -480,10 +478,13 @@ impl Goat2PhoneAdapter {
     }
 
     /// Captures a fresh observation with secure-screen scrubbing and Privacy Curtain enforcement.
+    ///
+    /// The values of `isSecure` elements are cleared on every path (sidecar and in-process), so
+    /// a typed password never reaches a caller through `detail.elements`.
     pub async fn observe(&self, target: impl Into<CommandTarget>) -> CommandReceipt {
         let target = target.into();
         let device_id = target.device_id.clone();
-        let receipt = if self.use_sidecar_for(&device_id).await {
+        let mut receipt = if self.use_sidecar_for(&device_id).await {
             match self.sidecar.observe(&target).await {
                 Ok(r) => r,
                 Err(err) => sidecar_error_receipt("phone.observe", &err, false),
@@ -491,6 +492,7 @@ impl Goat2PhoneAdapter {
         } else {
             self.engine.execute_one(target, PhoneCommand::Observe).await
         };
+        crate::protocol::redact_secure_element_values(&mut receipt.detail);
         if receipt.verdict == CommandVerdict::Confirmed {
             let guard = parse_cached_observation(&receipt);
             self.last_observed
@@ -525,7 +527,7 @@ impl Goat2PhoneAdapter {
         let is_observe = matches!(command, PhoneCommand::Observe);
         let is_mutating = command.is_mutating();
         let method = command.method_name();
-        let receipt = if self.use_sidecar_for(&device_id).await {
+        let mut receipt = if self.use_sidecar_for(&device_id).await {
             if is_mutating && self.privacy_curtain.is_active(&device_id) {
                 return CommandReceipt {
                     verdict: CommandVerdict::Refused,
@@ -548,6 +550,7 @@ impl Goat2PhoneAdapter {
         } else {
             self.engine.execute_one(target, command).await
         };
+        crate::protocol::redact_secure_element_values(&mut receipt.detail);
         if is_observe && receipt.verdict == CommandVerdict::Confirmed {
             let guard = parse_cached_observation(&receipt);
             self.last_observed
@@ -586,7 +589,7 @@ impl Goat2PhoneAdapter {
             };
         }
         if self.use_sidecar_for(&target.device_id).await {
-            return match self.sidecar.batch(&target, &request).await {
+            let mut batch = match self.sidecar.batch(&target, &request).await {
                 Ok(r) => r,
                 Err(err) => {
                     if has_mutating && matches!(err, PhoneError::Transport(_)) {
@@ -603,8 +606,12 @@ impl Goat2PhoneAdapter {
                     }
                 }
             };
+            redact_batch_receipts(&mut batch);
+            return batch;
         }
-        self.engine.execute_batch(target, request).await
+        let mut batch = self.engine.execute_batch(target, request).await;
+        redact_batch_receipts(&mut batch);
+        batch
     }
 
     /// Executes a swipe with explicit 60Hz `sleep_until` kinematics (`SwipeMotion::Flick`
@@ -942,32 +949,5 @@ impl Goat2PhoneAdapter {
     /// Returns a reference to the wrapped local [`CommandEngine`].
     pub fn command_engine(&self) -> &Arc<CommandEngine> {
         &self.engine
-    }
-}
-
-fn sidecar_error_receipt(method: &str, err: &PhoneError, is_mutating: bool) -> CommandReceipt {
-    if is_mutating && matches!(err, PhoneError::Transport(_)) {
-        return CommandReceipt {
-            verdict: CommandVerdict::Unverifiable,
-            effect: ActionEffect::Unknown,
-            snapshot_id: None,
-            error_code: Some("transport_error".to_owned()),
-            nothing_sent: false,
-            detail: json!({
-                "method": method,
-                "reason": err.to_string(),
-            }),
-        };
-    }
-    CommandReceipt {
-        verdict: CommandVerdict::Refused,
-        effect: ActionEffect::NotSent,
-        snapshot_id: None,
-        error_code: Some(swipe_error_code(err).to_owned()),
-        nothing_sent: true,
-        detail: json!({
-            "method": method,
-            "reason": err.to_string(),
-        }),
     }
 }

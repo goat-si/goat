@@ -155,7 +155,10 @@ impl DriverCaptureBackend for LiveDriverCaptureBackend {
         let reply = driver
             .call_envelope("get_window_state", args, deadline)
             .await;
-        if is_driver_connection_lost(&reply.envelope) {
+        let timed_out = crate::cua::driver::is_driver_call_timed_out(&reply.envelope);
+        let capture_stalled =
+            crate::cua::driver_outcome::capture_stalled(&reply.envelope.to_string());
+        if is_driver_connection_lost(&reply.envelope) || timed_out || capture_stalled {
             if let Some(old) = guard.take() {
                 let _ = old.driver.shutdown().await;
             }

@@ -1,0 +1,8 @@
+{
+  "terminal.loading": "正在加载终端...",
+  "terminal.opening": "打开终端...",
+  "terminal.providerLinkFailed": "无法打开提供商链接。",
+  "terminal.providerLoadFailed": "无法加载登录终端。取消并重试登录。",
+  "terminal.providerSignIn": "提供商登录终端",
+  "terminal.waitingHost": "等待楼主..."
+}

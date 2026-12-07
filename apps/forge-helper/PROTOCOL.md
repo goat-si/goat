@@ -39,7 +39,7 @@ At most 64 helper calls (including canceled work still settling) are admitted. A
 `busy` before driver dispatch. The response writer retains at most 64 frames and 64 MiB including
 LFs; overflow or a write failure ends the helper with a fixed diagnostic. The bounded writer owns
 complete frames and serializes output. A `cancel` uses its own id and targets an outstanding
-`pr.get`, `pr.detail`, `pr.activity`, `pr.list`, `pr.timeline`, `pr.check_log`, `pr.diff`, `pr.diff_file_contents`,
+`pr.get`, `pr.detail`, `pr.activity`, `pr.list`, `pr.search`, `pr.timeline`, `pr.check_log`, `pr.workflow_runs`, `pr.viewed_files`, `pr.diff`, `pr.diff_file_contents`,
 `forge.providers` or `credential.gitlab_cli`; the helper aborts its driver and, after cleanup settles, sends the original `cancelled` once, followed by `{}` for
 the cancel. An already settled or unknown target is acknowledged without changing its outcome.
 Each target holds at most one waiting acknowledgement; a further `cancel` for that target while it
@@ -75,21 +75,32 @@ already blocked in the operating system cannot be guaranteed delivered.
 | `credential.gitlab_cli` | `{cwd, origin, account}` | `{provider: "gitlab", origin, account, sourceFingerprint}` |
 | `forge.providers` | `{cwd?, credential?, pauses?}` | `ForgeProviderStatus[]` |
 | `pr.get` | `{cwd, host, repository, number, credential?, pauses?}` | `PullRequestSummary` |
-| `pr.detail` | `{cwd, host, repository, number, credential?, pauses?}` | `PullRequestDetail` |
+| `pr.detail` | `{cwd, host, repository, number, credential?, pauses?}` | `PullRequestDetail`; optional `mergeStateStatus` string and `behindBy` u32 when reported |
+
+GitHub detail may include `closingIssues`: a bounded list (at most ten) and its total count. It is omitted if the separate GraphQL read is unsupported or fails; the core detail remains available.
 | `pr.capabilities` | PR identity and credential | `{capabilities, viewerPermissions, accountId?, autoMergeEnabled?, autoMergeMethod?, workflowApprovalsRequired?}` |
 | `pr.routing_identity` | PR identity and credential | `{accountId, viewer}` when the provider can verify a routing identity |
 | `pr.merge_hold` | PR identity and credential | `{reason: null \| "draft" \| "label" \| "description"}` |
-| `pr.run_action`, `pr.update`, `pr.comment`, `pr.update_comment` | PR identity, credential and the v1 input fields | `{}` or `{summary}` for an action |
-| `pr.submit_review`, `pr.reply_thread`, `pr.set_thread_resolution`, `pr.set_reaction` | PR identity, credential and the v1 input fields | `{}` |
+| `pr.run_action`, `pr.update`, `pr.comment`, `pr.update_comment` | PR identity, credential and the v1 input fields; `cancel-workflow-run` also requires `headSha` and positive `runId` | `{}` or `{summary}` for an action; an indeterminate cancellation returns `result_unknown` |
+| `pr.submit_review`, `pr.reply_thread`, `pr.set_thread_resolution`, `pr.set_reaction`, `pr.set_file_viewed` | PR identity, credential and the v1 input fields | `{}`; viewed writes accept `{path, viewed}` and require that the path occurs in the bounded PR file read |
 | `pr.reviewer_candidates`, `pr.label_candidates` | PR identity, credential and optional reviewer query | candidate list |
 | `pr.request_reviewers`, `pr.set_labels` | PR identity, credential and the v1 input fields | `{}` |
-| `pr.check_log` | `{cwd, host, repository, number, credential?, pauses?, checkUrl}` | `{log: string | null, detail: string | null}`; GitHub Actions job on the PR head only, bounded to 4 MiB and 200 lines |
+| `pr.search` | `{cwd, host, scopeId, relation, state, repositories?, organizations?, query?, limit, cursor?, credential?, pauses?}` | `{scopeId, host, query, items, truncated, unresolved?, nextCursor?}`; GitHub only, cross-repository search bounded to one page (docs/design/forge-cross-repo-search.md) |
+| `pr.check_log` | `{cwd, host, repository, number, credential?, pauses?, checkUrl}` | `{log: string | null, detail: string | null}`; GitHub Actions job on the PR head only, log bounded to 4 MiB and 200 lines. Missing logs may contain bounded plain-text check output and up to 50 annotations. |
+| `pr.workflow_runs` | `{cwd, host, repository, number, credential?, pauses?, runId?}` | `{runs, jobs, truncated}`; GitHub Actions runs for the current PR head (at most 30), or jobs for an admitted run (at most 50); `truncated` says more results exist |
 | `pr.timeline` | `{cwd, host, repository, number, credential?, pauses?}` | v1 `PullRequestActivity` |
+| `pr.viewed_files` | `{cwd, host, repository, number, credential?, pauses?}` | `{files: [{path, state: "viewed" \| "unviewed" \| "dismissed"}], truncated: boolean}`; GitHub viewer state, bounded to five pages |
 | `pr.diff` | `{cwd, host, repository, number, cursor?, commit?, path?, revision?, credential?, pauses?}` | v1 `PullRequestDiffResult` |
 | `pr.diff_file_contents` | `{cwd, host, repository, number, commit?, changeType, oldPath, newPath, credential?, pauses?}` | v1 `PullRequestDiffFileContentsResult` |
 | `pr.checkout_info` | `{cwd, host, repository, number, credential?, pauses?}` | Checkout identity, head branch and SHA, fork repository and provider head ref; optional values are null when unknown |
 | `cancel` | `{targetId}` | `{}` |
 | `shutdown` | `{}` or omitted | `{}`, then exit |
+
+GitHub comment deletion uses `pr.update_comment` with kind `delete-issue-comment` or
+`delete-review-comment`, the comment node ID, and an empty body. GitHub review dismissal uses
+`pr.run_action` with action `dismiss-review`, `reviewId`, and a nonblank `message` of at most
+1024 UTF-16 code units. Both are capability-gated, verify the subject belongs to the requested
+pull request, and never replay a mutation.
 
 `pr.checkout_info` returns `checkout_unsupported` for providers whose pinned definition has no
 PR head ref (Bitbucket, GitCafe and Cursor Origin). This is distinct from missing credentials or
@@ -124,6 +135,13 @@ rebaseRequired may be absent but not null. Author requires string login and null
 avatarUrl, with optional boolean isBot. Counts are integers in `0..=4_294_967_295`. Unknown summary
 or author fields are rejected. Open enum values remain strings, allowing future values. The helper
 rejects a summary or detail whose summary host, repository or number differs from the request.
+Optional `labels` contains at most 20 closed `{name, color}` objects. Names are trimmed,
+nonempty, at most 512 UTF-8 bytes and have no control characters; colors are null or six hexadecimal
+digits. An empty array means the provider reported no labels; absence means it did not report them.
+
+`pr.list` accepts optional `author` (a GitHub login of 1–39 ASCII letters, digits and interior
+single hyphens) and `draft` (boolean). Both are bound to the cursor scope; a cursor from a
+different filter set is rejected. GitHub lists apply these as search qualifiers.
 
 PR read results follow `packages/contracts/src/pullRequest.ts:123-206,242-250,698-764` at the
 v1 pin, with closed nested objects. `cursor` and `commit` are trimmed nonempty strings, `path` is

@@ -33,6 +33,7 @@ import {
 } from "./UpdateEverythingRows.tsx";
 import { DesktopAppRow } from "./DesktopAppRow.tsx";
 import { AutoUpdateSwitches } from "./AutoUpdateParts.tsx";
+import { MachineCheckNotices, useFleetHostNotice } from "./MachineCheckNotices.tsx";
 import { OpenCodexSyncStrip, type OpenCodexSyncState } from "./OpenCodexSyncStrip.tsx";
 import {
   countFleetUpdateTabs,
@@ -82,6 +83,7 @@ export function UpdateEverythingDialog({
 }: UpdateEverythingDialogProps) {
   const client = useOptionalHostClient();
   const t = useWebT();
+  const hostNotice = useFleetHostNotice();
   const desktop = useDesktopUpdates();
   // Inside the desktop app, this machine's App row follows the app's own updater (DesktopAppRow).
   const inDesktopApp = typeof window !== "undefined" && !!window.goat2Desktop?.getUpdateState;
@@ -276,7 +278,7 @@ export function UpdateEverythingDialog({
     hubUpdatePending &&
     shownAppAndServers.some((item) => isChildServerItem(item) && isSelectableAppServerItem(item, rowProgress[item.id]));
   const upToDateServers = upToDateAppServerMachines(sortedAppAndServers, rowProgress);
-  const runtimeMachines = listRuntimeMachines(groupRuntimeItemsByMachine(check), rowProgress);
+  const runtimeMachines = listRuntimeMachines(groupRuntimeItemsByMachine(check, hostNotice), rowProgress);
   const allRuntimeIds = selectableRuntimeIds(check?.runtimes ?? [], rowProgress);
   const allRuntimesState = selectAllState(allRuntimeIds, selectedIds);
   const machinesWithUpdates = runtimeMachines.listed.filter((entry) => entry.updateIds.length > 0).length;
@@ -672,14 +674,9 @@ export function UpdateEverythingDialog({
           {check !== null && !unsupported ? (
             <AutoUpdateSwitches local={check.autoUpdate?.find((entry) => entry.host === "local")?.state ?? null} />
           ) : null}
-          {activeTab === "runtimes" ? null : check?.timedOutHosts?.map((host) => (
-            <div key={host} role="alert" data-fleet-timeout={host} className="flex items-center justify-between gap-3 rounded-lg border border-warning/40 bg-warning-surface px-3 py-2 text-xs text-warning-foreground">
-              <span>{check.errors?.find((entry) => entry.host === host)?.error ?? host + ": " + t("fleetUpdates.dialog.checkError")}</span>
-              <Button type="button" size="xs" variant="outline" disabled={loadingCheck} onClick={() => void runCheck({ force: true, hosts: [host] })}>
-                {t("fleetUpdates.dialog.retry")}
-              </Button>
-            </div>
-          ))}
+          {activeTab === "runtimes" || check === null ? null : (
+            <MachineCheckNotices check={check} disabled={loadingCheck} onRetry={(host) => void runCheck({ force: true, hosts: [host] })} />
+          )}
           {unsupported ? (
             <div
               data-fleet-unsupported=""

@@ -127,18 +127,30 @@ pub async fn discover_skills(program: &Path, context: &PromptContext) -> Option<
     let identity = Launch::new(program).without_host_identity();
     // Resolved against the child's PATH (the session's, else the host's) so std keeps
     // posix_spawn (crate::process module docs). Not found: no skills, as a spawn failure.
-    let child_path = context
-        .launch_env
-        .iter()
-        .rev()
-        .find(|(name, _)| name == "PATH")
-        .map(|(_, value)| std::ffi::OsString::from(value))
-        .or_else(|| std::env::var_os("PATH"));
+    // On Windows a name matches whatever its case, and an npm shim is followed to what it runs
+    // (crate::process::resolve_launch).
+    let child_var = |wanted: &str| {
+        context
+            .launch_env
+            .iter()
+            .rev()
+            .find(|(name, _)| crate::process::same_env_name(name.as_ref(), wanted, cfg!(windows)))
+            .map(|(_, value)| std::ffi::OsString::from(value))
+            .or_else(|| std::env::var_os(wanted))
+    };
+    let child_path = child_var("PATH");
     let cwd = (!context.cwd.is_empty()).then(|| std::path::Path::new(&context.cwd));
-    let resolved = crate::process::resolve_program(program, child_path.as_deref(), cwd).ok()?;
+    let (resolved, lead_args) = crate::process::resolve_launch(
+        program,
+        child_path.as_deref(),
+        child_var("PATHEXT").as_deref(),
+        cwd,
+    )
+    .ok()?;
     let mut command = tokio::process::Command::new(resolved);
     goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
     command
+        .args(lead_args)
         .args(["inspect", "--json"])
         .stdin(std::process::Stdio::null());
     if !context.cwd.is_empty() {

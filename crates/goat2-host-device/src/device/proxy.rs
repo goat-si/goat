@@ -140,6 +140,18 @@ pub(crate) fn router_with_state(state: ProxyState) -> Router {
                 .layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
         .route(
+            "/api/device/pause",
+            post(post_pause)
+                .options(preflight_post)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/device/resume",
+            post(post_resume)
+                .options(preflight_post)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route(
             "/api/device/configure",
             post(post_configure).options(preflight_post),
         )
@@ -493,6 +505,96 @@ async fn post_open(
     }
     match state.service.open(input).await {
         Ok(session) => json_ok(&state.http_guard, &headers, session),
+        Err(err) => device_error_response(&state.http_guard, &headers, err),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DevicePauseResumeRequest {
+    device_id: String,
+    #[serde(default)]
+    host_id: Option<String>,
+}
+
+async fn post_pause(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if !is_bearer_authorized(&state.service, &headers) {
+        return unauthorized_response(&state.http_guard, &headers);
+    }
+    if headers.contains_key(ORIGIN) && state.http_guard.allowed_origin_header(&headers).is_none() {
+        return text_response(
+            &state.http_guard,
+            &headers,
+            StatusCode::FORBIDDEN,
+            "Forbidden origin",
+        );
+    }
+    let Ok(req) = serde_json::from_slice::<DevicePauseResumeRequest>(&body) else {
+        return device_error_response(
+            &state.http_guard,
+            &headers,
+            DeviceError::invalid_input("Invalid device pause request payload."),
+        );
+    };
+    let device_id = req.device_id.trim();
+    if device_id.is_empty() {
+        return device_error_response(
+            &state.http_guard,
+            &headers,
+            DeviceError::invalid_input("Device ID is required."),
+        );
+    }
+    match state
+        .service
+        .pause_device(req.host_id.as_deref(), device_id)
+        .await
+    {
+        Ok(s) => json_ok(&state.http_guard, &headers, s),
+        Err(err) => device_error_response(&state.http_guard, &headers, err),
+    }
+}
+
+async fn post_resume(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if !is_bearer_authorized(&state.service, &headers) {
+        return unauthorized_response(&state.http_guard, &headers);
+    }
+    if headers.contains_key(ORIGIN) && state.http_guard.allowed_origin_header(&headers).is_none() {
+        return text_response(
+            &state.http_guard,
+            &headers,
+            StatusCode::FORBIDDEN,
+            "Forbidden origin",
+        );
+    }
+    let Ok(req) = serde_json::from_slice::<DevicePauseResumeRequest>(&body) else {
+        return device_error_response(
+            &state.http_guard,
+            &headers,
+            DeviceError::invalid_input("Invalid device resume request payload."),
+        );
+    };
+    let device_id = req.device_id.trim();
+    if device_id.is_empty() {
+        return device_error_response(
+            &state.http_guard,
+            &headers,
+            DeviceError::invalid_input("Device ID is required."),
+        );
+    }
+    match state
+        .service
+        .resume_device(req.host_id.as_deref(), device_id)
+        .await
+    {
+        Ok(s) => json_ok(&state.http_guard, &headers, s),
         Err(err) => device_error_response(&state.http_guard, &headers, err),
     }
 }

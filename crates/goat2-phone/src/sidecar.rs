@@ -9,8 +9,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use goat2_engine_api::process::scrub_host_runtime_env;
@@ -26,9 +26,17 @@ use crate::protocol::{
     PhoneError,
 };
 use crate::provision::{
-    ProvisionRequest, TargetPlatform, auto_install_enabled_from_env, dev_bin_override_from_env,
-    dev_dex_override_from_env, provision_sidecar,
+    ProvisionRequest, TargetPlatform, auto_install_enabled_from_env,
+    auto_install_override_from_env, dev_bin_override_from_env, dev_dex_override_from_env,
+    provision_sidecar,
 };
+
+mod uds;
+
+#[cfg(test)]
+pub(crate) use uds::make_uid_scoped_socket_dir_in;
+use uds::uds_roundtrip;
+pub(crate) use uds::{SIDECAR_SOCKET_FILE, make_uid_scoped_socket_dir};
 
 /// Hard maximum byte size of a single NDJSON UDS RPC line (`8 MiB`).
 pub const MAX_UDS_LINE_BYTES: usize = 8 * 1024 * 1024;
@@ -112,6 +120,18 @@ impl Default for SidecarConfig {
 }
 
 impl SidecarConfig {
+    /// Builds a host-rooted configuration backed by `<data_dir>/tools/agent-iphone/...`.
+    ///
+    /// Enables SHA-256-verified HTTPS auto-install by default when no bundled binary exists,
+    /// while honoring explicit `GOAT2_PHONE_AUTO_INSTALL=0` opt-out.
+    pub fn for_data_dir(data_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            data_dir: Some(data_dir.into()),
+            auto_install: auto_install_override_from_env().unwrap_or(true),
+            ..Self::default()
+        }
+    }
+
     /// Attaches directly to an already-listening UDS socket without spawning a child binary.
     pub fn attach_socket(socket_path: impl Into<PathBuf>) -> Self {
         Self {
@@ -195,6 +215,16 @@ impl SidecarTransport {
         self.config.attach_existing_socket && self.config.socket_path.is_some()
     }
 
+    /// Returns `true` when a lazily spawned sidecar child process is currently alive.
+    pub async fn has_running_child(&self) -> bool {
+        let mut guard = self.spawned.lock().await;
+        if let Some(existing) = guard.as_mut() {
+            matches!(existing.child.try_wait(), Ok(None))
+        } else {
+            false
+        }
+    }
+
     /// Gracefully stops any lazily spawned `agent-iphone` sidecar child and reaps it cleanly.
     pub async fn shutdown(&self) {
         let spawned = {
@@ -265,7 +295,7 @@ impl SidecarTransport {
             (explicit.clone(), None)
         } else {
             let dir = make_uid_scoped_socket_dir()?;
-            let sock = dir.join("daemon.sock");
+            let sock = dir.join(SIDECAR_SOCKET_FILE);
             (sock, Some(dir))
         };
 
@@ -612,6 +642,12 @@ impl PhysicalIosSidecarHandle {
     }
 
     /// Requests an observation capture (including optional PNG screenshot) from the sidecar.
+    ///
+    /// The daemon reads `includeImage` and returns the PNG as `screenshotBase64` in the receipt
+    /// detail. Secure element values are always redacted. The PNG is released only from a
+    /// confirmed receipt that explicitly reports `locked: false`, `secureScreenDetected: false`
+    /// and `privacyCurtainActive: false` and lists no secure element (the daemon's own rule);
+    /// anything missing or contradictory drops it.
     pub async fn observe_capture(
         &self,
         device_id: &str,
@@ -623,27 +659,14 @@ impl PhysicalIosSidecarHandle {
                 "observe",
                 json!({
                     "deviceId": device_id,
+                    "includeImage": include_screenshot,
                     "includeScreenshot": include_screenshot,
                 }),
             )
             .await?;
         let receipt: CommandReceipt = serde_json::from_value(val)
             .map_err(|e| PhoneError::Transport(format!("invalid observe_capture response: {e}")))?;
-        let obs_val = receipt.detail.clone();
-        let locked = obs_val.get("locked").and_then(Value::as_bool);
-        let lock_state = match locked {
-            Some(true) => LockStateReport::Locked,
-            Some(false) => LockStateReport::Unlocked,
-            None => LockStateReport::Unknown,
-        };
-        let observation = serde_json::from_value::<Observation>(obs_val).map_err(|e| {
-            PhoneError::Transport(format!("observe_capture missing observation payload: {e}"))
-        })?;
-        Ok(ObserveCapture {
-            observation,
-            lock_state,
-            screenshot_png: None,
-        })
+        observe_capture_from_receipt(receipt, include_screenshot)
     }
 
     /// Best-effort keep-awake trigger (no-op unless sidecar is active).
@@ -653,6 +676,69 @@ impl PhysicalIosSidecarHandle {
     pub async fn stop_keep_awake(&self, _device_id: &str) -> Result<(), PhoneError> {
         Ok(())
     }
+}
+
+/// Builds an [`ObserveCapture`] from a daemon `observe` receipt (see
+/// [`PhysicalIosSidecarHandle::observe_capture`] for the fail-closed rules).
+pub(crate) fn observe_capture_from_receipt(
+    receipt: CommandReceipt,
+    include_screenshot: bool,
+) -> Result<ObserveCapture, PhoneError> {
+    use base64::Engine as _;
+    if receipt.verdict != crate::protocol::CommandVerdict::Confirmed {
+        return Err(PhoneError::Transport(format!(
+            "observe_capture not confirmed ({})",
+            receipt.error_code.as_deref().unwrap_or("no error code")
+        )));
+    }
+    let mut detail = receipt.detail;
+    let screenshot_b64 = detail
+        .as_object_mut()
+        .and_then(|obj| obj.remove("screenshotBase64"));
+    let flag_false =
+        |detail: &Value, key: &str| detail.get(key).and_then(Value::as_bool) == Some(false);
+    let explicitly_clear =
+        flag_false(&detail, "secureScreenDetected") && flag_false(&detail, "privacyCurtainActive");
+    // Judge the raw element list before redaction rewrites anything: pixels need an array whose
+    // every entry is a well-formed element, none of them secure.
+    let elements_clear = detail
+        .get("elements")
+        .and_then(Value::as_array)
+        .is_some_and(|items| {
+            items.iter().all(|item| {
+                serde_json::from_value::<crate::protocol::ObservedElement>(item.clone())
+                    .is_ok_and(|el| !el.is_secure)
+            })
+        });
+    crate::protocol::redact_secure_element_values(&mut detail);
+    let lock_state = match detail.get("locked").and_then(Value::as_bool) {
+        Some(true) => LockStateReport::Locked,
+        Some(false) => LockStateReport::Unlocked,
+        None => LockStateReport::Unknown,
+    };
+    let mut observation = serde_json::from_value::<Observation>(detail).map_err(|e| {
+        PhoneError::Transport(format!("observe_capture missing observation payload: {e}"))
+    })?;
+    observation.redact_secure_values();
+    let screenshot_png = if include_screenshot
+        && lock_state == LockStateReport::Unlocked
+        && explicitly_clear
+        && elements_clear
+        && !observation.secure_screen_detected
+    {
+        screenshot_b64
+            .as_ref()
+            .and_then(Value::as_str)
+            .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64).ok())
+            .filter(|png| png.starts_with(b"\x89PNG\r\n\x1a\n"))
+    } else {
+        None
+    };
+    Ok(ObserveCapture {
+        observation,
+        lock_state,
+        screenshot_png,
+    })
 }
 
 fn target_params(target: &CommandTarget) -> Value {
@@ -684,25 +770,6 @@ fn default_data_dir() -> PathBuf {
         return PathBuf::from(home).join(".goat2");
     }
     std::env::temp_dir().join("goat2")
-}
-
-fn make_uid_scoped_socket_dir() -> Result<PathBuf, PhoneError> {
-    let base = std::env::temp_dir().join(format!(
-        "goat2-phone-{}-{}",
-        std::process::id(),
-        uuid::Uuid::new_v4().simple()
-    ));
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder
-        .create(&base)
-        .map_err(|e| PhoneError::Transport(format!("create UDS runtime dir: {e}")))?;
-    Ok(base)
 }
 
 async fn wait_for_sidecar_ready(
@@ -812,129 +879,4 @@ fn phone_err_to_lock_denied(device_id: &str, err: PhoneError) -> ControlLockDeni
             device_id: device_id.to_owned(),
         },
     }
-}
-
-#[cfg(unix)]
-fn current_effective_uid() -> Result<u32, PhoneError> {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    static CACHED_UID: OnceLock<u32> = OnceLock::new();
-    if let Some(&uid) = CACHED_UID.get() {
-        return Ok(uid);
-    }
-    let probe = std::env::temp_dir().join(format!(
-        ".goat2-phone-uid-probe-{}-{}",
-        std::process::id(),
-        uuid::Uuid::new_v4().simple()
-    ));
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&probe)
-        .map_err(|e| PhoneError::Transport(format!("uid probe create failed: {e}")))?;
-    let uid = file
-        .metadata()
-        .map_err(|e| PhoneError::Transport(format!("uid probe stat failed: {e}")))?
-        .uid();
-    drop(file);
-    let _ = std::fs::remove_file(&probe);
-    let _ = CACHED_UID.set(uid);
-    Ok(uid)
-}
-
-#[cfg(unix)]
-async fn uds_roundtrip(
-    socket_path: &Path,
-    request: &UdsRequest,
-    timeout: Duration,
-) -> Result<UdsResponse, PhoneError> {
-    use std::os::unix::fs::FileTypeExt;
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-    use tokio::net::UnixStream;
-
-    // Non-symlink check on socket and parent directory before connecting.
-    if let Some(parent) = socket_path.parent() {
-        let pmeta = std::fs::symlink_metadata(parent)
-            .map_err(|e| PhoneError::Transport(format!("stat UDS parent dir: {e}")))?;
-        if pmeta.file_type().is_symlink() || !pmeta.is_dir() {
-            return Err(PhoneError::ControlLocked(
-                "UDS parent directory must be a non-symlink directory".to_owned(),
-            ));
-        }
-    }
-    let smeta = std::fs::symlink_metadata(socket_path)
-        .map_err(|e| PhoneError::Transport(format!("stat UDS socket: {e}")))?;
-    if smeta.file_type().is_symlink() || !smeta.file_type().is_socket() {
-        return Err(PhoneError::ControlLocked(
-            "UDS path must be a non-symlink Unix domain socket".to_owned(),
-        ));
-    }
-
-    let mut payload = serde_json::to_vec(request)
-        .map_err(|e| PhoneError::InvalidArgument(format!("serialize UDS request: {e}")))?;
-    payload.push(b'\n');
-    if payload.len() > MAX_UDS_LINE_BYTES {
-        return Err(PhoneError::InvalidArgument(
-            "UDS request exceeds 8 MiB line limit".to_owned(),
-        ));
-    }
-
-    let expected_uid = current_effective_uid()?;
-
-    tokio::time::timeout(timeout, async move {
-        let stream = UnixStream::connect(socket_path)
-            .await
-            .map_err(|e| PhoneError::Transport(format!("connect UDS sidecar: {e}")))?;
-        let cred = stream
-            .peer_cred()
-            .map_err(|e| PhoneError::ControlLocked(format!("UDS peer_cred failed: {e}")))?;
-        if cred.uid() != expected_uid {
-            return Err(PhoneError::ControlLocked(
-                "UDS sidecar peer UID does not match current user".to_owned(),
-            ));
-        }
-
-        let (read_half, mut write_half) = stream.into_split();
-        write_half
-            .write_all(&payload)
-            .await
-            .map_err(|e| PhoneError::Transport(format!("write UDS request: {e}")))?;
-        write_half
-            .flush()
-            .await
-            .map_err(|e| PhoneError::Transport(format!("flush UDS request: {e}")))?;
-
-        let mut reader = BufReader::new(read_half.take((MAX_UDS_LINE_BYTES + 1) as u64));
-        let mut line = Vec::new();
-        let n = reader
-            .read_until(b'\n', &mut line)
-            .await
-            .map_err(|e| PhoneError::Transport(format!("read UDS response: {e}")))?;
-        if n == 0 {
-            return Err(PhoneError::Transport(
-                "UDS sidecar closed connection before responding".to_owned(),
-            ));
-        }
-        if line.len() > MAX_UDS_LINE_BYTES || !line.ends_with(b"\n") {
-            return Err(PhoneError::Transport(
-                "UDS sidecar response exceeded 8 MiB line limit".to_owned(),
-            ));
-        }
-        serde_json::from_slice::<UdsResponse>(&line)
-            .map_err(|e| PhoneError::Transport(format!("malformed UDS JSON response: {e}")))
-    })
-    .await
-    .map_err(|_| PhoneError::Transport("UDS sidecar request timed out".to_owned()))?
-}
-
-#[cfg(not(unix))]
-async fn uds_roundtrip(
-    _socket_path: &Path,
-    _request: &UdsRequest,
-    _timeout: Duration,
-) -> Result<UdsResponse, PhoneError> {
-    Err(PhoneError::Unimplemented(
-        "UDS sidecar transport requires a Unix host".to_owned(),
-    ))
 }

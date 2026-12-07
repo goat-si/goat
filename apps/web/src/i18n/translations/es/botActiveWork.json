@@ -1,0 +1,9 @@
+{
+  "botActiveWork.allTasks": "Todas las tareas",
+  "botActiveWork.listLabel": "Tareas en curso",
+  "botActiveWork.many": "{count} tareas en curso · {title} +{more}",
+  "botActiveWork.one": "1 tarea en curso · {title}",
+  "botActiveWork.openOne": "Abrir la tarea en curso {title}",
+  "botActiveWork.showMany": "{count} tareas en curso. Mostrarlas",
+  "botActiveWork.untitled": "Tarea sin título"
+}

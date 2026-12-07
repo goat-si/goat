@@ -65,12 +65,136 @@ Baseline `origin/goat2` 356f01d5f9 (2026-12-07). Inferred from reading code at t
 
 ## Base failures seen on the branch (not from this lane)
 - goat2-host-core control_extended settings_schema_matches_host_settings_and_control_allowlist,
-  goat2-host control_cli and mcp_control_extended: \`lanConnections\` is in HostSettings (#4155) but not
+  goat2-host control_cli and mcp_control_extended: `lanConnections` is in HostSettings (#4155) but not
   in SETTINGS_SCHEMA (crates/goat2-host-core/src/mcp/control_extended.rs at origin/goat2 1d1d13cd51);
   inferred from source, this lane touches no settings code.
 - goat2-host bot_runtime: 5 timing tests failed once while other builds loaded the machine and passed
   on the next full run.
 
+## PR 1 landed
+- #4199 squash 3e56b85162 (exact branch diff, 43 files). CI on the head: Fast Rust, Fast TS, Windows
+  check, Repo Hygiene, PR Fast Gate pass.
+
+## PR 2 (wp2): remote launch/send/task.create
+- `remote_dispatch.attachments/1`: `AgentAttachmentPrepare` (owner authorizes the exact operation, answers
+  done from its own dedupe record, or a grant bound to peer/caller/op/key/manifest), `AgentAttachmentOffer` /
+  `AgentAttachmentChunk` over the existing Receiver (thread uploads for a send, drafts for a launch, keys
+  `agent-<scope>.<index>.<n>`), `grant` + `attachments` on `SendThread` / `LaunchThread` (omitted when empty),
+  checked at consume (`attachment_not_granted`). Senders refuse an older peer with `remote_outdated` before
+  any frame.
+- Review r1 (ba6e5b22ec) FAIL, 4 P1: fixed in e998375d87 (one grant scope per launch key across
+  attempts, owner reservation before a thread with an id derived from the key, per-index manifest check at
+  consume, `idempotency_conflict` on changed bytes under a key, `log_unreadable` fail-closed).
+- Review r2 (e998375d87) FAIL, 4 P1, fixed in the next commit:
+  - sender: a keyed remote `thread.launch` / `task.create` keeps its own receipt (`sent:<caller>:<key>`,
+    fingerprint of every argument but the key, paths included), checked before files are read: other
+    paths or no files are `idempotency_mismatch`, a finished launch answers again even if its file changed.
+  - owner: every receipt, pending too, fixes the key's fingerprint; the reservation stores the manifest
+    digest, a recovery must name the same files, and the final receipt keeps that digest; Prepare
+    compares pending receipts as well.
+  - grants: a peer at 4 grants loses only one unused for 2 minutes; otherwise Prepare answers `busy`
+    (retryable) and no transfer in progress is broken.
+  - Tests: agent_files_tests (7, incl. pending receipt with changed title/message, retry without files,
+    Prepare-then-recover keeping the digest, busy fifth grant), remote_dispatch_pen2 agent_attachments
+    (changed bytes at the same path replay; other path / no files mismatch). Pass: goat2-host-core
+    mcp::remote_dispatch 39, remote_dispatch_pen2 88, remote_attachments_pen2 9.
+
 ## Open
-- PR 1: final suites on the PR head, Windows cross-check (ci:windows), landing.
-- wp2-wp4 as planned.
+- PR 4 artifact transfer (wp4): local review, then the PR.
+
+## PR 3 landed
+- #4278 squash 1fcdc7f21a. Fast CI on head a8d45b2f12: Fast Rust, Fast TypeScript, Windows check,
+  PR Fast Gate, Repo Hygiene pass. Missed: goat2-host-mcp `registry_schema_fields_match_structs` keeps
+  its own `origin.report` field list and failed on the new `attachments` (fast CI checks, it does not
+  run that crate's tests); fixed forward in PR 4.
+
+## PR 4 (wp4): artifact.pull / artifact.push
+- `remote_dispatch.artifacts/1` (`MESH_CAP_REMOTE_ARTIFACTS`): `ArtifactOpen` / `ArtifactRead` (reads),
+  `ArtifactPutBegin` / `ArtifactPutChunk` (agent writes, brain-fenced), 1 MiB chunks, 1 GiB cap.
+- Owner (crates/goat2-host-core/src/mcp/artifact_transfer.rs, a child module of remote_dispatch): Open
+  authorizes like a remote thread.read (launcher binding, else a full peer), admits the path inside
+  that thread's boundary (`admit_in_thread`, same walk as attachments), hashes it from the opened
+  handle and pins the handle in a read session (2 min idle, 4 per peer, 16 per host; ends after its
+  last bytes). Put authorizes like SendThread, validates a one-component name, size and digest, keeps
+  10 GiB free, writes an owner-named `.agent-put-*` part in the thread's `artifacts/` (anchored on
+  Unix), publishes no-replace (`name-N`; same bytes answer the existing file) after the digest check;
+  a session's end removes its part (60 s idle, 2 per peer, 4 per host).
+- Caller: keyed receipts (`pull:` / `push:` namespaces of the sender launch receipt); pull writes
+  `.<sha>.part` in its own `artifacts/`, resumes it, checks the digest before publishing
+  (`artifact_changed` removes the part); push streams the admitted handle.
+- MCP: catalog/artifact_transfer.json (name agreed with lane ART-A), host-api args, ports trait, router
+  arms, Antigravity allowlist, bundled docs.
+- Tests: remote_dispatch_pen2 `artifacts` (A4 50 MB pull, keyed replay and mismatch, resume from a
+  correct 7 MiB part, wrong part -> artifact_changed then whole copy, outside / .env / folder refused,
+  full peer reads another thread, 50 MB push, same bytes -> same file, other bytes -> upload-2.bin,
+  hidden name refused, no part left; older peer -> remote_outdated with 0 frames); artifact_transfer
+  unit tests (names, no-replace publish, linked artifacts/ refused, pinned read handle, session bounds,
+  put part removed on end).
+- NOT RUN: full `cargo test -p goat2-engine-acp` (a test there ran over 9 minutes and was stopped; the
+  allowlist tests pass); Windows locally (CI Windows check).
+- Local review r1 (d5eb708c44, gpt-6.1-terra) FAIL, 3 P1 + 2 P2, fixed:
+  - keys reserved before anything moves (the reserve call was missing) and pinned to the bytes of the
+    first attempt (`SentLaunch::pin_digest`): other arguments are `idempotency_mismatch`, other bytes
+    under a reserved key `idempotency_conflict`, also after a failure or lost answer;
+  - the destination `artifacts/` is walked from the data folder component by component without
+    following links (a link at `threads`, the thread's folder or `artifacts` is refused);
+  - parts are created read-write, hashed through their own handle (not by name, not from the chunks)
+    and the published entry must be that same inode (a part swapped for a link or another file is
+    removed and refused). Residual: a same-user process can still rewrite that inode in place after the
+    check, as any file of a thread folder;
+  - P2: idle put sessions are ended by a reaper task while any is open; one pull per digest part.
+  - Tests: a_thread_folder_that_is_a_link_is_refused, a_part_swapped_before_publishing_is_refused,
+    a_transfer_key_is_reserved_with_its_arguments_and_bytes; pen2: a failed pull keeps its key.
+- Local review r2 (0c52675b3d) FAIL, 3 P1 + 1 P2, fixed (last round; landed on these proofs):
+  - publish: the part must be the hashed handle's file before it gets a name (identity checked
+    first), Linux links the handle itself through `/proc/self/fd` (`anchored::link_fd_at`), other
+    systems link by name and check the entry again; Windows compares volume serial and file index
+    (`GetFileInformationByHandle`). A same-user writer able to swap the part could equally write the
+    final name itself, so the short name-link window on macOS/Windows adds no capability;
+  - a digest pin whose write failed is taken back in memory (a retry pins again);
+  - owner receipts: `ArtifactPutBegin` carries the caller's key; the owner records each published push
+    by `<peer>:<caller>:<key>` (`artifact_puts`) and answers a retry with that file (or
+    `idempotency_conflict` for other bytes), never by scanning names;
+  - P2: a pull resumed from a whole part reads its last byte so the owner ends that session.
+  - Tests: a_pin_that_cannot_be_written_is_taken_back, a_push_key_answers_the_file_it_published_even_when_names_changed
+    (first push lands as out-2.log, out.log removed, retry answers out-2.log with no second copy),
+    pen2 five whole-part resumes in a row never `busy`.
+
+## PR 2 landed
+- #4231 squash 7b874842ed. Fast CI on head 10000b5257: Fast Rust, Fast TypeScript, Windows check,
+  PR Fast Gate, Repo Hygiene pass.
+
+## PR 3 (wp3): origin.report attachments
+- `OriginReportArgs.attachments` (paths), catalog + bundled docs; `remote_dispatch.report_attachments/1`
+  (`MESH_CAP_REMOTE_REPORT_ATTACHMENTS`, separate because `DeliverOriginReport` is `deny_unknown_fields`);
+  `DeliverOriginReport` gains `grant` + `attachments` (omitted when empty).
+- Sender: every keyed report holds an in-flight guard and reserves a pending receipt (status, summary,
+  paths, sequence) in the same step as the sequence bump, before anything is delivered; a retry of the
+  same report reuses that sequence, another report under the key is `idempotency_mismatch`. A reserved
+  retry whose files can no longer be read still finishes: remotely the owner is asked with an empty
+  manifest (done when the wake is in the origin log), locally the launcher log is checked for the wake.
+  A remote origin without the capability is refused `remote_outdated` before the sequence moves.
+- Local: files upload into the launcher thread under `agent:<caller>:<wake key>` and go with the wake
+  (`Delivery::Wake`, marked like a send). Remote owner: `Prepare(Report)` authorizes against the
+  dispatch record (peer, correlation, remote thread pinned or unpinned), targets the origin thread, and
+  answers done when the wake key is in its log or the dispatch takes no wakes; delivery checks the grant
+  (exact key, target = origin thread) and keeps lane OW's `settle_awaited` after the wake.
+- Local review r1 (c62726ad08, gpt-6.1-terra) FAIL, 2 P1: guard only on file-bearing keyed reports;
+  no reservation before delivery (lost answer + changed or unreadable files). Both fixed as above;
+  P2 prefixed key length fixed (Prepare checks the key behind `key:`/`seq:`). P2 GOAT 1 parity: v1
+  keeps remote terminal `resultAttachments` on the task (origin/dev
+  apps/server/src/orchestration-v2/goat/RemoteDelegatedTasks.ts:302-317, OrchestratorMcpService.ts:1104);
+  this slice delivers files with the report wake only; task-result attachments stay a follow-up.
+- Tests: agent_attachments (pen2) A3 remote screenshot + local log with SHA-256, keyed replay, other
+  files / none under a key refused, origin without the capability refused with no frame and the next
+  report still sequence 1; agent_files_tests: key held -> busy without files, lost answer -> other or no
+  files refused, deleted source -> finished from the log under the same sequence, no second wake.
+- Local review r2 (149ecf482d) FAIL, 1 P1: a keyed local wake `local-report:<corr>:<key>` and the
+  unkeyed `local-report:<corr>:seq:<n>` could collide (clientRequestId `seq:2`), so recovery could take
+  another report's wake for its own and drop the file. Fixed: keyed local wakes are
+  `local-report:<corr>:key:<key>` (disjoint, as the remote `key:`/`seq:`). Failing first:
+  keyed_and_unkeyed_report_wakes_never_share_a_key failed on the old spelling ("no wake for keyed with
+  a file") and passes after. Residual: a keyed report from an older build that crashed after its wake
+  and before its receipt, retried after the upgrade, sends one more wake (no reservation existed then).
+  NOT RUN: a dedicated remote lost-answer test (the remote recovery path reuses PR 2's keyed
+  carry_agent_files probe); Windows locally (CI Windows check runs on the PR).

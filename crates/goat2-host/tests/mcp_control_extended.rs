@@ -68,7 +68,7 @@ const AGENT_WRITABLE_SETTINGS: [&str; 18] = [
     "automaticGitFetchInterval",
 ];
 
-const PERSON_ONLY_SETTINGS: [&str; 20] = [
+const PERSON_ONLY_SETTINGS: [&str; 21] = [
     "mcpServers",
     "goatBotAlerts",
     "keepAwakeWhileAgentsWork",
@@ -89,6 +89,7 @@ const PERSON_ONLY_SETTINGS: [&str; 20] = [
     "tailscaleProxyRouting",
     "cliProxyEnabled",
     "cliProxyEndpoint",
+    "providerOrder",
 ];
 
 fn sample_probe(models: Vec<ServerProviderModel>) -> ProviderProbeResult {
@@ -620,10 +621,12 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     )
     .await;
     assert_eq!(all["status"], "ok", "{all}");
-    // 33 + proxy routing (3) + lanConnections (#4155) + DF-411 cuaStrictInputGuards (1) = 38 total (18 agent-writable, 20 person-only).
-    assert_eq!(all["value"]["total"], 38);
+    // 33 + proxy routing (3) + lanConnections (#4155) + DF-411 cuaStrictInputGuards (1)
+    // + githubAccountChoices (#4224) + providerOrder (#4257) = 40 total (18 agent-writable,
+    // 22 person-only).
+    assert_eq!(all["value"]["total"], 40);
     assert_eq!(all["value"]["agentWritableCount"], 18);
-    assert_eq!(all["value"]["personOnlyCount"], 20);
+    assert_eq!(all["value"]["personOnlyCount"], 22);
 
     let entries = all["value"]["settings"].as_array().unwrap();
     let by_key: BTreeMap<&str, &Value> = entries
@@ -675,9 +678,9 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     )
     .await;
     assert_eq!(person_only["status"], "ok");
-    assert_eq!(person_only["value"]["total"], 20);
+    assert_eq!(person_only["value"]["total"], 22);
     assert_eq!(person_only["value"]["agentWritableCount"], 0);
-    assert_eq!(person_only["value"]["personOnlyCount"], 20);
+    assert_eq!(person_only["value"]["personOnlyCount"], 22);
 
     // Filter by explicit keys
     let subset = goat_call(

@@ -2,6 +2,7 @@
 import type {
   FleetAppOrServerUpdateItem,
   FleetAutoUpdateState,
+  FleetHostError,
   FleetRuntimeUpdateItem,
   FleetUpdateApplyInput,
   FleetUpdateApplyTarget,
@@ -208,6 +209,8 @@ const INTERNAL_REASON_CODE = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/u;
 export type FleetRowNote =
   | { readonly kind: "version_unknown" }
   | { readonly kind: (typeof VERSION_REASON_NOTES)[keyof typeof VERSION_REASON_NOTES] }
+  /** An update only that machine can apply (goat2-host fleet_member UPDATE_ON_MACHINE, #4264). */
+  | { readonly kind: "update_on_machine" }
   | { readonly kind: "error"; readonly message: string | null };
 
 /** What a row says under its name; `message: null` means an internal code with no wording. */
@@ -215,6 +218,7 @@ export function describeFleetRowNote(error: string | null | undefined): FleetRow
   const raw = error?.trim() ?? "";
   if (raw.length === 0) return null;
   if (VERSION_UNKNOWN_REASONS.has(raw)) return { kind: "version_unknown" };
+  if (raw === "update_on_machine") return { kind: "update_on_machine" };
   if (Object.hasOwn(VERSION_REASON_NOTES, raw)) {
     return { kind: VERSION_REASON_NOTES[raw as keyof typeof VERSION_REASON_NOTES] };
   }
@@ -331,6 +335,12 @@ function machineNameOfAlias(host: string): string {
   return host;
 }
 
+/** A checked machine's display name: from its rows, else from its Pen or SSH alias. */
+export function fleetMachineName(check: FleetUpdateCheckResult, host: string): string {
+  const row = check.appAndServers.find((item) => item.hostId === host) ?? check.runtimes.find((item) => item.hostId === host);
+  return row ? formatMachineDisplayName(row.hostName, row.hostSubtitle) : machineNameOfAlias(host);
+}
+
 /**
  * Groups runtime rows per machine, as GOAT 1 lists one row per machine on its Runtimes tab
  * (apps/web/src/components/sidebar/updateEverything.logic.ts:283 @ origin/dev): this machine
@@ -339,6 +349,8 @@ function machineNameOfAlias(host: string): string {
  */
 export function groupRuntimeItemsByMachine(
   check: FleetUpdateCheckResult | null,
+  /** Words one machine's check problem (by its `reason` when known); the host's text otherwise. */
+  describe: (entry: FleetHostError, machineName: string) => string = (entry) => entry.error,
 ): ReadonlyArray<RuntimeMachineGroup> {
   if (!check) return [];
   const byHost = new Map<string, FleetRuntimeUpdateItem[]>();
@@ -348,10 +360,10 @@ export function groupRuntimeItemsByMachine(
     else byHost.set(item.hostId, [item]);
   }
   const timedOut = new Set(check.timedOutHosts ?? []);
-  const errorsByHost = new Map<string, string[]>();
+  const errorsByHost = new Map<string, FleetHostError[]>();
   for (const entry of check.errors ?? []) {
     const list = errorsByHost.get(entry.host) ?? [];
-    if (!list.includes(entry.error)) list.push(entry.error);
+    list.push(entry);
     errorsByHost.set(entry.host, list);
   }
   const hosts = new Set([...byHost.keys(), ...timedOut, ...errorsByHost.keys()]);
@@ -370,6 +382,7 @@ export function groupRuntimeItemsByMachine(
       (entry) => entry.kind === "server" && entry.status === "update_available" && (entry.targetVersion?.trim() ?? "") !== "",
     );
     const role = items.map(openCodexRoleOf).find((value) => value !== null) ?? null;
+    const statuses = [...new Set((errorsByHost.get(host) ?? []).map((entry) => describe(entry, name)))];
     groups.push({
       key: host,
       name,
@@ -377,7 +390,7 @@ export function groupRuntimeItemsByMachine(
       openCodexRole: role,
       items,
       offline: timedOut.has(host),
-      status: errorsByHost.get(host)?.join(" ") ?? null,
+      status: statuses.length > 0 ? statuses.join(" ") : null,
       serverUpdate: server
         ? { currentVersion: server.currentVersion ?? null, targetVersion: server.targetVersion ?? "" }
         : null,
@@ -462,7 +475,10 @@ export function listRuntimeMachines(
   for (const group of groups) {
     const rows = group.items.filter((item) => isRuntimeRowShown(item, rowProgress[item.id]));
     const updateIds = selectableRuntimeIds(rows, rowProgress);
-    const active = rows.filter((item) => isRuntimeUpdate(item) || hasRowProgress(rowProgress[item.id]));
+    // An update only that machine can apply is still an update to list, never a failed check.
+    const active = rows.filter(
+      (item) => isRuntimeUpdate(item) || hasRowProgress(rowProgress[item.id]) || describeFleetRowNote(item.error)?.kind === "update_on_machine",
+    );
     const outOfReachRows = rows.filter((item) => !active.includes(item) && isOutOfReachRow(item));
     const failedRows = rows.filter((item) => !active.includes(item) && !outOfReachRows.includes(item));
     const worthListing =

@@ -41,17 +41,27 @@ it("shows an agent-opened browser card without opening the panel, and removes it
   expect(container.querySelector("article")).toBeNull();
 });
 
-it("renders host sessions, routes each Stop to its own thread, and takes over or resumes host-wide", async () => {
+it("renders host sessions, stops each surface without killing the thread, and takes over or resumes", async () => {
+  reloadPersonHoldsForTests();
   const now = new Date().toISOString();
   const state = emptyState();
   const image = { attachmentId: "pic", mimeType: "image/png", width: 320, height: 240, byteLen: 4 };
-  for (const [id, target] of [["app-thread", { kind: "app", label: "Notes" }], ["tab-thread", { kind: "tab", label: "example.test" }]] as const) {
+  const tabRuntimeId = JSON.stringify([GOAT2_ENVIRONMENT_ID, "tab-thread", null, "tab-one"]);
+  for (const [id, target] of [
+    ["app-thread", { kind: "app", label: "Notes" }],
+    ["tab-thread", { kind: "tab", label: "example.test", tabId: "tab-one" }],
+  ] as const) {
     state.cards[id] = { ...thread_card__example, id, title: id, activeRunId: `run-${id}`, status: "running", archivedAt: null, fenced: null, machine: null } as never;
     const runId = `run-${id}`;
     const call = item(id, runId, `call-${id}`, now, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [target] } } });
     const cell = item(id, runId, `cell-${id}`, now, { type: "screen_cell", cellStatus: "completed", action: "observe", durationMs: 1, images: [image] });
     state.threads[id] = { ...emptyThread(id, null), lines: [line(1, now, { type: "item.completed", runId, engineLocator: null, item: call }), line(2, now, { type: "item.completed", runId, engineLocator: null, item: cell })], running: { current: item(id, runId, "current", now, { type: "dynamic_tool", toolName: "goat_screen_run", outputMeta: { screenRun: { targets: [target] } } }) } };
   }
+  const setExplicitHumanTakeover = vi.fn().mockResolvedValue(undefined);
+  const prevDesktop = (window as unknown as { goat2Desktop?: unknown }).goat2Desktop;
+  (window as unknown as { goat2Desktop?: unknown }).goat2Desktop = {
+    preview: { setExplicitHumanTakeover },
+  };
   let snapshot = { state, connection: "open", computerUseState: { emergencyStopped: false } };
   const listeners = new Set<() => void>();
   const client = { setDocumentHidden: () => {}, getSnapshot: () => snapshot, subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); }, watchThread: () => () => {}, subscribeAgentCursor: () => () => {}, subscribeAgentCursorReset: () => () => {}, command: vi.fn().mockResolvedValue({ ok: true }), stopComputerUse: vi.fn().mockResolvedValue({ ok: true }), resumeComputerUse: vi.fn().mockResolvedValue({ ok: true }) };
@@ -60,17 +70,35 @@ it("renders host sessions, routes each Stop to its own thread, and takes over or
   const opened = vi.fn();
   const container = document.createElement("div"); document.body.append(container);
   const root = createRoot(container);
-  unmount = () => { act(() => root.unmount()); container.remove(); useRightPanelStore.getState().removeThread(ref); };
+  unmount = () => {
+    act(() => root.unmount());
+    container.remove();
+    useRightPanelStore.getState().removeThread(ref);
+    (window as unknown as { goat2Desktop?: unknown }).goat2Desktop = prevDesktop;
+    reloadPersonHoldsForTests();
+  };
   await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}><PreviewSessionStack onOpenThread={opened} /></HostProvider>));
   const sections = [...container.querySelectorAll("article")];
   expect(sections).toHaveLength(2);
   const app = sections.find((section) => section.textContent?.includes("Notes"))!;
   const tab = sections.find((section) => section.textContent?.includes("example.test"))!;
   expect(app.querySelector("img")?.getAttribute("src")).toBe("https://example.test/screen.png");
+  // Desktop Stop stops Computer Use — never kills the chat turn.
   await act(async () => app.querySelector<HTMLButtonElement>('[aria-label="Stop"]')!.click());
+  expect(client.stopComputerUse).toHaveBeenCalledWith("Stopped by user");
+  expect(client.command).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stop_thread" }));
+  // Browser Stop pauses browser agent control — never kills the chat turn and does not open right panel.
   await act(async () => tab.querySelector<HTMLButtonElement>('[aria-label="Stop"]')!.click());
-  expect(client.command.mock.calls).toEqual([[{ type: "stop_thread", threadId: "app-thread" }], [{ type: "stop_thread", threadId: "tab-thread" }]]);
+  expect(setExplicitHumanTakeover).toHaveBeenCalledWith(tabRuntimeId, true);
+  expect(usePersonHeldBrowserTabs.getState().explicitTakeovers[tabRuntimeId]).toBe("tab-thread");
+  expect(client.command).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stop_thread" }));
+  expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).isOpen).toBe(false);
+  // Resume browser card restores browser control cleanly.
+  await act(async () => tab.querySelector<HTMLButtonElement>('[aria-label="Resume"]')!.click());
+  expect(setExplicitHumanTakeover).toHaveBeenLastCalledWith(tabRuntimeId, false);
+  expect(usePersonHeldBrowserTabs.getState().explicitTakeovers[tabRuntimeId]).toBeUndefined();
   // Browser Take over focuses/opens the thread's browser tab in the right panel without stopping desktop CUA.
+  client.stopComputerUse.mockClear();
   await act(async () => tab.querySelector<HTMLButtonElement>('[aria-label="Take over"]')!.click());
   expect(client.stopComputerUse).not.toHaveBeenCalled();
   expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).isOpen).toBe(true);
@@ -81,7 +109,7 @@ it("renders host sessions, routes each Stop to its own thread, and takes over or
   snapshot = { ...snapshot, computerUseState: { emergencyStopped: true } };
   await act(async () => { for (const listener of listeners) listener(); });
   expect(container.textContent).toContain("Paused, you’re in control");
-  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Resume"]')!.click());
+  await act(async () => app.querySelector<HTMLButtonElement>('[aria-label="Resume"]')!.click());
   expect(client.resumeComputerUse).toHaveBeenCalledOnce();
 });
 
@@ -290,7 +318,8 @@ it("triggers host-wide desktop emergency stop on Escape via ComputerUseEmergency
   expect(client.command).not.toHaveBeenCalled();
 
   // 3. When desktop tool call completes (retained for 60s preview window, running empty, no desktop cursor),
-  // Escape no longer triggers spurious stopComputerUse and stops the focused browser session instead.
+  // Escape no longer triggers spurious stopComputerUse and pauses the focused browser session instead (never stop_thread).
+  reloadPersonHoldsForTests();
   client.stopComputerUse.mockClear();
   const nextThreads = {
     ...state.threads,
@@ -303,7 +332,10 @@ it("triggers host-wide desktop emergency stop on Escape via ComputerUseEmergency
     expandBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   });
   expect(client.stopComputerUse).not.toHaveBeenCalled();
-  expect(client.command).toHaveBeenCalledWith({ type: "stop_thread", threadId: "tab-thread" });
+  expect(client.command).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stop_thread" }));
+  expect(Object.keys(usePersonHeldBrowserTabs.getState().explicitTakeovers).length).toBeGreaterThan(0);
+  expect(browserArticle.querySelector('[aria-label="Resume"]')).not.toBeNull();
+  reloadPersonHoldsForTests();
 });
 
 it("hides the docked stack for an open empty right-panel launcher", async () => {
@@ -763,4 +795,182 @@ it("surfaces nested res.error.message when handoff_take_over fails on a browser 
       description: "Handoff was already closed on host",
     }),
   );
+});
+
+it("stops and resumes physical iOS, physical Android, iOS Simulator, and Android Emulator cards via device host routes without ever calling stop_thread", async () => {
+  const prevFetch = globalThis.fetch;
+  const prevHost = window.goat2Host;
+  window.goat2Host = { wsUrl: "ws://127.0.0.1:49202/ws", token: "bearer" };
+  let revision = 1;
+  const devices = [
+    { hostId: "local", id: "00008130-IOS", platform: "ios", name: "Physical iPhone", version: "iOS 27.0", booted: true, physical: true, paused: false },
+    { hostId: "local", id: "SIM-IOS-1", platform: "ios", name: "iPhone 18 Sim", version: "iOS 27.0", booted: true, physical: false },
+    { hostId: "local", id: "R5CT1-AND", platform: "android", name: "Pixel 10", version: "Android 16", booted: true, physical: true },
+    { hostId: "local", id: "emulator-5554", platform: "android", name: "Pixel Sim", version: "Android 16", booted: true, physical: false },
+  ] as Array<Record<string, unknown>>;
+  const sessions = devices.map((d, idx) => ({
+    threadId: "t-devices",
+    hostId: d.hostId,
+    deviceId: d.id,
+    platform: d.platform,
+    openedAt: `2026-12-07T00:00:0${idx}Z`,
+  }));
+  const makeState = () => ({
+    hosts: [],
+    hostStatus: "ready",
+    hostStatuses: {},
+    devices: devices.map((d) => ({ ...d })),
+    sessions,
+    onboardingCompleted: true,
+    agentAccessEnabled: true,
+    hubBasePath: "/api/device-hub",
+    revision,
+  });
+  const calls: Array<{ url: string; body: unknown }> = [];
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const body = typeof init?.body === "string" && init.body ? JSON.parse(init.body) : null;
+    if (url.endsWith("/api/device/state")) {
+      return Response.json(makeState());
+    }
+    if (init?.method === "POST") {
+      calls.push({ url, body });
+      if (url.includes("/api/device/physical-ios/00008130-IOS/pause")) {
+        devices[0]!.paused = true;
+        revision += 1;
+        return Response.json({ ok: true });
+      }
+      if (url.includes("/api/device/physical-ios/00008130-IOS/resume")) {
+        devices[0]!.paused = false;
+        revision += 1;
+        return Response.json({ ok: true });
+      }
+      if (url.endsWith("/api/device/pause")) {
+        const target = devices.find((d) => d.id === body?.deviceId);
+        if (target) target.paused = true;
+        revision += 1;
+        return Response.json(makeState());
+      }
+      if (url.endsWith("/api/device/resume")) {
+        const target = devices.find((d) => d.id === body?.deviceId);
+        if (target) target.paused = false;
+        revision += 1;
+        return Response.json(makeState());
+      }
+      if (url.endsWith("/api/device/android/resume")) {
+        const target = devices.find((d) => d.id === body?.serial);
+        if (target) target.paused = false;
+        revision += 1;
+        return Response.json({ ok: true, serial: body?.serial });
+      }
+    }
+    return Response.json({ ok: true });
+  }) as typeof fetch;
+
+  const state = emptyState();
+  state.cards["t-devices"] = {
+    ...thread_card__example,
+    id: "t-devices",
+    title: "Multi-device QA",
+    activeRunId: "run-dev",
+    status: "running",
+    archivedAt: null,
+    fenced: null,
+    machine: null,
+  } as never;
+  const snapshot = { state, connection: "open", computerUseState: { emergencyStopped: false } };
+  const client = {
+    setDocumentHidden: () => {},
+    getSnapshot: () => snapshot,
+    subscribe: () => () => {},
+    watchThread: () => () => {},
+    subscribeAgentCursor: () => () => {},
+    subscribeAgentCursorReset: () => () => {},
+    command: vi.fn().mockResolvedValue({ ok: true }),
+    stopComputerUse: vi.fn().mockResolvedValue({ ok: true }),
+    resumeComputerUse: vi.fn().mockResolvedValue({ ok: true }),
+  };
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  unmount = () => {
+    act(() => root.unmount());
+    container.remove();
+    globalThis.fetch = prevFetch;
+    window.goat2Host = prevHost;
+  };
+
+  await act(async () =>
+    root.render(
+      <HostProvider value={{ client: client as never, now: () => new Date(), desktop: false, build: null } as HostContextValue}>
+        <PreviewSessionStack threadId="t-devices" onOpenThread={() => {}} />
+      </HostProvider>,
+    ),
+  );
+
+  await vi.waitFor(() => {
+    expect(container.querySelectorAll('article[data-card-kind="device"]')).toHaveLength(4);
+  });
+
+  // 1. Stop each of the 4 device cards (and test focused Escape on the Android emulator card).
+  const clickStop = async (label: string) => {
+    const article = container.querySelector<HTMLElement>(`article[aria-label="${label}: Working"]`);
+    expect(article).not.toBeNull();
+    await act(async () => {
+      article!.querySelector<HTMLButtonElement>('[aria-label="Stop"]')!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  };
+  await clickStop("Physical iPhone");
+  await clickStop("iPhone 18 Sim");
+  await clickStop("Pixel 10");
+
+  // Focused Escape on Android Emulator card also pauses without stop_thread.
+  const emuArticle = container.querySelector<HTMLElement>('article[aria-label="Pixel Sim: Working"]')!;
+  const emuExpand = emuArticle.querySelector<HTMLButtonElement>('[aria-label="Expand"]')!;
+  emuExpand.focus();
+  await act(async () => {
+    emuExpand.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  await vi.waitFor(() => {
+    expect(container.querySelectorAll('article[aria-label$=": Paused"]')).toHaveLength(4);
+  });
+  expect(client.command).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stop_thread" }));
+  expect(client.stopComputerUse).not.toHaveBeenCalled();
+  expect(calls.map((c) => c.url)).toEqual(
+    expect.arrayContaining([
+      expect.stringContaining("/api/device/physical-ios/00008130-IOS/pause"),
+      expect.stringContaining("/api/device/pause"),
+    ]),
+  );
+  expect(calls.filter((c) => c.url.endsWith("/api/device/pause")).map((c) => (c.body as { deviceId: string }).deviceId)).toEqual([
+    "SIM-IOS-1",
+    "R5CT1-AND",
+    "emulator-5554",
+  ]);
+
+  // 2. Resume all 4 cards and verify each routes to its proper host resume endpoint.
+  calls.length = 0;
+  for (const label of ["Physical iPhone", "iPhone 18 Sim", "Pixel 10", "Pixel Sim"]) {
+    const paused = container.querySelector<HTMLElement>(`article[aria-label="${label}: Paused"]`)!;
+    await act(async () => {
+      paused.querySelector<HTMLButtonElement>('[aria-label="Resume"]')!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  }
+  await vi.waitFor(() => {
+    expect(container.querySelectorAll('article[aria-label$=": Working"]')).toHaveLength(4);
+  });
+  expect(calls.some((c) => c.url.includes("/api/device/physical-ios/00008130-IOS/resume"))).toBe(true);
+  expect(calls.some((c) => c.url.endsWith("/api/device/android/resume") && (c.body as { serial: string }).serial === "R5CT1-AND")).toBe(true);
+  expect(calls.filter((c) => c.url.endsWith("/api/device/resume")).map((c) => (c.body as { deviceId: string }).deviceId)).toEqual([
+    "SIM-IOS-1",
+    "emulator-5554",
+  ]);
+  expect(client.command).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stop_thread" }));
 });

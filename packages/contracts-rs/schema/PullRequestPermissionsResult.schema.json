@@ -17,6 +17,9 @@
         "deleteBranch": {
           "type": "boolean"
         },
+        "deleteComment": {
+          "type": "boolean"
+        },
         "diff": {
           "type": "boolean"
         },
@@ -75,6 +78,9 @@
           "type": "string"
         },
         "withheldFileDiff": {
+          "type": "boolean"
+        },
+        "workflowRuns": {
           "type": "boolean"
         }
       },

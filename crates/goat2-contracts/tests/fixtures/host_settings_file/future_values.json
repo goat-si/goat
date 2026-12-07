@@ -60,6 +60,7 @@
     "sidebarAutoSettleKeepPullRequests": false,
     "tailscaleProxyRouting": false,
     "cliProxyEnabled": false,
+    "providerOrder": [],
     "keepAwakeWhileAgentsWork": true,
     "automaticRuntimeUpdates": true,
     "automaticServerUpdates": true,
@@ -90,6 +91,7 @@
     },
     "sourceControlWritingStyle": "repo_conventions",
     "sourceControlCustomInstructions": "",
-    "followChangeRequestTemplates": true
+    "followChangeRequestTemplates": true,
+    "githubAccountChoices": {}
   }
 }

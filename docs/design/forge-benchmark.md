@@ -13,13 +13,13 @@ ports and web code.
 | Area | Feature | T3 Code / Orca / GOAT 1 (path:line) | GOAT 2 (path:line) | Gap | Effort |
 |---|---|---|---|---|---|
 | Auth | Use the existing gh login / GH_TOKEN | T3 gh auth status per host and account, packages/source-control-github/src/server/gitHubAuthStatus.ts:36,73; GOAT 1 GitHubCredentials.ts:123-241 | Missing at 48779df28aa: only the never-filled store. Landed in #4148 (0bcc5bdc38e, forge/cli_credentials.rs), RUN end to end on macOS | closed | - |
-| Auth | Several accounts on one host | Orca gh-account-token.ts:94,104,117 (user+host bound token); T3 gitHubAuthStatus.ts:82 (active account per host) | One credential per origin (credentials.rs:474); CLI path uses gh's active account | small | M |
-| Auth | GitHub App device sign-in + refresh | T3 GitHubAppSignIn.ts:104,195,305,375 | Missing | large | L |
+| Auth | Several accounts on one host | Orca gh-account-token.ts:94,104,117 (user+host bound token); T3 gitHubAuthStatus.ts:82 (active account per host) | This branch adds a per-host Settings picker and verifies selected gh identity before use; stored credentials and environment tokens retain priority. | pending integration review | M |
+| Auth | GitHub App device sign-in + refresh | T3 GitHubAppSignIn.ts:104,195,305,375 | Lane L2 (docs/design/forge-github-app.md): host device flow, sealed refresh token, background refresh, Settings card; needs a configured GitHub App client ID | closed by L2 | L |
 | Auth | GitLab CLI login (glab) | Orca hosted-review-creation-provider.ts:19-114 | glab login wired for gitlab.com and GITLAB_HOST through the helper's verified source (this branch); env tokens via the Settings token slice | small | S |
 | Auth | Save a token in Settings | GOAT 1 GitHubSourceControlProvider.ts:269 ("token saved in Settings overrides GH_TOKEN and the gh login") | Store exists (credentials.rs:399 create) with no UI or host method | small | M |
 | Discovery | PR for branch / thread | T3 ThreadPullRequestsPanel.tsx:18,123; GOAT 1 GitHubPullRequestProvider.ts:505 | host.rs:1291,1328 branch discovery with recheck, 60 s single-flight cache host.rs:298 | none | - |
 | List | Repository list, filters, cursor | T3 GitHubPullRequestApi.ts:929 (draft/author qualifiers) | helper protocol.ts:150,156 (scope, state, involvement, cursor) | none | - |
-| List | Search across repositories | T3 GitHubPullRequestProvider.ts:291,455; GOAT 1 GitHubPullRequestProvider.ts:431,468 | Repository-scoped list only (drivers/github.ts:305) | small | M |
+| List | Search across repositories | T3 GitHubPullRequestProvider.ts:291,455; GOAT 1 GitHubPullRequestProvider.ts:431,468 | Lane L5 (branch goat2_forge_cross_repo_search): helper pr.search (drivers/github-search.ts), host read with 30 s credential-scoped cache, MCP pull_request.list scope search, PR screen All of GitHub scope; design forge-cross-repo-search.md | closed by L5 | M |
 | Detail | Body, commits, files, timeline | T3 pullRequestReads.graphql:79 | helper server.ts:347,374; timeline with commits and review threads pr-reads.ts:24 | none | - |
 | CI | Check status in panel and watch | T3 GitHubPullRequestProvider.ts:347 | pr_watch.rs:110; helper drivers/github.ts:330,343 | none | - |
 | CI | Failed job log excerpt in the panel | T3 GitHubPullRequestApi.ts:3018,3074 (actions/jobs/{id}/logs); Orca check-job-log-tails.ts:15,69,94 (bounded tails) | Implementation in progress on this branch: helper, host, and panel wired; validation ongoing (see 2026-12-07-forge-check-logs devlog) | pending verification | M |
@@ -31,10 +31,10 @@ ports and web code.
 | Merge | Methods, auto-merge | T3 GitHubPullRequestProvider.ts:102 | pr-writes.ts:117 merge and auto-merge actions | none | - |
 | Merge | Merge queue removal wake | T3 apps/server/src/orchestration-v2/pullRequestWatch.ts:269-284,453-458 | GitHub removal event carried in detail and persisted by pr_watch | implemented | S |
 | Worktree | Check out a PR locally or into a worktree | T3 PullRequestDetailActions.tsx:93,133 | pr_checkout.rs:136,750,845 | none | - |
-| Worktree | PR worktree on a remote machine | Orca start-points/pr-start-point.ts:1 | Worktree option hidden for machine (V1PullRequestDetailSurface.tsx:396) | small | M |
+| Worktree | PR worktree on a remote machine | Orca start-points/pr-start-point.ts:1 | Lane L6: the owning machine prepares the worktree when it advertises ui_remote_panels.pr_worktree/1 (remote_panel/mod.rs execute_peer_panel_frame; UI gate useMachinePrWorktree.ts); RUN in two-host tests, see forge-remote-pr-worktree.md | closed (L6) | - |
 | Git | Push, pull, publish | T3 GitManager.ts:3223 | git_actions.rs:763; publish host.rs:1727-1838 | none | - |
 | Providers | GitLab, Bitbucket, Forgejo, GitCafe | Orca forge-provider.ts:75-266 | helper drivers/registry.ts:7,82 | none | - |
-| Providers | Azure DevOps reads | T3 AzureDevOpsPullRequestCli.ts:150,232,596; Orca forge-provider.ts:227 | Adapter reports unavailable (drivers/azure-devops.ts:10,19) | large | L |
+| Providers | Azure DevOps reads | T3 AzureDevOpsPullRequestCli.ts:150,232,596; Orca forge-provider.ts:227 | Lane L3 (goat2_forge_azure_devops): credential-bound REST reads (list, summary, detail with policy checks, timeline, diff) in drivers/azure-devops*.ts; az login / AZURE_DEVOPS_EXT_PAT source forge/azure_credentials.rs; writes next | closed (reads) | L |
 | Providers | Gitea reads | Orca forge-provider.ts:266 | Missing at 48779df28aa. Lane L4 (goat2_forge_gitea): branch discovery, pr.list and tea / GITEA_TOKEN login for Gitea and Forgejo (forge-gitea.md); detail, checks and writes were already in the v1 Forgejo driver | closed by L4 | - |
 | Platforms | Stopped WSL distro guard | Orca pr-start-point-wsl-gate.ts:10,20,25 | Not found | candidate | M |
 | Performance | Rate limits, caching | T3 GitHubRequestPolicy.ts:458; Orca gh-account-token.ts:117 | Credential-scoped quota drivers/github.ts:150,168; polls host.rs:61 | none | - |
@@ -53,8 +53,8 @@ Each item is one PR; UI slices carry screenshots through the pr-assets branch.
 5. Merge-queue removal wake for pr_watch.
 6. Account choice per host (several gh accounts), then a Settings action to save a token.
 
-Also open: agents cannot change PR state through GOAT 2's MCP (no pull_request.action), so they cannot
-re-run CI themselves yet.
+Agents change PR state through `pull_request.action` (merge at an exact head, reviews, re-run failed checks,
+ready/draft, close/reopen, labels, reviewers), the same checked write as the panel: [forge-pr-action.md](forge-pr-action.md).
 
 Not in this lane (large, need owner direction): GitHub App sign-in, Azure DevOps and Gitea providers,
 cross-repository search, remote PR worktrees, WSL guard.

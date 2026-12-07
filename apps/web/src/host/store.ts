@@ -9,6 +9,7 @@ import { botResultWatermarkSeed, type BotResultWatermarkSeed } from "./botNotify
 import { COMMAND_OUTPUT_TAIL_UTF16, isKnownTurnItem, type BotWorkRow, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
 import { presentFenced } from "./deriveThread.ts";
 import { threadKey, threadKeyParts } from "./threadIdentity.ts";
+import { itemSeenKey, withFirstSeen, type FirstSeen } from "./firstSeen.ts";
 
 export {
   askAnswer,
@@ -70,6 +71,11 @@ export interface ThreadView {
    * set silently on interrupt / session drop).
    */
   running: Record<string, TurnItem>;
+  /**
+   * When each live row and each steer this client sent first showed (firstSeen.ts): the timeline keeps a steer below
+   * what showed before it and above what showed after (steerOrder.ts). Live only, dropped with the view and on reset.
+   */
+  firstSeen?: FirstSeen | undefined;
   /**
    * How many thread_reset frames this view has taken (P3-A request). A reset and its replay can reach listeners in one
    * coalesced notification with the same epoch and cursor, so a controller that must drop state derived from the
@@ -653,7 +659,10 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       // Its item.completed already arrived (a start replayed late): the finished item wins.
       // Its own run's completion only: a later run may reuse the id (owner P1 2026-11-30).
       if (hasCompletedItem(t.lines, frame.item.id, frame.item.runId) && !reopenedNative(frame.item, t.lines)) return none(state);
-      return none(withThread(state, frame.threadId, (v) => ({ ...v, running: { ...v.running, [frame.item.id]: frame.item } })));
+      return none(withThread(state, frame.threadId, (v) => withFirstSeen(
+        { ...v, running: { ...v.running, [frame.item.id]: frame.item } },
+        itemSeenKey(frame.item.runId ?? newestRunId(v.lines), frame.item.id),
+      )));
     }
     case "text_append": {
       const t = state.threads[frame.threadId];
@@ -694,11 +703,11 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       const existingKind = t.streamKinds[frame.itemId];
       const desiredKind = existingKind ?? frame.streamKind ?? "assistant_text";
       const nextStreamKinds = existingKind === desiredKind ? t.streamKinds : { ...t.streamKinds, [frame.itemId]: desiredKind };
-      return none(withThread(state, frame.threadId, (v) => ({
-        ...v,
-        streaming: { ...v.streaming, [frame.itemId]: next.text },
-        streamKinds: nextStreamKinds,
-      })));
+      return none(withThread(state, frame.threadId, (v) => {
+        const streamed = { ...v, streaming: { ...v.streaming, [frame.itemId]: next.text }, streamKinds: nextStreamKinds };
+        // A stream's first text is when its row shows (the timeline draws a live stream in the newest run).
+        return have === undefined ? withFirstSeen(streamed, itemSeenKey(newestRunId(v.lines), frame.itemId)) : streamed;
+      }));
     }
     case "thread_usage": {
       const t = state.threads[frame.threadId];
@@ -707,6 +716,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     }
     case "terminal_output":
     case "terminal_exited":
+    case "terminal_resized":
     case "providers":
       // Terminal and provider subscriptions are handled directly by HostClient.
       return none(state);

@@ -345,7 +345,7 @@ Anything else is refused. After the key confirmation, a `tcp`, `mesh` or member 
 | 4400 | cryptographic or framing failure: bad handshake message, bad record, bad stream record, bad mesh line, an empty message on a direct socket | node, initiator |
 | 4401 | not admitted: refused at admission, no longer a member, invite unknown or used, a refused join or account request, a list or registration change ending a client | node |
 | 4402 | relay protocol error: bad frame, bad acknowledgement, bad challenge | relay, node |
-| 4403 | uplink authentication failed or timed out | relay |
+| 4403 | uplink authentication failed or timed out; a client or tunnel socket's entitlement refused (see below) | relay |
 | 4404 | offline: no uplink for that node, the uplink went away, a session failure without a code, no program for a service, a local connection that cannot be made | relay, node |
 | 4408 | timeout or overflow: pending, idle, handshake, window, receive queue, memory budget, a wait for an account joiner | relay, node |
 | 4409 | uplink replaced by a newer one for the same node; a listed client's session replaced by its newer session on another path (section "Phone slots") | relay, node |
@@ -356,6 +356,8 @@ Anything else is refused. After the key confirmation, a `tcp`, `mesh` or member 
 | 4509 | a mesh sync between a shared-epoch mesh and a peer that does not announce it | node |
 
 Close codes travel outside Noise. A code seen on a direct-listener socket is never taken as the node's own answer (section "Direct listener").
+
+**A relay's own refusal is not the node's.** A relay forwards a node's close with the code alone. When it refuses a client or tunnel socket itself at the upgrade (an entitlement that is missing where one is required, invalid, or turns relaying off, or an entitlement it has no verifier for), it closes with a code and a reason text. Relays send that refusal as 4401; a client reads a 4401 that carries a reason as 4403, so a race goes on to its other relays and no caller takes it for the node's "not admitted" (issue #4252: an approved joiner whose entitlement one of its relays refused read that as "not approved yet" forever).
 
 ## Mesh
 
@@ -605,7 +607,7 @@ An account join is a kind `0x04` session with `{"v":1,"stream":"account","name":
 4. The member syncs with the other reachable members (bounded by 5 s), then decides on the fresh view: the assertion checks again, the key is not revoked and not already a member.
 5. If the mesh is locked (now, or by the time it signs), it queues the request and answers `{"t":"queued","id":<request id>,"member":<its own name>}`, then closes with 1000. Otherwise it signs the Google admit, pushes it to the other members, and sends its record set and `{"t":"done","mesh":<meshId>}` as in an invite join.
 
-Any refusal is a `refused` line and 4401. A queued joiner later fetches the set with a plain kind `0x01` mesh sync once a member approved it; a 4401 means "not approved yet".
+Any refusal is a `refused` line and 4401. A queued joiner later fetches the set with a plain kind `0x01` mesh sync once a member approved it; a 4401 means "not approved yet". A joiner that a member refuses as `already a member` (a member approved it and an earlier sign-in ended before it fetched the set) is done joining: it fetches the set the same way, from that member first and then from every other listed machine, every 5 s for up to 30 minutes, and finishes as after a join (issue #4252).
 
 **Check.** A joiner that a listed machine refuses (4401) during its first syncs may ask that machine to check the records it holds: kind `0x04`, then `{"t":"check","assertion":<assertion>}`, then a mesh sync as initiator. The member checks the assertion as above (but serves even when it is not a member itself), sends its hello with `have` and the same `pen` announcement as a sync (`"2.0"` in a shared-epoch mesh, else `"1.1"`), merges the joiner's records into a scratch copy of its own set, and on the joiner's `done` answers with its records and `done` only if the scratch view makes the joiner a member through admitters that its own view does not revoke (walking from the joiner toward the founder, it accepts at the first key its own view counts as a member and refuses at the first key its own view revoked); otherwise it refuses (4401). It stores nothing the joiner sent.
 
@@ -640,7 +642,7 @@ The **token** answer is `{"assertion":<assertion>,"account":{"sub","email"},"log
 
 A **member's check** against its binding: `kid` is the binding key's and the signature verifies under it; `iss` equals the binding's `loginUrl`; `sub` equals the binding's `sub`; and `iat - 60 s ≤ now < exp + 60 s`. `login.json` has proofs, an assertion and check cases at the edges of the skew.
 
-**Sign-in.** `goat2-pen login` starts the device flow, prints the user code and polls. With no mesh registered for the account it binds this node's mesh (founding a shared-epoch mesh if it has none) and registers. With a mesh registered it joins it (above) unless this node is already a member, in which case it offers to bind the mesh again and registers.
+**Sign-in.** `goat2-pen login` starts the device flow, prints the user code and polls. With no mesh registered for the account it binds this node's mesh (founding a shared-epoch mesh if it has none) and registers. With a mesh registered it joins it (above) unless this node is already a member, in which case it offers to bind the mesh again and registers. Its relay sockets carry the sign-in's entitlement, else the stored one, but never one whose claims say `relayAllowed: false` (the sign-in's entitlement before registration is such a one): a relay that checks entitlements refuses a socket carrying it, while one that lets sockets without an entitlement in carries the join.
 
 ## Bound invites
 
@@ -666,7 +668,7 @@ A node may use several relays at once. Its list lives in `config.json` (`relays`
 
 **Uplinks.** The node keeps one uplink per listed relay, each with its own reconnect loop, and answers sessions from all of them alike. Each uplink's state is `connecting`, `up` or `replaced`; the node's overall state is `up` when any uplink is up (`stopped` or `left` once it halted).
 
-**Racing a session (kind `0x01` and service pairing).** The initiator opens a client socket on every relay at once and runs message 1 and 2 on each. The first path whose message 2 verifies wins: only that one sends the key confirmation; every other path is closed with 1000 unconfirmed (one still connecting finishes its WebSocket handshake first, so the node does not see an aborted upgrade). A 4401 or 4400 close before message 2 on a relay path is the node's own answer and ends the race with that error. An explained refusal (v1.8) ends the race on any path, direct ones included, since its message 2 verified. A message 2 that fails to verify on one path may be a relay's forgery, so the race goes on. When every path fails, the race reports the first handshake error, else 4404, else the last error. The race is bounded by 15 s.
+**Racing a session (kind `0x01` and service pairing).** The initiator opens a client socket on every relay at once and runs message 1 and 2 on each. The first path whose message 2 verifies wins: only that one sends the key confirmation; every other path is closed with 1000 unconfirmed (one still connecting finishes its WebSocket handshake first, so the node does not see an aborted upgrade). A 4401 or 4400 close before message 2 on a relay path is the node's own answer and ends the race with that error (a relay's own refusal of the socket reads as 4403, section "Close codes", and is that path's failure only). An explained refusal (v1.8) ends the race on any path, direct ones included, since its message 2 verified. A message 2 that fails to verify on one path may be a relay's forgery, so the race goes on. When every path fails, the race reports the first handshake error, else 4404, else the last error. The race is bounded by 15 s.
 
 **A phone's fallback relays.** A phone keeps the relays of its pairing QR, and a node may later move to other relays. When at least one relay the phone saved for a node is on its build's relay allowlist, the phone's race also holds the allowlist's other relays as fallbacks: they join the race as soon as every saved relay has failed without the node's own answer (a 4404 from a relay the node left, say), without waiting for direct candidates still pending, and race like any relay. A machine paired without a relay, or on relays the build does not list, gets no fallback.
 
@@ -717,6 +719,7 @@ The state folder (default `~/.goat2/pen`, Dev `~/.goat2-dev/pen`; `GOAT2_PEN_HOM
 | `watch` | | view lines (below) |
 | `watch.snapshot` | | snapshot lines (section "Snapshot watch") |
 | `service.register` | `name`, `port`, `key` | section "Registration" |
+| `service.dial` | `nodeId`, `noisePub`, `name` | section "Service dial" (v1.13): one answer line, then the connection is the stream |
 | `traffic.report` | `node`, `relay`, `in`, `out` | section "Traffic counters" |
 | `invite.cancel`, `invite.status`, `invite.ack`, bound `invite` | | section "Bound invites" |
 | `join.code`, `join.code.watch`, `join.code.answer` | | section "Code join" (v1.10) |
@@ -748,7 +751,7 @@ A push result is `taken`, `offline`, `refused`, `not taken: the relay is busy (4
 
 A node counts, for the last 24 hours, the stream bytes it carried with each member over each path, in 15-minute buckets (96 of them), in memory only. Only DATA payload bytes count (no framing, CREDIT or FIN, nothing of the layers below). At most 512 (member, path) pairs are held; a new pair past that, while all of them still hold bytes, is refused.
 
-Sessions the node accepts for `tcp` and named `service` are counted by the node itself. Sessions that `goat2-pen pipe` and `goat2-pen forward` open report their bytes over the control socket every 2 minutes and once at the end, each report bounded by 1 s:
+Sessions the node accepts for `tcp` and named `service`, and the streams it opens for `service.dial`, are counted by the node itself. Sessions that `goat2-pen pipe` and `goat2-pen forward` open report their bytes over the control socket every 2 minutes and once at the end, each report bounded by 1 s:
 
 `{"op":"traffic.report","node":<nodeId>,"relay":<path>,"in":<bytes>,"out":<bytes>}`
 
@@ -909,6 +912,30 @@ Since v1.9 the ready line is followed, in the same write, by exactly one path li
 
 A session never changes path: a pipe that reconnects is a new pipe with its own path line. A reader takes only the line right after the ready line, ignores a path line with another version or another first word, and treats a missing one (a pipe older than 1.9) as an unknown path, never as `direct`. Nothing else is promised about stderr after the path line.
 
+### Service dial (v1.13)
+
+A program on the machine can open a service stream to a member through the running node instead of starting a `goat2-pen pipe` for it. It connects to `control.sock` (after checking the folder's `channel`) and sends:
+
+`{"op":"service.dial","nodeId":<nodeId>,"noisePub":<noisePub>,"name":<service>}`
+
+The member is taken exactly as the exact pipe takes it: it must be in the node's view with exactly that nodeId and exactly that `noisePub` text. The node opens the kind `0x01` service session the exact pipe opens (the same direct candidates and relays, racing them, with the node's entitlement) and answers exactly one line:
+
+- `{"t":"ready","nodeId","noisePub","path"}`: the far end proved it holds that Noise key (what the ready line states); `path` is the path line the exact pipe would write, without its LF (section "Exact dial and the ready line"). The connection is now the stream.
+- `{"t":"refused","error"}`: no member with that nodeId and key, or it was revoked during the dial, or this node is no longer a member.
+- `{"t":"failed","error"}`: the dial was made and failed.
+- `{"t":"busy","error"}`: 512 service streams are already open; nothing was dialed.
+- `{"error"}` with no `t`: a malformed request, refused before anything was dialed. A node older than 1.13 answers `{"error":"unknown op \"service.dial\""}`.
+
+A client sends nothing more until the answer; a connection that ends before the answer cancels the dial (the node keeps up to 64 KiB of bytes sent early as the stream's first bytes and still notices the end; more than that ends the dial without an answer). After a ready answer the two directions differ:
+
+- **Node to program**: the member's bytes, raw. The member's FIN half-closes the socket's write side (the program reads EOF).
+- **Program to node**: frames of a 4-byte big-endian length followed by that many stream bytes (at most 1 MiB per frame). A zero-length frame is the program's FIN. After it the program keeps the socket open and sends nothing more; it closes the socket once it has read to EOF.
+- A socket that ends anywhere else (before the FIN frame, inside a frame, or after the FIN frame while the stream still runs), or a byte after the FIN frame, aborts the session: the program dropped the stream, and the node closes the session as a pipe whose process is killed would. The stream ends cleanly when both FINs were sent; any error closes the session and the socket.
+
+The node counts the stream's bytes itself, under the path it won (as for sessions it accepts; a relay it does not list counts as `""`). It closes the stream with 4401 when the member is revoked or this node is no longer a member, and ends every stream when it stops; each of these also closes the socket, so a program that stopped reading cannot hold a stream open. A service stream holds none of the 512 control connections (section "Local control socket"): it gives its connection's place back once its op is known and holds one of 512 service stream places instead, with no 5 s bound on its writes. `status` lists `"service.dial/1"` in `features`.
+
+GOAT's host tries `service.dial` first and runs the exact pipe, unchanged, whenever the node opened nothing: no socket, a socket that ends before any byte of an answer, an unknown op, a plain `{"error"}`, `busy`, on Windows, when `GOAT2_PEN_UDS_DIAL=0` (the host's kill switch) and when `GOAT2_PEN_RELAYS` (Dev `GOAT2_DEV_PEN_RELAYS`), which only the pipe reads, is set. `refused`, `failed`, an answer for another member, a malformed or cut-off answer and its 25 s deadline end the open without a pipe. `goat2-pen pipe` stays as it is for ssh and every other caller.
+
 ## Direct listener
 
 A node also accepts client sockets directly, without a relay (Options `DirectListen`). Its listener serves the client path of a relay for this node only, so a dialer reaches it exactly as it reaches a relay where the node is online: each WebSocket is one session, carrying Noise messages as binary messages. The Noise handshake authenticates; the listener admits sockets, never members.
@@ -1008,6 +1035,7 @@ The code marks what each protocol version added in its comments, vectors and mes
 | v1.9 | The exact pipe's path line after its ready line (section "Exact dial and the ready line"): `direct` with the address class, or `relay` with the relay's URL (no userinfo, query or fragment). An older pipe writes only the ready line, and its reader shows the path as unknown. |
 | v1.10 | Code join: `GET /v1/node` on the direct listener, the `join-code` stream and the ops `join.code`, `join.code.watch` and `join.code.answer` (section "Code join"). A node older than 1.10 answers 404 to `/v1/node`, refuses the stream with 4401 and the ops as unknown. |
 | v1.12 | The direct listener's switch: `GOAT2_PEN_DIRECT` values `lan` and `on`, op `direct.set`, `direct` and `lanAdvice` in `status` and snapshots, feature `direct.set/1` (section "Direct listener", switch). A node older than 1.12 refuses the op as unknown and reports neither field. |
+| v1.13 | Service dial: op `service.dial` opens a service stream through the node on its control connection, with framed program bytes, feature `service.dial/1` (section "Service dial"). A node older than 1.13 refuses the op as unknown and the program runs the exact pipe. |
 | v1.11 | Relay refresh: the `addrs` answer may carry the node's allowlisted relays, and a phone races them first on its next dial (section "Direct listener", relay refresh). A phone older than 1.11 ignores the member; a node older than 1.11 omits it and the phone keeps its pairing QR's relays. |
 
 Not tied to a version number in the code: the shared epoch (record body version 2, sync announcement `"2.0"`, close code 4509), version 2 invite tokens with several relays, bound invites (advertised by the `features` list of `status`), and the feature-gated `/v2/tunnel/<nodeId>` multiplexed client endpoint.

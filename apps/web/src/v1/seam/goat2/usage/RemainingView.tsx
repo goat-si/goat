@@ -10,6 +10,7 @@ import { Button, InlineButton } from "../../../components/ui/button";
 import { cn } from "../../../lib/utils";
 import { formatShortTimestamp } from "../../../timestampFormat";
 import { QuotaWindowRow } from "./QuotaWindowRow";
+import { staleReadingAge } from "./staleReading";
 import { asV1DriverKind } from "./usageData";
 
 export interface RemainingViewProps {
@@ -38,6 +39,7 @@ function QuotaProviderSection({
   const checkedLabel = section.checkedAt
     ? formatShortTimestamp(section.checkedAt, timestampFormat)
     : null;
+  const staleAge = section.status === "stale" ? staleReadingAge(section.checkedAt, now) : null;
 
   return (
     <section
@@ -61,8 +63,10 @@ function QuotaProviderSection({
                   {t("usage.remaining.limitReached")}
                 </Badge>
               ) : section.status === "stale" ? (
-                <Badge variant="warning" size="sm">
-                  {t("usage.remaining.noCurrentReading")}
+                <Badge variant="warning" size="sm" data-usage-stale-reading="">
+                  {staleAge !== null
+                    ? t("usage.remaining.noCurrentReadingAge", { age: staleAge })
+                    : t("usage.remaining.noCurrentReading")}
                 </Badge>
               ) : null}
             </div>

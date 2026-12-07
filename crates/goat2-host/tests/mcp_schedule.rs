@@ -1814,6 +1814,7 @@ async fn ws_scheduled_task_frames_are_closed_bounded_and_validate_bound_thread()
             create_workspace_root_if_missing: None,
             default_model_selection: None,
             scripts: None,
+            machine: None,
         })
         .await
         .unwrap();

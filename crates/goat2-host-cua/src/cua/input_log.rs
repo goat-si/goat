@@ -105,6 +105,41 @@ pub fn input_kinds(tool: &str, args: &Value) -> Vec<InputKind> {
     if tool == "move_cursor" && !moves_pointer(args) {
         return vec![];
     }
+    if tool == "run_steps" {
+        let Some(steps) = args.get("steps").and_then(Value::as_array) else {
+            return BOTH.to_vec();
+        };
+        if steps.is_empty() {
+            return BOTH.to_vec();
+        }
+        let mut combined = Vec::new();
+        for step in steps {
+            let Some(step_obj) = step.as_object() else {
+                return BOTH.to_vec();
+            };
+            let Some(step_tool) = step_obj
+                .get("tool")
+                .or_else(|| step_obj.get("op"))
+                .or_else(|| step_obj.get("action"))
+                .and_then(Value::as_str)
+            else {
+                return BOTH.to_vec();
+            };
+            if step_tool == "run_steps" {
+                return BOTH.to_vec();
+            }
+            let step_args = step_obj
+                .get("args")
+                .or_else(|| step_obj.get("arguments"))
+                .unwrap_or(step);
+            for kind in input_kinds(step_tool, step_args) {
+                if !combined.contains(&kind) {
+                    combined.push(kind);
+                }
+            }
+        }
+        return combined;
+    }
     // A point makes a keyboard tool click there first; modifiers make a pointer tool press keys.
     let point =
         args.get("x").is_some_and(Value::is_number) || args.get("y").is_some_and(Value::is_number);
@@ -513,5 +548,58 @@ mod tests {
             "older than KEEP_MS cannot be judged"
         );
         assert!(AgentInputLog::remembers(1, KEEP_MS));
+    }
+
+    #[test]
+    fn run_steps_input_kinds_reflects_step_tools_instead_of_blindly_reporting_both() {
+        let keys_only = serde_json::json!({
+            "steps": [
+                {"tool": "press_key", "args": {"key": "2"}},
+                {"tool": "press_key", "args": {"key": "3"}}
+            ]
+        });
+        assert_eq!(
+            input_kinds("run_steps", &keys_only),
+            vec![InputKind::Keyboard]
+        );
+
+        let click_and_key = serde_json::json!({
+            "steps": [
+                {"tool": "click", "args": {"x": 10, "y": 20}},
+                {"tool": "press_key", "args": {"key": "a"}}
+            ]
+        });
+        assert_eq!(
+            input_kinds("run_steps", &click_and_key),
+            vec![InputKind::Pointer, InputKind::Keyboard]
+        );
+
+        let empty = serde_json::json!({"steps": []});
+        assert_eq!(input_kinds("run_steps", &empty), BOTH.to_vec());
+
+        let nested = serde_json::json!({"steps": [{"tool": "run_steps", "args": {"steps": []}}]});
+        assert_eq!(input_kinds("run_steps", &nested), BOTH.to_vec());
+
+        let unknown = serde_json::json!({"steps": [{"tool": "mystery_tool", "args": {}}]});
+        assert_eq!(input_kinds("run_steps", &unknown), BOTH.to_vec());
+
+        let scroll_keys =
+            serde_json::json!({"steps": [{"tool": "scroll", "args": {"direction": "down"}}]});
+        assert_eq!(
+            input_kinds("run_steps", &scroll_keys),
+            vec![InputKind::Keyboard]
+        );
+
+        let hover_window = serde_json::json!({"steps": [{"tool": "move_cursor", "args": {"pid": 1, "window_id": 2}}]});
+        assert_eq!(
+            input_kinds("run_steps", &hover_window),
+            Vec::<InputKind>::new()
+        );
+
+        let flat_op = serde_json::json!({"steps": [{"op": "press_key", "key": "a"}]});
+        assert_eq!(
+            input_kinds("run_steps", &flat_op),
+            vec![InputKind::Keyboard]
+        );
     }
 }

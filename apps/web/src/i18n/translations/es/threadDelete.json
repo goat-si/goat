@@ -1,0 +1,7 @@
+{
+  "threadDelete.toast.deletedDescription": "Se puede recuperar durante 7 días en Ajustes › Hilos archivados.",
+  "threadDelete.toast.deletedTitle": "{title} eliminado",
+  "threadDelete.toast.restoreFailedGeneric": "No se pudo restaurar el hilo.",
+  "threadDelete.toast.restoreFailedTitle": "No se pudo deshacer la eliminación",
+  "threadDelete.toast.undo": "Deshacer"
+}

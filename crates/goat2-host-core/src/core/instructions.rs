@@ -465,6 +465,9 @@ pub fn pull_requests(listed: impl Fn(&str) -> bool) -> Option<String> {
             formatted.join(", ")
         ));
     }
+    if listed("pull_request.action") {
+        parts.push("Change PR state (merge, review, re-run failed checks, ready/draft, close, labels, reviewers) with `pull_request.action` rather than a forge CLI: pass the head SHA you read, and reconcile an unknown outcome before acting again.".to_owned());
+    }
     if parts.is_empty() {
         return None;
     }
@@ -513,6 +516,8 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "task.read",
             "task.cancel",
             "origin.report",
+            "artifact.pull",
+            "artifact.push",
             "mailbox.register",
             "mailbox.send",
             "mailbox.read",
@@ -562,6 +567,7 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "pull_request.read",
             "pull_request.checks",
             "pull_request.activity",
+            "pull_request.action",
         ],
     },
     CatalogGroup {

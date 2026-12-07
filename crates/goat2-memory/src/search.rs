@@ -26,6 +26,94 @@ pub const ABSOLUTE_COSINE_GATE: f32 = 0.42;
 pub const ABSOLUTE_FTS_BM25_NORM_GATE: f32 = 0.55;
 /// Minimum cosine similarity supporting an FTS5 hit when vectors are available.
 pub const ABSOLUTE_FTS_COSINE_SUPPORT_GATE: f32 = 0.32;
+/// Score multiplier for a chunk whose only lexical match is a generated structural heading
+/// (e.g. `# Episodic Memory (2026-12-07)`) and that has no semantic support.
+pub const BOILERPLATE_ONLY_PENALTY: f32 = 0.25;
+/// Hits one file may place before every other file has had its turn (soft diversity cap):
+/// the rest follow in score order, so a query that matches one file keeps its recall.
+pub const MAX_HITS_PER_FILE_FIRST_PASS: usize = 3;
+
+/// Whether `line` is a generated structural heading that carries no fact: `# Episodic Memory
+/// (YYYY-MM-DD)` atop every merged episodic view, a bare date heading, or a fixed page title
+/// (`# Memory`, `# Bot Memory`, `# User Preferences`, `# Taxonomy`). Informative headings
+/// (`# GOAT deploy runbook`) are not boilerplate.
+pub fn is_boilerplate_heading(line: &str) -> bool {
+    let trimmed = line.trim();
+    let Some(rest) = trimmed.strip_prefix('#') else {
+        return false;
+    };
+    let rest = rest.trim_start_matches('#');
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return false;
+    }
+    let mut title = rest.trim().trim_end_matches('#').trim().to_lowercase();
+    if title.ends_with(')')
+        && let Some(open) = title.rfind('(')
+        && is_iso_date(&title[open + 1..title.len() - 1])
+    {
+        title = title[..open].trim().to_owned();
+    }
+    is_iso_date(&title)
+        || matches!(
+            title.as_str(),
+            "" | "episodic memory"
+                | "episodic"
+                | "memory"
+                | "bot memory"
+                | "user preferences"
+                | "taxonomy"
+        )
+}
+
+fn is_iso_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b[..4].iter().all(u8::is_ascii_digit)
+        && b[4] == b'-'
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[7] == b'-'
+        && b[8..].iter().all(u8::is_ascii_digit)
+}
+
+/// `true` when every substantive query token that occurs in `body` occurs only on boilerplate
+/// heading lines (and at least one does occur there).
+fn lexical_match_only_in_boilerplate(body: &str, substantive_tokens: &[String]) -> bool {
+    let mut in_boilerplate = false;
+    for line in body.lines() {
+        let lower: String = line.nfc().collect::<String>().to_lowercase();
+        if !substantive_tokens
+            .iter()
+            .any(|t| lower.contains(t.as_str()))
+        {
+            continue;
+        }
+        if is_boilerplate_heading(line) {
+            in_boilerplate = true;
+        } else {
+            return false;
+        }
+    }
+    in_boilerplate
+}
+
+/// Soft per-file diversity: keeps score order but lets each file place at most
+/// [MAX_HITS_PER_FILE_FIRST_PASS] hits before the overflow, which follows in score order.
+fn diversify_hits_by_file(hits: Vec<HybridSearchV2Hit>) -> Vec<HybridSearchV2Hit> {
+    let mut per_file: BTreeMap<String, usize> = BTreeMap::new();
+    let mut first = Vec::with_capacity(hits.len());
+    let mut overflow = Vec::new();
+    for hit in hits {
+        let seen = per_file.entry(hit.path.clone()).or_insert(0);
+        *seen += 1;
+        if *seen <= MAX_HITS_PER_FILE_FIRST_PASS {
+            first.push(hit);
+        } else {
+            overflow.push(hit);
+        }
+    }
+    first.extend(overflow);
+    first
+}
 
 /// Request for 3-lane RRF hybrid search (Exact/2-char Korean + FTS5 + Bekko semantic).
 #[derive(Debug, Clone)]
@@ -583,7 +671,7 @@ fn doc_matches_filter(doc: &SearchableDoc, req: &SearchRequest) -> bool {
                 }
                 if let Some(pk) = &req.project_key {
                     let expected = format!("projects/{pk}.md");
-                    if doc.path != expected {
+                    if crate::parts::page_family_root(&doc.path) != expected {
                         return false;
                     }
                 }
@@ -622,7 +710,7 @@ fn scope_boost(doc: &SearchableDoc, req: &SearchRequest) -> i64 {
         boost += 1_500;
     }
     if let Some(pk) = &req.project_key
-        && doc.path == format!("projects/{pk}.md")
+        && crate::parts::page_family_root(&doc.path) == format!("projects/{pk}.md")
     {
         boost += 1_200;
     }
@@ -720,6 +808,9 @@ fn exact_match_doc(content: &str, terms: &QueryTerms) -> Option<(u32, u32, Strin
 
 fn best_excerpt_for_fts(content: &str, terms: &QueryTerms) -> (u32, u32, String) {
     for (idx, line) in content.lines().enumerate() {
+        if is_boilerplate_heading(line) {
+            continue;
+        }
         let lower: String = line.nfc().collect::<String>().to_lowercase();
         if terms.stemmed_tokens.iter().any(|t| lower.contains(t))
             || lower.contains(&terms.raw_lower)
@@ -816,8 +907,9 @@ pub fn has_temporal_cue(query: &str) -> bool {
 }
 
 /// Executes 3-lane RRF hybrid search (`Exact/2-char Korean` + `FTS5` + `Bekko` semantic)
-/// with section weighting (`Current` ×1.0, `Episodic` ×0.85, `History` ×0.50), `History` collapse
-/// & temporal gating, and an absolute relevance floor (zero noise on nonsense queries).
+/// with section weighting (`Current`/L1/bot ×1.0, `Episodic` ×0.70, `History` ×0.50), `History`
+/// collapse & temporal gating, an absolute relevance floor (zero noise on nonsense queries), a
+/// penalty for chunks matched only through a boilerplate heading, and soft per-file diversity.
 #[allow(clippy::too_many_arguments)]
 pub fn run_hybrid_search_v2(
     req: &HybridSearchV2Request,
@@ -1023,16 +1115,38 @@ pub fn run_hybrid_search_v2(
     }
     let vec_unavailable = !used_semantic;
 
+    // Lane D: frontmatter `title`/`aliases`/`tags` (never chunked). Only scanned, eligible,
+    // non-episodic pages take part; a matched page whose chunks missed every other lane is
+    // represented by its first non-History chunk.
+    let meta_lane = crate::search_meta::MetaLane::build(
+        chunks_by_path.iter().filter_map(|(path, idxs)| {
+            let doc = chunks[*idxs.first()?].doc;
+            let representative = idxs
+                .iter()
+                .copied()
+                .find(|&i| chunks[i].chunk.section_kind != ChunkSectionKind::History);
+            Some((*path, doc.kind, doc.content.as_str(), representative))
+        }),
+        &crate::search_meta::normalize_meta_text(&terms.raw_trimmed),
+        &substantive_tokens,
+    );
+    let mut meta_rank_map: BTreeMap<usize, usize> = BTreeMap::new();
+    for (rank, (_, cidx)) in meta_lane.ranked.iter().enumerate() {
+        meta_rank_map.insert(*cidx, rank + 1);
+    }
+
     // Collect union of candidate chunk indices across all 3 lanes.
     let mut candidate_indices: BTreeSet<usize> = BTreeSet::new();
     candidate_indices.extend(exact_rank_map.keys().copied());
     candidate_indices.extend(fts_rank_map.keys().copied());
     candidate_indices.extend(vec_rank_map.keys().copied());
+    candidate_indices.extend(meta_rank_map.keys().copied());
 
     // Fuse with RRF (k = 60), apply section multiplier, and enforce the absolute relevance gate.
     const W_EXACT: f32 = 1.4;
     const W_FTS: f32 = 1.0;
     const W_VEC: f32 = 1.2;
+    const W_META: f32 = 1.4;
 
     let mut gated_hits: Vec<HybridSearchV2Hit> = Vec::new();
     for cidx in candidate_indices {
@@ -1040,6 +1154,10 @@ pub fn run_hybrid_search_v2(
         let exact_info = exact_rank_map.get(&cidx);
         let fts_info = fts_rank_map.get(&cidx);
         let vec_info = vec_rank_map.get(&cidx);
+        let meta_rank = meta_rank_map.get(&cidx);
+        let meta_boost = (item.chunk.section_kind != ChunkSectionKind::History)
+            .then(|| meta_lane.boost_by_path.get(item.doc.path.as_str()).copied())
+            .flatten();
 
         let exact_hit = exact_info.is_some();
         let fts_bm25_norm = fts_info.map_or(0.0, |v| v.1);
@@ -1047,6 +1165,7 @@ pub fn run_hybrid_search_v2(
 
         // Absolute relevance gate: drop low-signal noise completely!
         let passes_gate = exact_hit
+            || meta_rank.is_some()
             || cosine >= ABSOLUTE_COSINE_GATE
             || (fts_bm25_norm >= ABSOLUTE_FTS_BM25_NORM_GATE
                 && (cosine >= ABSOLUTE_FTS_COSINE_SUPPORT_GATE || vec_unavailable));
@@ -1070,12 +1189,23 @@ pub fn run_hybrid_search_v2(
             rrf += W_VEC / (RRF_K + *rank as f32);
             lanes_hit += 1;
         }
+        if let Some(rank) = meta_rank {
+            rrf += W_META / (RRF_K + *rank as f32);
+            lanes_hit += 1;
+        }
 
-        let weighted_rrf = rrf * item.chunk.section_kind.weight();
+        let mut weighted_rrf = rrf * item.chunk.section_kind.weight();
+        if let Some(boost) = meta_boost {
+            weighted_rrf *= boost;
+        } else if cosine < ABSOLUTE_COSINE_GATE
+            && lexical_match_only_in_boilerplate(&item.chunk.body, &substantive_tokens)
+        {
+            weighted_rrf *= BOILERPLATE_ONLY_PENALTY;
+        }
 
         let match_kind = if lanes_hit >= 2 {
             MemoryMatchKind::Hybrid
-        } else if exact_hit {
+        } else if exact_hit || meta_rank.is_some() {
             MemoryMatchKind::Exact
         } else if vec_info.is_some() && cosine >= ABSOLUTE_COSINE_GATE {
             MemoryMatchKind::Semantic
@@ -1154,6 +1284,7 @@ pub fn run_hybrid_search_v2(
             .then_with(|| a.line.cmp(&b.line))
             .then_with(|| a.chunk_id.cmp(&b.chunk_id))
     });
+    let mut gated_hits = diversify_hits_by_file(gated_hits);
 
     if gated_hits.len() > limit {
         gated_hits.truncate(limit);

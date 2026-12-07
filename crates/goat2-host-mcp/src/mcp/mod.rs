@@ -77,6 +77,8 @@ const UNTRUSTED_OUTPUT_PATHS: &[&str] = &[
     "pull_request.checks",
     // Linked pull request titles are supplied by forge contributors.
     "pull_request.list",
+    // The accepted answer can carry the pull request's summary (contributor-supplied title).
+    "pull_request.action",
     "terminal.read",
     "workspace.read",
     "workspace.search",
@@ -376,6 +378,7 @@ pub(crate) fn check_outside_client_policy(
             | "pull_request.watch"
             | "pull_request.unwatch"
             | "pull_request.link"
+            | "pull_request.action"
             | "worktree.handoff"
             | "worktree.status"
             | "queue.promote_to_steer"
@@ -421,6 +424,19 @@ pub(crate) fn check_outside_client_policy(
             ErrorCode::Unauthenticated,
             "thread_credential_required",
             "thread.wait from outside a GOAT thread waits only for a reply: pass afterSeq (goat_thread_send's baselineSeq), inputId or returnReply.",
+            false,
+        ));
+    }
+
+    // Searching the forge reaches every pull request the host's forge credential can see, not only
+    // GOAT's own links, so it stays with agent threads on this host (lane L5).
+    if path == "pull_request.list"
+        && args.is_some_and(|a| a.get("scope").and_then(Value::as_str) == Some("search"))
+    {
+        return Err(api::SurfaceError::new(
+            ErrorCode::Unauthenticated,
+            "thread_credential_required",
+            "pull_request.list with scope \"search\" searches the forge with this host's credential, so it needs an agent running inside GOAT. Outside clients can list linked pull requests (scope \"linked\").",
             false,
         ));
     }
@@ -743,6 +759,8 @@ pub(crate) fn circuit_key_for_call(
             | "task.create"
             | "task.read"
             | "task.cancel"
+            | "artifact.pull"
+            | "artifact.push"
             | "host.status"
             | "host.diagnostics"
             | "environment.usage"
@@ -1210,6 +1228,14 @@ async fn run_handler(
         }
         "origin.report" => {
             host.origin_report(caller, decode!(args, e, api::OriginReportArgs))
+                .await
+        }
+        "artifact.pull" => {
+            host.artifact_pull(caller, decode!(args, e, api::ArtifactPullArgs))
+                .await
+        }
+        "artifact.push" => {
+            host.artifact_push(caller, decode!(args, e, api::ArtifactPushArgs))
                 .await
         }
         "memory.search" => {
@@ -1923,6 +1949,12 @@ impl Service {
             }
             "origin.report" => {
                 serde_json::from_value::<api::OriginReportArgs>(args.clone()).map(|_| ())
+            }
+            "artifact.pull" => {
+                serde_json::from_value::<api::ArtifactPullArgs>(args.clone()).map(|_| ())
+            }
+            "artifact.push" => {
+                serde_json::from_value::<api::ArtifactPushArgs>(args.clone()).map(|_| ())
             }
             "thread.fork" => {
                 serde_json::from_value::<api::ThreadForkArgs>(args.clone()).map(|_| ())

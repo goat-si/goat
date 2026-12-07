@@ -35,6 +35,12 @@ import {
   type PullRequestSortOption,
   type WorkspacePullRequestProject,
 } from "./pullRequestsScreen.logic.ts";
+import type { PullRequestListScope } from "./pullRequestSearch.logic.ts";
+
+const SCOPE_OPTIONS: ReadonlyArray<{ readonly value: PullRequestListScope; readonly labelKey: WebTranslationKey }> = [
+  { value: "workspace", labelKey: "pulls.scope.workspace" },
+  { value: "github", labelKey: "pulls.scope.github" },
+];
 
 const DENSITY_OPTIONS: ReadonlyArray<{
   readonly value: PullRequestRowDensity;
@@ -172,6 +178,9 @@ export interface V1PullRequestsToolbarProps {
   readonly onUpdateFilters: (patch: Partial<PullRequestScreenFilters>) => void;
   readonly onSubmitQuery: (query: string) => void;
   readonly onRefresh: () => void;
+  /** Present when the host can search across repositories (lane L5). */
+  readonly scope?: PullRequestListScope | undefined;
+  readonly onScopeChange?: ((scope: PullRequestListScope) => void) | undefined;
 }
 
 export function V1PullRequestsToolbar({
@@ -186,6 +195,8 @@ export function V1PullRequestsToolbar({
   onUpdateFilters,
   onSubmitQuery,
   onRefresh,
+  scope,
+  onScopeChange,
 }: V1PullRequestsToolbarProps) {
   const webT = useWebT();
   const secondaryFilterActive = hasSecondaryFilters(filters);
@@ -433,6 +444,43 @@ export function V1PullRequestsToolbar({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
+        {scope !== undefined && onScopeChange ? (
+          <div
+            data-pulls-scope=""
+            className="flex flex-wrap items-center gap-1"
+            role="tablist"
+            aria-label={webT("pulls.scopeAria")}
+          >
+            {SCOPE_OPTIONS.map((option) => {
+              const active = scope === option.value;
+              const tab = (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-pulls-scope-option={option.value}
+                  onClick={() => onScopeChange(option.value)}
+                  className={cn(
+                    "cursor-pointer rounded-md px-2.5 py-1 text-xs transition-colors",
+                    active
+                      ? "bg-accent font-medium text-foreground"
+                      : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
+                  )}
+                >
+                  {webT(option.labelKey)}
+                </button>
+              );
+              if (option.value !== "github") return tab;
+              return (
+                <Tooltip key={option.value}>
+                  <TooltipTrigger render={tab} />
+                  <TooltipPopup side="bottom">{webT("pulls.scope.githubHint")}</TooltipPopup>
+                </Tooltip>
+              );
+            })}
+          </div>
+        ) : null}
         <div
           className="flex flex-wrap items-center gap-1"
           role="tablist"

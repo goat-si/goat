@@ -2199,6 +2199,7 @@ mod promote_and_delete_receipt_tests {
             checks_state: None,
             mergeability: None,
             rebase_required: None,
+            labels: None,
             viewer_review_requested: None,
             merged_at: (state == goat2_contracts::PullRequestState::Merged)
                 .then(|| terminal_at.map(str::to_owned))

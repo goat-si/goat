@@ -897,6 +897,16 @@
       ],
       "type": "string"
     },
+    "ForgeGithubAppAction": {
+      "description": "What a `forge_github_app` frame asks the host to do.",
+      "enum": [
+        "status",
+        "start",
+        "cancel",
+        "signOut"
+      ],
+      "type": "string"
+    },
     "ForkWorktreeOptions": {
       "additionalProperties": false,
       "description": "Worktree contents to carry into a fork. Omission includes uncommitted changes.",
@@ -2286,7 +2296,10 @@
             "enable-auto-merge",
             "disable-auto-merge",
             "revert",
-            "approve-workflows"
+            "approve-workflows",
+            "cancel-workflow-run",
+            "dismiss-review",
+            "rerun-all-checks"
           ],
           "type": "string"
         },
@@ -2318,8 +2331,20 @@
         "mergeMethod": {
           "$ref": "#/$defs/PullRequestMergeMethod"
         },
+        "message": {
+          "type": "string"
+        },
         "replyWithSummary": {
           "const": true
+        },
+        "reviewId": {
+          "type": "string"
+        },
+        "runId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
         },
         "stackNumber": {
           "format": "uint32",
@@ -2350,7 +2375,9 @@
       "description": "v1 `packages/contracts/src/pullRequest.ts:873`: comment-update kinds exclude reviews.",
       "enum": [
         "issue-comment",
-        "review-comment"
+        "review-comment",
+        "delete-issue-comment",
+        "delete-review-comment"
       ],
       "type": "string"
     },
@@ -2416,6 +2443,25 @@
         "right"
       ],
       "type": "string"
+    },
+    "PullRequestFileViewedWireInput": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedAccountId": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "viewed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "viewed"
+      ],
+      "type": "object"
     },
     "PullRequestInvolvement": {
       "enum": [
@@ -2751,6 +2797,85 @@
       "required": [
         "reviewers",
         "requested"
+      ],
+      "type": "object"
+    },
+    "PullRequestSearchCursor": {
+      "additionalProperties": false,
+      "description": "Continuation of a cross-repository search (T3 Code `ProviderAcrossListCursor` plus a scope hash).",
+      "properties": {
+        "scopeHash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "seenAt": {
+          "items": {
+            "$ref": "#/$defs/PullRequestSearchSeen"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "updatedBefore": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "updatedBefore",
+        "seenAt",
+        "scopeHash"
+      ],
+      "type": "object"
+    },
+    "PullRequestSearchRelation": {
+      "description": "Whose pull requests a cross-repository search returns (GitHub search qualifiers on the viewer login).",
+      "oneOf": [
+        {
+          "const": "all",
+          "description": "No viewer qualifier; only allowed with a repository or organization filter.",
+          "type": "string"
+        },
+        {
+          "const": "involved",
+          "description": "`involves:<viewer>`.",
+          "type": "string"
+        },
+        {
+          "const": "authored",
+          "description": "`author:<viewer>`.",
+          "type": "string"
+        },
+        {
+          "const": "review-requested",
+          "description": "`review-requested:<viewer>`.",
+          "type": "string"
+        },
+        {
+          "const": "assigned",
+          "description": "`assignee:<viewer>`.",
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestSearchSeen": {
+      "additionalProperties": false,
+      "description": "One row a search page already delivered at its `updatedBefore` boundary.",
+      "properties": {
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repository": {
+          "maxLength": 201,
+          "minLength": 3,
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository",
+        "number"
       ],
       "type": "object"
     },
@@ -5692,6 +5817,10 @@
           ],
           "description": "Absent or null: no default model."
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Another machine of this fleet does the add (lane RP, mesh capability\n`ui_remote_panels.add_project/1`); absent or this machine: this host. Phones never send it."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5867,6 +5996,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Another machine of this fleet does the add (lane RP, mesh capability\n`ui_remote_panels.add_project/1`); absent or this machine: this host. Phones never send it."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -5978,6 +6111,23 @@
         "followChangeRequestTemplates": {
           "type": "boolean"
         },
+        "githubAccountChoicePatch": {
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": "Atomically set or clear one host's GitHub account choice.",
+          "type": "object"
+        },
+        "githubAccountChoices": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Replaces the host-to-login GitHub account choices; an empty map clears them.",
+          "type": "object"
+        },
         "goatBotAlerts": {
           "anyOf": [
             {
@@ -6027,6 +6177,14 @@
         "newWorktreesStartFromOrigin": {
           "description": "Sets [crate::HostSettings::new_worktrees_start_from_origin]. Absent leaves it as it is;\nnull is invalid.",
           "type": "boolean"
+        },
+        "providerOrder": {
+          "description": "Sets [crate::HostSettings::provider_order] (goat-si/goat#4257): at most\n[crate::MAX_PROVIDER_ORDER] provider instance ids, each listed once; `[]` returns to the\nbuilt-in order. Absent leaves it; null is invalid. A person's setting: this frame is the\nonly way to change it.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
         },
         "reqId": {
           "maxLength": 256,
@@ -7174,6 +7332,10 @@
         "instanceId": {
           "$ref": "#/$defs/ProviderInstanceId"
         },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true)."
+        },
         "reqId": {
           "maxLength": 256,
           "minLength": 1,
@@ -7201,6 +7363,10 @@
         },
         "instanceId": {
           "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true)."
         },
         "operationId": {
           "type": "string"
@@ -7346,6 +7512,10 @@
         },
         "instanceId": {
           "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true)."
         },
         "reqId": {
           "maxLength": 256,
@@ -8788,7 +8958,48 @@
     },
     {
       "additionalProperties": false,
+      "description": "GitHub App device sign-in on this host (forge lane L2): `status`, or `start` / `cancel` /\n`signOut` for one allowed `host`. Answer: `command_result` with `forgeGithubApp`. Local\nmachine only: never forwarded to peers or remote panels, refused on the phone router.",
       "properties": {
+        "action": {
+          "$ref": "#/$defs/ForgeGithubAppAction"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "host": {
+          "maxLength": 253,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "forge_github_app",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "action"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "author": {
+          "maxLength": 39,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*$",
+          "type": "string"
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
@@ -8801,6 +9012,9 @@
           "minLength": 1,
           "pattern": "\\S",
           "type": "string"
+        },
+        "draft": {
+          "type": "boolean"
         },
         "host": {
           "maxLength": 512,
@@ -8854,6 +9068,90 @@
         "cwd",
         "state",
         "involvement",
+        "limit"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Search pull requests across repositories on one forge host (GitHub search, lane L5).\nAnswer: `command_result` with `pullRequestSearch`. Read outside the command lock.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cursor": {
+          "$ref": "#/$defs/PullRequestSearchCursor"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "host": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "limit": {
+          "format": "uint8",
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "organizations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 10,
+          "minItems": 1,
+          "type": "array"
+        },
+        "query": {
+          "pattern": "^\\s*(?:\\S(?:[\\s\\S]{0,198}\\S)?)?\\s*$",
+          "type": "string"
+        },
+        "refresh": {
+          "type": "boolean"
+        },
+        "relation": {
+          "$ref": "#/$defs/PullRequestSearchRelation"
+        },
+        "repositories": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 25,
+          "minItems": 1,
+          "type": "array"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/PullRequestListState"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_search",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "relation",
+        "state",
         "limit"
       ],
       "type": "object"
@@ -9344,6 +9642,13 @@
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef"
         },
+        "resizeNotifications": {
+          "description": "Ask for `terminal_resized` frames: the terminal's grid now, then each time it changes\n(another viewer or another client of the core resized it). A host that predates this\nfield ignores it and never sends them.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "rows": {
           "format": "uint16",
           "maximum": 65535,
@@ -9493,6 +9798,10 @@
           "minLength": 1,
           "pattern": "\\S",
           "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Another machine of this fleet does the add (lane RP, mesh capability\n`ui_remote_panels.add_project/1`); absent or this machine: this host. Phones never send it."
         },
         "partialPath": {
           "maxLength": 512,
@@ -10469,6 +10778,49 @@
         "reqId",
         "clientRequestId",
         "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "A person approves the setup script or `post-checkout` hook a refused workspace preparation\nshowed (its `workspace_preparation` item's `setupScriptApproval`, reason `setup_script` or\n`worktree_hook`), then the preparation is retried (Approve & Run). The host records the\napproval only when `expectedRunId` is that refusal's run, `expectedDigest` is the digest\nit showed, and the script or hook still hashes to it; anything else is refused and nothing\nis approved. Local threads only (no `machine`): never forwarded to a peer, offered to a\nphone, or reachable from an agent's MCP tools.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "expectedDigest": {
+          "description": "Lowercase SHA-256 hex the refusal showed.",
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "expectedRunId": {
+          "$ref": "#/$defs/RunId",
+          "description": "Run ID of the refusal item the person saw."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "approve_worktree_script",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "expectedRunId",
+        "expectedDigest"
       ],
       "type": "object"
     },
@@ -13939,6 +14291,51 @@
           "type": "string"
         },
         "input": {
+          "$ref": "#/$defs/PullRequestFileViewedWireInput"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_set_file_viewed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "input": {
           "$ref": "#/$defs/PullRequestReviewerRequestWireInput"
         },
         "machine": {
@@ -14152,6 +14549,56 @@
     {
       "additionalProperties": false,
       "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "runId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_workflow_runs",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
         "checkUrl": {
           "type": "string"
         },
@@ -14223,6 +14670,47 @@
         },
         "type": {
           "const": "pull_request_timeline",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_viewed_files",
           "type": "string"
         }
       },

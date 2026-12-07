@@ -8,7 +8,7 @@ use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 
 use goat2_control::NodeId;
-use goat2_mesh::pen::{PenNode, ServiceTarget, SnapshotMember, open_service};
+use goat2_mesh::pen::{PenNode, ServiceTarget, SnapshotMember};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::pen_links::Bindings;
@@ -294,7 +294,8 @@ impl goat2_control::wire::Dialer for SwappableRaftDialer {
     }
 }
 
-/// Production Pen 2 dialer opening `goat2-raft` streams via `goat2_mesh::pen::open_service`.
+/// Production Pen 2 dialer opening `goat2-raft` streams via [crate::pen_dial::open_pen_service] (the Pen node's
+/// `service.dial`, else `goat2-pen pipe`).
 pub struct PenRaftDialer {
     pen_node: PenNode,
     pen_binary: PathBuf,
@@ -333,7 +334,7 @@ impl RaftDialer for PenRaftDialer {
                     format!("no active Pen peer route for raft node {target} ({addr})"),
                 ));
             };
-            let stream = open_service(
+            let stream = crate::pen_dial::open_pen_service(
                 &pen_node,
                 &pen_binary,
                 &service_target,

@@ -794,6 +794,14 @@ impl McpHost for Fake {
         self.routes.lock().unwrap().push("origin.report");
         SurfaceResult::ok(json!({}))
     }
+    async fn artifact_pull(&self, _: &api::Caller, _: api::ArtifactPullArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("artifact.pull");
+        SurfaceResult::ok(json!({}))
+    }
+    async fn artifact_push(&self, _: &api::Caller, _: api::ArtifactPushArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("artifact.push");
+        SurfaceResult::ok(json!({}))
+    }
     async fn memory_search(&self, _: &api::Caller, _: api::MemorySearchArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("memory.search");
         SurfaceResult::ok(json!({}))
@@ -1284,6 +1292,7 @@ impl McpHost for Fake {
             "pull_request.read" => "pull_request.read",
             "pull_request.checks" => "pull_request.checks",
             "pull_request.activity" => "pull_request.activity",
+            "pull_request.action" => "pull_request.action",
             "review_findings.record" => "review_findings.record",
             "review_findings.export" => "review_findings.export",
             "computer_use.request" => "computer_use.request",
@@ -1973,6 +1982,8 @@ fn registry_examples_decode() {
                 "task.create" => serde_json::from_value::<api::TaskCreateArgs>(a).map(|_| ()),
                 "thread.status" => serde_json::from_value::<api::ThreadStatusArgs>(a).map(|_| ()),
                 "origin.report" => serde_json::from_value::<api::OriginReportArgs>(a).map(|_| ()),
+                "artifact.pull" => serde_json::from_value::<api::ArtifactPullArgs>(a).map(|_| ()),
+                "artifact.push" => serde_json::from_value::<api::ArtifactPushArgs>(a).map(|_| ()),
                 "memory.search" => serde_json::from_value::<api::MemorySearchArgs>(a).map(|_| ()),
                 "memory.read" => serde_json::from_value::<api::MemoryReadArgs>(a).map(|_| ()),
                 "memory.edit" => serde_json::from_value::<api::MemoryEditArgs>(a).map(|_| ()),
@@ -2193,6 +2204,10 @@ fn registry_examples_decode() {
                 }
                 "pull_request.activity" => {
                     serde_json::from_value::<extra_dispatch::PullRequestActivityArgs>(a).map(|_| ())
+                }
+                "pull_request.action" => {
+                    serde_json::from_value::<goat2_contracts::PullRequestActionMcpInput>(a)
+                        .map(|_| ())
                 }
                 "review_findings.record" => {
                     serde_json::from_value::<goat2_contracts::ReviewFindingsRecordMcpInput>(a)
@@ -2635,7 +2650,14 @@ fn registry_schema_fields_match_structs() {
                 fields::<api::TaskCreateArgs>(&full);
             }
             "thread.status" => fields::<api::ThreadStatusArgs>(e),
-            "origin.report" => fields::<api::OriginReportArgs>(e),
+            // Absent-only attachments (lane AT 3/4): add them so the round trip lists them.
+            "origin.report" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"]["attachments"] = json!(["/work/shot.png"]);
+                fields::<api::OriginReportArgs>(&full);
+            }
+            "artifact.pull" => fields::<api::ArtifactPullArgs>(e),
+            "artifact.push" => fields::<api::ArtifactPushArgs>(e),
             // The second example sets the reply wait fields, which are omitted when absent.
             "thread.send" => fields_of::<api::ThreadSendArgs>(
                 e,
@@ -2871,6 +2893,13 @@ fn registry_schema_fields_match_structs() {
             "pull_request.watch" => fields::<extra_dispatch::PullRequestWatchArgs>(e),
             "pull_request.unwatch" => fields::<extra_dispatch::PullRequestUnwatchArgs>(e),
             "pull_request.read" => fields::<extra_dispatch::PullRequestReadArgs>(e),
+            // Generated from the contract; every optional field set so none is skipped.
+            "pull_request.action" => fields_of::<goat2_contracts::PullRequestActionMcpInput>(
+                e,
+                json!({"threadId":"t","url":"u","repository":"r","number":1,"action":"merge",
+                    "headSha":"h","mergeMethod":"squash","body":"b","labels":["l"],
+                    "reviewers":[{"id":"i"}],"clientRequestId":"k"}),
+            ),
             "pull_request.checks" => fields::<extra_dispatch::PullRequestChecksArgs>(e),
             "pull_request.activity" => fields::<extra_dispatch::PullRequestActivityArgs>(e),
             "review_findings.record" => fields::<goat2_contracts::ReviewFindingsRecordMcpInput>(e),
@@ -3138,6 +3167,8 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "task.create"
                 | "thread.status"
                 | "origin.report"
+                | "artifact.pull"
+                | "artifact.push"
                 | "thread.list"
                 | "thread.wait"
                 | "thread.replies_inbox"
@@ -3202,6 +3233,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "pull_request.read"
                 | "pull_request.checks"
                 | "pull_request.activity"
+                | "pull_request.action"
                 | "review_findings.record"
                 | "review_findings.export"
                 | "computer_use.request"
@@ -6897,5 +6929,38 @@ async fn goat_call_and_goat_screen_run_both_return_inline_image_blocks() {
         assert_eq!(content[1]["type"], "image");
         assert_eq!(content[1]["mimeType"], "image/jpeg");
         assert_eq!(content[1]["data"], "SlBFR0JZVEVT");
+    }
+}
+
+#[tokio::test]
+async fn outside_clients_cannot_search_the_forge_through_pull_request_list() {
+    let host = Arc::new(Fake::default());
+    let svc = Service::for_test(host.clone());
+    let breaker = circuit_breaker::McpCircuitBreaker::default();
+    let outside = crate::auth::ClientTokenGrant {
+        token_id: "tok_pr".to_owned(),
+        label: "Full".to_owned(),
+        mode: crate::auth::ClientTokenMode::FullAccess,
+        scopes: vec![crate::auth::SCOPE_ORCHESTRATION_READ.to_owned()],
+    };
+    let grant = api::McpGrant::outside_client(outside.clone());
+    let call = |args: Value| {
+        crate::auth::ACTIVE_OUTSIDE_CLIENT.scope(
+            Some(outside.clone()),
+            svc.call(&breaker, grant.clone(), "pull_request.list", args),
+        )
+    };
+    let refused = call(json!({"scope": "search", "relation": "involved"})).await;
+    assert!(
+        matches!(&refused, SurfaceResult::Error { error } if error.reason == "thread_credential_required"),
+        "{refused:?}"
+    );
+    // Linked pull requests stay readable with orchestration:read.
+    for args in [json!({}), json!({"scope": "linked"})] {
+        let linked = call(args).await;
+        assert!(
+            !matches!(&linked, SurfaceResult::Error { error } if error.reason == "thread_credential_required"),
+            "{linked:?}"
+        );
     }
 }

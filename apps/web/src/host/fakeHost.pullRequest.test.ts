@@ -2,6 +2,7 @@
 // pull request subscription reuses the subId of a live stream: the refusal ends that stream.
 import { expect, it } from "vitest";
 import { demoWorld } from "./demoWorld.ts";
+import { demoForgePullRequests } from "./demoPullRequests.ts";
 import { FakeHost } from "./fakeHost.ts";
 import type { ClientFrame, HostFrame } from "./wire.ts";
 
@@ -23,4 +24,20 @@ it("a refused pull request subscription replaces the stream its subId named", as
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(frames.slice(before).some((f) => f.type === "command_result")).toBe(true);
   expect(frames.slice(before).filter((f) => "subId" in f && f.subId === "s")).toEqual([]);
+});
+
+it("advertises comment deletion alongside viewed-file support in the demo", async () => {
+  const world = demoWorld();
+  world.forgePullRequests = demoForgePullRequests("2026-12-07T00:00:00Z");
+  const host = new FakeHost(world);
+  const frames: HostFrame[] = [];
+  host.onFrame((frame) => frames.push(frame));
+  await tick();
+  const pullRequest = { host: "github.com", repository: "goat-si/goat", number: 7712 };
+  host.send({ type: "pull_request_capabilities", reqId: "caps", clientRequestId: "caps", cwd: "/demo/web-dashboard", pullRequest } as ClientFrame);
+  host.send({ type: "pull_request_viewed_files", reqId: "viewed", clientRequestId: "viewed", cwd: "/demo/web-dashboard", pullRequest } as ClientFrame);
+  await tick();
+  expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "caps")).toMatchObject({ ok: true, value: { pullRequestCapabilities: { capabilities: { diff: true, deleteComment: true, viewedFiles: "host", actions: ["cancel-workflow-run", "dismiss-review"] }, viewerPermissions: { comment: true, requestReviewers: false, actions: ["cancel-workflow-run", "dismiss-review"] } } } });
+  expect(frames.find((frame) => frame.type === "command_result" && frame.reqId === "viewed")).toMatchObject({ ok: true, value: { pullRequestViewedFiles: { files: expect.any(Array) } } });
+  host.close();
 });

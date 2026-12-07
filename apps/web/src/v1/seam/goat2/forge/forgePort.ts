@@ -34,6 +34,7 @@ import type {
   PullRequestRef,
   PullRequestSummary,
   PullRequestListResult,
+  PullRequestSearchResult,
   ThreadId,
   ThreadPullRequestStatus,
 } from "@goat2/contracts-rs";
@@ -160,9 +161,13 @@ export interface ForgePort extends PrActionsPort {
   invalidateThreadPullRequest?(input: { readonly threadId: ThreadId; readonly machine?: MachineRef }): void;
   getPullRequest(input: ForgePullRequestGetInput): Promise<ForgePullRequestGetResult>;
   supportsPullRequestTimeline?(): boolean;
+  supportsPullRequestWorkflowRuns?(): boolean;
+  getPullRequestViewedFiles?(input: ForgePullRequestGetInput): Promise<{ files: ReadonlyArray<{ path: string; state: "viewed" | "unviewed" | "dismissed" }>; truncated: boolean }>;
   getPullRequestCheckLog?(input: ForgePullRequestGetInput & { checkUrl: string }): Promise<{ log: string | null; detail: string | null }>;
+  getPullRequestWorkflowRuns?(input: ForgePullRequestGetInput & { runId?: number }): Promise<import("@goat2/contracts-rs").PullRequestWorkflowRuns>;
   getPullRequestTimeline?(input: ForgePullRequestGetInput): Promise<PullRequestActivity>;
   supportsPullRequestLabels?(): boolean;
+  supportsPullRequestListFilters?(): boolean;
   listPullRequestLabels?(input: {
     readonly cwd: string;
     readonly pullRequest: PullRequestRef;
@@ -174,6 +179,8 @@ export interface ForgePort extends PrActionsPort {
   getPullRequestDiff?(input: Omit<CommandBody<"pull_request_diff">, "type"> & { refresh?: boolean }): Promise<PullRequestDiffResult>;
   getPullRequestDiffFileContents?(input: Omit<CommandBody<"pull_request_diff_file_contents">, "type"> & { refresh?: boolean; cacheRevision?: PullRequestDiffRevision }): Promise<PullRequestDiffFileContentsResult>;
   listPullRequests?(input: Omit<CommandBody<"pull_request_list">, "type">): Promise<PullRequestListResult>;
+  /** Cross-repository search (GitHub); the host caches each page for 30 s per credential. */
+  searchPullRequests?(input: Omit<CommandBody<"pull_request_search">, "type">): Promise<PullRequestSearchResult>;
   subscribePullRequest(
     input: ForgePullRequestSubscribeInput,
     cb: (detail: PullRequestDetail) => void,
@@ -614,14 +621,30 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     async listPullRequests(input) {
       if (!enabled) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
-      const cursor = input.cursor;
-      const key = JSON.stringify([machineNodeId ?? null, input.threadId ?? null, input.cwd, input.host ?? null, input.repository ?? null, input.query ?? null,
-        input.state, input.involvement, input.limit, cursor ? [cursor.updatedBefore, cursor.delivered, cursor.seenAt ?? null, cursor.resumeAfter ?? null, cursor.scopeHash] : null]);
+      // Host status describes the connected host, not an independently versioned peer.
+      const { author, draft, ...base } = input;
+      const forwardFilters = machineNodeId === undefined && prWriteMethods.has("pull_request_list_filters");
+      const wireInput = { ...base, ...(forwardFilters && author !== undefined ? { author } : {}),
+        ...(forwardFilters && draft !== undefined ? { draft } : {}) };
+      const cursor = wireInput.cursor;
+      const key = JSON.stringify([machineNodeId ?? null, wireInput.threadId ?? null, wireInput.cwd, wireInput.host ?? null, wireInput.repository ?? null, wireInput.query ?? null,
+        wireInput.author ?? null, wireInput.draft ?? null, wireInput.state, wireInput.involvement, wireInput.limit, cursor ? [cursor.updatedBefore, cursor.delivered, cursor.seenAt ?? null, cursor.resumeAfter ?? null, cursor.scopeHash] : null]);
       return coalesced(`pull_request_list:${key}`, async () => {
-        const result = await client.pullRequestList(input);
+        const result = await client.pullRequestList(wireInput);
         if (!result.ok) throw Object.assign(new Error(result.error?.message ?? webT("pullRequest.loadFailed")), result.error);
         if (!result.value?.pullRequestList) throw new Error(webT("forge.invalidResponse", { operation: "pull_request_list" }));
         return result.value.pullRequestList;
+      });
+    },
+    async searchPullRequests(input) {
+      if (!enabled) throw unavailableError();
+      const { machineNodeId } = resolveScopeMachineNodeId(client, input);
+      const key = JSON.stringify([machineNodeId ?? null, input]);
+      return coalesced(`pull_request_search:${key}`, async () => {
+        const result = await client.pullRequestSearch(input);
+        if (!result.ok) throw Object.assign(new Error(result.error?.message ?? webT("pullRequest.loadFailed")), result.error);
+        if (!result.value?.pullRequestSearch) throw new Error(webT("forge.invalidResponse", { operation: "pull_request_search" }));
+        return result.value.pullRequestSearch;
       });
     },
     supportsPullRequestDiff: () => enabled && diffSupported,
@@ -668,6 +691,7 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     },
     supportsPullRequestTimeline: () => enabled && timelineSupported,
     supportsPullRequestLabels: () => enabled && prWriteMethods.has("pull_request_label_candidates"),
+    supportsPullRequestListFilters: () => enabled && prWriteMethods.has("pull_request_list_filters"),
     async listPullRequestLabels(input) {
       if (!enabled || !prWriteMethods.has("pull_request_label_candidates")) return [];
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);
@@ -688,6 +712,15 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
         return applied;
       });
     },
+    supportsPullRequestWorkflowRuns: () => enabled && prWriteMethods.has("pull_request_workflow_runs"),
+    async getPullRequestWorkflowRuns(input) {
+      if (!enabled || !prWriteMethods.has("pull_request_workflow_runs")) throw unavailableError();
+      const { refresh: _refresh, includeDetail: _includeDetail, ...request } = input;
+      const result = await client.pullRequestWorkflowRuns(request);
+      if (!result.ok) throw toForgeReadError(result.error, "Could not load workflow runs.");
+      if (!result.value?.pullRequestWorkflowRuns) throw new Error("Invalid workflow runs response from host.");
+      return result.value.pullRequestWorkflowRuns;
+    },
     async getPullRequestCheckLog(input) {
       if (!enabled) throw unavailableError();
       const { refresh: _refresh, includeDetail: _includeDetail, ...request } = input;
@@ -696,6 +729,15 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       const log = result.value?.pullRequestCheckLog;
       if (!log) throw new Error("Invalid check log response from host.");
       return log;
+    },
+    async getPullRequestViewedFiles(input) {
+      if (!enabled || !prWriteMethods.has("pull_request_viewed_files")) throw unavailableError();
+      const { refresh: _refresh, includeDetail: _includeDetail, ...request } = input;
+      const result = await client.pullRequestViewedFiles(request);
+      if (!result.ok) throw toForgeReadError(result.error, "Could not load viewed files.");
+      const value = result.value?.pullRequestViewedFiles;
+      if (!value) throw new Error("Invalid pull_request_viewed_files response from host.");
+      return value;
     },
     async getPullRequestTimeline(input) {
       if (!enabled || !timelineSupported) throw unavailableError();

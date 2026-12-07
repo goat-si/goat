@@ -1,0 +1,5 @@
+{
+  "prLink.linkFailedTitle": "Could not link pull request",
+  "prLink.notConnected": "Not connected to GOAT host.",
+  "prLink.unlinkFailedTitle": "Could not unlink pull request"
+}

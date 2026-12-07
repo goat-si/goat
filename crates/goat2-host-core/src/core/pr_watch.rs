@@ -1,5 +1,10 @@
 //! Persistent pull request watches. Polling and wake wording are ported from GOAT 1's
 //! PullRequestWatchReactor.ts and pullRequestWatch.ts at aff016ec4486.
+//!
+//! A watch update never reaches a thread while its turn runs: the thread's actor refuses it
+//! ([HELD]), the update stays pending here (a newer state of the same PR replaces it), and the
+//! thread gets all its pending updates as one input when it is idle again ([batch]).
+mod batch;
 use super::{
     Host,
     actor::{Msg, NewInput},
@@ -8,10 +13,11 @@ use super::{
 use crate::api::Reason;
 use crate::core::commands::Refused;
 use crate::forge::protocol::{PullRequestActivity, PullRequestRemark};
+pub(crate) use batch::{BUSY, HELD, SPLIT, flush_soon, is_block};
 use goat2_contracts::{
-    AgentSurfaceErrorCode, CommandError, InputMode, InputSource, PullRequestCheck,
-    PullRequestCheckStatus, PullRequestChecksState, PullRequestDetail, PullRequestMergeability,
-    PullRequestRef, PullRequestState, ThreadId,
+    AgentSurfaceErrorCode, CommandError, PullRequestCheck, PullRequestCheckStatus,
+    PullRequestChecksState, PullRequestDetail, PullRequestMergeability, PullRequestRef,
+    PullRequestState, ThreadId,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -42,6 +48,10 @@ struct Cursor {
     merge_queue_removal: Option<String>,
     #[serde(default)]
     merge_queue_baselined: bool,
+    #[serde(default)]
+    rebase_required: Option<bool>,
+    #[serde(default)]
+    rebase_notified: bool,
     head: Option<String>,
     checks: Option<Vec<String>>,
     remarks_through: String,
@@ -56,6 +66,49 @@ struct Pending {
     text: String,
     cursor: Cursor,
     ended: bool,
+    /// The input that carries this update (its client request id: this pending's own id, or a
+    /// block's id), written before it is sent: replay after a crash finds it in the log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    batch: Option<String>,
+    /// How many updates that input carries: the thread takes it only while all of them still
+    /// wait (an unwatched PR's update never reaches it with the rest).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    batch_of: Option<usize>,
+    /// The watch's counters before this update, so a newer read rebuilds it from the last
+    /// delivered state. Absent on a final update and on updates older builds wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base: Option<Base>,
+    /// When this PR's first undelivered change was seen: a block lists PRs in this order.
+    #[serde(default)]
+    since_ms: i64,
+}
+
+impl Pending {
+    fn delivery(&self) -> &str {
+        self.batch.as_deref().unwrap_or(&self.id)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct Base {
+    comment_wakes: u32,
+    checks_waiting_since_ms: Option<i64>,
+    no_checks_reported: bool,
+}
+
+impl Base {
+    fn of(w: &Watch) -> Self {
+        Self {
+            comment_wakes: w.comment_wakes,
+            checks_waiting_since_ms: w.checks_waiting_since_ms,
+            no_checks_reported: w.no_checks_reported,
+        }
+    }
+    fn restore(&self, w: &mut Watch) {
+        w.comment_wakes = self.comment_wakes;
+        w.checks_waiting_since_ms = self.checks_waiting_since_ms;
+        w.no_checks_reported = self.no_checks_reported;
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Watch {
@@ -208,15 +261,41 @@ fn wake_ids(w: &Watch) -> Vec<String> {
     w.delivered_wakes
         .iter()
         .cloned()
-        .chain(w.pending.iter().map(|p| p.id.clone()))
+        .chain(
+            w.pending
+                .iter()
+                .flat_map(|p| [Some(p.id.clone()), p.batch.clone()])
+                .flatten(),
+        )
         .collect()
+}
+
+/// The wake inputs to cancel when `removed` watches stop: never one that also carries an update
+/// of a watch that stays (a block of several PRs), so that update is not lost.
+fn cancel_ids<'a>(removed: impl IntoIterator<Item = &'a Watch>, kept: &[Watch]) -> Vec<String> {
+    let shared: BTreeSet<String> = kept.iter().flat_map(wake_ids).collect();
+    let mut ids: Vec<String> = removed
+        .into_iter()
+        .flat_map(wake_ids)
+        .filter(|id| !shared.contains(id))
+        .collect();
+    ids.dedup();
+    ids
 }
 
 // Caller holds pr_watch_lock across admission, so unwatch cannot race the check.
 pub(crate) fn pending_wake(host: &Host, thread: &ThreadId, id: &str) -> std::io::Result<bool> {
-    Ok(read(&path(host))?
+    let watches = read(&path(host))?;
+    let carried: Vec<&Pending> = watches
         .iter()
-        .any(|w| &w.thread_id == thread && w.pending.as_ref().is_some_and(|p| p.id == id)))
+        .filter(|w| &w.thread_id == thread)
+        .filter_map(|w| w.pending.as_ref())
+        .filter(|p| p.delivery() == id)
+        .collect();
+    Ok(!carried.is_empty()
+        && carried
+            .iter()
+            .all(|p| p.batch_of.is_none_or(|of| of == carried.len())))
 }
 
 pub(crate) async fn end_thread(host: &Host, thread: &ThreadId) -> std::io::Result<Vec<String>> {
@@ -341,6 +420,16 @@ fn cursor(
             .map(|event| event.id.clone())
             .or_else(|| old.and_then(|cursor| cursor.merge_queue_removal.clone())),
         merge_queue_baselined: true,
+        rebase_required: detail
+            .summary
+            .rebase_required
+            .or_else(|| old.and_then(|c| c.rebase_required)),
+        rebase_notified: old.is_some_and(|c| {
+            let moved = !checks_incomplete && c.head.is_some() && detail.head_sha != c.head;
+            let transition = detail.summary.rebase_required == Some(true)
+                && (c.rebase_required == Some(false) || (moved && c.rebase_required.is_some()));
+            transition || (!moved && c.rebase_notified)
+        }),
         head: if checks_incomplete {
             old.and_then(|c| c.head.clone())
         } else {
@@ -596,11 +685,15 @@ async fn unregister_without_caller(
             .iter()
             .find(|w| same(w, thread, pr))
             .map(|w| w.cwd.clone());
-        let ids: Vec<String> = watches
-            .iter()
-            .filter(|w| same(w, thread, pr))
-            .flat_map(wake_ids)
-            .collect();
+        let ids: Vec<&Watch> = watches.iter().filter(|w| same(w, thread, pr)).collect();
+        let ids = {
+            let kept: Vec<Watch> = watches
+                .iter()
+                .filter(|w| !same(w, thread, pr))
+                .cloned()
+                .collect();
+            cancel_ids(ids, &kept)
+        };
         watches.retain(|w| !same(w, thread, pr));
         let removed = before != watches.len();
         if removed {
@@ -664,7 +757,7 @@ pub(crate) async fn unlink_thread_pr_and_unwatch(
         }
         let removed_watch = !removed_watches.is_empty();
         let cwd_opt = removed_watches.first().map(|w| w.cwd.clone());
-        let ids: Vec<String> = removed_watches.iter().flat_map(wake_ids).collect();
+        let ids = cancel_ids(&removed_watches, &kept_watches);
         if removed_watch {
             save_and_sync(host, &kept_watches)
                 .map_err(|e| Refused::passing(Reason::Internal, e.to_string()))?;
@@ -724,12 +817,16 @@ pub(crate) async fn unregister(
     let _lock = host.inner.pr_watch_lock.lock().await;
     let mut watches = read(&path(host))?;
     let before = watches.len();
-    let ids: Vec<String> = watches
+    let ids: Vec<&Watch> = watches
         .iter()
         .filter(|w| &w.thread_id == thread && pr.is_none_or(|pr| same(w, thread, pr)))
-        .flat_map(wake_ids)
         .collect();
-    watches.retain(|w| &w.thread_id != thread || pr.is_some_and(|pr| !same(w, thread, pr)));
+    let keep = |w: &Watch| &w.thread_id != thread || pr.is_some_and(|pr| !same(w, thread, pr));
+    let ids = {
+        let kept: Vec<Watch> = watches.iter().filter(|w| keep(w)).cloned().collect();
+        cancel_ids(ids, &kept)
+    };
+    watches.retain(keep);
     let removed = before != watches.len();
     if removed {
         save_and_sync(host, &watches)?;
@@ -869,54 +966,41 @@ fn changes(
             )
         }));
     }
-    if next.conflicting && !w.cursor.conflicting {
+    let head_moved = w.cursor.head.is_some() && next.head != w.cursor.head;
+    if next.conflicting && (!w.cursor.conflicting || head_moved) {
         lines.push(format!(
             "- The branch now conflicts with {}.",
+            detail.summary.base_branch
+        ));
+    } else if !next.conflicting
+        && next.rebase_required == Some(true)
+        && (!w.cursor.rebase_notified || head_moved)
+        && (w.cursor.rebase_required == Some(false)
+            || (head_moved && w.cursor.rebase_required.is_some()))
+    {
+        lines.push(format!(
+            "- The branch requires a rebase onto {}.",
             detail.summary.base_branch
         ));
     }
     Ok(lines)
 }
-async fn deliver(host: &Host, w: &Watch, pending: &Pending) -> Result<(), String> {
-    let store = host.store().clone();
-    let thread = w.thread_id.clone();
-    let wake_id = pending.id.clone();
-    let already_accepted = tokio::task::spawn_blocking(move || {
-        store.read_after(&thread, 0).map(|lines| lines.iter().any(|line| {
-            matches!(&line.event, goat2_contracts::LogEvent::InputAccepted(input) if input.client_request_id == wake_id)
-        }))
-    }).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-    if already_accepted {
-        return Ok(());
-    }
-    let input = NewInput {
-        caller_run: None,
-        from: InputSource::System,
-        created_by: None,
-        sender_thread_id: None,
-        creation_source: None,
-        text: pending.text.clone(),
-        attachments: Vec::new(),
-        context_records: Vec::new(),
-        mode: Some(InputMode::Followup),
-        client_request_id: pending.id.clone(),
-        kind: None,
-        source: None,
-        request_hash: None,
-        target_boundary: None,
-        model_override: None,
-    };
-    commands::ask(host, &w.thread_id, |tx| Msg::Wake(input, tx))
-        .await
-        .map_err(|e| e.message)?;
-    Ok(())
-}
+/// The closing note of a progress update (one per block when several PRs report together).
+pub(super) const PROGRESS_NOTE: &str = "Look into each item and act on it as your task requires. This PR stays linked and watched, so do not link, watch, or list it again. End your turn when you are done, and GOAT wakes you on the next change. When you hand the work back to the user, call goat_pull_request_unwatch first so the thread returns to their inbox.";
+
+/// Reads one watch's state into its pending update. Nothing is sent here: [batch::flush] sends
+/// a thread's pending updates together once the thread is idle. A pending update that waits
+/// (its turn is still running) is rebuilt from the last delivered state on each read, so the
+/// newest state of the PR replaces it.
 async fn apply(
     host: &Host,
     original: &Watch,
     detail: Option<PullRequestDetail>,
     activity: Option<PullRequestActivity>,
 ) -> Result<(), String> {
+    let Some(detail) = detail else {
+        return Ok(());
+    };
     let _lock = host.inner.pr_watch_lock.lock().await;
     let mut watches = read(&path(host)).map_err(|e| e.to_string())?;
     let Some(index) = watches
@@ -926,163 +1010,169 @@ async fn apply(
         return Ok(());
     };
     let complete_read = activity.is_some();
-    if watches[index].pending.is_none() {
-        let detail = detail.ok_or("missing detail")?;
-        let terminal = matches!(
-            detail.summary.state,
-            PullRequestState::Merged | PullRequestState::Closed
-        );
-        let next = if terminal {
-            let mut next = watches[index].cursor.clone();
-            next.state = detail.summary.state.clone();
-            next.mergeability = detail.summary.mergeability.clone();
-            next
-        } else {
-            cursor(&detail, activity.as_ref(), Some(&watches[index].cursor))?
-        };
-        let mut lines = if terminal {
-            Vec::new()
-        } else {
-            changes(&watches[index], &detail, activity.as_ref(), &next)?
-        };
-        // GOAT 1 pullRequestWatch.ts:251-273,521-523 reports a head with no checks once.
-        if !terminal
-            && let Some(checks) = detail.checks.as_ref()
-            && !checks.iter().any(|check| check.placeholder == Some(true))
-        {
-            let w = &mut watches[index];
-            if next.head != w.cursor.head {
-                w.checks_waiting_since_ms = None;
-                w.no_checks_reported = false;
-            }
-            if checks.is_empty() {
-                let now = chrono::Utc::now().timestamp_millis();
-                let since = *w.checks_waiting_since_ms.get_or_insert(now);
-                if !w.no_checks_reported && now.saturating_sub(since) >= 15 * 60_000 {
-                    let commit = next
-                        .head
-                        .as_ref()
-                        .map(|sha| format!(" on {}", sha.chars().take(7).collect::<String>()))
-                        .unwrap_or_default();
-                    lines.push(format!("- No checks have reported{commit} after {} minutes. None may be configured to run on this change.", (now - since) / 60_000));
-                    w.no_checks_reported = true;
-                }
-            } else {
-                w.checks_waiting_since_ms = None;
+    // A final update, one on its way to the thread, or one an older build wrote stays as it is.
+    let replacing = match watches[index].pending.as_ref() {
+        None => None,
+        Some(p) if p.ended || p.batch.is_some() => return Ok(()),
+        Some(p) => match p.base.clone() {
+            Some(base) => Some((base, p.since_ms, p.id.clone(), p.text.clone())),
+            None => return Ok(()),
+        },
+    };
+    let terminal = matches!(
+        detail.summary.state,
+        PullRequestState::Merged | PullRequestState::Closed
+    );
+    // Without the activity read a rebuilt update would miss the comments it carries: it waits
+    // for the next complete read (a merge or close still replaces it).
+    if replacing.is_some() && !complete_read && !terminal {
+        return Ok(());
+    }
+    if let Some((base, ..)) = replacing.as_ref() {
+        base.restore(&mut watches[index]);
+    }
+    let base = Base::of(&watches[index]);
+    let next = if terminal {
+        let mut next = watches[index].cursor.clone();
+        next.state = detail.summary.state.clone();
+        next.mergeability = detail.summary.mergeability.clone();
+        next
+    } else {
+        cursor(&detail, activity.as_ref(), Some(&watches[index].cursor))?
+    };
+    let mut lines = if terminal {
+        Vec::new()
+    } else {
+        changes(&watches[index], &detail, activity.as_ref(), &next)?
+    };
+    // GOAT 1 defaults to dropping conflict and rebase news on threads idle for three days.
+    if host
+        .store()
+        .card(&watches[index].thread_id)
+        .as_ref()
+        .and_then(|card| time(&card.updated_at).ok())
+        .is_some_and(|updated| {
+            chrono::Utc::now()
+                .signed_duration_since(updated)
+                .num_seconds()
+                > 3 * 24 * 60 * 60
+        })
+    {
+        lines.retain(|line| !line.starts_with("- The branch "));
+    }
+    // GOAT 1 pullRequestWatch.ts:251-273,521-523 reports a head with no checks once.
+    if !terminal
+        && let Some(checks) = detail.checks.as_ref()
+        && !checks.iter().any(|check| check.placeholder == Some(true))
+    {
+        let w = &mut watches[index];
+        if next.head != w.cursor.head {
+            w.checks_waiting_since_ms = None;
+            w.no_checks_reported = false;
+        }
+        if checks.is_empty() {
+            let now = chrono::Utc::now().timestamp_millis();
+            let since = *w.checks_waiting_since_ms.get_or_insert(now);
+            if !w.no_checks_reported && now.saturating_sub(since) >= 15 * 60_000 {
+                let commit = next
+                    .head
+                    .as_ref()
+                    .map(|sha| format!(" on {}", sha.chars().take(7).collect::<String>()))
+                    .unwrap_or_default();
+                lines.push(format!("- No checks have reported{commit} after {} minutes. None may be configured to run on this change.", (now - since) / 60_000));
                 w.no_checks_reported = true;
             }
-        }
-        // GOAT 1 pullRequestWatch.ts:350-352,380: progress resets the comment loop limit.
-        let comments_only = lines
-            .first()
-            .is_some_and(|line| line.starts_with("- ") && line.contains(" new comment"))
-            && !lines.iter().any(|line| {
-                line.starts_with("- The branch")
-                    || line.starts_with("- All ")
-                    || line.starts_with("- Checks")
-            });
-        if next.head != watches[index].cursor.head || (!lines.is_empty() && !comments_only) {
-            watches[index].comment_wakes = 0;
-        }
-        if comments_only {
-            watches[index].comment_wakes = watches[index].comment_wakes.saturating_add(1);
-        }
-        let exhausted = comments_only && watches[index].comment_wakes >= 10;
-        let text = if terminal {
-            format!(
-                "Pull request #{} ({}) was {}, so GOAT stopped watching it.",
-                watches[index].pr.number,
-                watches[index].url,
-                if detail.summary.state == PullRequestState::Merged {
-                    "merged"
-                } else {
-                    "closed"
-                }
-            )
-        } else if !lines.is_empty() {
-            format!(
-                "Update on pull request #{} ({}), which GOAT is watching for you:\n{}\n\n{}",
-                watches[index].pr.number,
-                watches[index].url,
-                lines.join("\n"),
-                if exhausted {
-                    "GOAT stopped watching after 10 comment-only updates in a row. Call goat_pull_request_watch to watch it again."
-                } else {
-                    "Look into each item and act on it as your task requires. This PR stays linked and watched, so do not link, watch, or list it again. End your turn when you are done, and GOAT wakes you on the next change. When you hand the work back to the user, call goat_pull_request_unwatch first so the thread returns to their inbox."
-                }
-            )
         } else {
-            watches[index].cursor = next;
-            watches[index].checks_pending =
-                compute_checks_pending(&detail, watches[index].no_checks_reported);
-            if complete_read {
-                watches[index].failures = 0;
-                watches[index].retry_at_ms = 0;
-            }
-            save_and_sync(host, &watches).map_err(|e| e.to_string())?;
-            drop(_lock);
-            host.refresh_pr_card(&original.thread_id);
-            return Ok(());
-        };
-        let ended = terminal || exhausted;
-        watches[index].checks_pending =
-            compute_checks_pending(&detail, watches[index].no_checks_reported);
-        // Persist a fresh ID with the pending wake; replay after a crash keeps that same ID.
-        // Progress wakes are tagged `pr-watch:progress:` so the actor sets `background_wake`
-        // (v1 `latestRunBackgroundWake`) only on non-terminal wakes.
-        let id = if ended {
-            format!("pr-watch:terminal:{}", crate::util::new_id("wake"))
-        } else {
-            format!("pr-watch:progress:{}", crate::util::new_id("wake"))
-        };
-        watches[index].pending = Some(Pending {
-            id,
-            text,
-            cursor: next,
-            ended,
+            w.checks_waiting_since_ms = None;
+            w.no_checks_reported = true;
+        }
+    }
+    // GOAT 1 pullRequestWatch.ts:350-352,380: progress resets the comment loop limit.
+    let comments_only = lines
+        .first()
+        .is_some_and(|line| line.starts_with("- ") && line.contains(" new comment"))
+        && !lines.iter().any(|line| {
+            line.starts_with("- The branch")
+                || line.starts_with("- All ")
+                || line.starts_with("- Checks")
         });
+    if next.head != watches[index].cursor.head || (!lines.is_empty() && !comments_only) {
+        watches[index].comment_wakes = 0;
+    }
+    if comments_only {
+        watches[index].comment_wakes = watches[index].comment_wakes.saturating_add(1);
+    }
+    let exhausted = comments_only && watches[index].comment_wakes >= 10;
+    if complete_read {
+        watches[index].failures = 0;
+        watches[index].retry_at_ms = 0;
+    }
+    watches[index].checks_pending =
+        compute_checks_pending(&detail, watches[index].no_checks_reported);
+    let text = if terminal {
+        format!(
+            "Pull request #{} ({}) was {}, so GOAT stopped watching it.",
+            watches[index].pr.number,
+            watches[index].url,
+            if detail.summary.state == PullRequestState::Merged {
+                "merged"
+            } else {
+                "closed"
+            }
+        )
+    } else if !lines.is_empty() {
+        format!(
+            "Update on pull request #{} ({}), which GOAT is watching for you:\n{}\n\n{}",
+            watches[index].pr.number,
+            watches[index].url,
+            lines.join("\n"),
+            if exhausted {
+                "GOAT stopped watching after 10 comment-only updates in a row. Call goat_pull_request_watch to watch it again."
+            } else {
+                PROGRESS_NOTE
+            }
+        )
+    } else {
+        // Nothing to report (a waiting update whose change went away is dropped).
+        watches[index].cursor = next;
+        watches[index].pending = None;
         save_and_sync(host, &watches).map_err(|e| e.to_string())?;
-    }
-    let pending = watches[index].pending.clone().expect("pending just set");
-    let delivery_watch = watches[index].clone();
-    drop(_lock);
-    if let Err(error) = deliver(host, &delivery_watch, &pending).await {
-        if !eligible(host.inner.store.card(&original.thread_id).as_ref()) {
-            remove_generation(host, &original.generation)
-                .await
-                .map_err(|e| e.to_string())?;
-            return Ok(());
-        }
-        return Err(error);
-    }
-    let _lock = host.inner.pr_watch_lock.lock().await;
-    let mut watches = read(&path(host)).map_err(|e| e.to_string())?;
-    let Some(index) = watches.iter().position(|w| {
-        w.generation == original.generation
-            && w.pending.as_ref().is_some_and(|p| p.id == pending.id)
-    }) else {
+        drop(_lock);
+        host.refresh_pr_card(&original.thread_id);
         return Ok(());
     };
-    if pending.ended {
-        watches.remove(index);
-    } else {
-        watches[index].cursor = pending.cursor;
-        watches[index].pending = None;
-        watches[index].delivered_wakes.push(pending.id);
-        if complete_read {
-            watches[index].failures = 0;
-            watches[index].retry_at_ms = 0;
-        }
-    }
+    let ended = terminal || exhausted;
+    // Persist a fresh ID with the pending wake; replay after a crash keeps that same ID.
+    // Progress wakes are tagged `pr-watch:progress:` so the actor sets `background_wake`
+    // (v1 `latestRunBackgroundWake`) only on non-terminal wakes. A waiting update whose text did
+    // not change keeps its ID.
+    let (id, since_ms) = match replacing {
+        Some((_, since_ms, id, old_text)) if old_text == text && !ended => (id, since_ms),
+        other => (
+            if ended {
+                format!("pr-watch:terminal:{}", crate::util::new_id("wake"))
+            } else {
+                format!("pr-watch:progress:{}", crate::util::new_id("wake"))
+            },
+            other.map_or_else(
+                || chrono::Utc::now().timestamp_millis(),
+                |(_, since, ..)| since,
+            ),
+        ),
+    };
+    watches[index].pending = Some(Pending {
+        id,
+        text,
+        cursor: next,
+        ended,
+        batch: None,
+        batch_of: None,
+        base: (!ended).then_some(base),
+        since_ms,
+    });
     save_and_sync(host, &watches).map_err(|e| e.to_string())?;
     drop(_lock);
-    if pending.ended {
-        host.forge().bump_refresh_epoch();
-    }
     host.refresh_pr_card(&original.thread_id);
-    if pending.ended {
-        crate::thread_actions::timers::settle_thread_if_due(host, &original.thread_id).await;
-    }
     Ok(())
 }
 #[derive(Debug)]
@@ -1104,10 +1194,13 @@ impl From<crate::forge::host::ForgeHostError> for PollError {
 }
 
 async fn poll_one(host: &Host, w: Watch) -> Result<(), PollError> {
-    if w.pending.is_some() {
-        return apply(host, &w, None, None)
-            .await
-            .map_err(PollError::Delivery);
+    // A final update, or one on its way to the thread, is only sent ([batch::flush]); a waiting
+    // progress update is read again so the newest state replaces it.
+    if w.pending
+        .as_ref()
+        .is_some_and(|p| p.ended || p.batch.is_some() || p.base.is_none())
+    {
+        return Ok(());
     }
     let (_, detail) = host
         .forge()
@@ -1190,15 +1283,32 @@ pub(crate) async fn sweep(host: &Host) -> Result<(), String> {
                         let delay = (120_000_i64 * 2_i64.pow(w.failures.saturating_sub(1).min(4)))
                             .min(1_800_000);
                         w.retry_at_ms = now + delay;
-                        if w.failures >= READ_FAILURE_LIMIT && w.pending.is_none() {
+                        // A waiting progress update is kept inside the final one.
+                        let waiting = match w.pending.as_ref() {
+                            None => Some(None),
+                            Some(p) if !p.ended && p.batch.is_none() => Some(Some(
+                                p.text.trim_end_matches(PROGRESS_NOTE).trim_end().to_owned(),
+                            )),
+                            Some(_) => None,
+                        };
+                        if w.failures >= READ_FAILURE_LIMIT
+                            && let Some(waiting) = waiting
+                        {
+                            let stop = format!(
+                                "GOAT stopped watching pull request #{} ({}) because it failed to read it from the host 8 times in a row. Check it yourself, and call goat_pull_request_watch only if it is still open.",
+                                w.pr.number, w.url
+                            );
+                            let since_ms = w.pending.as_ref().map_or(now, |p| p.since_ms);
                             w.pending = Some(Pending {
                                 id: format!("pr-watch:terminal:{}", crate::util::new_id("wake")),
-                                text: format!(
-                                    "GOAT stopped watching pull request #{} ({}) because it failed to read it from the host 8 times in a row. Check it yourself, and call goat_pull_request_watch only if it is still open.",
-                                    w.pr.number, w.url
-                                ),
+                                text: waiting
+                                    .map_or(stop.clone(), |text| format!("{text}\n\n{stop}")),
                                 cursor: w.cursor.clone(),
                                 ended: true,
+                                batch: None,
+                                batch_of: None,
+                                base: None,
+                                since_ms,
                             });
                             w.retry_at_ms = 0;
                         }
@@ -1210,21 +1320,22 @@ pub(crate) async fn sweep(host: &Host) -> Result<(), String> {
                 save_and_sync(host, &watches).map_err(|e| e.to_string())?;
             }
             drop(_lock);
-            if matches!(error, PollError::Read(_)) {
-                let current = {
-                    let _lock = host.inner.pr_watch_lock.lock().await;
-                    read(&path(host))
-                        .map_err(|e| e.to_string())?
-                        .into_iter()
-                        .find(|w| {
-                            w.generation == watch.generation
-                                && w.pending.as_ref().is_some_and(|p| p.ended)
-                        })
-                };
-                if let Some(current) = current {
-                    apply(host, &current, None, None).await?;
-                }
-            }
+        }
+    }
+    // Each thread gets its pending updates together, now if it is idle, else when its turn ends.
+    let threads: BTreeSet<ThreadId> = {
+        let _lock = host.inner.pr_watch_lock.lock().await;
+        read(&path(host))
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|w| w.pending.is_some())
+            .map(|w| w.thread_id)
+            .collect()
+    };
+    for thread in threads {
+        if let Err(error) = batch::flush(host, &thread).await {
+            failed = true;
+            tracing::warn!(thread = %thread, %error, "pull request watch delivery failed");
         }
     }
     if failed {
@@ -1281,6 +1392,8 @@ mod tests {
             cursor: Cursor {
                 merge_queue_removal: None,
                 merge_queue_baselined: false,
+                rebase_required: None,
+                rebase_notified: false,
                 head: Some("abc".into()),
                 checks: None,
                 remarks_through: "2026-01-01T00:00:00Z".into(),
@@ -1343,6 +1456,57 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn rebase_transition_is_baselined_deduplicated_and_rearmed() {
+        let mut w = watch();
+        let mut d = detail("success");
+        d.summary.rebase_required = Some(true);
+        w.cursor = cursor(&d, Some(&activity()), None).unwrap();
+        let next = cursor(&d, Some(&activity()), Some(&w.cursor)).unwrap();
+        assert!(changes(&w, &d, None, &next).unwrap().is_empty());
+        d.summary.rebase_required = Some(false);
+        w.cursor = cursor(&d, None, Some(&w.cursor)).unwrap();
+        d.summary.rebase_required = Some(true);
+        let next = cursor(&d, None, Some(&w.cursor)).unwrap();
+        assert!(
+            changes(&w, &d, None, &next)
+                .unwrap()
+                .iter()
+                .any(|line| line.contains("rebase"))
+        );
+        w.cursor = next;
+        let next = cursor(&d, None, Some(&w.cursor)).unwrap();
+        assert!(changes(&w, &d, None, &next).unwrap().is_empty());
+        d.summary.rebase_required = Some(false);
+        w.cursor = cursor(&d, None, Some(&w.cursor)).unwrap();
+        d.summary.rebase_required = Some(true);
+        let next = cursor(&d, None, Some(&w.cursor)).unwrap();
+        assert!(changes(&w, &d, None, &next).unwrap().is_empty());
+        d.head_sha = Some("def".into());
+        let next = cursor(&d, None, Some(&w.cursor)).unwrap();
+        assert_eq!(
+            changes(&w, &d, None, &next)
+                .unwrap()
+                .iter()
+                .filter(|line| line.contains("rebase"))
+                .count(),
+            1
+        );
+        d.summary.mergeability = Some(PullRequestMergeability::Conflicting);
+        let next = cursor(&d, None, Some(&w.cursor)).unwrap();
+        assert_eq!(
+            changes(&w, &d, None, &next)
+                .unwrap()
+                .iter()
+                .filter(|line| line.contains("branch"))
+                .count(),
+            1
+        );
+        let mut persisted = serde_json::to_value(&w.cursor).unwrap();
+        persisted.as_object_mut().unwrap().remove("rebase_required");
+        let _: Cursor = serde_json::from_value(persisted).unwrap();
     }
 
     #[tokio::test]
@@ -1559,6 +1723,9 @@ mod tests {
         fn proto_detail() -> ProtoDetail {
             ProtoDetail {
                 merge_queue_removal: None,
+                closing_issues: None,
+                maintainer_can_modify: None,
+                can_edit_maintainer_edits: None,
                 summary: detail("pending").summary,
                 body: Some(String::new()),
                 head_sha: Some("abc".into()),
@@ -1571,6 +1738,8 @@ mod tests {
                     required: Some(true),
                     placeholder: None,
                 }]),
+                merge_state_status: None,
+                behind_by: None,
                 merge_capabilities: None,
             }
         }
@@ -1641,7 +1810,9 @@ mod tests {
             text_generator: None,
             credential_source: None,
             cli_credentials: None,
+            azure_credentials: None,
             gitea_credentials: None,
+            github_app: None,
             poll: ForgePollCadence {
                 open_interval: Duration::from_secs(600),
                 checks_pending_interval: Duration::from_secs(600),

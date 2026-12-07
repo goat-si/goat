@@ -14,7 +14,10 @@
             "enable-auto-merge",
             "disable-auto-merge",
             "revert",
-            "approve-workflows"
+            "approve-workflows",
+            "cancel-workflow-run",
+            "dismiss-review",
+            "rerun-all-checks"
           ],
           "type": "string"
         },
@@ -88,6 +91,9 @@
     "mergeMethod": {
       "$ref": "#/$defs/PullRequestMergeMethod"
     },
+    "message": {
+      "type": "string"
+    },
     "number": {
       "format": "uint32",
       "maximum": 4294967295,
@@ -102,6 +108,15 @@
     },
     "repository": {
       "type": "string"
+    },
+    "reviewId": {
+      "type": "string"
+    },
+    "runId": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
     },
     "stackNumber": {
       "format": "uint32",

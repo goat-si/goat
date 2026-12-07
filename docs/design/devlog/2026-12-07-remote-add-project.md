@@ -46,11 +46,25 @@ Baseline: origin/goat2 `102a48ff14` (2026-12-07).
 - The target is the New chat draft's machine only while New chat is the screen behind the palette (the palette port's
   `isNewChatOpen`), so Add project from a thread view keeps working on this machine.
 
+- Slice 2 shape (follows lane L6's `ui_remote_panels.pr_worktree/1`, coordinator 2026-12-07): the owner advertises
+  `ui_remote_panels.add_project/1`; the person's host relays `browse_directory` / `open_project_folder` /
+  `create_project` carrying `machine` as `PeerRpcBody::UiProjects` (closed allowlist, no `machine` inside, so never two
+  hops) and refuses an owner without the capability with `remote_outdated` before sending anything. The owner needs
+  `PeerCapability::ControlThreads` (the trust that already starts a thread there), runs browse as the local Add project
+  does and open/create as its own project commands, with the sender's request key bound to the Pen-proved peer by
+  SHA-256. The relaying host sets `MachineNewThreadOptions.addProject` from the owner's hello (owners never send it).
+  The phone policy keeps these frames with `machine` desktop-only: a phone reaches every machine itself.
+- Clone on another machine (GOAT 1 offered it) needs that machine's clone progress feed relayed; slice 2 offers the
+  other machine's folders (browse, open, Create & Add) and hides its clone sources until a later slice carries clone.
+  "New project" (title-only) is not offered on any machine in GOAT 2 yet (`useNewProject` seam), so it is not part
+  of this.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_p0_remote_add_project` | lane RP | slice 1 | (pending) |
+| `goat2_p0_remote_add_project` | lane RP | slice 1 | landed #4208 `2fa25e783e`, fix-forward #4211 `766c8ed7d4` (2026-12-07) |
+| `goat2_p0_remote_add_project_s2` | lane RP | slice 2: host peer path + web routing | landed #4228 `5b45bd1fd1` (2026-12-07); terra xhigh r1 REQUEST_CHANGES (P1 fixed red-first), r2 APPROVE @ `e0adc8d037`, r2 P2s fixed |
 
 ## Verification Proofs
 
@@ -63,8 +77,40 @@ Slice 1 (on the branch, 2026-12-07):
   8/8 green after.
 - `pnpm -r typecheck` -> exit 0.
 
+Slice 2 (on the branch, 2026-12-07):
+
+- `cargo test -p goat2-contracts`: all green, including `tests/rp_remote_add_project.rs` (closed `machine`, older answers).
+- `cargo test -p goat2-host-peer`: 32 passed (closed allowlist, ControlThreads for every role, capability advertised).
+- `cargo test -p goat2-host-core --lib -- privileged_peer_rpcs_fail_closed ui_projects_browse_open_and_create`: 2 passed.
+- `cargo test -p goat2-host --test remote_ui_thread_start -- remote_add_project`: 2 passed. Two real hosts over the
+  Pen 2 peer stack: browse, open and create on peer-b through peer-a's UI socket and command path; an older owner gets
+  `remote_outdated` and receives nothing.
+- `playwright test e2e/add-project-remote-machine.spec.ts`: 4/4. `vitest --project browser .../remoteAddProject.browser.test.tsx`:
+  3/3, and 2 of them red with the web change stashed (base behaviour).
+
+Review fixes (2026-12-07): P1 remote project's latest thread opened by its card key (`useHandleNewThread.test.ts`, red on
+the earlier head); P2 an add with an unknown outcome keeps and replays its request key, an uncertain Create & Add first
+(`openPaletteProject.test.ts`). After merging origin/goat2 `2f5a80f6e1`: workspace check, clippy on the touched crates,
+contracts / host-peer / host-core / host-ws phone / `remote_ui_thread_start` tests, typecheck, ratchets, v1-lift, e2e and
+screen tests green.
+
+Landing (2026-12-07): goat2 merged into the branch once, no rebase. A later merge push mangled the generated
+`MachineNewThreadOptions.ts` and `HostFrame.schema.json`; `8698d21f7f` regenerated them. Fast CI on `8698d21f7f`: green except
+the ratchet `rust-file-lines-over-1000` 251/250, which goat2 itself was red on at `30c5532dcf` (this change adds no Rust file over
+1000 lines). Squash `5b45bd1fd1`.
+
+Post-merge Linux run (lidge, `5b45bd1fd1`, observed by the lidge worker): `cargo build -p goat2-screen-cell` pass;
+`cargo test -p 'goat2-host*' --no-fail-fast` 7034 passed, 1 failed, 22 ignored. The one failure is
+`goat2-host-mcp` `mcp::tests::registry_schema_fields_match_structs` (`origin.report` attachments, deterministic 3/3), a goat2 base
+red this change does not touch, fixed by `9aa117b9755` (#4328). `cargo test -p goat2-contracts -p goat2-host-peer`: 699 passed.
+
+NOT RUN: `cargo test --workspace`; a real two-machine desktop run.
+
 ## Open Gaps
 
-1. Slice 2: real remote add (host peer path, capability, pen2 test, web routing, clone progress).
-2. `apps/web/e2e/composer-machine-picker.spec.ts` is red on the baseline (opens on the main bot, button renamed New
+1. Clone on another machine: relay `clone_project` / `cancel_project_clone` and the `subscribe_project_clones` feed
+   over `/mesh/panel_stream` with their own capability, then show that machine's clone sources.
+2. Windows paths: the palette parses a typed path for this machine's platform; another machine's platform is not known
+   to the UI yet, so a Windows machine's `C:\` paths are refused when typed from a Mac (browsing by `~/` works).
+3. `apps/web/e2e/composer-machine-picker.spec.ts` is red on the baseline (opens on the main bot, button renamed New
    chat, and the picked model is dropped on a machine switch); not this lane's change.

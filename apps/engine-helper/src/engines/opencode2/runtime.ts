@@ -6,6 +6,12 @@ import { pathToFileURL } from "node:url";
 import { OpenCode, type V2Event } from "@opencode/client";
 import type { LaunchSpec } from "../../protocol.ts";
 import { basicAuthHeader, externalServerUrl, passwordRedactionSecrets } from "../opencode/runtime.ts";
+import {
+  ADDR_IN_USE_PATTERN,
+  mergePlatformEnv,
+  resolveOpenCodeLaunch,
+  terminateChildProcessTree,
+} from "../opencode/windowsBinary.ts";
 import { resolveOpenCode2ConfigContent } from "./configContent.ts";
 import { classifyOpenCodeCliVersion } from "./select.ts";
 
@@ -61,54 +67,112 @@ async function launchOwned(
   signal: AbortSignal,
   skillDirs?: ReadonlyArray<string>,
 ): Promise<OpenCode2FakeServer> {
-  const port = await freePort();
-  if (signal.aborted) throw new Error("cancelled");
-  const { OPENCODE_SERVER_PASSWORD: _old, ...environment } = { ...process.env, ...launch?.env };
+  const merged = mergePlatformEnv(process.env, launch?.env);
+  const environment: NodeJS.ProcessEnv = { ...merged };
+  for (const key of Object.keys(environment)) {
+    if (key === "OPENCODE_SERVER_PASSWORD" || (process.platform === "win32" && key.toUpperCase() === "OPENCODE_SERVER_PASSWORD")) {
+      delete environment[key];
+    }
+  }
   const hasSkillDirs = Boolean(skillDirs?.some((dir) => dir.trim().length > 0));
-  const env: NodeJS.ProcessEnv = {
-    ...environment,
+  const env = mergePlatformEnv(environment, {
     OPENCODE_PASSWORD: password,
     ...(hasSkillDirs
       ? { OPENCODE_CONFIG_CONTENT: resolveOpenCode2ConfigContent(launch?.env, process.env, skillDirs) }
       : {}),
-  };
-  const child: ChildProcess = spawn(launch?.binary || "opencode", [...(launch?.args ?? []), "serve", "--hostname=127.0.0.1", `--port=${port}`], {
-    cwd, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
   });
-  let exited = false;
-  let closing = false;
-  let exitCallback: (() => void) | undefined;
-  const exitedPromise = new Promise<void>((resolve) => {
-    const ended = () => { if (exited) return; exited = true; resolve(); if (!closing) exitCallback?.(); };
-    child.once("exit", ended);
-    child.once("error", ended);
-  });
-  child.stderr?.resume();
-  const close = async () => {
-    closing = true;
-    if (exited) return;
-    const timer = setTimeout(() => child.kill("SIGKILL"), 2_000);
-    child.kill("SIGTERM");
-    await exitedPromise;
-    clearTimeout(timer);
-  };
-  try {
-    await new Promise<void>((resolve, reject) => {
-      let output = "";
-      const cleanup = () => { child.stdout?.off("data", read); signal.removeEventListener("abort", abort); };
-      const abort = () => { cleanup(); reject(new Error("cancelled")); };
-      const read = (chunk: Buffer) => {
-        output = (output + chunk.toString()).slice(-16_384);
-        if (/opencode server listening[^\n]*\bon\s+https?:\/\/[^\s]+/i.test(output)) { cleanup(); resolve(); }
-      };
-      child.stdout?.on("data", read);
-      signal.addEventListener("abort", abort, { once: true });
-      void exitedPromise.then(() => { cleanup(); reject(new Error("exit")); });
-      if (signal.aborted) abort();
+  const maxAttempts = 3;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const port = await freePort();
+    if (signal.aborted) throw new Error("cancelled");
+    const resolved = resolveOpenCodeLaunch(
+      launch?.binary || "opencode",
+      [...(launch?.args ?? []), "serve", "--hostname=127.0.0.1", `--port=${port}`],
+      env,
+    );
+    const child: ChildProcess = spawn(resolved.command, [...resolved.args], {
+      cwd,
+      env,
+      windowsHide: true,
+      windowsVerbatimArguments: Boolean(resolved.windowsVerbatimArguments),
+      stdio: ["ignore", "pipe", "pipe"],
     });
-    child.stdout?.resume();
-    return { url: `http://127.0.0.1:${port}`, close, onExit(callback) { exitCallback = callback; if (exited && !closing) callback(); } };
-  } catch (error) { await close(); throw error; }
+    let exited = false;
+    let closing = false;
+    let stderrBuf = "";
+    let exitCallback: (() => void) | undefined;
+    const exitedPromise = new Promise<void>((resolve) => {
+      const ended = () => { if (exited) return; exited = true; resolve(); if (!closing) exitCallback?.(); };
+      child.once("exit", ended);
+      child.once("error", ended);
+    });
+    const stderrStream = child.stderr;
+    const stderrEnded = stderrStream
+      ? new Promise<void>((resolve) => {
+          stderrStream.once("end", resolve);
+          stderrStream.once("close", resolve);
+        })
+      : Promise.resolve();
+    const collectStderr = (chunk: Buffer) => {
+      stderrBuf = (stderrBuf + chunk.toString("utf8")).slice(-4096);
+    };
+    stderrStream?.on("data", collectStderr);
+    const close = async () => {
+      closing = true;
+      if (exited) return;
+      const timer = setTimeout(() => child.kill("SIGKILL"), 2_000);
+      terminateChildProcessTree(child);
+      await exitedPromise;
+      clearTimeout(timer);
+    };
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let output = "";
+        const cleanup = () => { child.stdout?.off("data", read); signal.removeEventListener("abort", abort); };
+        const abort = () => { cleanup(); reject(new Error("cancelled")); };
+        const read = (chunk: Buffer) => {
+          output = (output + chunk.toString()).slice(-16_384);
+          const match = /opencode server listening[^\r\n]*\bon\s+(https?:\/\/[^\s]+)(?=\r?\n)/i.exec(output);
+          if (match?.[1]) {
+            const parsed = URL.parse(match[1]);
+            if (parsed && parsed.protocol === "http:" && parsed.hostname === "127.0.0.1" && parsed.port === String(port)) {
+              cleanup();
+              resolve();
+            }
+          }
+        };
+        child.stdout?.on("data", read);
+        signal.addEventListener("abort", abort, { once: true });
+        void exitedPromise.then(() => { cleanup(); reject(new Error("exit")); });
+        if (signal.aborted) abort();
+      });
+      stderrStream?.off("data", collectStderr);
+      stderrStream?.resume();
+      child.stdout?.resume();
+      return { url: `http://127.0.0.1:${port}`, close, onExit(callback) { exitCallback = callback; if (exited && !closing) callback(); } };
+    } catch (error) {
+      await close();
+      if (attempt + 1 < maxAttempts && !signal.aborted && error instanceof Error && error.message === "exit") {
+        let drainTimer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          stderrEnded,
+          new Promise<void>((resolve) => {
+            drainTimer = setTimeout(resolve, 200);
+            drainTimer.unref?.();
+          }),
+        ]);
+        if (drainTimer) clearTimeout(drainTimer);
+        stderrStream?.off("data", collectStderr);
+        if (ADDR_IN_USE_PATTERN.test(stderrBuf)) {
+          continue;
+        }
+      } else {
+        stderrStream?.off("data", collectStderr);
+      }
+      throw error;
+    }
+  }
+  throw new Error("exit");
 }
 
 /** Starts one owned server (or connects to an external `serverUrl`), verifies its actual version, and accepts one SSE subscription. */

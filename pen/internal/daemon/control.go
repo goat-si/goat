@@ -61,6 +61,8 @@ type Request struct {
 	JTI    string `json:"jti,omitempty"`
 	NodeID string `json:"nodeId,omitempty"`
 	Reason string `json:"reason,omitempty"`
+	// NoisePub is op service.dial's member Noise key, with NodeID and Name (servicedial.go).
+	NoisePub string `json:"noisePub,omitempty"`
 }
 
 // LsMember is a member as ls reports it.
@@ -205,6 +207,7 @@ func (b boundedConn) Close() error {
 func (d *Daemon) serveControl(ctx context.Context, ln net.Listener) {
 	slots := make(chan struct{}, controlConnCap)
 	d.controlSlots = slots
+	d.dialSlots = make(chan struct{}, serviceDialCap)
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -268,6 +271,9 @@ func (d *Daemon) handleControl(ctx context.Context, c net.Conn) {
 	// These two run on the control socket only: the dashboard reaches do, never handleControl.
 	case "service.register":
 		owned = d.controlRegister(ctx, c, r, lr, req, reply, fail)
+		return
+	case "service.dial":
+		d.controlServiceDial(ctx, c, r, req, reply, fail)
 		return
 	case "watch.snapshot":
 		d.controlSnapshot(ctx, c, fail)

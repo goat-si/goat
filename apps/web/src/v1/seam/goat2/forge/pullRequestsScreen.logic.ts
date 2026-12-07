@@ -81,6 +81,21 @@ export function mergeExternalPullRequestFilters(
   };
 }
 
+const GITHUB_LOGIN = /^(?=.{1,39}$)[a-z\d]+(?:-[a-z\d]+)*$/i;
+
+/** Author/draft list arguments for the server, sent only when the target host supports them. */
+export function serverListFilterArgs(
+  filters: Pick<PullRequestScreenFilters, "author" | "draft">,
+  supported: boolean,
+): { author?: string; draft?: boolean } {
+  if (!supported) return {};
+  const author = filters.author.trim();
+  return {
+    ...(GITHUB_LOGIN.test(author) ? { author } : {}),
+    ...(filters.draft !== "all" ? { draft: filters.draft === "only" } : {}),
+  };
+}
+
 export const DEFAULT_PULL_REQUEST_FILTERS: PullRequestScreenFilters = {
   state: "open",
   involvement: "all",
@@ -227,7 +242,7 @@ export function readSummaryOptionalFields(summary: PullRequestSummary): PullRequ
         parsed.push({ name: item.name.trim(), color });
       }
     }
-    if (parsed.length > 0) labels = parsed;
+    labels = parsed;
   }
   return {
     ...(bodyExcerpt ? { bodyExcerpt } : {}),

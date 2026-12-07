@@ -143,7 +143,10 @@ async fn read_grok_credential(
             Err(_) => return CredentialLookup::Failed,
         },
     };
-    let Ok(mut credentials) = serde_json::from_str::<HashMapAlias>(&contents) else {
+    // A UTF-8 BOM (an `auth.json` saved by a Windows editor) is not JSON; it is dropped
+    // (fuck-powershell `windows-utf8-bom-json-parse`).
+    let contents = contents.strip_prefix('\u{FEFF}').unwrap_or(&contents);
+    let Ok(mut credentials) = serde_json::from_str::<HashMapAlias>(contents) else {
         return CredentialLookup::Failed;
     };
     let entry = credentials
@@ -544,7 +547,8 @@ mod tests {
         let write_auth = |body: Value| {
             std::fs::write(
                 grok_home.join("auth.json"),
-                serde_json::to_string(&body).unwrap(),
+                // With a UTF-8 BOM, as a Windows editor saves it (windows-utf8-bom-json-parse).
+                format!("\u{FEFF}{}", serde_json::to_string(&body).unwrap()),
             )
             .unwrap();
         };

@@ -50,7 +50,7 @@ use crate::worktree::wiring::WorkspaceChangeGuard;
 use crate::worktree::{
     directory::{is_managed_worktree_path, managed_worktrees_directories},
     git::{Git as WorktreeGit, GitOptions},
-    prepare::{PrepareExtras, PrepareRequest, prepare},
+    prepare::{PrepareExtras, PrepareRequest},
     setup_script::default_shell,
     space::disk_space,
 };
@@ -1219,7 +1219,8 @@ async fn bind_worktree(
 
     let created_branch = !branch_existed_before;
     let preparation = if caller.is_some() {
-        prepare(&git, &req).await
+        // An agent's handoff has no approval card: digest gates stay opt-in here (R1-L1b).
+        crate::worktree::prepare::prepare_without_card(&git, &req).await
     } else {
         crate::worktree::prepare::prepare_deferred_setup(&git, &req).await
     };

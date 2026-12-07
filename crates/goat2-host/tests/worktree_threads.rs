@@ -3264,3 +3264,273 @@ async fn default_worktree_on_merge_does_not_plan_fresh_zero_commit_worktree_with
     );
     t2.host.shutdown().await;
 }
+
+fn approve_frame(
+    id: &ThreadId,
+    key: &str,
+    run: &goat2_contracts::RunId,
+    digest: &str,
+) -> ClientFrame {
+    serde_json::from_value(serde_json::json!({
+        "type": "approve_worktree_script", "reqId": key, "clientRequestId": key,
+        "threadId": id, "expectedRunId": run, "expectedDigest": digest,
+    }))
+    .unwrap()
+}
+
+/// The refusals with approval details in a thread's log: (run, reason, shown digest).
+fn approval_refusals(
+    t: &T,
+    id: &ThreadId,
+) -> Vec<(
+    goat2_contracts::RunId,
+    Option<PreparationFailureReason>,
+    String,
+)> {
+    events(t, id)
+        .into_iter()
+        .filter_map(|e| match e {
+            LogEvent::ItemCompleted(i) => match &i.item.body {
+                TurnItemBody::WorkspacePreparation {
+                    reason,
+                    setup_script_approval: Some(shown),
+                    ..
+                } => Some((i.run_id.clone(), reason.clone(), shown.digest.clone())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+fn start_frame(key: &str, root: &Path) -> ClientFrame {
+    serde_json::from_value(serde_json::json!({
+        "type": "start_thread", "reqId": key, "clientRequestId": key,
+        "kind": "user", "cwd": root, "text": "work",
+        "modelSelection": {"instanceId": "codex", "model": "test-model"},
+        "workspaceStrategy": {"type": "worktree", "baseRef": "main", "startFromOrigin": false}
+    }))
+    .unwrap()
+}
+
+fn has_setup_approval(data: &Path, root: &Path) -> bool {
+    goat2_host::worktree::setup_script::ApprovedScriptDigests::load_from_data_dir_optional(data)
+        .unwrap()
+        .is_some_and(|store| store.expected_project_digest(root, "Setup").is_some())
+}
+
+/// R1-L1b: the setup-script digest gate is on by default for a new worktree thread. An unapproved
+/// `goat.json` script is refused with its digest; only an approval of exactly the digest the
+/// refusal showed, while the script still hashes to it, records it and runs it (Approve & Run). A
+/// stale run, a forged digest, or a script changed after the card was drawn approve nothing, and a
+/// script changed after its approval (a `git pull`) is refused again.
+#[tokio::test]
+async fn approve_and_run_runs_only_the_setup_script_the_refusal_showed() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = project(dir.path());
+    let t = open(&data).await;
+    let id = t
+        .host
+        .command(start_frame("approve-a", &root))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    eventually("setup refused by default", 60, || {
+        approval_refusals(&t, &id).len() == 1
+            && preparation(&t, &id) == Some(WorktreePreparation::Failed)
+    })
+    .await;
+    let (run, reason, shown) = approval_refusals(&t, &id).remove(0);
+    assert_eq!(reason, Some(PreparationFailureReason::SetupScript));
+    let worktree = PathBuf::from(workspace(&t, &id).worktree_path.unwrap());
+    assert!(
+        !worktree.join(".setup-done").exists(),
+        "unapproved setup must not run"
+    );
+    assert!(turns(&t, &id).is_empty());
+
+    // A run that is not the refusal, and a digest that is not the one shown, approve nothing.
+    let stale = goat2_contracts::RunId::new("prep-stale".to_string());
+    assert!(
+        t.host
+            .command(approve_frame(&id, "stale", &stale, &shown))
+            .await
+            .is_err()
+    );
+    assert!(
+        t.host
+            .command(approve_frame(&id, "forged", &run, &"0".repeat(64)))
+            .await
+            .is_err()
+    );
+    // An agent edits the script after the card was drawn and asks to approve its own version:
+    // its digest was never shown, so it is refused; the shown digest no longer matches the file.
+    let goat_json = worktree.join("goat.json");
+    let original = std::fs::read_to_string(&goat_json).unwrap();
+    std::fs::write(
+        &goat_json,
+        original.replace("echo prepared", "echo tampered"),
+    )
+    .unwrap();
+    let tampered = goat2_host::worktree::setup_script::compute_script_sha256_in_worktree(
+        &goat2_host::worktree::setup_script::goat_json_setup_script(&worktree).unwrap(),
+        &worktree,
+    )
+    .unwrap();
+    assert_ne!(tampered, shown);
+    assert!(
+        t.host
+            .command(approve_frame(&id, "self", &run, &tampered))
+            .await
+            .is_err()
+    );
+    let changed = t
+        .host
+        .command(approve_frame(&id, "changed", &run, &shown))
+        .await;
+    assert!(
+        changed.is_err(),
+        "a script changed after it was shown must not be approved"
+    );
+    assert!(!has_setup_approval(&data, &root));
+    assert_eq!(preparation(&t, &id), Some(WorktreePreparation::Failed));
+    assert!(!worktree.join(".setup-done").exists());
+
+    // The person approves what they saw: it is recorded and the preparation runs it.
+    std::fs::write(&goat_json, original).unwrap();
+    t.host
+        .command(approve_frame(&id, "approve", &run, &shown))
+        .await
+        .unwrap();
+    assert!(has_setup_approval(&data, &root));
+    eventually("approved setup runs and the turn starts", 60, || {
+        !turns(&t, &id).is_empty()
+    })
+    .await;
+    assert_eq!(preparation(&t, &id), Some(WorktreePreparation::Ready));
+    assert_eq!(
+        std::fs::read_to_string(worktree.join(".setup-done"))
+            .unwrap()
+            .trim(),
+        "prepared"
+    );
+
+    // The script changes upstream after its approval: the next worktree refuses it again.
+    let committed = std::fs::read_to_string(root.join("goat.json")).unwrap();
+    std::fs::write(
+        root.join("goat.json"),
+        committed.replace("echo prepared", "echo pulled"),
+    )
+    .unwrap();
+    git(&root, &["commit", "-qam", "pull a changed setup script"]);
+    let next = t
+        .host
+        .command(start_frame("approve-b", &root))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    eventually("changed setup refused again", 60, || {
+        approval_refusals(&t, &next).len() == 1
+            && preparation(&t, &next) == Some(WorktreePreparation::Failed)
+    })
+    .await;
+    let (_, reason, digest) = approval_refusals(&t, &next).remove(0);
+    assert_eq!(reason, Some(PreparationFailureReason::SetupScript));
+    assert_ne!(digest, shown);
+    let next_tree = PathBuf::from(workspace(&t, &next).worktree_path.unwrap());
+    assert!(!next_tree.join(".setup-done").exists());
+    assert!(turns(&t, &next).is_empty());
+    t.host.shutdown().await;
+}
+
+/// R1-L1b: an executable `post-checkout` hook is refused before `git worktree add` runs it,
+/// until the person approves the digest the refusal showed; a hook changed afterwards is refused
+/// again.
+#[cfg(unix)]
+#[tokio::test]
+async fn approve_and_run_approves_only_the_shown_post_checkout_hook() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let root = dir.path().join("hooked");
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("README.md"), "hello\n").unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-q", "-m", "init"]);
+    let marker = dir.path().join("hook-ran");
+    let hook = root.join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        format!("#!/bin/sh\necho ran >> '{}'\n", marker.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let t = open(&data).await;
+    let id = t
+        .host
+        .command(start_frame("hook-a", &root))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    eventually("hook refused by default", 60, || {
+        approval_refusals(&t, &id).len() == 1
+            && preparation(&t, &id) == Some(WorktreePreparation::Failed)
+    })
+    .await;
+    let (run, reason, shown) = approval_refusals(&t, &id).remove(0);
+    assert_eq!(reason, Some(PreparationFailureReason::WorktreeHook));
+    assert_eq!(
+        shown,
+        goat2_host::worktree::setup_script::compute_file_sha256(&hook).unwrap()
+    );
+    assert!(!marker.exists(), "an unapproved hook must not run");
+    assert!(
+        t.host
+            .command(approve_frame(&id, "forged", &run, &"1".repeat(64)))
+            .await
+            .is_err()
+    );
+    t.host
+        .command(approve_frame(&id, "approve", &run, &shown))
+        .await
+        .unwrap();
+    eventually("approved hook runs and the turn starts", 60, || {
+        !turns(&t, &id).is_empty()
+    })
+    .await;
+    assert_eq!(preparation(&t, &id), Some(WorktreePreparation::Ready));
+    assert_eq!(std::fs::read_to_string(&marker).unwrap().lines().count(), 1);
+
+    // The hook changes after its approval: the next worktree refuses it before git runs it.
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\necho ran >> '{}'\necho changed\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    let next = t
+        .host
+        .command(start_frame("hook-b", &root))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    eventually("changed hook refused again", 60, || {
+        approval_refusals(&t, &next).len() == 1
+            && preparation(&t, &next) == Some(WorktreePreparation::Failed)
+    })
+    .await;
+    let (_, reason, digest) = approval_refusals(&t, &next).remove(0);
+    assert_eq!(reason, Some(PreparationFailureReason::WorktreeHook));
+    assert_ne!(digest, shown);
+    assert_eq!(std::fs::read_to_string(&marker).unwrap().lines().count(), 1);
+    t.host.shutdown().await;
+}

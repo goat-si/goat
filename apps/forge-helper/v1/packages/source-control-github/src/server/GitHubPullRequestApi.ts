@@ -428,6 +428,8 @@ export class GitHubPullRequestApi extends Context.Service<
 
     readonly revalidateChecks: Effect.Success<typeof makeChecksRevalidator>;
 
+    readonly getPullRequestClosingIssues: (input: { readonly cwd: string; readonly repository: string; readonly host: string; readonly number: number }) => Effect.Effect<{ totalCount: number; issues: ReadonlyArray<{ number: number; title: string; state: "open" | "closed"; url: string; repository: string }> } | undefined, GitHubPullRequestApiError>;
+
     readonly getPullRequestDetail: (input: {
       readonly cwd: string;
       readonly repository: string;
@@ -1587,7 +1589,8 @@ export const make = Effect.gen(function* () {
             });
           }),
         );
-      const listingServes = input.cursor === undefined && (input.query?.trim().length ?? 0) === 0;
+      const listingServes = input.cursor === undefined && (input.query?.trim().length ?? 0) === 0 &&
+        input.filters?.author === undefined && input.filters?.draft === undefined;
       return read(true).pipe(
         Effect.matchEffect({
           onSuccess: (batch) =>
@@ -1726,6 +1729,21 @@ export const make = Effect.gen(function* () {
     getPullRequestWatchFingerprint,
     pullRequestEvents: yield* GitHubPullRequestEvents.make,
 
+    getPullRequestClosingIssues: (input) => {
+      const { owner, name } = parseRepositorySelector(input.repository);
+      return client.PullRequestClosingIssues({ owner, name, number: input.number }).pipe(
+        graphql({ ...input, operation: "getPullRequestClosingIssues" }),
+        Effect.map((result) => {
+          const connection = result.repository?.pullRequest?.closingIssuesReferences;
+          if (!connection || !connection.nodes) return undefined;
+          const issues = connection.nodes.flatMap((issue) => issue === null ? [] : [{
+            number: issue.number, title: issue.title, state: issue.state === "OPEN" ? "open" as const : "closed" as const,
+            url: issue.url, repository: issue.repository.nameWithOwner,
+          }]);
+          return { totalCount: connection.totalCount, issues };
+        }),
+      );
+    },
     getPullRequestDetail,
     getPullRequestPreview: Effect.fn("GitHubPullRequestApi.getPullRequestPreview")(
       function (input) {

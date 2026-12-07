@@ -1,0 +1,14 @@
+{
+  "split.back": "戻る",
+  "split.close": "分割したスレッドを閉じる",
+  "split.default": "デフォルト",
+  "split.empty": "一致するスレッドはありません",
+  "split.full": "スレッド全体を開く",
+  "split.narrow": "狭い",
+  "split.open": "スレッドを分割",
+  "split.paneWidth": "ペインの幅",
+  "split.resize": "スレッドペインの幅を変更",
+  "split.search": "スレッドを検索",
+  "split.unavailable": "このスレッドは利用できません。",
+  "split.wide": "広め"
+}

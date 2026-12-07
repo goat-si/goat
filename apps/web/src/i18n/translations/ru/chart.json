@@ -1,0 +1,17 @@
+{
+  "chart.area": "диаграмма с областями",
+  "chart.bar": "столбчатая диаграмма",
+  "chart.copiedJson": "JSON диаграммы скопирован",
+  "chart.copyJson": "Копировать JSON диаграммы",
+  "chart.donut": "кольцевая диаграмма",
+  "chart.groupedBar": "группированная столбчатая диаграмма",
+  "chart.inspect": "Наведите курсор или нажмите на точки, чтобы увидеть значения",
+  "chart.legend": "Легенда диаграммы",
+  "chart.line": "линейная диаграмма",
+  "chart.pie": "круговая диаграмма",
+  "chart.renderingDefault": "Построение диаграммы…",
+  "chart.renderingNamed": "Построение: {title}…",
+  "chart.scatter": "точечная диаграмма",
+  "chart.stackedBar": "столбчатая диаграмма с накоплением",
+  "chart.streaming": "Потоковая передача…"
+}
