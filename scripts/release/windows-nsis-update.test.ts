@@ -1,34 +1,54 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { buildWindowsNsisScript, WINDOWS_UPDATE_FOLDER_MARKER as MARKER } from "./package-platform-release.ts";
+import {
+  WINDOWS_UPDATE_FOLDER_MARKER as DESKTOP_MARKER,
+  WINDOWS_UPDATE_FOLDER_MARKER_TEXT as DESKTOP_MARKER_TEXT,
+} from "../../apps/desktop/src/updates/windowsUpdateInstaller.ts";
+import {
+  buildWindowsNsisScript,
+  WINDOWS_UPDATE_FOLDER_MARKER as MARKER,
+  WINDOWS_UPDATE_FOLDER_MARKER_TEXT as MARKER_TEXT,
+} from "./package-platform-release.ts";
 
 // Runs the Install and Uninstall sections buildWindowsNsisScript emits against a model of the user's disk and
 // registry, the way the desktop updater runs the setup: "setup.exe /S" after GOAT quit. The model follows NSIS and
 // Windows where it matters here: Rename fails when the target exists, the source is missing, a file inside is in use,
 // or the installer's working folder is inside it; File sets the error flag when it cannot write; message boxes take
-// their /SD answer in silent mode; an uninstaller started with _?=<folder> runs in place on that folder and cannot
-// delete itself. Uninstallers this script writes run its real Uninstall section; the one of the version already
-// shipped (before this change) deletes its files, the uninstall entry and the shortcut unconditionally.
+// their /SD answer in silent mode; FindFirst lists "." and ".." first; a path through a link (junction or symbolic
+// link) reaches the folder it points to, RMDir on the link removes only the link, and DeleteFile on it fails; StrCmp
+// ignores case and StrCmpS does not; FileRead at the end of a file sets the error flag and an empty string. An
+// uninstaller started with _?=<folder> runs in place on that folder and cannot delete itself; the one of a version
+// already shipped deletes its files, the uninstall entry and the shortcut unconditionally.
 
 const APP = "GOAT 2 (Nightly)";
 const EXE = "GOAT 2 (Nightly).exe";
 const LOCALAPPDATA = "C:\\Users\\Jane Doe\\AppData\\Local";
 const DEFAULT_DIR = LOCALAPPDATA + "\\Programs\\" + APP;
+const OLD_DIR = DEFAULT_DIR + ".update-old";
+const NEW_DIR = DEFAULT_DIR + ".update-new";
 const TEMP = LOCALAPPDATA + "\\Temp";
 const START = "C:\\Start";
+const PHOTOS = "D:\\Photos";
 const STAGE = ["GOAT 2 (Nightly).exe", "resources\\app.asar", "resources\\bin\\goat2-host.exe", "locales\\en-US.pak"];
 const OLD_FILES = ["GOAT 2 (Nightly).exe", "resources\\app.asar", "resources\\bin\\goat2-host.exe", "resources\\old-only.dll"];
+// #4262: files an earlier in-place install left in the helper folders; no uninstaller lists them.
+const STALE_FILES = ["resources\\engine-helper\\node_modules\\old-dep\\index.js", "resources\\forge-helper\\stale.js"];
 const NEW_VERSION = "0.2.0-nightly.20261206.1";
 const OLD_VERSION = "0.1.0-nightly.20261201.1";
 
 type UninstallerKind = "shipped" | "current";
 
 interface Disk {
+  /** Top folders and the paths of the files in them, relative to the folder. */
   readonly folders: Map<string, Set<string>>;
   readonly registry: Map<string, string>;
   shortcut: boolean;
   /** Which uninstaller sits in a folder (keyed by the folder's file set, so it follows renames). */
   readonly uninstallers: WeakMap<Set<string>, UninstallerKind>;
+  /** Text of files that have any (the marker), keyed like uninstallers. */
+  readonly texts: WeakMap<Set<string>, Map<string, string>>;
+  /** Links (junctions): full path of the link -> the top folder it points to. */
+  readonly links: Map<string, string>;
 }
 
 interface Faults {
@@ -38,7 +58,13 @@ interface Faults {
   readonly unpackFailsIn?: string;
   /** These exact renames fail (e.g. antivirus holding a folder, or a folder appearing at the target). */
   readonly renameFails?: readonly string[];
+  /** Files (full paths) that cannot be deleted because they are open. */
+  readonly locked?: readonly string[];
+  /** The installer process is killed after this many Delete lines. */
+  readonly killAfterDeletes?: number;
 }
+
+const KILLED = "killed";
 
 function script(): string {
   return buildWindowsNsisScript({
@@ -52,24 +78,72 @@ function script(): string {
   });
 }
 
-function sectionLines(name: string): string[] {
+function blockLines(start: string, end: string): string[] {
   const lines = script().split("\n");
-  const start = lines.indexOf('Section "' + name + '"');
-  assert.ok(start >= 0, "missing section " + name);
-  const end = lines.indexOf("SectionEnd", start);
-  return lines.slice(start + 1, end).map((line) => line.trim()).filter((line) => line.length > 0);
+  const from = lines.indexOf(start);
+  assert.ok(from >= 0, "missing " + start);
+  const to = lines.indexOf(end, from);
+  return lines.slice(from + 1, to).map((line) => line.trim()).filter((line) => line.length > 0);
 }
 
 function words(line: string): string[] {
   return [...line.matchAll(/"((?:[^"$]|\$\\"|\$(?!\\"))*)"|(\S+)/gu)].slice(1).map((m) => m[1] ?? m[2] ?? "");
 }
 
-function split(disk: Disk, path: string): [string, string] {
-  for (const dir of [...disk.folders.keys()].sort((a, b) => b.length - a.length)) {
-    if (path.startsWith(dir + "\\")) return [dir, path.slice(dir.length + 1)];
+function emptyDisk(): Disk {
+  return { folders: new Map(), registry: new Map(), shortcut: false, uninstallers: new WeakMap(), texts: new WeakMap(), links: new Map() };
+}
+
+/** A path with any link in it replaced by the folder the link points to (what Windows opens). */
+function follow(disk: Disk, path: string): string {
+  for (const [link, target] of disk.links) {
+    if (path === link || path.startsWith(link + "\\")) return target + path.slice(link.length);
   }
-  const cut = path.lastIndexOf("\\");
-  return [path.slice(0, cut), path.slice(cut + 1)];
+  return path;
+}
+
+/** The top folder holding path (after links) and the path relative to it ("" for the folder itself). */
+function locate(disk: Disk, path: string): { files: Set<string>; rel: string; top: string } | undefined {
+  const real = follow(disk, path);
+  for (const top of [...disk.folders.keys()].sort((a, b) => b.length - a.length)) {
+    if (real === top) return { files: disk.folders.get(top) as Set<string>, rel: "", top };
+    if (real.startsWith(top + "\\")) return { files: disk.folders.get(top) as Set<string>, rel: real.slice(top.length + 1), top };
+  }
+  return undefined;
+}
+
+function isDir(disk: Disk, path: string): boolean {
+  const real = follow(disk, path);
+  if ([...disk.links.keys()].some((link) => link.startsWith(real + "\\"))) return true;
+  const found = locate(disk, real);
+  if (found === undefined) return false;
+  if (found.rel === "") return true;
+  return [...found.files].some((file) => file.startsWith(found.rel + "\\"));
+}
+
+function listDir(disk: Disk, path: string): string[] | undefined {
+  if (!isDir(disk, path)) return undefined;
+  const real = follow(disk, path);
+  const names = new Set<string>();
+  const found = locate(disk, real);
+  if (found !== undefined) {
+    const prefix = found.rel === "" ? "" : found.rel + "\\";
+    for (const file of found.files) if (file.startsWith(prefix)) names.add(file.slice(prefix.length).split("\\")[0] as string);
+  }
+  for (const link of disk.links.keys()) {
+    const cut = link.lastIndexOf("\\");
+    if (link.slice(0, cut) === real) names.add(link.slice(cut + 1));
+  }
+  return [".", "..", ...[...names].sort()];
+}
+
+function textsOf(disk: Disk, files: Set<string>): Map<string, string> {
+  let texts = disk.texts.get(files);
+  if (texts === undefined) {
+    texts = new Map();
+    disk.texts.set(files, texts);
+  }
+  return texts;
 }
 
 function runShippedUninstaller(disk: Disk, dir: string): void {
@@ -80,17 +154,28 @@ function runShippedUninstaller(disk: Disk, dir: string): void {
 }
 
 /**
- * Runs one section; returns the exit code. Without /D= (instdirArg) the installer starts from InstallDirRegKey: the
- * registered InstallLocation, else InstallDir.
+ * Runs one section; returns the exit code, or "killed". Without /D= (instdirArg) the installer starts from
+ * InstallDirRegKey: the registered InstallLocation, else InstallDir.
  */
-function run(disk: Disk, section: "Install" | "Uninstall", instdirArg?: string, faults: Faults = {}, running?: string): number {
-  const lines = sectionLines(section);
+function run(
+  disk: Disk,
+  section: "Install" | "Uninstall",
+  instdirArg?: string,
+  faults: Faults = {},
+  running?: string,
+): number | typeof KILLED {
   assert.ok(script().includes('InstallDirRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\GOAT2Nightly" "InstallLocation"'));
   let instdir = instdirArg ?? disk.registry.get("InstallLocation") ?? DEFAULT_DIR;
-  const vars = new Map<string, string>([["$R9", ""], ["$0", ""]]);
+  const vars = new Map<string, string>([["$0", ""]]);
+  for (let i = 0; i <= 9; i++) vars.set("$R" + i, "");
+  const stack: string[] = [];
+  const handles = new Map<string, { files: Set<string>; rel: string; mode: string } | { entries: string[]; next: number }>();
   const inUse = new Set(faults.inUse ?? []);
+  const locked = new Set(faults.locked ?? []);
+  let deletes = 0;
   let cwd = "C:\\Windows";
   let errors = false;
+  let steps = 0;
   const expand = (value: string) => {
     let out = value
       .replaceAll("$INSTDIR", instdir)
@@ -100,173 +185,277 @@ function run(disk: Disk, section: "Install" | "Uninstall", instdirArg?: string, 
     for (const [name, v] of vars) out = out.replaceAll(name, v);
     return out;
   };
-  const labels = new Map<string, number>();
-  lines.forEach((line, index) => {
-    if (/^\w+:$/u.test(line)) labels.set(line.slice(0, -1), index);
-  });
-  const target = (label: string, next: number): number => {
-    if (label === "0") return next;
-    const found = labels.get(label);
-    assert.ok(found !== undefined, "jump to undefined label " + label);
-    return found;
+  const setVar = (name: string, value: string) => {
+    if (name === "$INSTDIR") instdir = value;
+    else {
+      assert.ok(vars.has(name), "unmodelled variable " + name);
+      vars.set(name, value);
+    }
   };
-  let pc = 0;
-  for (let steps = 0; pc < lines.length; steps++) {
-    assert.ok(steps < 2_000, "the section loops");
-    const line = lines[pc] as string;
-    pc++;
-    if (labels.has(line.slice(0, -1))) continue;
-    const op = line.split(/\s+/u)[0];
-    const args = words(line).map(expand);
-    switch (op) {
-      case "SetRegView":
-        break;
-      case "ClearErrors":
-        errors = false;
-        break;
-      case "SetOutPath":
-        cwd = args[0] as string;
-        if (cwd !== TEMP && !disk.folders.has(cwd)) disk.folders.set(cwd, new Set());
-        break;
-      case "File": {
-        if (faults.unpackFailsIn === cwd) {
-          errors = true;
+
+  const exec = (lines: readonly string[]): number | undefined => {
+    const labels = new Map<string, number>();
+    lines.forEach((line, index) => {
+      if (/^\w+:$/u.test(line)) labels.set(line.slice(0, -1), index);
+    });
+    const target = (label: string, next: number): number => {
+      if (label === "0") return next;
+      const found = labels.get(label);
+      assert.ok(found !== undefined, "jump to undefined label " + label);
+      return found;
+    };
+    let pc = 0;
+    while (pc < lines.length) {
+      assert.ok(++steps < 20_000, "the section loops");
+      const line = lines[pc] as string;
+      pc++;
+      if (labels.has(line.slice(0, -1))) continue;
+      const op = line.split(/\s+/u)[0];
+      const raw = words(line);
+      const args = raw.map(expand);
+      switch (op) {
+        case "SetRegView":
+          break;
+        case "ClearErrors":
+          errors = false;
+          break;
+        case "SetOutPath":
+          cwd = args[0] as string;
+          if (cwd !== TEMP && locate(disk, cwd) === undefined) disk.folders.set(cwd, new Set());
+          break;
+        case "File": {
+          if (faults.unpackFailsIn === cwd) {
+            errors = true;
+            break;
+          }
+          const files = disk.folders.get(cwd);
+          assert.ok(files, "File into a folder that does not exist");
+          for (const file of STAGE) files.add(file);
           break;
         }
-        const files = disk.folders.get(cwd);
-        assert.ok(files, "File into a folder that does not exist");
-        for (const file of STAGE) files.add(file);
-        break;
-      }
-      case "WriteUninstaller": {
-        const [dir, file] = split(disk, args[0] as string);
-        const files = disk.folders.get(dir);
-        assert.ok(files, "WriteUninstaller into a folder that does not exist");
-        files.add(file);
-        disk.uninstallers.set(files, "current");
-        break;
-      }
-      case "IfFileExists": {
-        const [path, yes, no = "0"] = args as [string, string, string?];
-        let exists: boolean;
-        if (path.endsWith("\\*.*")) exists = disk.folders.has(path.slice(0, -4));
-        else {
-          const [dir, file] = split(disk, path);
-          exists = disk.folders.get(dir)?.has(file) ?? false;
+        case "WriteUninstaller": {
+          const found = locate(disk, args[0] as string);
+          assert.ok(found, "WriteUninstaller into a folder that does not exist");
+          found.files.add(found.rel);
+          disk.uninstallers.set(found.files, "current");
+          break;
         }
-        pc = target(exists ? yes : no, pc);
-        break;
-      }
-      case "StrCmp": {
-        const [a, b, same, other = "0"] = args as [string, string, string, string?];
-        pc = target(a.toLowerCase() === b.toLowerCase() ? same : other, pc);
-        break;
-      }
-      case "IfErrors":
-        if (errors) pc = target(args[0] as string, pc);
-        break;
-      case "Goto":
-        pc = target(args[0] as string, pc);
-        break;
-      case "ReadRegStr":
-        vars.set(words(line)[0] as string, disk.registry.get(args[3] as string) ?? "");
-        break;
-      case "ExecWait": {
-        const match = /^ExecWait '"(.+)\\Uninstall\.exe" \/S _\?=(.+)'$/u.exec(line);
-        assert.ok(match, "only in-place uninstaller runs are expected: " + line);
-        const dir = expand(match[1] as string);
-        assert.equal(expand(match[2] as string), dir, "_?= must name the uninstaller's own folder");
-        const files = disk.folders.get(dir);
-        assert.ok(files !== undefined && files.has("Uninstall.exe"), "ExecWait of a missing uninstaller");
-        if (disk.uninstallers.get(files) === "current") run(disk, "Uninstall", dir, {}, dir + "\\Uninstall.exe");
-        else runShippedUninstaller(disk, dir);
-        break;
-      }
-      case "Rename": {
-        const [from, to] = args as [string, string];
-        const blocked =
-          !disk.folders.has(from) ||
-          disk.folders.has(to) ||
-          inUse.has(from) ||
-          (faults.renameFails ?? []).includes(from + " -> " + to) ||
-          cwd === from ||
-          cwd.startsWith(from + "\\");
-        if (blocked) errors = true;
-        else {
-          disk.folders.set(to, disk.folders.get(from) as Set<string>);
-          disk.folders.delete(from);
+        case "IfFileExists": {
+          const [path, yes, no = "0"] = args as [string, string, string?];
+          let exists: boolean;
+          if (path.endsWith("\\*.*")) exists = isDir(disk, path.slice(0, -4));
+          else {
+            const found = locate(disk, path);
+            exists = disk.links.has(path) || (found !== undefined && (found.rel === "" || found.files.has(found.rel) || isDir(disk, path)));
+          }
+          pc = target(exists ? yes : no, pc);
+          break;
         }
-        break;
-      }
-      case "RMDir": {
-        assert.notEqual(args[0], "/r", "never a recursive delete");
-        const dir = args[0] as string;
-        if (disk.folders.get(dir)?.size === 0) disk.folders.delete(dir);
-        break;
-      }
-      case "Delete": {
-        const path = args[0] as string;
-        assert.ok(!path.includes("*"), "never a wildcard delete");
-        if (path === START + "\\" + APP + ".lnk") disk.shortcut = false;
-        else if (path !== running) {
-          const [dir, file] = split(disk, path);
-          disk.folders.get(dir)?.delete(file);
+        case "StrCmp":
+        case "StrCmpS": {
+          const [a, b, same, other = "0"] = args as [string, string, string, string?];
+          const equal = op === "StrCmp" ? a.toLowerCase() === b.toLowerCase() : a === b;
+          pc = target(equal ? same : other, pc);
+          break;
         }
-        break;
+        case "IfErrors":
+          if (errors) pc = target(args[0] as string, pc);
+          break;
+        case "Goto":
+          pc = target(args[0] as string, pc);
+          break;
+        case "ReadRegStr":
+          setVar(raw[0] as string, disk.registry.get(args[3] as string) ?? "");
+          break;
+        case "ExecWait": {
+          const match = /^ExecWait '"(.+)\\Uninstall\.exe" \/S _\?=(.+)'$/u.exec(line);
+          assert.ok(match, "only in-place uninstaller runs are expected: " + line);
+          const dir = expand(match[1] as string);
+          assert.equal(expand(match[2] as string), dir, "_?= must name the uninstaller's own folder");
+          const files = disk.folders.get(dir);
+          assert.ok(files !== undefined && files.has("Uninstall.exe"), "ExecWait of a missing uninstaller");
+          if (disk.uninstallers.get(files) === "current") run(disk, "Uninstall", dir, {}, dir + "\\Uninstall.exe");
+          else runShippedUninstaller(disk, dir);
+          break;
+        }
+        case "Rename": {
+          const [from, to] = args as [string, string];
+          const blocked =
+            !disk.folders.has(from) ||
+            disk.folders.has(to) ||
+            disk.links.has(to) ||
+            inUse.has(from) ||
+            (faults.renameFails ?? []).includes(from + " -> " + to) ||
+            cwd === from ||
+            cwd.startsWith(from + "\\");
+          if (blocked) errors = true;
+          else {
+            disk.folders.set(to, disk.folders.get(from) as Set<string>);
+            disk.folders.delete(from);
+            for (const [link, linkTarget] of [...disk.links]) {
+              if (!link.startsWith(from + "\\")) continue;
+              disk.links.delete(link);
+              disk.links.set(to + link.slice(from.length), linkTarget);
+            }
+          }
+          break;
+        }
+        case "RMDir": {
+          assert.notEqual(args[0], "/r", "never RMDir /r: it follows junctions");
+          const dir = args[0] as string;
+          if (disk.links.delete(dir)) break;
+          const found = locate(disk, dir);
+          if (found === undefined || (listDir(disk, dir)?.length ?? 0) > 2) {
+            errors = true;
+            break;
+          }
+          if (found.rel === "") disk.folders.delete(found.top);
+          break;
+        }
+        case "Delete": {
+          const path = args[0] as string;
+          assert.ok(!path.includes("*"), "never a wildcard delete");
+          deletes++;
+          if (faults.killAfterDeletes !== undefined && deletes > faults.killAfterDeletes) return -1;
+          if (path === START + "\\" + APP + ".lnk") {
+            disk.shortcut = false;
+            break;
+          }
+          const found = locate(disk, path);
+          if (path === running || disk.links.has(path) || locked.has(follow(disk, path)) || found === undefined || !found.files.has(found.rel)) {
+            errors = true;
+            break;
+          }
+          found.files.delete(found.rel);
+          disk.texts.get(found.files)?.delete(found.rel);
+          break;
+        }
+        case "MessageBox":
+          assert.match(line, /\/SD ID[A-Z]+$/u, "a message box without a silent default blocks /S: " + line);
+          break;
+        case "SetErrorLevel":
+          assert.equal(lines[pc], "Quit", "SetErrorLevel must be followed by Quit");
+          return Number(args[0]);
+        case "Quit":
+          assert.fail("Quit without SetErrorLevel exits 0");
+          break;
+        case "FileOpen": {
+          const [handle, path, mode] = [raw[0] as string, args[1] as string, args[2] as string];
+          const found = locate(disk, path);
+          if (found === undefined || found.rel === "" || (mode === "r" && !found.files.has(found.rel))) {
+            errors = true;
+            setVar(handle, "");
+            break;
+          }
+          if (mode === "w") {
+            found.files.add(found.rel);
+            textsOf(disk, found.files).set(found.rel, "");
+          }
+          const id = "h" + handles.size;
+          handles.set(id, { files: found.files, rel: found.rel, mode });
+          setVar(handle, id);
+          break;
+        }
+        case "FileWrite": {
+          const file = handles.get(args[0] as string);
+          if (file === undefined || !("rel" in file) || file.mode !== "w") {
+            errors = true;
+            break;
+          }
+          const texts = textsOf(disk, file.files);
+          texts.set(file.rel, (texts.get(file.rel) ?? "") + (args[1] as string));
+          break;
+        }
+        case "FileRead": {
+          const file = handles.get(args[0] as string);
+          const content = file !== undefined && "rel" in file ? (disk.texts.get(file.files)?.get(file.rel) ?? "") : "";
+          if (content === "") errors = true;
+          setVar(raw[1] as string, content);
+          break;
+        }
+        case "FileClose":
+          break;
+        case "FindFirst": {
+          const entries = listDir(disk, (args[2] as string).replace(/\\\*\.\*$/u, "")) ?? [];
+          const id = "f" + handles.size;
+          handles.set(id, { entries, next: 1 });
+          setVar(raw[0] as string, id);
+          setVar(raw[1] as string, entries[0] ?? "");
+          if (entries.length === 0) errors = true;
+          break;
+        }
+        case "FindNext": {
+          const find = handles.get(args[0] as string);
+          assert.ok(find !== undefined && "entries" in find, "FindNext without FindFirst");
+          setVar(raw[1] as string, find.entries[find.next] ?? "");
+          find.next++;
+          break;
+        }
+        case "FindClose":
+          break;
+        case "Push":
+          stack.push(args[0] as string);
+          break;
+        case "Pop": {
+          assert.ok(stack.length > 0, "Pop on an empty stack");
+          setVar(raw[0] as string, stack.pop() as string);
+          break;
+        }
+        case "Call": {
+          const code = exec(blockLines("Function " + raw[0], "FunctionEnd"));
+          if (code !== undefined) return code;
+          break;
+        }
+        case "StrCpy":
+          setVar(raw[0] as string, args[1] as string);
+          break;
+        case "CreateShortcut":
+          disk.shortcut = true;
+          break;
+        case "WriteRegStr":
+        case "WriteRegDWORD":
+          disk.registry.set(args[2] as string, args[3] as string);
+          break;
+        case "DeleteRegKey":
+          disk.registry.clear();
+          break;
+        default:
+          assert.fail("unmodelled NSIS line: " + line);
       }
-      case "MessageBox":
-        assert.match(line, /\/SD ID[A-Z]+$/u, "a message box without a silent default blocks /S: " + line);
-        break;
-      case "SetErrorLevel":
-        assert.equal(lines[pc], "Quit", "SetErrorLevel must be followed by Quit");
-        return Number(args[0]);
-      case "Quit":
-        assert.fail("Quit without SetErrorLevel exits 0");
-        break;
-      case "FileOpen": {
-        const [dir, file] = split(disk, args[1] as string);
-        const files = disk.folders.get(dir);
-        if (files === undefined) errors = true;
-        else files.add(file);
-        break;
-      }
-      case "FileClose":
-        break;
-      case "StrCpy":
-        assert.equal(words(line)[0], "$INSTDIR", "only StrCpy $INSTDIR is modelled");
-        instdir = args[1] as string;
-        break;
-      case "CreateShortcut":
-        disk.shortcut = true;
-        break;
-      case "WriteRegStr":
-      case "WriteRegDWORD":
-        disk.registry.set(args[2] as string, args[3] as string);
-        break;
-      case "DeleteRegKey":
-        disk.registry.clear();
-        break;
-      default:
-        assert.fail("unmodelled NSIS line: " + line);
     }
-  }
-  return 0;
+    return undefined;
+  };
+  const code = exec(blockLines('Section "' + section + '"', "SectionEnd"));
+  if (code === -1) return KILLED;
+  assert.equal(stack.length, 0, "the stack is balanced");
+  return code ?? 0;
 }
 
 /** GOAT installed by the shipped installer (old version) in dir, with optional extra folders. */
-function installedDisk(dir = DEFAULT_DIR, extraFiles: readonly string[] = [], extra: Array<[string, string[], UninstallerKind?]> = []): Disk {
-  const disk: Disk = { folders: new Map(), registry: new Map(), shortcut: true, uninstallers: new WeakMap() };
+function installedDisk(
+  dir = DEFAULT_DIR,
+  extraFiles: readonly string[] = [],
+  extra: Array<[string, string[], (UninstallerKind | undefined)?, string?]> = [],
+): Disk {
+  const disk = emptyDisk();
+  disk.shortcut = true;
   const files = new Set([...OLD_FILES, "Uninstall.exe", ...extraFiles]);
   disk.folders.set(dir, files);
   disk.uninstallers.set(files, "shipped");
   disk.registry.set("InstallLocation", dir);
   disk.registry.set("DisplayVersion", OLD_VERSION);
-  for (const [folder, contents, kind] of extra) {
+  for (const [folder, contents, kind, markerText] of extra) {
     const set = new Set(contents);
     disk.folders.set(folder, set);
     if (kind !== undefined) disk.uninstallers.set(set, kind);
+    if (markerText !== undefined) textsOf(disk, set).set(MARKER, markerText);
   }
   return disk;
+}
+
+/** A folder of the person's own outside GOAT, which a link beside the install points to. */
+function addPhotos(disk: Disk, files: readonly string[] = ["holiday.jpg"]): void {
+  disk.folders.set(PHOTOS, new Set(files));
 }
 
 const sorted = (files: Set<string> | undefined) => [...(files ?? [])].sort();
@@ -280,9 +469,28 @@ function assertOldInstallKept(disk: Disk, dir = DEFAULT_DIR): void {
   assert.equal(disk.shortcut, true);
 }
 
+function assertUpdated(disk: Disk, others: readonly string[] = []): void {
+  assert.deepEqual(sorted(disk.folders.get(DEFAULT_DIR)), NEW_INSTALL);
+  assert.deepEqual([...disk.folders.keys()].sort(), [DEFAULT_DIR, ...others].sort(), "nothing is left beside the install");
+  assert.equal(disk.registry.get("DisplayVersion"), NEW_VERSION);
+  assert.equal(disk.registry.get("InstallLocation"), DEFAULT_DIR);
+  assert.equal(disk.shortcut, true);
+}
+
+function markerText(disk: Disk, dir: string): string | undefined {
+  const files = disk.folders.get(dir);
+  if (files === undefined || !files.has(MARKER)) return undefined;
+  return disk.texts.get(files)?.get(MARKER) ?? "";
+}
+
 describe("Windows NSIS installer run with /S", () => {
+  it("the desktop updater knows the installer's marker (it refuses before quitting where the installer would)", () => {
+    assert.equal(DESKTOP_MARKER, MARKER);
+    assert.equal(DESKTOP_MARKER_TEXT, MARKER_TEXT);
+  });
+
   it("installs fresh when nothing is installed and records the install folder", () => {
-    const disk: Disk = { folders: new Map(), registry: new Map(), shortcut: false, uninstallers: new WeakMap() };
+    const disk = emptyDisk();
     assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
     assert.deepEqual(sorted(disk.folders.get(DEFAULT_DIR)), NEW_INSTALL);
     assert.equal(disk.registry.get("InstallLocation"), DEFAULT_DIR);
@@ -293,31 +501,97 @@ describe("Windows NSIS installer run with /S", () => {
   it("replaces an existing install as a whole: no file of the old version survives", () => {
     const disk = installedDisk();
     assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
-    assert.deepEqual(sorted(disk.folders.get(DEFAULT_DIR)), NEW_INSTALL);
-    assert.deepEqual([...disk.folders.keys()], [DEFAULT_DIR]);
-    assert.equal(disk.registry.get("DisplayVersion"), NEW_VERSION);
-    assert.equal(disk.registry.get("InstallLocation"), DEFAULT_DIR);
-    assert.equal(disk.shortcut, true);
+    assertUpdated(disk);
   });
 
-  it("keeps files it does not know beside the install, and the next update stops (exit 6) without touching anything", () => {
-    const disk = installedDisk(DEFAULT_DIR, ["notes.txt"]);
+  it("#4262: an install holding files no uninstaller knows is replaced without leaving a folder beside it, and the next update runs", () => {
+    const disk = installedDisk(DEFAULT_DIR, STALE_FILES);
     assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
-    assert.deepEqual(sorted(disk.folders.get(DEFAULT_DIR)), NEW_INSTALL);
-    assert.deepEqual(sorted(disk.folders.get(DEFAULT_DIR + ".update-old")), ["notes.txt"]);
-    const before = sorted(disk.folders.get(DEFAULT_DIR));
-    assert.equal(run(disk, "Install", DEFAULT_DIR), 6);
-    assert.deepEqual(sorted(disk.folders.get(DEFAULT_DIR)), before);
-    assert.deepEqual(sorted(disk.folders.get(DEFAULT_DIR + ".update-old")), ["notes.txt"]);
-    assert.equal(disk.registry.get("DisplayVersion"), NEW_VERSION);
+    assertUpdated(disk);
+    assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
+    assertUpdated(disk);
   });
 
-  it("empties an interrupted update's folder with its own uninstaller and keeps the uninstall entry", () => {
-    const disk = installedDisk(DEFAULT_DIR, [], [[DEFAULT_DIR + ".update-new", [MARKER, "Uninstall.exe", "resources\\app.asar"], "current"]]);
+  it("#4262: removes an old folder an earlier run marked, files no uninstaller knows included", () => {
+    const disk = installedDisk(DEFAULT_DIR, [], [[OLD_DIR, [MARKER, ...STALE_FILES], undefined, MARKER_TEXT]]);
     assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
-    assert.deepEqual(sorted(disk.folders.get(DEFAULT_DIR)), NEW_INSTALL);
-    assert.deepEqual([...disk.folders.keys()], [DEFAULT_DIR]);
-    assert.equal(disk.registry.get("DisplayVersion"), NEW_VERSION);
+    assertUpdated(disk);
+  });
+
+  it("removes an interrupted update's folder whose marker was created but never written", () => {
+    const disk = installedDisk(DEFAULT_DIR, [], [[NEW_DIR, [MARKER, "Uninstall.exe", "resources\\app.asar"], "current", ""]]);
+    assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
+    assertUpdated(disk);
+  });
+
+  it("writes its marker text into both folders before the swap", () => {
+    const disk = installedDisk();
+    // Killed at the first Delete, right after the swap: the old folder beside the install is marked, and the new
+    // install still carries the marker it got as update-new.
+    assert.equal(run(disk, "Install", DEFAULT_DIR, { killAfterDeletes: 0 }), KILLED);
+    assert.equal(markerText(disk, OLD_DIR), MARKER_TEXT);
+    assert.equal(markerText(disk, DEFAULT_DIR), MARKER_TEXT);
+  });
+
+  it("killed while removing the old folder: the folder stays marked and the next run removes it", () => {
+    const disk = installedDisk(DEFAULT_DIR, STALE_FILES);
+    assert.equal(run(disk, "Install", DEFAULT_DIR, { killAfterDeletes: 3 }), KILLED);
+    assert.ok(disk.folders.has(OLD_DIR), "the kill left the old folder");
+    assert.equal(markerText(disk, OLD_DIR), MARKER_TEXT);
+    assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
+    assertUpdated(disk);
+  });
+
+  it("a file in use keeps the old folder marked, and the next run removes it", () => {
+    const disk = installedDisk(DEFAULT_DIR, STALE_FILES);
+    const busy = OLD_DIR + "\\" + STALE_FILES[0];
+    assert.equal(run(disk, "Install", DEFAULT_DIR, { locked: [busy] }), 0);
+    assert.deepEqual(sorted(disk.folders.get(OLD_DIR)), [MARKER, STALE_FILES[0] as string].sort());
+    assert.equal(markerText(disk, OLD_DIR), MARKER_TEXT);
+    assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
+    assertUpdated(disk);
+  });
+
+  it("removes a link inside a marked folder as a link and never deletes what it points to", () => {
+    const disk = installedDisk(DEFAULT_DIR, [], [[OLD_DIR, [MARKER, ...STALE_FILES], undefined, MARKER_TEXT]]);
+    addPhotos(disk);
+    disk.links.set(OLD_DIR + "\\resources\\engine-helper\\cache", PHOTOS);
+    assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
+    assertUpdated(disk, [PHOTOS]);
+    assert.deepEqual(sorted(disk.folders.get(PHOTOS)), ["holiday.jpg"]);
+    assert.equal(disk.links.size, 0);
+  });
+
+  it("removes a leftover that is itself a link as a link, even when the folder it points to carries the marker", () => {
+    const disk = installedDisk();
+    addPhotos(disk, ["holiday.jpg", MARKER]);
+    textsOf(disk, disk.folders.get(PHOTOS) as Set<string>).set(MARKER, MARKER_TEXT);
+    disk.links.set(OLD_DIR, PHOTOS);
+    assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
+    assertUpdated(disk, [PHOTOS]);
+    assert.deepEqual(sorted(disk.folders.get(PHOTOS)), ["holiday.jpg", MARKER].sort());
+  });
+
+  it("never touches a folder beside the install whose marker file holds other text, and stops (exit 6)", () => {
+    const disk = installedDisk(DEFAULT_DIR, [], [[OLD_DIR, [MARKER, "photo.jpg"], undefined, "my notes"]]);
+    assert.equal(run(disk, "Install"), 6);
+    assert.deepEqual(sorted(disk.folders.get(OLD_DIR)), [MARKER, "photo.jpg"].sort());
+    assertOldInstallKept(disk);
+  });
+
+  it("the marker text is compared case-sensitively", () => {
+    const disk = installedDisk(DEFAULT_DIR, [], [[OLD_DIR, [MARKER, "photo.jpg"], undefined, MARKER_TEXT.toUpperCase()]]);
+    assert.equal(run(disk, "Install"), 6);
+    assert.ok(disk.folders.has(OLD_DIR));
+  });
+
+  it("never touches a folder beside the install that this installer did not make, and stops (exit 6)", () => {
+    const disk = installedDisk(DEFAULT_DIR, [], [[NEW_DIR, ["Uninstall.exe", "photo.jpg"], "shipped"]]);
+    assert.equal(run(disk, "Install"), 6);
+    assert.deepEqual(sorted(disk.folders.get(NEW_DIR)), ["Uninstall.exe", "photo.jpg"]);
+    assertOldInstallKept(disk);
+    const message = script().split("\n").find((line) => line.includes("MessageBox") && line.includes(".update-new"));
+    assert.ok(message?.includes("$INSTDIR.update-new"), "the message names the folder: " + message);
   });
 
   it("leaves the old install untouched and exits 4 while GOAT still runs from it", () => {
@@ -325,25 +599,26 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(run(disk, "Install", DEFAULT_DIR, { inUse: [DEFAULT_DIR] }), 4);
     assertOldInstallKept(disk);
     assert.deepEqual([...disk.folders.keys()], [DEFAULT_DIR]);
+    assert.equal(markerText(disk, DEFAULT_DIR), undefined, "the install that stays is not marked");
   });
 
-  it("restores the uninstall entry a shipped uninstaller removed while clearing leftovers, when the update then fails", () => {
-    const disk = installedDisk(DEFAULT_DIR, [], [[DEFAULT_DIR + ".update-old", [MARKER, "Uninstall.exe", ...OLD_FILES], "shipped"]]);
+  it("removes a marked leftover of a shipped install and keeps the uninstall entry when the update then fails", () => {
+    const disk = installedDisk(DEFAULT_DIR, [], [[OLD_DIR, [MARKER, "Uninstall.exe", ...OLD_FILES], "shipped", ""]]);
     assert.equal(run(disk, "Install", DEFAULT_DIR, { inUse: [DEFAULT_DIR] }), 4);
     assertOldInstallKept(disk);
-    assert.equal(disk.folders.has(DEFAULT_DIR + ".update-old"), false);
+    assert.equal(disk.folders.has(OLD_DIR), false);
   });
 
   it("restores the old install and exits 5 when the new folder cannot be moved in", () => {
     const disk = installedDisk();
-    assert.equal(run(disk, "Install", DEFAULT_DIR, { renameFails: [DEFAULT_DIR + ".update-new -> " + DEFAULT_DIR] }), 5);
+    assert.equal(run(disk, "Install", DEFAULT_DIR, { renameFails: [NEW_DIR + " -> " + DEFAULT_DIR] }), 5);
     assertOldInstallKept(disk);
     assert.deepEqual([...disk.folders.keys()], [DEFAULT_DIR]);
   });
 
   it("exits 3 without touching the old install when unpacking fails", () => {
     const disk = installedDisk();
-    assert.equal(run(disk, "Install", DEFAULT_DIR, { unpackFailsIn: DEFAULT_DIR + ".update-new" }), 3);
+    assert.equal(run(disk, "Install", DEFAULT_DIR, { unpackFailsIn: NEW_DIR }), 3);
     assertOldInstallKept(disk);
     assert.deepEqual([...disk.folders.keys()], [DEFAULT_DIR]);
   });
@@ -359,25 +634,19 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(disk.shortcut, true);
   });
 
-  it("never touches a folder beside the install that this installer did not make, and stops (exit 6)", () => {
-    const stranger = DEFAULT_DIR + ".update-new";
-    const disk = installedDisk(DEFAULT_DIR, [], [[stranger, ["Uninstall.exe", "photo.jpg"], "shipped"]]);
-    assert.equal(run(disk, "Install"), 6);
-    assert.deepEqual(sorted(disk.folders.get(stranger)), ["Uninstall.exe", "photo.jpg"]);
-    assertOldInstallKept(disk);
-  });
-
   it("registers the old app where it is (exit 7) when it cannot be moved back after a failed swap", () => {
     const disk = installedDisk();
     const code = run(disk, "Install", undefined, {
-      renameFails: [DEFAULT_DIR + ".update-new -> " + DEFAULT_DIR, DEFAULT_DIR + ".update-old -> " + DEFAULT_DIR],
+      renameFails: [NEW_DIR + " -> " + DEFAULT_DIR, OLD_DIR + " -> " + DEFAULT_DIR],
     });
     assert.equal(code, 7);
-    const kept = DEFAULT_DIR + ".update-old";
-    assert.deepEqual(sorted(disk.folders.get(kept)), OLD_INSTALL, "the old app is complete and unmarked");
-    assert.equal(disk.registry.get("InstallLocation"), kept);
+    assert.deepEqual(sorted(disk.folders.get(OLD_DIR)), OLD_INSTALL, "the old app is complete and unmarked");
+    assert.equal(disk.registry.get("InstallLocation"), OLD_DIR);
     assert.equal(disk.registry.get("DisplayVersion"), OLD_VERSION);
-    assert.ok(disk.folders.has(DEFAULT_DIR + ".update-new"), "the unpacked update is kept");
+    assert.ok(disk.folders.has(NEW_DIR), "the unpacked update is kept");
+    // The next run starts from the registered folder beside the default one and refuses it as a custom folder.
+    assert.equal(run(disk, "Install"), 8);
+    assert.deepEqual(sorted(disk.folders.get(OLD_DIR)), OLD_INSTALL);
   });
 
   it("uninstalls exactly what an update installed", () => {

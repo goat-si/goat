@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
@@ -19,14 +19,22 @@ import {
 } from "../../apps/desktop/src/updates/applyVerifiedUpdate.ts";
 import {
   buildWindowsHelperArgs,
+  readWindowsInstallResult,
   resolveWindowsPowerShell,
   startWindowsUpdateInstall,
   WINDOWS_HELPER_LOCK_FILENAME,
   WINDOWS_HELPER_LOG_FILENAME,
+  WINDOWS_HELPER_RESULT_FILENAME,
   WINDOWS_HELPER_SCRIPT_FILENAME,
   type WindowsInstallIdentity,
 } from "../../apps/desktop/src/updates/windowsUpdateInstaller.ts";
-import { buildWindowsNsisScript, collectWindowsUninstallInventory } from "./package-platform-release.ts";
+import { UpdateDiagnostic } from "../../apps/desktop/src/updates/UpdateDiagnostic.ts";
+import {
+  buildWindowsNsisScript,
+  collectWindowsUninstallInventory,
+  WINDOWS_UPDATE_FOLDER_MARKER,
+  WINDOWS_UPDATE_FOLDER_MARKER_TEXT,
+} from "./package-platform-release.ts";
 
 const APP = "GOAT 2 Probe (E2E)";
 const IDENTITY: WindowsInstallIdentity = { appName: APP, exeName: APP + ".exe", regKey: "GOAT2UpdateProbe" };
@@ -283,6 +291,7 @@ async function main(): Promise<void> {
           logPath: join(updatesDir, WINDOWS_HELPER_LOG_FILENAME),
           readyPath,
           lockPath: join(updatesDir, WINDOWS_HELPER_LOCK_FILENAME),
+          resultPath: join(updatesDir, WINDOWS_HELPER_RESULT_FILENAME),
           waitSeconds,
         }),
       );
@@ -311,7 +320,76 @@ async function main(): Promise<void> {
     kill(afterFailure);
     assert.deepEqual(await listTree(installDir), v2Files);
     assert.match(await readFile(join(updatesDir, WINDOWS_HELPER_LOG_FILENAME), "utf8"), /exit code 7/);
+    assert.deepEqual(await readWindowsInstallResult(updatesDir), { installerExitCode: 7, folder: installDir + ".update-old" });
     console.log("PASS 4 failed installer: install kept, previous app started again");
+
+    // 6. #4262: files no uninstaller knows (left in the helper folders by an earlier in-place install) never leave a
+    //    folder beside the install, and the next update runs.
+    const oldDir = installDir + ".update-old";
+    const newDir = installDir + ".update-new";
+    const stale = ["resources\\engine-helper\\node_modules\\old-dep\\index.js", "resources\\forge-helper\\stale.js"];
+    for (const rel of stale) {
+      await mkdir(join(installDir, rel, ".."), { recursive: true });
+      await writeFile(join(installDir, rel), "stale");
+    }
+    assert.equal(await run(setups["1"] as string, ["/S"]), 0, "update over an install holding unknown files");
+    assert.deepEqual(await listTree(installDir), v1Files);
+    assert.equal(existsSync(oldDir) || existsSync(newDir), false, "nothing is left beside the install");
+    console.log("PASS 6 #4262 unknown files in the old install leave no folder beside it");
+
+    // 7. A folder an earlier run marked is removed with files no uninstaller knows; a junction inside it is removed as
+    //    a link and what it points to stays; an empty marker (first swap installer) counts as marked.
+    const photos = join(scratch, "photos (keep)");
+    await mkdir(photos, { recursive: true });
+    await writeFile(join(photos, "holiday.jpg"), "keep me");
+    await mkdir(join(oldDir, "resources", "engine-helper"), { recursive: true });
+    await writeFile(join(oldDir, WINDOWS_UPDATE_FOLDER_MARKER), WINDOWS_UPDATE_FOLDER_MARKER_TEXT);
+    await writeFile(join(oldDir, "resources", "engine-helper", "left.js"), "stale");
+    await symlink(photos, join(oldDir, "resources", "engine-helper", "cache"), "junction");
+    assert.ok((await lstat(join(oldDir, "resources", "engine-helper", "cache"))).isSymbolicLink(), "a junction was made");
+    await mkdir(join(newDir, "resources"), { recursive: true });
+    await writeFile(join(newDir, WINDOWS_UPDATE_FOLDER_MARKER), "");
+    await writeFile(join(newDir, "resources", "half-unpacked.asar"), "x");
+    assert.equal(await run(setups["2"] as string, ["/S"]), 0, "update with marked leftovers beside the install");
+    assert.deepEqual(await listTree(installDir), v2Files);
+    assert.equal(existsSync(oldDir) || existsSync(newDir), false, "marked leftovers are removed");
+    assert.equal(await readFile(join(photos, "holiday.jpg"), "utf8"), "keep me", "nothing a junction points to is deleted");
+    console.log("PASS 7 marked leftovers removed, junction target kept");
+
+    // 8. A folder the installer did not make: the desktop refuses before quitting and names it; run anyway, the
+    //    installer exits 6 without touching it and the helper records the folder for the app to show.
+    await mkdir(oldDir, { recursive: true });
+    await writeFile(join(oldDir, "notes.txt"), "mine");
+    const refused = await startWindowsUpdateInstall(
+      {
+        setupPath: setups["1"] as string,
+        updatesDir,
+        processId: process.pid,
+        execPath: installedExe,
+        identity: IDENTITY,
+        env: helperEnvironment(process.env),
+      },
+      createNodeInPlaceUpdateDeps(),
+    ).then(
+      () => assert.fail("the update must be refused before GOAT quits"),
+      (error: unknown) => error,
+    );
+    assert.ok(refused instanceof UpdateDiagnostic && refused.message.includes(oldDir), String(refused));
+    assert.equal(await run(setups["1"] as string, ["/S"]), 6, "installer exit code with an unmarked folder beside the install");
+    assert.deepEqual(await listTree(oldDir), ["notes.txt"]);
+    assert.deepEqual(await listTree(installDir), v2Files);
+    const appBefore = spawn(installedExe, [], { detached: true, stdio: "ignore" });
+    started.push(appBefore.pid as number);
+    const appRunning = await waitForNewMarker(markerDir, "app-v2", [appV2, relaunched, afterFailure], 30_000);
+    const blocked = await runHelper(setups["1"] as string, [appRunning], 30);
+    kill(appRunning);
+    assert.equal(await blocked.exit, 5, "helper exit code when the installer exits 6");
+    const afterBlocked = await waitForNewMarker(markerDir, "app-v2", [appV2, relaunched, afterFailure, appRunning], 30_000);
+    kill(afterBlocked);
+    assert.deepEqual(await readWindowsInstallResult(updatesDir), { installerExitCode: 6, folder: oldDir });
+    assert.deepEqual(await listTree(oldDir), ["notes.txt"]);
+    await rm(oldDir, { recursive: true, force: true });
+    console.log("PASS 8 unmarked folder: refused before quitting, installer exit 6, helper recorded the folder");
 
     // 5. Uninstall removes what the update installed.
     await new Promise((r) => setTimeout(r, 1_000));

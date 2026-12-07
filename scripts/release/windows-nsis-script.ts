@@ -1,0 +1,301 @@
+// The Windows NSIS installer script (the per-user setup.exe the release ships and the desktop updater runs with /S),
+// split out of package-platform-release.ts, which re-exports it.
+import { readdir } from "node:fs/promises";
+import { join, relative, resolve } from "node:path";
+import type { ReleaseChannel } from "./release-types.ts";
+
+function escapeNsisString(value: string): string {
+  return value.replaceAll("$", "$$").replaceAll('"', "$\\\"").replaceAll("\r", "").replaceAll("\n", "");
+}
+
+export interface WindowsUninstallInventory {
+  readonly files: readonly string[];
+  readonly dirs: readonly string[];
+}
+
+export async function collectWindowsUninstallInventory(stageDir: string): Promise<WindowsUninstallInventory> {
+  const root = resolve(stageDir);
+  const files: string[] = [];
+  const dirs: string[] = [];
+  const walk = async (dir: string): Promise<void> => {
+    const entries = await readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      const fullPath = join(dir, entry.name);
+      const rel = relative(root, fullPath).split("/").join("\\");
+      if (entry.isSymbolicLink()) {
+        throw new Error(`Windows staging directory contains unsupported symlink: ${rel}`);
+      }
+      if (entry.isDirectory()) {
+        dirs.push(rel);
+        await walk(fullPath);
+      } else if (entry.isFile()) {
+        files.push(rel);
+      }
+    }
+  };
+  await walk(root);
+  files.sort((a, b) => a.localeCompare(b));
+  // Remove deepest subdirectories first so non-recursive RMDir only deletes empty owned dirs.
+  dirs.sort((a, b) => {
+    const depthDiff = b.split("\\").length - a.split("\\").length;
+    return depthDiff !== 0 ? depthDiff : a.localeCompare(b);
+  });
+  return { files, dirs };
+}
+
+/** Marks a folder beside the install as made by this installer, so a later run may remove it. */
+export const WINDOWS_UPDATE_FOLDER_MARKER = ".goat2-update-folder";
+/**
+ * What the marker file holds. A run treats a folder beside the install as its own only when the marker reads exactly
+ * this, or is empty: the first swap installer (4646cd9d9) wrote an empty marker, and a run stopped between creating
+ * the marker and writing it leaves one too. A file of that name with any other text is not ours.
+ */
+export const WINDOWS_UPDATE_FOLDER_MARKER_TEXT = "goat2-update-folder/1";
+
+export function buildWindowsNsisScript(params: {
+  readonly appName: string;
+  readonly exeName: string;
+  readonly version: string;
+  readonly channel: ReleaseChannel;
+  readonly stageDir: string;
+  readonly outputExePath: string;
+  readonly uninstallInventory: WindowsUninstallInventory;
+}): string {
+  const appName = escapeNsisString(params.appName);
+  const exeName = escapeNsisString(params.exeName);
+  const version = escapeNsisString(params.version);
+  const stageDir = escapeNsisString(params.stageDir);
+  const outputExePath = escapeNsisString(params.outputExePath);
+  const regKey = params.channel === "nightly" ? "GOAT2Nightly" : "GOAT2";
+  const deleteFileLines = params.uninstallInventory.files.map(
+    (rel) => `  Delete "$INSTDIR\\${escapeNsisString(rel)}"`,
+  );
+  const removeDirLines = params.uninstallInventory.dirs.map(
+    (rel) => `  RMDir "$INSTDIR\\${escapeNsisString(rel)}"`,
+  );
+  const uninstallKey = `Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${regKey}`;
+  const defaultInstallDir = `$LOCALAPPDATA\\Programs\\${appName}`;
+  const registryLines = (displayVersion: string): string[] => [
+    `  CreateShortcut "$SMPROGRAMS\\${appName}.lnk" "$INSTDIR\\${exeName}"`,
+    `  WriteRegStr HKCU "${uninstallKey}" "DisplayName" "${appName}"`,
+    `  WriteRegStr HKCU "${uninstallKey}" "DisplayVersion" "${displayVersion}"`,
+    `  WriteRegStr HKCU "${uninstallKey}" "Publisher" "GOAT"`,
+    `  WriteRegStr HKCU "${uninstallKey}" "InstallLocation" "$INSTDIR"`,
+    `  WriteRegStr HKCU "${uninstallKey}" "DisplayIcon" "$INSTDIR\\${exeName}"`,
+    `  WriteRegStr HKCU "${uninstallKey}" "UninstallString" "$\\"$INSTDIR\\Uninstall.exe$\\""`,
+    `  WriteRegStr HKCU "${uninstallKey}" "QuietUninstallString" "$\\"$INSTDIR\\Uninstall.exe$\\" /S"`,
+    `  WriteRegDWORD HKCU "${uninstallKey}" "NoModify" 1`,
+    `  WriteRegDWORD HKCU "${uninstallKey}" "NoRepair" 1`,
+  ];
+  const markFolder = (dir: string): string[] => [
+    `  FileOpen $R8 "${dir}\\${WINDOWS_UPDATE_FOLDER_MARKER}" w`,
+    `  FileWrite $R8 "${WINDOWS_UPDATE_FOLDER_MARKER_TEXT}"`,
+    "  FileClose $R8",
+  ];
+  // Removes a folder of this installer's: everything in it (goat2_remove_tree), the marker last. Whatever stays (a
+  // file in use) keeps the folder marked, so the next run removes it; an unmarked folder only ever stops updates
+  // (#4262: the old uninstaller deleted the marker and the files it knew, and files an earlier in-place install had
+  // left behind kept the folder, unmarked, so every later update exited 6). The first RMDir takes the folder when it
+  // is a link (junction or symbolic link) or empty, before anything looks inside.
+  const removeOwnFolder = (dir: string, label: string): string[] => [
+    `  RMDir "${dir}"`,
+    `  IfFileExists "${dir}\\*.*" 0 goat2_${label}_gone`,
+    `  StrCpy $R0 "${dir}"`,
+    "  StrCpy $R3 $R0",
+    "  Call goat2_remove_tree",
+    `  Delete "${dir}\\${WINDOWS_UPDATE_FOLDER_MARKER}"`,
+    `  RMDir "${dir}"`,
+    `  IfFileExists "${dir}\\*.*" 0 goat2_${label}_gone`,
+    ...markFolder(dir),
+    `goat2_${label}_gone:`,
+  ];
+  // A folder beside the install is only touched when its marker says an earlier run of this installer made it
+  // (StrCmpS: case-sensitive).
+  const removeOwnedLeftover = (dir: string, label: string): string[] => [
+    "  ClearErrors",
+    `  FileOpen $R8 "${dir}\\${WINDOWS_UPDATE_FOLDER_MARKER}" r`,
+    `  IfErrors goat2_${label}_kept`,
+    "  FileRead $R8 $R7",
+    "  FileClose $R8",
+    `  StrCmpS $R7 "" goat2_${label}_owned`,
+    `  StrCmpS $R7 "${WINDOWS_UPDATE_FOLDER_MARKER_TEXT}" goat2_${label}_owned goat2_${label}_kept`,
+    `goat2_${label}_owned:`,
+    ...removeOwnFolder(dir, label),
+    `goat2_${label}_kept:`,
+  ];
+  // Every failure path writes the uninstall entry and shortcut of the install that stays (at $INSTDIR, which exit 7
+  // moves) for the version that was installed ($R9), then it exits.
+  // message is NSIS text (escapeNsisString), so it may name a folder through $INSTDIR.
+  const failLines = (label: string, code: number, message: string, cleanup: readonly string[]): string[] => [
+    `goat2_${label}:`,
+    '  SetOutPath "$TEMP"',
+    ...cleanup,
+    `  StrCmp $R9 "" goat2_${label}_exit`,
+    ...registryLines("$R9"),
+    `goat2_${label}_exit:`,
+    `  MessageBox MB_OK|MB_ICONSTOP "${message}" /SD IDOK`,
+    `  SetErrorLevel ${code}`,
+    "  Quit",
+  ];
+  const unchanged = "Your installed version was not changed.";
+  const text = escapeNsisString;
+  const leftoverMessage = (dir: string): string =>
+    `${text("A folder of an earlier update is in the way: ")}${dir}${text(`. Move it somewhere else and run this installer again. ${unchanged}`)}`;
+  return [
+    "Unicode True",
+    `Name "${appName}"`,
+    `OutFile "${outputExePath}"`,
+    `InstallDir "${defaultInstallDir}"`,
+    // An update (/S, no /D=) goes where the app is installed, never into a second copy.
+    `InstallDirRegKey HKCU "${uninstallKey}" "InstallLocation"`,
+    "RequestExecutionLevel user",
+    // Nightly builds use solid zlib (~45s vs ~8.8m for single-threaded solid lzma on hosted Windows runners);
+    // stable releases retain solid lzma for smallest installer size.
+    params.channel === "stable" ? "SetCompressor /SOLID lzma" : "SetCompressor /SOLID zlib",
+    "",
+    // Updates (the desktop updater runs this setup with /S after GOAT quit, apps/desktop/src/updates/
+    // windowsUpdateInstaller.ts) replace the default per-user folder as a whole: the new tree is unpacked beside it,
+    // the old folder is renamed aside (Windows refuses while any file in it is in use), the new one renamed in, and
+    // the old folder is removed. No file of the old version survives, the uninstall list matches what is installed,
+    // and every failure leaves the old install as it was. A folder chosen with /D= may hold other files and cannot be
+    // swapped, so an update over it is refused. Only folders beside the install that carry this installer's marker
+    // (written before anything else goes into them, deleted last) are ever removed, never through a link, and the
+    // install folder itself is never deleted from. Exit codes:
+    // 3 unpack failed, 4 a file of the install is in use, 5 the swap failed (old install restored), 6 a folder of an
+    // earlier update is in the way, 7 the old install could not be moved back (it is registered where it now is),
+    // 8 the install is in a custom folder. The desktop updater reports each one (windowsUpdateInstaller.ts).
+    'Section "Install"',
+    "  SetRegView 64",
+    '  SetOutPath "$TEMP"',
+    `  ReadRegStr $R9 HKCU "${uninstallKey}" "DisplayVersion"`,
+    `  IfFileExists "$INSTDIR\\${exeName}" 0 goat2_fresh`,
+    `  StrCmp "$INSTDIR" "${defaultInstallDir}" goat2_update goat2_custom`,
+    "goat2_fresh:",
+    '  SetOutPath "$INSTDIR"',
+    `  File /r "${stageDir}\\*.*"`,
+    '  WriteUninstaller "$INSTDIR\\Uninstall.exe"',
+    "  Goto goat2_registry",
+    "goat2_update:",
+    ...removeOwnedLeftover("$INSTDIR.update-new", "clear_new"),
+    ...removeOwnedLeftover("$INSTDIR.update-old", "clear_old"),
+    '  IfFileExists "$INSTDIR.update-new\\*.*" goat2_leftover_new',
+    '  IfFileExists "$INSTDIR.update-old\\*.*" goat2_leftover_old',
+    "  ClearErrors",
+    '  SetOutPath "$INSTDIR.update-new"',
+    // The marker first, so an interrupted unpack leaves a folder the next run removes.
+    ...markFolder("$INSTDIR.update-new"),
+    '  WriteUninstaller "$INSTDIR.update-new\\Uninstall.exe"',
+    `  File /r "${stageDir}\\*.*"`,
+    "  IfErrors goat2_unpack_failed",
+    // The installer's own working folder must not sit inside either folder being renamed.
+    '  SetOutPath "$TEMP"',
+    // Marks the old folder before it moves aside, so a later run knows it may remove it. Best effort: without the
+    // marker a leftover old folder only stops the next update (exit 6).
+    ...markFolder("$INSTDIR"),
+    "  ClearErrors",
+    '  Rename "$INSTDIR" "$INSTDIR.update-old"',
+    "  IfErrors goat2_in_use",
+    '  Rename "$INSTDIR.update-new" "$INSTDIR"',
+    "  IfErrors goat2_swap_failed",
+    `  Delete "$INSTDIR\\${WINDOWS_UPDATE_FOLDER_MARKER}"`,
+    ...removeOwnFolder("$INSTDIR.update-old", "drop_old"),
+    "  Goto goat2_registry",
+    ...failLines(
+      "custom",
+      8,
+      text(`${params.appName} is installed in a custom folder that an update cannot replace safely. Uninstall it and run this installer again. ${unchanged}`),
+      [],
+    ),
+    ...failLines("leftover_new", 6, leftoverMessage("$INSTDIR.update-new"), []),
+    ...failLines("leftover_old", 6, leftoverMessage("$INSTDIR.update-old"), []),
+    ...failLines(
+      "unpack_failed",
+      3,
+      text(`Could not unpack ${params.appName}. ${unchanged}`),
+      removeOwnFolder("$INSTDIR.update-new", "unpack_failed_new"),
+    ),
+    ...failLines("in_use", 4, text(`${params.appName} is still running. Close it and run this installer again. ${unchanged}`), [
+      `  Delete "$INSTDIR\\${WINDOWS_UPDATE_FOLDER_MARKER}"`,
+      ...removeOwnFolder("$INSTDIR.update-new", "in_use_new"),
+    ]),
+    "goat2_swap_failed:",
+    "  ClearErrors",
+    '  Rename "$INSTDIR.update-old" "$INSTDIR"',
+    "  IfErrors goat2_restore_failed",
+    ...failLines("swap_restored", 5, text(`Could not replace ${params.appName}. ${unchanged}`), [
+      `  Delete "$INSTDIR\\${WINDOWS_UPDATE_FOLDER_MARKER}"`,
+      ...removeOwnFolder("$INSTDIR.update-new", "swap_failed_new"),
+    ]),
+    // The old app is complete but stuck beside its folder: register it where it is, so the updater (which starts the
+    // app found through InstallLocation) and the Start menu still reach it. The new version stays unpacked beside it.
+    "goat2_restore_failed:",
+    '  StrCpy $INSTDIR "$INSTDIR.update-old"',
+    // It is the registered install now: never a leftover a later run may empty.
+    `  Delete "$INSTDIR\\${WINDOWS_UPDATE_FOLDER_MARKER}"`,
+    ...failLines(
+      "restore_failed_exit",
+      7,
+      text(`Could not move ${params.appName} back into its folder. It still works from the folder "${params.appName}.update-old"; reinstall it to move it back.`),
+      [],
+    ),
+    "goat2_registry:",
+    '  SetOutPath "$INSTDIR"',
+    ...registryLines(version),
+    "SectionEnd",
+    "",
+    // Removes what is inside the folder $R0, then the folder; the marker directly in the top folder ($R3) stays for the
+    // caller to delete last. Each entry is first given to a plain RMDir, which removes a link (junction or symbolic
+    // link to a folder) or an empty folder as it is; only a real folder still there afterwards is opened, so nothing
+    // a link points to is ever deleted (NSIS's own RMDir /r follows junctions). $R1 and $R2 are kept across the
+    // recursion on the stack; $R0 is restored by the caller.
+    "Function goat2_remove_tree",
+    "  Push $R1",
+    "  Push $R2",
+    "  ClearErrors",
+    '  FindFirst $R1 $R2 "$R0\\*.*"',
+    "goat2_tree_entry:",
+    '  StrCmp $R2 "" goat2_tree_done',
+    '  StrCmp $R2 "." goat2_tree_next',
+    '  StrCmp $R2 ".." goat2_tree_next',
+    `  StrCmpS $R2 "${WINDOWS_UPDATE_FOLDER_MARKER}" 0 goat2_tree_remove`,
+    "  StrCmp $R0 $R3 goat2_tree_next",
+    "goat2_tree_remove:",
+    '  RMDir "$R0\\$R2"',
+    '  IfFileExists "$R0\\$R2\\*.*" 0 goat2_tree_file',
+    "  Push $R0",
+    '  StrCpy $R0 "$R0\\$R2"',
+    "  Call goat2_remove_tree",
+    "  Pop $R0",
+    "  Goto goat2_tree_next",
+    "goat2_tree_file:",
+    '  Delete "$R0\\$R2"',
+    "goat2_tree_next:",
+    "  FindNext $R1 $R2",
+    "  Goto goat2_tree_entry",
+    "goat2_tree_done:",
+    "  FindClose $R1",
+    '  RMDir "$R0"',
+    "  Pop $R2",
+    "  Pop $R1",
+    "FunctionEnd",
+    "",
+    'Section "Uninstall"',
+    "  SetRegView 64",
+    // Only the registered install owns the uninstall entry and the shortcut: the swap installers built before #4262
+    // was fixed run this uninstaller on a folder beside the install (_?=), which must leave both to the install that stays.
+    `  ReadRegStr $0 HKCU "${uninstallKey}" "InstallLocation"`,
+    '  StrCmp $0 "" goat2_un_owner 0',
+    "  StrCmp $0 $INSTDIR goat2_un_owner goat2_un_files",
+    "goat2_un_owner:",
+    `  Delete "$SMPROGRAMS\\${appName}.lnk"`,
+    `  DeleteRegKey HKCU "${uninstallKey}"`,
+    "goat2_un_files:",
+    '  Delete "$INSTDIR\\Uninstall.exe"',
+    `  Delete "$INSTDIR\\${WINDOWS_UPDATE_FOLDER_MARKER}"`,
+    ...deleteFileLines,
+    ...removeDirLines,
+    '  RMDir "$INSTDIR"',
+    "SectionEnd",
+    "",
+  ].join("\n");
+}

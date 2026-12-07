@@ -7,6 +7,7 @@ import type { DesktopUpdateChannel } from "./updateChannels.ts";
 import type { DesktopUpdateState } from "./updateMachine.ts";
 import { makeUpdateInstallRecord, type InstallRecordPort } from "./updateInstallRecord.ts";
 import type { PendingUpdate, UpdateStoragePort } from "./UpdateStoragePort.ts";
+import { readWindowsInstallResult, type WindowsInstallResult } from "./windowsUpdateInstaller.ts";
 
 export type DesktopUpdateInstallPolicy = DesktopUpdateState["installPolicy"];
 
@@ -133,6 +134,10 @@ export class FileUpdateStorage implements UpdateStoragePort {
 
   async readNotAppliedInstallVersion(): Promise<string | null> {
     return this.installRecord.readNotAppliedInstallVersion();
+  }
+
+  async readInstallerFailure(): Promise<WindowsInstallResult | null> {
+    return readWindowsInstallResult(this.directory);
   }
 
   async writeInstallRecord(targetVersion: string): Promise<void> {
