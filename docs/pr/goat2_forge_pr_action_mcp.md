@@ -29,10 +29,11 @@ Review: terra xhigh plan review over two rounds, with all P1s fixed or rebutted.
 
   These tests fail with the handler unwired.
 - `cargo test -p goat2-host-ports --lib pr_action`: 3 passed.
-- `cargo test -p goat2-host-mcp`: 177 passed.
+- `cargo test -p goat2-host-mcp`: 178 passed.
 - `cargo test -p goat2-host-mcp-catalog`: 6 passed.
 - `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated` then `--test roundtrip`: 43 passed.
-- `cargo test -p goat2-host-forge --lib`: 306 passed. The re-run fix test fails without the fix.
+- `cargo test -p goat2-host-forge --lib pr_writes`: 22 passed on this tip. The full crate (306 passed, with the re-run fix test red without the fix) was run on the #4206 tree.
+- `cargo fmt --all --check`: clean. All results above are on the pushed head, origin/goat2 766c8ed7d4 + this branch.
 - No test writes to a real GitHub, GitLab, Azure or Gitea repository.
 - Pre-existing on origin/goat2, not touched here: `core::instructions::tests::every_section_fits_one_codex_instruction_entry` (Inline Live Visuals 4049 bytes) and `mcp::control_extended::tests::settings_schema_matches_host_settings_and_control_allowlist` (`lanConnections`).
 - NOT RUN: `pnpm -r typecheck` / `pnpm check:ratchets` (no node_modules on this VM; generated TS is codegen output, checked by `goat2-contracts --test generated`), `cargo clippy`, `cargo test --workspace`.
