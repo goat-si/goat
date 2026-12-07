@@ -238,7 +238,7 @@ impl CliCredentials {
         }
         let mut dirs: Vec<PathBuf> = self
             .var("PATH")
-            .map(|path| goat2_engine_api::path_env::split_paths(&path).collect())
+            .map(|path| goat2_engine_api::path_env::executable_folders(&path).collect())
             .unwrap_or_default();
         match &self.config.search_dirs {
             Some(extra) => dirs.extend(extra.iter().cloned()),
@@ -260,7 +260,7 @@ impl CliCredentials {
         if let Some(dir) = gh.parent() {
             let mut paths = vec![dir.to_path_buf()];
             if let Some(path) = self.var("PATH") {
-                paths.extend(goat2_engine_api::path_env::split_paths(&path));
+                paths.extend(goat2_engine_api::path_env::executable_folders(&path));
             }
             if let Ok(joined) = std::env::join_paths(paths) {
                 env.retain(|(key, _)| key != "PATH");

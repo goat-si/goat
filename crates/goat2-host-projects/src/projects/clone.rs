@@ -905,7 +905,7 @@ fn resolve_git(
         "/bin:/usr/bin"
     };
     let found =
-        goat2_engine_api::path_env::split_paths(&path_var.unwrap_or_else(|| default.into()))
+        goat2_engine_api::path_env::executable_folders(&path_var.unwrap_or_else(|| default.into()))
             .filter_map(|dir| std::path::absolute(dir.join(program)).ok())
             .filter(|path| std::fs::metadata(path).is_ok_and(|m| m.is_file()))
             .collect::<Vec<_>>();

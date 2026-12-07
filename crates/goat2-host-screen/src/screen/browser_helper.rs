@@ -349,7 +349,7 @@ fn resolve_node_in_path(path_var: Option<&OsStr>) -> Option<PathBuf> {
 
 fn resolve_in_path(program: &OsStr, path_var: Option<&OsStr>) -> Option<PathBuf> {
     let path_var = path_var?;
-    for dir in goat2_engine_api::path_env::split_paths(path_var) {
+    for dir in goat2_engine_api::path_env::executable_folders(path_var) {
         if dir.as_os_str().is_empty() {
             continue;
         }

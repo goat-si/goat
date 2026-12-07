@@ -622,7 +622,7 @@ fn resolve_pen_binary(
         return Some(bundled);
     }
     let on_path = path_var.and_then(|paths| {
-        goat2_engine_api::path_env::split_paths(&paths)
+        goat2_engine_api::path_env::executable_folders(&paths)
             .map(|d| d.join(name))
             .find(|p| p.is_file())
     });
