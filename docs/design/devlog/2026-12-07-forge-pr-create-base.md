@@ -11,7 +11,7 @@ verified. Forks whose PR target differs from the primary remote need a follow-up
 create driver does not specify a separate base repository.
 
 ## Active branch
-`goat2_forge_gh16_create_base`, based on `origin/goat2`; host validation commit `0dc3c6a257`.
+`goat2_forge_gh16_create_base`, based on `origin/goat2`; host validation commit `9022b81ede`.
 
 ## Verification
 On the pre-rebase host change, `cargo test -p goat2-host-forge create_pr_` passed six tests;
@@ -26,8 +26,9 @@ implementation.
 
 `cargo test -p goat2-host-mesh vcs_refs` could not compile the integration base: in
 `crates/goat2-host-peer/src/peer.rs:175` the `MESH_CAPABILITIES` array has 54 entries on Unix
-but its declared length is 53 (`E0308`). After fixing the array count in `59a6151af8`, the same
-command passed all 15 selected tests, and `cargo check -p goat2-host --tests` passed.
+but its declared length is 53 (`E0308`). After a temporary count fix in `59a6151af8`, the same
+command passed all 15 selected tests, and `cargo check -p goat2-host --tests` passed. The temporary
+fix was dropped on rebase because the newer integration base already has the corrected count.
 
 The temporary Playwright spec passed and captured `gh16-base-picker.png` using the Vite demo
 host. Its create dialog was mounted with an in-memory forge fixture after opening a demo PR;
