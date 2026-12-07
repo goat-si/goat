@@ -670,6 +670,9 @@ async fn prepare_with_approval_inner(
                         check_failed: None, ..
                     } => (PreparationFailureReason::InvalidInput, false),
                     PreflightError::NotRepository { .. } => (PreparationFailureReason::Add, true),
+                    PreflightError::FolderUnavailable { problem, .. } => {
+                        (problem.problem.failure_reason(), true)
+                    }
                     PreflightError::BranchConflict { .. } | PreflightError::Branch { .. } => {
                         (PreparationFailureReason::BranchConflict, true)
                     }

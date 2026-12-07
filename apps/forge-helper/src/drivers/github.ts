@@ -25,6 +25,8 @@ import { failClosedPermissions, pullRequestHoldReason, WritePreconditionError } 
 import type { ProviderAdapter } from "./types.ts";
 import { prReaders } from "./pr-reads.ts";
 import { actionJobId, fetchLogLocation, readCheckLog } from "./github-check-log.ts";
+import { readWorkflowJobs, readWorkflowRuns } from "./github-workflow-runs.ts";
+import { cancelWorkflowRun } from "./github-cancel-run.ts";
 import { failedCheckRunIds, rerunFailedChecks } from "./github-rerun.ts";
 import type { ProviderRuntime } from "./runtime.ts";
 import type { ProviderChangeRequestActivity } from "../../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
@@ -234,8 +236,8 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
         // v1's gitHubViewerPermissions grants ready/draft exactly when viewerAccess.canUpdate.
         // Re-running failed jobs needs write access, the same grant as approving workflow runs.
         const actions = viewerPermissions.actions.includes("approve-workflows")
-          ? [...viewerPermissions.actions, "rerun-failed-checks" as const] : viewerPermissions.actions;
-        return { capabilities: { ...pr.capabilities, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const] },
+          ? [...viewerPermissions.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const] : viewerPermissions.actions;
+        return { capabilities: { ...pr.capabilities, workflowRuns: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const] },
           viewerPermissions: { ...failClosedPermissions({ ...viewerPermissions,
           editChangeRequest: viewerPermissions.actions.includes("ready"),
           maintainerEdits: detail.viewerPermissions.maintainerEdits === true }), actions }, ...capabilityMetadata(detail, identity) };
@@ -271,6 +273,15 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       };
       switch (method) {
         case "pr.run_action": {
+          if ((args as { action?: unknown }).action === "cancel-workflow-run") {
+            const { headSha, runId } = args as { headSha?: unknown; runId?: unknown };
+            const detail = await read(pr.getChangeRequest(key), key, credential, signal);
+            verifyUrl(key, detail.url);
+            if (typeof headSha !== "string" || detail.headSha !== headSha || typeof runId !== "number" || !detail.headBranch || !detail.headRepositoryNameWithOwner) throw new WritePreconditionError();
+            const cancelled = await invoke(cancelWorkflowRun(instance.rest.rest, { host: key.host, repository: key.repository, headSha, runId, target: { number: key.number, headBranch: detail.headBranch, headRepository: detail.headRepositoryNameWithOwner } }));
+            if (!cancelled) throw new WritePreconditionError();
+            return {};
+          }
           if ((args as { action?: unknown }).action === "rerun-failed-checks") return rerunChecks(args as { headSha?: unknown });
           const result = await invoke(pr.runAction(args as Parameters<typeof pr.runAction>[0]));
           if (result === undefined) return {};
@@ -284,6 +295,14 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
         case "pr.reply_thread": await invoke(pr.replyToThread(args as Parameters<typeof pr.replyToThread>[0])); break;
         case "pr.set_thread_resolution": await invoke(pr.setThreadResolution(args as Parameters<typeof pr.setThreadResolution>[0])); break;
         case "pr.set_reaction": await invoke(pr.setReaction(args as Parameters<typeof pr.setReaction>[0])); break;
+        case "pr.set_file_viewed": {
+          if (!pr.getFilesViewed || !pr.setFilesViewed || typeof input.path !== "string" || typeof input.viewed !== "boolean") throw new WritePreconditionError();
+          let files;
+          try { files = await read(pr.getFilesViewed(key), key, credential, signal); } catch { throw new WritePreconditionError(); }
+          if (!files.files.some((file) => file.path === input.path)) throw new WritePreconditionError();
+          await invoke(pr.setFilesViewed({ ...key, files: [{ path: input.path, viewed: input.viewed }] }));
+          break;
+        }
         case "pr.reviewer_candidates": return await invoke(pr.listReviewerCandidates(args as Parameters<typeof pr.listReviewerCandidates>[0]));
         case "pr.request_reviewers": await invoke(pr.setReviewerRequest(args as Parameters<typeof pr.setReviewerRequest>[0])); break;
         case "pr.label_candidates": if (!pr.listLabelCandidates) throw new ForgeError("unavailable"); return await invoke(pr.listLabelCandidates(args as Parameters<NonNullable<typeof pr.listLabelCandidates>>[0]));
@@ -291,13 +310,31 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       }
       return {};
     },
+    async getPullRequestWorkflowRuns(key, credential, signal) {
+      const detail = await read(pr.getChangeRequest(key), key, credential, signal);
+      verifyUrl(key, detail.url);
+      if (!detail.headSha || !/^[0-9a-f]{40,64}$/iu.test(detail.headSha)) throw new ForgeError("transport");
+      const input = { repository: key.repository, host: key.host, headSha: detail.headSha,
+        rest: (path: string) => read(instance.rest.rest({ host: key.host, operation: "readWorkflowRuns", method: "GET", path }), key, credential, signal, fixedFailure, true) };
+      return key.runId === undefined ? { ...await readWorkflowRuns(input), jobs: [] } : { runs: [], ...await readWorkflowJobs({ ...input, runId: key.runId }) };
+    },
     async getPullRequestCheckLog(key, credential, signal) {
       if (actionJobId(key.checkUrl, key.host, key.repository) === null) return { log: null, detail: "not a GitHub Actions job" };
       const detail = await read(pr.getChangeRequest(key), key, credential, signal);
       verifyUrl(key, detail.url);
       if (!detail.headSha) throw new ForgeError("transport");
       return readCheckLog({ host: key.host, repository: key.repository, checkUrl: key.checkUrl, headSha: detail.headSha, signal,
-        rest: (path) => read(instance.rest.rest({ host: key.host, operation: "readCheckJob", method: "GET", path }), key, credential, signal),
+        rest: async (path) => {
+          const metadata = path.includes("/check-runs/");
+          const mapRestFailure = (error: { readonly reason?: string; readonly retryAt?: number }) => {
+            const tag = (error as { _tag?: string })._tag;
+            if (tag === "GitHubApiRateLimitError" || tag === "SourceControlRateLimitPausedError") return new ForgeError("rate_limited", error.retryAt);
+            return fixedFailure(error);
+          };
+          const result = await read(instance.rest.rest({ host: key.host, operation: "readCheckJob", method: "GET", path, ...(metadata ? { maxResponseBytes: 1024 * 1024 } : {}) }), key, credential, signal, mapRestFailure, metadata);
+          if (metadata && result.truncated) throw new ForgeError("transport");
+          return result;
+        },
         location: async (path) => {
           const pinned = await read(instance.rest.credential(key.host), key, credential, signal);
           const response = await fetchLogLocation(gitHubApiUrls(key.host).rest, path, Redacted.value(pinned.token), signal);

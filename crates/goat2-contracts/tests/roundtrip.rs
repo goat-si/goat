@@ -24,6 +24,8 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "thread_replies_inbox" => roundtrip::<ThreadRepliesInbox>(value),
         "review_findings_record_mcp_input" => roundtrip::<ReviewFindingsRecordMcpInput>(value),
         "review_findings_record_mcp_result" => roundtrip::<ReviewFindingsRecordMcpResult>(value),
+        "pull_request_action_mcp_input" => roundtrip::<PullRequestActionMcpInput>(value),
+        "pull_request_action_mcp_result" => roundtrip::<PullRequestActionMcpResult>(value),
         "direct_route" => roundtrip::<DirectRoute>(value),
         "host_engine_group" => roundtrip::<HostEngineGroup>(value),
         "machine_ref" => roundtrip::<MachineRef>(value),
@@ -131,6 +133,7 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
             roundtrip::<PullRequestThreadResolutionInput>(value)
         }
         "pull_request_reaction_input" => roundtrip::<PullRequestReactionInput>(value),
+        "pull_request_file_viewed_input" => roundtrip::<PullRequestFileViewedInput>(value),
         "pull_request_reviewer_candidates_input" => {
             roundtrip::<PullRequestReviewerCandidatesInput>(value)
         }
@@ -314,6 +317,8 @@ fn schema(root: &str) -> Value {
         "thread_replies_inbox" => s!(ThreadRepliesInbox),
         "review_findings_record_mcp_input" => s!(ReviewFindingsRecordMcpInput),
         "review_findings_record_mcp_result" => s!(ReviewFindingsRecordMcpResult),
+        "pull_request_action_mcp_input" => s!(PullRequestActionMcpInput),
+        "pull_request_action_mcp_result" => s!(PullRequestActionMcpResult),
         "direct_route" => s!(DirectRoute),
         "host_engine_group" => s!(HostEngineGroup),
         "machine_ref" => s!(MachineRef),
@@ -419,6 +424,7 @@ fn schema(root: &str) -> Value {
         "pull_request_thread_reply_input" => s!(PullRequestThreadReplyInput),
         "pull_request_thread_resolution_input" => s!(PullRequestThreadResolutionInput),
         "pull_request_reaction_input" => s!(PullRequestReactionInput),
+        "pull_request_file_viewed_input" => s!(PullRequestFileViewedInput),
         "pull_request_reviewer_candidates_input" => s!(PullRequestReviewerCandidatesInput),
         "pull_request_reviewer_request_input" => s!(PullRequestReviewerRequestInput),
         "pull_request_label_change_input" => s!(PullRequestLabelChangeInput),

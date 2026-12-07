@@ -431,4 +431,215 @@ describe("contextEgressGuard and screenshotRedaction regressions", () => {
       await handle.cleanup();
     }
   });
+
+  it("B1-B3 & postCapture: tolerates unshown subframe verify failure, genuinely removed shown subframe, user-agent/removed shadow roots; fails closed on postCapture forced>0, swap, navigated-then-removed, and persistent shadow root", async () => {
+    const mainFrameObj = { url: () => "https://example.test/" };
+    const emitter = new NodeEvents.EventEmitter();
+    let docCalls = 0;
+    const adoptedShadowIds: number[] = [];
+    const shownOwnerIds: string[] = [];
+    const verifyQueue: Record<string, Array<Record<string, unknown> | Error>> = {
+      "top-1": [
+        { ok: true, forced: 0, failures: 0, unshown: 0, mutations: 0 },
+        // Clean post-capture verify with forced=0 succeeds
+        { ok: true, forced: 0, failures: 0, unshown: 0, mutations: 0 },
+        // P0-1: post-capture verify with forced > 0 MUST refuse fail-closed (mask did not hold during capture!)
+        { ok: true, forced: 1, failures: 0, unshown: 0, mutations: 0 },
+      ],
+      "unshown-1": [{ ok: false, forced: 1, failures: 1, unshown: 0, mutations: 0 }],
+      "removed-1": [
+        { ok: true, forced: 0, failures: 0, unshown: 0, mutations: 0 },
+        new Error("Cannot find context with specified id"),
+      ],
+    };
+    const contexts = new Map<number, string>();
+    let nextCtx = 20;
+    const session = {
+      on: emitter.on.bind(emitter),
+      off: emitter.off.bind(emitter),
+      detach: async () => undefined,
+      send: async (method: string, params?: Record<string, unknown>) => {
+        if (method === "Page.getFrameTree") {
+          return {
+            frameTree: {
+              frame: { id: "top-1" },
+              childFrames: [
+                { frame: { id: "unshown-1", parentId: "top-1" }, childFrames: [] },
+                { frame: { id: "removed-1", parentId: "top-1" }, childFrames: [] },
+              ],
+            },
+          };
+        }
+        if (method === "Emulation.setScriptExecutionDisabled") return {};
+        if (method === "Page.createIsolatedWorld") {
+          const ctx = nextCtx++;
+          contexts.set(ctx, String(params?.["frameId"]));
+          return { executionContextId: ctx };
+        }
+        if (method === "DOM.getDocument") {
+          docCalls += 1;
+          return {
+            root: {
+              backendNodeId: 1,
+              shadowRoots: [
+                { backendNodeId: 801, shadowRootType: "user-agent" },
+                { backendNodeId: 802, shadowRootType: "open" },
+                ...(docCalls === 1 ? [{ backendNodeId: 803, shadowRootType: "closed" }] : []),
+              ],
+              children: [
+                {
+                  backendNodeId: 900,
+                  contentDocument: {
+                    backendNodeId: 901,
+                    shadowRoots: [{ backendNodeId: 902, shadowRootType: "open" }],
+                  },
+                },
+              ],
+            },
+          };
+        }
+        if (method === "DOM.resolveNode") {
+          const id = Number(params?.["backendNodeId"]);
+          if (id === 803) throw new Error("No node with given id found");
+          return { object: { objectId: `obj-${id}` } };
+        }
+        if (method === "Runtime.callFunctionOn") {
+          const id = Number(String(params?.["objectId"]).replace("obj-", ""));
+          const decl = String(params?.["functionDeclaration"] ?? "");
+          if (decl.includes(".addRoot(")) {
+            adoptedShadowIds.push(id);
+            return { result: { value: "kept" } };
+          }
+          if (decl.includes(".showOwner(")) {
+            return { result: { value: true } };
+          }
+          return { result: { value: true } };
+        }
+        if (method === "DOM.getFrameOwner") {
+          const fid = String(params?.["frameId"]);
+          shownOwnerIds.push(fid);
+          return { backendNodeId: fid === "removed-1" ? 701 : 702 };
+        }
+        if (method === "Runtime.evaluate") {
+          const expr = String(params?.["expression"] ?? "");
+          const fid = contexts.get(Number(params?.["contextId"])) ?? "top-1";
+          if (expr.includes(".collect(")) {
+            return { result: { value: { fields: [], texts: [], used: 0, overflow: false } } };
+          }
+          if (expr.includes(".verify(")) {
+            const q = verifyQueue[fid] ?? [{ ok: true, forced: 0, failures: 0, unshown: 0, mutations: 0 }];
+            const next = q.length > 1 ? q.shift()! : q[0]!;
+            if (next instanceof Error) throw next;
+            return { result: { value: next } };
+          }
+          return { result: { value: true } };
+        }
+        return {};
+      },
+    };
+    const fakePage = { mainFrame: () => mainFrameObj, frames: () => [mainFrameObj] };
+    const fakeContext = { newCDPSession: async () => { throw new Error("unused"); } };
+    const handle = await prepareScreenshotRedaction({
+      page: fakePage as unknown as Page,
+      context: fakeContext as unknown as BrowserContext,
+      mainSession: session as unknown as CDPSession,
+    });
+    try {
+      expect(adoptedShadowIds).toContain(802);
+      expect(adoptedShadowIds).not.toContain(801);
+      expect(adoptedShadowIds).not.toContain(902);
+      // unshown-1 failed verify during prepare -> MUST stay hidden (never shown)
+      expect(shownOwnerIds).toEqual(["removed-1"]);
+
+      // Genuinely detach removed-1 with reason "remove" -> clean postCapture verify succeeds
+      emitter.emit("Page.frameDetached", { frameId: "removed-1", reason: "remove" });
+      await handle.verify({ postCapture: true });
+      // P0-1: postCapture verify with forced > 0 MUST refuse with verification-mismatch!
+      await expect(handle.verify({ postCapture: true })).rejects.toMatchObject({
+        name: "ScreenshotRedactionError",
+        reason: "verification-mismatch",
+      });
+    } finally {
+      await handle.cleanup();
+      expect(emitter.listenerCount("Page.frameDetached")).toBe(0);
+      expect(emitter.listenerCount("Page.frameAttached")).toBe(0);
+      expect(emitter.listenerCount("Page.frameNavigated")).toBe(0);
+    }
+
+    // Negative security test: reason "swap" on a revealed child frame MUST still refuse with verification-mismatch!
+    const swapEmitter = new NodeEvents.EventEmitter();
+    const swapContexts = new Map<number, string>();
+    let swapVerifyCount = 0;
+    const swapSession = {
+      on: swapEmitter.on.bind(swapEmitter),
+      off: swapEmitter.off.bind(swapEmitter),
+      detach: async () => undefined,
+      send: async (method: string, params?: Record<string, unknown>) => {
+        if (method === "Page.getFrameTree") {
+          return {
+            frameTree: {
+              frame: { id: "top-1" },
+              childFrames: [{ frame: { id: "swap-1", parentId: "top-1" }, childFrames: [] }],
+            },
+          };
+        }
+        if (method === "Emulation.setScriptExecutionDisabled") return {};
+        if (method === "Page.createIsolatedWorld") {
+          const ctx = nextCtx++;
+          swapContexts.set(ctx, String(params?.["frameId"]));
+          return { executionContextId: ctx };
+        }
+        if (method === "DOM.getDocument") return { root: { backendNodeId: 1, children: [] } };
+        if (method === "DOM.getFrameOwner") return { backendNodeId: 777 };
+        if (method === "DOM.resolveNode") return { object: { objectId: "obj-777" } };
+        if (method === "Runtime.callFunctionOn") return { result: { value: true } };
+        if (method === "Runtime.evaluate") {
+          const expr = String(params?.["expression"] ?? "");
+          const fid = swapContexts.get(Number(params?.["contextId"])) ?? "top-1";
+          if (expr.includes(".collect(")) return { result: { value: { fields: [], texts: [], used: 0, overflow: false } } };
+          if (expr.includes(".verify(")) {
+            if (fid === "swap-1") {
+              swapVerifyCount += 1;
+              if (swapVerifyCount > 1) throw new Error("Cannot find context with specified id");
+            }
+            return { result: { value: { ok: true, forced: 0, failures: 0, unshown: 0, mutations: 0 } } };
+          }
+          return { result: { value: true } };
+        }
+        return {};
+      },
+    };
+    const swapHandle = await prepareScreenshotRedaction({
+      page: fakePage as unknown as Page,
+      context: fakeContext as unknown as BrowserContext,
+      mainSession: swapSession as unknown as CDPSession,
+    });
+    try {
+      swapEmitter.emit("Page.frameDetached", { frameId: "swap-1", reason: "swap" });
+      await expect(swapHandle.verify({ postCapture: true })).rejects.toMatchObject({
+        name: "ScreenshotRedactionError",
+        reason: "verification-mismatch",
+      });
+    } finally {
+      await swapHandle.cleanup();
+    }
+
+    // P0-3 negative security test: shown frame that navigates then detaches (reason: "remove") MUST still fail closed!
+    swapVerifyCount = 0;
+    const navThenRemoveHandle = await prepareScreenshotRedaction({
+      page: fakePage as unknown as Page,
+      context: fakeContext as unknown as BrowserContext,
+      mainSession: swapSession as unknown as CDPSession,
+    });
+    try {
+      swapEmitter.emit("Page.frameNavigated", { frame: { id: "swap-1" } });
+      swapEmitter.emit("Page.frameDetached", { frameId: "swap-1", reason: "remove" });
+      await expect(navThenRemoveHandle.verify({ postCapture: true })).rejects.toMatchObject({
+        name: "ScreenshotRedactionError",
+        reason: "verification-mismatch",
+      });
+    } finally {
+      await navThenRemoveHandle.cleanup();
+    }
+  });
 });

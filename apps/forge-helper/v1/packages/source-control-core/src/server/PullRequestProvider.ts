@@ -220,6 +220,7 @@ export interface ProviderChangeRequestDetail extends ProviderChangeRequest {
   readonly mergeCapabilities: PullRequestMergeCapabilities;
   readonly viewerPermissions: PullRequestViewerPermissions;
   readonly baseComparison?: PullRequestBaseComparison;
+  readonly mergeStateStatus?: string;
   readonly behindBy?: number;
   readonly autoMergeEnabled?: boolean;
   readonly autoMergeMethod?: PullRequestMergeMethod;

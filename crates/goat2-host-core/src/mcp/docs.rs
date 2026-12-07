@@ -149,7 +149,7 @@ GOAT connects bound peer machines across a private overlay mesh or direct HTTPS/
 
 ## Sending Files and Images
 
-- `thread.send`, `thread.launch`, `thread.start` and `task.create` take `attachments`: up to 8 absolute paths of files on this machine. Images (PNG, JPEG, GIF, WebP) arrive as images, anything else as files; the receiving thread's message carries them.
+- `thread.send`, `thread.launch`, `thread.start`, `task.create` and `origin.report` take `attachments`: up to 8 absolute paths of files on this machine. Images (PNG, JPEG, GIF, WebP) arrive as images, anything else as files; the receiving thread's message (for a report, the report that wakes the origin thread) carries them.
 - Only files inside the calling thread's workspace or worktree, its thread folder (`blobs/`, `artifacts/`) and its scratch folder (`GOAT_SCRATCH`) are sent. Links are never followed, secret-like files (`.env`, keys, credential stores, `.git`) are refused, and the caps are 10 MB per image and 50 MB per file. Copy a file into the workspace or scratch folder first, and archive a folder (`tar`, `zip`) before sending it.
 - One refused path refuses the whole call and nothing is sent. A retry with the same `clientRequestId` sends nothing again.
 - Attachments to a thread on another machine need GOAT 2 there to take them; an older machine answers `remote_outdated` before anything is sent.
@@ -266,7 +266,7 @@ GOAT supports both top-level threads and delegated child tasks with structured l
 - A thread you launched (`thread.launch`, remote `task.create`) wakes you once when its work is done, with its last answer marked "(observed by GOAT)". A turn that ends while that thread still has a run going or queued, a running child, an active goal, or a launch or remote task of its own that has not reported back sends nothing; the wake is sent once it goes idle, for its newest run.
 - A run that sent `origin.report` with `completed` or `failed` sends no second wake when it ends: report your final result that way. A later run (a new message to that thread) wakes you again.
 - A failed, interrupted or unknown run end, a question (`needs_input`) and a failed workspace preparation wake you at once, running children or not.
-- `notifyOnCompletion: false` or `reportDelivery: "none"` turns these wakes off, failures included.
+- `notifyOnCompletion: false` or `reportDelivery: "none"` turns off only the wakes for completed runs. Failed, interrupted or unknown run ends, questions and failed workspace preparations still wake you, on this machine and from another one. With `reportDelivery: "none"` the thread's own `origin.report`s are not delivered, so they do not stop a failed run end from waking you.
 
 ## Reading and Messaging Other Threads
 

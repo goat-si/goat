@@ -842,4 +842,38 @@ describe("PreviewSessionPicture live computer-use frames", () => {
     expect(container.querySelectorAll('img[data-live-frame="true"]')).toHaveLength(2);
     expect(container.querySelectorAll('[data-app-picture-agent-cursor]')).toHaveLength(2);
   });
+
+  it("never subscribes a stopped browser card without tabId to unscoped live_frame even if keepLive is true, and wipes retained pixels on transition", async () => {
+    const activeUnscopedCard: PreviewCard = {
+      id: "ghost-kakao-stopped",
+      threadId: "t-1",
+      runId: "run-1",
+      target: "kakao.com",
+      thread: "Browse",
+      status: "working",
+      keepLive: true,
+      kind: "browser",
+      image: "data:image/png;base64,iVBORw0KGgo=",
+    };
+    const { fake, container, rerender } = await mountWithFakeHost([activeUnscopedCard]);
+    expect(fake.getPreviewFrameSubscriptions()).toHaveLength(1);
+    await act(async () => {
+      fake.emitPreviewFrame("t-1", {
+        type: "frame",
+        seq: 1,
+        width: 320,
+        height: 200,
+        mime: "image/jpeg",
+        data: "/9j/4AAQSkZJRg==",
+        capturedAt: Date.now(),
+      });
+      await flushMicrotasks();
+    });
+    expect(container.querySelectorAll('img[data-live-frame="true"]')).toHaveLength(1);
+
+    // P1-3: Transitioning to stopped (even with keepLive: true) must unsubscribe AND wipe retained live & fallback pixels.
+    await rerender({ cards: [{ ...activeUnscopedCard, status: "stopped", keepLive: true }] });
+    expect(fake.getPreviewFrameSubscriptions()).toHaveLength(0);
+    expect(container.querySelectorAll("img")).toHaveLength(0);
+  });
 });

@@ -35,6 +35,7 @@ pub(super) fn create_req(title: &str, text: &str) -> CreateArtifact {
         kind: ArtifactKind::Html,
         project_id: None,
         thread_id: None,
+        origin: Default::default(),
         text: text.into(),
     }
 }

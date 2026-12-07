@@ -64,6 +64,14 @@ func entitlementAllowsRelay(rawJWT string) bool {
 	return t.ok && t.hasRelayFlag && t.relayAllowed
 }
 
+// EntitlementRefusesRelay reports an entitlement whose claims turn relaying off (relayAllowed: false, as the
+// sign-in's fail-closed entitlement before registration has): a relay that checks entitlements refuses every
+// socket carrying it, so a dialer sends none instead (issue #4252). A token whose claims do not say is not judged.
+func EntitlementRefusesRelay(rawJWT string) bool {
+	t := decodeEntitlementTiming(rawJWT)
+	return t.hasRelayFlag && !t.relayAllowed
+}
+
 func (d *Daemon) pokeEntitlementRefresh() {
 	if d.entRefreshCh == nil {
 		return

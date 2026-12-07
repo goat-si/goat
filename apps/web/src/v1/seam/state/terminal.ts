@@ -238,6 +238,14 @@ const attachFamily = Atom.family((key: string) => {
             buffer = { ...buffer, status: "exited", error: null, version: buffer.version + 1 };
           }
           break;
+        case "terminal_resized":
+          // The shared PTY grid (another viewer's resize, or this one's echoed): the surface draws at
+          // most this grid (ghostty setSharedGrid). The view's own measured grid stays what it asks for.
+          buffer = applyTerminalAttachStreamEvent(buffer, {
+            type: "activity", hasRunningSubprocess: true, label: summary?.title ?? "",
+            cols: frame.cols, rows: frame.rows, threadId, terminalId,
+          });
+          break;
         case "error":
           // A refusal of one write or resize (no subId) is shown but leaves a live terminal live, as v1
           // prints a failed write: the drawer only types into a running terminal. Subscription errors end it.

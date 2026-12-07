@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { Outbox, memoryStorage, type OutboxEntry } from "./outbox.ts";
+import type { StoragePort } from "@goat2/client";
+import { Outbox, localStorageOutbox, memoryStorage, type OutboxEntry } from "./outbox.ts";
 import type { ClientFrame } from "./wire.ts";
 
 let n = 0;
@@ -88,5 +89,25 @@ describe("outbox", () => {
     expect(s.out).toHaveLength(1);
     box.remove(a.clientRequestId);
     expect(box.list()).toHaveLength(0);
+  });
+
+  it("persists through a StoragePort and survives a store that is blocked, full or holds junk", () => {
+    const data = new Map<string, string>();
+    let full = false;
+    const port: StoragePort = {
+      getItem: (key) => data.get(key) ?? null,
+      setItem: (key, value) => { if (full) throw new Error("QuotaExceededError"); data.set(key, value); },
+      removeItem: (key) => { data.delete(key); },
+    };
+    const box = new Outbox(localStorageOutbox("k", () => port), ids);
+    box.add({ threadId: "t1" }, "hello", "followup");
+    expect(new Outbox(localStorageOutbox("k", () => port), ids).list().map((e) => e.text)).toEqual(["hello"]);
+    full = true;
+    box.add({ threadId: "t1" }, "kept in memory", "followup");
+    expect(box.list()).toHaveLength(2);
+    expect((JSON.parse(data.get("k") ?? "[]") as OutboxEntry[]).map((e) => e.text)).toEqual(["hello"]);
+    data.set("k", "{nope");
+    expect(new Outbox(localStorageOutbox("k", () => port), ids).list()).toEqual([]);
+    expect(new Outbox(localStorageOutbox("k", () => { throw new Error("SecurityError"); }), ids).list()).toEqual([]);
   });
 });
