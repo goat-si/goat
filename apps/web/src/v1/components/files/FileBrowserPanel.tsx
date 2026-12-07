@@ -742,6 +742,7 @@ export default function FileBrowserPanel({
           onClose={closeSearch}
           onFocusTree={focusTree}
         />
+        <FileShortcutsHelp />
         {directoryPaths.length > 0 && !hostFolder ? (
           <Tooltip>
             <TooltipTrigger
@@ -775,7 +776,6 @@ export default function FileBrowserPanel({
             </TooltipPopup>
           </Tooltip>
         ) : null}
-        <FileShortcutsHelp />
       </div>
       {error || pathSearch.error ? (
         <button

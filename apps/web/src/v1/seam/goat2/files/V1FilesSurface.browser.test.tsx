@@ -68,6 +68,24 @@ it("draws v1's tree at the right edge, 216px wide, and lists the workspace", asy
   await expect.poll(() => box.textContent?.includes("Loading files")).toBe(false);
 });
 
+it("keeps collapse/expand-all as the last control in the Files header, after the keyboard help", async () => {
+  const { box } = mount(900);
+  const header = () => box.querySelector<HTMLElement>("[data-file-browser-panel] [data-surface-subheader]");
+  const toggleAll = () => header()?.querySelector<HTMLButtonElement>('button[aria-label$=" all folders"]') ?? null;
+  await expect.poll(toggleAll).not.toBeNull();
+  const focusable = [
+    ...header()!.querySelectorAll<HTMLElement>('button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])'),
+  ].filter((el) => !(el as HTMLButtonElement).disabled && el.getClientRects().length > 0);
+  const labels = focusable.map((el) => el.getAttribute("aria-label"));
+  expect(labels.at(-1)).toMatch(/^(Collapse|Expand) all folders$/);
+  expect(labels).toContain("File keyboard shortcuts");
+  expect(labels.indexOf("File keyboard shortcuts")).toBeLessThan(labels.length - 1);
+  // The keyboard help still opens from its new place.
+  header()!.querySelector<HTMLButtonElement>('button[aria-label="File keyboard shortcuts"]')!.click();
+  await expect.poll(() => document.querySelector('dl[aria-label="File shortcuts"]')).not.toBeNull();
+  expect(document.querySelector('dl[aria-label="File shortcuts"]')!.textContent).toContain("Collapse all folders");
+});
+
 it("folds the tree below 480px while keeping it mounted+inert and keeps a manual choice per tab", async () => {
   const narrow = mount(460, "files-narrow");
   await expect.poll(() => pressed(narrow.box)).toBe("false");
