@@ -928,6 +928,8 @@
   "settings.deviceSettings.remoteNotice": "Die Geräteunterstützung auf {machine} wird in GOAT auf dieser Maschine festgelegt. Eine Änderung von hier aus ist noch nicht möglich.",
   "settings.sourceControl.title": "Versionsverwaltung",
   "settings.sourceControl.subtitle": "Prüfe erkannte Git-Dienste und konfiguriere Worktree-Standards auf Host-Ebene.",
+  "settings.sourceControl.githubAccount": "GitHub-Konto",
+  "settings.sourceControl.githubActiveAccount": "Aktives gh-Konto verwenden",
   "settings.sourceControl.forgeTitle": "Git-Dienste",
   "settings.sourceControl.forgeSubtitle": "Live-Status von CLI und Authentifizierung, gemeldet vom verbundenen Host.",
   "settings.sourceControl.refresh": "Aktualisieren",

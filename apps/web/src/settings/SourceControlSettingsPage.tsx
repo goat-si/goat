@@ -41,6 +41,8 @@ export function SourceControlSettingsMain() {
 
   const [savingOrigin, setSavingOrigin] = useState(false);
   const [originError, setOriginError] = useState<string | null>(null);
+  const [savingAccount, setSavingAccount] = useState(false);
+  const [accountError, setAccountError] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
   const forgeReqSeqRef = useRef(0);
@@ -58,6 +60,8 @@ export function SourceControlSettingsMain() {
     onReset: () => {
       setSavingOrigin(false);
       setOriginError(null);
+      setSavingAccount(false);
+      setAccountError(null);
     },
     onLiveFrame: () => {
       setOriginError(null);
@@ -126,6 +130,26 @@ export function SourceControlSettingsMain() {
 
   const startFromOrigin = hostSettings?.newWorktreesStartFromOrigin ?? true;
   const hostLive = settingsStatus === "live" && hostSettings !== null;
+
+  const chooseAccount = (host: string, login: string) => {
+    if (!hostLive || savingAccount || !hostSettings) return;
+    const generation = scopeGenRef.current;
+    const choices = { ...hostSettings.githubAccountChoices };
+    if (login) choices[host] = login;
+    else delete choices[host];
+    setSavingAccount(true);
+    setAccountError(null);
+    void savePatch({ githubAccountChoices: choices }).then((result) => {
+      if (!mountedRef.current || scopeGenRef.current !== generation) return;
+      setSavingAccount(false);
+      if (result.ok) setHostSettings((prev) => prev ? { ...prev, githubAccountChoices: choices } : prev);
+      else setAccountError(result.error || webT("app.hostRefused"));
+    }).catch(() => {
+      if (!mountedRef.current || scopeGenRef.current !== generation) return;
+      setSavingAccount(false);
+      setAccountError(webT("app.hostRefused"));
+    });
+  };
 
   const handleToggleStartFromOrigin = (next: boolean) => {
     if (!hostLive || savingOrigin) return;
@@ -290,6 +314,19 @@ export function SourceControlSettingsMain() {
                       ) : null}
                     </div>
                     {provider.detail ? <div style={text(12, MUTED)}>{provider.detail}</div> : null}
+                    {provider.kind === "github" ? Array.from(new Set([...Object.keys(hostSettings?.githubAccountChoices ?? {}), ...(provider.auth.accounts ?? []).map((entry) => entry.host)])).map((host) => {
+                      const accounts = (provider.auth.accounts ?? []).filter((entry) => entry.host === host && entry.authenticated);
+                      const selected = hostSettings?.githubAccountChoices?.[host] ?? "";
+                      return <label key={host} style={text(12, MUTED)}>
+                        {webT("settings.sourceControl.githubAccount")} ({host}){" "}
+                        <select data-github-account-host={host} value={selected} disabled={!hostLive || savingAccount} onChange={(event) => chooseAccount(host, event.target.value)} style={{ background: "var(--surface-well)", color: "var(--fg-primary)", border: "1px solid var(--border-subtle)" }}>
+                          <option value="">{webT("settings.sourceControl.githubActiveAccount")}</option>
+                          {selected && !accounts.some((entry) => entry.account === selected) ? <option value={selected}>{selected}</option> : null}
+                          {accounts.map((entry) => <option key={entry.account} value={entry.account}>{entry.account}</option>)}
+                        </select>
+                      </label>;
+                    }) : null}
+                    {provider.kind === "github" && accountError ? <div role="alert" style={text(12, "var(--signal-danger-text)")}>{accountError}</div> : null}
                     {provider.status === "missing" && provider.installHint ? (
                       <div style={text(12, FAINT)}>
                         {webT("settings.sourceControl.installHintLabel")}:{" "}

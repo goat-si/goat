@@ -928,6 +928,8 @@
   "settings.deviceSettings.remoteNotice": "{machine}의 디바이스 지원은 그 기기의 GOAT에서 설정해요. 여기서 바꾸는 기능은 아직 없어요.",
   "settings.sourceControl.title": "소스 제어",
   "settings.sourceControl.subtitle": "감지된 Git 연동 서비스를 확인하고 호스트의 워크트리 기본값을 설정해요.",
+  "settings.sourceControl.githubAccount": "GitHub 계정",
+  "settings.sourceControl.githubActiveAccount": "gh 활성 계정 사용",
   "settings.sourceControl.forgeTitle": "Git 연동 서비스",
   "settings.sourceControl.forgeSubtitle": "연결된 호스트에서 확인한 CLI 및 인증 상태예요.",
   "settings.sourceControl.refresh": "새로 고침",
