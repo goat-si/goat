@@ -6,7 +6,7 @@ import {
 import { isActivity, isDetail, isProviderStatus, isSummary, parsePauses, parseFakeOptions, parseGitLabCliRequest, parseProviderRequest, parsePullRequestRequest, parsePullRequestListRequest } from "./validation.ts";
 import { listCursorAt } from "./list-cursor.ts";
 import type { PullRequestListResult, PullRequestSearchResult } from "@goat2/contracts-rs";
-import { isMutationMethod, isWriteMethod, isWriteResult, parseWriteRequest, WritePreconditionError } from "./pr-writes.ts";
+import { isMutationMethod, isWriteMethod, isWriteResult, parseWriteRequest, WritePreconditionError, PartialRerunUnknown } from "./pr-writes.ts";
 import { isContents, isDiff, isTimeline, isCheckLog, isWorkflowRuns, isViewedFiles, parseRead, type DiffKey, type ContentsKey, type CheckLogKey, type WorkflowRunsKey } from "./pr-reads.ts";
 import { isCheckoutInfo } from "./checkout-info.ts";
 import { isSearchResultFor, parsePullRequestSearchRequest, searchCursorAt } from "./search-request.ts";
@@ -221,6 +221,7 @@ export function createServer(options: ServerOptions) {
         }
         const code = safeCode(cause);
         const retryAt = cause instanceof ForgeError ? cause.retryAt : undefined;
+        const acceptedRuns = cause instanceof ForgeError ? cause.acceptedRuns : undefined;
         const observed = pauses.map((pause) => (pause as { until: number }).until);
         const retry = retryAt ?? (observed.length ? Math.max(...observed) : undefined);
         const extra = pauses.length ? { pauses } : {};
@@ -257,7 +258,7 @@ export function createServer(options: ServerOptions) {
           else complete({ id, result, ...extra });
         } else if (cause === undefined && ["pr.timeline", "pr.diff", "pr.diff_file_contents", "pr.checkout_info", "pr.check_log", "pr.workflow_runs"].includes(method) && result !== undefined && Buffer.byteLength(JSON.stringify({ id, result, ...extra }), "utf8") > MAX_FRAME_LENGTH) {
           complete({ id, error: errorFrame("payload_too_large"), ...extra });
-        } else complete(cause !== undefined ? { id, error: errorFrame(code, retry), ...extra }
+        } else complete(cause !== undefined ? { id, error: errorFrame(code, retry, acceptedRuns), ...extra }
           : result === undefined || credentialFence.contains(result) ? { id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : "transport"), ...extra }
           : { id, result, ...extra });
       } catch (error) { complete({ id, error: errorFrame(isMutationMethod(method) ? "result_unknown" : safeCode(error)), ...(pauses.length ? { pauses } : {}) }); }
@@ -299,6 +300,7 @@ export function createServer(options: ServerOptions) {
         // Provider operations may consist of several requests; any failure after invocation can
         // follow an already-applied first step. Keep the outcome conservative and never retry.
         if (cause instanceof WritePreconditionError) throw new ForgeError("write_precondition");
+        if (cause instanceof PartialRerunUnknown && method === "pr.run_action" && input.action === "rerun-all-checks") throw new ForgeError("result_unknown", undefined, cause.acceptedRuns);
         if (isMutationMethod(method)) throw new ForgeError("result_unknown");
         throw cause;
       });

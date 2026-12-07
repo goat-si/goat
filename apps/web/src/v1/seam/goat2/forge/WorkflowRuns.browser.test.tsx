@@ -55,3 +55,25 @@ it("does not offer cancellation for completed runs and disables it while an acti
   expect(document.querySelectorAll("button")).toHaveLength(1);
   expect(cancel).not.toHaveBeenCalled();
 });
+
+it("explains why unsupported workflow events cannot be cancelled", async () => {
+  const load = async () => ({ runs: [{ id: 9, name: "Scheduled CI", runNumber: 9, attempt: 1, status: "queued", conclusion: null, event: "schedule", startedAt: null, updatedAt: null, url: null }], jobs: [], truncated: false });
+  const cancel = vi.fn(async () => true);
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  root.render(<WorkflowRuns load={load} cancel={cancel} />);
+  await page.getByText("Workflow runs", { exact: true }).click();
+  await expect.element(page.getByText("Cancellation is unavailable for this event.")).toBeVisible();
+  expect(document.body.textContent).not.toContain("Cancel run");
+  expect(cancel).not.toHaveBeenCalled();
+});
+
+it.each(["pull_request", "pull_request_target"])("allows cancellation for %s", async (event) => {
+  const load = async () => ({ runs: [{ id: 10, name: "PR CI", runNumber: 10, attempt: 1, status: "in_progress", conclusion: null, event, startedAt: null, updatedAt: null, url: null }], jobs: [], truncated: false });
+  const cancel = vi.fn(async () => true);
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  root.render(<WorkflowRuns load={load} cancel={cancel} />);
+  await page.getByText("Workflow runs", { exact: true }).click();
+  await page.getByRole("button", { name: "Cancel run" }).click();
+  await page.getByRole("button", { name: "Confirm cancellation" }).click();
+  expect(cancel).toHaveBeenCalledWith(10);
+});

@@ -25,6 +25,8 @@ export interface RerunOutcome {
   readonly skipped: number;
   /** Whether a failed request was refused for lack of permission (403/404). */
   readonly refused: boolean;
+  /** A sent POST may have succeeded without a definitive reply. */
+  readonly unknown?: true;
 }
 
 function repositoryParts(repository: string): [string, string] | null {
@@ -55,6 +57,8 @@ export function allCheckRunIds(checks: ReadonlyArray<{ readonly status: string; 
 }
 
 interface RunFacts {
+  readonly id: number;
+  readonly repository: string;
   readonly headSha: string;
   readonly status: string;
   readonly conclusion: string | null;
@@ -68,7 +72,9 @@ function parseRun(body: string): RunFacts | null {
   let run: unknown;
   try { run = JSON.parse(body); } catch { return null; }
   if (typeof run !== "object" || run === null) return null;
-  const { head_sha: headSha, status, conclusion, event, head_branch: headBranch, head_repository: repo, pull_requests: prs } = run as Record<string, unknown>;
+  const { id, repository, head_sha: headSha, status, conclusion, event, head_branch: headBranch, head_repository: repo, pull_requests: prs } = run as Record<string, unknown>;
+  const repositoryName = typeof repository === "object" && repository !== null ? (repository as { full_name?: unknown }).full_name : null;
+  if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0 || typeof repositoryName !== "string") return null;
   if (typeof headSha !== "string" || typeof status !== "string" || typeof event !== "string" ||
       (conclusion !== null && typeof conclusion !== "string") || (headBranch !== null && typeof headBranch !== "string") ||
       !Array.isArray(prs)) return null;
@@ -79,7 +85,7 @@ function parseRun(body: string): RunFacts | null {
     if (!Number.isSafeInteger(number)) return null;
     pullRequests.push(number as number);
   }
-  return { headSha, status, conclusion, event, headBranch, headRepository: typeof fullName === "string" ? fullName : null, pullRequests };
+  return { id, repository: repositoryName, headSha, status, conclusion, event, headBranch, headRepository: typeof fullName === "string" ? fullName : null, pullRequests };
 }
 
 /** The pull request a re-run must belong to. */
@@ -104,15 +110,15 @@ export function rerunAllChecks(rest: RestCall, input: { host: string; repository
     const repo = repositoryParts(input.repository);
     if (repo === null || !/^[0-9a-f]{40}$/u.test(input.headSha)) return yield* Effect.fail("bad_request" as const);
     const path = "repos/" + repo.map(encodeURIComponent).join("/") + "/actions/runs/";
-    let rerun = 0, failed = 0, skipped = 0, refused = false;
+    let rerun = 0, failed = 0, skipped = 0, refused = false, unknown = false;
     for (const id of input.runIds.slice(0, RUN_LIMIT)) {
       const read = yield* Effect.result(rest({ host: input.host, operation: "readWorkflowRun", method: "GET", path: path + id }));
-      const run = Result.isSuccess(read) && !read.success.truncated && read.success.status >= 200 && read.success.status < 300 ? parseRun(read.success.body) : null;
+      const run = Result.isSuccess(read) && !read.success.truncated && !read.success.invalidUtf8 && read.success.status >= 200 && read.success.status < 300 ? parseRun(read.success.body) : null;
       if (run === null) {
         if (rerun > 0) { failed++; break; }
         return yield* Effect.fail("transport" as const);
       }
-      if (!belongs(run, input.target) || run.headSha !== input.headSha || run.status !== "completed" || run.conclusion === null) { skipped++; continue; }
+      if (run.id !== id || run.repository.toLowerCase() !== input.repository.toLowerCase() || !belongs(run, input.target) || run.headSha !== input.headSha || run.status !== "completed" || run.conclusion === null) { skipped++; continue; }
       const outcome = yield* Effect.result(rest({ host: input.host, operation: "rerunWorkflow", method: "POST", path: path + id + "/rerun" }));
       if (Result.isSuccess(outcome) && outcome.success.status >= 200 && outcome.success.status < 300) rerun++;
       else {
@@ -120,8 +126,9 @@ export function rerunAllChecks(rest: RestCall, input: { host: string; repository
         const status = Result.isSuccess(outcome) ? outcome.success.status : (outcome.failure as { status?: unknown })?.status;
         const tag = Result.isSuccess(outcome) ? undefined : (outcome.failure as { _tag?: unknown })?._tag;
         if (status === 403 || status === 404 || tag === "GitHubApiNotFoundError" || tag === "GitHubApiAuthenticationError") refused = true;
+        else { unknown = true; break; }
       }
     }
-    return { rerun, failed, skipped, refused } satisfies RerunOutcome;
+    return { rerun, failed, skipped, refused, ...(unknown ? { unknown: true as const } : {}) } satisfies RerunOutcome;
   });
 }

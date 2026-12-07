@@ -42,6 +42,8 @@
   "pullRequest.loadingProgress": "Загрузка pull request…",
   "pullRequest.merge": "Слить",
   "pullRequest.mergeState.behind": "Ветка отстаёт от {base}",
+  "pullRequest.mergeState.behindFew": "Отставание от {base}: {count} коммита",
+  "pullRequest.mergeState.behindMany": "Отставание от {base}: {count} коммитов",
   "pullRequest.mergeState.behindOne": "Отставание от {base}: {count} коммит",
   "pullRequest.mergeState.behindOther": "Отставание от {base}: {count} коммитов",
   "pullRequest.mergeState.blocked": "Обязательные ревью или проверки не выполнены",

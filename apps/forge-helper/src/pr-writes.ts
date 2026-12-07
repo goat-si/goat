@@ -44,6 +44,15 @@ const fields = {
 export type WriteMethod = keyof typeof fields;
 /** Refusal proved before a provider mutation is invoked. */
 export class WritePreconditionError extends Error {}
+/** A re-run batch has a known accepted prefix and an uncertain remainder. */
+export class PartialRerunUnknown extends Error {
+  readonly acceptedRuns: number;
+  constructor(acceptedRuns: number) {
+    super("Rerun batch outcome is uncertain");
+    if (!Number.isSafeInteger(acceptedRuns) || acceptedRuns < 0 || acceptedRuns > 50) throw new Error("Invalid accepted run count");
+    this.acceptedRuns = acceptedRuns;
+  }
+}
 export function isWriteMethod(method: string): method is WriteMethod { return Object.hasOwn(fields, method); }
 export function isMutationMethod(method: string): boolean {
   return isWriteMethod(method) && !["pr.capabilities", "pr.routing_identity", "pr.merge_hold", "pr.reviewer_candidates", "pr.label_candidates", "pr.base_candidates", "pr.assignee_candidates", "pr.milestone_candidates"].includes(method);

@@ -1,6 +1,7 @@
 {
   "pullRequestPanel.actionFailed": "プルリクエスト操作に失敗しました。",
   "pullRequestPanel.actionUncertain": "この操作は適用された可能性があります。再試行する前に PR を確認してください。",
+  "pullRequestPanel.actionUncertainAcceptedRuns": "受け付けられたワークフロー実行: {count}。残りの結果は不明です。再試行前に確認してください。",
   "pullRequestPanel.actionsUnavailable": "このホストではプルリクエストの操作を利用できません。",
   "pullRequestPanel.actionsUnavailableOnMachine": "{machine} ではプルリクエスト操作を利用できません。",
   "pullRequestPanel.approveWorkflows": "ワークフローの実行を承認",
@@ -137,6 +138,7 @@
   "pullRequestPanel.reopenPr": "プルリクエストを再開",
   "pullRequestPanel.repeatedDiffCursor": "ホストが重複した差分ページカーソルを返しました。更新してやり直してください。",
   "pullRequestPanel.rerunAllChecks": "すべてのチェックを再実行",
+  "pullRequestPanel.rerunAllOmitted": "表示中: 再実行されない、このリポジトリの Actions 実行に関連しないチェック: {count}",
   "pullRequestPanel.rerunFailedChecks": "失敗したチェックを再実行",
   "pullRequestPanel.retryAssignees": "再試行",
   "pullRequestPanel.retryCommits": "コミットを再読み込み",
@@ -175,6 +177,7 @@
   "pullRequestPanel.workflowRunsAttempt": "試行",
   "pullRequestPanel.workflowRunsCancel": "実行をキャンセル",
   "pullRequestPanel.workflowRunsCancelRequested": "キャンセルをリクエストしました",
+  "pullRequestPanel.workflowRunsCancelUnsupportedEvent": "このイベントはキャンセルできません。",
   "pullRequestPanel.workflowRunsConfirmCancel": "キャンセルを確認",
   "pullRequestPanel.workflowRunsEmpty": "実行はありません。",
   "pullRequestPanel.workflowRunsEmptyJobs": "ジョブはありません。",

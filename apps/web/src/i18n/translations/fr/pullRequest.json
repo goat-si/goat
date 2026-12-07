@@ -42,6 +42,8 @@
   "pullRequest.loadingProgress": "Chargement de la pull request…",
   "pullRequest.merge": "Fusionner",
   "pullRequest.mergeState.behind": "La branche est en retard sur {base}",
+  "pullRequest.mergeState.behindFew": "{count} commits de retard sur {base}",
+  "pullRequest.mergeState.behindMany": "{count} commits de retard sur {base}",
   "pullRequest.mergeState.behindOne": "{count} commit de retard sur {base}",
   "pullRequest.mergeState.behindOther": "{count} commits de retard sur {base}",
   "pullRequest.mergeState.blocked": "Les revues ou vérifications obligatoires ne sont pas satisfaites",

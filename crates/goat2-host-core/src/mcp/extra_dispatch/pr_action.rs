@@ -327,6 +327,9 @@ pub(super) fn validate_pr_action(
 /// The error an agent sees for a refused or uncertain pull request write.
 pub(super) fn pr_action_error(err: ForgeHostError) -> SurfaceResult {
     use crate::forge::host::ForgeHost;
+    if matches!(err, ForgeHostError::PartialRerunUnknown { .. }) {
+        return forge_error_to_surface(err);
+    }
     if ForgeHost::is_pull_request_write_outcome_unknown(&err) {
         return SurfaceResult::err(
             ErrorCode::UnknownOutcome,
@@ -444,5 +447,22 @@ pub(super) async fn handle_pr_action(host: &Host, caller: &Caller, args: Value) 
             "The forge accepted the change but its answer could not be recorded; read the pull request.",
             false,
         ),
+    }
+}
+
+#[cfg(test)]
+mod partial_rerun_tests {
+    use super::*;
+
+    #[test]
+    fn partial_rerun_surface_reports_accepted_runs_without_retry() {
+        let SurfaceResult::Error { error } =
+            pr_action_error(ForgeHostError::PartialRerunUnknown { accepted_runs: 2 })
+        else {
+            panic!("expected an unknown outcome");
+        };
+        assert_eq!(error.code, ErrorCode::UnknownOutcome);
+        assert!(!error.retryable);
+        assert!(error.message.contains('2'));
     }
 }

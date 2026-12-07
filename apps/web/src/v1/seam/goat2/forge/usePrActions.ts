@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { MachineRef, PullRequestActionWireInput, PullRequestPermissionsResult, PullRequestRef, PullRequestUpdateWireInput } from "@goat2/contracts-rs";
+import { useWebT } from "../../../../i18n/index.ts";
 import { newId } from "../../../../host/client.ts";
 import type { ForgePort } from "./forgePort.ts";
 import type { PrActionScope } from "./forgePrActionsPort.ts";
 
 export function usePrActions({ port, enabled, visible, version, refreshTick, cwd, threadId, reference, machineNodeId, machine, externalPending }: { port: ForgePort; enabled: boolean; visible: boolean; version: number; refreshTick: number; cwd: string | null; threadId: string | null; reference: PullRequestRef; machineNodeId: string | null; machine?: MachineRef | undefined; externalPending: boolean }) {
+  const t = useWebT();
   const [permissionSnapshot, setPermissionSnapshot] = useState<{ scope: string; version: number; value: PullRequestPermissionsResult } | null>(null);
   const [permissionError, setPermissionError] = useState<string | null>(null);
   const [ownerUnavailable, setOwnerUnavailable] = useState<"action" | "update" | "permissions" | null>(null);
@@ -52,8 +54,12 @@ export function usePrActions({ port, enabled, visible, version, refreshTick, cwd
     } catch (error: unknown) {
       if (!isCurrent()) return false;
       const failure = error instanceof Error ? error : new Error("Pull request action failed.");
-      const details = typeof error === "object" && error !== null ? error as { code?: string; reason?: string } : {};
-      if (details.code === "unknown_outcome" || details.reason === "unknown_outcome") setUncertain("This action may have applied. Check the PR before trying again.");
+      const details = typeof error === "object" && error !== null ? error as { code?: string; reason?: string; details?: unknown } : {};
+      const count = details.details && typeof details.details === "object" && "acceptedRuns" in details.details ? details.details.acceptedRuns : undefined;
+      if (details.code === "unknown_outcome" || details.reason === "unknown_outcome") {
+        const isRerun = kind === "action" && "action" in input && input.action === "rerun-all-checks";
+        setUncertain(isRerun && typeof count === "number" && Number.isSafeInteger(count) && count >= 0 && count <= 50 ? t("pullRequestPanel.actionUncertainAcceptedRuns", { count }) : t("pullRequestPanel.actionUncertain"));
+      }
       else if (details.reason === "owner_unavailable") { setOwnerUnavailable(kind); setMessage(failure.message); }
       else setMessage(details.reason ? `${failure.message} (${details.reason})` : failure.message);
       return false;

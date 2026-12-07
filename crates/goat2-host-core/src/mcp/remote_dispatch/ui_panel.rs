@@ -106,6 +106,7 @@ pub(crate) async fn ui_thread_panel(
         );
     let mutating = crate::ws::remote_panel::is_mutating_panel_frame(&frame);
     let forge_write = crate::ws::remote_panel::is_forge_write_panel_frame(&frame);
+    let rerun_all = matches!(&frame, goat2_contracts::ClientFrame::PullRequestRunAction { input, .. } if matches!(input.action, goat2_contracts::PullRequestAction::RerunAllChecks));
     let unknown_forge = || {
         crate::api::command_error(
             crate::api::Reason::UnknownOutcome,
@@ -203,11 +204,26 @@ pub(crate) async fn ui_thread_panel(
         if forge_write
             && (error.reason == "unknown_outcome" || error.code == ErrorCode::UnknownOutcome)
         {
-            unknown_forge()
+            let mut unknown = unknown_forge();
+            if rerun_all && let Some(count) = accepted_rerun_count(error.details.as_ref()) {
+                unknown.details = Some(serde_json::json!({"acceptedRuns": count}));
+            }
+            unknown
         } else {
             error
         }
     })
+}
+
+pub(super) fn accepted_rerun_count(details: Option<&Value>) -> Option<u64> {
+    let object = details?.as_object()?;
+    if object.len() != 1 {
+        return None;
+    }
+    object
+        .get("acceptedRuns")?
+        .as_u64()
+        .filter(|count| *count <= 50)
 }
 
 // Old peers deserialize review comments with deny_unknown_fields. Only send the additive

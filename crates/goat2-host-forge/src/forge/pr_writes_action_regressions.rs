@@ -401,3 +401,101 @@ async fn rerun_failed_checks_carries_the_shown_head() {
     assert!(missing.is_err(), "{missing:?}");
     assert!(backend.0.lock().unwrap().is_empty());
 }
+
+struct PartialRerunBackend(RerunBackend);
+impl ScopedForgeBackend for PartialRerunBackend {
+    fn dispatch(
+        &self,
+        request: &PullRequestRef,
+        context: &ExecutionContext,
+        identity: &CredentialIdentity,
+        value: &SecretValue,
+    ) -> Result<
+        BoxFuture<'static, Result<goat2_contracts::PullRequestSummary, ForgeBackendError>>,
+        ForgeBackendError,
+    > {
+        self.0.dispatch(request, context, identity, value)
+    }
+    fn dispatch_operation(
+        &self,
+        request: &PullRequestRef,
+        context: &ExecutionContext,
+        identity: &CredentialIdentity,
+        value: Option<&SecretValue>,
+        fence: DispatchFence,
+    ) -> Result<
+        BoxFuture<'static, Result<crate::forge::ForgeRead, ForgeBackendError>>,
+        ForgeBackendError,
+    > {
+        self.0
+            .dispatch_operation(request, context, identity, value, fence)
+    }
+    fn dispatch_pr_write(
+        &self,
+        request: &PullRequestRef,
+        method: &str,
+        input: &Value,
+        identity: &CredentialIdentity,
+        value: Option<&SecretValue>,
+        fence: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<Value, ForgeBackendError>>, ForgeBackendError> {
+        if method == "pr.run_action" {
+            self.0.0.lock().unwrap().push(method.into());
+            return Ok(async {
+                Err(
+                    Box::new(ForgeError::PartialRerunUnknown { accepted_runs: 2 })
+                        as ForgeBackendError,
+                )
+            }
+            .boxed());
+        }
+        self.0
+            .dispatch_pr_write(request, method, input, identity, value, fence)
+    }
+}
+
+#[tokio::test]
+async fn partial_rerun_preserves_count_and_is_not_retried() {
+    let dir = scratch();
+    let backend = Arc::new(PartialRerunBackend(RerunBackend(std::sync::Mutex::new(
+        Vec::new(),
+    ))));
+    let snapshot = CredentialSnapshot::external(
+        CredentialMetadata {
+            provider: "github".into(),
+            origin: "https://example.test".into(),
+            account: Some("fixture".into()),
+            secret_kind: None,
+        },
+        SecretValue::new("fixture-secret"),
+    )
+    .unwrap();
+    let host = super::super::super::ForgeHost::open(
+        dir.path().into(),
+        Some(super::super::super::ForgeHostConfig {
+            service: Some(ForgeService::with_credentials(backend.clone())),
+            credential_source: Some(Arc::new(Source(snapshot))),
+            ..Default::default()
+        }),
+        None,
+    );
+    let pr = goat2_contracts::PullRequestRef {
+        host: "example.test".into(),
+        repository: "org/repo".into(),
+        number: 1.try_into().unwrap(),
+    };
+    let error = host
+        .pull_request_run_action(
+            abs("repo"),
+            pr,
+            json!({"action":"rerun-all-checks","headSha":"abcdef123"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        ForgeHostError::PartialRerunUnknown { accepted_runs: 2 }
+    ));
+    assert!(super::super::super::ForgeHost::is_pull_request_write_outcome_unknown(&error));
+    assert_eq!(backend.0.0.lock().unwrap().as_slice(), ["pr.run_action"]);
+}

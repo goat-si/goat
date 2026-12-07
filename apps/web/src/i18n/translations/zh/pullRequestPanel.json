@@ -1,6 +1,7 @@
 {
   "pullRequestPanel.actionFailed": "拉取请求操作失败。",
   "pullRequestPanel.actionUncertain": "此操作可能已生效。重试前请检查 PR。",
+  "pullRequestPanel.actionUncertainAcceptedRuns": "已接受的工作流运行：{count}。其余结果未知，请在重试前检查。",
   "pullRequestPanel.actionsUnavailable": "此主机无法执行拉取请求操作。",
   "pullRequestPanel.actionsUnavailableOnMachine": "{machine} 上的拉取请求操作不可用。",
   "pullRequestPanel.approveWorkflows": "批准运行工作流",
@@ -137,6 +138,7 @@
   "pullRequestPanel.reopenPr": "重新打开拉取请求",
   "pullRequestPanel.repeatedDiffCursor": "主机返回了重复的差异分页游标。请刷新后重试。",
   "pullRequestPanel.rerunAllChecks": "重新运行所有检查",
+  "pullRequestPanel.rerunAllOmitted": "已显示：未重新运行、且未关联到此仓库 Actions 运行的检查：{count}",
   "pullRequestPanel.rerunFailedChecks": "重新运行失败的检查",
   "pullRequestPanel.retryAssignees": "重试",
   "pullRequestPanel.retryCommits": "重试加载提交",
@@ -175,6 +177,7 @@
   "pullRequestPanel.workflowRunsAttempt": "尝试",
   "pullRequestPanel.workflowRunsCancel": "取消运行",
   "pullRequestPanel.workflowRunsCancelRequested": "已请求取消",
+  "pullRequestPanel.workflowRunsCancelUnsupportedEvent": "此事件无法取消。",
   "pullRequestPanel.workflowRunsConfirmCancel": "确认取消",
   "pullRequestPanel.workflowRunsEmpty": "没有工作流运行。",
   "pullRequestPanel.workflowRunsEmptyJobs": "没有作业。",

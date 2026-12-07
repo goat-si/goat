@@ -1,6 +1,7 @@
 {
   "pullRequestPanel.actionFailed": "Pull request action failed.",
   "pullRequestPanel.actionUncertain": "This action may have applied. Check the PR before trying again.",
+  "pullRequestPanel.actionUncertainAcceptedRuns": "Accepted workflow runs: {count}. The remaining outcome is unknown; check before retrying.",
   "pullRequestPanel.actionsUnavailable": "Pull request actions unavailable on this host.",
   "pullRequestPanel.actionsUnavailableOnMachine": "Pull request actions unavailable on {machine}.",
   "pullRequestPanel.approveWorkflows": "Approve workflows to run",
@@ -137,6 +138,7 @@
   "pullRequestPanel.reopenPr": "Reopen pull request",
   "pullRequestPanel.repeatedDiffCursor": "The host returned a repeated diff page cursor. Refresh to try again.",
   "pullRequestPanel.rerunAllChecks": "Re-run all checks",
+  "pullRequestPanel.rerunAllOmitted": "Shown checks not re-run (not linked to this repository's Actions runs): {count}",
   "pullRequestPanel.rerunFailedChecks": "Re-run failed checks",
   "pullRequestPanel.retryAssignees": "Retry",
   "pullRequestPanel.retryCommits": "Retry commits",
@@ -175,6 +177,7 @@
   "pullRequestPanel.workflowRunsAttempt": "Attempt",
   "pullRequestPanel.workflowRunsCancel": "Cancel run",
   "pullRequestPanel.workflowRunsCancelRequested": "Cancellation requested",
+  "pullRequestPanel.workflowRunsCancelUnsupportedEvent": "Cancellation is unavailable for this event.",
   "pullRequestPanel.workflowRunsConfirmCancel": "Confirm cancellation",
   "pullRequestPanel.workflowRunsEmpty": "No workflow runs.",
   "pullRequestPanel.workflowRunsEmptyJobs": "No jobs.",

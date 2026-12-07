@@ -29,7 +29,7 @@ import { machineForNode, threadKeyParts } from "../../../../host/threadIdentity.
 import { useMainComposer } from "../../../../threads/mainComposer.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { safeHttpUrl } from "../safeHttpUrl.ts";
-import { useWebT, webT as translate, type WebTranslationKey } from "../../../../i18n/index.ts";
+import { getWebLocale, useWebT, webT as translate, type WebTranslationKey } from "../../../../i18n/index.ts";
 import { PullRequestTitleEditor } from "../../../components/pullRequest/PullRequestTitleEditor";
 import { PullRequestComposer } from "../../../components/pullRequest/PullRequestComposer";
 import { PullRequestDiscussionContext, type PullRequestDiscussionControls } from "../../../components/pullRequest/PullRequestDiscussionContext";
@@ -120,14 +120,17 @@ const MERGE_STATE_LABELS: Readonly<Record<string, WebTranslationKey>> = {
 function PullRequestMergeState({ detail }: { readonly detail: PullRequestDetail }) {
   const t = useWebT();
   const { mergeStateStatus, behindBy } = detail;
+  const locale = getWebLocale();
   const count = typeof behindBy === "number" && Number.isSafeInteger(behindBy) && behindBy > 0 ? behindBy : undefined;
+  const plural = count === undefined ? "other" : new Intl.PluralRules(locale).select(count);
+  const countLabel = plural === "one" ? "pullRequest.mergeState.behindOne" : plural === "few" ? "pullRequest.mergeState.behindFew" : plural === "many" ? "pullRequest.mergeState.behindMany" : "pullRequest.mergeState.behindOther";
   const status = typeof mergeStateStatus === "string" ? mergeStateStatus.toUpperCase() : undefined;
   // A known behind count already says what BEHIND says, so the panel shows only the count.
   const label = status !== undefined && Object.hasOwn(MERGE_STATE_LABELS, status) && !(status === "BEHIND" && count !== undefined) ? MERGE_STATE_LABELS[status] : undefined;
   if (!label && count === undefined) return null;
   return <div data-pr-merge-state="" className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
     {label ? <span>{t(label, { base: detail.summary.baseBranch })}</span> : null}
-    {count !== undefined ? <span>{t(count === 1 ? "pullRequest.mergeState.behindOne" : "pullRequest.mergeState.behindOther", { count, base: detail.summary.baseBranch })}</span> : null}
+    {count !== undefined ? <span>{t(countLabel, { count, base: detail.summary.baseBranch })}</span> : null}
   </div>;
 }
 

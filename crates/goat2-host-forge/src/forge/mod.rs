@@ -377,6 +377,8 @@ pub enum ForgeError {
     CheckoutUnsupported,
     #[error("forge transport failed")]
     Transport,
+    #[error("rerun batch outcome is unknown")]
+    PartialRerunUnknown { accepted_runs: u8 },
     #[error("forge is busy")]
     Busy,
     #[error("forge rate limit reached")]

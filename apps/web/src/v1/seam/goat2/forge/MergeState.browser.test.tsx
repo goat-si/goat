@@ -59,3 +59,12 @@ it("shows a positive count even when the merge state is unknown", async () => {
   await expect.element(page.getByText("2 commits behind goat2", { exact: true })).toBeVisible();
   expect(document.querySelector("[data-pr-merge-state]")?.textContent).toBe("2 commits behind goat2");
 });
+
+it.each([[1, "коммит"], [2, "коммита"], [5, "коммитов"], [21, "коммит"]] as const)("uses Russian plural form for %s commits", async (count, word) => {
+  const { loadWebLocale, setWebLocaleForTest } = await import("../../../../i18n/index.ts");
+  await loadWebLocale("ru"); setWebLocaleForTest("ru");
+  try {
+    show({ mergeStateStatus: "BEHIND", behindBy: count });
+    await expect.element(page.getByText(`Отставание от goat2: ${count} ${word}`, { exact: true })).toBeVisible();
+  } finally { setWebLocaleForTest(null); }
+});

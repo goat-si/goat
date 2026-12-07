@@ -1673,7 +1673,10 @@ fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
             || !(error.len() == 2
                 || (error.len() == 3
                     && code == Some("rate_limited")
-                    && error.contains_key("retryAt")))
+                    && error.contains_key("retryAt"))
+                || (error.len() == 3
+                    && code == Some("result_unknown")
+                    && error.contains_key("acceptedRuns")))
         {
             return false;
         }
@@ -1684,6 +1687,13 @@ fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
                 .filter(|value| *value > 0 && *value <= MAX_ID)
             {
                 Some(value) => Some(value),
+                None => return false,
+            },
+        };
+        let accepted_runs = match error.get("acceptedRuns") {
+            None => None,
+            Some(value) => match value.as_u64().filter(|value| *value <= 50) {
+                Some(value) => Some(value as u8),
                 None => return false,
             },
         };
@@ -1699,7 +1709,11 @@ fn receive_frame(generation: &Generation, bytes: &[u8]) -> bool {
             Some("payload_too_large") => Err(ForgeError::PayloadTooLarge),
             Some("origin_viewer_unavailable") => Err(ForgeError::OriginViewerUnavailable),
             Some("checkout_unsupported") => Err(ForgeError::CheckoutUnsupported),
-            Some("transport" | "bad_request" | "result_unknown") => Err(ForgeError::Transport),
+            Some("result_unknown") => Err(match accepted_runs {
+                Some(accepted_runs) => ForgeError::PartialRerunUnknown { accepted_runs },
+                None => ForgeError::Transport,
+            }),
+            Some("transport" | "bad_request") => Err(ForgeError::Transport),
             _ => return false,
         }
     } else {
@@ -2059,6 +2073,48 @@ pub(super) fn validate_summary(
 mod tests {
     use super::*;
     use futures_util::poll;
+
+    #[tokio::test]
+    async fn partial_rerun_error_preserves_only_a_bounded_count() {
+        for count in [0, 2, 50] {
+            let (generation, _) = generation();
+            let id = test_wire_id();
+            let (answer, result) = oneshot::channel();
+            generation.pending.lock().unwrap().calls.insert(
+                id,
+                Pending {
+                    answer,
+                    dispatched: true,
+                    shutdown: false,
+                    identity: None,
+                },
+            );
+            let frame = serde_json::to_vec(&json!({"id":id,"error":{"code":"result_unknown","message":"ignored","acceptedRuns":count}})).unwrap();
+            assert!(receive_frame(&generation, &frame));
+            assert_eq!(
+                result.await.unwrap(),
+                Err(ForgeError::PartialRerunUnknown {
+                    accepted_runs: count as u8
+                })
+            );
+        }
+        for count in [json!(51), json!(-1), json!("2")] {
+            let (generation, _) = generation();
+            let id = test_wire_id();
+            let (answer, _result) = oneshot::channel();
+            generation.pending.lock().unwrap().calls.insert(
+                id,
+                Pending {
+                    answer,
+                    dispatched: true,
+                    shutdown: false,
+                    identity: None,
+                },
+            );
+            let frame = serde_json::to_vec(&json!({"id":id,"error":{"code":"result_unknown","message":"ignored","acceptedRuns":count}})).unwrap();
+            assert!(!receive_frame(&generation, &frame));
+        }
+    }
 
     #[test]
     fn summary_labels_are_bounded_and_validated() {

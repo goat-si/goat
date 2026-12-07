@@ -81,6 +81,12 @@ pub fn map_forge_error(err: ForgeHostError) -> CommandError {
             details: None,
         },
         ForgeHostError::Failed(msg) => command_error(Reason::Internal, msg),
+        ForgeHostError::PartialRerunUnknown { accepted_runs } => {
+            let mut error = command_error(Reason::UnknownOutcome, "The rerun outcome is unknown.");
+            error.retryable = false;
+            error.details = Some(serde_json::json!({"acceptedRuns": accepted_runs}));
+            error
+        }
         ForgeHostError::Partial { message, recovery } => CommandError {
             code: AgentSurfaceErrorCode::FailedPrecondition,
             reason: "partial_checkout".into(),

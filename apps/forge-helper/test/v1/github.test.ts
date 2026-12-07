@@ -961,7 +961,7 @@ test("GitHub capabilities suppress enqueue for holds using full PR detail", asyn
   for (const [held, extra] of [
     [true, { body: "HOLD: wait" }],
     [true, { labels: { nodes: [{ name: "do-not-merge", color: "ffffff", description: null }] } }],
-    [true, { labels: { nodes: Array.from({ length: 100 }, (_, index) => ({ name: `label-${index}`, color: "ffffff", description: null })) } }],
+    [true, { labels: { nodes: Array.from({ length: 100 }, (_, index) => ({ name: `label-${index}`, color: "ffffff", description: null })), totalCount: 101, pageInfo: { hasNextPage: true } } }],
     [false, { body: "Ready" }],
   ] as const) {
     const h = harness((request) => request.url === "https://api.github.com/user" ? { body: { id: 42, login: "fixture-viewer" } } : response(request, "Pull request 7", { state: "OPEN", ...extra }));

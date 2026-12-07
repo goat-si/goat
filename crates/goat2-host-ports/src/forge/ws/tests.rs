@@ -28,6 +28,14 @@ fn partial_checkout_exposes_nonretryable_recovery_steps() {
 }
 
 #[test]
+fn partial_rerun_is_nonretryable_and_exposes_only_accepted_count() {
+    let error = map_forge_error(ForgeHostError::PartialRerunUnknown { accepted_runs: 2 });
+    assert_eq!(error.code, AgentSurfaceErrorCode::UnknownOutcome);
+    assert!(!error.retryable);
+    assert_eq!(error.details, Some(serde_json::json!({"acceptedRuns":2})));
+}
+
+#[test]
 fn pr_read_frames_are_taken_for_dispatch() {
     for kind in [
         "pull_request_check_log",

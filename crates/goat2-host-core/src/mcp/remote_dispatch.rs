@@ -4038,7 +4038,7 @@ fn a_remote_launch_refuses_a_model_this_machines_provider_does_not_offer() {
 
 #[cfg(test)]
 mod review_hunk_peer_compat_tests {
-    use super::strip_peer_review_hunks;
+    use super::{accepted_rerun_count, strip_peer_review_hunks};
     use serde_json::json;
 
     #[test]
@@ -4049,6 +4049,26 @@ mod review_hunk_peer_compat_tests {
         for key in ["reviewThreads", "overviewThreads"] {
             let value = &result["pullRequestTimeline"][key][0]["comments"][0];
             assert_eq!(*value, json!({"id":"c"}));
+        }
+    }
+
+    #[test]
+    fn rerun_counts_from_a_peer_are_closed_and_bounded() {
+        assert_eq!(
+            accepted_rerun_count(Some(&json!({"acceptedRuns": 0}))),
+            Some(0)
+        );
+        assert_eq!(
+            accepted_rerun_count(Some(&json!({"acceptedRuns": 50}))),
+            Some(50)
+        );
+        for value in [
+            json!({"acceptedRuns": 51}),
+            json!({"acceptedRuns": -1}),
+            json!({"acceptedRuns": "2"}),
+            json!({"acceptedRuns": 2, "extra": true}),
+        ] {
+            assert_eq!(accepted_rerun_count(Some(&value)), None);
         }
     }
 }

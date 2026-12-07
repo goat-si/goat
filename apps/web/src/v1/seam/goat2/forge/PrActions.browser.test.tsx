@@ -502,7 +502,8 @@ it("re-runs failed checks on the head shown after a confirming second click", as
 });
 it("re-runs all checks on the head shown after confirmation", async () => {
   const caps = { ...permissions, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "rerun-all-checks"] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "rerun-all-checks"] } };
-  const { action } = show({ caps });
+  const detail = { ...PR_DETAIL, checks: [{ name: "build", status: "success" as const, description: null, url: "https://github.com/goat-si/goat/actions/runs/1" }] };
+  const { action } = show({ caps, detail });
   await page.getByRole("button", { name: "Re-run all checks" }).click();
   expect(action.mock.calls.length).toBe(0);
   await page.getByRole("button", { name: "Confirm re-run all?" }).click();
@@ -564,4 +565,41 @@ it("offers no re-run without the permission", async () => {
   show({ detail: failing });
   await expect.element(page.getByText("build").first()).toBeVisible();
   expect(document.body.textContent).not.toContain("Re-run failed checks");
+});
+
+it("reports checks that cannot be re-run through GitHub Actions", async () => {
+  const caps = { ...permissions, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "rerun-all-checks"] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "rerun-all-checks"] } };
+  const detail = { ...PR_DETAIL, checks: [{ name: "actions", status: "success" as const, description: null, url: "https://github.com/goat-si/goat/actions/runs/1" }, { name: "external", status: "success" as const, description: null, url: "https://ci.example/check" }, { name: "missing", status: "failure" as const, description: null, url: null }] };
+  show({ detail, caps });
+  await expect.element(page.getByText("Shown checks not re-run (not linked to this repository's Actions runs): 2", { exact: true })).toBeVisible();
+});
+
+it("disables re-run all when none of the shown checks has an eligible Actions run", async () => {
+  const caps = { ...permissions, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "rerun-all-checks"] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "rerun-all-checks"] } };
+  const detail = { ...PR_DETAIL, checks: [{ name: "external", status: "success" as const, description: null, url: "https://ci.example/check" }] };
+  const { action } = show({ detail, caps });
+  await expect.element(page.getByRole("button", { name: "Re-run all checks" })).toBeDisabled();
+  expect(action).not.toHaveBeenCalled();
+});
+
+it("reports the accepted run count while keeping a partial rerun uncertain", async () => {
+  const caps = { ...permissions, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "rerun-all-checks"] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "rerun-all-checks"] } };
+  const detail = { ...PR_DETAIL, checks: [{ name: "build", status: "success" as const, description: null, url: "https://github.com/goat-si/goat/actions/runs/1" }] };
+  const action = vi.fn(async () => { throw Object.assign(new Error("lost reply"), { code: "unknown_outcome", details: { acceptedRuns: 2 } }); });
+  show({ caps, detail, action });
+  await page.getByRole("button", { name: "Re-run all checks" }).click();
+  await page.getByRole("button", { name: "Confirm re-run all?" }).click();
+  await expect.element(page.getByText("Accepted workflow runs: 2. The remaining outcome is unknown; check before retrying.")).toBeVisible();
+  expect(action).toHaveBeenCalledOnce();
+});
+
+it("does not trust an out-of-range accepted-run count", async () => {
+  const caps = { ...permissions, capabilities: { ...permissions.capabilities, actions: [...permissions.capabilities.actions, "rerun-all-checks"] }, viewerPermissions: { ...permissions.viewerPermissions, actions: [...permissions.viewerPermissions.actions, "rerun-all-checks"] } };
+  const detail = { ...PR_DETAIL, checks: [{ name: "build", status: "success" as const, description: null, url: "https://github.com/goat-si/goat/actions/runs/1" }] };
+  const action = vi.fn(async () => { throw Object.assign(new Error("lost reply"), { code: "unknown_outcome", details: { acceptedRuns: 51 } }); });
+  show({ caps, detail, action });
+  await page.getByRole("button", { name: "Re-run all checks" }).click();
+  await page.getByRole("button", { name: "Confirm re-run all?" }).click();
+  await expect.element(page.getByText("This action may have applied. Check the PR before trying again.")).toBeVisible();
+  expect(document.body.textContent).not.toContain("Accepted workflow runs: 51");
 });

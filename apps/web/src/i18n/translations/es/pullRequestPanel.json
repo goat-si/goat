@@ -1,6 +1,7 @@
 {
   "pullRequestPanel.actionFailed": "Error en la acción de pull request.",
   "pullRequestPanel.actionUncertain": "Es posible que esta acción se haya aplicado. Revisa el PR antes de intentarlo de nuevo.",
+  "pullRequestPanel.actionUncertainAcceptedRuns": "Ejecuciones de flujo aceptadas: {count}. El resultado restante es incierto; compruébalo antes de reintentar.",
   "pullRequestPanel.actionsUnavailable": "Las acciones de la solicitud de cambios no están disponibles en este host.",
   "pullRequestPanel.actionsUnavailableOnMachine": "Las acciones de pull request no están disponibles en {machine}.",
   "pullRequestPanel.approveWorkflows": "Aprobar ejecución de flujos de trabajo",
@@ -137,6 +138,7 @@
   "pullRequestPanel.reopenPr": "Reabrir solicitud de cambios",
   "pullRequestPanel.repeatedDiffCursor": "El host devolvió un cursor de página de diff repetido. Actualiza para intentarlo de nuevo.",
   "pullRequestPanel.rerunAllChecks": "Repetir todas las comprobaciones",
+  "pullRequestPanel.rerunAllOmitted": "Mostradas: Comprobaciones no repetidas sin ejecución de Actions en este repositorio: {count}",
   "pullRequestPanel.rerunFailedChecks": "Volver a ejecutar las comprobaciones fallidas",
   "pullRequestPanel.retryAssignees": "Reintentar",
   "pullRequestPanel.retryCommits": "Reintentar commits",
@@ -175,6 +177,7 @@
   "pullRequestPanel.workflowRunsAttempt": "Intento",
   "pullRequestPanel.workflowRunsCancel": "Cancelar ejecución",
   "pullRequestPanel.workflowRunsCancelRequested": "Cancelación solicitada",
+  "pullRequestPanel.workflowRunsCancelUnsupportedEvent": "No se puede cancelar para este evento.",
   "pullRequestPanel.workflowRunsConfirmCancel": "Confirmar cancelación",
   "pullRequestPanel.workflowRunsEmpty": "No hay ejecuciones.",
   "pullRequestPanel.workflowRunsEmptyJobs": "No hay trabajos.",

@@ -157,6 +157,8 @@ query PullRequestCore(
         }
       }
       labels(first: 100) {
+        totalCount
+        pageInfo { hasNextPage }
         nodes {
           name
           color

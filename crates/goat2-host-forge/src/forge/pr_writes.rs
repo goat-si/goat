@@ -168,6 +168,7 @@ impl ForgeHost {
     /// The wiring layer maps this distinct failure to a non-retryable unknown-outcome code.
     pub fn is_pull_request_write_outcome_unknown(error: &ForgeHostError) -> bool {
         matches!(error, ForgeHostError::Failed(message) if message == WRITE_OUTCOME_UNKNOWN)
+            || matches!(error, ForgeHostError::PartialRerunUnknown { .. })
     }
 
     /// The pull request's head moved away from the head the write was bound to; nothing was written.
@@ -521,6 +522,11 @@ impl ForgeHost {
                         ForgeHostError::Precondition(
                             "Pull request item does not belong to this request.".into(),
                         )
+                    } else if let ForgeError::PartialRerunUnknown { accepted_runs } = error
+                        && method == "pr.run_action"
+                        && input.get("action").and_then(Value::as_str) == Some("rerun-all-checks")
+                    {
+                        ForgeHostError::PartialRerunUnknown { accepted_runs }
                     } else {
                         ForgeHostError::Failed(WRITE_OUTCOME_UNKNOWN.into())
                     }

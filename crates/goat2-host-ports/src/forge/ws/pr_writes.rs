@@ -445,7 +445,9 @@ pub async fn execute(
         }
     }
     .map_err(|error| {
-        if ForgeHost::is_pull_request_write_outcome_unknown(&error) {
+        if matches!(error, ForgeHostError::PartialRerunUnknown { .. }) {
+            map_forge_error(error)
+        } else if ForgeHost::is_pull_request_write_outcome_unknown(&error) {
             let mut result = command_error(
                 Reason::UnknownOutcome,
                 "The change may have been applied. Check the pull request before trying again.",

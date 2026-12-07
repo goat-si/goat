@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { failClosedPermissions, isAdmittedGitLabReviewMutation, isWriteResult, parseWriteRequest, pullRequestHoldReason, WritePreconditionError } from "../src/pr-writes.ts";
+import { failClosedPermissions, isAdmittedGitLabReviewMutation, isWriteResult, parseWriteRequest, pullRequestHoldReason, WritePreconditionError, PartialRerunUnknown } from "../src/pr-writes.ts";
 import { createServer } from "../src/server.ts";
 
 const key = { cwd: "/repo", host: "example.test", repository: "org/repo", number: 7 };
@@ -235,4 +235,26 @@ test("capability metadata is absent-only and validated", () => {
   for (const extra of [{ accountId: "" }, { accountId: null }, { autoMergeEnabled: null }, { autoMergeMethod: "other" }, { workflowApprovalsRequired: -1 }, { workflowApprovalsRequired: 1.5 }, { workflowApprovalsRequired: null }]) {
     assert.equal(isWriteResult("pr.capabilities", { ...base, ...extra }), false);
   }
+});
+
+test("rerun-all unknown outcome retains the bounded count already accepted", async () => {
+  const responses: Array<Record<string, unknown>> = [];
+  const server = createServer({ makeDriver: () => ({ getPullRequest: async () => { throw new Error(); }, writePullRequest: async () => { throw new PartialRerunUnknown(2); } }), write: (line, done) => { responses.push(JSON.parse(line)); done(); }, diagnostic: () => {}, exit: () => {} });
+  server.handleLine(JSON.stringify({ id: 1, method: "initialize", params: { protocol: 1, driver: "fixture" } }));
+  await new Promise((resolve) => setImmediate(resolve));
+  server.handleLine(JSON.stringify({ id: 2, method: "pr.run_action", params: { ...key, credential, action: "rerun-all-checks", headSha: "a".repeat(40) } }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(responses.find((frame) => frame.id === 2)?.error, { code: "result_unknown", message: "The write may have been applied", acceptedRuns: 2 });
+  await server.close();
+});
+
+test("accepted rerun counts cannot leak into another action or exceed the batch limit", async () => {
+  assert.throws(() => new PartialRerunUnknown(-1));
+  assert.throws(() => new PartialRerunUnknown(51));
+  const responses: Array<Record<string, unknown>> = [];
+  const server = createServer({ makeDriver: () => ({ getPullRequest: async () => { throw new Error(); }, writePullRequest: async () => { throw new PartialRerunUnknown(2); } }), write: (line, done) => { responses.push(JSON.parse(line)); done(); }, diagnostic: () => {}, exit: () => {} });
+  server.handleLine(JSON.stringify({ id: 1, method: "initialize", params: { protocol: 1, driver: "fixture" } })); await new Promise((resolve) => setImmediate(resolve));
+  server.handleLine(JSON.stringify({ id: 2, method: "pr.run_action", params: { ...key, credential, action: "close" } })); await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(responses.find((frame) => frame.id === 2)?.error, { code: "result_unknown", message: "The write may have been applied" });
+  await server.close();
 });

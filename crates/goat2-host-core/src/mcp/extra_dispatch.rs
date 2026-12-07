@@ -289,6 +289,14 @@ fn forge_error_to_surface(err: ForgeHostError) -> SurfaceResult {
             message,
             false,
         ),
+        ForgeHostError::PartialRerunUnknown { accepted_runs } => SurfaceResult::err(
+            ErrorCode::UnknownOutcome,
+            "unknown_outcome",
+            format!(
+                "{accepted_runs} workflow runs were accepted before the outcome became unknown. Check the pull request before trying again."
+            ),
+            false,
+        ),
         ForgeHostError::Failed(msg) => {
             SurfaceResult::err(ErrorCode::Internal, "forge_failed", msg, false)
         }

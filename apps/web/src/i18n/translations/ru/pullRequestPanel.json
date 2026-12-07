@@ -1,6 +1,7 @@
 {
   "pullRequestPanel.actionFailed": "Сбой действия pull request.",
   "pullRequestPanel.actionUncertain": "Это действие могло примениться. Проверьте PR перед повторной попыткой.",
+  "pullRequestPanel.actionUncertainAcceptedRuns": "Принято запусков: {count}. Исход остальных неизвестен; проверьте перед повтором.",
   "pullRequestPanel.actionsUnavailable": "Действия с запросом на слияние недоступны на этом хосте.",
   "pullRequestPanel.actionsUnavailableOnMachine": "Действия pull request недоступны на {machine}.",
   "pullRequestPanel.approveWorkflows": "Одобрить запуск рабочих процессов",
@@ -137,6 +138,7 @@
   "pullRequestPanel.reopenPr": "Открыть запрос на слияние снова",
   "pullRequestPanel.repeatedDiffCursor": "Хост вернул повторяющийся курсор страницы diff. Обновите и попробуйте снова.",
   "pullRequestPanel.rerunAllChecks": "Повторить все проверки",
+  "pullRequestPanel.rerunAllOmitted": "Показано: Не запущенные повторно проверки без запуска Actions в этом репозитории: {count}",
   "pullRequestPanel.rerunFailedChecks": "Перезапустить упавшие проверки",
   "pullRequestPanel.retryAssignees": "Повторить",
   "pullRequestPanel.retryCommits": "Повторить загрузку коммитов",
@@ -175,6 +177,7 @@
   "pullRequestPanel.workflowRunsAttempt": "Попытка",
   "pullRequestPanel.workflowRunsCancel": "Отменить запуск",
   "pullRequestPanel.workflowRunsCancelRequested": "Отмена запрошена",
+  "pullRequestPanel.workflowRunsCancelUnsupportedEvent": "Отмена недоступна для этого события.",
   "pullRequestPanel.workflowRunsConfirmCancel": "Подтвердить отмену",
   "pullRequestPanel.workflowRunsEmpty": "Нет запусков.",
   "pullRequestPanel.workflowRunsEmptyJobs": "Нет заданий.",

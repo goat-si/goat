@@ -327,16 +327,18 @@ const MESSAGES: Record<ErrorCode, string> = {
 export class ForgeError extends Error {
   readonly code: ErrorCode;
   readonly retryAt?: number;
-  constructor(code: ErrorCode, retryAt?: number) {
+  readonly acceptedRuns?: number;
+  constructor(code: ErrorCode, retryAt?: number, acceptedRuns?: number) {
     super(MESSAGES[code]);
     this.name = "ForgeError";
     this.code = code;
     if (code === "rate_limited" && typeof retryAt === "number" && Number.isSafeInteger(retryAt) && retryAt > 0) this.retryAt = retryAt;
+    if (code === "result_unknown" && typeof acceptedRuns === "number" && Number.isSafeInteger(acceptedRuns) && acceptedRuns >= 0 && acceptedRuns <= 50) this.acceptedRuns = acceptedRuns;
   }
 }
 
-export function errorFrame(code: ErrorCode, retryAt?: number): { code: ErrorCode; message: string; retryAt?: number } {
-  return { code, message: MESSAGES[code], ...(code === "rate_limited" && typeof retryAt === "number" && Number.isSafeInteger(retryAt) && retryAt > 0 ? { retryAt } : {}) };
+export function errorFrame(code: ErrorCode, retryAt?: number, acceptedRuns?: number): { code: ErrorCode; message: string; retryAt?: number; acceptedRuns?: number } {
+  return { code, message: MESSAGES[code], ...(code === "rate_limited" && typeof retryAt === "number" && Number.isSafeInteger(retryAt) && retryAt > 0 ? { retryAt } : {}), ...(code === "result_unknown" && typeof acceptedRuns === "number" && Number.isSafeInteger(acceptedRuns) && acceptedRuns >= 0 && acceptedRuns <= 50 ? { acceptedRuns } : {}) };
 }
 
 export function isObject(value: unknown): value is Record<string, unknown> {

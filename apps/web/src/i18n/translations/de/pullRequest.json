@@ -42,6 +42,8 @@
   "pullRequest.loadingProgress": "Pull Request wird geladen…",
   "pullRequest.merge": "Zusammenführen",
   "pullRequest.mergeState.behind": "Branch liegt hinter {base}",
+  "pullRequest.mergeState.behindFew": "{count} Commits hinter {base}",
+  "pullRequest.mergeState.behindMany": "{count} Commits hinter {base}",
   "pullRequest.mergeState.behindOne": "{count} Commit hinter {base}",
   "pullRequest.mergeState.behindOther": "{count} Commits hinter {base}",
   "pullRequest.mergeState.blocked": "Erforderliche Reviews oder Prüfungen sind nicht erfüllt",

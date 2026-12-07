@@ -12,6 +12,7 @@ function Jobs({ run, load, cancel, disabled }: { run: WorkflowRun; load: Load; c
   const [loading, setLoading] = useState(false);
   const [armed, setArmed] = useState(false);
   const [cancelled, setCancelled] = useState(false);
+  const cancellableEvent = ["push", "pull_request", "pull_request_target"].includes(run.event);
   return <div><details onToggle={(event) => {
     if (!event.currentTarget.open || page || loading) return;
     setLoading(true); setError(false);
@@ -28,7 +29,7 @@ function Jobs({ run, load, cancel, disabled }: { run: WorkflowRun; load: Load; c
         return <div key={job.id}>{job.name} · {job.status}{job.conclusion ? ` / ${job.conclusion}` : ""}{seconds === null ? "" : ` · ${seconds}s`}</div>;
       })}
     </div>
-  </details>{cancelled ? <span className="text-muted-foreground">{t("pullRequestPanel.workflowRunsCancelRequested")}</span> : cancel && (run.status === "queued" || run.status === "in_progress") ? <Button type="button" size="xs" variant="outline" disabled={disabled} onClick={() => { if (!armed) { setArmed(true); return; } setArmed(false); void cancel(run.id).then((ok) => { if (ok) setCancelled(true); }); }}>{t(armed ? "pullRequestPanel.workflowRunsConfirmCancel" : "pullRequestPanel.workflowRunsCancel")}</Button> : null}</div>;
+  </details>{cancelled ? <span className="text-muted-foreground">{t("pullRequestPanel.workflowRunsCancelRequested")}</span> : cancel && (run.status === "queued" || run.status === "in_progress") && !cancellableEvent ? <span className="text-muted-foreground">{t("pullRequestPanel.workflowRunsCancelUnsupportedEvent")}</span> : cancel && (run.status === "queued" || run.status === "in_progress") ? <Button type="button" size="xs" variant="outline" disabled={disabled} onClick={() => { if (!armed) { setArmed(true); return; } setArmed(false); void cancel(run.id).then((ok) => { if (ok) setCancelled(true); }); }}>{t(armed ? "pullRequestPanel.workflowRunsConfirmCancel" : "pullRequestPanel.workflowRunsCancel")}</Button> : null}</div>;
 }
 export function WorkflowRuns({ load, cancel, disabled = false }: { load: Load; cancel?: ((runId: number) => Promise<boolean>) | undefined; disabled?: boolean }) {
   const t = useWebT();
