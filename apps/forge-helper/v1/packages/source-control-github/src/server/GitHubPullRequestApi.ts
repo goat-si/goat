@@ -394,7 +394,7 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly host: string;
       readonly repositories: ReadonlyArray<string>;
       readonly state: PullRequestListState;
-      readonly involvement: PullRequestInvolvement | "assigned" | "mentions";
+      readonly involvement: PullRequestInvolvement;
       readonly viewer: string;
       readonly limit: number;
       readonly query?: string | undefined;

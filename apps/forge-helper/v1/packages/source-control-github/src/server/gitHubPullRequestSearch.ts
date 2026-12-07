@@ -81,11 +81,10 @@ export function matchesUnsortedListing(
   const matchesState = input.state === "all" || item.state === input.state;
   const viewer = input.viewer.toLowerCase();
   const matchesInvolvement =
-    input.involvement === "all" || input.involvement === "assigned" || input.involvement === "mentions" ||
-    (input.involvement === "authored"
-      ? item.author?.login.toLowerCase() === viewer
-      : item.hasTeamReviewRequest ||
-        item.reviewRequestLogins.some((login) => login.toLowerCase() === viewer));
+    input.involvement === "all" ||
+    (input.involvement === "authored" && item.author?.login.toLowerCase() === viewer) ||
+    (input.involvement === "reviewing" && (item.hasTeamReviewRequest ||
+      item.reviewRequestLogins.some((login) => login.toLowerCase() === viewer)));
   return matchesState && matchesInvolvement && matchesFilters(item, input.filters, input.viewer);
 }
 
@@ -102,6 +101,7 @@ export function searchQuery(input: {
   readonly filters?: PullRequestListFilters | undefined;
 }): string | null {
   if (input.repositories.length === 0) return null;
+  if ((input.involvement === "assigned" || input.involvement === "mentions") && input.repositories.length !== 1) return null;
   const repositories = input.repositories.map((repository) => repository.trim());
   if (!repositories.every((repository) => SEARCH_REPOSITORY.test(repository))) return null;
   const query = input.query?.trim() ?? "";

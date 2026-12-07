@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeGitHubAdapter } from "../../src/drivers/github.ts";
+import { matchesUnsortedListing, searchQuery } from "../../v1/packages/source-control-github/src/server/gitHubPullRequestSearch.ts";
 import { credential, harness, key, signal } from "./github-harness.ts";
+
+test("assigned and mentions never widen to cross-repository search", () => {
+  const item = { state: "open", author: { login: "viewer" }, hasTeamReviewRequest: true, reviewRequestLogins: ["viewer"] } as unknown as Parameters<typeof matchesUnsortedListing>[0];
+  for (const involvement of ["assigned", "mentions"] as const) {
+    assert.equal(searchQuery({ repositories: ["acme/web", "acme/api"], state: "all", involvement, viewer: "viewer" }), null);
+    assert.equal(matchesUnsortedListing(item, { state: "all", involvement, viewer: "viewer" }), false);
+  }
+});
 
 test("GitHub list sends review, checks and label search qualifiers", async () => {
   const h = harness((request) => {
