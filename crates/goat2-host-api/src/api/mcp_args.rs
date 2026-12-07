@@ -340,6 +340,10 @@ pub struct OriginReportArgs {
     pub summary: String,
     #[serde(default)]
     pub client_request_id: Option<String>,
+    /// Absolute paths of files on this machine to deliver with the report (images or any file), at
+    /// most 8 (lane AT, docs/design/agent-attachments.md). Absent or empty attaches nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<String>>,
 }
 
 /// Detail level for MCP list/search responses (`"summary"` compact default, `"full"` full records).

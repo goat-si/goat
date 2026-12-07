@@ -258,6 +258,37 @@ pub struct OriginReportReceipt {
     pub sequence: u64,
     pub correlation_id: String,
     pub delivery: String,
+    /// The attachment paths the report was first sent with (lane AT): a keyed retry with others
+    /// is a mismatch, and the first answer is given again without reading the files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<String>>,
+}
+
+/// The answer a keyed `origin.report` already has: its first receipt again, or a mismatch when the
+/// status, summary or attachment paths differ.
+fn report_replay(
+    receipt: &OriginReportReceipt,
+    status: OriginReportStatus,
+    summary: &str,
+    paths: &Option<Vec<String>>,
+) -> SurfaceResult {
+    if receipt.status == status && receipt.summary == summary && &receipt.attachments == paths {
+        return SurfaceResult::ok(json!({
+            "recorded": true,
+            "delivered": true,
+            "deduplicated": true,
+            "delivery": receipt.delivery,
+            "correlationId": receipt.correlation_id,
+            "sequence": receipt.sequence,
+            "status": receipt.status,
+        }));
+    }
+    SurfaceResult::err(
+        ErrorCode::Conflict,
+        "idempotency_mismatch",
+        "clientRequestId already used with a different origin report",
+        false,
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1609,6 +1640,8 @@ pub(crate) struct PeerRpcClient {
     supports_wait_reply: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_ATTACHMENTS].
     supports_agent_attachments: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_REPORT_ATTACHMENTS].
+    supports_report_attachments: bool,
     deadline: tokio::time::Instant,
 }
 
@@ -1970,6 +2003,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_ATTACHMENTS),
+        supports_report_attachments: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_REPORT_ATTACHMENTS),
         deadline,
     })
 }
@@ -5944,6 +5982,85 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
         Err(e) => return e,
     };
 
+    // Attachments (lane AT PR 3): their paths fix a keyed report as its status and summary do. A
+    // keyed report with files runs one at a time, and its receipt answers before a file is read.
+    let paths = args.attachments.clone().filter(|a| !a.is_empty());
+    let _report_guard = match (&args.client_request_id, &paths) {
+        (Some(key), Some(_)) => match crate::mcp::agent_attachments::guard(
+            host,
+            &format!("report:{}:{key}", caller.thread_id),
+        ) {
+            Ok(guard) => Some(guard),
+            Err(refusal) => return refusal,
+        },
+        _ => None,
+    };
+    let remote_origin_peer = {
+        let guard = host
+            .inner
+            .remote_dispatch
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let remote = guard
+            .persisted
+            .origin_bindings
+            .get(caller.thread_id.as_str());
+        if let Some(key) = args.client_request_id.as_deref() {
+            let receipt = match remote {
+                Some(binding) => binding.report_receipts.get(key),
+                None => guard
+                    .persisted
+                    .local_launches
+                    .get(caller.thread_id.as_str())
+                    .and_then(|binding| binding.report_receipts.get(key)),
+            };
+            if let Some(receipt) = receipt {
+                return report_replay(receipt, args.status, &summary, &paths);
+            }
+        }
+        remote.map(|binding| binding.origin_peer_node_id.clone())
+    };
+    let admitted = match &paths {
+        Some(_) => {
+            match crate::mcp::agent_attachments::admit_for_caller(host, caller, paths.as_deref())
+                .await
+            {
+                Ok(files) => files,
+                Err(refusal) => return refusal,
+            }
+        }
+        None => Vec::new(),
+    };
+    // A remote origin that cannot take files with a report is refused before the sequence moves.
+    let mut files_client = None;
+    if !admitted.is_empty()
+        && let Some(node) = &remote_origin_peer
+    {
+        let mut client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, node).await
+        {
+            Ok(client) => client,
+            Err(error) => return error,
+        };
+        if !client.supports_report_attachments {
+            let name = client.peer_name.clone();
+            let _ =
+                tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+            return SurfaceResult::err(
+                ErrorCode::FailedPrecondition,
+                "remote_outdated",
+                format!(
+                    "Update GOAT 2 on {name} to send it files with a report: it cannot take them yet, so nothing was sent"
+                ),
+                false,
+            );
+        }
+        if let Err(error) = client.stamp(stamp.clone()).await {
+            return error;
+        }
+        files_client = Some(client);
+    }
+
     // 1. Check remote origin binding first.
     let remote_step = {
         let mut guard = host
@@ -5960,23 +6077,7 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
             if let Some(key) = args.client_request_id.as_deref()
                 && let Some(receipt) = binding.report_receipts.get(key)
             {
-                if receipt.status == args.status && receipt.summary == summary {
-                    return SurfaceResult::ok(json!({
-                        "recorded": true,
-                        "delivered": true,
-                        "deduplicated": true,
-                        "delivery": receipt.delivery,
-                        "correlationId": receipt.correlation_id,
-                        "sequence": receipt.sequence,
-                        "status": receipt.status,
-                    }));
-                }
-                return SurfaceResult::err(
-                    ErrorCode::Conflict,
-                    "idempotency_mismatch",
-                    "clientRequestId already used with a different origin report",
-                    false,
-                );
+                return report_replay(receipt, args.status, &summary, &paths);
             }
             binding.next_report_seq += 1;
             let seq = binding.next_report_seq;
@@ -5990,7 +6091,7 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
     };
 
     if let Some((binding, sequence)) = remote_step {
-        let body = PeerRpcBody::DeliverOriginReport {
+        let mut body = PeerRpcBody::DeliverOriginReport {
             correlation_id: binding.correlation_id.clone(),
             remote_thread_id: caller.thread_id.clone(),
             run_id: Some(caller.run_id.clone()),
@@ -5999,15 +6100,72 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
             summary: summary.clone(),
             source: OriginReportSource::Agent,
             idempotency_key: args.client_request_id.clone(),
+            grant: None,
+            attachments: Vec::new(),
         };
-        let (resp, _, _) = match call_peer_rpc(
-            &host.inner.remote_dispatch,
-            &binding.origin_peer_node_id,
-            body,
-            stamp,
-        )
-        .await
-        {
+        let sent = match files_client {
+            Some(mut client) => {
+                let Some(card) = host.inner.store.card(&caller.thread_id) else {
+                    return SurfaceResult::err(
+                        ErrorCode::NotFound,
+                        "thread_not_found",
+                        "calling thread not found",
+                        false,
+                    );
+                };
+                // The owner's key for this report, as its wake's request key spells it.
+                let report_key = args
+                    .client_request_id
+                    .as_deref()
+                    .map(|k| format!("key:{k}"))
+                    .unwrap_or_else(|| format!("seq:{sequence}"));
+                let files = match carry_agent_files(
+                    host,
+                    &mut client,
+                    caller,
+                    card.engine.runtime_mode.clone(),
+                    goat2_host_peer::rpc::AgentAttachmentOp::Report {
+                        correlation_id: binding.correlation_id.clone(),
+                        remote_thread_id: caller.thread_id.clone(),
+                    },
+                    &report_key,
+                    args.client_request_id.is_some(),
+                    Ok(admitted),
+                )
+                .await
+                {
+                    Ok(files) => files,
+                    Err(refusal) => return refusal,
+                };
+                if let PeerRpcBody::DeliverOriginReport {
+                    grant, attachments, ..
+                } = &mut body
+                {
+                    *grant = files.grant;
+                    *attachments = files.attachments;
+                }
+                send_peer_rpc(client, body).await
+            }
+            // The binding came after the files were checked: nothing is sent without them.
+            None if !admitted.is_empty() => {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "not_available",
+                    "This thread's origin changed while its report was prepared; try again.",
+                    true,
+                );
+            }
+            None => {
+                call_peer_rpc(
+                    &host.inner.remote_dispatch,
+                    &binding.origin_peer_node_id,
+                    body,
+                    stamp,
+                )
+                .await
+            }
+        };
+        let (resp, _, _) = match sent {
             Ok(ok) => ok,
             Err(err) => return err,
         };
@@ -6039,6 +6197,7 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
                         sequence,
                         correlation_id: binding.correlation_id.clone(),
                         delivery: "origin".to_owned(),
+                        attachments: paths,
                     },
                 );
                 host.inner.remote_dispatch.persist_locked(&guard.persisted);
@@ -6070,23 +6229,7 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
             if let Some(key) = args.client_request_id.as_deref()
                 && let Some(receipt) = binding.report_receipts.get(key)
             {
-                if receipt.status == args.status && receipt.summary == summary {
-                    return SurfaceResult::ok(json!({
-                        "recorded": true,
-                        "delivered": true,
-                        "deduplicated": true,
-                        "delivery": receipt.delivery,
-                        "correlationId": receipt.correlation_id,
-                        "sequence": receipt.sequence,
-                        "status": receipt.status,
-                    }));
-                }
-                return SurfaceResult::err(
-                    ErrorCode::Conflict,
-                    "idempotency_mismatch",
-                    "clientRequestId already used with a different origin report",
-                    false,
-                );
+                return report_replay(receipt, args.status, &summary, &paths);
             }
             binding.next_report_seq += 1;
             let seq = binding.next_report_seq;
@@ -6099,6 +6242,7 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
     };
 
     if let Some((binding, sequence)) = local_step {
+        // A launcher that takes no wake gets no files either (nothing is uploaded).
         if binding.report_delivery == ReportDeliveryMode::Wake {
             let local_label = crate::api::WsHost::this_machine(host)
                 .map(|m| m.name)
@@ -6119,6 +6263,24 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
                 .unwrap_or_else(|| {
                     format!("local-report:{}:seq:{sequence}", binding.correlation_id)
                 });
+            // The files go into the launcher's thread under this report's keys (a keyed retry
+            // finds the uploads it made).
+            let files = if admitted.is_empty() {
+                Vec::new()
+            } else {
+                let scope = format!("agent:{}:{req_key}", caller.thread_id);
+                match crate::mcp::agent_attachments::upload_into(
+                    host,
+                    Some(&binding.launcher_thread_id),
+                    admitted,
+                    &scope,
+                )
+                .await
+                {
+                    Ok(files) => files,
+                    Err(refusal) => return refusal,
+                }
+            };
             let wake = NewInput {
                 context_records: Vec::new(),
                 caller_run: None,
@@ -6138,8 +6300,22 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
                 client_request_id: req_key,
                 model_override: None,
             };
-            if let Err(r) = ask(host, &binding.launcher_thread_id, |tx| Msg::Wake(wake, tx)).await {
-                return SurfaceResult::err(ErrorCode::Internal, "internal", r.message, true);
+            match crate::mcp::agent_attachments::deliver(
+                host,
+                &binding.launcher_thread_id,
+                wake,
+                files,
+                crate::mcp::agent_attachments::Delivery::Wake,
+            )
+            .await
+            {
+                Ok(_) => {}
+                Err(crate::mcp::agent_attachments::DeliverError::Surface(refusal)) => {
+                    return refusal;
+                }
+                Err(crate::mcp::agent_attachments::DeliverError::Refused(r)) => {
+                    return SurfaceResult::err(ErrorCode::Internal, "internal", r.message, true);
+                }
             }
         }
         if is_terminal_report(args.status) {
@@ -6170,6 +6346,7 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
                         sequence,
                         correlation_id: binding.correlation_id.clone(),
                         delivery: "launcher".to_owned(),
+                        attachments: paths,
                     },
                 );
                 host.inner.remote_dispatch.persist_locked(&guard.persisted);
@@ -7526,6 +7703,8 @@ async fn handle_peer_rpc_body(
             summary,
             source,
             idempotency_key,
+            grant,
+            attachments,
         } => {
             handle_deliver_origin_report(
                 host,
@@ -7538,6 +7717,7 @@ async fn handle_peer_rpc_body(
                 summary,
                 source,
                 idempotency_key,
+                AgentFiles { grant, attachments },
             )
             .await
         }
@@ -10275,13 +10455,78 @@ async fn handle_agent_attachment_prepare(
             }
             (None, receipt.is_some_and(|(pending, _)| !pending))
         }
-        AgentAttachmentOp::Report { .. } => {
-            return SurfaceResult::err(
-                ErrorCode::FailedPrecondition,
-                "not_supported",
-                "this machine does not take attachments with origin reports yet",
-                false,
-            );
+        AgentAttachmentOp::Report {
+            correlation_id,
+            remote_thread_id,
+        } => {
+            // The report's own thread, for a dispatch of this peer, as delivery checks it.
+            let not_authorized = || {
+                SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "not_authorized",
+                    "Remote peer is not authorized for this report",
+                    false,
+                )
+            };
+            if remote_thread_id != &caller_thread_id
+                || !valid_id_token(correlation_id)
+                || !(key.starts_with("key:") || key.starts_with("seq:"))
+            {
+                return not_authorized();
+            }
+            let dispatched = host
+                .inner
+                .remote_dispatch
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .persisted
+                .dispatched
+                .get(correlation_id)
+                .cloned();
+            let Some(dispatched) = dispatched.filter(|d| {
+                d.remote_peer_node_id == peer.node_id
+                    && d.remote_thread_id
+                        .as_ref()
+                        .is_none_or(|bound| bound == remote_thread_id)
+            }) else {
+                return not_authorized();
+            };
+            if host
+                .inner
+                .store
+                .card(&dispatched.origin_thread_id)
+                .is_none()
+            {
+                return SurfaceResult::err(
+                    ErrorCode::NotFound,
+                    "thread_not_found",
+                    "origin thread no longer exists",
+                    false,
+                );
+            }
+            // An origin that takes no wakes gets no files (the report is answered as suppressed).
+            let done = if dispatched.report_delivery != ReportDeliveryMode::Wake {
+                true
+            } else {
+                let wanted = format!("remote-report:{correlation_id}:{key}");
+                let store = host.inner.store.clone();
+                let origin = dispatched.origin_thread_id.clone();
+                match tokio::task::spawn_blocking(move || store.read_after(&origin, 0)).await {
+                    Ok(Ok(lines)) => lines.iter().any(|l| {
+                        matches!(&l.event, LogEvent::InputAccepted(i) if i.client_request_id == wanted)
+                    }),
+                    _ => {
+                        return SurfaceResult::err(
+                            ErrorCode::Unavailable,
+                            "log_unreadable",
+                            "the thread's log could not be read; try again",
+                            true,
+                        );
+                    }
+                }
+            };
+            (Some(dispatched.origin_thread_id), done)
         }
     };
     let answer = |prepared: AgentAttachmentPrepared| {
@@ -11356,6 +11601,7 @@ async fn handle_deliver_origin_report(
     summary: String,
     source: OriginReportSource,
     idempotency_key: Option<String>,
+    files: AgentFiles,
 ) -> SurfaceResult {
     if !valid_id_token(&correlation_id) || !valid_id_token(remote_thread_id.as_str()) {
         return SurfaceResult::err(
@@ -11432,6 +11678,45 @@ async fn handle_deliver_origin_report(
         }
         cloned
     };
+    // Files with the report (lane AT PR 3): uploads of the origin thread made under a grant for
+    // exactly this report (this peer, its thread, this correlation and the report's key).
+    let granted = if files.attachments.is_empty() {
+        None
+    } else {
+        let report_key = idempotency_key
+            .as_deref()
+            .map(|k| format!("key:{k}"))
+            .or_else(|| sequence.map(|s| format!("seq:{s}")));
+        let op = goat2_host_peer::rpc::AgentAttachmentOp::Report {
+            correlation_id: correlation_id.clone(),
+            remote_thread_id: remote_thread_id.clone(),
+        };
+        let granted = match report_key.as_deref() {
+            Some(key) => granted_files(host, peer, &remote_thread_id, &op, Some(key), &files),
+            None => Err(SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "attachment_not_granted",
+                "these attachments were not prepared for this call; send it again",
+                false,
+            )),
+        };
+        match granted {
+            Ok(Some((id, grant)))
+                if grant.target.as_ref() == Some(&dispatched.origin_thread_id) =>
+            {
+                Some(id)
+            }
+            Ok(_) => {
+                return SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "attachment_not_granted",
+                    "these attachments were not prepared for this call; send it again",
+                    false,
+                );
+            }
+            Err(refusal) => return refusal,
+        }
+    };
     // The report is this correlation's, from the peer that holds it: a bot's work it names is
     // settled whether or not the wake below reaches the origin thread (a result frees the lane,
     // anything else restarts its silence clock).
@@ -11480,6 +11765,12 @@ async fn handle_deliver_origin_report(
                 _ => None,
             })
         {
+            if let Some(grant) = &granted {
+                host.inner
+                    .remote_dispatch
+                    .attachment_receiver()
+                    .finish(grant);
+            }
             if is_terminal_report(status) {
                 host.inner
                     .remote_dispatch
@@ -11525,8 +11816,22 @@ async fn handle_deliver_origin_report(
     if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
         return refused;
     }
-    match ask(host, &dispatched.origin_thread_id, |tx| Msg::Wake(wake, tx)).await {
+    match crate::mcp::agent_attachments::deliver(
+        host,
+        &dispatched.origin_thread_id,
+        wake,
+        files.attachments,
+        crate::mcp::agent_attachments::Delivery::Wake,
+    )
+    .await
+    {
         Ok(InputAck { input_id, .. }) => {
+            if let Some(grant) = &granted {
+                host.inner
+                    .remote_dispatch
+                    .attachment_receiver()
+                    .finish(grant);
+            }
             // Settled once its wake is in the origin's log, so the origin never looks idle between.
             if is_terminal_report(status) {
                 host.inner
@@ -11539,7 +11844,10 @@ async fn handle_deliver_origin_report(
                 "originThreadId": dispatched.origin_thread_id,
             }))
         }
-        Err(r) => SurfaceResult::err(ErrorCode::Internal, "internal", r.message, true),
+        Err(crate::mcp::agent_attachments::DeliverError::Surface(refusal)) => refusal,
+        Err(crate::mcp::agent_attachments::DeliverError::Refused(r)) => {
+            SurfaceResult::err(ErrorCode::Internal, "internal", r.message, true)
+        }
     }
 }
 
@@ -11822,6 +12130,8 @@ async fn deliver_remote_wake(
             summary: summary.clone(),
             source: OriginReportSource::Runtime,
             idempotency_key: idempotency_key.clone(),
+            grant: None,
+            attachments: Vec::new(),
         };
         // The origin answering with a non-retryable refusal is final. Anything else (offline,
         // unknown while Pen reconnects, busy, timed out) is transient until the deadline.

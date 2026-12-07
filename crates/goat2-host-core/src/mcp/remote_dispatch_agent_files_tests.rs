@@ -277,7 +277,7 @@ async fn a_grant_is_good_only_for_its_own_caller_and_operation() {
 }
 
 #[tokio::test]
-async fn offers_must_match_the_manifest_and_reports_wait_for_their_flag() {
+async fn offers_must_match_the_manifest_and_unknown_reports_get_no_grant() {
     let (host, _dir) = make_host().await;
     host.set_peer_dialer(Arc::new(BoundPeer));
     let prepared = rpc(
@@ -331,7 +331,7 @@ async fn offers_must_match_the_manifest_and_reports_wait_for_their_flag() {
         },
     )
     .await;
-    assert_eq!(report.error.unwrap().reason, "not_supported");
+    assert_eq!(report.error.unwrap().reason, "not_authorized");
     // A send to a thread the caller did not launch (and the peer may not write) gets no grant.
     let send = rpc(
         &host,
