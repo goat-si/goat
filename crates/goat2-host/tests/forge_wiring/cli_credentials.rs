@@ -6,6 +6,8 @@ use super::*;
 use goat2_host::forge::cli_credentials::CliCredentialConfig;
 
 const FAKE_GH: &str = r#"#!/bin/sh
+# The fake finds its own tools; the PATH it was given may hold none (and never a real gh).
+PATH=/usr/bin:/bin:$PATH; export PATH
 dir="$(dirname "$0")"
 case "$1 $2" in
   "auth token")
@@ -28,11 +30,12 @@ fn fake_gh(dir: &Path) -> CliCredentialConfig {
     }
     CliCredentialConfig {
         gh_program: None,
-        // launchd's PATH: gh is found in an install folder, as on a Mac whose service PATH lacks Homebrew.
+        // A service PATH without gh's folder (as launchd's lacks Homebrew); gh is found in an install
+        // folder. Not /usr/bin: Linux machines often have a real gh there.
         env: Some(std::collections::HashMap::from([
             (
                 "PATH".to_owned(),
-                std::ffi::OsString::from("/usr/bin:/bin:/usr/sbin:/sbin"),
+                std::ffi::OsString::from("/nonexistent-goat-test-path"),
             ),
             ("HOME".to_owned(), dir.as_os_str().to_owned()),
         ])),
