@@ -1655,6 +1655,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_merge_receipts: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_SYNC].
     supports_opencodex_child_sync: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_REPORT].
+    supports_fleet_update_report: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_WAIT_REPLY].
     supports_wait_reply: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_ATTACHMENTS].
@@ -1953,6 +1955,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_SYNC),
+        supports_fleet_update_report: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_REPORT),
         supports_ui_new_thread_options,
         supports_ui_list_refs,
         supports_ui_thread_control,
@@ -7485,6 +7492,28 @@ async fn handle_peer_rpc_body(
                 }
             }
         }
+        PeerRpcBody::FleetUpdateReport { include_runtimes } => {
+            // Another machine's Update dialog reads this machine's updates (#4264): full peers only (checked again
+            // here for callers without the stream gate).
+            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteUpdate)) {
+                return PeerRpcResponse::from_surface(
+                    req_id,
+                    SurfaceResult::err(
+                        ErrorCode::PermissionDenied,
+                        "not_allowed",
+                        "Only a full peer may read this machine's updates",
+                        false,
+                    ),
+                );
+            }
+            let report = host.fleet_updater().member_report(include_runtimes).await;
+            match serde_json::to_value(&report) {
+                Ok(value) => SurfaceResult::ok(value),
+                Err(err) => {
+                    SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false)
+                }
+            }
+        }
         PeerRpcBody::UiAttachmentOffer {
             thread_id,
             source_id,
@@ -8446,6 +8475,64 @@ pub(crate) async fn opencodex_child_sync_rpc(
         Some(Ok(outcome)) => ChildSyncAnswer::Answered(outcome),
         _ => lost(),
     }
+}
+
+/// Asks one Pen member (by its device id) for its own update report (#4264), within `wait` from dial to answer.
+pub(crate) async fn fleet_update_report_rpc(
+    host: &Host,
+    device_id: &str,
+    include_runtimes: bool,
+    wait: Duration,
+    relayed: bool,
+) -> goat2_host_service::service::fleet_member::MemberReport {
+    use goat2_host_service::service::fleet_member::MemberReport;
+    let one_line = goat2_host_service::service::opencodex_child_sync::one_line;
+    let ask = async {
+        let mut client =
+            match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, device_id).await {
+                Ok(client) => client,
+                Err(SurfaceResult::Error { error }) => {
+                    return MemberReport::Unreachable(one_line(&error.message));
+                }
+                Err(_) => {
+                    return MemberReport::Unreachable("no answer to the handshake".to_owned());
+                }
+            };
+        if client.peer_device_id != device_id {
+            return MemberReport::Unreachable("the machine's identity changed".to_owned());
+        }
+        if !client.supports_fleet_update_report {
+            return MemberReport::TooOld;
+        }
+        client.deadline = client.deadline.max(tokio::time::Instant::now() + wait);
+        match send_peer_rpc(client, PeerRpcBody::FleetUpdateReport { include_runtimes }).await {
+            Ok((response, _, _)) if response.ok => match response
+                .value
+                .map(serde_json::from_value::<goat2_contracts::FleetUpdateCheckResult>)
+            {
+                Some(Ok(report)) => MemberReport::Answered(report),
+                _ => MemberReport::Unreachable(
+                    "it answered something this machine cannot read".to_owned(),
+                ),
+            },
+            Ok((response, _, _)) => MemberReport::Unreachable(one_line(&format!(
+                "it refused: {}",
+                response
+                    .error
+                    .map_or_else(|| "no reason".to_owned(), |e| e.message)
+            ))),
+            Err(SurfaceResult::Error { error }) if error.code == ErrorCode::Timeout => {
+                MemberReport::NoAnswer { relayed }
+            }
+            Err(SurfaceResult::Error { error }) => {
+                MemberReport::Unreachable(one_line(&error.message))
+            }
+            Err(_) => MemberReport::Unreachable("the answer was lost".to_owned()),
+        }
+    };
+    tokio::time::timeout(wait, ask)
+        .await
+        .unwrap_or(MemberReport::NoAnswer { relayed })
 }
 
 /// GOAT 1 #3148 (P1-03.4): a phone's command is checked when its frame arrives, but a write to another machine leaves

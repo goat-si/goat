@@ -2295,6 +2295,7 @@ impl Host {
     /// for their fenced sync over this host's Pen links (P1-03.1).
     pub fn set_fleet_updater(&self, updater: Arc<crate::service::fleet_updater::FleetUpdater>) {
         updater.set_child_syncer(crate::opencodex_child_sync::PeerChildSyncer::new(self));
+        updater.set_member_reader(crate::opencodex_child_sync::PeerMemberReader::new(self));
         *self
             .inner
             .fleet_updater
@@ -2508,6 +2509,9 @@ impl Host {
         // open: its weak reference to the host would end Arc::get_mut(&mut host.inner) right after Host::open.
         self.fleet_updater()
             .set_child_syncer(crate::opencodex_child_sync::PeerChildSyncer::new(self));
+        // The fleet check asks Pen members for their own update report (#4264), set here for the same reason.
+        self.fleet_updater()
+            .set_member_reader(crate::opencodex_child_sync::PeerMemberReader::new(self));
         // Restore completion watchers BEFORE settle_and_resume resumes queued runs (P1-NEW-2).
         self.inner.remote_dispatch.restore_watchers(self);
         crate::mcp::remote_dispatch::start_cancel_retries(self);
