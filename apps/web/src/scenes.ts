@@ -35,6 +35,8 @@ export function sceneUi(scene: string): Partial<UiState> {
     case "2LET-2": return { ...base, mode: "settings", settingsPath: "/settings/providers", settingsSearch: { instanceId: "claudeAgent" } };
     case "2LEU-2": return { ...base, mode: "settings", settingsPath: "/settings/providers", settingsSearch: { instanceId: "omo" } };
     case "2LEV-2": return { ...base, mode: "settings", settingsPath: "/settings/providers", settingsSearch: {} };
+    // Issue 4258 verification scene (not a board): a newly joined machine's providers; opens on Cursor, not installed.
+    case "new-machine": return { ...base, mode: "settings", settingsPath: "/settings/providers", settingsSearch: { instanceId: "cursor" } };
     case "1QM8-2": return { ...base, botId: "main" };
     case "1QYE-2": return { ...base, botId: "main", mode: "settings", settingsPath: "/settings/goat-bot", settingsSearch: { botId: "main" } };
     // #4245 verification scene (not a board): a member bot's settings, whose Lifecycle card can archive and delete it.

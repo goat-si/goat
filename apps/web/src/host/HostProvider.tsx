@@ -14,7 +14,7 @@ import { HostedPenTransport } from "../hosted/hostedPenTransport.ts";
 import { isHostedBrowserOrigin } from "../hosted/hostedRuntime.ts";
 import { FakeHost } from "./fakeHost.ts";
 import { keyMachine } from "./threadIdentity.ts";
-import { FakeProviders, demoProviderEntries, firstRunProviderEntries } from "./fakeProviders.ts";
+import { FakeProviders, demoProviderEntries, firstRunProviderEntries, newMachineProviderEntries } from "./fakeProviders.ts";
 import { demoFleetSnapshot, demoLocalProjects, demoMachineBrowse, demoMachineOptions } from "./demoFleetMachines.ts";
 import { demoForgePullRequests } from "./demoPullRequests.ts";
 import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withWorktreeCleanup, withWorktreeRestore } from "./demoWorld.ts";
@@ -77,7 +77,7 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
   const frozen = fakeScene !== null;
   // Providers of Paper board 1PBB-2 (fakeProviders.ts); demo flows only, never a real provider.
   const nowIso = () => (frozen ? DEMO_NOW : new Date()).toISOString();
-  world.providers = new FakeProviders(scene === "2LEV-2" ? firstRunProviderEntries(nowIso()) : demoProviderEntries(nowIso()), undefined, { now: nowIso });
+  world.providers = new FakeProviders(scene === "2LEV-2" ? firstRunProviderEntries(nowIso()) : scene === "new-machine" ? newMachineProviderEntries(nowIso()) : demoProviderEntries(nowIso()), undefined, { now: nowIso });
   if (!world.projects && !world.projectsRefused && scene !== "12P-1" && scene !== "1N65-1") {
     world.projects = demoLocalProjects();
   }
