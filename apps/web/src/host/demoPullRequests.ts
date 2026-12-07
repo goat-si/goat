@@ -203,7 +203,7 @@ export function demoForgePullRequests(nowIso: string): DemoForgePullRequestsScen
       ].join("\n"),
       reviewers: [AUTHOR_JUN, AUTHOR_MIRA],
       checks: [
-        { name: "web / unit tests", status: "failure", description: "1 test failed in PullsScreen", url: "https://github.com/goat-si/goat/actions/runs/91021", required: true },
+        { name: "web / unit tests", status: "failure", description: "1 test failed in PullsScreen", url: "https://github.com/goat-si/goat/actions/runs/91021/job/42", required: true },
         { name: "web / typecheck", status: "success", description: "TypeScript passed", url: "https://github.com/goat-si/goat/actions/runs/91022", required: true },
         { name: "ratchets & i18n", status: "success", description: "All 9 locales synced", url: "https://github.com/goat-si/goat/actions/runs/91023", required: true },
       ],

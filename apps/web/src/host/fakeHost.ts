@@ -2120,6 +2120,12 @@ export class FakeHost implements Transport {
         if (!timeline) return this.fail("not_available", "Forge and Git actions are not available in this demo.");
         return this.ok({ pullRequestTimeline: timeline });
       }
+      case "pull_request_check_log": {
+        if (this.world.forgePullRequests && frame.pullRequest.number === 7704 && frame.checkUrl === "https://github.com/goat-si/goat/actions/runs/91021/job/42") {
+          return this.ok({ pullRequestCheckLog: { log: "GitHub returned no log for this job; it concluded failure.\nTest failed\nA snapshot needs updating.\nsrc/PullsScreen.test.tsx:42 failure: Snapshot does not match", detail: null } });
+        }
+        return this.fail("not_available", "Forge and Git actions are not available in this demo.");
+      }
       case "pull_request_workflow_runs": {
         if (!this.world.forgePullRequests) return this.fail("not_available", "Forge is not available in this demo.");
         return this.ok({ pullRequestWorkflowRuns: frame.runId === undefined ? { runs: [{ id: 1, name: "CI", runNumber: 42, attempt: 1, status: "completed", conclusion: "success", event: "pull_request", startedAt: "2026-12-07T10:00:00Z", updatedAt: "2026-12-07T10:03:00Z", url: `https://${frame.pullRequest.host}/${frame.pullRequest.repository}/actions/runs/1` }], jobs: [], truncated: false } : { runs: [], truncated: false, jobs: [{ id: 2, name: "Build and test", status: "completed", conclusion: "success", startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:03:00Z" }] } });
@@ -2168,7 +2174,6 @@ export class FakeHost implements Transport {
       case "pull_request_request_reviewers":
       case "pull_request_set_labels":
       case "pull_request_reviewer_candidates":
-      case "pull_request_check_log":
       case "pull_request_diff_file_contents":
       case "pull_request_linked_threads":
         return this.fail("not_available", "Forge and Git actions are not available in this demo.");
