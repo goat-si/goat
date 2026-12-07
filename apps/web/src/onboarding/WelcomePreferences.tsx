@@ -50,6 +50,7 @@ export function WelcomePreferences({ onContinue }: { readonly onContinue: () => 
       <p style={subtitleStyle}>{t("welcome.preferences.historyUnavailable")}</p>
     </div>
     <p style={subtitleStyle}>{t("welcome.preferences.usageUnavailable")}</p>
+    <p style={subtitleStyle}>{t("welcome.preferences.fullAccess")}</p>
     <button type="button" data-welcome-continue="" disabled={busy} onClick={onContinue} style={{ ...primaryButtonStyle, width: "100%" }}>{t("welcome.preferences.continue")}</button>
   </section>;
 }

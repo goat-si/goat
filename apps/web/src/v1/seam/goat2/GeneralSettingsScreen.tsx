@@ -453,10 +453,10 @@ function LanguageRow() {
       title={gt("Language")}
       description={<T>System default follows your browser or OS language.</T>}
       resetAction={
-        language !== DEFAULT_CLIENT_SETTINGS.language ? (
+        language !== SYSTEM_LANGUAGE ? (
           <SettingResetButton
             label={gt("language")}
-            onClick={() => void updateClientSettings({ language: DEFAULT_CLIENT_SETTINGS.language })}
+            onClick={() => void updateClientSettings({ language: SYSTEM_LANGUAGE })}
           />
         ) : null
       }
@@ -872,12 +872,13 @@ function SnoozePresetFields(props: {
   readonly onChange: (preset: SnoozePresetSetting) => void;
 }) {
   const webT = useWebT();
+  const locale = useFormattingLocale() ?? "en";
   const { preset, onChange } = props;
   const when = preset.kind === "after" ? "after" : preset.day;
   const [memory, setMemory] = useState({ minutes: 60, time: "09:00" });
 
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       <Select
         value={when}
         items={WHEN_VALUES.map((value) => ({ value, label: webT(WHEN_LABEL_KEYS[value]) }))}
@@ -915,23 +916,37 @@ function SnoozePresetFields(props: {
           <span className="text-xs text-muted-foreground">
             {webT("settings.general.snooze.atConnector")}
           </span>
-          <Input
-            nativeInput
-            size="sm"
-            type="time"
-            className="w-32"
-            aria-label={webT("settings.general.snooze.timeAria")}
-            value={preset.time}
-            onChange={(event) => {
-              if (/^\d{2}:\d{2}$/.test(event.target.value)) {
-                onChange({ ...preset, time: event.target.value });
-              }
-            }}
-          />
+          <SnoozeTimeFields time={preset.time} locale={locale} onChange={(time) => onChange({ ...preset, time })} />
         </>
       )}
     </div>
   );
+}
+
+function SnoozeTimeFields({ time, locale, onChange }: { readonly time: string; readonly locale: string; readonly onChange: (time: string) => void }) {
+  const t = useWebT();
+  const [hour = "00", minute = "00"] = time.split(":");
+  const formatter = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" });
+  const dateAt = (h: number, m: number) => new Date(2020, 0, 1, h, m);
+  const parts = formatter.formatToParts(dateAt(Number(hour), Number(minute)));
+  const usesDayPeriod = parts.some((part) => part.type === "dayPeriod");
+  const period = Number(hour) >= 12 ? 12 : 0;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return <span className="inline-flex items-center text-sm" data-snooze-time="">
+    {parts.map((part, index) => part.type === "hour" ? <select key={index} aria-label={t("settings.general.snooze.hourAria")} value={hour}
+      className="rounded border border-input bg-background text-foreground"
+      onChange={(event) => onChange(`${event.currentTarget.value}:${minute}`)}>
+      {Array.from({ length: usesDayPeriod ? 12 : 24 }, (_, i) => usesDayPeriod ? i + period : i).map((h) => <option key={h} value={pad(h)}>{formatter.formatToParts(dateAt(h, 0)).find((p) => p.type === "hour")?.value}</option>)}
+    </select> : part.type === "minute" ? <select key={index} aria-label={t("settings.general.snooze.minuteAria")} value={minute}
+      className="rounded border border-input bg-background text-foreground"
+      onChange={(event) => onChange(`${hour}:${event.currentTarget.value}`)}>
+      {Array.from({ length: 60 }, (_, m) => <option key={m} value={pad(m)}>{formatter.formatToParts(dateAt(0, m)).find((p) => p.type === "minute")?.value}</option>)}
+    </select> : part.type === "dayPeriod" ? <select key={index} aria-label={t("settings.general.snooze.periodAria")} value={String(period)}
+      className="rounded border border-input bg-background text-foreground"
+      onChange={(event) => onChange(`${pad(Number(hour) % 12 + Number(event.currentTarget.value))}:${minute}`)}>
+      {[0, 12].map((h) => <option key={h} value={h}>{formatter.formatToParts(dateAt(h, 0)).find((p) => p.type === "dayPeriod")?.value}</option>)}
+    </select> : <span key={index}>{part.value}</span>)}
+  </span>;
 }
 
 function SnoozeDurationFields(props: {

@@ -36,7 +36,7 @@ const CLIENT_SETTINGS_KEY = "goat2:v1-client-settings";
 // GOAT 2 defaults over v1's (owner 2026-11-29, structure/71 O-5): thread notifications are on as banners out of the
 // box, sound off (v1 packages/contracts/src/settings.ts:278 defaults notificationMode to "off"). What they cover (needs
 // you by default, results opt-in) is GOAT 2's notifications/prefs.ts.
-const GOAT2_CLIENT_SETTINGS: ClientSettings = { ...DEFAULT_CLIENT_SETTINGS, notificationMode: "notifications" };
+const GOAT2_CLIENT_SETTINGS: ClientSettings = { ...DEFAULT_CLIENT_SETTINGS, language: "system", notificationMode: "notifications" };
 const VALID_NOTIFICATION_MODES = new Set<string>(["off", "notifications", "sound", "notifications-and-sound"]);
 const SERVER_SETTINGS_KEYS = new Set<string>(Struct.keys(ServerSettings.fields));
 

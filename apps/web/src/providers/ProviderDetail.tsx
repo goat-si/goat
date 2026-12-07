@@ -12,7 +12,7 @@ import { Button, Chevron, DotMark, ErrorLine, FAINT, INK, LinkButton, Logo, MUTE
 import { CodeModeSection } from "./CodeModeSection.tsx";
 import { GrokAuthSection } from "./GrokAuthSection.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
-import { getWebLocale, useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
+import { getWebLocale, useWebLocale, useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 import { safeHttpUrl } from "../lib/safeHttpUrl.ts";
 
 const INSTALLING = new Set(["downloading", "extracting", "verifying"]);
@@ -39,6 +39,7 @@ const wireInstance = (e: ServerProviderEntry, patch: Partial<{ enabled: boolean;
 
 export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted, onSelect }: DetailProps) {
   const tr = useWebT();
+  const locale = useWebLocale();
   const call = useProviderCall();
   const entries = useProviderEntries() ?? [];
   const act = useAction();
@@ -88,7 +89,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
           <h1 style={{ margin: 0, ...text(18, INK, 600) }}>{t.name}{t.account ? <span style={{ color: FAINT }}> · {t.account}</span> : null}</h1>
           <div style={{ alignItems: "center", display: "flex", gap: 6 }}>
             <DotMark dot={state.dot} />
-            <span data-provider-state="" style={text(12, MUTED)}>{headerLine(e, now)}</span>
+            <span data-provider-state="" style={text(12, MUTED)}>{headerLine(e, now, locale)}</span>
           </div>
         </div>
         <div style={{ alignItems: "center", display: "flex", flexShrink: 0, gap: 8 }}>
