@@ -1,6 +1,8 @@
 import { useTimelineThreadId } from "~/state/queries";
 // GOAT 2 adaptation (P3-F git colours, scripts/v1-lift.d/files.txt): besides v1's ignored dimming, the tree gets
-// the workspace's changed paths from the seam hook (useDirectoryEntries gitStatus) for Pierre's git colours. Otherwise verbatim.
+// the workspace's changed paths from the seam hook (useDirectoryEntries gitStatus) for Pierre's git colours. GOAT 2
+// adaptation (lane FC): an optional headerTrailing slot renders after the keyboard help, so the Files surface can put
+// its tree toggle at the right end of this header. Otherwise verbatim.
 import { useGT } from "gt-react";
 import { ChevronsDownUpIcon, ChevronsUpDownIcon } from "~/components/solar";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
@@ -16,7 +18,7 @@ import { serializeComposerFileLink } from "@goat/shared/composerTrigger";
 import { resolveWorkspaceFilePath } from "@goat/shared/path";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
 import { Button } from "~/components/ui/button";
 import { InputGroup, InputGroupInput } from "~/components/ui/input-group";
@@ -74,6 +76,8 @@ interface FileBrowserPanelProps {
   hostFolder?: boolean;
   onRefreshSelectedFile?: () => void;
   workspaceMutationId: string | null;
+  /** GOAT 2: a control rendered last in the header, after the keyboard help (the Files surface's tree toggle). */
+  headerTrailing?: ReactNode;
 }
 
 function treePath(entry: ProjectEntry): string {
@@ -207,6 +211,7 @@ export default function FileBrowserPanel({
   onRefreshSelectedFile,
   workspaceMutationId,
   hostFolder = false,
+  headerTrailing,
 }: FileBrowserPanelProps) {
   const gt = useGT();
   const threadId = useTimelineThreadId();
@@ -742,7 +747,6 @@ export default function FileBrowserPanel({
           onClose={closeSearch}
           onFocusTree={focusTree}
         />
-        <FileShortcutsHelp />
         {directoryPaths.length > 0 && !hostFolder ? (
           <Tooltip>
             <TooltipTrigger
@@ -776,6 +780,8 @@ export default function FileBrowserPanel({
             </TooltipPopup>
           </Tooltip>
         ) : null}
+        <FileShortcutsHelp />
+        {headerTrailing}
       </div>
       {error || pathSearch.error ? (
         <button
