@@ -44,20 +44,34 @@ Baseline `6a58c05b5a` (origin/goat2, 2026-12-07).
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_fix_4131_win_pen_login` | fix-4131 lane | red test `49accc8a3f`, fix `63bf9ae458` | open (2026-12-07) |
+| `goat2_fix_4131_win_pen_login` | fix-4131 lane | red test `49accc8a3f`, fix `63bf9ae458`, review fixes `b0cd335c99` | open (2026-12-07) |
 
 ## Verification Proofs
-- Red on base (Linux): `go test ./internal/daemon/ -run TestDeviceLogin` with the base daemon files
-  (Go overlay) -> 3 FAIL, each "the sign-in code expired; run goat2-pen login again".
-- Green (Linux, `63bf9ae458`): `-run TestDeviceLogin -count=3 -race` ok; deadline tests `-count=30` ok;
-  `go test ./internal/login/ ./internal/cli/` ok; `./internal/daemon/` full ok.
-- Windows and load proofs: see the dated notes below.
+- Red on base (Linux): the new `login_flight_test.go` against the base daemon files (Go overlay), `go test
+  ./internal/daemon/ -run TestDeviceLogin` -> 3 FAIL, each "the sign-in code expired; run goat2-pen login again".
+- Red (Windows test PC, go1.26.0 windows/amd64) at `49accc8a3f`: the same 3 tests FAIL with the same message.
+- Review P1 red (Linux): `TestDeviceLoginPollAnsweredAfterTheDeadlineStillSignsIn` at `63bf9ae458` -> FAIL
+  "context deadline exceeded"; passes at `b0cd335c99`.
+- Green (Linux, `b0cd335c99`): `-run TestDeviceLogin -count=1 -race` ok; `go test ./internal/daemon/
+  ./internal/login/ ./internal/cli/ -count=1` ok; 50 runs of the 6 device-login tests with every core busy: 300/300 pass (`-count=50 -timeout 30m`, load 4.0 on 4 cores).
+- Green (Windows test PC): `63bf9ae458` 5 tests x 5 runs pass; `b0cd335c99` 6 tests x 5 runs pass; `login`
+  package ok. On Windows 1 daemon test panics and 9 cli + 9 daemon tests fail (meter save, SSH config, plist,
+  address/mDNS with LAN off); each fails the same way on base `6a58c05b5a`, so they predate this change.
+- Review: two rounds (Codex gpt-6.1-terra, xhigh). R1 REQUEST_CHANGES (P1: a poll cancelled by its deadline after the
+  service redeemed the code), fixed in `b0cd335c99`; R2 APPROVE.
+- NOT RUN: end-to-end Google sign-in in the packaged Windows app (needs a person at the browser and the live install);
+  host and web code are unchanged.
 
 ## Open Gaps
 1. Second machine of an account: `AccountLoginCompleteDevice` registers this node's own mesh and never
-   joins the account's offered mesh (the CLI's `goat2-pen login` does, `pen/internal/cli/login.go` `join`);
-   the first machine's relay can stay empty after sign-in (#4131 comment). Related: #4252. Next step: an
-   issue for the relay and a lane for the desktop join.
-2. First-run "Pen daemon is not running" for 4-5 minutes when `~/.goat2/pen` is missing (#4131 comment).
-   Not reproduced here.
-
+   joins the account's offered mesh (GOAT 1 and the CLI's `goat2-pen login` do, `pen/internal/cli/login.go` `join`);
+   the first machine's relay can stay empty after sign-in (#4131 comment). With this fix the app shows "this Google
+   account is registered with another mesh" instead of "expired". Related: #4252. Next step: an issue for the relay
+   and a lane for the desktop join.
+2. First-run "Pen daemon is not running" for 4-5 minutes when `~/.goat2/pen` is missing (#4131 comment). Not
+   reproduced here.
+3. Review P2s (fix forward): daemon shutdown can wait up to 30 s for a poll whose wait deadline already passed
+   (`pen/internal/login/client.go` `pollOnce`); a bind -> sign-out -> finish ordering can keep a stale success
+   (`pen/internal/daemon/login_flight.go`); a dropped connection after the service redeemed still loses the token
+   (needs an idempotent redeem in the login service); the 16-code cap evicts the oldest kept outcome.
+4. 19 Pen tests fail on Windows on base `6a58c05b5a` (list in the Windows proof thread): a Windows Pen test lane.
