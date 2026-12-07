@@ -29,7 +29,7 @@ ports and web code.
 | Diff | Viewer, viewed files | T3 usePullRequestFilesViewed.ts:14 | Lazy Code tab, review bound to head V1PullRequestDetailSurface.tsx:55,235; viewed-file persistence not verified | candidate | M |
 | Create | Generated title/body, draft, base | T3 apps/server/src/git/GitManager.ts:735,3029,3131 | git_actions.rs:1582,1701,1748 | none | - |
 | Merge | Methods, auto-merge | T3 GitHubPullRequestProvider.ts:102 | pr-writes.ts:117 merge and auto-merge actions | none | - |
-| Merge | Merge queue removal wake | T3 and GOAT 1 apps/server/src/orchestration-v2/pullRequestWatch.ts:272,529 | Activity shape has no queue field (helper validation.ts:83); pr_watch.rs:748 | small | S |
+| Merge | Merge queue removal wake | T3 apps/server/src/orchestration-v2/pullRequestWatch.ts:269-284,453-458 | GitHub removal event carried in detail and persisted by pr_watch | implemented | S |
 | Worktree | Check out a PR locally or into a worktree | T3 PullRequestDetailActions.tsx:93,133 | pr_checkout.rs:136,750,845 | none | - |
 | Worktree | PR worktree on a remote machine | Orca start-points/pr-start-point.ts:1 | Worktree option hidden for machine (V1PullRequestDetailSurface.tsx:396) | small | M |
 | Git | Push, pull, publish | T3 GitManager.ts:3223 | git_actions.rs:763; publish host.rs:1727-1838 | none | - |
