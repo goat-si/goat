@@ -161,6 +161,7 @@
   "pullRequestPanel.workflowRunsAttempt": "Attempt",
   "pullRequestPanel.workflowRunsCancel": "Cancel run",
   "pullRequestPanel.workflowRunsCancelRequested": "Cancellation requested",
+  "pullRequestPanel.workflowRunsCancelUnsupportedEvent": "Cancellation is unavailable for this event.",
   "pullRequestPanel.workflowRunsConfirmCancel": "Confirm cancellation",
   "pullRequestPanel.workflowRunsEmpty": "No workflow runs.",
   "pullRequestPanel.workflowRunsEmptyJobs": "No jobs.",

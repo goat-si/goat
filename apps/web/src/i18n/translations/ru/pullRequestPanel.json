@@ -161,6 +161,7 @@
   "pullRequestPanel.workflowRunsAttempt": "Попытка",
   "pullRequestPanel.workflowRunsCancel": "Отменить запуск",
   "pullRequestPanel.workflowRunsCancelRequested": "Отмена запрошена",
+  "pullRequestPanel.workflowRunsCancelUnsupportedEvent": "Отмена недоступна для этого события.",
   "pullRequestPanel.workflowRunsConfirmCancel": "Подтвердить отмену",
   "pullRequestPanel.workflowRunsEmpty": "Нет запусков.",
   "pullRequestPanel.workflowRunsEmptyJobs": "Нет заданий.",

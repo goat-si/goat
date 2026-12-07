@@ -161,6 +161,7 @@
   "pullRequestPanel.workflowRunsAttempt": "Versuch",
   "pullRequestPanel.workflowRunsCancel": "Lauf abbrechen",
   "pullRequestPanel.workflowRunsCancelRequested": "Abbruch angefordert",
+  "pullRequestPanel.workflowRunsCancelUnsupportedEvent": "Für dieses Ereignis ist ein Abbruch nicht verfügbar.",
   "pullRequestPanel.workflowRunsConfirmCancel": "Abbruch bestätigen",
   "pullRequestPanel.workflowRunsEmpty": "Keine Workflow-Läufe.",
   "pullRequestPanel.workflowRunsEmptyJobs": "Keine Jobs.",

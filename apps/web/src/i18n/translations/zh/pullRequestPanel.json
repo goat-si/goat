@@ -161,6 +161,7 @@
   "pullRequestPanel.workflowRunsAttempt": "尝试",
   "pullRequestPanel.workflowRunsCancel": "取消运行",
   "pullRequestPanel.workflowRunsCancelRequested": "已请求取消",
+  "pullRequestPanel.workflowRunsCancelUnsupportedEvent": "此事件无法取消。",
   "pullRequestPanel.workflowRunsConfirmCancel": "确认取消",
   "pullRequestPanel.workflowRunsEmpty": "没有工作流运行。",
   "pullRequestPanel.workflowRunsEmptyJobs": "没有作业。",

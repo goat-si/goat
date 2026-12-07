@@ -161,6 +161,7 @@
   "pullRequestPanel.workflowRunsAttempt": "시도",
   "pullRequestPanel.workflowRunsCancel": "실행 취소",
   "pullRequestPanel.workflowRunsCancelRequested": "취소 요청됨",
+  "pullRequestPanel.workflowRunsCancelUnsupportedEvent": "이 이벤트는 취소할 수 없습니다.",
   "pullRequestPanel.workflowRunsConfirmCancel": "취소 확인",
   "pullRequestPanel.workflowRunsEmpty": "워크플로 실행이 없습니다.",
   "pullRequestPanel.workflowRunsEmptyJobs": "작업이 없습니다.",

@@ -161,6 +161,7 @@
   "pullRequestPanel.workflowRunsAttempt": "試行",
   "pullRequestPanel.workflowRunsCancel": "実行をキャンセル",
   "pullRequestPanel.workflowRunsCancelRequested": "キャンセルをリクエストしました",
+  "pullRequestPanel.workflowRunsCancelUnsupportedEvent": "このイベントはキャンセルできません。",
   "pullRequestPanel.workflowRunsConfirmCancel": "キャンセルを確認",
   "pullRequestPanel.workflowRunsEmpty": "実行はありません。",
   "pullRequestPanel.workflowRunsEmptyJobs": "ジョブはありません。",
