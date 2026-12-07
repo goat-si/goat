@@ -75,7 +75,8 @@ artifacts(artifact_id PK, title, kind, status, project_id NULL, thread_id NULL,
 artifact_versions(artifact_id, version, version_id UNIQUE, blob_sha256, raw_bytes, stored_bytes,
           pinned, hold_count, change, created_at_ms, PRIMARY KEY(artifact_id, version))
 blobs(blob_sha256 PK, stored_bytes, raw_bytes, ref_count, created_at_ms)
-pending_blob_writes(intent_id PK, blob_sha256, stored_bytes, writes_file, created_at_ms)
+pending_blob_writes(intent_id PK, blob_sha256, stored_bytes, writes_file, state, created_at_ms)
+          -- state: pending | aborted
 request_ledger(host_id, caller_scope, op_kind, client_request_id, payload_sha256, result_json,
           created_at_ms, last_used_at_ms, PRIMARY KEY(host_id, caller_scope, op_kind, client_request_id))
 ```
@@ -84,59 +85,86 @@ request_ledger(host_id, caller_scope, op_kind, client_request_id, payload_sha256
 
 ## 5. Write protocol
 
+Locks, always taken in this order: blob gate (shared for readers, exclusive for GC) -> publish lock
+(in-process mutex; one process owns the store through `store.lock`) -> the writer connection.
+Readers use their own connections. Every step below takes only a suffix of that order.
+
 Every create and update runs these steps. Only steps 5 and 6 put blob bytes on disk; a failure
 before step 5 leaves 0 bytes written.
 
 1. Take a write permit (8 host-wide; the 9th concurrent write gets `busy` at once).
-2. Validate (UTF-8, raw <= 1 MiB, title, ids). Check the request ledger (section 7). For a patch,
-   read the text of `expectedVersion` (not latest -> `version_conflict`) and apply the exact
-   `oldText -> newText` replacement in memory: no match -> `patch_not_found`, more than one
-   match -> `patch_ambiguous`. Hash and compress the new text in memory.
+2. Validate (UTF-8, raw <= 1 MiB, title, ids). Then, in one read snapshot: look up the request
+   ledger (section 7), the artifact's latest version and, for a patch, the row and blob of
+   `expectedVersion`. Ledger hit -> replay or `idempotency_conflict`. Otherwise stale
+   `expectedVersion` -> `version_conflict`. Because the ledger and the version come from the same
+   snapshot, a duplicate retry racing its original sees either the state before the original
+   committed (and gets the same answer the original got) or the ledger row (and replays). For a
+   patch, apply the exact `oldText -> newText` replacement in memory: no match -> `patch_not_found`,
+   more than one -> `patch_ambiguous` (deterministic for a given base, so a racing duplicate cannot
+   succeed where this failed). Hash and compress the new text in memory.
 3. Free-space floor: the data volume must have >= 512 MiB available, else `disk_space_low`
    (fail closed when free space cannot be read).
-4. Transaction A (`BEGIN IMMEDIATE`): recheck the ledger and `expectedVersion`; for create, recheck
-   the 2,000 artifact cap. If `blobs` already holds the hash (dedup), insert an intent with
+4. Transaction A (`BEGIN IMMEDIATE`): recheck the ledger, then `expectedVersion`; for create,
+   recheck the 2,000 artifact cap. If `blobs` already holds the hash (dedup), insert an intent with
    `stored_bytes = 0, writes_file = 0`; otherwise check the logical quota
    (committed + reserved + this blob <= 2 GiB, else `quota_exceeded`) and insert an intent with the
-   compressed size. Commit. The intent is the quota reservation and also pins the hash against GC.
-5. If `writes_file`: write `blobs/tmp/<intentId>.tmp` (create-new, `0o600`), `fsync`, rename to
-   `blobs/sha256/<ab>/<cd>/<sha>.zst`, `fsync` the directory (Unix). A final file that already
-   exists belongs to another live writer or a committed blob with the same content: keep it and
-   drop the tmp file.
-6. Transaction B (`BEGIN IMMEDIATE`): recheck the ledger, `expectedVersion` and (create) the artifact
+   compressed size. Commit. The intent is the quota reservation and also pins the hash against GC
+   and against another writer's abort.
+5. If `writes_file`: write `blobs/tmp/<intentId>.tmp` (create-new, `0o600`) and `fsync` it. Under the
+   publish lock: create missing `<ab>/` and `<ab>/<cd>/` directories; if the final file
+   `blobs/sha256/<ab>/<cd>/<sha>.zst` exists, delete the tmp file; otherwise rename tmp to final. The
+   existence check and the rename are one step under the lock, so publication never replaces a
+   file (and Windows never meets a rename over a file a reader holds open). Release the lock.
+6. Durable handoff: every writer that is about to reference the hash (including a dedup writer whose
+   file came from someone else) `fsync`s `<ab>/<cd>/`, `<ab>/` and `blobs/sha256/` itself before step 7.
+   File contents were `fsync`ed before any rename, so after this the file and every directory
+   entry on its path are durable no matter where another writer stopped. Windows has no directory
+   `fsync` in std: files are flushed (`FlushFileBuffers`) and the rename relies on NTFS metadata
+   journaling, so power-loss durability of the directory entry is best-effort there.
+7. Transaction B (`BEGIN IMMEDIATE`): recheck the ledger, `expectedVersion` and (create) the artifact
    cap. Insert or bump the `blobs` row (`ref_count + 1`), insert the version row, update the
-   artifact, apply retention (section 6), write the ledger row, delete the intent. Commit.
-   Of two writers with the same `expectedVersion`, exactly one passes this recheck.
-7. After commit, GC blobs whose `ref_count` reached 0 (below).
+   artifact, apply retention (section 6), write the ledger row, delete the intent. Commit
+   (`synchronous = FULL`). Of two writers with the same `expectedVersion` and different payloads,
+   exactly one passes this recheck; with the same request key the second replays.
+8. After commit, GC blobs whose `ref_count` reached 0 (below).
 
-Abort path (a recheck in step 6 fails, or any error after step 4): in one `BEGIN IMMEDIATE`
-transaction delete the intent and, if no `blobs` row and no other intent names the hash, unlink
-the final file and the tmp file; then commit. The unlink runs inside the transaction, so a crash
-leaves the intent (released at startup) and never a committed row without its file.
+Abort path (a recheck in step 7 fails, or any error after step 4):
 
-GC of a blob with `ref_count = 0`: under the exclusive blob gate (below) and in one
-`BEGIN IMMEDIATE` transaction, skip it if any intent names the hash, else unlink the file
-(already missing is fine) and delete the row. If the unlink fails (a Windows sharing violation) the
-row stays, its bytes stay counted, and the next write or startup retries.
+1. Unlink the writer's own `blobs/tmp/<intentId>.tmp` if it exists, always, whatever other
+   intents exist (the tmp file belongs to this intent alone).
+2. Under the publish lock, in one `BEGIN IMMEDIATE` transaction: if no `blobs` row and no other
+   intent names the hash, unlink the final file. If every unlink succeeded (missing counts as
+   success), delete the intent; if one failed (a Windows sharing violation), mark the intent
+   `aborted` instead, which keeps its bytes counted. Commit. The unlink runs inside the
+   transaction, so a crash leaves the intent (released at startup) and never a committed row
+   without its file.
+
+GC of a blob with `ref_count = 0`: blob gate exclusive, publish lock, then one `BEGIN IMMEDIATE`
+transaction: skip the hash if any intent names it, else unlink the file (missing is fine) and delete
+the row. If the unlink fails the row stays, its bytes stay counted, and the next write, `maintain()`
+or open retries. The same sweep retries `aborted` intents.
 
 Readers take a read permit (16 host-wide), then hold the shared blob gate while they look up the
-version row and read the compressed bytes; GC unlinks only while holding the gate exclusively. A
-reader therefore either sees no row (not found) or reads the file before GC can remove it.
-Decoding happens after the gate is released.
+version row, open the file, read the compressed bytes into memory and close the handle; only then
+do they release the gate and decode. GC unlinks only while holding the gate exclusively, so a reader
+either sees no row (not found) or has read and closed the file before GC can remove it.
 
 ### Startup recovery
 
 At open, with `store.lock` held (no other writer can exist):
 
 1. Delete every file in `blobs/tmp/`.
-2. For every `pending_blob_writes` row: if no `blobs` row and no other intent names its hash,
-   unlink the final file; delete the intent (one transaction per intent, unlink inside it). Its
-   reserved quota is released with it.
-3. Delete files under `blobs/sha256/` whose name is a well-formed hash with no `blobs` row
+2. Recompute `ref_count` from `artifact_versions` and repair mismatches (before any GC, so a wrong
+   zero can never delete a referenced blob).
+3. For every `pending_blob_writes` row (pending or aborted): if no `blobs` row and no other intent
+   names its hash, unlink the final file; delete the intent (one transaction per intent, unlink
+   inside it). Its reserved quota is released with it.
+4. Delete files under `blobs/sha256/` whose name is a well-formed hash with no `blobs` row
    (orphans, e.g. a crash after rename before commit). A committed or deduplicated blob always has
-   a row and is never unlinked. Files with other names are left alone and counted.
-4. GC every `ref_count = 0` row.
-5. Recompute `ref_count` from `artifact_versions` and repair mismatches.
+   a row and is never unlinked.
+5. GC every `ref_count = 0` row.
+6. Files under `blobs/` that the store never writes (other names) are left alone, reported in
+   `RecoveryReport.unknown_files` with their bytes, and are not part of the logical quota.
 
 Each step is idempotent, so a crash during recovery is finished by the next open. The open returns
 a `RecoveryReport` with the counts.
@@ -156,7 +184,10 @@ a `RecoveryReport` with the counts.
 
 Totals are derived from durable rows inside the same transaction that changes them, so there is no
 separate counter that can drift, and they are exact after a restart. Reservations of a crashed
-writer stay counted until recovery releases them.
+writer and aborted intents whose unlink failed stay counted until recovery or GC releases them.
+Reservations are conservative: two uncommitted writers of the same new hash each reserve its full
+size until they commit or abort, so at the exact boundary a deduplicated concurrent write can get
+`quota_exceeded`; a retry after the first commit dedups and reserves 0.
 
 WAL: `PRAGMA journal_size_limit = 64 MiB` is a target the WAL is truncated to after a checkpoint
 resets it. It is not a live-WAL cap: a long reader can block a checkpoint, and the WAL can grow past
@@ -223,7 +254,10 @@ when `1`), read once when the host is made. P1-A advertises no capability string
 | duplicate `clientRequestId` | replay returns the original; different payload -> `idempotency_conflict`; 24 h and LRU eviction |
 | concurrent same-`expectedVersion` writers | N threads, exactly one commits, the others get `version_conflict`, no leftover bytes |
 | two writers sharing a hash | both commit (different artifacts), one blob counted once; one aborting keeps the other's blob |
-| crash points | in-process fail points (before tmp, before rename, after rename before commit, after commit before GC, dedup conflict rollback) and child-process crashes (`std::process::exit` at the fail point) after rename and during recovery; reopen -> exact totals equal the sum of blob files on disk |
+| duplicate retry racing its original | the original commits between the retry's first ledger look and its version check -> the retry replays |
+| publication | two writers of one new hash: no replace, both fsync the directory chain, one file, counted once; a dedup writer of a file another writer published |
+| abort | repeated aborts beside a live same-hash writer leave no tmp files; an injected unlink failure keeps an `aborted` intent counted until the next sweep removes it |
+| crash points | in-process fail points (before tmp, before rename, after rename before commit, after commit before GC, dedup conflict rollback, recovery before and after an unlink) and child-process crashes (`std::process::exit` at the fail point) after rename and during recovery; reopen -> exact totals equal the sum of blob files on disk. These prove process-crash recovery; power-loss durability rests on the fsync order in section 5 and is not tested |
 | decompression bomb | a crafted blob expanding past 25 MiB -> `decode_limit_exceeded` |
 | caps fail closed and survive restart | 1 MiB, 2,000 artifacts and 2 GiB (lowered limits in tests), 25 pins, free-space floor; reopen and retry |
 | WAL | a blocked checkpoint (open reader) keeps writes working and reports blocked; after release the WAL truncates |
