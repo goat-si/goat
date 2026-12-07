@@ -25,6 +25,7 @@ pub mod checkout_info;
 pub mod cli_credentials;
 pub mod credentials;
 pub mod git_actions;
+pub mod gitea_credentials;
 pub mod helper;
 pub mod host;
 pub mod protocol;
