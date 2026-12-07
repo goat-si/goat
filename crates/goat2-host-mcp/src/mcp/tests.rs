@@ -1329,6 +1329,7 @@ impl McpHost for Fake {
             "artifact.read" => "artifact.read",
             "artifact.list" => "artifact.list",
             "artifact.delete" => "artifact.delete",
+            "artifact.promote" => "artifact.promote",
             _ => return None,
         };
         self.routes.lock().unwrap().push(leaked);
@@ -2358,6 +2359,9 @@ fn registry_examples_decode() {
                 "artifact.delete" => {
                     serde_json::from_value::<artifacts::ArtifactDeleteArgs>(a).map(|_| ())
                 }
+                "artifact.promote" => {
+                    serde_json::from_value::<artifacts::ArtifactPromoteArgs>(a).map(|_| ())
+                }
                 // These meta tools use JSON values directly instead of dedicated serde types.
                 "surface.describe" | "surface.call" => {
                     let validator = jsonschema::validator_for(&e["inputSchema"]).unwrap();
@@ -2987,6 +2991,7 @@ fn registry_schema_fields_match_structs() {
             "artifact.read" => fields::<artifacts::ArtifactReadArgs>(e),
             "artifact.list" => fields::<artifacts::ArtifactListArgs>(e),
             "artifact.delete" => fields::<artifacts::ArtifactDeleteArgs>(e),
+            "artifact.promote" => fields::<artifacts::ArtifactPromoteArgs>(e),
             // Generated from the contract struct itself; examples omit optional fields.
             "screen.run" => assert_eq!(
                 e["inputSchema"],
@@ -3258,7 +3263,8 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "artifact.update"
                 | "artifact.read"
                 | "artifact.list"
-                | "artifact.delete" => {
+                | "artifact.delete"
+                | "artifact.promote" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(result["value"], json!({}), "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);

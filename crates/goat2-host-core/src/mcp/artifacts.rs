@@ -1,17 +1,23 @@
 //! Host half of the durable-artifact MCP paths (GOAT Artifacts P1-B, `docs/design/artifacts-p1b.md`):
-//! `artifact.{create,update,read,list,delete}` over the P1-A store. Off unless the store is
+//! `artifact.{create,update,read,list,delete,promote}` over the P1-A store. Off unless the store is
 //! open (`GOAT2_ARTIFACTS_STORE`). `artifact.read` returns a page framed as untrusted data with its
-//! provenance.
+//! provenance; `artifact.promote` admits its file through lane AT's attachment boundary
+//! (`agent_files::admit`) unchanged.
 // Refusals are the MCP answer type (SurfaceResult), returned unboxed as across the MCP handlers.
 #![allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' refusal type
 
-use goat2_contracts::{ArtifactErrorCode, ArtifactId, ArtifactOrigin, ThreadId};
+use std::io::Read as _;
+
+use goat2_contracts::{
+    ARTIFACT_MAX_TEXT_BYTES, ArtifactErrorCode, ArtifactId, ArtifactKind, ArtifactOrigin, ThreadId,
+};
 use goat2_host_store::artifacts::{
     ArtifactContent, ArtifactEdit, ArtifactStore, ArtifactStoreError, CreateArtifact,
     DeleteArtifact, ListArtifacts, RequestKey, UpdateArtifact, WriteOutcome,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 
 use crate::api::{Caller, ErrorCode, SurfaceResult};
 use crate::core::Host;
@@ -141,6 +147,7 @@ pub(crate) async fn handle_host(
         "artifact.read" => read(&store, args).await,
         "artifact.list" => list(&store, args).await,
         "artifact.delete" => delete(&store, caller, args).await,
+        "artifact.promote" => promote(host, &store, caller, args).await,
         _ => return None,
     };
     Some(answer.unwrap_or_else(|refused| refused))
@@ -416,6 +423,117 @@ pub fn framed(content: &ArtifactContent, page: &Page, nonce: &str) -> Value {
     })
 }
 
+/// The kind a promoted file gets when the caller names none.
+pub fn kind_for_file(name: &str) -> ArtifactKind {
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "html" | "htm" => ArtifactKind::Html,
+        "md" | "markdown" => ArtifactKind::Markdown,
+        "svg" => ArtifactKind::Svg,
+        "mmd" | "mermaid" => ArtifactKind::Mermaid,
+        _ => ArtifactKind::Code,
+    }
+}
+
+async fn promote(
+    host: &Host,
+    store: &ArtifactStore,
+    caller: &Caller,
+    args: Value,
+) -> Result<SurfaceResult, SurfaceResult> {
+    use crate::mcp::agent_attachments::{admit_refusal, hold_roots, thread_root_candidates};
+    let a: ArtifactPromoteArgs = decode(args)?;
+    // The key and the call's own arguments are checked before the file is touched: a retry after
+    // a lost answer replays it even when the file changed or is gone since, and the same key with
+    // another path is a conflict (review r2).
+    let key = request_key(store, caller, a.client_request_id.clone());
+    let args_sha256 = promote_args_sha256(&a);
+    {
+        let (store, key, args_sha256) = (store.clone(), key.clone(), args_sha256.clone());
+        if let Some(outcome) = blocking(move || {
+            store
+                .promote_replay(&key, &args_sha256)
+                .map_err(store_refusal)
+        })
+        .await?
+        {
+            return Ok(written(outcome));
+        }
+    }
+    let candidates = thread_root_candidates(host, &caller.thread_id).await;
+    let owned = host.clone();
+    let raw = a.path.clone();
+    // Lane AT's boundary, unchanged: the roots are held once, the file is admitted under the 1 MiB
+    // text cap and every byte comes from the admitted handle, so what is stored is what was checked.
+    let (name, text) = blocking(move || {
+        let roots = hold_roots(&owned, &candidates);
+        let mut admitted =
+            crate::assets::agent_files::admit(&raw, &roots, Some(ARTIFACT_MAX_TEXT_BYTES))
+                .map_err(|e| admit_refusal(&raw, e))?;
+        let mut bytes = Vec::with_capacity(admitted.size_bytes as usize);
+        (&mut admitted.file)
+            .take(ARTIFACT_MAX_TEXT_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| unreadable())?;
+        if bytes.len() as u64 != admitted.size_bytes
+            || hex(&Sha256::digest(&bytes)) != admitted.sha256
+        {
+            return Err(unreadable());
+        }
+        let text = String::from_utf8(bytes)
+            .map_err(|_| invalid("the file is not UTF-8 text; only text files become artifacts"))?;
+        Ok((admitted.name, text))
+    })
+    .await?;
+    let title = a
+        .title
+        .unwrap_or_else(|| name.chars().filter(|c| !c.is_control()).take(200).collect());
+    let req = CreateArtifact {
+        request: Some(key),
+        title,
+        kind: a.kind.unwrap_or_else(|| kind_for_file(&name)),
+        project_id: a.project_id,
+        thread_id: Some(caller.thread_id.clone()),
+        origin: ArtifactOrigin::Imported,
+        text,
+    };
+    let store = store.clone();
+    blocking(move || {
+        store
+            .create_promoted(req, &args_sha256)
+            .map_err(store_refusal)
+    })
+    .await
+    .map(written)
+}
+
+/// SHA-256 over the promote call's own arguments (the ledger payload of `opKind` `promote`).
+fn promote_args_sha256(a: &ArtifactPromoteArgs) -> String {
+    let canonical = json!([
+        a.path,
+        a.title,
+        a.kind.as_ref().map(ArtifactKind::as_str),
+        a.project_id,
+    ]);
+    hex(&Sha256::digest(canonical.to_string().as_bytes()))
+}
+
+fn unreadable() -> SurfaceResult {
+    refusal(
+        ErrorCode::FailedPrecondition,
+        "attachment_unreadable",
+        "the file could not be read (or changed while it was read)",
+        false,
+    )
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -495,5 +613,15 @@ mod tests {
         assert!(page_lines("😀x", Some(1), Some(1), None, 8).is_err());
         assert!(page_lines("ab", Some(1), Some(2), None, 8).is_err());
         assert!(page_lines("", Some(1), Some(1), None, 8).is_err());
+    }
+
+    #[test]
+    fn kinds_follow_the_extension() {
+        assert_eq!(kind_for_file("a.HTML"), ArtifactKind::Html);
+        assert_eq!(kind_for_file("notes.md"), ArtifactKind::Markdown);
+        assert_eq!(kind_for_file("d.mmd"), ArtifactKind::Mermaid);
+        assert_eq!(kind_for_file("x.svg"), ArtifactKind::Svg);
+        assert_eq!(kind_for_file("main.rs"), ArtifactKind::Code);
+        assert_eq!(kind_for_file("Makefile"), ArtifactKind::Code);
     }
 }
