@@ -4771,6 +4771,24 @@ pub mod test_support {
         forge: Option<crate::forge::host::ForgeHostConfig>,
         scratch: Option<&Path>,
     ) -> (Host, FakeEngine, tempfile::TempDir) {
+        make_host_configured(cua_desk, app_engine, forge, scratch, |_| {}).await
+    }
+
+    /// [make_host] with the artifact store switched on (GOAT Artifacts P1-B tests).
+    pub async fn make_host_with_artifacts() -> (Host, FakeEngine, tempfile::TempDir) {
+        make_host_configured(None, None, None, None, |opts| {
+            opts.artifacts_store_enabled = Some(true);
+        })
+        .await
+    }
+
+    async fn make_host_configured(
+        cua_desk: Option<Arc<HostDesk>>,
+        app_engine: Option<Arc<dyn crate::screen::app_port::AppEngine>>,
+        forge: Option<crate::forge::host::ForgeHostConfig>,
+        scratch: Option<&Path>,
+        configure: impl FnOnce(&mut HostOptions),
+    ) -> (Host, FakeEngine, tempfile::TempDir) {
         let dir = match scratch {
             Some(path) => tempfile::Builder::new()
                 .prefix("host-")
@@ -4779,7 +4797,7 @@ pub mod test_support {
             None => tempfile::tempdir().unwrap(),
         };
         let path = dir.path().to_path_buf();
-        let opts = HostOptions {
+        let mut opts = HostOptions {
             memory_sample: Duration::from_secs(3600),
             grant_wait: Duration::ZERO,
             // Plan's read-only enforcement is tested here behind the host switch (off by default, owner 2026-12-05).
@@ -4794,6 +4812,7 @@ pub mod test_support {
                 path.display().to_string(),
             )
         };
+        configure(&mut opts);
         let (store, _) = LaneAStore::open(&path).unwrap();
         let stall = StallRecorder::open(&path).unwrap();
         let codex = FakeEngine::new(FakeScript {

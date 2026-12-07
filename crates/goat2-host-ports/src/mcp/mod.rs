@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use crate::api::{self, ErrorCode, SurfaceResult};
 
+pub mod artifacts;
 pub mod cell_recover;
 pub mod code_mode;
 pub mod code_run;

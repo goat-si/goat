@@ -236,6 +236,8 @@ pub const GOAT_RUN_TOOL: &str = "mcp__goat__goat_run";
 pub const GOAT_READ_ONLY_TARGETS: &[&str] = &[
     "acp_session.list",
     "appearance.theme_read",
+    "artifact.list",
+    "artifact.read",
     "attachment.pending_list",
     "bot.list",
     "bot.list_waits",
@@ -279,6 +281,8 @@ pub const GOAT_READ_ONLY_TARGETS: &[&str] = &[
     "goal.list",
     "goat_acp_session_list",
     "goat_appearance_theme_read",
+    "goat_artifact_list",
+    "goat_artifact_read",
     "goat_attachment_pending_list",
     "goat_bot_list",
     "goat_bot_list_waits",

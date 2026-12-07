@@ -29,11 +29,14 @@ read-only parity across engines and an additive `artifacts/1` socket capability;
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_artifacts_p1b_mcp` | ART-B | slice 1 store | open (2026-12-07) |
+| `goat2_artifacts_p1b_mcp` | ART-B | slice 1 store (#4225) | open (2026-12-07) |
+| `goat2_artifacts_p1b_tools` | ART-B | slice 2 tools, framing, promote, parity (stacked on slice 1) | open (2026-12-07) |
 
 ## Verification Proofs
 - slice 1: `cargo test -p goat2-host-store --lib artifacts` -> 46 passed (5 new) on the slice-1 tree.
 - slice 1: `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated` -> 6 passed.
+
+- slice 2: `cargo test -p goat2-host --test artifacts_mcp` -> 4 passed (switch off, round trip, promote boundary, hostile framing + Plan + Claude read-only); `cargo test -p goat2-host-mcp --lib -- registry_contract describe artifacts plan_mode` -> 37 passed; host-core `mcp::artifacts` unit -> 2 passed; clippy -D warnings on all touched crates clean.
 
 NOT RUN: macOS and Windows runs (post-merge), 50-run load proof (no new concurrency or crash path in
 slice 1: delete uses the existing writer transaction and GC).
