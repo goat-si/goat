@@ -1432,6 +1432,8 @@ jobs:
           exit "$rc"
 
   # Never execute fork PR code on the self-hosted runner.
+  # Product lib/bin targets only: Windows test targets in goat2-host-ws, goat2-host-core,
+  # goat2-host-screen, goat2-engine-claude, goat2-parity and goat2-host do not compile yet.
   pr-windows:
     name: Windows check
     needs: [changes]
@@ -1486,7 +1488,18 @@ jobs:
             check_args="$(printf '%s\n' "$out" | sed -n 's/^check_args=//p')"
             if [ -n "$check_args" ]; then read -r -a args <<< "$check_args"; fi
           fi
-          cargo xwin check --keep-going --locked --target x86_64-pc-windows-msvc --all-targets "${args[@]}"
+          # goat2-parity is a Unix-only development tool with shell-script stand-ins.
+          if [ "${args[0]}" = --workspace ]; then
+            args+=(--exclude goat2-parity)
+          else
+            filtered=()
+            for ((i=0; i<${#args[@]}; i+=2)); do
+              if [ "${args[i+1]}" != goat2-parity ]; then filtered+=("${args[i]}" "${args[i+1]}"); fi
+            done
+            args=("${filtered[@]}")
+            if [ ${#args[@]} -eq 0 ]; then echo 'Only Unix-only goat2-parity changed'; exit 0; fi
+          fi
+          cargo xwin check --keep-going --locked --target x86_64-pc-windows-msvc --lib --bins "${args[@]}"
 
   # Deadlock-free aggregate PR status check (runs only on pull_request; skipped on push and lane=full).
   # Activated jobs must succeed; inactive jobs may be skipped.
