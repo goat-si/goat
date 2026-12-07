@@ -98,6 +98,9 @@ impl<'a> PeerSecretFilter<'a> {
         for skill in &mut settings.disabled_built_in_skills {
             *skill = self.redact_str(skill);
         }
+        for instance_id in &mut settings.provider_order {
+            *instance_id = self.redact_str(instance_id);
+        }
         let sel = &mut settings.text_generation_model_selection;
         let redacted_id = self.redact_str(sel.instance_id.as_str());
         if redacted_id != sel.instance_id.as_str() {

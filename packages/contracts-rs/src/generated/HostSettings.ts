@@ -207,4 +207,13 @@ cliProxyEnabled?: boolean,
 /**
  * Optional loopback or Tailscale endpoint URL for the secondary CLI proxy. Default None.
  */
-cliProxyEndpoint?: string, };
+cliProxyEndpoint?: string,
+/**
+ * Provider instance ids in the order the person put them in Settings > Providers
+ * (goat-si/goat#4257); the model picker's provider rail follows the same order. An instance
+ * not listed (a new one) comes after the listed ones in the built-in order; a listed id the
+ * host no longer reports is skipped. Default empty (the built-in order). A person's setting:
+ * only the local UI's `update_settings` changes it. `update_settings` takes at most
+ * [MAX_PROVIDER_ORDER] distinct instance ids ([provider_order::clean]).
+ */
+providerOrder?: Array<string>, };

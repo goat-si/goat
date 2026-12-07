@@ -1760,6 +1760,18 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "Vec<String>")]
         disabled_built_in_skills: Option<Vec<String>>,
+        /// Sets [crate::HostSettings::provider_order] (goat-si/goat#4257): at most
+        /// [crate::MAX_PROVIDER_ORDER] provider instance ids, each listed once; `[]` returns to the
+        /// built-in order. Absent leaves it; null is invalid. A person's setting: this frame is the
+        /// only way to change it.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::settings::provider_order::deserialize_present"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "Vec<String>", length(max = 128))]
+        provider_order: Option<Vec<String>>,
         /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
         #[serde(
             default,

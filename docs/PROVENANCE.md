@@ -4672,6 +4672,18 @@ T3 Code (github.com/pingdotgg/t3code, MIT, Copyright (c) 2026 T3 Tools Inc.) @ `
 | `crates/goat2-contracts/src/forge_github_app.rs`, `apps/web/src/settings/GithubAppSignInCard.tsx` | `GitHubAppSignIn.ts:92-110` (service shape) @ `1516df5c74d` | Adapted: one Settings frame with status/start/cancel/signOut and a status answer in place of T3's start/wait/cancel service; the card is new GOAT 2 UI. |
 | `apps/forge-helper/src/drivers/azure-devops-writes.ts` | T3 `packages/source-control-azure-devops/src/server/AzureDevOpsPullRequestCli.ts:780-929` (`az repos pr update` actions and fields) @ `1516df5c74da` | Ported (lane L3 slice 2): each action as one repository-scoped REST write on the snapshot-bound transport, never retried or redirected; completion carries the exact source commit; comment and approve/request-changes votes added (T3 had none). |
 
+## Provider order (goat-si/goat#4257, 2026-12-07)
+
+GOAT 1 has no provider order; Settings > Providers and the model picker's rail used a fixed kind order. The drag and
+keyboard reorder grip is ported from Orca (github.com/stablyai/orca, MIT, Copyright (c) 2026 Lovecast Inc.,
+`LICENSES/Orca-MIT.txt`) at `1c4d4a03bc812e63a23fd1e6adb8a349029546ec` (PR #34026, after the forge pin above) on GOAT 1's
+dnd-kit list setup.
+
+| GOAT 2 path | Source path:lines @ SHA | Treatment |
+|---|---|---|
+| `apps/web/src/providers/ProviderOrderList.tsx` | Orca `src/renderer/src/components/native-chat/NativeChatQueuedMessageRows.tsx:42-230` @ `1c4d4a03bc81`; GOAT 1 `apps/web/src/components/RightPanelTab.tsx:309-328`, `apps/web/src/components/LegacySidebar.tsx:3139-3140` @ `916b5ccc1b2` | Adapted: Orca's sortable row with a grip that is the drag activator and moves the row with ArrowUp/ArrowDown (`aria-keyshortcuts`, a described hint), on GOAT 1's PointerSensor (6px activation), closestCenter, vertical list strategy and `restrictToVerticalAxis` + `restrictToFirstScrollableAncestor`. GOAT 2 delta: dnd-kit's English announcements are silenced and the list announces every move (pointer or key) in a polite live region in the person's language; keyboard moves keep focus on the moved grip; the grip shows on hover, focus and drag (always on touch). Orca header kept. |
+| `apps/web/src/providers/view.ts` (`addedProviders` order, `moveProvider`) | GOAT 1 `apps/web/src/modelOrdering.ts:63-81` @ `916b5ccc1b2` | Same ranking rule as v1's `instanceOrder` (listed ids first by position, the rest after in their own order), applied to the provider list; `moveProvider` written new. |
+| `crates/goat2-contracts/src/settings.rs` (`HostSettings::provider_order`, `provider_order::clean`) | GOAT 1 `packages/contracts/src/providerInstance.ts:7-15` @ `916b5ccc1b2` | Written new; each id must be a v1 provider instance slug (a letter, then letters, digits, `_`, `-`; at most 64), at most 128 ids, each once. |
 ## Issue #4245 bot UI and background text (`goat2_fix_4245_bot_ui`, 2026-12-07)
 
 | GOAT 2 path | v1 source | Treatment |
