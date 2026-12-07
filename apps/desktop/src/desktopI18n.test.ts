@@ -104,10 +104,13 @@ test("only an accepted catalog update notifies native consumers", async () => {
 
 test("all nine catalogs produce payloads accepted by the native validator", async () => {
   const { DESKTOP_TEXT_EN, setDesktopUiStrings } = await import("./i18n/desktopText.ts");
+  // The renderer fills the machine word ("Mac", "PC", "computer", with each language's grammar) through t() before it
+  // sends (apps/web/src/i18n/machine.ts), so the payload carries only the other placeholders.
+  const machineWord = /\{(machineNoun|machineObj|machineSubj|machinePrep|machineMid|machineEnd|thisMachine|ThisMachine)\}/g;
   try {
     for (const locale of ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"]) {
       const catalog = JSON.parse(readFileSync(new URL(`../../web/src/i18n/translations/${locale}.json`, import.meta.url), "utf8")) as Record<string, string>;
-      const strings = Object.fromEntries(Object.keys(DESKTOP_TEXT_EN).map((id) => [id, catalog[`desktop.${id}`]]));
+      const strings = Object.fromEntries(Object.keys(DESKTOP_TEXT_EN).map((id) => [id, catalog[`desktop.${id}`]?.replace(machineWord, "PC")]));
       assert.equal(setDesktopUiStrings({ locale, strings }), true, locale);
     }
   } finally { setDesktopUiStrings({ locale: "en", strings: {} }); }

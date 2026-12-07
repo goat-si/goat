@@ -13,6 +13,7 @@ import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 import type { HostClient } from "../../../../host/client.ts";
 import { appAtomRegistry } from "../../../rpc/atomRegistry";
+import { thisMachineEn } from "../../../../i18n/machine.ts";
 
 export type ToolOutputImageSource =
   | { readonly kind: "attachment"; readonly threadId: string; readonly attachmentId: string }
@@ -168,7 +169,7 @@ export function turnItemDetailErrorText(reason: string | undefined): string {
     case "not_connected":
     case "disconnected":
     case "no_answer":
-      return "Not connected to this Mac's GOAT.";
+      return `Not connected to ${thisMachineEn()}'s GOAT.`;
     default:
       return "Couldn't load this item.";
   }
@@ -209,7 +210,7 @@ export const turnItemDetailFamily = Atom.family((key: string) => {
   return Atom.make((get): DetailResult => {
     // Read imperatively, as seam state/terminal.ts does: the installed client lives in appAtomRegistry.
     const client = appAtomRegistry.get(hostAtom);
-    if (client === null) return AsyncResult.failure(Cause.fail(new TurnItemDetailError("Not connected to this Mac's GOAT.")));
+    if (client === null) return AsyncResult.failure(Cause.fail(new TurnItemDetailError(`Not connected to ${thisMachineEn()}'s GOAT.`)));
     let cancelled = false;
     get.addFinalizer(() => { cancelled = true; });
     fetchTurnItemDetail(client, threadId, itemId).then(
