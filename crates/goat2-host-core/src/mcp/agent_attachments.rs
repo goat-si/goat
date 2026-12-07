@@ -395,6 +395,8 @@ async fn upload_one(
 pub(crate) enum Delivery {
     Input,
     InputWithCeiling(goat2_contracts::RuntimeMode),
+    /// A report waking its origin (`Msg::Wake`, lane AT PR 3).
+    Wake,
 }
 
 /// Why an input with attachments was not delivered.
@@ -427,6 +429,7 @@ pub(crate) async fn deliver(
                 Delivery::InputWithCeiling(ceiling) => {
                     ask(host, thread, |tx| Msg::InputWithCeiling(input, ceiling, tx)).await
                 }
+                Delivery::Wake => ask(host, thread, |tx| Msg::Wake(input, tx)).await,
             }
         }
     };
@@ -448,16 +451,4 @@ pub(crate) async fn deliver(
                 .into(),
             ),
         })
-}
-
-/// A remote target that cannot take this machine's attachments (no peer capability yet).
-pub(crate) fn remote_refusal(peer_host: &str) -> SurfaceResult {
-    refusal(
-        ErrorCode::FailedPrecondition,
-        "remote_outdated",
-        format!(
-            "{peer_host} cannot take attachments from this machine yet; nothing was sent. Send without attachments, or update GOAT 2 on both machines"
-        ),
-        false,
-    )
 }

@@ -1,0 +1,5 @@
+{
+  "prLink.linkFailedTitle": "No se pudo vincular la solicitud de incorporación",
+  "prLink.notConnected": "No conectado al host de GOAT.",
+  "prLink.unlinkFailedTitle": "No se pudo desvincular la solicitud de incorporación"
+}

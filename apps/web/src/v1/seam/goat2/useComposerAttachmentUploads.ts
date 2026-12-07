@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { ThreadId } from "@goat/contracts";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { videoMimeType } from "@goat/shared/video";
@@ -9,13 +9,13 @@ import { useClient, useHostSelector } from "../../../host/HostProvider.tsx";
 import { newId } from "../../../host/client.ts";
 import { readAttachmentUpload, releaseAttachmentUpload, retryAttachmentUpload, startAttachmentUpload, useAttachmentUploadStore } from "../../lib/attachmentUploadQueue";
 import { isHeicImageFile, prepareImageForAttachment } from "../../lib/imageCompression";
-import type { ComposerFileAttachment, ComposerImageAttachment } from "../../composerDraftStore";
+import type { ComposerImageAttachment } from "../../composerDraftStore";
 import { attachmentUploadAvailable, subscribeAttachmentUploadAvailability } from "../state/attachments";
+import { composerAttachmentDraftKey, readComposerAttachmentDraft, subscribeComposerAttachmentDrafts, writeComposerAttachmentDraft, type ComposerAttachmentDraftEntry } from "./composerAttachmentDrafts";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { installTimelineHost } from "./timeline/hostItems";
 
-/** `preparing`: an image being fitted to 2000 px and compressed under the image limit before its upload starts. */
-type FileEntry = { attachment: ComposerImageAttachment | ComposerFileAttachment; previewUrl?: string; error?: string; snapShotContext?: DesktopSnapShotContext; preparing?: boolean };
+type FileEntry = ComposerAttachmentDraftEntry;
 export type ComposerUploadItem = { id: string; type: "image" | "file"; name: string; mimeType: string; sizeBytes: number; previewUrl?: string; status: "uploading" | "ready" | "failed"; progress?: number; reason?: string; retryable?: boolean; snapShotContext?: DesktopSnapShotContext };
 export type ComposerUploads = { available: boolean; add: (files: File[]) => void; addSnapShot?: (result: SnapShotCaptureSuccess) => void; remove: (id: string) => void; retry: (id: string) => void; clearSent: (sentAttachmentIds?: ReadonlyArray<string>) => void; items: ComposerUploadItem[]; attachments: ChatAttachmentInput[]; pending: boolean; hasFailed: boolean };
 
@@ -39,34 +39,30 @@ const preparable = (file: File, mimeType: string) => imageTypes.has(mimeType) ||
 const uploadTarget = (threadId: string | null, machine: MachineRef | null) =>
   threadId && !machine ? { draftTarget: scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) } : {};
 
-export function useComposerAttachmentUploads({ threadId, machine = null }: { threadId: string | null; machine?: MachineRef | null | undefined }): ComposerUploads {
+/**
+ * `draftKey` is the key the composer keeps its text under (composerDraftStore.ts) when it is not the thread's own. Staged files
+ * are kept with the draft, so leaving the screen and coming back finds them as it finds the text (#4259).
+ */
+export function useComposerAttachmentUploads({ threadId, machine = null, draftKey = null }: { threadId: string | null; machine?: MachineRef | null | undefined; draftKey?: string | null | undefined }): ComposerUploads {
   const client = useClient();
   const connected = useHostSelector((snapshot) => snapshot.connection === "open", Object.is);
   const allowed = useSyncExternalStore(subscribeAttachmentUploadAvailability, () => attachmentUploadAvailable(client), () => true);
   const transport = client.uploadHttpBase !== null;
   const available = connected && transport && allowed;
-  const [entries, setEntries] = useState<FileEntry[]>([]);
-  const entriesRef = useRef(entries);
-  const owner = useRef({ client, threadId });
-  entriesRef.current = entries;
-  const visibleEntries = owner.current.client === client && owner.current.threadId === threadId ? entries : [];
+  // The draft's entries live in a module store, not in this component: unmounting the composer (another screen opened)
+  // keeps the files, their previews and their uploads; only remove and send let them go (#4259).
+  const key = composerAttachmentDraftKey(draftKey, threadId, machine?.nodeId ?? null);
+  const read = () => readComposerAttachmentDraft(client, key);
+  const write = (next: ReadonlyArray<FileEntry>) => writeComposerAttachmentDraft(client, key, next);
+  const entries = useSyncExternalStore(subscribeComposerAttachmentDrafts, read, read);
   const uploadStates = useAttachmentUploadStore((state) => state.uploadsByImageId);
 
   useEffect(() => installTimelineHost(client), [client]);
-  useEffect(() => () => {
-    for (const entry of entriesRef.current) {
-      releaseAttachmentUpload(entry.attachment.id, GOAT2_ENVIRONMENT_ID);
-      if (entry.attachment.type === "image") URL.revokeObjectURL(entry.attachment.previewUrl);
-      else if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
-    }
-    entriesRef.current = [];
-  }, [client, threadId]);
-  useEffect(() => { owner.current = { client, threadId }; setEntries([]); }, [client, threadId]);
 
   const appendFiles = (files: File[], snapShotContext?: DesktopSnapShotContext) => {
     const added: FileEntry[] = [];
     const toPrepare: Array<{ id: string; file: File }> = [];
-    const existing = entriesRef.current.filter((entry) => !entry.error);
+    const existing = read().filter((entry) => !entry.error);
     let count = existing.length;
     // A preparing image will be at most the image limit once compressed (GOAT 1 accepts images before compressing them).
     const imageSize = (entry: FileEntry) => (entry.preparing ? Math.min(entry.attachment.sizeBytes, ATTACHMENT_IMAGE_MAX_BYTES) : entry.attachment.sizeBytes);
@@ -113,8 +109,7 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
       }
       added.push(entry);
     }
-    entriesRef.current = [...entriesRef.current, ...added];
-    setEntries(entriesRef.current);
+    write([...read(), ...added]);
     if (toPrepare.length > 0) void prepareImages(toPrepare);
   };
 
@@ -122,10 +117,11 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
   const prepareImages = async (images: ReadonlyArray<{ id: string; file: File }>) => {
     for (const { id, file } of images) {
       // Removed from the strip while an earlier image was compressing: never decode it (GOAT 1 :265-267).
-      if (!entriesRef.current.some((entry) => entry.attachment.id === id && entry.preparing)) continue;
+      if (!read().some((entry) => entry.attachment.id === id && entry.preparing)) continue;
       const result = await prepareImageForAttachment(file, ATTACHMENT_IMAGE_MAX_BYTES).catch(() => ({ ok: false, reason: "unreadable" }) as const);
-      const index = entriesRef.current.findIndex(({ attachment }) => attachment.id === id);
-      const current = entriesRef.current[index];
+      const latest = read();
+      const index = latest.findIndex(({ attachment }) => attachment.id === id);
+      const current = latest[index];
       if (!current?.preparing) continue;
       const name = file.name || "image";
       let next: FileEntry;
@@ -138,14 +134,13 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
         next = { attachment, ...(current.snapShotContext ? { snapShotContext: current.snapShotContext } : {}) };
         startAttachmentUpload({ environmentId: GOAT2_ENVIRONMENT_ID, image: attachment, ...uploadTarget(threadId, machine) });
       }
-      entriesRef.current = entriesRef.current.map((entry, at) => (at === index ? next : entry));
-      setEntries(entriesRef.current);
+      write(latest.map((entry, at) => (at === index ? next : entry)));
     }
   };
 
   const add = useCallback((files: File[]) => {
     appendFiles(files);
-  }, [threadId, machine, available]);
+  }, [client, key, threadId, machine, available]);
 
   const addSnapShot = (result: SnapShotCaptureSuccess) => {
     const file = snapShotResultToFile(result);
@@ -153,17 +148,17 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
   };
 
   const remove = useCallback((id: string) => {
-    const found = entriesRef.current.find(({ attachment }) => attachment.id === id);
+    const current = read();
+    const found = current.find(({ attachment }) => attachment.id === id);
     if (found) {
       releaseAttachmentUpload(id, GOAT2_ENVIRONMENT_ID);
       if (found.attachment.type === "image") URL.revokeObjectURL(found.attachment.previewUrl);
       else if (found.previewUrl) URL.revokeObjectURL(found.previewUrl);
     }
-    entriesRef.current = entriesRef.current.filter(({ attachment }) => attachment.id !== id);
-    setEntries(entriesRef.current);
-  }, []);
+    write(current.filter(({ attachment }) => attachment.id !== id));
+  }, [client, key]);
   const retry = (id: string) => {
-    const found = entriesRef.current.find(({ attachment }) => attachment.id === id);
+    const found = read().find(({ attachment }) => attachment.id === id);
     if (!found || found.error || found.preparing) return;
     retryAttachmentUpload({
       environmentId: GOAT2_ENVIRONMENT_ID,
@@ -174,7 +169,8 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
   const clearSent = (sentAttachmentIds?: ReadonlyArray<string>) => {
     const sentSet = sentAttachmentIds ? new Set(sentAttachmentIds) : null;
     const remaining: FileEntry[] = [];
-    for (const entry of entriesRef.current) {
+    const current = read();
+    for (const entry of current) {
       const state = uploadStates[entry.attachment.id] ?? readAttachmentUpload(entry.attachment.id, GOAT2_ENVIRONMENT_ID);
       const isSent = sentSet === null
         ? !entry.error && state?.status === "ready"
@@ -186,11 +182,10 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
         remaining.push(entry);
       }
     }
-    if (remaining.length === entriesRef.current.length) return;
-    entriesRef.current = remaining;
-    setEntries(remaining);
+    if (remaining.length === current.length) return;
+    write(remaining);
   };
-  const items: ComposerUploadItem[] = visibleEntries.map(({ attachment, previewUrl, error, snapShotContext, preparing }) => {
+  const items: ComposerUploadItem[] = entries.map(({ attachment, previewUrl, error, snapShotContext, preparing }) => {
     const state = uploadStates[attachment.id] ?? readAttachmentUpload(attachment.id, GOAT2_ENVIRONMENT_ID);
     const status = error ? "failed" : preparing ? "uploading" : state?.status ?? "uploading";
     const resolvedPreviewUrl = attachment.type === "image" ? attachment.previewUrl : previewUrl;
@@ -202,7 +197,7 @@ export function useComposerAttachmentUploads({ threadId, machine = null }: { thr
       ...(state?.status === "uploading" ? { progress: state.progress } : {}) };
   });
   const seen = new Set<string>();
-  const attachments: ChatAttachmentInput[] = visibleEntries.flatMap(({ attachment, error }) => {
+  const attachments: ChatAttachmentInput[] = entries.flatMap(({ attachment, error }) => {
     const state = uploadStates[attachment.id];
     if (error || state?.status !== "ready" || seen.has(state.attachmentId)) return [];
     seen.add(state.attachmentId);

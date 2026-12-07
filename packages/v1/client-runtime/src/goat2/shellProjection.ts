@@ -7,6 +7,7 @@ import {
   OrchestrationProjectShell,
 } from "@goat/contracts";
 import type { DecisionItem, LaunchLineage, Project, ThreadCard } from "@goat2/contracts-rs";
+import { isFailedStartHold } from "@goat2/client";
 import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -100,18 +101,8 @@ function reportSkipped(card: ThreadCard) {
   }
 }
 
-const FAILED_START_SUMMARY = "The engine could not start. Retry or drop?";
-
-export function isFailedStartHold(card: ThreadCard): boolean {
-  return (
-    card.needsYou?.kind === "resend" &&
-    card.needsYou.summary === FAILED_START_SUMMARY &&
-    card.latestRunOutcome === "failed" &&
-    !card.activeRunId &&
-    (card.openAsks ?? 0) === 0 &&
-    (card.openResends ?? 1) <= 1
-  );
-}
+// The failed-start rule is shared with the web (@goat2/client failedStart.ts); shellMethod.ts imports it from here.
+export { isFailedStartHold };
 
 // M-B map B/G: no request without a pending inbox dock and a known kind.
 function requestKind(kind: string | undefined): "permission" | "user_input" | "auth_refresh" | null {

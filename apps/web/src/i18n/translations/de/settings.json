@@ -1,0 +1,19 @@
+{
+  "settings.fleet.backToFleet": "Zurück zur Flotte",
+  "settings.fleet.machineDetailsTitle": "Maschinendetails & Steuerungsebene",
+  "settings.listDetail.backTo": "Zurück zu {list}",
+  "settings.nav.ariaLabel": "Einstellungen",
+  "settings.nav.backDefault": "Zurück",
+  "settings.nav.backTo": "Zurück zu {target}",
+  "settings.nav.backToAria": "Zurück zu {target} (Esc)",
+  "settings.nav.clearSearchAria": "Einstellungssuche leeren",
+  "settings.nav.escKey": "Esc",
+  "settings.nav.noMatches": "Keine passende Einstellung.",
+  "settings.nav.resultsAria": "Suchergebnisse in den Einstellungen",
+  "settings.nav.searchPlaceholder": "Einstellungen durchsuchen",
+  "settings.planned.description": "Dieser Teil der Einstellungen kommt in einer späteren GOAT-2-Version.",
+  "settings.securitySystem.osPermissionsTitle": "Systemberechtigungen",
+  "settings.securitySystem.osPermissionsUnavailable": "Prüfungen der Systemberechtigungen sind in der Desktop-App verfügbar.",
+  "settings.subpage.backTo": "Zurück zu {page}",
+  "settings.topbar.breadcrumb": "Einstellungen › {section}"
+}

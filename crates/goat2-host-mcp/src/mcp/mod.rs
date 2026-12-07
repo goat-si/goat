@@ -76,6 +76,8 @@ const UNTRUSTED_OUTPUT_PATHS: &[&str] = &[
     "pull_request.checks",
     // Linked pull request titles are supplied by forge contributors.
     "pull_request.list",
+    // The accepted answer can carry the pull request's summary (contributor-supplied title).
+    "pull_request.action",
     "terminal.read",
     "workspace.read",
     "workspace.search",
@@ -375,6 +377,7 @@ pub(crate) fn check_outside_client_policy(
             | "pull_request.watch"
             | "pull_request.unwatch"
             | "pull_request.link"
+            | "pull_request.action"
             | "worktree.handoff"
             | "worktree.status"
             | "queue.promote_to_steer"

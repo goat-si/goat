@@ -1,0 +1,10 @@
+{
+  "composerTasks.countOne": "{completed}/{total} задача",
+  "composerTasks.countOther": "Задач: {completed}/{total}",
+  "composerTasks.hideAria": "Скрыть задачи: {count}. Текущая: {current}",
+  "composerTasks.panelAria": "Чек-лист задач, {count}",
+  "composerTasks.showAria": "Показать задачи: {count}. Текущая: {current}",
+  "composerTasks.status.completed": "Завершено",
+  "composerTasks.status.in_progress": "Выполняется",
+  "composerTasks.status.pending": "Ожидает"
+}

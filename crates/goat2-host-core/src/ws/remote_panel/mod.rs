@@ -142,13 +142,16 @@ pub(crate) async fn execute_peer_panel_frame(
         | ClientFrame::PullRequestReplyThread { .. }
         | ClientFrame::PullRequestSetThreadResolution { .. }
         | ClientFrame::PullRequestSetReaction { .. }
+        | ClientFrame::PullRequestSetFileViewed { .. }
         | ClientFrame::PullRequestRequestReviewers { .. }
         | ClientFrame::PullRequestSetLabels { .. }
         | ClientFrame::PullRequestCapabilities { .. }
         | ClientFrame::PullRequestReviewerCandidates { .. }
         | ClientFrame::PullRequestLabelCandidates { .. }
         | ClientFrame::PullRequestCheckLog { .. }
+        | ClientFrame::PullRequestWorkflowRuns { .. }
         | ClientFrame::PullRequestTimeline { .. }
+        | ClientFrame::PullRequestViewedFiles { .. }
         | ClientFrame::PullRequestDiff { .. }
         | ClientFrame::PullRequestDiffFileContents { .. }
         | ClientFrame::PullRequestLinkedThreads { .. }
@@ -868,7 +871,9 @@ async fn execute_forge_panel(
         | ClientFrame::PullRequestReviewerCandidates { .. }
         | ClientFrame::PullRequestLabelCandidates { .. }
         | ClientFrame::PullRequestCheckLog { .. }
+        | ClientFrame::PullRequestWorkflowRuns { .. }
         | ClientFrame::PullRequestTimeline { .. }
+        | ClientFrame::PullRequestViewedFiles { .. }
         | ClientFrame::PullRequestDiff { .. }
         | ClientFrame::PullRequestDiffFileContents { .. }
         | ClientFrame::PullRequestLinkedThreads { .. }
@@ -882,7 +887,9 @@ async fn execute_forge_panel(
                 | ClientFrame::PullRequestReviewerCandidates { cwd, .. }
                 | ClientFrame::PullRequestLabelCandidates { cwd, .. }
                 | ClientFrame::PullRequestCheckLog { cwd, .. }
+                | ClientFrame::PullRequestWorkflowRuns { cwd, .. }
                 | ClientFrame::PullRequestTimeline { cwd, .. }
+                | ClientFrame::PullRequestViewedFiles { cwd, .. }
                 | ClientFrame::PullRequestDiff { cwd, .. }
                 | ClientFrame::PullRequestDiffFileContents { cwd, .. }
                 | ClientFrame::PullRequestLinkedThreads { cwd, .. } => Some(cwd.as_str()),
@@ -904,7 +911,9 @@ async fn execute_forge_panel(
                     | ClientFrame::PullRequestReviewerCandidates { cwd, .. }
                     | ClientFrame::PullRequestLabelCandidates { cwd, .. }
                     | ClientFrame::PullRequestCheckLog { cwd, .. }
+                    | ClientFrame::PullRequestWorkflowRuns { cwd, .. }
                     | ClientFrame::PullRequestTimeline { cwd, .. }
+                    | ClientFrame::PullRequestViewedFiles { cwd, .. }
                     | ClientFrame::PullRequestDiff { cwd, .. }
                     | ClientFrame::PullRequestDiffFileContents { cwd, .. }
                     | ClientFrame::PullRequestLinkedThreads { cwd, .. } => *cwd = canonical,
@@ -936,6 +945,7 @@ async fn execute_forge_panel(
         | ClientFrame::PullRequestReplyThread { .. }
         | ClientFrame::PullRequestSetThreadResolution { .. }
         | ClientFrame::PullRequestSetReaction { .. }
+        | ClientFrame::PullRequestSetFileViewed { .. }
         | ClientFrame::PullRequestRequestReviewers { .. }
         | ClientFrame::PullRequestSetLabels { .. }
         | ClientFrame::GitRunAction { .. }
@@ -956,6 +966,7 @@ async fn execute_forge_panel(
                 | ClientFrame::PullRequestReplyThread { cwd, .. }
                 | ClientFrame::PullRequestSetThreadResolution { cwd, .. }
                 | ClientFrame::PullRequestSetReaction { cwd, .. }
+                | ClientFrame::PullRequestSetFileViewed { cwd, .. }
                 | ClientFrame::PullRequestRequestReviewers { cwd, .. }
                 | ClientFrame::PullRequestSetLabels { cwd, .. }
                 | ClientFrame::GitCreateBranch { cwd, .. }
@@ -989,6 +1000,7 @@ async fn execute_forge_panel(
                 | ClientFrame::PullRequestReplyThread { cwd, .. }
                 | ClientFrame::PullRequestSetThreadResolution { cwd, .. }
                 | ClientFrame::PullRequestSetReaction { cwd, .. }
+                | ClientFrame::PullRequestSetFileViewed { cwd, .. }
                 | ClientFrame::PullRequestRequestReviewers { cwd, .. }
                 | ClientFrame::PullRequestSetLabels { cwd, .. }
                 | ClientFrame::GitCreateBranch { cwd, .. }

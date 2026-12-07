@@ -163,6 +163,34 @@ fn v1_merge_without_an_expected_head_remains_available() {
 }
 
 #[test]
+fn viewed_file_write_needs_host_capability_but_not_comment_permission() {
+    let viewer: PullRequestViewerPermissions = serde_json::from_value(json!({"actions":[],"comment":false,"resolve":false,"verdicts":[],"requestReviewers":false})).unwrap();
+    let caps: PullRequestCapabilities = serde_json::from_value(json!({"diff":true,"comment":false,"actions":[],"mergeMethods":[],"search":false,"viewedFiles":"host","review":{"inlineComment":false,"reply":false,"resolve":false,"verdicts":[]},"reviewers":{"request":false,"listCandidates":false}})).unwrap();
+    assert!(
+        authorize(
+            "pr.set_file_viewed",
+            &json!({"path":"src/a", "viewed":true}),
+            &caps,
+            &viewer,
+            None
+        )
+        .is_ok()
+    );
+    let mut absent = caps;
+    absent.viewed_files = None;
+    assert!(
+        authorize(
+            "pr.set_file_viewed",
+            &json!({"path":"src/a", "viewed":true}),
+            &absent,
+            &viewer,
+            None
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn every_non_action_write_requires_its_provider_and_viewer_flags() {
     let capability = json!({"diff":true,"comment":true,"actions":[],"mergeMethods":[],"search":false,"reactions":true,"labels":true,"edit":{"changeRequest":true,"comment":true,"maintainerEdits":true},"review":{"inlineComment":true,"reply":true,"resolve":true,"verdicts":["approve"]},"reviewers":{"request":true,"listCandidates":true}});
     let viewer = json!({"actions":[],"comment":true,"resolve":true,"verdicts":["approve"],"requestReviewers":true,"labels":true,"editChangeRequest":true,"maintainerEdits":true});
@@ -294,6 +322,18 @@ impl ScopedForgeBackend for AllowedWrites {
         ForgeBackendError,
     > {
         let count = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
+        if matches!(params, crate::forge::PrReadParams::WorkflowRuns { .. }) {
+            return Ok(async move {
+                Ok(crate::forge::ForgeRead::WorkflowRuns(
+                    goat2_contracts::PullRequestWorkflowRuns {
+                        runs: vec![],
+                        jobs: vec![],
+                        truncated: false,
+                    },
+                ))
+            }
+            .boxed());
+        }
         if let crate::forge::PrReadParams::CheckLog { check_url } = params {
             let log = check_url.clone();
             return Ok(async move {
@@ -702,11 +742,15 @@ impl ScopedForgeBackend for HeldMerge {
         Ok(async move {
             Ok(crate::forge::ForgeRead::Detail(
                 crate::forge::protocol::PullRequestDetail {
+                    merge_queue_removal: None,
+                    closing_issues: None,
                     summary: future.await?,
                     body: Some("HOLD: wait".into()),
                     head_sha: Some("abcdef123".into()),
                     reviewers: None,
                     checks: None,
+                    merge_state_status: None,
+                    behind_by: None,
                     merge_capabilities: Some(crate::forge::protocol::MergeCapabilities {
                         merge: false,
                         squash: true,
@@ -812,11 +856,15 @@ impl ScopedForgeBackend for AllWrites {
         Ok(async move {
             Ok(crate::forge::ForgeRead::Detail(
                 crate::forge::protocol::PullRequestDetail {
+                    merge_queue_removal: None,
+                    closing_issues: None,
                     summary: future.await?,
                     body: Some("ready".into()),
                     head_sha: Some("abcdef123".into()),
                     reviewers: None,
                     checks: None,
+                    merge_state_status: None,
+                    behind_by: None,
                     merge_capabilities: Some(crate::forge::protocol::MergeCapabilities {
                         merge: true,
                         squash: true,
@@ -1144,5 +1192,46 @@ async fn check_log_travels_through_scoped_service() {
         .await
         .unwrap();
     assert_eq!(result.log.as_deref(), Some(url));
+    assert_eq!(backend.reads.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn workflow_runs_travel_through_scoped_service() {
+    let dir = scratch();
+    let backend = Arc::new(AllowedWrites {
+        writes: AtomicUsize::new(0),
+        reads: AtomicUsize::new(0),
+        fail: false,
+        barrier: None,
+    });
+    let snapshot = CredentialSnapshot::external(
+        CredentialMetadata {
+            provider: "github".into(),
+            origin: "https://example.test".into(),
+            account: Some("fixture".into()),
+            secret_kind: None,
+        },
+        SecretValue::new("fixture-secret"),
+    )
+    .unwrap();
+    let host = super::super::ForgeHost::open(
+        dir.path().into(),
+        Some(super::super::ForgeHostConfig {
+            service: Some(ForgeService::with_credentials(backend.clone())),
+            credential_source: Some(Arc::new(Source(snapshot))),
+            ..Default::default()
+        }),
+        None,
+    );
+    let pr = goat2_contracts::PullRequestRef {
+        host: "example.test".into(),
+        repository: "org/repo".into(),
+        number: 1.try_into().unwrap(),
+    };
+    let result = host
+        .pull_request_workflow_runs(abs("repo"), pr, Some(1))
+        .await
+        .unwrap();
+    assert!(result.runs.is_empty() && result.jobs.is_empty());
     assert_eq!(backend.reads.load(Ordering::SeqCst), 1);
 }

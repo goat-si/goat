@@ -1,0 +1,20 @@
+{
+  "toast.checkpointCancelled": "Запрос контрольной точки отменён",
+  "toast.checkpointConnectionUnavailable": "Соединение с контрольной точкой недоступно",
+  "toast.checkpointHistoryFailed": "Не удалось загрузить историю контрольных точек.",
+  "toast.checkpointSafetyUnavailable": "Сведения о безопасности контрольной точки недоступны",
+  "toast.copiedThreadId": "Скопирован идентификатор темы.",
+  "toast.copyThreadId": "Скопировать идентификатор темы",
+  "toast.copyThreadIdFailed": "Не удалось скопировать идентификатор темы.",
+  "toast.openFileFailed": "Не удалось открыть файл",
+  "toast.openInFailed": "Не удалось открыть в {editor}",
+  "toast.revealFileFailed": "Невозможно открыть файл",
+  "toast.rollbackFailed": "Не удалось откатить контрольную точку.",
+  "toast.rollbackInProgress": "Откат уже выполняется.",
+  "toast.rollbackTurnUnknown": "Не удалось определить целевой ход для этой контрольной точки.",
+  "toast.saveFailed": "Сохранение не удалось.",
+  "toast.settingDeviceFailed": "Не удалось сохранить настройки на этом устройстве. Попробуйте еще раз.",
+  "toast.settingMacFailed": "Не удалось сохранить на этом {machinePrep}: {error}.",
+  "toast.themeAppearanceHint": "Переключайтесь между «Системой», «Светлым» и «Темным» в меню «Настройки» > «Внешний вид».",
+  "toast.themeUnavailable": "Редактор тем пока недоступен."
+}

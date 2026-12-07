@@ -2230,6 +2230,10 @@
           "$ref": "#/$defs/FleetUpdateCheckResult",
           "description": "Result of `fleet_update_check`."
         },
+        "forgeGithubApp": {
+          "$ref": "#/$defs/ForgeGithubAppStatus",
+          "description": "Result of `forge_github_app` (forge lane L2). Absent-only; null is invalid."
+        },
         "forgeProviders": {
           "description": "Result of `forge_providers` (P3-G). Absent-only; null is invalid.",
           "items": {
@@ -2702,6 +2706,26 @@
         },
         "pullRequestTimeline": {
           "$ref": "#/$defs/PullRequestActivity"
+        },
+        "pullRequestViewedFiles": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestViewedFiles"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pullRequestWorkflowRuns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequestWorkflowRuns"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "purgedDeleteReceiptId": {
           "description": "Result of `purge_delete_receipt`: id of the permanently removed recovery receipt.",
@@ -5982,6 +6006,126 @@
         }
       ]
     },
+    "ForgeGithubAppHostStatus": {
+      "properties": {
+        "accessExpiresAt": {
+          "description": "Unix milliseconds; absent for a token that does not expire.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "account": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "lastResult": {
+          "$ref": "#/$defs/ForgeGithubAppResult"
+        },
+        "prompt": {
+          "$ref": "#/$defs/ForgeGithubAppPrompt"
+        },
+        "state": {
+          "$ref": "#/$defs/ForgeGithubAppState"
+        }
+      },
+      "required": [
+        "host",
+        "state"
+      ],
+      "type": "object"
+    },
+    "ForgeGithubAppOutcome": {
+      "description": "How the last sign-in attempt or session on a host ended.",
+      "enum": [
+        "signedIn",
+        "signedOut",
+        "expired",
+        "denied",
+        "cancelled",
+        "replaced",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "ForgeGithubAppPrompt": {
+      "description": "The code the user enters on GitHub. `verificationUri` is always https on the host's own origin.",
+      "properties": {
+        "expiresAt": {
+          "description": "Unix milliseconds.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "userCode": {
+          "type": "string"
+        },
+        "verificationUri": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "userCode",
+        "verificationUri",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
+    "ForgeGithubAppResult": {
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/ForgeGithubAppOutcome"
+        }
+      },
+      "required": [
+        "outcome",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ForgeGithubAppState": {
+      "enum": [
+        "signedOut",
+        "pending",
+        "signedIn"
+      ],
+      "type": "string"
+    },
+    "ForgeGithubAppStatus": {
+      "description": "Answer to every `forge_github_app` action: the sign-in state of every allowed host.",
+      "properties": {
+        "appName": {
+          "type": "string"
+        },
+        "configured": {
+          "description": "False when no GitHub App is configured on this host; the Settings card then shows only\n`unavailableReason`.",
+          "type": "boolean"
+        },
+        "hosts": {
+          "items": {
+            "$ref": "#/$defs/ForgeGithubAppHostStatus"
+          },
+          "type": "array"
+        },
+        "installUrl": {
+          "type": "string"
+        },
+        "unavailableReason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "configured",
+        "hosts"
+      ],
+      "type": "object"
+    },
     "ForgeProviderStatus": {
       "properties": {
         "auth": {
@@ -7431,6 +7575,14 @@
         "followChangeRequestTemplates": {
           "default": true,
           "type": "boolean"
+        },
+        "githubAccountChoices": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Preferred signed-in GitHub CLI account for each forge host; empty uses gh's active account.",
+          "type": "object"
         },
         "goatBotAlerts": {
           "$ref": "#/$defs/GoatBotAlerts",
@@ -10378,8 +10530,29 @@
         "revision": {
           "type": "string"
         },
+        "subtitle": {
+          "description": "Short context under the title (e.g. `Routine · Ops bot`, the episodic date).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "description": "First fact or line of the page body, clipped, for previews.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "synced": {
           "type": "boolean"
+        },
+        "title": {
+          "description": "Human label for the file (frontmatter `title:`/`name:`, the first `# ` heading, or the\nhost's project name / thread title / bot name for `projects/<key>.md`, `threads/<id>.md`\nand `bots/<id>/...`). Absent when nothing better than the path is known; the path stays\nthe file's identity.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "updatedAt": {
           "type": "string"
@@ -14816,6 +14989,9 @@
         },
         "withheldFileDiff": {
           "type": "boolean"
+        },
+        "workflowRuns": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -14915,6 +15091,59 @@
           "type": "string"
         }
       ]
+    },
+    "PullRequestClosingIssue": {
+      "additionalProperties": false,
+      "properties": {
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "title",
+        "state",
+        "url",
+        "repository"
+      ],
+      "type": "object"
+    },
+    "PullRequestClosingIssues": {
+      "additionalProperties": false,
+      "properties": {
+        "issues": {
+          "items": {
+            "$ref": "#/$defs/PullRequestClosingIssue"
+          },
+          "type": "array"
+        },
+        "totalCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "totalCount",
+        "issues"
+      ],
+      "type": "object"
     },
     "PullRequestComment": {
       "additionalProperties": false,
@@ -15037,6 +15266,13 @@
     },
     "PullRequestDetail": {
       "properties": {
+        "behindBy": {
+          "description": "Number of commits the branch is behind its base, when known.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
         "body": {
           "type": "string"
         },
@@ -15046,11 +15282,21 @@
           },
           "type": "array"
         },
+        "closingIssues": {
+          "$ref": "#/$defs/PullRequestClosingIssues"
+        },
         "headSha": {
           "type": "string"
         },
         "mergeCapabilities": {
           "$ref": "#/$defs/MergeCapabilities"
+        },
+        "mergeQueueRemoval": {
+          "$ref": "#/$defs/PullRequestMergeQueueRemoval"
+        },
+        "mergeStateStatus": {
+          "description": "Provider merge state; unknown future values are preserved.",
+          "type": "string"
         },
         "reviewers": {
           "items": {
@@ -15345,6 +15591,28 @@
         "fast-forward"
       ],
       "type": "string"
+    },
+    "PullRequestMergeQueueRemoval": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "removedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "removedAt"
+      ],
+      "type": "object"
     },
     "PullRequestMergeability": {
       "anyOf": [
@@ -15917,6 +16185,49 @@
       ],
       "type": "object"
     },
+    "PullRequestViewedFile": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/PullRequestViewedState"
+        }
+      },
+      "required": [
+        "path",
+        "state"
+      ],
+      "type": "object"
+    },
+    "PullRequestViewedFiles": {
+      "additionalProperties": false,
+      "properties": {
+        "files": {
+          "items": {
+            "$ref": "#/$defs/PullRequestViewedFile"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "files",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "PullRequestViewedState": {
+      "enum": [
+        "viewed",
+        "unviewed",
+        "dismissed"
+      ],
+      "type": "string"
+    },
     "PullRequestViewerPermissions": {
       "properties": {
         "actions": {
@@ -15965,6 +16276,32 @@
         "resolve",
         "verdicts",
         "requestReviewers"
+      ],
+      "type": "object"
+    },
+    "PullRequestWorkflowRuns": {
+      "additionalProperties": false,
+      "properties": {
+        "jobs": {
+          "items": {
+            "$ref": "#/$defs/WorkflowJob"
+          },
+          "type": "array"
+        },
+        "runs": {
+          "items": {
+            "$ref": "#/$defs/WorkflowRun"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "runs",
+        "jobs",
+        "truncated"
       ],
       "type": "object"
     },
@@ -24972,6 +25309,112 @@
       ],
       "type": "object"
     },
+    "WorkflowJob": {
+      "additionalProperties": false,
+      "properties": {
+        "completedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "conclusion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "startedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "status"
+      ],
+      "type": "object"
+    },
+    "WorkflowRun": {
+      "additionalProperties": false,
+      "properties": {
+        "attempt": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "conclusion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "event": {
+          "type": "string"
+        },
+        "id": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "runNumber": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "startedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "runNumber",
+        "attempt",
+        "status",
+        "event"
+      ],
+      "type": "object"
+    },
     "WorkspaceEntry": {
       "description": "v1 `ProjectEntry`: a child of the listed folder. A symbolic link is listed with the kind of\nits target, and only when that target is inside the workspace and outside `.git`.",
       "properties": {
@@ -28068,6 +28511,41 @@
         "subId",
         "terminalId",
         "reason"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The terminal's grid (only on a `subscribe_terminal` with `resizeNotifications`): sent once\nfor each attach the subscription follows (and again after it fell behind), then whenever\nthe grid changes, whoever changed it, the subscription's own client included. A viewer draws\nat most this grid; it does not send a resize back because of it.",
+      "properties": {
+        "cols": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rows": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "terminal_resized",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "terminalId",
+        "cols",
+        "rows"
       ],
       "type": "object"
     },

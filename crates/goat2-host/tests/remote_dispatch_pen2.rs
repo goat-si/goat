@@ -9,6 +9,8 @@
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
+#[path = "remote_dispatch_pen2/agent_attachments.rs"]
+mod agent_attachments;
 #[path = "remote_dispatch_pen2/bot_remote_lanes.rs"]
 mod bot_remote_lanes;
 #[path = "remote_dispatch_pen2/delegation_delivery.rs"]
@@ -638,6 +640,7 @@ async fn local_thread_launch_creates_starts_and_wakes_launcher() {
                     status: OriginReportStatus::Progress,
                     summary: "Halfway done".into(),
                     client_request_id: Some("local-rpt-1".into()),
+                    attachments: None,
                 },
             )
             .await,
@@ -1685,6 +1688,8 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
                         "question:{:x}",
                         Sha256::digest(request.request_id.as_str())
                     )),
+                    grant: None,
+                    attachments: Vec::new(),
                 },
             },
         )
@@ -1704,6 +1709,7 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
                     status: OriginReportStatus::Progress,
                     summary: injected_summary.into(),
                     client_request_id: Some("rpt-key-1".into()),
+                    attachments: None,
                 },
             )
             .await,
@@ -1724,6 +1730,7 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
                     status: OriginReportStatus::Progress,
                     summary: injected_summary.into(),
                     client_request_id: Some("rpt-key-1".into()),
+                    attachments: None,
                 },
             )
             .await,
@@ -1739,6 +1746,7 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
                 status: OriginReportStatus::Progress,
                 summary: "Different summary".into(),
                 client_request_id: Some("rpt-key-1".into()),
+                attachments: None,
             },
         )
         .await;
@@ -1812,6 +1820,8 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
                     summary: "spoofed".into(),
                     source: OriginReportSource::Agent,
                     idempotency_key: None,
+                    grant: None,
+                    attachments: Vec::new(),
                 },
             },
         )
@@ -2413,6 +2423,8 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
             caller_thread_title: None,
             launched_by: None,
             bot_work_kind: None,
+            grant: None,
+            attachments: Vec::new(),
         },
     };
     let wire_json = serde_json::to_value(&wire_req).unwrap();
@@ -2769,6 +2781,8 @@ async fn remote_launch_carries_caller_title_and_never_trusts_spoofed_launched_by
                 run_id: None,
             }),
             bot_work_kind: None,
+            grant: None,
+            attachments: Vec::new(),
         },
     };
     let resp = peer_b.host.handle_peer_rpc(&auth_peer, req).await;
@@ -5408,6 +5422,8 @@ async fn a_remote_launch_cwd_with_tilde_runs_in_the_receiving_hosts_home() {
             caller_thread_title: None,
             launched_by: None,
             bot_work_kind: None,
+            grant: None,
+            attachments: Vec::new(),
         },
     };
     let resp = peer_b

@@ -1,0 +1,20 @@
+{
+  "toast.checkpointCancelled": "체크포인트 요청이 취소됐어요",
+  "toast.checkpointConnectionUnavailable": "체크포인트 연결을 사용할 수 없어요",
+  "toast.checkpointHistoryFailed": "체크포인트 기록을 불러오지 못했어요.",
+  "toast.checkpointSafetyUnavailable": "체크포인트 안전 정보를 사용할 수 없어요",
+  "toast.copiedThreadId": "스레드 ID를 복사했어요",
+  "toast.copyThreadId": "스레드 ID 복사",
+  "toast.copyThreadIdFailed": "스레드 ID를 복사하지 못했어요",
+  "toast.openFileFailed": "파일을 열지 못했어요",
+  "toast.openInFailed": "{editor}에서 열지 못했어요",
+  "toast.revealFileFailed": "파일 위치를 표시하지 못했어요",
+  "toast.rollbackFailed": "체크포인트를 되돌리지 못했어요.",
+  "toast.rollbackInProgress": "이미 되돌리는 중이에요.",
+  "toast.rollbackTurnUnknown": "이 체크포인트의 대상 턴을 확인하지 못했어요.",
+  "toast.saveFailed": "저장하지 못했어요.",
+  "toast.settingDeviceFailed": "이 기기에 설정을 저장하지 못했어요. 다시 시도해 주세요.",
+  "toast.settingMacFailed": "이 {machineNoun}에 저장하지 못했어요: {error}",
+  "toast.themeAppearanceHint": "설정 › 모양에서 시스템, 라이트, 다크를 전환해 주세요.",
+  "toast.themeUnavailable": "테마 편집기를 아직 사용할 수 없어요"
+}

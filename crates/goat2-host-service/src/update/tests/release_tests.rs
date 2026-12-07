@@ -167,6 +167,8 @@ fn options(dir: &Path, base_url: String, public_key: Option<PathBuf>) -> Options
         sha256: None,
         signature: None,
         public_key,
+        mldsa65_signature: None,
+        mldsa65_public_key: None,
         base_url: Some(base_url),
         version: "latest".into(),
         prefix: dir.join("prefix"),
@@ -297,4 +299,105 @@ fn a_curlrc_cannot_turn_redirects_back_on() {
         followed.starts_with("200"),
         "the .curlrc is in effect: {followed}"
     );
+}
+
+/// A host that requires ML-DSA-65 fetches SHA256SUMS.mldsa65.sig beside SHA256SUMS (host feed and
+/// plain release base alike) and refuses a release whose mirror strips it, inflates it, or serves
+/// another release's signature.
+#[test]
+fn a_pq_host_downloads_and_requires_the_ml_dsa_signature() {
+    type MakeSig<'a> = &'a dyn Fn(&[u8]) -> Vec<u8>;
+    use crate::update::pq::tests::TestSigner;
+    let tag = "goat2-v0.2.0-nightly.20261204.1";
+    let release = format!("/goat-si/goat2-releases/releases/download/{tag}");
+    let signer = TestSigner::new(77);
+    let pem = signer.public_key_pem();
+    let nightly = Some(release_source::Channel::Nightly);
+
+    // mldsa: None strips the file, Some(body) serves body.
+    let run = |mldsa: Option<MakeSig>, via_feed: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let (keypair, key_path) = generate_ed25519_keypair(dir.path(), "nightly");
+        let mirror = mirror(|addr| {
+            let mut routes = nightly_release(dir.path(), addr, tag, &keypair);
+            let sums = routes
+                .iter()
+                .find(|(path, _)| path.starts_with("/signed/SHA256SUMS"))
+                .map(|(_, body)| body.clone())
+                .unwrap();
+            if let Some(make) = mldsa {
+                routes.push((format!("{release}/{}", pq::SIGNATURE_FILE), make(&sums)));
+            }
+            routes.push(("/base/latest".to_owned(), format!("{tag}\n").into_bytes()));
+            let served: Vec<(String, Vec<u8>)> = routes
+                .iter()
+                .filter_map(|(path, body)| {
+                    path.strip_prefix(&format!("{release}/"))
+                        .map(|file| (format!("/base/{tag}/{file}"), body.clone()))
+                })
+                .map(|(path, body)| {
+                    if path.ends_with("/SHA256SUMS") {
+                        (path, sums.clone())
+                    } else {
+                        (path, body)
+                    }
+                })
+                .collect();
+            routes.extend(served);
+            routes
+        });
+        let base = if via_feed {
+            format!(
+                "http://{}/goat-si/goat2-releases/main/feeds/host-nightly.json",
+                mirror.addr
+            )
+        } else {
+            format!("http://{}/base/", mirror.addr)
+        };
+        let opts = options(dir.path(), base, Some(key_path));
+        let result = stage_and_publish_trusting(&opts, nightly, Some(&pem));
+        let published = dir.path().join("prefix/versions").join(tag).exists();
+        (result, published)
+    };
+
+    let good = |sums: &[u8]| signer.sign_sums(sums).into_bytes();
+    let other_release = |_: &[u8]| signer.sign_sums(b"ffff  older.tar.gz\n").into_bytes();
+    let oversized = |_: &[u8]| vec![b'A'; pq::MAX_SIGNATURE_FILE_BYTES as usize + 1];
+    for via_feed in [true, false] {
+        let (ok, published) = run(Some(&good), via_feed);
+        assert_eq!(ok.unwrap().version, tag, "feed={via_feed}");
+        assert!(published);
+        for (label, case) in [
+            ("stripped", None),
+            ("other release", Some(&other_release as MakeSig)),
+            ("oversized", Some(&oversized as MakeSig)),
+        ] {
+            let (result, published) = run(case, via_feed);
+            assert!(result.is_err(), "{label} feed={via_feed}");
+            assert!(!published, "{label} feed={via_feed} must publish nothing");
+        }
+    }
+}
+
+/// The ML-DSA signature URL replaces the last path segment of the SHA256SUMS URL; a query, a
+/// fragment or another file name is refused instead of being glued onto.
+#[test]
+fn the_ml_dsa_signature_url_sits_beside_sha256sums() {
+    let parse = |s: &str| url::Url::parse(s).unwrap();
+    assert_eq!(
+        mldsa_signature_url_beside(&parse(
+            "https://github.com/o/r/releases/download/t/SHA256SUMS"
+        ))
+        .unwrap()
+        .as_str(),
+        "https://github.com/o/r/releases/download/t/SHA256SUMS.mldsa65.sig"
+    );
+    for bad in [
+        "https://github.com/o/r/releases/download/t/SHA256SUMS?x=1",
+        "https://github.com/o/r/releases/download/t/SHA256SUMS#f",
+        "https://github.com/o/r/releases/download/t/OTHERSHA256SUMS",
+        "https://github.com/o/r/releases/download/t/sums",
+    ] {
+        assert!(mldsa_signature_url_beside(&parse(bad)).is_err(), "{bad}");
+    }
 }

@@ -1,0 +1,8 @@
+{
+  "editFromHere.forkAndEdit": "Dupliquer et modifier à partir d’ici",
+  "editFromHere.forkUnavailableFirstMessage": "Indisponible sur le premier message",
+  "editFromHere.forking": "Duplication…",
+  "editFromHere.menuLabel": "Modifier à partir d’ici",
+  "editFromHere.restoreFiles": "Restaurer les fichiers de ce fil",
+  "editFromHere.restoreFilesSubtitle": "Réécrit uniquement les fichiers, conserve la conversation"
+}

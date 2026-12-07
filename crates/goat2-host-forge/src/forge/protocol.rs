@@ -12,7 +12,15 @@ use super::{ForgeError, PullRequestRef, helper::validate_summary};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PullRequestDetail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closing_issues: Option<Box<goat2_contracts::PullRequestClosingIssues>>,
     pub summary: PullRequestSummary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merge_state_status: Option<MergeStateStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub behind_by: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merge_queue_removal: Option<goat2_contracts::PullRequestMergeQueueRemoval>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -24,6 +32,60 @@ pub struct PullRequestDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub merge_capabilities: Option<MergeCapabilities>,
 }
+/// GitHub's mergeStateStatus. One byte, so the cached ForgeRead::Detail stays near the other
+/// variants; a value GitHub adds later reads as Unknown, which the panel never treats as mergeable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergeStateStatus {
+    Behind,
+    Blocked,
+    Clean,
+    Dirty,
+    Draft,
+    HasHooks,
+    Unknown,
+    Unstable,
+}
+
+impl MergeStateStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Behind => "BEHIND",
+            Self::Blocked => "BLOCKED",
+            Self::Clean => "CLEAN",
+            Self::Dirty => "DIRTY",
+            Self::Draft => "DRAFT",
+            Self::HasHooks => "HAS_HOOKS",
+            Self::Unknown => "UNKNOWN",
+            Self::Unstable => "UNSTABLE",
+        }
+    }
+
+    fn parse(value: &str) -> Self {
+        match value.to_ascii_uppercase().as_str() {
+            "BEHIND" => Self::Behind,
+            "BLOCKED" => Self::Blocked,
+            "CLEAN" => Self::Clean,
+            "DIRTY" => Self::Dirty,
+            "DRAFT" => Self::Draft,
+            "HAS_HOOKS" => Self::HasHooks,
+            "UNSTABLE" => Self::Unstable,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+impl Serialize for MergeStateStatus {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for MergeStateStatus {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self::parse(&String::deserialize(deserializer)?))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PullRequestCheck {
@@ -259,17 +321,59 @@ pub(super) fn validate_detail(
         &value,
         &[
             "summary",
+            "closingIssues",
             "body",
             "headSha",
             "reviewers",
             "checks",
             "mergeCapabilities",
+            "mergeStateStatus",
+            "behindBy",
+            "mergeQueueRemoval",
         ],
-    ) || !optional(&value, "body", Value::is_string)
+    ) || !optional(&value, "closingIssues", |v| {
+        object(v, &["totalCount", "issues"])
+            && v.get("totalCount")
+                .and_then(Value::as_u64)
+                .is_some_and(|n| u32::try_from(n).is_ok())
+            && v.get("issues")
+                .and_then(Value::as_array)
+                .is_some_and(|issues| {
+                    issues.len() <= 10
+                        && v.get("totalCount")
+                            .and_then(Value::as_u64)
+                            .is_some_and(|n| n >= issues.len() as u64)
+                        && issues.iter().all(|issue| {
+                            object(issue, &["number", "title", "state", "url", "repository"])
+                                && issue
+                                    .get("number")
+                                    .and_then(Value::as_u64)
+                                    .is_some_and(|n| n > 0 && u32::try_from(n).is_ok())
+                                && issue.get("title").is_some_and(Value::is_string)
+                                && issue
+                                    .get("state")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|state| ["open", "closed"].contains(&state))
+                                && issue.get("url").is_some_and(trimmed)
+                                && issue.get("repository").is_some_and(trimmed)
+                        })
+                })
+    }) || !optional(&value, "body", Value::is_string)
         || !optional(&value, "headSha", trimmed)
         || !optional(&value, "reviewers", |v| array(v, actor))
         || !optional(&value, "checks", |v| array(v, check))
         || !optional(&value, "mergeCapabilities", merge)
+        || !optional(&value, "mergeStateStatus", Value::is_string)
+        || !optional(&value, "behindBy", |v| {
+            v.as_u64().is_some_and(|n| u32::try_from(n).is_ok())
+        })
+        || !optional(&value, "mergeQueueRemoval", |v| {
+            object(v, &["id", "removedAt", "reason"])
+                && v.get("id").is_some_and(trimmed)
+                && v.get("removedAt").is_some_and(trimmed)
+                && v.get("reason")
+                    .is_some_and(|v| v.is_null() || v.is_string())
+        })
     {
         return Err(ForgeError::Transport);
     }
@@ -393,6 +497,12 @@ impl From<PullRequestDetail> for goat2_contracts::PullRequestDetail {
     fn from(value: PullRequestDetail) -> Self {
         Self {
             summary: value.summary,
+            merge_state_status: value
+                .merge_state_status
+                .map(|status| status.as_str().to_owned()),
+            behind_by: value.behind_by,
+            merge_queue_removal: value.merge_queue_removal,
+            closing_issues: value.closing_issues,
             body: value.body,
             head_sha: value.head_sha,
             reviewers: value.reviewers,
@@ -467,6 +577,82 @@ impl From<PullRequestRef> for goat2_contracts::PullRequestRef {
 #[cfg(test)]
 mod public_conversion_tests {
     use super::*;
+    #[test]
+    fn merge_state_survives_detail_wire() {
+        let mut detail: Value = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/pull_request_detail/full.json"
+        ))
+        .unwrap();
+        detail["mergeStateStatus"] = serde_json::json!("FUTURE_STATE");
+        detail["behindBy"] = serde_json::json!(3);
+        let request = PullRequestRef {
+            cwd: "/repo".into(),
+            host: "github.com".into(),
+            repository: "goat-si/goat".into(),
+            number: 7712u32.try_into().unwrap(),
+        };
+        let private = validate_detail(detail.clone(), &request).unwrap();
+        let public: goat2_contracts::PullRequestDetail = private.into();
+        // A state GitHub adds later is never shown as mergeable: it reaches the panel as UNKNOWN.
+        detail["mergeStateStatus"] = serde_json::json!("UNKNOWN");
+        assert_eq!(serde_json::to_value(public).unwrap(), detail);
+        detail["mergeStateStatus"] = serde_json::json!("blocked");
+        let private = validate_detail(detail.clone(), &request).unwrap();
+        assert_eq!(private.merge_state_status, Some(MergeStateStatus::Blocked));
+        for invalid in [
+            serde_json::json!(null),
+            serde_json::json!(-1),
+            serde_json::json!(4294967296u64),
+        ] {
+            detail["behindBy"] = invalid;
+            assert!(validate_detail(detail.clone(), &request).is_err());
+        }
+        detail.as_object_mut().unwrap().remove("behindBy");
+        detail["mergeStateStatus"] = Value::Null;
+        assert!(validate_detail(detail, &request).is_err());
+    }
+    #[test]
+    fn closing_issue_storage_is_one_pointer() {
+        assert_eq!(
+            std::mem::size_of::<Option<Box<goat2_contracts::PullRequestClosingIssues>>>(),
+            std::mem::size_of::<usize>()
+        );
+        println!(
+            "detail={} ForgeRead={} closingIssues={}",
+            std::mem::size_of::<PullRequestDetail>(),
+            std::mem::size_of::<super::super::ForgeRead>(),
+            std::mem::size_of::<Option<Box<goat2_contracts::PullRequestClosingIssues>>>()
+        );
+    }
+    #[test]
+    fn closing_issues_are_bounded_and_validate_their_fields() {
+        let request = PullRequestRef {
+            cwd: "/repo".into(),
+            host: "github.com".into(),
+            repository: "goat-si/goat".into(),
+            number: 7712.try_into().unwrap(),
+        };
+        let mut detail: Value = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/pull_request_detail/full.json"
+        ))
+        .unwrap();
+        assert!(validate_detail(detail.clone(), &request).is_ok());
+        detail["closingIssues"] = serde_json::json!({"totalCount": 12, "issues": [{"number": 5, "title": "Fix", "state": "closed", "url": "https://github.com/other/repo/issues/5", "repository": "other/repo"}]});
+        let result = validate_detail(detail.clone(), &request).unwrap();
+        assert_eq!(
+            result.closing_issues.unwrap().issues[0].repository,
+            "other/repo"
+        );
+        for bad in [
+            serde_json::json!(null),
+            serde_json::json!({"totalCount": 0, "issues": [{"number": 0}]}),
+            serde_json::json!({"totalCount": 1, "issues": [{"number": 1, "title":"x", "state":"unknown", "url":"x", "repository":"a/b"}]}),
+            serde_json::json!({"totalCount": 0, "issues": [], "extra":true}),
+        ] {
+            detail["closingIssues"] = bad;
+            assert!(validate_detail(detail.clone(), &request).is_err());
+        }
+    }
     #[test]
     fn activity_author_bot_type_survives_wire_validation() {
         let activity = validate_activity(serde_json::json!({

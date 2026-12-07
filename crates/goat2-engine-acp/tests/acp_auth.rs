@@ -254,27 +254,6 @@ async fn grok_sign_in_verifies_key_stores_0600_injects_into_session_and_logout_r
     .map(|(k, v)| (k.to_owned(), v.to_owned()))
     .collect();
     let spec = SessionSpec {
-        provider_catalog_epoch: 0,
-        thread_id: "t".into(),
-        engine: EngineConfig {
-            interaction_mode: None,
-            provider_instance_id: "grok".into(),
-            model_selection: ModelSelection {
-                instance_id: "grok".into(),
-                model: "grok-build".into(),
-                options: None,
-            },
-            runtime_mode: RuntimeMode::FullAccess,
-            cwd: dir.path().to_string_lossy().into_owned(),
-        },
-        resume: None,
-        mcp: McpEndpoint {
-            url: "http://127.0.0.1:9/mcp".into(),
-            bearer_token: "fake".into(),
-        },
-        host_generation: 1,
-        process_generation: 1,
-        instructions: None,
         instance: Some(ProviderTarget {
             instance_id: ProviderInstanceId::new("grok"),
             launch: Some(LaunchSpec {
@@ -287,9 +266,24 @@ async fn grok_sign_in_verifies_key_stores_0600_injects_into_session_and_logout_r
             server_url: None,
             server_password: None,
         }),
-        external_mcp_servers: Vec::new(),
-        native_subagent_limit: None,
-        skills: Default::default(),
+        ..SessionSpec::new(
+            "t".into(),
+            EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: "grok".into(),
+                model_selection: ModelSelection {
+                    instance_id: "grok".into(),
+                    model: "grok-build".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::FullAccess,
+                cwd: dir.path().to_string_lossy().into_owned(),
+            },
+            McpEndpoint {
+                url: "http://127.0.0.1:9/mcp".into(),
+                bearer_token: "fake".into(),
+            },
+        )
     };
     let handle = factory.start(spec).await.expect("grok session starts");
     handle.session.shutdown().await;

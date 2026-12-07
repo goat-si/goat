@@ -1,0 +1,15 @@
+{
+  "changedFiles.binary": "二进制",
+  "changedFiles.collapseAllFolders": "折叠所有文件夹",
+  "changedFiles.deleted": "已删除",
+  "changedFiles.expandAllFolders": "展开所有文件夹",
+  "changedFiles.headerOne": "{count} 个文件已更改",
+  "changedFiles.headerOther": "{count} 个文件已更改",
+  "changedFiles.moreFilesOne": "完整差异中还有 {count} 个文件",
+  "changedFiles.moreFilesOther": "完整差异中还有 {count} 个文件",
+  "changedFiles.openDiff": "打开差异",
+  "changedFiles.openFullDiff": "打开完整差异",
+  "changedFiles.renamed": "已重命名",
+  "changedFiles.reverted": "已还原",
+  "changedFiles.showAllFiles": "显示全部 {count} 个文件"
+}

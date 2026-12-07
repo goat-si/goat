@@ -35,6 +35,7 @@ pub(super) fn create_req(title: &str, text: &str) -> CreateArtifact {
         kind: ArtifactKind::Html,
         project_id: None,
         thread_id: None,
+        origin: Default::default(),
         text: text.into(),
     }
 }
@@ -984,4 +985,34 @@ fn a_gc_failure_after_unlink_never_lets_a_row_claim_a_missing_file() {
             .is_none()
     );
     assert_exact(&store);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_data_dir_below_a_symlink_opens_and_a_symlinked_store_dir_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    // As on macOS, where temp and home paths run through /var -> /private/var.
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let store = open(&link);
+    let id = store
+        .create(create_req("t", "through a link"))
+        .unwrap()
+        .artifact
+        .artifact_id;
+    drop(store);
+    let store = open(&real);
+    assert_eq!(store.read(&id, None).unwrap().text, "through a link");
+    assert_exact(&store);
+    drop(store);
+
+    // The store's own directory must not be a symlink.
+    let other = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(real.join(ARTIFACTS_DIR), other.path().join(ARTIFACTS_DIR)).unwrap();
+    assert_eq!(
+        ArtifactStore::open(config(other.path())).unwrap_err().code,
+        Code::IoError
+    );
 }

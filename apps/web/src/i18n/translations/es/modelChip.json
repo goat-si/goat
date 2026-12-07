@@ -1,0 +1,22 @@
+{
+  "modelChip.deferred.cancel": "Cancelar",
+  "modelChip.deferred.cancelAria": "Cancelar el cambio pendiente a {model}",
+  "modelChip.deferred.notice": "Cambiando a {model} en el siguiente turno",
+  "modelChip.deferred.switchNow": "Cambiar ahora",
+  "modelChip.deferred.switchNowAria": "Interrumpir el turno actual y cambiar a {model} ahora",
+  "modelChip.effort.fast": "Rápido",
+  "modelChip.effort.fastMode": "Modo rápido",
+  "modelChip.effort.high": "Alto",
+  "modelChip.effort.low": "Bajo",
+  "modelChip.effort.medium": "Medio",
+  "modelChip.effort.minimal": "Mínimo",
+  "modelChip.effort.normal": "Normal",
+  "modelChip.effort.pending": "Aplicando el cambio de modelo…",
+  "modelChip.effort.reasoning": "Esfuerzo de razonamiento",
+  "modelChip.effort.serviceTier": "Nivel de servicio",
+  "modelChip.effort.standard": "Estándar",
+  "modelChip.effort.ultrafast": "Ultrarrápido",
+  "modelChip.effort.xhigh": "Muy alto",
+  "modelChip.error.changeFailed": "No se pudo cambiar el modelo.",
+  "modelChip.remoteLocked": "Este hilo se ejecuta en {machine}. Cambia su modelo en ese equipo."
+}

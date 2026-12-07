@@ -1,0 +1,23 @@
+{
+  "branchDelete.actionsAria": "Действия с веткой {branch}",
+  "branchDelete.cancel": "Отмена",
+  "branchDelete.commitShort": "Коммит {sha}",
+  "branchDelete.deleteBranch": "Удалить ветку",
+  "branchDelete.deleteBranchEllipsis": "Удалить ветку…",
+  "branchDelete.deleteFailedTitle": "Не удалось удалить ветку {branch}",
+  "branchDelete.deletedTitle": "Ветка {branch} удалена",
+  "branchDelete.forceDelete": "Удалить принудительно",
+  "branchDelete.forceDeleteBranch": "Принудительно удалить {branch}",
+  "branchDelete.genericError": "Произошла ошибка.",
+  "branchDelete.keepBranch": "Оставить ветку {branch}",
+  "branchDelete.menuAria": "Действия для {branch}",
+  "branchDelete.recreatedAt": "Создана заново на {sha}",
+  "branchDelete.restoreFailedTitle": "Не удалось восстановить ветку {branch}",
+  "branchDelete.restoredTitle": "Ветка {branch} восстановлена",
+  "branchDelete.undo": "Отменить",
+  "branchDelete.unmergedConfirmHeader": "{prompt} · Отмена / Удалить принудительно",
+  "branchDelete.unmergedOne": "1 неслитый коммит",
+  "branchDelete.unmergedOther": "Неслитых коммитов: {count}",
+  "branchDelete.unmergedUnknown": "Неслитые коммиты",
+  "branchDelete.worktreeBadge": "рабочее дерево"
+}

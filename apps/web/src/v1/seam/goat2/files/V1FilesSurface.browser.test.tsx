@@ -68,6 +68,74 @@ it("draws v1's tree at the right edge, 216px wide, and lists the workspace", asy
   await expect.poll(() => box.textContent?.includes("Loading files")).toBe(false);
 });
 
+/** The controls a user can reach in the Files header row (the file header, then the tree's header), left to right. */
+function headerRowControls(box: HTMLElement): HTMLElement[] {
+  const headers = [
+    box.querySelector<HTMLElement>("[data-files-viewer] > div:first-child"),
+    box.querySelector<HTMLElement>("[data-files-tree] [data-surface-subheader]"),
+  ].filter((el): el is HTMLElement => el !== null);
+  return headers
+    .flatMap((header) => [
+      ...header.querySelectorAll<HTMLElement>('button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])'),
+    ])
+    .filter(
+      (el) =>
+        !(el as HTMLButtonElement).disabled &&
+        el.closest("[inert]") === null &&
+        el.checkVisibility({ visibilityProperty: true }) &&
+        el.getBoundingClientRect().width > 0,
+    )
+    .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+}
+
+it("puts the tree toggle at the right end of the Files header row, after the keyboard help, open or hidden", async () => {
+  const { box } = mount(900, "files-toggle-order");
+  await expect.poll(() => treeOpen(box)).toBe(true);
+  await expect.poll(() => box.querySelector('[data-files-tree] button[aria-label="File keyboard shortcuts"]')).not.toBeNull();
+  // Tree open: the toggle is the last control of the tree's header, right after the keyboard help.
+  let controls = headerRowControls(box);
+  expect(controls.at(-1)?.hasAttribute("data-files-tree-toggle")).toBe(true);
+  expect(controls.at(-1)?.getAttribute("aria-label")).toBe("Hide file tree");
+  expect(controls.at(-2)?.getAttribute("aria-label")).toBe("File keyboard shortcuts");
+  expect(box.querySelector("[data-files-tree] [data-surface-subheader]")!.lastElementChild).toBe(toggle(box));
+  expect(box.querySelectorAll("[data-files-tree-toggle]")).toHaveLength(1);
+
+  // Tree hidden: one toggle, the last control of the file header.
+  toggle(box)!.click();
+  await expect.poll(() => treeOpen(box)).toBe(false);
+  expect(box.querySelectorAll("[data-files-tree-toggle]")).toHaveLength(1);
+  controls = headerRowControls(box);
+  expect(controls.at(-1)).toBe(toggle(box));
+  expect(toggle(box)!.getAttribute("aria-label")).toBe("Show file tree");
+  expect(box.querySelector("[data-files-viewer] > div:first-child")!.lastElementChild).toBe(toggle(box));
+
+  // The keyboard help still opens from the tree's header.
+  toggle(box)!.click();
+  await expect.poll(() => treeOpen(box)).toBe(true);
+  box.querySelector<HTMLButtonElement>('[data-files-tree] button[aria-label="File keyboard shortcuts"]')!.click();
+  await expect.poll(() => document.querySelector('dl[aria-label="File shortcuts"]')).not.toBeNull();
+});
+
+it("keeps focus on the tree toggle when it hides or shows the tree, by click or Mod+\\", async () => {
+  const { box } = mount(900, "files-toggle-focus");
+  await expect.poll(() => treeOpen(box)).toBe(true);
+  const focusedToggle = () => document.activeElement?.hasAttribute("data-files-tree-toggle") === true;
+  toggle(box)!.focus();
+  toggle(box)!.click();
+  await expect.poll(() => treeOpen(box)).toBe(false);
+  await expect.poll(focusedToggle).toBe(true);
+  toggle(box)!.click();
+  await expect.poll(() => treeOpen(box)).toBe(true);
+  await expect.poll(focusedToggle).toBe(true);
+  // The same from the keyboard shortcut while the toggle has focus.
+  toggle(box)!.dispatchEvent(new KeyboardEvent("keydown", { key: "\\", code: "Backslash", ctrlKey: true, bubbles: true, cancelable: true }));
+  await expect.poll(() => treeOpen(box)).toBe(false);
+  await expect.poll(focusedToggle).toBe(true);
+  toggle(box)!.dispatchEvent(new KeyboardEvent("keydown", { key: "\\", code: "Backslash", ctrlKey: true, bubbles: true, cancelable: true }));
+  await expect.poll(() => treeOpen(box)).toBe(true);
+  await expect.poll(focusedToggle).toBe(true);
+});
+
 it("folds the tree below 480px while keeping it mounted+inert and keeps a manual choice per tab", async () => {
   const narrow = mount(460, "files-narrow");
   await expect.poll(() => pressed(narrow.box)).toBe("false");
@@ -680,4 +748,54 @@ it("opens outside-repo folders without threadId, opens their files in the viewer
     .toBe(true);
   expect(viewer()?.textContent).not.toContain("Failed to read workspace file");
   expect(viewer()?.textContent).not.toContain("deleted_on_disk");
+});
+
+it("defaults writable Markdown files to Live WYSIWYG, switches Edit/Preview/Source, and falls back to Preview for read-only host Markdown", async () => {
+  const { userEvent } = await import("vitest/browser");
+  const host = new ScriptedHost();
+  const hostMd = "/host/docs/readonly.md";
+  host.entries = [{ path: "docs", kind: "directory" }];
+  host.files.set(
+    "docs/spec.md",
+    "---\ntitle: Spec\n---\n\n# Live Spec\n\n- [ ] Check default mode\n",
+  );
+  host.files.set(hostMd, "# Read-only Host Doc\n");
+
+  const box = mountScripted(host, { initialPath: "docs/spec.md" });
+  const viewer = () => box.querySelector<HTMLElement>("[data-files-file]");
+
+  // Writable .md defaults directly to Live WYSIWYG with Edit active in the 3-way switcher.
+  await expect
+    .poll(() => Boolean(viewer()?.querySelector("[data-file-markdown-wysiwyg]")), { timeout: 10_000 })
+    .toBe(true);
+  const wysiwygBtn = () => viewer()?.querySelector<HTMLButtonElement>('[data-markdown-mode-btn="wysiwyg"]');
+  const previewBtn = () => viewer()?.querySelector<HTMLButtonElement>('[data-markdown-mode-btn="preview"]');
+  const sourceBtn = () => viewer()?.querySelector<HTMLButtonElement>('[data-markdown-mode-btn="source"]');
+  await expect.poll(() => wysiwygBtn()?.getAttribute("aria-pressed"), { timeout: 10_000 }).toBe("true");
+  expect(wysiwygBtn()?.disabled).toBe(false);
+
+  // Switch to Preview.
+  await userEvent.click(previewBtn()!);
+  await expect.poll(() => previewBtn()?.getAttribute("aria-pressed")).toBe("true");
+  expect(viewer()?.querySelector("[data-file-markdown-wysiwyg]")).toBeNull();
+  expect(deepText(viewer())).toContain("Live Spec");
+
+  // Switch to Source.
+  await userEvent.click(sourceBtn()!);
+  await expect.poll(() => sourceBtn()?.getAttribute("aria-pressed")).toBe("true");
+  await expect.poll(() => findEditor(viewer()) !== null, { timeout: 10_000 }).toBe(true);
+
+  // Switch back to Live WYSIWYG.
+  await userEvent.click(wysiwygBtn()!);
+  await expect
+    .poll(() => Boolean(viewer()?.querySelector("[data-file-markdown-wysiwyg]")), { timeout: 10_000 })
+    .toBe(true);
+  expect(wysiwygBtn()?.getAttribute("aria-pressed")).toBe("true");
+
+  // Read-only host .md falls back to Preview with Edit disabled.
+  box.rerender({ initialPath: hostMd, initialRevealId: 2 });
+  await expect.poll(() => deepText(viewer()), { timeout: 10_000 }).toContain("Read-only Host Doc");
+  expect(viewer()?.querySelector("[data-file-markdown-wysiwyg]")).toBeNull();
+  expect(wysiwygBtn()?.disabled).toBe(true);
+  expect(previewBtn()?.getAttribute("aria-pressed")).toBe("true");
 });

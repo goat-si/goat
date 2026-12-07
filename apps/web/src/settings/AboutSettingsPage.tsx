@@ -43,6 +43,7 @@ export function AboutSettingsMain() {
           busy: updates.summary.busy,
           ...(onAction !== undefined ? { onAction } : {}),
           ...(updates.summary.manualDownload ? { manualDownload: updates.summary.manualDownload } : {}),
+          ...(updates.summary.failureNotice ? { failureNotice: updates.summary.failureNotice } : {}),
           ...(updates.state !== null && updates.state.releaseNotes.length > 0
             ? { releaseNotes: updates.state.releaseNotes, omittedReleaseCount: updates.state.omittedReleaseCount }
             : {}),

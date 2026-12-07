@@ -1,0 +1,19 @@
+{
+  "settings.fleet.backToFleet": "返回集群",
+  "settings.fleet.machineDetailsTitle": "设备详情与控制平面",
+  "settings.listDetail.backTo": "返回{list}",
+  "settings.nav.ariaLabel": "设置",
+  "settings.nav.backDefault": "返回",
+  "settings.nav.backTo": "返回 {target}",
+  "settings.nav.backToAria": "返回 {target} (Esc)",
+  "settings.nav.clearSearchAria": "清除设置搜索",
+  "settings.nav.escKey": "Esc",
+  "settings.nav.noMatches": "没有匹配的设置。",
+  "settings.nav.resultsAria": "设置搜索结果",
+  "settings.nav.searchPlaceholder": "搜索设置",
+  "settings.planned.description": "设置的这一部分将在 GOAT 2 的后续版本中推出。",
+  "settings.securitySystem.osPermissionsTitle": "系统权限",
+  "settings.securitySystem.osPermissionsUnavailable": "系统权限检查仅在桌面应用中可用。",
+  "settings.subpage.backTo": "返回 {page}",
+  "settings.topbar.breadcrumb": "设置 › {section}"
+}

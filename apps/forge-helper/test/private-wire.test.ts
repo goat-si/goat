@@ -36,6 +36,8 @@ import type { PullRequestSummary } from "@goat2/contracts-rs";
 import { FakeForgeDriver } from "../src/fake.ts";
 import { ForgeError, rememberGitLabCliToken, type ForgeDriver, type ForgeProviderStatus, type ForgeRequestContext, type PullRequestDetail } from "../src/protocol.ts";
 import { isActivity, isDetail, isProviderStatus, parseCredential, parseProviderRequest, parsePullRequestRequest } from "../src/validation.ts";
+import { toDetail } from "../src/drivers/mapping.ts";
+import type { ProviderChangeRequestDetail } from "../v1/packages/source-control-core/src/server/PullRequestProvider.ts";
 
 const cleanSummary: PullRequestSummary = { ...summary, title: "safe title" };
 const detail: PullRequestDetail = {
@@ -51,6 +53,20 @@ const status: ForgeProviderStatus = {
 };
 const fixed = (code: string, message: string) => ({ code, message });
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+test("detail accepts a merge queue removal and rejects invalid events", () => {
+  const removal = { id: "event-1", removedAt: "2026-01-01T00:00:00Z", reason: "checks failed" };
+  assert.equal(isDetail({ ...detail, mergeQueueRemoval: removal }), true);
+  assert.equal(isDetail({ ...detail, mergeQueueRemoval: { ...removal, id: "" } }), false);
+});
+
+test("provider detail maps the latest merge queue removal", () => {
+  const removal = { id: "event-1", removedAt: "2026-01-01T00:00:00Z", reason: "checks failed" };
+  const provider = { ...summary, number: 7, body: "", reviewers: [], checks: [],
+    mergeCapabilities: { merge: true, squash: true, rebase: true }, mergeQueueRemoval: removal } as unknown as ProviderChangeRequestDetail;
+  assert.deepEqual(toDetail({ ...key, host: "github.com" }, provider, "now").mergeQueueRemoval, removal);
+  assert.equal(toDetail(key, provider, "now").mergeQueueRemoval, undefined);
+});
 
 test("activity carries stable remarks and rejects malformed or secret-bearing replies", async () => {
   const activity = {

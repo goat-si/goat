@@ -7,6 +7,19 @@ const key = { cwd: "/repo", host: "example.test", repository: "org/repo", number
 const credential = { provider: "github", origin: "https://example.test", account: null,
   sourceFingerprint: "fixture", value: "fixture-secret" };
 
+test("viewed mutation reports unknown outcomes and is never retried", async () => {
+  const responses: Array<Record<string, unknown>> = [];
+  let calls = 0;
+  const server = createServer({ makeDriver: () => ({ getPullRequest: async () => { throw new Error(); }, writePullRequest: async () => { calls++; throw new Error("lost reply"); } }), write: (line, done) => { responses.push(JSON.parse(line)); done(); }, diagnostic: () => {}, exit: () => {} });
+  server.handleLine(JSON.stringify({ id: 1, method: "initialize", params: { protocol: 1, driver: "fixture" } }));
+  await new Promise((resolve) => setImmediate(resolve));
+  server.handleLine(JSON.stringify({ id: 2, method: "pr.set_file_viewed", params: { ...key, credential, path: "src/a.ts", viewed: true } }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal((responses.find((frame) => frame.id === 2)?.error as { code: string }).code, "result_unknown");
+  assert.equal(calls, 1);
+  await server.close();
+});
+
 test("GitLab review mutations are bound to the admitted project and MR", () => {
   const query = "mutation($projectPath: ID!, $iid: String!) { mergeRequestRequestChanges(input: { projectPath: $projectPath, iid: $iid }) { errors } }";
   assert.equal(isAdmittedGitLabReviewMutation(query, { projectPath: "org/repo", iid: "7" }, key), true);

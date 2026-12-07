@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join, win32 } from "node:path";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 
@@ -19,6 +19,8 @@ export interface WindowsInstallDeps {
   readonly spawnDetached: (file: string, args: readonly string[], env: NodeJS.ProcessEnv) => Promise<number | undefined>;
   /** Ends a helper that never proved it started. */
   readonly killProcess?: (pid: number) => void;
+  /** Whether a folder beside the install is missing, the installer's own, or one it refuses (default: the disk). */
+  readonly inspectUpdateFolder?: (folder: string) => Promise<WindowsUpdateFolderState>;
 }
 
 export interface WindowsInstallRequest {
@@ -57,6 +59,15 @@ export interface WindowsInstallIdentity {
 export const WINDOWS_HELPER_SCRIPT_FILENAME = "install-helper.ps1";
 export const WINDOWS_HELPER_LOCK_FILENAME = "install-helper.lock";
 export const WINDOWS_HELPER_LOG_FILENAME = "install-helper.log";
+/** Written by the helper when the installer fails; read when the previous version starts again. */
+export const WINDOWS_HELPER_RESULT_FILENAME = "install-helper-result.json";
+/**
+ * The marker the NSIS installer writes into the folders it makes beside the install, and its text
+ * (scripts/release/package-platform-release.ts WINDOWS_UPDATE_FOLDER_MARKER[_TEXT]; windows-nsis-update.test.ts
+ * checks both copies match). The installer removes such a folder itself and stops (exit 6) at any other.
+ */
+export const WINDOWS_UPDATE_FOLDER_MARKER = ".goat2-update-folder";
+export const WINDOWS_UPDATE_FOLDER_MARKER_TEXT = "goat2-update-folder/1";
 export const WINDOWS_DEFAULT_WAIT_SECONDS = 300;
 export const WINDOWS_MIN_WAIT_SECONDS = 120;
 export const WINDOWS_MAX_WAIT_SECONDS = 3600;
@@ -77,6 +88,7 @@ export const WINDOWS_INSTALL_HELPER_SCRIPT = String.raw`param(
   [Parameter(Mandatory = $true)][string]$LogPath,
   [Parameter(Mandatory = $true)][string]$ReadyPath,
   [Parameter(Mandatory = $true)][string]$LockPath,
+  [Parameter(Mandatory = $true)][string]$ResultPath,
   [Parameter(Mandatory = $true)][int]$TimeoutSeconds,
   [int]$InstallerTimeoutSeconds = 3600
 )
@@ -209,6 +221,32 @@ function Get-Blocker([string]$Dir) {
   return $null
 }
 
+# What GOAT shows once it runs again (windowsUpdateInstaller.ts readWindowsInstallResult): the installer's exit code
+# and the folder its message names (package-platform-release.ts buildWindowsNsisScript exit codes).
+function Write-Result([int]$Code, [string]$Dir) {
+  $folder = ''
+  $base = $Dir.TrimEnd('\')
+  if ($Code -eq 6) {
+    foreach ($suffix in @('.update-new', '.update-old')) {
+      if (Test-Path -LiteralPath ($base + $suffix) -PathType Container) { $folder = $base + $suffix; break }
+    }
+  } elseif ($Code -eq 7) {
+    $folder = $base + '.update-old'
+  } elseif ($Code -eq 8) {
+    $folder = $base
+  }
+  if ($folder -ne '') { Write-Log "the installer names the folder $folder" }
+  try {
+    $json = ConvertTo-Json -Compress -InputObject @{ installerExitCode = $Code; folder = $folder }
+    [IO.File]::WriteAllText($ResultPath, $json)
+  } catch {
+    Write-Log ('could not write the result: ' + $_.Exception.Message)
+  }
+}
+
+# A result left by an earlier helper describes an earlier attempt.
+try { [IO.File]::Delete($ResultPath) } catch { }
+
 try {
   $installDir = Get-InstallDir
   Write-Log "waiting up to $TimeoutSeconds s for GOAT to exit (install folder: $installDir)"
@@ -245,6 +283,7 @@ try {
   $code = $installer.ExitCode
   if ($code -ne 0) {
     Write-Log "the installer failed with exit code $code; the previous version stays installed"
+    Write-Result $code $installDir
     Start-Previous
     exit 5
   }
@@ -272,6 +311,40 @@ const IDENTITY_BY_BUNDLE_ID: Readonly<Record<string, WindowsInstallIdentity>> = 
 
 function fail(detail: string): never {
   throw new UpdateDiagnostic("updateDiagnostic77", { v1: detail });
+}
+
+export type WindowsUpdateFolderState = "missing" | "owned" | "foreign";
+
+/**
+ * How the installer will treat a folder beside the install: it removes one whose marker holds its text (or is empty,
+ * the marker of the first swap installer) and stops with exit 6 at any other folder.
+ */
+export async function inspectWindowsUpdateFolder(folder: string): Promise<WindowsUpdateFolderState> {
+  const info = await stat(folder).catch(() => null);
+  if (info === null || !info.isDirectory()) return "missing";
+  const marker = await readFile(join(folder, WINDOWS_UPDATE_FOLDER_MARKER), "utf8").catch(() => null);
+  return marker === "" || marker === WINDOWS_UPDATE_FOLDER_MARKER_TEXT ? "owned" : "foreign";
+}
+
+/** What the helper recorded about the installer's last failure (Write-Result in the helper script). */
+export interface WindowsInstallResult {
+  readonly installerExitCode: number;
+  /** The folder the installer's message names (exit 6, 7, 8), else null. */
+  readonly folder: string | null;
+}
+
+export async function readWindowsInstallResult(updatesDir: string): Promise<WindowsInstallResult | null> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse((await readFile(join(updatesDir, WINDOWS_HELPER_RESULT_FILENAME), "utf8")).replace(/^\uFEFF/u, ""));
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null) return null;
+  const { installerExitCode, folder } = parsed as { installerExitCode?: unknown; folder?: unknown };
+  if (typeof installerExitCode !== "number" || !Number.isSafeInteger(installerExitCode) || installerExitCode === 0) return null;
+  const named = typeof folder === "string" && folder.length > 0 && folder.length <= 1024 ? folder : null;
+  return { installerExitCode, folder: named };
 }
 
 /**
@@ -336,6 +409,7 @@ export interface WindowsHelperArgsInput {
   readonly logPath: string;
   readonly readyPath: string;
   readonly lockPath: string;
+  readonly resultPath: string;
   readonly waitSeconds: number;
 }
 
@@ -370,6 +444,8 @@ export function buildWindowsHelperArgs(input: WindowsHelperArgsInput): string[] 
     input.readyPath,
     "-LockPath",
     input.lockPath,
+    "-ResultPath",
+    input.resultPath,
     "-TimeoutSeconds",
     String(input.waitSeconds),
   ];
@@ -396,9 +472,17 @@ export async function startWindowsUpdateInstall(
   if (!request.setupPath.toLowerCase().endsWith(".exe")) fail("the Windows update is not an .exe installer");
   const identity = request.identity ?? resolveWindowsInstallIdentity(request.bundleId, request.execPath);
   assertDefaultInstallFolder(request.execPath, identity, request.env);
+  // The installer stops (exit 6) at a folder beside the install it did not make, after GOAT quit: say so now, with
+  // the folder, and stay open (#4262).
+  const installDir = win32.dirname(request.execPath);
+  const inspect = deps.inspectUpdateFolder ?? inspectWindowsUpdateFolder;
+  for (const folder of [installDir + ".update-new", installDir + ".update-old"]) {
+    if ((await inspect(folder)) === "foreign") throw new UpdateDiagnostic("updateWindowsLeftover", { path: folder });
+  }
   const scriptPath = join(request.updatesDir, WINDOWS_HELPER_SCRIPT_FILENAME);
   const logPath = join(request.updatesDir, WINDOWS_HELPER_LOG_FILENAME);
   const lockPath = join(request.updatesDir, WINDOWS_HELPER_LOCK_FILENAME);
+  const resultPath = join(request.updatesDir, WINDOWS_HELPER_RESULT_FILENAME);
   const readyPath = join(request.updatesDir, "install-helper-" + randomBytes(6).toString("hex") + ".ready");
   await mkdir(request.updatesDir, { recursive: true });
   // UTF-8 with BOM and CRLF: what Windows PowerShell 5.1 reads without guessing the code page.
@@ -414,6 +498,7 @@ export async function startWindowsUpdateInstall(
     logPath,
     readyPath,
     lockPath,
+    resultPath,
     waitSeconds: clampWindowsWaitSeconds(request.waitSeconds),
   });
   let helperPid: number | undefined;

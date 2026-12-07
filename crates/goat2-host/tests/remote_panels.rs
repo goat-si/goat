@@ -3581,6 +3581,8 @@ async fn remote_watch_thread_pull_request_forwards_to_owner() {
     }
 
     let detail = ProtoDetail {
+        merge_queue_removal: None,
+        closing_issues: None,
         summary: PullRequestSummary {
             host: "github.com".into(),
             repository: "owner/repo".into(),
@@ -3605,6 +3607,8 @@ async fn remote_watch_thread_pull_request_forwards_to_owner() {
             merged_at: None,
             closed_at: None,
         },
+        merge_state_status: None,
+        behind_by: None,
         body: Some("Body".into()),
         head_sha: Some("deadbeef".into()),
         reviewers: None,
@@ -3624,7 +3628,10 @@ async fn remote_watch_thread_pull_request_forwards_to_owner() {
         pr_driver: None,
         text_generator: None,
         credential_source: None,
+        gitea_credentials: None,
         cli_credentials: None,
+        github_app: None,
+        azure_credentials: None,
         poll: ForgePollCadence {
             open_interval: Duration::from_secs(600),
             checks_pending_interval: Duration::from_secs(600),
@@ -3764,6 +3771,10 @@ impl goat2_host::forge::ForgeBackend for PrWorktreeBackend {
     ) -> Result<goat2_host::forge::protocol::PullRequestDetail, goat2_host::forge::ForgeBackendError>
     {
         Ok(goat2_host::forge::protocol::PullRequestDetail {
+            merge_queue_removal: None,
+            closing_issues: None,
+            merge_state_status: None,
+            behind_by: None,
             summary: self.summary.clone(),
             body: None,
             head_sha: Some(self.head_sha.clone()),
@@ -3874,6 +3885,9 @@ fn pr_worktree_forge(
         checkout_calls: std::sync::atomic::AtomicUsize::new(0),
     });
     let config = ForgeHostConfig {
+        azure_credentials: None,
+        gitea_credentials: None,
+        github_app: None,
         service: Some(ForgeService::new(backend.clone())),
         helper: None,
         pr_driver: None,

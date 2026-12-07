@@ -1,0 +1,23 @@
+{
+  "newThread.addProject.remoteUnavailable": "ここから {name} にプロジェクトを追加することはまだできません。{name} で GOAT を開いて追加するか、「実行先」を「このマシン」にしてここに追加してください。",
+  "newThread.currentWorkspace": "現在のワークスペース",
+  "newThread.machine.empty": "一致するマシンはありません。",
+  "newThread.machine.heldCount": "開始待ち {count}",
+  "newThread.machine.moreProjects": "他 {count} 件",
+  "newThread.machine.needsYouCount": "対応待ち: {count}",
+  "newThread.machine.noProjects": "プロジェクトなし",
+  "newThread.machine.overloaded": "過負荷",
+  "newThread.machine.projectsLoading": "プロジェクトを読み込み中…",
+  "newThread.machine.recent": "最近",
+  "newThread.machine.search": "マシンまたはプロジェクトを検索…",
+  "newThread.machine.startsWithoutProject": "{project} なしで開始",
+  "newThread.machine.underLoad": "負荷あり",
+  "newThread.machineOptionsError": "マシンのオプションを読み込めませんでした。",
+  "newThread.machineOptionsLoading": "マシンのオプションを読み込み中…",
+  "newThread.newWorktree": "新しいワークツリー",
+  "newThread.projectDetailsUnavailable": "プロジェクトの詳細を表示できません",
+  "newThread.projectLabel": "プロジェクト",
+  "newThread.runOn": "実行先",
+  "newThread.thisMachine": "このマシン",
+  "newThread.workspaceLabel": "ワークスペース"
+}

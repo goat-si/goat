@@ -1,0 +1,13 @@
+{
+  "childApprovals.defaultTitle": "子智能体线程",
+  "childApprovals.open": "打开",
+  "childApprovals.openAria": "打开 {title} 进行回复",
+  "childApprovals.regionAria": "等待输入的子智能体请求",
+  "childApprovals.summary.approval": "等待审批",
+  "childApprovals.summary.decision": "等待决策",
+  "childApprovals.summary.default": "等待输入",
+  "childApprovals.summary.question": "等待回答",
+  "childApprovals.summary.signin": "需要登录",
+  "childApprovals.waitingOne": "1 个子智能体在等待输入",
+  "childApprovals.waitingOther": "{count} 个子智能体在等待输入"
+}

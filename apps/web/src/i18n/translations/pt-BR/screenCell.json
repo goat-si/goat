@@ -1,0 +1,11 @@
+{
+  "screenCell.closePreviewAria": "Fechar a prévia",
+  "screenCell.dialogAria": "Tela {current} de {total}",
+  "screenCell.loadingAria": "Carregando captura de tela",
+  "screenCell.nextAria": "Próxima captura de tela",
+  "screenCell.openPreviewAria": "Abrir a prévia da tela {index}",
+  "screenCell.previousAria": "Captura de tela anterior",
+  "screenCell.retry": "Tentar novamente",
+  "screenCell.screenLabel": "Tela {index}",
+  "screenCell.unavailable": "Captura de tela indisponível"
+}

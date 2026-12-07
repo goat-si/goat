@@ -1,0 +1,5 @@
+{
+  "prLink.linkFailedTitle": "Pull Request konnte nicht verknüpft werden",
+  "prLink.notConnected": "Nicht mit dem GOAT-Host verbunden.",
+  "prLink.unlinkFailedTitle": "Verknüpfung des Pull Requests konnte nicht aufgehoben werden"
+}

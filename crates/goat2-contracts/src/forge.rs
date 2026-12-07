@@ -233,9 +233,60 @@ pub struct PullRequestRef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestMergeQueueRemoval {
+    pub id: String,
+    pub removed_at: String,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestClosingIssue {
+    pub number: u32,
+    pub title: String,
+    pub state: String,
+    pub url: String,
+    pub repository: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestClosingIssues {
+    pub total_count: u32,
+    pub issues: Vec<PullRequestClosingIssue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PullRequestDetail {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "PullRequestClosingIssues")]
+    #[ts(optional)]
+    pub closing_issues: Option<Box<PullRequestClosingIssues>>,
     pub summary: PullRequestSummary,
+    /// Provider merge state; unknown future values are preserved.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub merge_state_status: Option<String>,
+    /// Number of commits the branch is behind its base, when known.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "u32")]
+    #[ts(optional)]
+    pub behind_by: Option<u32>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -276,6 +327,14 @@ pub struct PullRequestDetail {
     #[schemars(with = "MergeCapabilities")]
     #[ts(optional)]
     pub merge_capabilities: Option<MergeCapabilities>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "PullRequestMergeQueueRemoval")]
+    #[ts(optional)]
+    pub merge_queue_removal: Option<PullRequestMergeQueueRemoval>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
