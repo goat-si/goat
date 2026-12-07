@@ -119,6 +119,47 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame(props: {
       className="group/html-render relative w-full min-w-0"
       style={wrapperStyle}
     >
+      {src !== null && isActive ? (
+        <header
+          data-visual-toolbar="true"
+          className="mb-1 flex min-h-6 items-center justify-between gap-2"
+        >
+          <span className="min-w-0 truncate text-xs font-medium text-muted-foreground">
+            {title}
+          </span>
+          <div className="flex shrink-0 items-center gap-1 opacity-70 transition-opacity duration-90 hover:opacity-100 focus-within:opacity-100 group-hover/html-render:opacity-100 pointer-coarse:opacity-100">
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    aria-label="Open full screen"
+                    size="icon-xs"
+                    variant="ghost"
+                    className="text-muted-foreground hover:text-foreground"
+                    onClick={async () => {
+                      const url =
+                        loaded !== null && loaded.expiresAt - Date.now() > MIN_URL_LIFE_MS
+                          ? src
+                          : await refresh().catch(() => null);
+                      if (url !== null) setExpandedSrc(url);
+                      else
+                        toastManager.add({
+                          type: "error",
+                          title: "Page unavailable",
+                          description: "Reconnect to the environment and try again.",
+                        });
+                    }}
+                  />
+                }
+              >
+                <Maximize2Icon className="size-3.5" />
+              </TooltipTrigger>
+              <TooltipPopup side="left">Open full screen</TooltipPopup>
+            </Tooltip>
+          </div>
+        </header>
+      ) : null}
       <div className="relative w-full" style={{ height }}>
         {src !== null ? (
           isActive ? (
@@ -144,36 +185,6 @@ export const HtmlRenderFrame = memo(function HtmlRenderFrame(props: {
                   onFullscreenChange={onFullscreenChange}
                 />
               </RenderErrorBoundary>
-              <div className="absolute end-2 top-2 flex gap-1 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/html-render:opacity-100 pointer-coarse:opacity-100">
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        aria-label="Open full screen"
-                        size="icon-xs"
-                        variant="outline"
-                        className="bg-card/95"
-                        onClick={async () => {
-                          const url =
-                            loaded !== null && loaded.expiresAt - Date.now() > MIN_URL_LIFE_MS
-                              ? src
-                              : await refresh().catch(() => null);
-                          if (url !== null) setExpandedSrc(url);
-                          else
-                            toastManager.add({
-                              type: "error",
-                              title: "Page unavailable",
-                              description: "Reconnect to the environment and try again.",
-                            });
-                        }}
-                      />
-                    }
-                  >
-                    <Maximize2Icon className="size-3.5" />
-                  </TooltipTrigger>
-                  <TooltipPopup side="left">Open full screen</TooltipPopup>
-                </Tooltip>
-              </div>
               {expandedSrc !== null ? (
                 <HtmlRenderDialog
                   src={expandedSrc}

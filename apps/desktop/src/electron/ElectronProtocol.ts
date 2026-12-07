@@ -4,8 +4,10 @@
 import { readFile, stat } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
 import * as Electron from "electron";
+import { isUntrustedSandboxShellPathname } from "../window/rendererNavigation.ts";
 
 export const DESKTOP_HOST = "app";
+export const LIVE_VISUAL_SHELL_PATH = "/live-visual-shell.html";
 // GOAT 2 (Dev) must share nothing with GOAT v1 ("goat" / "goat-dev"); release GOAT 2 gets "goat2" later.
 const DESKTOP_PRODUCTION_SCHEME = "goat2";
 const DESKTOP_DEVELOPMENT_SCHEME = "goat2-dev";
@@ -51,6 +53,30 @@ export function makeDesktopContentSecurityPolicy(scheme: string): string {
     "base-uri 'self'",
     "form-action 'self'",
   ].join("; ");
+}
+
+export function makeLiveVisualShellContentSecurityPolicy(): string {
+  return [
+    "default-src 'none'",
+    "script-src 'unsafe-inline'",
+    "style-src 'unsafe-inline'",
+    "img-src data: blob:",
+    "font-src data:",
+    "connect-src blob: data:",
+    "worker-src 'none'",
+    "frame-src 'none'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'self'",
+    "sandbox allow-scripts allow-forms",
+  ].join("; ");
+}
+
+export function contentSecurityPolicyForDesktopPath(scheme: string, pathname: string): string {
+  return isUntrustedSandboxShellPathname(pathname)
+    ? makeLiveVisualShellContentSecurityPolicy()
+    : makeDesktopContentSecurityPolicy(scheme);
 }
 
 function withContentSecurityPolicy(response: Response, policy: string): Response {
@@ -147,8 +173,9 @@ export async function serveDesktopAsset(request: Request, assetDirectory: string
 
 /** Serves the packaged renderer from `assetDirectory` with v1's content security policy. */
 export function registerDesktopProtocol(scheme: string, assetDirectory: string): void {
-  const contentSecurityPolicy = makeDesktopContentSecurityPolicy(scheme);
-  Electron.protocol.handle(scheme, async (request) =>
-    withContentSecurityPolicy(await serveDesktopAsset(request, assetDirectory), contentSecurityPolicy),
-  );
+  Electron.protocol.handle(scheme, async (request) => {
+    const pathname = new URL(request.url).pathname;
+    const policy = contentSecurityPolicyForDesktopPath(scheme, pathname);
+    return withContentSecurityPolicy(await serveDesktopAsset(request, assetDirectory), policy);
+  });
 }

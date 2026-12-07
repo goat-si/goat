@@ -1,6 +1,72 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createMainWindowNavigationGuard } from "./rendererNavigation.ts";
+import {
+  createMainWindowNavigationGuard,
+  isSameOriginRendererNavigation,
+  isUntrustedSandboxShellPathname,
+} from "./rendererNavigation.ts";
+
+describe("isSameOriginRendererNavigation", () => {
+  it("allows trusted same-origin app routes", () => {
+    assert.equal(
+      isSameOriginRendererNavigation({
+        applicationUrl: "goat2://app/",
+        navigationUrl: "goat2://app/threads/thr_123",
+      }),
+      true,
+    );
+    assert.equal(
+      isSameOriginRendererNavigation({
+        applicationUrl: "http://localhost:5733/",
+        navigationUrl: "http://localhost:5733/settings/general?tab=1",
+      }),
+      true,
+    );
+  });
+
+  it("blocks /live-visual-shell.html (and encoded/case variants) from privileged top-level navigation", () => {
+    for (const navigationUrl of [
+      "goat2://app/live-visual-shell.html",
+      "goat2://app/live-visual-shell.html?compact=1#goat-theme=%7B%7D",
+      "goat2://app/LIVE-VISUAL-SHELL.HTML",
+      "goat2://app//live-visual-shell.html",
+      "goat2://app/%6cive-visual-shell.html",
+      "goat2://app/live-visual-shell.html/",
+      "http://localhost:5733/live-visual-shell.html",
+    ]) {
+      assert.equal(
+        isSameOriginRendererNavigation({
+          applicationUrl: navigationUrl.startsWith("http:")
+            ? "http://localhost:5733/"
+            : "goat2://app/",
+          navigationUrl,
+        }),
+        false,
+        `must exclude ${navigationUrl} from trusted top-level app URLs`,
+      );
+    }
+
+    assert.equal(isUntrustedSandboxShellPathname("/live-visual-shell.html"), true);
+    assert.equal(isUntrustedSandboxShellPathname("/index.html"), false);
+  });
+
+  it("rejects cross-origin and different-scheme navigations", () => {
+    assert.equal(
+      isSameOriginRendererNavigation({
+        applicationUrl: "goat2://app/",
+        navigationUrl: "goat2-dev://app/",
+      }),
+      false,
+    );
+    assert.equal(
+      isSameOriginRendererNavigation({
+        applicationUrl: "goat2://app/",
+        navigationUrl: "https://example.com/",
+      }),
+      false,
+    );
+  });
+});
 
 function harness() {
   const opened: string[] = [];
