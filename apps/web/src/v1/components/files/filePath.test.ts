@@ -3,7 +3,6 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   breadcrumbPathOf,
   fileBreadcrumbChildren,
-  fileBreadcrumbLabel,
   fileBreadcrumbs,
   isListableHostFolder,
   retainedBreadcrumbTrail,
@@ -59,17 +58,6 @@ describe("fileBreadcrumbs", () => {
 describe("breadcrumbPathOf", () => {
   it("keeps the home root listable", () => {
     expect(breadcrumbPathOf("~/")).toBe("~/");
-  });
-});
-
-describe("fileBreadcrumbLabel", () => {
-  it("extracts Windows drive/UNC basenames while preserving literal POSIX backslashes (basename-split-slash-only)", () => {
-    expect(fileBreadcrumbLabel("C:\\Users\\alice\\repo", "goat")).toBe("repo");
-    expect(fileBreadcrumbLabel("C:\\", "goat")).toBe("C:");
-    expect(fileBreadcrumbLabel("\\\\nas\\share\\docs", "goat")).toBe("docs");
-    expect(fileBreadcrumbLabel("dir\\one", "goat")).toBe("dir\\one");
-    expect(fileBreadcrumbLabel("dir\\one/report.txt", "goat")).toBe("report.txt");
-    expect(fileBreadcrumbLabel("", "goat")).toBe("goat");
   });
 });
 

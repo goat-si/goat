@@ -846,22 +846,21 @@ export function createExternalLauncher(deps: ExternalLauncherDeps = {}): Desktop
     if (!exists) {
       throw new Error(`No file or folder exists at ${expanded}`);
     }
+    const revealTarget = platform === "win32" ? expanded.replaceAll("/", "\\") : expanded;
     if (deps.showItemInFolder !== undefined) {
-      await deps.showItemInFolder(expanded);
+      await deps.showItemInFolder(revealTarget);
       return;
     }
     const launchEnv = sanitizeExternalLaunchEnv(getEnv());
     if (platform === "darwin") {
-      await spawnDetached({ command: "open", args: ["-R", expanded], env: launchEnv });
+      await spawnDetached({ command: "open", args: ["-R", revealTarget], env: launchEnv });
       return;
     }
     if (platform === "win32") {
-      if (WINDOWS_CMD_UNSAFE_PATTERN.test(expanded)) {
+      if (WINDOWS_CMD_UNSAFE_PATTERN.test(revealTarget)) {
         throw new Error("file-manager cannot open a path containing unsafe characters");
       }
-      // Explorer reads `/` as a switch; convert drive path separators to `\`.
-      const explorerTarget = expanded.replaceAll("/", "\\");
-      await spawnDetached({ command: "explorer.exe", args: [`/select,${explorerTarget}`], env: launchEnv });
+      await spawnDetached({ command: "explorer.exe", args: [`/select,${revealTarget}`], env: launchEnv });
       return;
     }
     await spawnDetached({ command: "xdg-open", args: [pathApi.dirname(expanded)], env: launchEnv });
@@ -917,14 +916,14 @@ export function createExternalLauncher(deps: ExternalLauncherDeps = {}): Desktop
         }
         target = canonical;
       }
+      const openTarget = platform === "win32" ? target.replaceAll("/", "\\") : target;
       if (deps.openPath !== undefined) {
-        const failure = await deps.openPath(target);
+        const failure = await deps.openPath(openTarget);
         if (failure.length > 0) throw new Error(failure);
         return;
       }
       const launchEnv = sanitizeExternalLaunchEnv(env);
       const command = platform === "darwin" ? "open" : platform === "win32" ? "explorer.exe" : "xdg-open";
-      const openTarget = platform === "win32" ? target.replaceAll("/", "\\") : target;
       await spawnDetached({ command, args: [openTarget], env: launchEnv });
       return;
     }

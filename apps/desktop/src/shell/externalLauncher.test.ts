@@ -497,6 +497,29 @@ describe("externalLauncher discovery & launch", () => {
     assert.deepEqual(spawned[0]!.args, ["/select,C:\\repo\\src\\index.ts"]);
     assert.equal(spawned[1]!.command, "explorer.exe");
     assert.deepEqual(spawned[1]!.args, ["C:\\repo"]);
+
+    const revealed: string[] = [];
+    const opened: string[] = [];
+    const electronLauncher = createExternalLauncher({
+      platform: "win32",
+      getEnv: () => ({ PATH: "C:\\Windows\\System32" }),
+      homeDirectory: "C:\\Users\\jun",
+      fs,
+      showItemInFolder: async (p) => {
+        revealed.push(p);
+      },
+      openPath: async (p) => {
+        opened.push(p);
+        return "";
+      },
+      spawnDetached: async () => {
+        throw new Error("should not spawn when Electron shell callbacks are injected");
+      },
+    });
+    await electronLauncher.revealInFinder("C:/repo/src/index.ts");
+    await electronLauncher.openInEditor({ path: "C:/repo", editor: "file-manager" });
+    assert.deepEqual(revealed, ["C:\\repo\\src\\index.ts"]);
+    assert.deepEqual(opened, ["C:\\repo"]);
   });
 
   it("reads Windows SystemRoot and ComSpec case-insensitively on plain-object env copies", async () => {

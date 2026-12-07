@@ -94,7 +94,3 @@ export function fileBreadcrumbParent(directoryPath: string): string | null {
   const separatorIndex = directoryPath.lastIndexOf("/");
   return separatorIndex === -1 ? "" : directoryPath.slice(0, separatorIndex);
 }
-
-export function fileBreadcrumbLabel(path: string, projectName: string): string {
-  return fileBreadcrumbs(projectName, path).at(-1)?.label ?? projectName;
-}
