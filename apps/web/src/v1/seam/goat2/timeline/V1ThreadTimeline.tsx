@@ -134,8 +134,7 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionPro
   readonly onUnsettle?: (() => void) | undefined;
   /** P5-W: retry a failed workspace preparation (retry_thread; v1 retryWorkspacePreparation, useWorktreeSetup.ts:141-148). */
   readonly onRetryWorkspacePreparation?: ((runId: string) => void) | undefined;
-  readonly onSkipSetup?: ((runId: string) => Promise<void>) | null | undefined;
-  readonly onApproveSetup?: ((runId: string, digest: string) => Promise<void>) | null | undefined; // approve_worktree_script
+  readonly onSkipSetup?: ((runId: string) => Promise<void>) | null | undefined; readonly onApproveSetup?: ((runId: string, digest: string) => Promise<void>) | null | undefined;
   readonly onCancelSetup?: ((runId: string) => Promise<void>) | null | undefined;
   readonly setupWorkspace?: { readonly worktreePath: string | null; readonly branch: string | null } | undefined;
   /** Runs a fenced shell code block in the thread's drawer terminal (v1 useChatTerminalActions.ts:308-315). */
