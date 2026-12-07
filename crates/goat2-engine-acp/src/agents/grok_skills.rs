@@ -137,6 +137,7 @@ pub async fn discover_skills(program: &Path, context: &PromptContext) -> Option<
     let cwd = (!context.cwd.is_empty()).then(|| std::path::Path::new(&context.cwd));
     let resolved = crate::process::resolve_program(program, child_path.as_deref(), cwd).ok()?;
     let mut command = tokio::process::Command::new(resolved);
+    goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
     command
         .args(["inspect", "--json"])
         .stdin(std::process::Stdio::null());

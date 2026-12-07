@@ -1016,6 +1016,7 @@ async fn probe_control_initialize_and_usage(
     cwd: Option<&std::path::Path>,
 ) -> ControlProbeResult {
     let mut command = Command::new(&options.binary);
+    goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
     command
         .args(probe_args(crate::text_generation::has_managed_mcp_config()))
         .current_dir(

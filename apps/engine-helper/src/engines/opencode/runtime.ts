@@ -92,6 +92,7 @@ export async function startServer(
     ...(launch?.args ?? []), "serve", "--hostname=127.0.0.1", `--port=${port}`,
   ], {
     cwd, env: { ...environment, OPENCODE_SERVER_PASSWORD: password, OPENCODE_CONFIG_CONTENT: resolveOpenCodeConfigContent(launch?.env, process.env, target?.skills?.skillDirs) },
+    windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"],
   });
   let closing = false;

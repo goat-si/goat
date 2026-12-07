@@ -403,6 +403,7 @@ impl ProvisionOps for SystemProvisionOps {
         let secs = timeout.as_secs().max(1).to_string();
         let max_bytes_str = max_bytes.to_string();
         let mut cmd = tokio::process::Command::new(curl_program());
+        goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut cmd);
         cmd.env_clear()
             .envs(std::env::vars().filter(|(k, _)| {
                 [
@@ -519,6 +520,7 @@ impl ProvisionOps for SystemProvisionOps {
 
     async fn read_driver_version(&self, driver_exe: &Path) -> Result<String, ProvisionError> {
         let mut cmd = tokio::process::Command::new(driver_exe);
+        goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut cmd);
         cmd.env_clear()
             .envs(driver_version_env(std::env::vars()))
             .arg("--version")
@@ -865,6 +867,7 @@ async fn run_tool_bounded(
     args: &[&Path],
 ) -> Result<std::process::Output, ProvisionError> {
     let mut cmd = tokio::process::Command::new(program);
+    goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut cmd);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

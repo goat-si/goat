@@ -274,6 +274,7 @@ impl ChildProcess {
             launch.cwd.as_deref(),
         );
         let mut command = Command::new(&program);
+        goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
         command
             .args(&args)
             .stdin(Stdio::piped())

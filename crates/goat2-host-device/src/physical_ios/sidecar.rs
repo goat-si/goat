@@ -480,6 +480,8 @@ impl SidecarBackend {
         if gate.sealed || self.stop_epoch.load(Ordering::Acquire) != epoch {
             return Err(unavailable("Sidecar stopped during startup"));
         }
+        use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        cmd.no_console_window();
         let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
             .map_err(|_| unavailable(err))?;
         let (stdout, stderr) = (child.stdout.take(), child.stderr.take());

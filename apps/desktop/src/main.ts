@@ -232,7 +232,7 @@ function readBuildInfo(): BuildInfo {
   if (existsSync(file)) return JSON.parse(readFileSync(file, "utf8")) as BuildInfo;
   const git = (...args: string[]) => {
     try {
-      return execFileSync("git", ["-C", REPO_ROOT, ...args], { encoding: "utf8" }).trim();
+      return execFileSync("git", ["-C", REPO_ROOT, ...args], { encoding: "utf8", windowsHide: true }).trim();
     } catch {
       return "";
     }
@@ -428,7 +428,7 @@ function appOwnerId(): string {
 /** `goat2-host version` of the host this app ships; null when it cannot be asked. */
 function shippedHostVersion(): string | null {
   try {
-    const out = execFileSync(hostBinary, ["version"], { encoding: "utf8", timeout: 5_000 });
+    const out = execFileSync(hostBinary, ["version"], { encoding: "utf8", timeout: 5_000, windowsHide: true });
     const value = JSON.parse(out) as { version?: unknown };
     return typeof value.version === "string" ? value.version : null;
   } catch {

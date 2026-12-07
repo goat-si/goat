@@ -157,7 +157,7 @@ const trimmed = (value: string | undefined): string | undefined => {
  */
 export const runCommandOutput: CommandRunner = (command, args, options) =>
   new Promise((resolve) => {
-    if (options.probes?.stopped === true) {
+    if (process.platform === "win32" || options.probes?.stopped === true) {
       resolve("");
       return;
     }

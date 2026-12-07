@@ -461,6 +461,7 @@ async fn run_official_grok_login_with_timeout(
         crate::process::resolve_program(program, env.get("PATH").map(std::ffi::OsStr::new), None)
             .map_err(|_| "Grok CLI (`grok`) was not found on PATH.".to_owned())?;
     let mut cmd = tokio::process::Command::new(resolved);
+    goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut cmd);
     cmd.arg("login")
         .env_clear()
         .envs(env)

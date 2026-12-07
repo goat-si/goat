@@ -311,6 +311,7 @@ pub async fn acp_initialize_only(
         cwd,
     );
     let mut command = tokio::process::Command::new(resolved);
+    goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
     command
         .args(argv)
         .env_clear()
