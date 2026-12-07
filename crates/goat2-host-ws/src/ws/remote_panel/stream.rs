@@ -261,6 +261,17 @@ pub(in crate::ws) fn handle_ui_frame(
     ) {
         return Some(frame);
     }
+    // Settings > Skills & MCP asks another machine for its own global skills (no thread): that is a
+    // settings frame (`ui_remote_settings.skills_mcp/1`, `remote_settings::handle_ui_frame`).
+    if matches!(
+        frame,
+        ClientFrame::RescanGlobalSkills {
+            thread_id: None,
+            ..
+        }
+    ) {
+        return Some(frame);
+    }
 
     // Streaming & high-rate remote frames go over `/mesh/panel_stream`.
     match frame {

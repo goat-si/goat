@@ -6,6 +6,7 @@ import type { ClientFrame, MachineRef } from "@goat2/contracts-rs";
 import type { ProviderPortMethod, ProviderPortShape, ProviderPortStream } from "../v1/seam/goat2/surfaces.types.ts";
 import type { ProviderAuthState, ProviderCommandBody, ProviderCommandValue, ProviderInstallState, ServerProviderEntry } from "./wire.ts";
 import { webT } from "../i18n/index.ts";
+import { outcomeUnknown, targetAnswered } from "../host/remoteMutationKeys.ts";
 
 export type HostProviderMethod = ProviderPortMethod | "goat2.deleteProviderInstance";
 export type HostProviderCommandBody =
@@ -176,16 +177,6 @@ export type PortProviderState = ProviderFeedState | (Omit<ProviderFeedState, "st
 const closedMessage = () => webT("providers.port.closed");
 
 type CommandAnswer = Awaited<ReturnType<HostClient["providerCommand"]>>;
-/** No answer says whether it ran: a dropped link, a timeout or a lost connection after the command left. */
-const outcomeUnknown = (r: CommandAnswer) => !r.ok && r.error?.code === "unknown_outcome";
-/** Refusals made before the target ran anything (this host's or the link's): they say nothing about an earlier try. */
-const NOT_FROM_TARGET_CODES = new Set(["unknown_outcome", "unavailable", "timeout"]);
-const NOT_FROM_TARGET_REASONS = new Set([
-  "remote_outdated", "remote_unreachable", "peer_unreachable", "identity_changed", "no_answer", "disconnected",
-]);
-/** The target ran the command and answered: ok, or its own refusal. */
-const targetAnswered = (r: CommandAnswer) =>
-  r.ok || (!NOT_FROM_TARGET_CODES.has(r.error?.code ?? "") && !NOT_FROM_TARGET_REASONS.has(r.error?.reason ?? ""));
 /** Provider setup on another machine whose request key is kept while its outcome is unknown (one per action). */
 function setupActionKey(body: HostProviderCommandBody): string | null {
   switch (body.type) {

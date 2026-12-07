@@ -290,3 +290,102 @@ fn provider_steps_need_control_threads_and_are_denied_to_workers_voters_and_phon
         );
     }
 }
+
+#[test]
+fn skills_mcp_frames_target_a_machine_and_need_their_capability() {
+    let machine = json!({ "nodeId": "dev-b", "name": "Mac Studio" });
+    for (raw, mutating) in [
+        (
+            json!({ "type": "rescan_global_skills", "reqId": "r", "clientRequestId": "c" }),
+            false,
+        ),
+        (
+            json!({ "type": "remove_global_skill", "reqId": "r", "clientRequestId": "c", "name": "goat:demo" }),
+            true,
+        ),
+        (
+            json!({ "type": "remove_mcp_server", "reqId": "r", "clientRequestId": "c", "name": "linear" }),
+            true,
+        ),
+        (
+            json!({
+                "type": "patch_mcp_server", "reqId": "r", "clientRequestId": "c", "name": "linear",
+                "enabled": false, "removeKeys": ["Authorization"]
+            }),
+            true,
+        ),
+    ] {
+        // Decodes on the target without machine.
+        let parsed: SettingsEnvelope = serde_json::from_value(json!({ "frame": raw.clone() }))
+            .unwrap_or_else(|e| panic!("{raw}: {e}"));
+        assert!(is_skills_mcp_frame(&parsed.frame), "{raw}");
+        assert!(skills_mcp_refusal(&parsed.frame).is_none(), "{raw}");
+        assert_eq!(is_mutating_settings_frame(&parsed.frame), mutating, "{raw}");
+        assert!(!is_provider_setup_frame(&parsed.frame), "{raw}");
+
+        let mut with_machine = raw.clone();
+        with_machine["machine"] = machine.clone();
+        let mut frame: ClientFrame = serde_json::from_value(with_machine.clone()).unwrap();
+        assert_eq!(settings_machine(&frame).unwrap().node_id, "dev-b", "{raw}");
+        assert!(clear_settings_machine(&mut frame));
+        assert!(settings_machine(&frame).is_none());
+        // Two hops: a frame that still names a machine never decodes on the target.
+        assert!(
+            serde_json::from_value::<SettingsEnvelope>(json!({ "frame": with_machine })).is_err(),
+            "{raw}"
+        );
+    }
+    assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP));
+}
+
+#[test]
+fn thread_skills_rescan_stays_a_panel_frame() {
+    // With a thread the rescan reads that thread's skills (remote panel path, `remoteSkills`).
+    let mut frame: ClientFrame = serde_json::from_value(json!({
+        "type": "rescan_global_skills", "reqId": "r", "clientRequestId": "c", "threadId": "t1",
+        "machine": { "nodeId": "dev-b", "name": "Mac Studio" }
+    }))
+    .unwrap();
+    assert!(settings_machine(&frame).is_none());
+    assert!(!clear_settings_machine(&mut frame));
+}
+
+#[test]
+fn skills_mcp_frames_refuse_mcp_text_threads_and_folders_on_the_target() {
+    // A full MCP server (command, arguments, URL, secret values: anything can hold a credential)
+    // never decodes on the target, with or without secrets; only patch_mcp_server crosses.
+    for raw in [
+        json!({
+            "type": "upsert_mcp_server", "reqId": "r", "clientRequestId": "c", "name": "db",
+            "server": { "transport": "stdio", "command": "/bin/db-mcp", "args": ["credential-value"] }
+        }),
+        json!({
+            "type": "upsert_mcp_server", "reqId": "r", "clientRequestId": "c", "name": "linear",
+            "server": { "transport": "http", "url": "https://mcp.linear.app/sse",
+                "headers": { "Authorization": { "kind": "value", "value": "Bearer sk-x" } } }
+        }),
+    ] {
+        serde_json::from_value::<ClientFrame>(raw.clone()).unwrap();
+        assert!(
+            serde_json::from_value::<SettingsEnvelope>(json!({ "frame": raw.clone() })).is_err(),
+            "target must refuse {raw}"
+        );
+        // And it names no machine: a home host never routes it to another one.
+        let mut with_machine = raw.clone();
+        with_machine["machine"] = json!({ "nodeId": "dev-b", "name": "Mac Studio" });
+        let frame: ClientFrame = serde_json::from_value(with_machine).unwrap();
+        assert!(settings_machine(&frame).is_none(), "{raw}");
+    }
+    // Only the target's own global roots: no thread, no folder of the sender.
+    for raw in [
+        json!({ "type": "rescan_global_skills", "reqId": "r", "clientRequestId": "c", "threadId": "t1" }),
+        json!({ "type": "rescan_global_skills", "reqId": "r", "clientRequestId": "c", "cwd": "/Users/x/repo" }),
+    ] {
+        let frame: ClientFrame = serde_json::from_value(raw.clone()).unwrap();
+        assert!(skills_mcp_refusal(&frame).is_some(), "{raw}");
+        assert!(
+            serde_json::from_value::<SettingsEnvelope>(json!({ "frame": raw.clone() })).is_err(),
+            "target must refuse {raw}"
+        );
+    }
+}

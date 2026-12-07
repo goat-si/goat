@@ -562,6 +562,15 @@ export class HostClient {
     "search_acp_registry",
     "prepare_acp_registry_agent",
   ]);
+  /** Settings > Skills & MCP for another machine: sent only when the host says it forwards these (host_status
+   * remoteSkillsMcp). An older host drops the unknown machine and would act on itself. A rescan with a thread is the
+   * composer's thread skills path (remoteSkills), gated elsewhere. */
+  private static readonly REMOTE_SKILLS_MCP_COMMAND_TYPES = new Set<string>([
+    "rescan_global_skills",
+    "remove_global_skill",
+    "patch_mcp_server",
+    "remove_mcp_server",
+  ]);
   private remotePanels = false;
   private remotePanelsSupported: boolean | null = null;
   private vcsLiveStatusSupported: boolean | null = null;
@@ -570,6 +579,7 @@ export class HostClient {
   private remoteProviderSetup = false;
   /** host_status.remoteProviderFlows: this host runs provider steps on another machine; null until a status. */
   private remoteProviderFlowsSupported: boolean | null = null;
+  private remoteSkillsMcp = false;
   private remoteThreadContextSupported: boolean | null = null;
   /** S5c-C1b host_status.botModelPolicy: one-reply overrides, approved fallbacks, actualExecution; null before a status. */
   private botModelPolicySupported: boolean | null = null;
@@ -767,6 +777,7 @@ export class HostClient {
             : null;
       this.remoteSettings = this.remoteSettingsSupported === true;
       this.remoteProviderSetup = event === "status" && typed?.remoteProviderSetup === true;
+      this.remoteSkillsMcp = event === "status" && typed?.remoteSkillsMcp === true;
       if (this.remoteSettingsSupported !== prevRemoteSettingsSupported && this.snapshot.connection === "open") {
         this.remoteSettingsFeeds.onCapabilityChanged();
       }
@@ -2141,6 +2152,13 @@ export class HostClient {
     if (HostClient.REMOTE_PROVIDER_SETUP_COMMAND_TYPES.has(body.type)) {
       const target = (body as { machine?: MachineRef }).machine;
       return target && !this.remoteProviderSetup ? remoteSettingsOutdatedError(target) : null;
+    }
+    if (
+      HostClient.REMOTE_SKILLS_MCP_COMMAND_TYPES.has(body.type) &&
+      !(body as { threadId?: string }).threadId
+    ) {
+      const target = (body as { machine?: MachineRef }).machine;
+      return target && !this.remoteSkillsMcp ? remoteSettingsOutdatedError(target) : null;
     }
     const machine = (body as { machine?: MachineRef }).machine;
     if (machine && HostClient.REMOTE_PROVIDER_FLOW_COMMAND_TYPES.has(body.type) && this.remoteProviderFlowsSupported !== true) {
@@ -4102,9 +4120,29 @@ export class HostClient {
     return this.command({ type: "upsert_mcp_server", name, server }, clientRequestId);
   }
 
+  /** Turn an MCP server on or off and drop stored keys; the one MCP edit for another machine (no command, argument,
+   * URL or secret text; host_status remoteSkillsMcp). */
+  patchMcpServer(
+    name: string,
+    patch: { readonly enabled?: boolean; readonly removeKeys?: ReadonlyArray<string> },
+    clientRequestId = newId(),
+    machine?: MachineRef,
+  ): Promise<CommandResult> {
+    return this.command(
+      {
+        type: "patch_mcp_server",
+        name,
+        ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+        ...(patch.removeKeys && patch.removeKeys.length > 0 ? { removeKeys: [...patch.removeKeys] } : {}),
+        ...(machine ? { machine } : {}),
+      },
+      clientRequestId,
+    );
+  }
+
   /** Remove an external MCP server and its stored secrets (W4-3). */
-  removeMcpServer(name: string, clientRequestId = newId()): Promise<CommandResult> {
-    return this.command({ type: "remove_mcp_server", name }, clientRequestId);
+  removeMcpServer(name: string, clientRequestId = newId(), machine?: MachineRef): Promise<CommandResult> {
+    return this.command({ type: "remove_mcp_server", name, ...(machine ? { machine } : {}) }, clientRequestId);
   }
 
   /** Rescan skills across workspace (when `threadId`/`cwd` is given), `<dataDir>/skills`, and user-global roots. */
@@ -4116,26 +4154,29 @@ export class HostClient {
           readonly threadId?: ThreadId;
           readonly cwd?: string;
           readonly includeBuiltIn?: boolean;
+          /** Another machine's own global skills (Settings > Skills & MCP; host_status remoteSkillsMcp). */
+          readonly machine?: MachineRef;
         },
   ): Promise<CommandResult> {
     if (typeof optionsOrClientRequestId === "string" || optionsOrClientRequestId === undefined) {
       return this.command({ type: "rescan_global_skills" }, optionsOrClientRequestId ?? newId());
     }
-    const { clientRequestId = newId(), threadId, cwd, includeBuiltIn } = optionsOrClientRequestId;
+    const { clientRequestId = newId(), threadId, cwd, includeBuiltIn, machine } = optionsOrClientRequestId;
     return this.command(
       {
         type: "rescan_global_skills",
         ...(threadId !== undefined ? { threadId } : {}),
         ...(cwd !== undefined ? { cwd } : {}),
         ...(includeBuiltIn !== undefined ? { includeBuiltIn } : {}),
+        ...(machine !== undefined ? { machine } : {}),
       },
       clientRequestId,
     );
   }
 
   /** Remove one global skill (`goat:<folder>`) and return the updated inventory (W4-3). */
-  removeGlobalSkill(name: string, clientRequestId = newId()): Promise<CommandResult> {
-    return this.command({ type: "remove_global_skill", name }, clientRequestId);
+  removeGlobalSkill(name: string, clientRequestId = newId(), machine?: MachineRef): Promise<CommandResult> {
+    return this.command({ type: "remove_global_skill", name, ...(machine ? { machine } : {}) }, clientRequestId);
   }
 
   private forwardReadCommand(

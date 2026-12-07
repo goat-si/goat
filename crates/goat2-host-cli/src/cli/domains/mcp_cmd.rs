@@ -554,6 +554,7 @@ async fn execute_remove(data_dir: &Path, name: &str) -> CliOutcome {
         req_id: req_id.clone(),
         client_request_id: client.next_id("req"),
         name: name.to_owned(),
+        machine: None,
     };
 
     let res = client.send_command(&req_id, &frame, COMMAND_TIMEOUT).await;

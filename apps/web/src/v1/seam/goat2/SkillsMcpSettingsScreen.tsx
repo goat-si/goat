@@ -266,7 +266,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
 
   return (
     <SettingsSection id="mcp-servers" title={t("settings.skillsMcp.mcpTitle")}>
-      {host.isRemoteScope ? (
+      {host.isRemoteScope && !host.remoteTarget ? (
         <SettingsRow
           title={t("settings.skillsMcp.mcpTitle")}
           description={t("settings.skillsMcp.remoteServers", { host: host.targetLabel })}
@@ -292,17 +292,19 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
             title={t("settings.skillsMcp.manageServersTitle")}
             description={t("settings.skillsMcp.manageServersDescription")}
             control={
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={pending}
-                onClick={() => {
-                  setError(null);
-                  setEditing({});
-                }}
-              >
-                {t("settings.skillsMcp.addServer")}
-              </Button>
+              host.remoteTarget ? undefined : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={pending}
+                  onClick={() => {
+                    setError(null);
+                    setEditing({});
+                  }}
+                >
+                  {t("settings.skillsMcp.addServer")}
+                </Button>
+              )
             }
           />
           {serverEntries.length === 0 ? (
@@ -397,6 +399,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
               originalName={editing.name}
               initialConfig={editing.name ? servers[editing.name] : undefined}
               existingNames={new Set(Object.keys(servers))}
+              secretsStayOn={host.remoteTarget ? host.targetLabel : undefined}
               pending={pending}
               serverError={error}
               onClose={() => {
@@ -468,6 +471,7 @@ function McpServerDialog({
   originalName,
   initialConfig,
   existingNames,
+  secretsStayOn,
   pending,
   serverError,
   onClose,
@@ -476,6 +480,9 @@ function McpServerDialog({
   readonly originalName?: string | undefined;
   readonly initialConfig?: McpServerConfig | undefined;
   readonly existingNames: ReadonlySet<string>;
+  /** Another machine's label: its command, arguments, URL and secret values are entered there (they never cross
+   * Pen 2); here a server is turned on or off and stored keys are kept or dropped. */
+  readonly secretsStayOn?: string | undefined;
   readonly pending: boolean;
   readonly serverError: string | null;
   readonly onClose: () => void;
@@ -484,6 +491,8 @@ function McpServerDialog({
   const t = useWebT();
   const locale = useWebLocale();
   const [draft, setDraft] = useState<McpDraft>(() => draftFor(originalName ?? "", initialConfig));
+  // Another machine: its command, arguments, URL and secret values are entered there (they can hold credentials).
+  const ownMachineOnly = secretsStayOn !== undefined;
   const [error, setError] = useState<string | null>(null);
 
   const change = (patch: Partial<McpDraft>) => {
@@ -540,6 +549,7 @@ function McpServerDialog({
                     type="radio"
                     name="mcp-transport"
                     checked={draft.transport === "stdio"}
+                    disabled={ownMachineOnly}
                     onChange={() => change({ transport: "stdio", entries: [] })}
                   />
                   {t("settings.skillsMcp.dialog.transportStdio")}
@@ -549,6 +559,7 @@ function McpServerDialog({
                     type="radio"
                     name="mcp-transport"
                     checked={draft.transport === "http"}
+                    disabled={ownMachineOnly}
                     onChange={() => change({ transport: "http", entries: [] })}
                   />
                   {t("settings.skillsMcp.dialog.transportHttp")}
@@ -563,6 +574,7 @@ function McpServerDialog({
                   <Input
                     id="mcp-command"
                     placeholder="npx"
+                    disabled={ownMachineOnly}
                     value={draft.command}
                     onChange={(event) => change({ command: event.target.value })}
                   />
@@ -572,6 +584,7 @@ function McpServerDialog({
                   <Textarea
                     id="mcp-args"
                     placeholder={"-y\n@modelcontextprotocol/server-filesystem"}
+                    disabled={ownMachineOnly}
                     value={draft.args}
                     onChange={(event) => change({ args: event.target.value })}
                   />
@@ -583,6 +596,7 @@ function McpServerDialog({
                 <Input
                   id="mcp-url"
                   placeholder="https://mcp.example.com/sse"
+                  disabled={ownMachineOnly}
                   value={draft.url}
                   onChange={(event) => change({ url: event.target.value })}
                 />
@@ -617,6 +631,7 @@ function McpServerDialog({
                     aria-label={t("settings.skillsMcp.dialog.valueAria", { index: index + 1 })}
                     type="password"
                     placeholder={t("settings.skillsMcp.dialog.secretPlaceholder")}
+                    disabled={ownMachineOnly}
                     value={entry.value}
                     onChange={(event) =>
                       change({
@@ -638,23 +653,29 @@ function McpServerDialog({
                   </Button>
                 </div>
               ))}
-              <div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() =>
-                    change({
-                      entries: [
-                        ...draft.entries,
-                        { id: randomUUID(), key: "", value: "", existing: false },
-                      ],
-                    })
-                  }
-                >
-                  {t("settings.skillsMcp.action.addKey")}
-                </Button>
-              </div>
+              {ownMachineOnly ? (
+                <p className="text-xs text-muted-foreground" data-mcp-secrets-stay-on="">
+                  {t("settings.skillsMcp.dialog.remoteSecretsNote", { host: secretsStayOn })}
+                </p>
+              ) : (
+                <div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      change({
+                        entries: [
+                          ...draft.entries,
+                          { id: randomUUID(), key: "", value: "", existing: false },
+                        ],
+                      })
+                    }
+                  >
+                    {t("settings.skillsMcp.action.addKey")}
+                  </Button>
+                </div>
+              )}
             </fieldset>
 
             {error || serverError ? (
@@ -725,7 +746,7 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
 
   return (
     <SettingsSection id="global-skills" title={t("settings.skillsMcp.globalSkillsTitle")}>
-      {host.isRemoteScope ? (
+      {host.isRemoteScope && !host.remoteTarget ? (
         <SettingsRow
           title={t("settings.skillsMcp.globalSkillsTitle")}
           description={t("settings.skillsMcp.remoteSkills", { host: host.targetLabel })}

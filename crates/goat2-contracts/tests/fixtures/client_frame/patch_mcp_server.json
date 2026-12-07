@@ -1,0 +1,8 @@
+{
+  "type": "patch_mcp_server",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "name": "linear",
+  "enabled": false,
+  "removeKeys": ["Authorization"]
+}
