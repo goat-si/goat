@@ -2,15 +2,20 @@
 // backed by @goat2/usage-model over live W4-1 ProviderUsage + local CLI usage ledger + hostState.cards[*].contextUsage.
 import { useEffect, useEffectEvent, useState } from "react";
 import { useWebT } from "../../../../i18n/index.ts";
+import { useUsageScope } from "../../../../usage/usageScopeContext.tsx";
 import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import type { UsageModelPriceOverride, UsageProviderKind } from "@goat/contracts";
+import { formatCount } from "@goat/shared/usageFormat";
 import type { UsageLedgerRange, UsageLedgerSnapshot } from "@goat2/usage-model";
 import {
   readUsagePagePreferences,
   saveUsagePagePreferences,
 } from "../../../components/usage/usagePagePreferences";
 import { WorkspacePageContainer } from "../../../components/WorkspacePageContainer";
+import { Button } from "../../../components/ui/button";
 import { usePrimarySettings } from "../../../hooks/useSettings";
+import { cn } from "../../../lib/utils";
+import { AccountQuotaDistribution } from "./AccountQuotaDistribution";
 import { RemainingView } from "./RemainingView";
 import { TokensCostView, type TokensMetric } from "./TokensCostView";
 import { UsageHeader, type UsageTab } from "./UsageHeader";
@@ -79,13 +84,15 @@ export function V1UsageScreen({
   now: fixedNow,
 }: V1UsageScreenProps) {
   const t = useWebT();
+  const usageScope = useUsageScope();
   const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
   const [refreshTickNow, setRefreshTickNow] = useState<number>(() => fixedNow ?? Date.now());
   const now = fixedNow ?? refreshTickNow;
 
-  const [tab, setTab] = useState<UsageTab>(() =>
+  const [localTab, setLocalTab] = useState<UsageTab>(() =>
     readUsagePagePreferences().metric === "limits" ? "remaining" : "tokens",
   );
+  const tab: UsageTab = usageScope ? usageScope.tab : localTab;
   const [tokensMetric, setTokensMetric] = useState<TokensMetric>(() =>
     readUsagePagePreferences().metric === "cost" ? "cost" : "tokens",
   );
@@ -104,7 +111,8 @@ export function V1UsageScreen({
   const handleTabChange = (nextTab: UsageTab) => {
     // Remaining judges reading age at the moment it is shown (v1 UsagePage.tsx:248-249 setLimitsNow on "limits").
     if (nextTab === "remaining" && fixedNow === undefined) setRefreshTickNow(Date.now());
-    setTab(nextTab);
+    if (usageScope) usageScope.onTabChange(nextTab);
+    else setLocalTab(nextTab);
     persistUsagePreferences(nextTab, tokensMetric, hiddenProviders);
   };
 
@@ -114,6 +122,10 @@ export function V1UsageScreen({
   };
 
   const handleToggleProvider = (kind: UsageProviderKind) => {
+    if (usageScope) {
+      usageScope.onSelectProvider(usageScope.selectedProvider === kind ? null : kind);
+      return;
+    }
     const next = new Set(hiddenProviders);
     if (next.has(kind)) next.delete(kind);
     else next.add(kind);
@@ -122,6 +134,10 @@ export function V1UsageScreen({
   };
 
   const handleClearProviderFilters = () => {
+    if (usageScope) {
+      usageScope.onSelectProvider(null);
+      return;
+    }
     const empty = new Set<UsageProviderKind>();
     setHiddenProviders(empty);
     persistUsagePreferences(tab, tokensMetric, empty);
@@ -200,8 +216,22 @@ export function V1UsageScreen({
 
   const hasLedger = usageLedger !== null;
   const presentProviders = availableUsageProvidersWithLedger(entries, cards, usageLedger);
-  const hasActiveFilter = presentProviders.some((kind) => hiddenProviders.has(kind));
-  const quotaView = buildQuotaView(entries ?? [], now, hiddenProviders);
+  const effectiveHiddenProviders: ReadonlySet<UsageProviderKind> =
+    usageScope !== null
+      ? usageScope.selectedProvider !== null
+        ? new Set(
+            [
+              ...presentProviders,
+              ...(usageScope.fleetView?.sidebarProviders.map((item) => item.kind) ?? []),
+            ].filter((kind) => kind !== usageScope.selectedProvider),
+          )
+        : new Set<UsageProviderKind>()
+      : hiddenProviders;
+  const hasActiveFilter =
+    usageScope !== null
+      ? usageScope.selectedProvider !== null
+      : presentProviders.some((kind) => effectiveHiddenProviders.has(kind));
+  const quotaView = buildQuotaView(entries ?? [], now, effectiveHiddenProviders);
   const ledgerBucket = hasLedger ? selectLedgerBucket(usageLedger, range) : null;
   // Tokens and cost come from the CLI history only (GOAT 1 apps/server/src/usage/UsageService.ts:96-102 @
   // 916b5ccc1b2): GOAT-run turns are in that history already, so the cards' contextUsage is never summed as a
@@ -212,18 +242,48 @@ export function V1UsageScreen({
         bucket: ledgerBucket,
         cards,
         priceOverrides,
-        hiddenProviders,
+        hiddenProviders: effectiveHiddenProviders,
       })
     : null;
   const chartSeries = ledgerBucket
     ? buildLedgerDailyChartSeries(
         ledgerBucket,
-        hiddenProviders,
+        effectiveHiddenProviders,
         range,
         now,
         fixedNow !== undefined ? "UTC" : timeZone,
       )
     : null;
+
+  const isFleetAllMachines =
+    usageScope !== null &&
+    usageScope.selectedMachineId === null &&
+    usageScope.fleetView !== null;
+  const selectedMachine = usageScope?.selectedMachine ?? null;
+
+  const fleetHeaderSummary =
+    isFleetAllMachines && tab === "remaining" && usageScope.fleetView
+      ? (() => {
+          const fv = usageScope.fleetView;
+          const totalMachines = fv.reporting.totalMachines;
+          const accountCount = fv.totalAccountCount;
+          if (fv.reporting.reportingMachines === 0 && fv.reporting.loadingMachines > 0) {
+            return t("usage.header.loading");
+          }
+          const summaryKey =
+            accountCount === 1
+              ? totalMachines === 1
+                ? "usage.fleet.providerSummaryOneOne"
+                : "usage.fleet.providerSummaryOneMany"
+              : totalMachines === 1
+                ? "usage.fleet.providerSummaryManyOne"
+                : "usage.fleet.providerSummaryManyMany";
+          return t(summaryKey, {
+            accounts: formatCount(accountCount),
+            machines: formatCount(totalMachines),
+          });
+        })()
+      : null;
 
   return (
     <div
@@ -231,7 +291,7 @@ export function V1UsageScreen({
       className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background text-foreground"
     >
       <UsageHeader
-        loading={entries === null}
+        loading={entries === null && !isFleetAllMachines}
         reportingCount={quotaView.reportingCount}
         eligibleCount={quotaView.eligibleCount}
         totalTokens={breakdown?.totalTokens ?? 0}
@@ -241,15 +301,55 @@ export function V1UsageScreen({
         tab={tab}
         onTabChange={handleTabChange}
         presentProviders={presentProviders}
-        hiddenProviders={hiddenProviders}
+        hiddenProviders={effectiveHiddenProviders}
         onToggleProvider={handleToggleProvider}
         onClearProviderFilters={handleClearProviderFilters}
         refreshing={refreshing}
         onRefresh={() => void handleRefresh()}
+        hideNavigationControls={usageScope?.hasSidebar === true}
+        fleetSummary={fleetHeaderSummary}
+        scopeLabel={selectedMachine ? selectedMachine.name : null}
       />
 
       <main className="min-h-0 flex-1 overflow-y-auto">
         <WorkspacePageContainer width="expanded" className="max-w-7xl gap-6">
+          {selectedMachine && usageScope ? (
+            <div
+              data-usage-machine-scope={selectedMachine.nodeId}
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 bg-muted/30 px-4 py-2.5"
+            >
+              <div className="flex min-w-0 items-center gap-2.5 text-xs">
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "size-2 shrink-0 rounded-full",
+                    selectedMachine.online ? "bg-emerald-500" : "bg-muted-foreground/50",
+                  )}
+                />
+                <span className="truncate font-medium text-foreground">{selectedMachine.name}</span>
+                <span aria-hidden className="text-muted-foreground/60">·</span>
+                <span className="text-muted-foreground tabular-nums">
+                  {selectedMachine.online
+                    ? t(
+                        selectedMachine.signedInAccountCount === 1
+                          ? "usage.fleet.signedInAccountOne"
+                          : "usage.fleet.signedInAccountOther",
+                        { count: formatCount(selectedMachine.signedInAccountCount) },
+                      )
+                    : t("usage.sidebar.offline")}
+                </span>
+              </div>
+              <Button
+                size="xs"
+                variant="outline"
+                data-usage-return-all-machines=""
+                onClick={() => usageScope.onSelectMachine(null)}
+              >
+                {t("usage.fleet.returnAllMachines")}
+              </Button>
+            </div>
+          ) : null}
+
           {refreshError ? (
             <div
               role="alert"
@@ -260,18 +360,62 @@ export function V1UsageScreen({
           ) : null}
 
           {tab === "remaining" ? (
-            <RemainingView
-              entries={entries}
-              providersRefused={providersRefused}
-              quotaView={quotaView}
-              hasActiveFilter={hasActiveFilter}
-              now={now}
-              timestampFormat={timestampFormat}
-              refreshing={refreshing}
-              onRefresh={() => void handleRefresh()}
-              onClearProviderFilters={handleClearProviderFilters}
-              onOpenProviderSettings={onOpenProviderSettings}
-            />
+            isFleetAllMachines && usageScope.fleetView ? (
+              <AccountQuotaDistribution
+                fleetView={usageScope.fleetView}
+                providersRefused={providersRefused}
+                hasActiveFilter={hasActiveFilter}
+                now={now}
+                timestampFormat={timestampFormat}
+                refreshing={refreshing}
+                onRefresh={() => void handleRefresh()}
+                onClearProviderFilters={handleClearProviderFilters}
+                onSelectMachine={(nodeId) => usageScope.onSelectMachine(nodeId)}
+                onOpenProviderSettings={onOpenProviderSettings}
+              />
+            ) : selectedMachine && !selectedMachine.online && usageScope ? (
+              <div
+                role="status"
+                data-usage-machine-offline={selectedMachine.nodeId}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/30 px-4 py-5 text-sm text-muted-foreground"
+              >
+                <span>{t("usage.fleet.machineOfflineDetail", { machine: selectedMachine.name })}</span>
+                <div className="flex items-center gap-2">
+                  <Button size="xs" variant="outline" onClick={() => usageScope.onSelectMachine(null)}>
+                    {t("usage.fleet.returnAllMachines")}
+                  </Button>
+                  {onOpenProviderSettings ? (
+                    <Button size="xs" variant="outline" onClick={() => onOpenProviderSettings()}>
+                      {t("usage.sidebar.configureProviders")}
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            ) : (
+              <RemainingView
+                entries={entries}
+                providersRefused={providersRefused}
+                quotaView={quotaView}
+                hasActiveFilter={hasActiveFilter}
+                now={now}
+                timestampFormat={timestampFormat}
+                refreshing={refreshing}
+                onRefresh={() => void handleRefresh()}
+                onClearProviderFilters={handleClearProviderFilters}
+                onOpenProviderSettings={onOpenProviderSettings}
+              />
+            )
+          ) : usageScope?.selectedMachineIsRemote && selectedMachine ? (
+            <div
+              role="status"
+              data-usage-remote-tokens-notice={selectedMachine.nodeId}
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/30 px-4 py-5 text-sm text-muted-foreground"
+            >
+              <span>{t("usage.fleet.remoteTokensNotice", { machine: selectedMachine.name })}</span>
+              <Button size="xs" variant="outline" onClick={() => usageScope.onSelectMachine(null)}>
+                {t("usage.fleet.returnAllMachines")}
+              </Button>
+            </div>
           ) : breakdown === null ? (
             <div role="status" data-usage-ledger-status={tokenStatus} className="py-6 text-sm text-muted-foreground">
               {tokenStatus === "unavailable" ? t("usage.tokens.unavailable") : t("usage.tokens.reading")}
@@ -294,7 +438,7 @@ export function V1UsageScreen({
               ledgerGeneratedAt={usageLedger?.generatedAt ?? null}
               timestampFormat={timestampFormat}
               timeZone={fixedNow !== undefined ? "UTC" : timeZone}
-              hiddenProviders={hiddenProviders}
+              hiddenProviders={effectiveHiddenProviders}
               onClearProviderFilters={handleClearProviderFilters}
               priceOverrides={priceOverrides}
               onSaveOverride={handleSaveOverride}
