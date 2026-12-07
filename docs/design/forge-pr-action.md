@@ -60,7 +60,12 @@ Mapping to the existing host methods (pure function `plan_pull_request_action` i
 
 Result: `{threadId, pullRequest:{host, repository, number}, action, status:"accepted", headSha?, summary?}`.
 `accepted` means the forge took the request; it does not prove the PR merged (merge queues, auto
-checks). The guide tells agents to reconcile with `pull_request.read`.
+checks). Reconciliation is per action (review R1 P2, GOAT 1 `pull_request_writes.ts:79-93`):
+state, labels, reviewers, merge and re-run with `pull_request.read` / `pull_request.checks`;
+approve, request changes and comment with `pull_request.activity`, whose truncation flags mean
+absence is no proof. On `unknown_outcome` the guide tells agents to read first, never resend under
+a new key, and tell the user when the outcome cannot be confirmed (GitLab can post part of a review
+and its approve-only verdict is not visible in activity).
 
 ## Rules
 
@@ -73,10 +78,22 @@ checks). The guide tells agents to reconcile with `pull_request.read`.
 3. **Honest outcomes.** A transport failure after dispatch, a partial re-run, or an unparsable reply
    is `unknown_outcome` (non-retryable); the router keeps the key taken, so a retry with the same
    `clientRequestId` replays `unknown_outcome` and never writes twice. Nothing is retried.
-4. **Approval policy.** In `approval-required` (or unknown) runtime mode: `merge` and `close` open
-   a per-call needs-you card bound to the PR, action and head (no "always allow"); the other
-   actions share the `pr.open` grant with "always allow". `full-access` (the default,
-   `docs/DECISIONS.md`) does not ask, as for every other write. Plan mode refuses (router).
+4. **Approval policy.** In `approval-required` (or unknown) runtime mode the router calls the gate
+   before it reserves the key (`crates/goat2-host-mcp/src/mcp/mod.rs`: `authorize_extra_write` at
+   the approval-gated check, the keyed reservation after it), so a `needs_human` answer takes no key
+   and the same keyed call runs once approved, as `pull_request.link` does today.
+   - `merge` and `close`: scope `pr.merge:<stable id of host, repository, number, action, headSha,
+     mergeMethod, clientRequestId>` (host and repository lowercased), `allow_session: false`. The
+     card names the PR, the action, the method and the short head. An accepted card authorizes only
+     a call with that exact target, action, head, method and key; changing any of them asks again.
+     The router's key reservation then runs that key at most once (later calls replay or report
+     `unknown_outcome`), so one approval is one write. Close carries no head (the forge refuses a
+     head guard on close); its card is bound to target, action and key.
+   - Every other action: its own scope `pr.write` (never `pr.open`, which `pull_request.link` uses,
+     review R1 P1), card wording "change pull requests on their forge (reviews, labels, reviewers,
+     ready/draft, re-run checks)", "always allow" offered as for other grants.
+   - `full-access` (the default, `docs/DECISIONS.md`) does not ask, as for every other write.
+   - Plan mode refuses (router and gate).
 5. **Thread only.** Outside MCP clients get `thread_credential_required`; the result is untrusted
    output (contributor-supplied title).
 6. **Validation before key or card.** Shape, per-action field rules, target and thread ownership
