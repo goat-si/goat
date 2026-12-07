@@ -484,6 +484,23 @@ fn the_windows_launcher_resolves_to_its_bundled_interpreter_only() {
     assert_eq!(windows_interpreter(&install.join("wbin").join("az")), None);
 }
 
+// R-FP-8a python-isolated-mode-ignores-utf8-env: `-I` makes Python ignore PYTHONUTF8 / PYTHONIOENCODING, so UTF-8
+// mode is asked for with `-X utf8`, an interpreter option placed before `-m` (after it, it would be az's argument).
+#[test]
+fn the_windows_interpreter_runs_az_isolated_in_utf8_mode() {
+    let module = WINDOWS_AZ_ARGS
+        .iter()
+        .position(|arg| arg.ends_with('m') && arg.starts_with('-') && arg.contains('I'))
+        .expect("isolated module launch");
+    assert_eq!(&WINDOWS_AZ_ARGS[module..], ["-IBm", "azure.cli"]);
+    assert!(
+        WINDOWS_AZ_ARGS[..module]
+            .windows(2)
+            .any(|pair| pair == ["-X", "utf8"]),
+        "{WINDOWS_AZ_ARGS:?} runs Python isolated without UTF-8 mode"
+    );
+}
+
 #[test]
 fn connection_data_accounts_and_debug_carry_no_values() {
     let value = |v: serde_json::Value| account_of(&v);

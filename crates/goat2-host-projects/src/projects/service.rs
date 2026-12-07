@@ -1173,7 +1173,11 @@ impl Projects {
             ));
         }
         let published_path = stage_op(Some(&target_path))?;
-        let published_str = published_path.to_string_lossy();
+        // Stored and returned in its plain form on Windows (canonicalize-verbatim-path); the kernel and policy checks
+        // above ran on the canonical path.
+        let published_str = goat2_engine_api::verbatim::plain_path(&published_path)
+            .to_string_lossy()
+            .into_owned();
         // `published_path` was already verified by kernel fd realpath + inode + policy inside
         // `stage_op(Some(&target_path))`; commit it directly without re-canonicalizing the
         // pathname (which could follow a post-publish symlink swap).

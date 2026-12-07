@@ -35,7 +35,7 @@ const AZURE_DEVOPS_RESOURCE: &str = "499b84ac-1321-427f-aa17-267ca6975798";
 const PAT_VARIABLE: &str = "AZURE_DEVOPS_EXT_PAT";
 
 /// Non-secret variables an az child may see. No token variable is forwarded.
-const ENV_ALLOWLIST: &[&str] = &[
+pub(super) const ENV_ALLOWLIST: &[&str] = &[
     "PATH",
     "HOME",
     "USER",
@@ -58,6 +58,8 @@ const ENV_ALLOWLIST: &[&str] = &[
     // Windows: az keeps its config under %USERPROFILE%\.azure and its tokens in DPAPI files.
     "SystemRoot",
     "SYSTEMROOT",
+    "windir",
+    "SystemDrive",
     "APPDATA",
     "LOCALAPPDATA",
     "USERPROFILE",
@@ -477,8 +479,15 @@ impl AzureCredentials {
             }
         }?;
         if cfg!(windows) {
-            windows_interpreter(&launcher)
-                .map(|python| (python, vec!["-IBm".to_owned(), "azure.cli".to_owned()]))
+            windows_interpreter(&launcher).map(|python| {
+                (
+                    python,
+                    WINDOWS_AZ_ARGS
+                        .iter()
+                        .map(|arg| (*arg).to_owned())
+                        .collect(),
+                )
+            })
         } else {
             Some((launcher, Vec::new()))
         }
@@ -644,6 +653,12 @@ fn valid_token(token: &str) -> bool {
 fn is_file(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
 }
+
+/// Arguments for the bundled interpreter on Windows (v1 AzureDevOpsCli.ts:416). `-I` (isolated mode) implies `-E`,
+/// so Python ignores PYTHONUTF8 and PYTHONIOENCODING and its stdio would use the ANSI code page; `-X utf8` is an
+/// option, which isolated mode keeps, so az's output and errors stay UTF-8
+/// (fuck-powershell python-isolated-mode-ignores-utf8-env).
+pub(super) const WINDOWS_AZ_ARGS: &[&str] = &["-X", "utf8", "-IBm", "azure.cli"];
 
 /// v1/T3 azureCliLauncher.ts:20-45: the MSI and ZIP builds launch '<install>\python.exe -IBm
 /// azure.cli' from 'wbin' and 'bin'; another tool's az.cmd beside a python.exe is not the CLI.
