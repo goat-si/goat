@@ -43,10 +43,13 @@ Root cause per machine class:
 - (lane, 2026-12-07) No telemetry: the merge uses only readings each machine already reports to the client.
 - (lane) Fallback (b) in the client: unattributed readings from two or more machines fold into one "Likely the same
   account" card when driver, route kind (custom endpoint or native, never mixed), plan label and every window's id,
-  kind, length and reset second match, with at least one reset time. Keyed and email cards never take part; two
-  instances on one machine are not folded. False-merge risk: two different accounts whose every window started in
-  the same second. The card says "Likely", explains the rule in one line and lists every machine; a reading with a
-  different reset second on any window stays separate (fails closed).
+  kind, length and reset second match. At least one matching reset must fall off the whole minute (a rolling window
+  started by the account's own first request); calendar resets (billing month, midnight) land on whole minutes, are
+  shared by many accounts and never count on their own (review round 1, P1). Keyed and email cards never take part; a
+  group with two instances on one machine is left alone; the card id is a hash of the signature, so it survives
+  machines joining or leaving. False-merge risk: two different accounts whose rolling windows started in the same
+  second. The card says "Likely", explains the rule in one line and lists every machine; a reading with a different
+  reset second on any window stays separate (fails closed).
 - (lane) Option (a), a real upstream account key, needs OpenCodex to expose its existing `uai1_` upstream account key
   (HMAC of the ChatGPT account and user id under the home's admin token) for the account that produced the limits, on
   a data-plane read the child relays. Not built here: a GOAT side without the OpenCodex side would be an unwired stub.
@@ -73,3 +76,6 @@ Root cause per machine class:
 1. OpenCodex: expose the upstream account key of the account behind the latest limits to linked children (data
    plane), then key it on the host into `acct1_` (usage_account.rs) so these cards become "keyed".
 2. Readings on idle OpenCodex-routed machines stay stale until a Codex turn runs there; the badge now says how old.
+3. GOAT 1 shows OpenCodex pool origins, pool-wide blocks and per-account pool status
+   (packages/v1/shared/src/usageLimitsBoard.ts:43, :143; apps/web/src/v1/components/usage/UsageLimitsPooled.tsx:327).
+   The fleet card has no pool data; it needs the OpenCodex change in gap 1.

@@ -262,9 +262,11 @@ function isReadingFresher(candidate: CandidateReading, current: CandidateReading
  * custom endpoint: the limits are the upstream account's, which the host cannot name). Two such readings are likely
  * the same account when they come from the same driver over the same kind of route (custom endpoint or native login,
  * never mixed), name the same plan, and every window has the same id, kind and length and resets at the same second.
- * A window's reset second is fixed by when that account's window started, so two accounts match only when every
- * window started in the same second; at least one reset time is required. Null when the reading is attributed or
- * carries no reset time. The data never leaves the client: it is the readings each machine already reports.
+ * At least one of those resets must fall off the whole minute: a rolling window (Codex's 5-hour and weekly windows)
+ * resets a fixed length after the account's own first request, at an arbitrary second, while a calendar reset
+ * (billing month, midnight) is shared by many accounts and lands on a whole minute, so it never counts as evidence on
+ * its own. Two accounts then match only when their rolling windows started in the same second. Null when the reading
+ * is attributed or has no such reset. The data never leaves the client: it is the readings each machine already reports.
  */
 function likelySameAccountSignature(bucket: AccountBucket): string | null {
   const { winner } = bucket;
@@ -274,21 +276,33 @@ function likelySameAccountSignature(bucket: AccountBucket): string | null {
   const route = trimmedNonEmpty(auth.endpoint) !== null ? "custom" : "native";
   const plan = trimmedNonEmpty(auth.label)?.toLowerCase() ?? "";
   const windows: string[] = [];
-  let resets = 0;
+  let rollingResets = 0;
   for (const item of winner.section.windows) {
     const resetMs = item.resetsAt === null ? Number.NaN : Date.parse(item.resetsAt);
-    const resetSecond = Number.isFinite(resetMs) ? String(Math.floor(resetMs / 1000)) : "-";
-    if (resetSecond !== "-") resets += 1;
-    windows.push([item.id, item.kind, item.window.windowDurationMins ?? "-", resetSecond].join(":"));
+    const resetSecond = Number.isFinite(resetMs) ? Math.floor(resetMs / 1000) : null;
+    if (resetSecond !== null && resetSecond % 60 !== 0) rollingResets += 1;
+    windows.push([item.id, item.kind, item.window.windowDurationMins ?? "-", resetSecond ?? "-"].join(":"));
   }
-  if (resets === 0) return null;
+  if (rollingResets === 0) return null;
   windows.sort();
   return JSON.stringify([winner.section.driver, route, plan, windows]);
 }
 
+/** A short stable id for an inferred card: FNV-1a of its signature (reset times, no identity). */
+function signatureId(signature: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < signature.length; i += 1) {
+    hash ^= signature.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
 /**
  * Folds unattributed buckets from two or more machines with the same {@link likelySameAccountSignature} into one
- * "inferred" bucket: the freshest reading wins and every machine is listed. Keyed and email buckets never take part.
+ * "inferred" bucket: the freshest reading wins and every machine is listed. Keyed and email buckets never take part,
+ * and a group with two instances on one machine is left alone (which of them would the machine's row show?). The
+ * card id comes from the signature, so it stays put while machines join or leave the group.
  */
 function mergeLikelySameAccounts(target: Map<string, AccountBucket>): void {
   const keysBySignature = new Map<string, string[]>();
@@ -299,12 +313,12 @@ function mergeLikelySameAccounts(target: Map<string, AccountBucket>): void {
     if (keys) keys.push(key);
     else keysBySignature.set(signature, [key]);
   }
-  for (const keys of keysBySignature.values()) {
+  for (const [signature, keys] of keysBySignature) {
     const buckets = keys.map((key) => target.get(key)).filter((b): b is AccountBucket => b !== undefined);
     const first = buckets[0];
-    const machineIds = new Set(buckets.flatMap((bucket) => [...bucket.membersByNode.keys()]));
-    if (first === undefined || machineIds.size < 2) continue;
-    const sortedKeys = [...keys].sort();
+    const memberIds = buckets.flatMap((bucket) => [...bucket.membersByNode.keys()]);
+    const machineIds = new Set(memberIds);
+    if (first === undefined || machineIds.size < 2 || machineIds.size !== memberIds.length) continue;
     let winner = first.winner;
     const membersByNode = new Map<string, FleetAccountMachineMember>();
     const alsoVia = new Set<string>();
@@ -319,7 +333,7 @@ function mergeLikelySameAccounts(target: Map<string, AccountBucket>): void {
       for (const via of bucket.alsoVia) alsoVia.add(via);
     }
     for (const key of keys) target.delete(key);
-    const mergedKey = `${winner.section.driver}:likely:${sortedKeys[0]}`;
+    const mergedKey = `${winner.section.driver}:likely:${signatureId(signature)}`;
     target.set(mergedKey, {
       winner: { ...winner, identity: { ...winner.identity, dedupeKey: mergedKey, attribution: "inferred" } },
       membersByNode,
@@ -609,9 +623,10 @@ export function buildFleetAccountQuotaView(input: {
     }
 
     if (!isVisible) continue;
-    // A CLI that is not installed on the machine has no reading to wait for; the sidebar's "Not set up" row and
-    // Providers cover it. Listing it per machine would name every missing CLI on every machine of the fleet.
-    if (item.reason === "no_reading" && !item.installed) continue;
+    // A CLI that is not installed on the machine has no reading to wait for, whatever its sign-in or availability
+    // state; the sidebar's "Not set up" row and Providers cover it. Listing it per machine would name every missing
+    // CLI on every machine of the fleet.
+    if (!item.installed) continue;
 
     const filteredMatch = findBucket(filteredBuckets, filteredByEmailKey, identity);
     if (filteredMatch) {

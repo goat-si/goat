@@ -13,8 +13,9 @@ mkdirSync(out, { recursive: true });
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
-/** A reset time on a whole second, as Codex reports it (epoch seconds). */
-const resetAt = (now: number, offsetMs: number) => new Date(Math.floor((now + offsetMs) / 1000) * 1000).toISOString();
+/** A rolling-window reset as Codex reports it: a whole second, 17 s past the minute (a window started by the account's
+ * own first request; calendar resets on a whole minute are never taken as evidence of one account). */
+const resetAt = (now: number, offsetMs: number) => new Date(Math.floor(now / 60_000) * 60_000 + 17_000 + offsetMs).toISOString();
 
 function codexEntry(input: {
   readonly checkedAt: string;

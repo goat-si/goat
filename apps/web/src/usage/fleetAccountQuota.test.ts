@@ -511,3 +511,63 @@ describe("likely the same account (unattributed readings with the same reset sec
     expect(view.quiet.some((item) => item.driver === "claudeAgent")).toBe(false);
   });
 });
+
+describe("likely the same account: review round 1 bounds", () => {
+  function source(nodeId: string, entries: ReadonlyArray<ServerProviderEntry>): FleetMachineProviderSource {
+    return { machine: { nodeId, name: nodeId }, isLocal: false, state: "online", lastSeenAt: null, feedStatus: "live", entries };
+  }
+  const reading = (input: { resetsAt: string; weeklyResetsAt: string; instanceId?: string; checkedAt?: string }) =>
+    makeEntry({
+      instanceId: input.instanceId ?? "codex",
+      driver: "codex",
+      endpoint: "http://127.0.0.1:10100",
+      checkedAt: input.checkedAt ?? "2026-12-07T11:59:00.000Z",
+      usedPercent: 20,
+      resetsAt: input.resetsAt,
+      weeklyResetsAt: input.weeklyResetsAt,
+    });
+
+  it("never treats calendar resets (whole minutes) as evidence of one account", () => {
+    const calendar = { resetsAt: "2026-12-08T00:00:00.000Z", weeklyResetsAt: "2027-01-01T00:00:00.000Z" };
+    const view = buildFleetAccountQuotaView({
+      sources: [source("cc-01", [reading(calendar)]), source("cc-02", [reading(calendar)])],
+      now: NOW,
+    });
+    expect(view.providers[0]?.accounts.map((c) => c.attribution)).toEqual(["unattributed", "unattributed"]);
+  });
+
+  it("leaves a group alone when one machine has two matching instances", () => {
+    const rolling = { resetsAt: "2026-12-07T14:36:12.000Z", weeklyResetsAt: "2026-12-12T23:01:45.000Z" };
+    const view = buildFleetAccountQuotaView({
+      sources: [
+        source("cc-01", [reading(rolling), reading({ ...rolling, instanceId: "codex-2" })]),
+        source("cc-02", [reading(rolling)]),
+      ],
+      now: NOW,
+    });
+    expect(view.providers[0]?.accounts).toHaveLength(3);
+    expect(view.providers[0]?.accounts.every((c) => c.attribution === "unattributed")).toBe(true);
+  });
+
+  it("keeps the inferred card id while machines join or leave", () => {
+    const rolling = { resetsAt: "2026-12-07T14:36:12.000Z", weeklyResetsAt: "2026-12-12T23:01:45.000Z" };
+    const ids = [["cc-01", "cc-02"], ["cc-02", "cc-03"], ["cc-00", "cc-01", "cc-02"]].map((nodes) => {
+      const view = buildFleetAccountQuotaView({ sources: nodes.map((n) => source(n, [reading(rolling)])), now: NOW });
+      const card = view.providers[0]?.accounts[0];
+      expect(card?.attribution).toBe("inferred");
+      return card?.id;
+    });
+    expect(new Set(ids).size).toBe(1);
+    expect(ids[0]).toMatch(/^codex:likely:[0-9a-f]{8}$/);
+  });
+
+  it("drops a CLI that is not installed from the quiet list whatever its reason", () => {
+    const missing = makeEntry({ instanceId: "cursor", driver: "cursor", withWindows: false });
+    const signedOut: ServerProviderEntry = {
+      ...missing,
+      probe: { ...missing.probe, installed: false, status: "error", auth: { status: "unauthenticated" } },
+    };
+    const view = buildFleetAccountQuotaView({ sources: [source("cc-01", [signedOut])], now: NOW });
+    expect(view.quiet).toHaveLength(0);
+  });
+});
