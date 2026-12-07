@@ -45,3 +45,10 @@ still in progress.
 After rebasing onto `71ff7ddfb2`, the helper test exposed that a GitHub response naming the
 repository as its own parent was accepted by the JS layer. It failed first, and now both the
 reader and helper RPC reject that contradiction; all three helper tests pass again.
+
+On the `71ff7ddfb2` integration base, generation, the complete contracts suite (including 44
+round trips), all 409 forge tests, and all 71 host wiring tests passed. Workspace typecheck,
+ratchets, formatting, v1-lift, the combined fake-host and forge-port unit suite (52 tests), and
+nine picker browser tests passed. The on-demand helper test was rerun after its self-parent
+fix, and the fixture screenshot remains available for review. All-target clippy and the exact
+host-core/host test-target check are being repeated after the rebase.
