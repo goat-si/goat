@@ -2248,6 +2248,8 @@ mod tests {
                 name: "Revoked".into(),
             }],
             relays: Vec::new(),
+            direct: None,
+            lan_advice: None,
         };
 
         let access = PeerAccess::new(self_pen);

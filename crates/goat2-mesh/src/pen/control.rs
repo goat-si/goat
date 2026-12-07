@@ -697,6 +697,43 @@ where
     }
 }
 
+/// Deadline of one direct.set: the listener's close waits for its live direct sessions to end.
+const DIRECT_SET_DEADLINE: Duration = Duration::from_secs(15);
+
+/// Op direct.set (CONTRACT "Direct listener", switch; v1.12): opens (lan) or closes the node's direct listener, and
+/// answers its state ("off", "failed" or the address). A node older than v1.12 refuses it as an unknown op.
+pub async fn set_direct(node: &PenNode, lan: bool) -> Result<String, ControlError> {
+    let deadline = Instant::now() + DIRECT_SET_DEADLINE;
+    let stream = tokio::time::timeout_at(deadline, connect(node))
+        .await
+        .map_err(|_| ControlError::Timeout)??;
+    set_direct_on(stream, lan, deadline).await
+}
+
+pub(crate) async fn set_direct_on<S>(stream: S, lan: bool, deadline: Instant) -> Result<String, ControlError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let mut r = BufReader::new(stream);
+    let mut req = serde_json::to_vec(&serde_json::json!({"op": "direct.set", "lan": lan}))
+        .expect("plain value serializes");
+    req.push(b'\n');
+    tokio::time::timeout_at(deadline, r.get_mut().write_all(&req))
+        .await
+        .map_err(|_| ControlError::Timeout)?
+        .map_err(ControlError::Io)?;
+    match tokio::time::timeout_at(deadline, read_answer(&mut r)).await {
+        Ok(Ok(Some(v))) => v
+            .get("direct")
+            .and_then(|d| d.as_str())
+            .map(str::to_owned)
+            .ok_or(ControlError::Unexpected("a direct.set answer without direct")),
+        Ok(Ok(None)) => Err(ControlError::Unexpected("closed before answering")),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err(ControlError::Timeout),
+    }
+}
+
 /// A stand-in node's answer to a list op it takes, for tests of programs that register: `{"t":"clients","gen":..}` for
 /// service.clients and `{"t":"vouched","gen":..}` for service.clients.vouch (Pen v1.8), with the op's gen.
 pub fn taken_list_answer(op: &serde_json::Value) -> serde_json::Value {
