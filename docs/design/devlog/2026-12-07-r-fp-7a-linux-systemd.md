@@ -33,6 +33,14 @@ unknown: `status` reports `installed: null` with `user-manager-unavailable` (the
 other command is refused. P2 an inherited foreign/stale `XDG_RUNTIME_DIR`/`DBUS_SESSION_BUS_ADDRESS` without a safe
 replacement survived -> removed (`ManagerEnv` entries set or remove).
 
+C review round 2 (Terra): P1 a stop-then-watch after an unconfirmed handoff can read `inactive` before a delayed start is
+processed, and a nonzero client exit does not prove a refusal -> only exit 0 confirms; every other end stops the unit and
+the watcher waits for the unit to end, then for the updater's own `--not-after-ms` deadline (past it `goat2-host update`
+never stops or restarts a server, `update.rs` `refuse_past_deadline`), then for the unit to end again; new work stays
+held until then (logged to `auto-update.log`). P2 every `busctl` failure read as "manager unavailable" -> the manager
+is first asked with `systemctl --user show-environment` (systemd 219 answers it); one that answers gets the version gate
+and then a `UnitPath` error, never the keepalive signal.
+
 ## Verification
 
 - Red before fix: installer test against the old script (keepalive instead of service), `ensure_host_absent` reused-pid

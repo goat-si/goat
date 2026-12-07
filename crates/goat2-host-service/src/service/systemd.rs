@@ -263,13 +263,7 @@ impl Context<'_> {
     /// loaded job need `busctl --json` (systemd 240), and an older manager would fail midway.
     fn require_systemd(&self) -> Result<(), String> {
         let raw = self.run("systemctl", &["--version"])?;
-        match systemd_version(&raw) {
-            Some(version) if version >= MIN_SYSTEMD => Ok(()),
-            Some(version) => Err(format!(
-                "systemd {version} is too old: the goat2-host service needs systemd {MIN_SYSTEMD} or newer (Ubuntu 20.04, Debian 10 or later)"
-            )),
-            None => Err("cannot read the systemd version".into()),
-        }
+        supported_systemd(&raw)
     }
     fn definition(&self) -> Result<bool, String> {
         let metadata = match std::fs::symlink_metadata(&self.unit_path) {
@@ -846,6 +840,17 @@ fn systemd_version(raw: &str) -> Option<u32> {
         .ok()
 }
 
+/// `systemctl --version` output of a systemd this service supports (see [MIN_SYSTEMD]).
+fn supported_systemd(raw: &str) -> Result<(), String> {
+    match systemd_version(raw) {
+        Some(version) if version >= MIN_SYSTEMD => Ok(()),
+        Some(version) => Err(format!(
+            "systemd {version} is too old: the goat2-host service needs systemd {MIN_SYSTEMD} or newer (Ubuntu 20.04, Debian 10 or later)"
+        )),
+        None => Err("cannot read the systemd version".into()),
+    }
+}
+
 /// The value of `key` from `systemctl show -p KEY` or `loginctl show-user -p KEY` output.
 /// `--value` is never passed: systemd before 230 (CentOS 7's 219) rejects it. Without it systemd
 /// prints `KEY=value`, and like `--value` it prints nothing for an empty value it skips, so no
@@ -990,8 +995,10 @@ fn account_of(uid: libc::uid_t) -> Option<Account> {
 /// its own environment when it started, which a shell's `XDG_CONFIG_HOME` need not match, so it
 /// is asked (`UnitPath`, a typed array: paths may hold spaces). The shell's folder is used when
 /// the manager searches it, else the manager's own config folder under the home. A manager that
-/// cannot be asked leaves the folder unknown (`None`): the shell's environment does not prove the
-/// one the manager started with.
+/// does not answer at all leaves the folder unknown (`None`): the shell's environment does not
+/// prove the one the manager started with. One that answers but cannot be asked for `UnitPath`
+/// is an error, never "unavailable" (a running systemd 219 rejects `busctl --json`: it gets the
+/// version refusal).
 fn resolve_unit_dir(
     runner: &dyn ManagerRunner,
     shell_config: Option<std::ffi::OsString>,
@@ -1002,6 +1009,17 @@ fn resolve_unit_dir(
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
         .map_or_else(|| default.clone(), |dir| dir.join("systemd/user"));
+    let timeout = Duration::from_secs(10);
+    if runner
+        .run("systemctl", &["--user", "show-environment"], timeout)
+        .is_err()
+    {
+        return Ok(None);
+    }
+    let version = runner
+        .run("systemctl", &["--version"], timeout)
+        .map_err(|e| format!("systemctl --version: {e:?}"))?;
+    supported_systemd(&version.stdout)?;
     let asked = runner.run(
         "busctl",
         &[
@@ -1013,11 +1031,13 @@ fn resolve_unit_dir(
             "org.freedesktop.systemd1.Manager",
             "UnitPath",
         ],
-        Duration::from_secs(10),
+        timeout,
     );
     match asked {
         Ok(out) => pick_unit_dir(&out.stdout, &candidate, home).map(Some),
-        Err(_) => Ok(None),
+        Err(e) => Err(format!(
+            "the systemd user manager answers but its unit folder cannot be read: {e:?}"
+        )),
     }
 }
 
@@ -4135,29 +4155,47 @@ mod tests {
         assert!(account.home.is_absolute());
     }
 
-    struct UnitPathRunner(Result<String, ()>);
+    /// A user manager: `None` does not answer at all; `Some(version)` answers, and its `UnitPath`
+    /// read gives the first field.
+    struct UnitPathRunner(Result<String, ()>, Option<u32>);
     impl ManagerRunner for UnitPathRunner {
         fn run(&self, program: &str, args: &[&str], _: Duration) -> Result<Output, RunError> {
+            let Some(version) = self.1 else {
+                return Err(RunError::Failed("no manager".into()));
+            };
+            if args == ["--user", "show-environment"] {
+                return Ok(Output {
+                    stdout: "HOME=/home/a user\n".into(),
+                });
+            }
+            if args == ["--version"] {
+                return Ok(Output {
+                    stdout: format!("systemd {version} ({version})\n"),
+                });
+            }
             assert_eq!(program, "busctl");
             assert_eq!(args.last(), Some(&"UnitPath"));
             self.0
                 .clone()
                 .map(|stdout| Output { stdout })
-                .map_err(|()| RunError::Failed("no manager".into()))
+                .map_err(|()| RunError::Failed("unknown option --json".into()))
         }
+    }
+    fn answers(unit_path: String) -> UnitPathRunner {
+        UnitPathRunner(Ok(unit_path), Some(255))
     }
 
     #[test]
     fn the_unit_folder_is_one_the_user_manager_reads() {
         let home = Path::new("/home/a user");
         let unit_path = |paths: &[&str]| json!({"type": "as", "data": paths}).to_string();
-        let manager = UnitPathRunner(Ok(unit_path(&[
+        let manager = answers(unit_path(&[
             "/home/a user/.config/systemd/user.control",
             "/run/user/1000/systemd/transient",
             "/home/a user/.config/systemd/user",
             "/etc/systemd/user",
             "/home/a user/.local/share/systemd/user",
-        ])));
+        ]));
         // Default: the manager reads ~/.config/systemd/user (a path with a space stays whole).
         assert_eq!(
             resolve_unit_dir(&manager, None, home).unwrap(),
@@ -4169,23 +4207,28 @@ mod tests {
             Some(home.join(".config/systemd/user"))
         );
         // The manager started with the same XDG_CONFIG_HOME: that folder is used.
-        let custom = UnitPathRunner(Ok(unit_path(&["/cfg/systemd/user", "/etc/systemd/user"])));
+        let custom = answers(unit_path(&["/cfg/systemd/user", "/etc/systemd/user"]));
         assert_eq!(
             resolve_unit_dir(&custom, Some("/cfg".into()), home).unwrap(),
             Some(PathBuf::from("/cfg/systemd/user"))
         );
         // No folder under the home the manager reads: refused.
-        let system_only = UnitPathRunner(Ok(unit_path(&["/etc/systemd/user"])));
+        let system_only = answers(unit_path(&["/etc/systemd/user"]));
         assert!(resolve_unit_dir(&system_only, None, home).is_err());
-        let untyped = UnitPathRunner(Ok(json!({"type": "s", "data": "/x"}).to_string()));
+        let untyped = answers(json!({"type": "s", "data": "/x"}).to_string());
         assert!(resolve_unit_dir(&untyped, None, home).is_err());
-        // No manager to ask: the folder is unknown, whatever the shell says.
+        // A manager that answers but whose UnitPath cannot be read is an error, never "unavailable"
+        // (which would start a keepalive beside it); an old one gets the version refusal.
+        let unreadable = UnitPathRunner(Err(()), Some(255));
+        assert!(resolve_unit_dir(&unreadable, None, home).is_err());
+        let old = UnitPathRunner(Err(()), Some(219));
+        let error = resolve_unit_dir(&old, None, home).unwrap_err();
+        assert!(error.contains("systemd 219 is too old"), "{error}");
+        // No manager answers: the folder is unknown, whatever the shell says.
+        let none = UnitPathRunner(Err(()), None);
+        assert_eq!(resolve_unit_dir(&none, None, home).unwrap(), None);
         assert_eq!(
-            resolve_unit_dir(&UnitPathRunner(Err(())), None, home).unwrap(),
-            None
-        );
-        assert_eq!(
-            resolve_unit_dir(&UnitPathRunner(Err(())), Some("/cfg".into()), home).unwrap(),
+            resolve_unit_dir(&none, Some("/cfg".into()), home).unwrap(),
             None
         );
         let report = manager_unavailable_report(Path::new("/nonexistent/goat2-data"));

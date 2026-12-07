@@ -1283,52 +1283,53 @@ fn the_updater_never_stays_in_the_service_cgroup_it_restarts() {
     );
 }
 
-/// R-FP-7a (Terra P/A P1, C r1 P1): a systemd-run the manager refused is an error (no updater
-/// runs); one it created is confirmed; one that never answers is stopped and reported as a unit to
-/// watch, never as a failure (that would release the hold on new work while the unit may run).
+/// R-FP-7a (Terra P/A P1, C r1-r2 P1): only a systemd-run that exited 0 confirms the unit. A
+/// nonzero exit (a refusal, or a start whose reply was lost) and no answer are both uncertain: the
+/// unit is asked to stop and the caller keeps new work held past the updater's deadline.
 #[cfg(unix)]
 #[test]
-fn the_transient_unit_handoff_tells_refused_created_and_unknown_apart() {
-    use std::sync::atomic::AtomicBool;
-    let log = std::path::Path::new("/dev/null");
-    let stopped = AtomicBool::new(false);
+fn only_an_answered_systemd_run_confirms_the_updater_unit() {
+    use std::sync::atomic::AtomicU32;
+    let stops = AtomicU32::new(0);
+    let stop = || {
+        stops.fetch_add(1, Ordering::SeqCst);
+    };
+    let mut created = std::process::Command::new("true").spawn().unwrap();
+    assert!(super::confirm_unit_started(
+        &mut created,
+        Duration::from_secs(10),
+        stop
+    ));
+    assert_eq!(
+        stops.load(Ordering::SeqCst),
+        0,
+        "a confirmed unit is not stopped"
+    );
     let mut refused = std::process::Command::new("sh")
         .args(["-c", "exit 1"])
         .spawn()
         .unwrap();
-    let error = super::confirm_unit_started(&mut refused, Duration::from_secs(10), log, || {
-        stopped.store(true, Ordering::SeqCst);
-    })
-    .unwrap_err();
-    assert!(error.contains("could not start"), "{error}");
-    let mut created = std::process::Command::new("true").spawn().unwrap();
-    assert_eq!(
-        super::confirm_unit_started(&mut created, Duration::from_secs(10), log, || {
-            stopped.store(true, Ordering::SeqCst);
-        }),
-        Ok(true)
-    );
-    assert!(
-        !stopped.load(Ordering::SeqCst),
-        "nothing is stopped once the outcome is known"
-    );
+    assert!(!super::confirm_unit_started(
+        &mut refused,
+        Duration::from_secs(10),
+        stop
+    ));
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
     // A client that never answers (started or not, sleep 30 cannot exit within the timeout).
     let mut hung = std::process::Command::new("sleep")
         .arg("30")
         .spawn()
         .unwrap();
-    assert_eq!(
-        super::confirm_unit_started(&mut hung, Duration::from_millis(300), log, || {
-            stopped.store(true, Ordering::SeqCst);
-        }),
-        Ok(false)
-    );
-    assert!(
-        stopped.load(Ordering::SeqCst),
-        "the uncertain unit is asked to stop"
-    );
+    assert!(!super::confirm_unit_started(
+        &mut hung,
+        Duration::from_millis(300),
+        stop
+    ));
+    assert_eq!(stops.load(Ordering::SeqCst), 2);
     assert!(
         hung.try_wait().unwrap().is_some(),
         "the hung client was killed and reaped"
     );
+    // The uncertain watch waits for the deadline: one already past returns at once.
+    super::wait_until_unix_ms(0);
 }

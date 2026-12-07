@@ -1164,15 +1164,16 @@ pub fn start_detached_server_update(
     // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard).
     let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
         .map_err(|e| format!("could not start the server update: {e}"))?;
+    let mut confirmed = true;
     if in_unit {
-        // systemd-run returns once the manager has created and started the unit; a refusal
-        // (bad option, no authorization, manager failure) is its exit status. Never report an
-        // updater started that the manager rejected. A client that never answers leaves the unit
-        // uncertain: it is stopped and then watched like a started one, so the caller keeps new
-        // work held until the unit is proven ended (an Err would release that hold at once).
+        // systemd-run exits 0 once the manager has created and started the unit. Any other end
+        // (a nonzero exit: a refusal, or an accepted start whose reply was lost; or no answer) is
+        // uncertain: the unit is asked to stop and is watched, and new work stays held until the
+        // updater's own deadline has passed (past it, no late start can stop or restart this
+        // host) and the unit reads ended. An Err here would release that hold at once.
         let stop_env = bus_env.clone();
         let stop_unit = unit.clone();
-        confirm_unit_started(&mut child, Duration::from_secs(15), log, move || {
+        confirmed = confirm_unit_started(&mut child, Duration::from_secs(15), move || {
             let mut stop = Command::new("systemctl");
             {
                 use goat2_engine_api::spawn_guard::NoConsoleWindow;
@@ -1184,7 +1185,20 @@ pub fn start_detached_server_update(
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
             let _ = bounded_output(stop);
-        })?;
+        });
+        if !confirmed {
+            use std::io::Write;
+            if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(log) {
+                let _ = writeln!(
+                    file,
+                    "systemd-run did not confirm the server update unit {unit}; new runs stay held until its deadline ({not_after_ms} ms) has passed and the unit has ended"
+                );
+            }
+            tracing::warn!(
+                unit,
+                "auto-update: systemd-run did not confirm the updater unit; holding new runs until its deadline"
+            );
+        }
     }
     // Watch it from a thread (never wait on it here). Under systemd-run the client returns at once
     // while the update runs on in its own unit: then the unit is what is watched and ended.
@@ -1192,33 +1206,49 @@ pub fn start_detached_server_update(
     let watched = std::sync::Mutex::new(Some(child));
     let watched_unit = unit.clone();
     std::thread::spawn(move || {
-        if wait_for_child_exit(&watched) && (!in_unit || wait_for_unit_end(&watched_unit, &bus_env))
-        {
+        let unit_ended = || {
+            wait_for_unit_end(&watched_unit, &bus_env)
+                && (confirmed || {
+                    wait_until_unix_ms(not_after_ms);
+                    wait_for_unit_end(&watched_unit, &bus_env)
+                })
+        };
+        if wait_for_child_exit(&watched) && (!in_unit || unit_ended()) {
             let _ = ended.send(());
         }
     });
     Ok(UpdaterWatch { done })
 }
 
-/// Waits up to `timeout` for the `systemd-run` client. `Ok(true)`: the manager created the unit.
-/// `Err`: the manager refused it (a nonzero exit), so no updater runs. `Ok(false)`: no answer;
-/// the client is killed and `stop` asks the manager to stop the unit in case it came up (or comes
-/// up from a start already queued), and the caller watches the unit until it reads ended.
+/// Sleeps until the wall clock reaches `unix_ms`.
+fn wait_until_unix_ms(unix_ms: u64) {
+    loop {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        if now >= unix_ms {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis((unix_ms - now).min(60_000)));
+    }
+}
+
+/// Waits up to `timeout` for the `systemd-run` client. `true`: it exited 0, the manager created
+/// the unit. `false`: anything else (a nonzero exit cannot tell a refusal from a start whose reply
+/// was lost; no answer is killed); `stop` then asks the manager to stop the unit in case it came
+/// up, and the caller treats the unit as possibly started.
 fn confirm_unit_started(
     child: &mut std::process::Child,
     timeout: Duration,
-    log: &std::path::Path,
     stop: impl FnOnce(),
-) -> Result<bool, String> {
+) -> bool {
     let deadline = std::time::Instant::now() + timeout;
     loop {
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(true),
-            Ok(Some(status)) => {
-                return Err(format!(
-                    "systemd-run could not start the server update ({status}); see {}",
-                    log.display()
-                ));
+            Ok(Some(status)) if status.success() => return true,
+            Ok(Some(_)) => {
+                stop();
+                return false;
             }
             Ok(None) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(50));
@@ -1227,7 +1257,7 @@ fn confirm_unit_started(
                 let _ = child.kill();
                 let _ = child.wait();
                 stop();
-                return Ok(false);
+                return false;
             }
         }
     }
