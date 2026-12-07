@@ -1772,6 +1772,10 @@ async fn run_pass_inner(
                     .and_then(|c| c.workspace.as_ref().and_then(|w| w.base_ref.clone())),
                 reason: reason.clone(),
                 trash_root: trash_root.clone(),
+                // A GOAT-made worktree: the folder that moves must still be the recorded one.
+                moved_check: expected_managed
+                    .as_ref()
+                    .and_then(super::managed_record::moved_check),
             };
             let outcome = remove(
                 &git,

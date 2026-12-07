@@ -546,6 +546,10 @@ async fn host_remove_worktree_with_path_inner(
             base_ref: None,
             reason: "removed on request".into(),
             trash_root: data_dir.join("trash").join("worktrees"),
+            // A GOAT-made worktree: the folder that moves must still be the recorded one.
+            moved_check: expected_managed
+                .as_ref()
+                .and_then(super::managed_record::moved_check),
         };
         let path = facts.entry.path.clone();
         let cleanup = request.cleanup;

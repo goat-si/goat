@@ -59,13 +59,54 @@ enum Stored {
     Legacy(Vec<ManagedRecord>),
 }
 
+/// The folder itself (never through a link): its device, file number and birth time.
 #[cfg(unix)]
-fn identity(path: &Path) -> io::Result<Identity> {
+fn folder_id(path: &Path) -> io::Result<(u64, u64, Option<u64>)> {
     use std::os::unix::fs::MetadataExt;
     let metadata = std::fs::symlink_metadata(path)?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return Err(io::Error::other("worktree is not a real directory"));
     }
+    Ok((metadata.dev(), metadata.ino(), born_ns(&metadata)))
+}
+
+/// The folder itself, opened without following a reparse point (symlink or junction): its
+/// volume serial number and file index (`GetFileInformationByHandle`) and birth time.
+#[cfg(windows)]
+fn folder_id(path: &Path) -> io::Result<(u64, u64, Option<u64>)> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let metadata = opened.metadata()?;
+    if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::other("worktree is not a real directory"));
+    }
+    let (volume, index) = crate::mcp::remote_dispatch::artifact_transfer::windows_file_id(&opened)?;
+    Ok((u64::from(volume), index, born_ns(&metadata)))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn folder_id(_path: &Path) -> io::Result<(u64, u64, Option<u64>)> {
+    Err(io::Error::other(
+        "managed worktree identity is unsupported on this platform",
+    ))
+}
+
+fn born_ns(metadata: &std::fs::Metadata) -> Option<u64> {
+    metadata
+        .created()
+        .ok()
+        .and_then(|born| born.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|since| u64::try_from(since.as_nanos()).ok())
+}
+
+fn identity(path: &Path) -> io::Result<Identity> {
+    let (device, inode, born_ns) = folder_id(path)?;
     let gitfile = path.join(".git");
     if !std::fs::symlink_metadata(&gitfile)?.file_type().is_file() {
         return Err(io::Error::other("worktree .git is not a regular file"));
@@ -82,22 +123,33 @@ fn identity(path: &Path) -> io::Result<Identity> {
         return Err(io::Error::other("worktree gitdir does not point back"));
     }
     Ok(Identity {
-        device: metadata.dev(),
-        inode: metadata.ino(),
+        device,
+        inode,
         admin_dir,
-        born_ns: metadata
-            .created()
-            .ok()
-            .and_then(|born| born.duration_since(std::time::UNIX_EPOCH).ok())
-            .and_then(|since| u64::try_from(since.as_nanos()).ok()),
+        born_ns,
     })
 }
 
-#[cfg(not(unix))]
-fn identity(_path: &Path) -> io::Result<Identity> {
-    Err(io::Error::other(
-        "managed worktree identity is unsupported on this platform",
-    ))
+/// The folder at `moved` is the recorded one (same device or volume, file number and birth
+/// time), wherever it now lives: a rename keeps these, unlike the gitfile backlink. False for a
+/// record without an identity.
+pub fn moved_is(record: &ManagedRecord, moved: &Path) -> bool {
+    let Some(expected) = record.identity.as_ref() else {
+        return false;
+    };
+    matches!(folder_id(moved), Ok((device, inode, born_ns))
+        if expected.device == device
+            && expected.inode == inode
+            && (expected.born_ns.is_none() || expected.born_ns == born_ns))
+}
+
+/// A removal check (worktree::removal) that the moved folder is this record's.
+pub fn moved_check(record: &ManagedRecord) -> Option<super::removal::MovedFolderCheck> {
+    record.identity.as_ref()?;
+    let record = record.clone();
+    Some(super::removal::MovedFolderCheck(std::sync::Arc::new(
+        move |moved: &Path| moved_is(&record, moved),
+    )))
 }
 
 pub(crate) fn matches_path(record: &ManagedRecord, path: &Path) -> bool {
@@ -319,9 +371,9 @@ pub fn retire(data: &Path, path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod tests {
-    use super::{ManagedRecord, identity, owns};
+    use super::{ManagedRecord, identity, moved_is, owns};
 
     /// A folder made again at a recorded path can come back with the recorded device, inode
     /// (ext4 hands a freed inode out again) and admin dir name; only its birth time differs, and
@@ -367,5 +419,50 @@ mod tests {
             "an old record stays without a birth time"
         );
         assert!(owns(&legacy, &worktree));
+    }
+
+    /// Review P1 (2026-12-07): a removal renames the folder, then checks it is still the recorded
+    /// one before anything is deleted. The renamed folder passes; a folder made at the old path
+    /// after the record does not.
+    #[test]
+    fn a_renamed_folder_is_still_the_recorded_one_and_a_new_folder_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let (worktree, admin) = (root.join("wt"), root.join("admin"));
+        std::fs::create_dir(&worktree).unwrap();
+        std::fs::create_dir(&admin).unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", admin.display()),
+        )
+        .unwrap();
+        std::fs::write(
+            admin.join("gitdir"),
+            format!("{}\n", worktree.join(".git").display()),
+        )
+        .unwrap();
+        let record = ManagedRecord {
+            worktree_path: worktree.clone(),
+            main_checkout: root.clone(),
+            thread_id: "thread".into(),
+            created_at: 0,
+            identity: Some(identity(&worktree).unwrap()),
+        };
+        let moved = root.join("trash-wt");
+        std::fs::rename(&worktree, &moved).unwrap();
+        assert!(
+            moved_is(&record, &moved),
+            "a rename keeps the folder's identity"
+        );
+        std::fs::create_dir(&worktree).unwrap();
+        assert!(
+            !moved_is(&record, &worktree),
+            "a new folder at the old path is another folder"
+        );
+        let legacy = ManagedRecord {
+            identity: None,
+            ..record
+        };
+        assert!(!moved_is(&legacy, &moved), "no recorded identity, no match");
     }
 }

@@ -419,7 +419,7 @@ impl Folder {
 
 /// Volume serial number and file index of an open file (`GetFileInformationByHandle`).
 #[cfg(windows)]
-fn windows_file_id(file: &std::fs::File) -> io::Result<(u32, u64)> {
+pub(crate) fn windows_file_id(file: &std::fs::File) -> io::Result<(u32, u64)> {
     use std::os::windows::io::AsRawHandle;
     #[allow(dead_code)] // reason: the documented BY_HANDLE_FILE_INFORMATION layout; two fields are read
     #[repr(C)]
