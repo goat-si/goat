@@ -2156,6 +2156,18 @@ export class FakeHost implements Transport {
         const matches = scopedItems.filter((item) => (!query || item.title.toLowerCase().includes(query) || String(item.number).includes(query)) && (frame.state === "all" || item.state === frame.state));
         return this.ok({ pullRequestList: { scopeId, host: scene.host, repository: scene.repository, items: matches.slice(0, frame.limit), truncated: matches.length > frame.limit, continues: false } });
       }
+      case "pull_request_search": {
+        const scene = this.world.forgePullRequests;
+        if (!scene) return this.fail("not_available", "Forge and Git actions are not available in this demo.");
+        if (scene.error) return { type: "command_result", ok: false, error: scene.error };
+        if (frame.cursor) return this.fail("not_available", "This search page is not available in this demo.");
+        const text = frame.query?.trim().toLowerCase() ?? "";
+        const relationNumbers = frame.relation === "authored" ? scene.authoredNumbers : frame.relation === "review-requested" ? scene.reviewingNumbers : undefined;
+        const matches = scene.items.filter((item) => (!relationNumbers || relationNumbers.includes(item.number)) &&
+          (!text || item.title.toLowerCase().includes(text)) && (frame.state === "all" || item.state === frame.state));
+        const query = ["is:pr", frame.state === "all" ? "" : `is:${frame.state}`, frame.relation === "all" ? "" : `${frame.relation}:demo`, text ? JSON.stringify(text) : ""].filter(Boolean).join(" ");
+        return this.ok({ pullRequestSearch: { scopeId: "fake:search", host: scene.host, query, items: matches.slice(0, frame.limit), truncated: matches.length > frame.limit } });
+      }
       case "pull_request_get": {
         const scene = this.world.forgePullRequests;
         if (!scene) return this.fail("not_available", "Forge and Git actions are not available in this demo.");

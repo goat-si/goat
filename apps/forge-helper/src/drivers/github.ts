@@ -28,6 +28,7 @@ import { actionJobId, fetchLogLocation, readCheckLog } from "./github-check-log.
 import { readWorkflowJobs, readWorkflowRuns } from "./github-workflow-runs.ts";
 import { cancelWorkflowRun } from "./github-cancel-run.ts";
 import { failedCheckRunIds, rerunFailedChecks } from "./github-rerun.ts";
+import { makeSearchClient, SearchCoverageCache, searchFailure, searchPullRequestsAcross } from "./github-search.ts";
 import { makeCommentWriteClient } from "./github-comment-graphql.ts";
 import { commentDeleteScope, deleteGitHubComment } from "./github-comment-writes.ts";
 import { isSubjectOfPullRequest } from "../../v1/packages/source-control-github/src/server/gitHubReviewThreadScope.ts";
@@ -190,6 +191,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
     rest: GitHubRest.GitHubRest,
     commentClient: makeCommentWriteClient,
     viewed: GraphQLClient.make(GraphQLGroup.make(PullRequestFilesViewed).middleware(GitHubGraphQlClient.GitHubGraphQlAuth)).pipe(Effect.provide(GitHubGraphQlClient.layer)),
+    search: makeSearchClient,
   }), services));
   const pr = instance.pullRequests;
   if (!pr || !pr.getChangeRequestSummary) throw new ForgeError("unavailable");
@@ -212,6 +214,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
   }
 
   const reads = prReaders(pr, read);
+  const searchCoverage = new SearchCoverageCache();
 
   async function quotaState(snapshot: CredentialSnapshot, signal: AbortSignal) {
     const host = normalizeDestination(snapshot.origin);
@@ -487,6 +490,13 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       return { scopeId: key.scopeId, host: key.host, repository: key.repository, items,
         truncated: page.truncated, continues: page.continues,
         ...(page.continues && page.truncated && fetched.length ? { nextCursor: listCursorAt(key, fetched, page.cursorAdvance ?? items.length, page.resumeAfter) } : {}) };
+    },
+    searchPullRequests(key, credential, signal) {
+      return searchPullRequestsAcross({
+        client: instance.search, coverage: searchCoverage,
+        run: (effect, snapshot, abort) => read(effect, key, snapshot, abort, searchFailure),
+        viewer: (input) => instance.raw.getRoutingIdentity(input).pipe(Effect.map((identity) => identity.viewer)),
+      }, key, credential, signal);
     },
     async getPullRequestDetail(key, credential, signal) {
       const started = Date.now();

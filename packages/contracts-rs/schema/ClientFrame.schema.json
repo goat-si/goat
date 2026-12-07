@@ -2739,6 +2739,85 @@
       ],
       "type": "object"
     },
+    "PullRequestSearchCursor": {
+      "additionalProperties": false,
+      "description": "Continuation of a cross-repository search (T3 Code `ProviderAcrossListCursor` plus a scope hash).",
+      "properties": {
+        "scopeHash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "seenAt": {
+          "items": {
+            "$ref": "#/$defs/PullRequestSearchSeen"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "updatedBefore": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "updatedBefore",
+        "seenAt",
+        "scopeHash"
+      ],
+      "type": "object"
+    },
+    "PullRequestSearchRelation": {
+      "description": "Whose pull requests a cross-repository search returns (GitHub search qualifiers on the viewer login).",
+      "oneOf": [
+        {
+          "const": "all",
+          "description": "No viewer qualifier; only allowed with a repository or organization filter.",
+          "type": "string"
+        },
+        {
+          "const": "involved",
+          "description": "`involves:<viewer>`.",
+          "type": "string"
+        },
+        {
+          "const": "authored",
+          "description": "`author:<viewer>`.",
+          "type": "string"
+        },
+        {
+          "const": "review-requested",
+          "description": "`review-requested:<viewer>`.",
+          "type": "string"
+        },
+        {
+          "const": "assigned",
+          "description": "`assignee:<viewer>`.",
+          "type": "string"
+        }
+      ]
+    },
+    "PullRequestSearchSeen": {
+      "additionalProperties": false,
+      "description": "One row a search page already delivered at its `updatedBefore` boundary.",
+      "properties": {
+        "number": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repository": {
+          "maxLength": 201,
+          "minLength": 3,
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository",
+        "number"
+      ],
+      "type": "object"
+    },
     "PullRequestStackHead": {
       "additionalProperties": false,
       "properties": {
@@ -8821,6 +8900,90 @@
         "cwd",
         "state",
         "involvement",
+        "limit"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Search pull requests across repositories on one forge host (GitHub search, lane L5).\nAnswer: `command_result` with `pullRequestSearch`. Read outside the command lock.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cursor": {
+          "$ref": "#/$defs/PullRequestSearchCursor"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "host": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "limit": {
+          "format": "uint8",
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "organizations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 10,
+          "minItems": 1,
+          "type": "array"
+        },
+        "query": {
+          "pattern": "^\\s*(?:\\S(?:[\\s\\S]{0,198}\\S)?)?\\s*$",
+          "type": "string"
+        },
+        "refresh": {
+          "type": "boolean"
+        },
+        "relation": {
+          "$ref": "#/$defs/PullRequestSearchRelation"
+        },
+        "repositories": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 25,
+          "minItems": 1,
+          "type": "array"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/PullRequestListState"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_search",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "relation",
+        "state",
         "limit"
       ],
       "type": "object"

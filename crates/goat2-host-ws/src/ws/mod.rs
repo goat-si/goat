@@ -2028,6 +2028,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 }
                                 | ClientFrame::ForgeProviders { .. }
                                 | ClientFrame::PullRequestList { .. }
+                                | ClientFrame::PullRequestSearch { .. }
                                 | ClientFrame::PullRequestGet { .. }
                                 | ClientFrame::PullRequestRunAction { .. }
                                 | ClientFrame::PullRequestUpdate { .. }
@@ -2066,6 +2067,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     | ClientFrame::VcsRefreshUpstream { .. }
                                     | ClientFrame::ForgeProviders { .. }
                                     | ClientFrame::PullRequestList { .. }
+                                    | ClientFrame::PullRequestSearch { .. }
                                     | ClientFrame::PullRequestGet { .. }
                                     | ClientFrame::PullRequestCapabilities { .. }
                                     | ClientFrame::PullRequestReviewerCandidates { .. }
@@ -3990,6 +3992,7 @@ async fn host_status(
                         pull_request_methods: if host.serves_forge() {
                             [
                                 "pull_request_list",
+                                "pull_request_search",
                                 "pull_request_get",
                                 "thread_pull_request",
                                 "link_thread_pull_request",
