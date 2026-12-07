@@ -453,14 +453,13 @@ export function V1PullRequestsToolbar({
           >
             {SCOPE_OPTIONS.map((option) => {
               const active = scope === option.value;
-              return (
+              const tab = (
                 <button
                   key={option.value}
                   type="button"
                   role="tab"
                   aria-selected={active}
                   data-pulls-scope-option={option.value}
-                  title={option.value === "github" ? webT("pulls.scope.githubHint") : undefined}
                   onClick={() => onScopeChange(option.value)}
                   className={cn(
                     "cursor-pointer rounded-md px-2.5 py-1 text-xs transition-colors",
@@ -471,6 +470,13 @@ export function V1PullRequestsToolbar({
                 >
                   {webT(option.labelKey)}
                 </button>
+              );
+              if (option.value !== "github") return tab;
+              return (
+                <Tooltip key={option.value}>
+                  <TooltipTrigger render={tab} />
+                  <TooltipPopup side="bottom">{webT("pulls.scope.githubHint")}</TooltipPopup>
+                </Tooltip>
               );
             })}
           </div>
