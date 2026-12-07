@@ -25,7 +25,7 @@ Every Rust fix: a test-only commit first, then the fix; PC1 (Windows, rustc 1.95
 | WA-6 #4174 | `b8d59b7c54c` | PC1: `vcs_refs` 9 failed at `356f01d5f9a`, 13 passed at `5464d6678`; mesh lib 135 passed |
 | WA-3 #4173 | `88b3d3d15a5` | PC1: red at `cf834064b1b` (terminate_group after leader exit, ACP group killer, both installer tests fail), green at `27a339c01e2`; load proof 50/50 per test under CPU load (250 passes, 0 failures); first round red `a72efdde9fc`, green `95b09ccf011` |
 | #4180 preflight sweeps | `8de84d7629a` | docs: install, redirect, ci, Rust `Command` targets and pen added to the preflight table |
-| WA-7 #4181 | this PR (tests `e5c38610d42`, fix `fd74487a682`) | device lookup test failed at the tests commit on Linux and passes with the fix; PC1 `path_hits_survive_an_unmatched_quote` red/green (see the PR) |
+| WA-7 #4181 | `1492a0feb7c` | device lookup test failed at the tests commit `e5c38610d42` on Linux; PC1 red at `e5c38610d42` (`path_hits` returned no hit, device lookup None), green at `9eace94b472` (path_env 4, service 1, device 4, node_inspector 7) and production `cargo check` of every touched crate; review r1 and r2 P1s folded (relative folders: `executable_folders` for program choice, `split_paths` lists every folder) |
 
 CI: on every Rust PR the Fast Rust check (and the Windows check where it ran; it was skipped on #4174) failed only on the private `agent-iphone` fetch (base red, recorded); Repo Hygiene and Fast TypeScript were green and the waiver is in each squash body.
 
@@ -38,5 +38,7 @@ CI: on every Rust PR the Fast Rust check (and the Windows check where it ran; it
 
 ## Done
 What did not improve: the 37 unknown rows were not run on PC1, so they stay unknown; the review P2s are listed under "Fix forward" in the audit. `path-unmatched-quote-swallows` (P3), first filed forward, was fixed in WA-7 so no vulnerable row is left. Hypothesis that died: forge-helper's `shell: true` path was a live P0 (it has no caller). What would refute this direction: a Windows provider whose helpers are meant to outlive it (the job kills them), or a git build that accepts verbatim `--git-dir`.
+
+Found on PC1, not this lane's and pre-existing on `origin/goat2`: `cargo check --workspace --all-targets` on Windows stops at `crates/goat2-parity/src/goat2_runner.rs:992` (`std::os::unix`) and at `crates/goat2-host-screen/src/screen/tabs.rs:9296` and `:9400` (a test helper gated `cfg(all(test, unix))` at `:2550`); reported to the coordinator.
 
 NOT RUN: PC1 runs for the 37 unknown rows; a Windows test that reaches worktree removal's post-move check; a clean-machine run of the new installer line.
