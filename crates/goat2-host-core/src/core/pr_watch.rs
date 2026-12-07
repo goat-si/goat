@@ -59,6 +59,10 @@ struct Cursor {
     state: PullRequestState,
     mergeability: Option<PullRequestMergeability>,
     conflicting: bool,
+    #[serde(default)]
+    failed_checks: Option<Vec<String>>,
+    #[serde(default)]
+    workflow_approvals_required: Option<u32>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Pending {
@@ -440,6 +444,33 @@ fn cursor(
         remark_ids: ids,
         state: detail.summary.state.clone(),
         mergeability: detail.summary.mergeability.clone(),
+        failed_checks: if checks_incomplete {
+            old.and_then(|c| c.failed_checks.clone())
+        } else {
+            let mut names: Vec<_> = detail
+                .checks
+                .as_ref()
+                .into_iter()
+                .flatten()
+                .filter(|c| {
+                    matches!(
+                        c.status,
+                        PullRequestCheckStatus::Failure | PullRequestCheckStatus::Cancelled
+                    )
+                })
+                .map(|c| c.name.clone())
+                .collect();
+            names.sort();
+            names.dedup();
+            Some(names)
+        },
+        workflow_approvals_required: old.and_then(|c| {
+            if !checks_incomplete && c.head.is_some() && detail.head_sha != c.head {
+                None
+            } else {
+                c.workflow_approvals_required
+            }
+        }),
         conflicting: match detail.summary.mergeability {
             Some(PullRequestMergeability::Conflicting) => true,
             Some(PullRequestMergeability::Mergeable) => false,
@@ -451,7 +482,7 @@ async fn snapshot(
     host: &Host,
     cwd: &Path,
     pr: &PullRequestRef,
-) -> Result<(PullRequestDetail, PullRequestActivity), String> {
+) -> Result<(PullRequestDetail, PullRequestActivity, Option<u32>), String> {
     let (_, detail) = host
         .forge()
         .pull_request_get(cwd.to_owned(), pr.clone(), true, true)
@@ -463,7 +494,27 @@ async fn snapshot(
         .pull_request_activity(cwd.to_owned(), pr.clone())
         .await
         .map_err(|e| e.to_string())?;
-    Ok((detail, activity))
+    let approvals = workflow_approvals(host, cwd, pr).await;
+    Ok((detail, activity, approvals))
+}
+
+async fn workflow_approvals(host: &Host, cwd: &Path, pr: &PullRequestRef) -> Option<u32> {
+    host.forge()
+        .pull_request_capabilities(cwd.to_owned(), pr.clone())
+        .await
+        .ok()
+        .and_then(|result| result.workflow_approvals_required)
+}
+
+fn approval_change(before: Option<u32>, after: Option<u32>) -> Option<String> {
+    after
+        .filter(|count| *count > 0 && Some(*count) != before)
+        .map(|count| {
+            format!(
+                "- {count} workflow {} awaiting approval.",
+                if count == 1 { "run is" } else { "runs are" }
+            )
+        })
 }
 
 pub(crate) async fn watching(
@@ -497,11 +548,12 @@ pub(crate) async fn register(
             return Ok(true);
         }
     }
-    let (detail, activity) = snapshot(host, &cwd, &pr).await?;
+    let (detail, activity, approvals) = snapshot(host, &cwd, &pr).await?;
     if detail.summary.state != PullRequestState::Open {
         return Err("Only open pull requests can be watched".to_owned());
     }
-    let cursor = cursor(&detail, Some(&activity), None)?;
+    let mut cursor = cursor(&detail, Some(&activity), None)?;
+    cursor.workflow_approvals_required = approvals;
     // Lock order: the caller's fence first, then pr_watch_lock. The actor awaits pr_watch_lock in
     // end_thread (Stop/Organize/settle) while thread_stop holds a caller's fence across another
     // actor's Stop, so taking pr_watch_lock first and then a fence can deadlock the host.
@@ -598,7 +650,7 @@ pub(crate) async fn register_ui(
             return Ok(true);
         }
     }
-    let (detail, activity) = snapshot(host, &cwd, &pr)
+    let (detail, activity, approvals) = snapshot(host, &cwd, &pr)
         .await
         .map_err(|e| Refused::passing(Reason::NotAvailable, e))?;
     if detail.summary.state != PullRequestState::Open {
@@ -610,8 +662,9 @@ pub(crate) async fn register_ui(
             details: None,
         }));
     }
-    let cursor = cursor(&detail, Some(&activity), None)
+    let mut cursor = cursor(&detail, Some(&activity), None)
         .map_err(|e| Refused::passing(Reason::NotAvailable, e))?;
+    cursor.workflow_approvals_required = approvals;
     let watch_url = url
         .filter(|u| goat2_contracts::valid_pr_url(u, &pr))
         .unwrap_or_else(|| detail.summary.url.clone());
@@ -872,12 +925,58 @@ fn changes(
                 .unwrap_or_default()
         ));
     }
-    if next.checks.is_some() && (next.head != w.cursor.head || next.checks != w.cursor.checks) {
-        let commit = next
-            .head
+    let commit = next
+        .head
+        .as_ref()
+        .map(|sha| format!(" on {}", sha.chars().take(7).collect::<String>()))
+        .unwrap_or_default();
+    if let (Some(previous), Some(_), Some(checks)) = (
+        &w.cursor.failed_checks,
+        &next.failed_checks,
+        detail.checks.as_ref(),
+    ) && !checks.iter().any(|check| check.placeholder == Some(true))
+    {
+        let head_moved = w.cursor.head.is_some() && next.head != w.cursor.head;
+        let fresh: Vec<_> = detail
+            .checks
             .as_ref()
-            .map(|sha| format!(" on {}", sha.chars().take(7).collect::<String>()))
-            .unwrap_or_default();
+            .into_iter()
+            .flatten()
+            .filter(|check| {
+                matches!(
+                    check.status,
+                    PullRequestCheckStatus::Failure | PullRequestCheckStatus::Cancelled
+                )
+            })
+            .filter(|check| head_moved || !previous.contains(&check.name))
+            .collect();
+        if !fresh.is_empty() {
+            lines.push(format!("- Checks failed{commit}:"));
+            lines.extend(fresh.iter().map(|check| {
+                format!(
+                    "  - {} ({}){}",
+                    check.name,
+                    match check.required {
+                        Some(true) => "required",
+                        Some(false) => "advisory",
+                        None => "required status unknown",
+                    },
+                    check
+                        .url
+                        .as_ref()
+                        .map(|u| format!(" {u}"))
+                        .unwrap_or_default()
+                )
+            }));
+        }
+    }
+    if let Some(line) = approval_change(
+        w.cursor.workflow_approvals_required,
+        next.workflow_approvals_required,
+    ) {
+        lines.push(line);
+    }
+    if next.checks.is_some() && (next.head != w.cursor.head || next.checks != w.cursor.checks) {
         let checks = detail
             .checks
             .as_ref()
@@ -887,16 +986,12 @@ fn changes(
             .iter()
             .filter(|c| !required || c.required == Some(true))
             .collect();
-        let failed: Vec<_> = selected
-            .iter()
-            .filter(|c| {
-                matches!(
-                    c.status,
-                    PullRequestCheckStatus::Failure | PullRequestCheckStatus::Cancelled
-                )
-            })
-            .collect();
-        if failed.is_empty() {
+        if selected.iter().all(|c| {
+            !matches!(
+                c.status,
+                PullRequestCheckStatus::Failure | PullRequestCheckStatus::Cancelled
+            )
+        }) {
             lines.push(format!(
                 "- All {} {}{} passed{}.",
                 selected.len(),
@@ -908,15 +1003,6 @@ fn changes(
                 },
                 commit
             ));
-        } else {
-            lines.push(format!("- Checks failed{commit}:"));
-            lines.extend(failed.iter().map(|c| {
-                format!(
-                    "  - {}{}",
-                    c.name,
-                    c.url.as_ref().map(|u| format!(" {u}")).unwrap_or_default()
-                )
-            }));
         }
     }
     let through = time(&w.cursor.remarks_through)?;
@@ -997,6 +1083,7 @@ async fn apply(
     original: &Watch,
     detail: Option<PullRequestDetail>,
     activity: Option<PullRequestActivity>,
+    approvals: Option<u32>,
 ) -> Result<(), String> {
     let Some(detail) = detail else {
         return Ok(());
@@ -1032,7 +1119,7 @@ async fn apply(
         base.restore(&mut watches[index]);
     }
     let base = Base::of(&watches[index]);
-    let next = if terminal {
+    let mut next = if terminal {
         let mut next = watches[index].cursor.clone();
         next.state = detail.summary.state.clone();
         next.mergeability = detail.summary.mergeability.clone();
@@ -1040,6 +1127,9 @@ async fn apply(
     } else {
         cursor(&detail, activity.as_ref(), Some(&watches[index].cursor))?
     };
+    if let Some(count) = approvals {
+        next.workflow_approvals_required = Some(count);
+    }
     let mut lines = if terminal {
         Vec::new()
     } else {
@@ -1219,10 +1309,11 @@ async fn poll_one(host: &Host, w: Watch) -> Result<(), PollError> {
         detail.summary.state,
         PullRequestState::Merged | PullRequestState::Closed
     ) {
-        return apply(host, &w, Some(detail), None)
+        return apply(host, &w, Some(detail), None, None)
             .await
             .map_err(PollError::Delivery);
     }
+    let approvals = workflow_approvals(host, &w.cwd, &w.pr).await;
     let activity = host
         .forge()
         .pull_request_activity(w.cwd.clone(), w.pr.clone())
@@ -1233,11 +1324,11 @@ async fn poll_one(host: &Host, w: Watch) -> Result<(), PollError> {
             Ok(activity)
         });
     match activity {
-        Ok(activity) => apply(host, &w, Some(detail), Some(activity))
+        Ok(activity) => apply(host, &w, Some(detail), Some(activity), approvals)
             .await
             .map_err(PollError::Delivery),
         Err(error) => {
-            apply(host, &w, Some(detail), None)
+            apply(host, &w, Some(detail), None, approvals)
                 .await
                 .map_err(PollError::Delivery)?;
             Err(error)
@@ -1401,6 +1492,8 @@ mod tests {
                 state: PullRequestState::Open,
                 mergeability: None,
                 conflicting: false,
+                failed_checks: None,
+                workflow_approvals_required: None,
             },
             pending: None,
             failures: 0,
@@ -1412,6 +1505,97 @@ mod tests {
             started_at: None,
             checks_pending: None,
         }
+    }
+
+    #[test]
+    fn newly_failed_checks_wake_while_others_run_and_do_not_repeat() {
+        let mut w = watch();
+        let mut d = detail("pending");
+        d.checks.as_mut().unwrap().push(serde_json::from_value(json!({"name":"lint", "status":"pending", "description":null, "url":null, "required":false})).unwrap());
+        w.cursor = cursor(&d, Some(&activity()), None).unwrap();
+        d.checks.as_mut().unwrap()[0].status = PullRequestCheckStatus::Failure;
+        let next = cursor(&d, None, Some(&w.cursor)).unwrap();
+        let lines = changes(&w, &d, None, &next).unwrap().join("\n");
+        assert!(
+            lines.contains("test") && lines.contains("required"),
+            "{lines}"
+        );
+        w.cursor = next;
+        let next = cursor(&d, None, Some(&w.cursor)).unwrap();
+        assert!(changes(&w, &d, None, &next).unwrap().is_empty());
+    }
+
+    #[test]
+    fn newly_failed_checks_distinguish_advisory_and_unknown() {
+        let mut w = watch();
+        let mut d = detail("success");
+        d.checks.as_mut().unwrap().extend([serde_json::from_value(json!({"name":"advisory", "status":"pending", "description":null, "url":null, "required":false})).unwrap(), serde_json::from_value(json!({"name":"unknown", "status":"pending", "description":null, "url":null})).unwrap()]);
+        w.cursor = cursor(&d, Some(&activity()), None).unwrap();
+        d.checks.as_mut().unwrap()[1].status = PullRequestCheckStatus::Failure;
+        d.checks.as_mut().unwrap()[2].status = PullRequestCheckStatus::Failure;
+        let next = cursor(&d, None, Some(&w.cursor)).unwrap();
+        let lines = changes(&w, &d, None, &next).unwrap().join("\n");
+        assert!(
+            lines.contains("advisory") && lines.contains("unknown"),
+            "{lines}"
+        );
+        assert!(
+            lines.contains("advisory") && lines.contains("required status unknown"),
+            "{lines}"
+        );
+    }
+
+    #[test]
+    fn incomplete_checks_preserve_failure_baseline_without_waking() {
+        let mut w = watch();
+        let mut d = detail("success");
+        w.cursor = cursor(&d, Some(&activity()), None).unwrap();
+        d.checks.as_mut().unwrap()[0].status = PullRequestCheckStatus::Failure;
+        d.checks.as_mut().unwrap().push(serde_json::from_value(json!({"name":"unread", "status":"pending", "description":null, "url":null, "placeholder":true})).unwrap());
+        let next = cursor(&d, None, Some(&w.cursor)).unwrap();
+        assert_eq!(next.failed_checks, w.cursor.failed_checks);
+        assert!(changes(&w, &d, None, &next).unwrap().is_empty());
+        d.checks.as_mut().unwrap().pop();
+        let next = cursor(&d, None, Some(&w.cursor)).unwrap();
+        assert!(
+            changes(&w, &d, None, &next)
+                .unwrap()
+                .join("\n")
+                .contains("test")
+        );
+    }
+
+    #[test]
+    fn workflow_approval_transition_is_reported_once() {
+        assert!(approval_change(Some(0), Some(2)).is_some());
+        assert!(approval_change(Some(2), Some(2)).is_none());
+        assert!(approval_change(Some(2), None).is_none());
+        let mut w = watch();
+        let d = detail("success");
+        w.cursor = cursor(&d, Some(&activity()), None).unwrap();
+        w.cursor.workflow_approvals_required = Some(0);
+        let mut next = cursor(&d, None, Some(&w.cursor)).unwrap();
+        next.workflow_approvals_required = Some(2);
+        assert!(
+            changes(&w, &d, None, &next)
+                .unwrap()
+                .join("\n")
+                .contains("2 workflow runs are awaiting approval")
+        );
+        w.cursor = next;
+        let next = cursor(&d, None, Some(&w.cursor)).unwrap();
+        assert!(changes(&w, &d, None, &next).unwrap().is_empty());
+    }
+
+    #[test]
+    fn old_cursor_deserializes_without_ci_transition_fields() {
+        let mut old = serde_json::to_value(&watch().cursor).unwrap();
+        let fields = old.as_object_mut().unwrap();
+        fields.remove("failed_checks");
+        fields.remove("workflow_approvals_required");
+        let restored: Cursor = serde_json::from_value(old).unwrap();
+        assert!(restored.failed_checks.is_none());
+        assert!(restored.workflow_approvals_required.is_none());
     }
 
     #[test]
