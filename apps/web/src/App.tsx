@@ -59,7 +59,8 @@ import { restoreSplitFocus } from "./bot-home/splitFocus.ts";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
 import { cardActiveRun, pendingBackgroundWorkHoldsTurn, collapseV1CapabilityContextForDraft, ComputerUseEmergencyStopCoordinator, DeviceSystemCoordinator, connectAppearanceHost, connectKeybindingsHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, hasActiveComputerUseStrip, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, ProviderUpdatesAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, stopParentBackgroundWork, ThreadComputerUseStrip, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import { useAgents } from "./agents/useAgents.ts";
-import { composerStopButtonProps, usePersistentComposerStop } from "./threads/usePersistentComposerStop.ts";
+import { usePersistentComposerStop } from "./threads/usePersistentComposerStop.ts";
+import { ComposerPrimaryActionButton } from "./composer/ComposerPrimaryActionButton.tsx";
 import { pullRequestSearchContext } from "./composer/pullRequestSearchContext.ts";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "./threads/contextWindowCatalog.ts";
@@ -1821,39 +1822,6 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
     followUpBehavior,
     macPlatform,
   });
-  const sendBtn = (
-    <div
-      {...(btn(
-        sendLabels.ariaLabel,
-        () => void send(),
-        {
-          "aria-disabled": !canSend,
-          "data-send": "",
-          ...(sendLabels.title ? { title: sendLabels.title } : {}),
-          onClick: (e) => void send({ alternateModifier: e.metaKey || e.ctrlKey }),
-          onKeyDown: (e) => {
-            if (isImeComposingEvent(e)) return;
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              void send({ alternateModifier: e.metaKey || e.ctrlKey });
-            }
-          },
-        },
-      ) as object)}
-      style={{
-        alignItems: "center",
-        backgroundColor: canSend ? "var(--goat2-ink, #0D0D0D)" : "var(--goat2-primary-disabled, #0D0D0D33)",
-        borderRadius: 9999,
-        display: "flex",
-        flexShrink: 0,
-        height: 28,
-        justifyContent: "center",
-        width: 28,
-      }}
-    >
-      <svg width="16" height="16" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="var(--goat2-primary-ink, #FFFFFF)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
-    </div>
-  );
   const canDropThreadContext = editing === null && dock.active !== "question" && !dock.inputDisabled;
   const handleDropThreadContext = (refs: ReadonlyArray<V1DroppedThreadContextRef>) => {
     const cards = client.getSnapshot().state.cards;
@@ -1932,12 +1900,18 @@ export function BotChat({ bot, onOpenTask, onOpenWork, onOpenComputerUseSettings
   };
   const hasRunningDraft = composer.hasContent || editing !== null || uploads.attachments.length > 0;
   const stopRequested = effectiveStopButton.isStopping || activeRunStop !== null;
-  const stopAndSend =
-    running && bot.threadId
-      ? hasRunningDraft && !stopRequested
-        ? sendBtn
-        : <P.ComposerStop button={composerStopButtonProps(effectiveStopButton, { "data-bot-stop": "" })} />
-      : sendBtn;
+  const showStop = Boolean(running && bot.threadId && (!hasRunningDraft || stopRequested));
+  const stopAndSend = (
+    <ComposerPrimaryActionButton
+      mode={showStop ? "stop" : "send"}
+      canSend={canSend}
+      sendAriaLabel={sendLabels.ariaLabel}
+      sendTitle={sendLabels.title}
+      onSend={(opts) => void send(opts)}
+      stop={effectiveStopButton}
+      stopDataAttrs={{ "data-bot-stop": "" }}
+    />
+  );
 
   return (
     <P.ChatColumn

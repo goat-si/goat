@@ -13,9 +13,9 @@ import { ModelChip, useThreadModelChange, type Selection } from '../providers/Mo
 import { useProviderEntries } from '../providers/context.tsx'
 import { useProviderLock } from '../providers/lock.ts'
 import { useMachineProviders } from '../providers/machineProviders.ts'
-import { composerStopButtonProps, usePersistentComposerStop } from '../threads/usePersistentComposerStop.ts'
+import { usePersistentComposerStop } from '../threads/usePersistentComposerStop.ts'
+import { ComposerPrimaryActionButton } from '../composer/ComposerPrimaryActionButton.tsx'
 import { interactionModeAvailable } from '../threads/planMode.ts'
-import * as P from '../paper/parts.tsx'
 import { AgentTranscript } from './AgentTranscript'
 import { AgentRowStatus } from './AgentListRow'
 import {
@@ -398,38 +398,20 @@ function AgentDetailDockedComposer({
     if (!shouldSend) return;
     await onSubmitMessage(text);
   };
-  const dockedSendButton = (
-    <button
-      type="button"
-      data-send=""
-      aria-label={tr('agents.detail.send')}
-      disabled={!canSend || dock.inputDisabled}
-      onClick={() => void submitWithDock()}
-      className="cursor-pointer transition-opacity hover:opacity-90 outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-default disabled:opacity-40"
-      style={{
-        alignItems: 'center',
-        backgroundColor: canSend && !dock.inputDisabled ? 'var(--goat2-ink, #0D0D0D)' : 'var(--goat2-primary-disabled, #0D0D0D33)',
-        border: 'none',
-        borderRadius: 9999,
-        display: 'flex',
-        height: 28,
-        justifyContent: 'center',
-        padding: 0,
-        width: 28,
-        flexShrink: 0,
-      }}
-    >
-      <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="var(--goat2-primary-ink, #FFFFFF)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    </button>
-  );
   const hasRunningDraft = draft.trim().length > 0;
   const stopRequested = effectiveStopButton.isStopping || activeRunStop !== null;
-  const primaryAction =
-    childRunning && childCard && (!hasRunningDraft || stopRequested)
-      ? <P.ComposerStop button={composerStopButtonProps(effectiveStopButton, { 'data-stop': '' })} />
-      : dockedSendButton;
+  const showStop = Boolean(childRunning && childCard && (!hasRunningDraft || stopRequested));
+  const primaryAction = (
+    <ComposerPrimaryActionButton
+      mode={showStop ? 'stop' : 'send'}
+      canSend={canSend && !dock.inputDisabled}
+      nativeDisabled
+      sendAriaLabel={tr('agents.detail.send')}
+      onSend={() => void submitWithDock()}
+      stop={effectiveStopButton}
+      stopDataAttrs={{ 'data-stop': '' }}
+    />
+  );
   const errorText = dock.error ?? cuaError ?? sendError;
   const cuaStrip = showCuaStrip ? (
     <ThreadComputerUseStrip
@@ -610,30 +592,13 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
     ? <p role="alert" className="px-1 text-xs text-destructive">{sendError}</p>
     : undefined
   const sendButton = (
-    <button
-      type="button"
-      data-send=""
-      aria-label={tr('agents.detail.send')}
-      disabled={!canSend}
-      onClick={() => void submit()}
-      className="cursor-pointer transition-opacity hover:opacity-90 outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-default disabled:opacity-40"
-      style={{
-        alignItems: 'center',
-        backgroundColor: canSend ? 'var(--goat2-ink, #0D0D0D)' : 'var(--goat2-primary-disabled, #0D0D0D33)',
-        border: 'none',
-        borderRadius: 9999,
-        display: 'flex',
-        height: 28,
-        justifyContent: 'center',
-        padding: 0,
-        width: 28,
-        flexShrink: 0,
-      }}
-    >
-      <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="var(--goat2-primary-ink, #FFFFFF)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    </button>
+    <ComposerPrimaryActionButton
+      mode="send"
+      canSend={canSend}
+      nativeDisabled
+      sendAriaLabel={tr('agents.detail.send')}
+      onSend={() => void submit()}
+    />
   )
   const nativeStopAction =
     agent.origin === 'provider_native' && agent.canStop && onStop ? (
