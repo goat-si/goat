@@ -1,4 +1,11 @@
 export {
+  createClientWatch,
+  createOwnedFlags,
+  type ClientWatch,
+  type OwnedFlags,
+  type OwnedFlagsOptions,
+} from "./capability.ts";
+export {
   childSubagentTitle,
   delegatedTaskSummary,
   firstLine,
@@ -22,6 +29,7 @@ export {
   type OpenMachineOnce,
 } from "./machineInterest.ts";
 export type { HostTransportPort, StoragePort } from "./ports.ts";
+export { PLAN_MODE_ENABLED } from "./planMode.ts";
 export { applyQueueFoldLine, emptyFold, resolveCaughtUpFoldSeq } from "./queueFold.ts";
 export {
   applyQueueTrackerLine,
@@ -34,3 +42,4 @@ export {
   type QueueTracker,
 } from "./queueTracker.ts";
 export { loadStoredJson, saveStoredJson } from "./storage.ts";
+export { utf8ByteLength } from "./utf8.ts";
