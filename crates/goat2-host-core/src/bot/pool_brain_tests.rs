@@ -196,7 +196,12 @@ async fn unconfirmed_brain_refuses_promise_notice_and_child_fallback() {
         .find(|b| b.role == BotRole::Main)
         .unwrap()
         .session_thread_id;
-    crate::bot::guards::watch(&host, &thread, &goat2_contracts::InputId::new("human"));
+    crate::bot::guards::watch(
+        &host,
+        &thread,
+        &goat2_contracts::InputId::new("human"),
+        crate::bot::receipt_lang::ReceiptLang::En,
+    );
     let run = goat2_contracts::RunId::new("test-run");
     host.append(
         &thread,

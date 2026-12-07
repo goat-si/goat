@@ -40,6 +40,8 @@ use goat2_contracts::{
 
 use crate::core::Host;
 
+use super::receipt_lang::ReceiptLang;
+
 /// v1 CHANNEL_COPY.sessionWorking.
 pub const SESSION_WORKING: &str = "Working on it — I'll reply here.";
 const STEPS_TOLD: usize = 3;
@@ -98,6 +100,8 @@ struct Pending {
     accepted: Instant,
     run: Option<RunId>,
     receipt: Option<Source>,
+    /// The language the person wrote in: the host's wait lines use it (#4245).
+    lang: ReceiptLang,
 }
 
 /// What a bot run owes: the person's messages it carries and which got their result.
@@ -755,21 +759,6 @@ pub enum Step {
     Delegated,
 }
 
-impl Step {
-    /// What the person reads after "So far I've".
-    fn words(self) -> &'static str {
-        match self {
-            Self::Checks => "run a few checks",
-            Self::Lookups => "looked a few things up",
-            Self::WebSearch => "searched the web",
-            Self::FileSearch => "searched the files",
-            Self::FileChange => "started on a file change",
-            Self::Helper => "asked a helper to pitch in",
-            Self::Delegated => "handed the longer part to a worker",
-        }
-    }
-}
-
 /// Whether a tool call hands work to a worker: `goat_call` naming `task.create` or
 /// `thread.start` (the only part of its input the log keeps), or the listed tool itself under any
 /// server prefix.
@@ -805,40 +794,11 @@ pub fn work_step(body: &TurnItemBody) -> Option<Step> {
     })
 }
 
-/// "a", "a and b", "a, b and c".
-fn spoken_list(parts: &[&str]) -> String {
-    match parts {
-        [] => String::new(),
-        [one] => (*one).to_owned(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
 /// The 20 s line for a session that has not replied itself (v1 progressSummary, written for the
-/// person instead of for a reception model).
+/// person instead of for a reception model), in English; a message's guard writes it in the
+/// person's language ([ReceiptLang]).
 pub fn progress_line(progress: &Progress) -> Option<String> {
-    match progress {
-        Progress::Answering | Progress::Composing => None,
-        Progress::Working(steps) if steps.is_empty() => {
-            Some("Still on it. I'll reply here when it's done.".to_owned())
-        }
-        Progress::Working(steps) => {
-            let words: Vec<&str> = steps.iter().map(|s| s.words()).collect();
-            // Work a worker has is not the session stalling: say who reports back.
-            let then = if steps.contains(&Step::Delegated) {
-                "I'll reply here when it reports back."
-            } else {
-                "I'll reply here when it's done."
-            };
-            Some(format!(
-                "Still on it. So far I've {}. {then}",
-                spoken_list(&words)
-            ))
-        }
-        Progress::Queued => Some(
-            "Got your message. I'll start on it as soon as I finish the one before it.".to_owned(),
-        ),
-    }
+    ReceiptLang::En.progress_line(progress)
 }
 
 /// v1 sessionFinalText: a final message that opens with the ack line sends only what follows.
@@ -898,7 +858,7 @@ fn progress(host: &Host, p: &Pending) -> Progress {
 }
 
 /// A person's message to a bot was accepted: start its guard.
-pub(crate) fn watch(host: &Host, thread: &ThreadId, input: &InputId) {
+pub(crate) fn watch(host: &Host, thread: &ThreadId, input: &InputId, lang: ReceiptLang) {
     reset_promise_chain(
         &mut host.inner.bot.guards.lock().expect("guards"),
         thread,
@@ -917,6 +877,7 @@ pub(crate) fn watch(host: &Host, thread: &ThreadId, input: &InputId) {
                 accepted: Instant::now(),
                 run: None,
                 receipt: None,
+                lang,
             },
         );
     let host = host.clone();
@@ -1029,7 +990,7 @@ async fn check(host: &Host, input: &InputId) -> Checked {
     if p.receipt.is_some() {
         return Checked::Done;
     }
-    match progress_line(&progress(host, &p)) {
+    match p.lang.progress_line(&progress(host, &p)) {
         Some(text) => {
             if commit(host, &p, input, Source::Fallback, text) == Committed::Written {
                 Checked::Done
@@ -1054,7 +1015,13 @@ async fn fixed(host: &Host, input: &InputId) {
             let _fenced = fence.lock().await;
             match pending_of(host, input) {
                 Some(p) if p.receipt.is_none() => {
-                    match commit(host, &p, input, Source::Fixed, SESSION_WORKING.to_owned()) {
+                    match commit(
+                        host,
+                        &p,
+                        input,
+                        Source::Fixed,
+                        p.lang.session_working().to_owned(),
+                    ) {
                         Committed::Written => return,
                         // Bound differently now: look again at once.
                         Committed::Stale => continue,
