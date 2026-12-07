@@ -39,11 +39,11 @@ apps/web/src/components/ThreadPullRequestsMiniList.tsx
 apps/web/src/components/sidebar/topLevelThreadCandidates.ts
 packages/client-runtime/src/diffCount.ts
 apps/web/src/components/sidebar/SidebarListMarkers.tsx
-apps/web/src/components/sidebar/SidebarPriorityHeader.tsx
+adapted:apps/web/src/components/sidebar/SidebarPriorityHeader.tsx 7e95ae795b56c6925b4cd25b4afaafa09be9992101d14ef42e9fc2d6bb1b2c3c  # GOAT 2: visible labels from GOAT 2 catalogs (UX audit i18n)
 apps/web/src/components/ui/collapsible-section-header.tsx
 apps/web/src/components/sidebar/useLaunchGroups.ts
 # owner 2026-11-29 new-thread brief (2): v1 sidebar top row (search + project scope + new thread)
-adapted:apps/web/src/components/sidebar/SidebarThreadHeader.tsx 3a62da9a5cc23b2fde9e59ed3eed8e3bb821b9e6fa7d0f3bfe765d3d1b77009e  # GOAT 2 desktop redesign adaptation
+adapted:apps/web/src/components/sidebar/SidebarThreadHeader.tsx 30278532062d1bf407b996d0f8aa74de231b81a177a15a0744b5e753c868aff0  # GOAT 2 desktop redesign adaptation
 adapted:apps/web/src/components/sidebar/SidebarProjectScope.tsx 8b4e4aeb8c75b1fbd165b8d1023ea71f839445db5e2da91f1226d0824ecd4c88  # GOAT 2: optional activity order subscription owned by the picker while visible
 apps/web/src/components/ProjectEnvironmentBadge.tsx
 packages/client-runtime/src/state/projectGrouping.ts
