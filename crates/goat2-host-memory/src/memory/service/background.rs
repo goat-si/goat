@@ -1,0 +1,333 @@
+//! `MemoryService` background work: the extractor, the watcher and external changes, the dream
+//! scheduler, startup tasks and shutdown.
+
+use super::*;
+
+impl MemoryService {
+    /// Starts the async post-session episodic extraction queue (idempotent).
+    pub fn ensure_extractor_started(self: &Arc<Self>) {
+        let mut guard = self.extractor.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.is_some() {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        let cb = Arc::new(move |outcome: &ExtractionOutcome, digest: &TurnDigest| {
+            let Some(svc) = weak.upgrade() else {
+                return;
+            };
+            if outcome.appended
+                && let Some(ref shard_path) = outcome.shard_path
+            {
+                if let Ok(abs) = resolve_no_symlinks(svc.memory_root(), Path::new(shard_path))
+                    && let Ok(content) = fs::read_to_string(&abs)
+                    && let Some(w) = svc.watcher_handle()
+                {
+                    w.notify_internal_write(shard_path, &content);
+                }
+                let shard = shard_path.clone();
+                let appended = outcome.appended_markdown.clone().unwrap_or_default();
+                let added: u32 = outcome
+                    .entries
+                    .iter()
+                    .map(|e| u32::try_from(e.bullets.len()).unwrap_or(u32::MAX))
+                    .sum();
+                let at = digest
+                    .observed_at
+                    .to_rfc3339_opts(SecondsFormat::Millis, true);
+                let date = digest.observed_at.format("%Y-%m-%d").to_string();
+                let device_id = svc.device_id.clone();
+                let page_id = sanitize_slug(&shard);
+                let unified_diff: String = appended
+                    .lines()
+                    .filter(|l| !l.is_empty())
+                    .map(|l| format!("+{l}\n"))
+                    .collect();
+                let res = svc.with_store(move |s| {
+                    s.record_local_episodic_append(&shard, &appended)?;
+                    s.append_history_run(MemoryHistoryRun {
+                        run_id: format!("extract-{}", Uuid::new_v4().simple()),
+                        kind: MemoryHistoryRunKind::Extraction,
+                        at,
+                        actor: "memory-extract".to_owned(),
+                        device_id,
+                        summary: format!("+{added} notes appended to episodic/{date}"),
+                        revertible: false,
+                        reverted_by: None,
+                        files: vec![MemoryHistoryRunFileDiff {
+                            page_id,
+                            path: shard,
+                            before_revision: None,
+                            after_revision: None,
+                            unified_diff,
+                            facts_added: added,
+                            facts_moved_to_history: 0,
+                            facts_removed: 0,
+                        }],
+                    })
+                });
+                if let Err(err) = res {
+                    tracing::warn!(target: "goat2_host_memory::memory::service", %err, "failed to index/record extracted episodic entries");
+                }
+                svc.mark_status_dirty();
+                let _ = svc.sync_triggers.send(SyncTrigger::LocalWrite);
+            }
+        });
+        let extractor = EpisodicExtractor::spawn(
+            self.memory_root.clone(),
+            self.device_id.clone(),
+            self.is_enabled(),
+            Some(cb),
+        );
+        *guard = Some(extractor);
+    }
+
+    /// Non-blocking post-session hook called on `RunOutcome::Completed`.
+    /// Increments the non-incognito completed session counter for automatic dreaming and enqueues
+    /// the structured turn digest into the async episodic extractor.
+    pub fn on_session_run_completed(self: &Arc<Self>, digest: TurnDigest) -> bool {
+        if !digest.is_incognito {
+            let _ = self.dream.cursor_store().record_completed_session();
+            self.mark_status_dirty();
+        }
+        self.ensure_extractor_started();
+        let guard = self.extractor.lock().unwrap_or_else(|p| p.into_inner());
+        guard.as_ref().is_some_and(|ex| ex.enqueue(digest))
+    }
+
+    /// Starts the 750ms-debounced recursive filesystem watcher on `<dataDir>/memory/` (idempotent).
+    pub fn start_watcher(
+        self: &Arc<Self>,
+        config: MemoryWatcherConfig,
+    ) -> Result<(), std::io::Error> {
+        let mut guard = self.watcher.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.is_some() {
+            return Ok(());
+        }
+        let weak = Arc::downgrade(self);
+        let handle = spawn_memory_watcher(
+            self.memory_root.clone(),
+            config,
+            Arc::new(move |changes| {
+                let Some(svc) = weak.upgrade() else {
+                    return;
+                };
+                svc.handle_external_fs_changes(changes);
+            }),
+        )?;
+        *guard = Some(Arc::new(handle));
+        Ok(())
+    }
+
+    pub(super) fn handle_external_fs_changes(self: &Arc<Self>, changes: Vec<ExternalMemoryChange>) {
+        if changes.is_empty() {
+            return;
+        }
+        let mut stale_count: u32 = 0;
+        let mut recorded: Vec<(String, Option<String>, bool)> = Vec::new();
+        for change in changes {
+            stale_count = stale_count.saturating_add(1);
+            match change {
+                ExternalMemoryChange::Modified {
+                    path,
+                    content,
+                    record_history_snapshot,
+                    ..
+                } => {
+                    recorded.push((path, Some(content), record_history_snapshot));
+                }
+                ExternalMemoryChange::Removed { path } => recorded.push((path, None, true)),
+            }
+        }
+        if !recorded.is_empty() {
+            let _ = self.with_store(move |s| {
+                for (path, content, record_history) in &recorded {
+                    if let Err(err) = s.record_external_change_with_history(
+                        path,
+                        content.as_deref(),
+                        "external-editor",
+                        *record_history,
+                    ) {
+                        tracing::debug!(target: "goat2_host_memory::memory::service", %path, %err, "skipped external memory change");
+                    }
+                }
+                Ok(())
+            });
+        }
+
+        let current_sem = self.model_manager.status();
+        self.model_manager.update_index_counts(
+            current_sem.indexed_chunks,
+            current_sem.stale_files.saturating_add(stale_count),
+        );
+
+        let svc_clone = Arc::clone(self);
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                let _ = svc_clone.rebuild_index().await;
+                let _ = svc_clone.sync_triggers.send(SyncTrigger::LocalWrite);
+            });
+        }
+        self.mark_status_dirty();
+    }
+
+    /// Starts the hourly Home-leader transactional dreaming background scheduler (idempotent).
+    pub fn start_transactional_dream_scheduler(
+        self: &Arc<Self>,
+        check_interval: Duration,
+    ) -> DreamSchedulerHandle {
+        let mut guard = self
+            .dream_scheduler
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(existing) = guard.as_ref() {
+            return existing.clone();
+        }
+        let handle = spawn_transactional_dream_scheduler(
+            Arc::clone(self),
+            Arc::clone(&self.dream),
+            check_interval,
+        );
+        *guard = Some(handle.clone());
+        handle
+    }
+
+    /// Cleanly shuts down background memory workers (watcher, dream scheduler, extractor, model).
+    pub fn shutdown(&self) {
+        if let Some(w) = self
+            .watcher
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            w.shutdown();
+        }
+        if let Some(s) = self
+            .dream_scheduler
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            s.shutdown();
+        }
+        if let Some(ex) = self
+            .extractor
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                rt.spawn(ex.shutdown());
+            } else {
+                drop(ex);
+            }
+        }
+        self.rebuild_cancel.store(true, Ordering::SeqCst);
+        self.model_manager.cancel_download();
+        let _ = self.model_manager.unload();
+    }
+
+    /// Starts the 500ms-debounced status broadcaster and periodic GC background tasks.
+    /// Idempotent: calling more than once is a no-op.
+    pub fn start_background(self: &Arc<Self>) {
+        if self
+            .background_started
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        // Debounced status publisher (500ms coalescing window).
+        let weak = Arc::downgrade(self);
+        let dirty = self.status_dirty.clone();
+        tokio::spawn(async move {
+            let debounce = Duration::from_millis(MEMORY_STATUS_DEBOUNCE_MS);
+            loop {
+                dirty.notified().await;
+                tokio::time::sleep(debounce).await;
+                let Some(svc) = weak.upgrade() else {
+                    return;
+                };
+                let _ = svc.refresh_status_now().await;
+            }
+        });
+
+        // Periodic GC + incremental vacuum task.
+        let weak_gc = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval_at(
+                tokio::time::Instant::now() + PERIODIC_GC_INTERVAL,
+                PERIODIC_GC_INTERVAL,
+            );
+            loop {
+                ticker.tick().await;
+                let Some(svc) = weak_gc.upgrade() else {
+                    return;
+                };
+                let _ = svc.compact().await;
+            }
+        });
+
+        // Live dream stage subscriber: pushes stage transitions immediately into `status_tx`
+        // (without waiting for the 500ms debounce) and triggers a full refresh when a run ends.
+        let weak_stage = Arc::downgrade(self);
+        let mut stage_rx = self.dream.watch_stage();
+        tokio::spawn(async move {
+            while stage_rx.changed().await.is_ok() {
+                let stage = *stage_rx.borrow_and_update();
+                let Some(svc) = weak_stage.upgrade() else {
+                    return;
+                };
+                svc.status_tx.send_modify(|snap| {
+                    snap.dream_stage = stage.map(|s| s.as_str().to_owned());
+                });
+                if stage.is_none() {
+                    svc.mark_status_dirty();
+                }
+            }
+        });
+
+        // Live Bekko semantic status subscriber: reflects download progress & warm/unloaded transitions.
+        let weak_sem = Arc::downgrade(self);
+        let mut sem_rx = self.model_manager.watch_status();
+        tokio::spawn(async move {
+            while sem_rx.changed().await.is_ok() {
+                let sem = sem_rx.borrow_and_update().clone();
+                let Some(svc) = weak_sem.upgrade() else {
+                    return;
+                };
+                svc.status_tx.send_modify(|snap| {
+                    snap.semantic = sem;
+                });
+                svc.mark_status_dirty();
+            }
+        });
+
+        // Bekko `a8m` idle auto-unload reaper.
+        drop(
+            self.model_manager
+                .start_idle_reaper(BEKKO_IDLE_REAPER_INTERVAL),
+        );
+
+        // Bridge Bekko model status updates (download progress %, ReadyWarm, ReadyUnloaded,
+        // Error) into the debounced MemoryStatusSnapshot feed.
+        let weak_sem = Arc::downgrade(self);
+        let mut sem_rx = self.model_manager.watch_status();
+        tokio::spawn(async move {
+            while sem_rx.changed().await.is_ok() {
+                let Some(svc) = weak_sem.upgrade() else {
+                    return;
+                };
+                svc.mark_status_dirty();
+            }
+        });
+
+        // Startup prewarm / non-blocking auto-download for local semantic search.
+        if self.is_enabled() && self.is_semantic_enabled() {
+            if self.model_manager.is_installed_on_disk() {
+                self.spawn_prewarm_and_sync_vectors();
+            } else if self.auto_download_on_startup.load(Ordering::SeqCst) {
+                let _ = self.spawn_background_download(false);
+            }
+        }
+    }
+}
