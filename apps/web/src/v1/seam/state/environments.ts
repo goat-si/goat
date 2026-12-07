@@ -181,3 +181,6 @@ export function useEnvironmentHttpBaseUrl(environmentId: EnvironmentId | null): 
 export function useEnvironmentIdentities() {
   return [{ environmentId: GOAT2_ENVIRONMENT_ID, label: GOAT2_ENVIRONMENT_LABEL }];
 }
+
+// Lane RP: the machine Add project works on (the New chat's Run on machine), for the lifted CommandPalette.
+export { addProjectTargetMachine, remoteAddProjectRefusal } from "../goat2/palette/addProjectTarget";

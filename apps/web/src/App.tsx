@@ -938,6 +938,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       bots={paletteBots}
       cwd={activePaletteCwd}
       activeThreadId={activePaletteThreadId}
+      isNewChatOpen={() => shortcutStateRef.current.ui.mode === "threads" && shortcutStateRef.current.ui.threadId === null}
       onToggleRightPanel={() => {
         if (shortcutStateRef.current.ui.mode === "threads") {
           toggleThreadRightPanel(shortcutStateRef.current.ui.threadId);

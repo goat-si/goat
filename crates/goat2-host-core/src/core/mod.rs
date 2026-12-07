@@ -3247,6 +3247,14 @@ impl Host {
         self.inner.tasks.lock().expect("tasks").len()
     }
 
+    /// Aborts every task tracked after the first `from` (tests: a task stopped before it ran).
+    #[cfg(test)]
+    pub(crate) fn abort_tracked_since(&self, from: usize) {
+        for task in &self.inner.tasks.lock().expect("tasks")[from..] {
+            task.abort();
+        }
+    }
+
     /// Whether every task tracked after the first `from` has finished.
     #[cfg(test)]
     pub(crate) fn tracked_finished_since(&self, from: usize) -> bool {

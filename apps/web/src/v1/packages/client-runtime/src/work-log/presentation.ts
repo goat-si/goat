@@ -812,12 +812,18 @@ function summaryActionPriority(action: ToolGroupAction | GoatMcpToolSummaryActio
 function localizedGoatSummary(
   action: GoatMcpToolSummaryAction,
   calls: ReadonlyArray<GoatToolSummaryCall>,
-  localization?: { readonly goat: (action: "browser" | "device", count: number, completed: boolean) => string },
+  localization?: {
+    readonly goat: (action: "browser" | "device", count: number, completed: boolean) => string;
+    readonly goatAction?: (action: string, count: number, englishLabel: string) => string;
+  },
 ) {
   const result = summarizeGoatToolCalls(action, calls);
-  if (!localization || (action !== "browser" && action !== "device")) return result;
+  if (!localization) return result;
   const completed = calls.filter((call) => call.outcome === "completed" && !goatToolResultIndicatesFailure(call.output));
-  return { ...result, label: localization.goat(action, completed.length || calls.length, completed.length > 0) };
+  const count = completed.length || calls.length;
+  if (action === "browser" || action === "device") return { ...result, label: localization.goat(action, count, completed.length > 0) };
+  // GOAT 2 (UX audit R1b): every other GOAT tool reads its phrase from the catalogs; the English label decides done or tried.
+  return localization.goatAction ? { ...result, label: localization.goatAction(action, count, result.label) } : result;
 }
 
 export function summarizeToolGroup(entries: ReadonlyArray<WorkLogPresentationEntry>, localization?: {
@@ -826,6 +832,7 @@ export function summarizeToolGroup(entries: ReadonlyArray<WorkLogPresentationEnt
   /** Joins the summary's phrases into one sentence (defaults to `list`). */
   readonly sentence?: (labels: string[]) => string;
   readonly goat: (action: "browser" | "device", count: number, completed: boolean) => string;
+  readonly goatAction?: (action: string, count: number, englishLabel: string) => string;
   readonly extra: (kind: "thought" | "remaining" | "sources" | "integration" | "explored", value: number | string, count?: number) => string;
 }): {
   summary: string;

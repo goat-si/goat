@@ -159,6 +159,8 @@ import { isScratchProject } from "@goat/client-runtime/state/projects";
 import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
 import { reportProjectFailure, useProjectPin } from "../hooks/useProjectGroupUpdate";
 import {
+  addProjectTargetMachine,
+  remoteAddProjectRefusal,
   useEnvironmentProviders,
   useEnvironments,
   usePrimaryEnvironmentId,
@@ -295,6 +297,9 @@ import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { readPullRequestListPreferences } from "~/components/pullRequest/pullRequestListPreferences";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { threadRecentUse } from "@goat/shared/paletteSearch";
+
+/** GOAT 2 (lane RP): a palette view that only says, in place (role="alert"), why its action cannot run. */
+type NoticePaletteView = CommandPaletteView & { readonly notice?: string };
 
 export function CommandPalette({ children }: { children: ReactNode }) {
   const [templateHost, setTemplateHost] = useState<EnvironmentId | null>(null);
@@ -564,6 +569,8 @@ function OpenCommandPaletteDialog(props: {
   const { changeThemeItem, changeAppearanceItem, changeStyleItem, themeEditorItem } =
     useCommandPaletteThemeItems();
   const currentView = viewStack.at(-1)?.view ?? null;
+  // GOAT 2 (lane RP): a view that only explains, in place, why its action cannot run.
+  const paletteNotice = (currentView as NoticePaletteView | null)?.notice ?? null;
   const threadSearchQuery = currentView === null && !isActionsOnly ? deferredQuery : "";
   const [browseGeneration, setBrowseGeneration] = useState(0);
   const [browseNavigation] = useState(createBrowseNavigationCoordinator);
@@ -1175,6 +1182,18 @@ function OpenCommandPaletteDialog(props: {
   ];
 
   const openAddProjectFlow = () => {
+    // GOAT 2 (lane RP, owner P0 2026-12-07): New chat on another machine adds the project there. Until that machine
+    // can take it from here, say so in place; never fall back to this machine's sources.
+    const remoteTarget = addProjectTargetMachine();
+    if (remoteTarget !== null) {
+      const noticeView: NoticePaletteView = {
+        addonIcon: <FolderPlusIcon className={ADDON_ICON_CLASS} />,
+        groups: [],
+        notice: remoteAddProjectRefusal(remoteTarget),
+      };
+      pushPaletteView(noticeView);
+      return;
+    }
     if (addProjectEnvironmentOptions.length === 0) {
       setOpen(false);
       void navigate({ to: "/settings/connections" });
@@ -1193,6 +1212,10 @@ function OpenCommandPaletteDialog(props: {
   };
 
   const openNewProjectFlow = () => {
+    if (addProjectTargetMachine() !== null) {
+      openAddProjectFlow();
+      return;
+    }
     const firstOption = newProjectEnvironmentOptions[0];
     if (firstOption) startNewProject(firstOption.environmentId, null);
   };
@@ -2984,7 +3007,11 @@ function OpenCommandPaletteDialog(props: {
         environmentLabel={newProjectEnvironmentLabel}
         cloneFlow={addProjectCloneFlow}
       />
-      {browseAccessError ? (
+      {paletteNotice ? (
+        <div role="alert" data-palette-notice="" className="px-4 py-3 text-sm text-muted-foreground">
+          {paletteNotice}
+        </div>
+      ) : browseAccessError ? (
         <div role="alert" className="px-4 py-3 text-sm text-muted-foreground">
           {browseAccessError}
         </div>
@@ -3004,7 +3031,9 @@ function OpenCommandPaletteDialog(props: {
           isActionsOnly={isActionsOnly}
           keybindings={keybindings}
           onExecuteItem={executeItem}
-          {...(addProjectCloneFlow?.step === "repository"
+          {...(paletteNotice
+            ? { emptyStateMessage: "" }
+            : addProjectCloneFlow?.step === "repository"
             ? {
                 emptyStateMessage:
                   addProjectCloneFlow.source === "url"
