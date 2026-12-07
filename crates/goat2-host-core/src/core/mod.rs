@@ -397,6 +397,9 @@ pub struct HostOptions {
     /// Optional override for the bot model policy (S5c-C1b, `host_status.botModelPolicy`);
     /// `None` reads `GOAT2_BOT_OFFLINE_MODEL_POLICY` (on only when it is `1`).
     pub bot_model_policy: Option<bool>,
+    /// Optional override for the private local artifact store (GOAT Artifacts P1-A,
+    /// [crate::artifacts]); `None` reads `GOAT2_ARTIFACTS_STORE` (on only when it is `1`).
+    pub artifacts_store_enabled: Option<bool>,
     /// The clock attachment uploads read (URL expiry, the 24 h sweep); None is the system clock.
     /// Tests set one to move time without waiting.
     pub upload_clock: Option<crate::assets::uploads::Clock>,
@@ -587,6 +590,7 @@ impl HostOptions {
             serves_desktop_apps: None,
             soft_delete_receipts: None,
             bot_model_policy: None,
+            artifacts_store_enabled: None,
             upload_clock: None,
             forge: None,
             observed_check_timeout: crate::projects::scripts::OBSERVED_CHECK_TIMEOUT,
@@ -921,6 +925,9 @@ pub struct Inner {
     /// writer of `<data dir>/worktree-snapshots.json`.
     pub worktree_snapshots: crate::worktree::snapshot::SnapshotStore,
     pub store: Arc<dyn ThreadStore>,
+    /// The private local artifact store when `artifacts_store_enabled` is on and it opened
+    /// ([crate::artifacts]).
+    pub(crate) artifacts: Option<goat2_host_store::artifacts::ArtifactStore>,
     /// The approval gates' per-thread view of the log (gate_log.rs): a gated call reads only the
     /// lines written since the previous one.
     pub gate_logs: crate::gate_log::GateLogs,
@@ -1487,6 +1494,12 @@ impl Host {
         let persistent_environment_id =
             goat2_fleet::identity::device_id(&opts.data_dir, || uuid::Uuid::new_v4().to_string())
                 .unwrap_or_else(|_| format!("host-{}", opts.host_generation));
+        let artifacts = crate::artifacts::open_store(
+            opts.artifacts_store_enabled
+                .unwrap_or_else(crate::artifacts::enabled_from_env),
+            &opts.data_dir,
+            &persistent_environment_id,
+        );
         let memory = crate::memory::MemoryService::open(
             opts.data_dir.clone(),
             persistent_environment_id.clone(),
@@ -1916,6 +1929,7 @@ impl Host {
                 starts_settled: tokio::sync::Notify::new(),
                 bots: Mutex::new(Vec::new()),
                 bot: crate::bot::BotState::with_model_policy(bot_model_policy),
+                artifacts,
                 inbox_feed: inbox_feed::InboxFeed::default(),
                 dedupe: Mutex::new(commands::DedupeCache::new()),
                 held_queues: Mutex::new(held_queues),

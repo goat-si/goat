@@ -1,0 +1,268 @@
+//! Durable artifacts (GOAT Artifacts P1-A): the records of the private local artifact store under
+//! `<dataDir>/artifacts/`. Design: `docs/design/artifacts-p1a.md`; PRD `prd-src/artifacts/` (P1-A).
+//!
+//! GOAT 1 has no durable artifact store (its `html.render` pages are thread blobs and
+//! `ChannelBotArtifacts.ts` reads bot folders), so these types are new. Lane AT's transfer names
+//! (`artifact.pull` / `artifact.push`, `ArtifactOpen`...) live outside this module.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::ids::ThreadId;
+
+/// Schema marker of the artifact store (`artifacts.sqlite` `user_version`). Forward-only.
+pub const ARTIFACT_SCHEMA_VERSION: u32 = 1;
+
+const KIB: u64 = 1024;
+const MIB: u64 = 1024 * KIB;
+
+/// Largest uncompressed UTF-8 text of one version, in bytes.
+pub const ARTIFACT_MAX_TEXT_BYTES: u64 = MIB;
+/// Most uncompressed bytes a streaming zstd decode of one blob may produce.
+pub const ARTIFACT_MAX_DECODE_BYTES: u64 = 25 * MIB;
+/// Most artifacts one host keeps.
+pub const ARTIFACT_MAX_ARTIFACTS: u64 = 2_000;
+/// Versions per artifact that are neither pinned nor held; older ones are pruned.
+pub const ARTIFACT_MAX_ROLLING_VERSIONS: u32 = 50;
+/// Pinned versions per artifact; the next pin is refused.
+pub const ARTIFACT_MAX_PINNED_VERSIONS: u32 = 25;
+/// Logical quota (compressed stored blob bytes, deduplicated, plus reservations): soft warning.
+pub const ARTIFACT_SOFT_STORED_BYTES: u64 = 500 * MIB;
+/// Logical quota hard cap: a write past it is refused.
+pub const ARTIFACT_HARD_STORED_BYTES: u64 = 2 * 1024 * MIB;
+/// Free bytes the data volume must keep before a write.
+pub const ARTIFACT_MIN_FREE_DISK_BYTES: u64 = 512 * MIB;
+/// Concurrent writes per host.
+pub const ARTIFACT_MAX_CONCURRENT_WRITES: u32 = 8;
+/// Concurrent reads per host.
+pub const ARTIFACT_MAX_CONCURRENT_READS: u32 = 16;
+/// Longest title, in characters after trimming.
+pub const ARTIFACT_MAX_TITLE_CHARS: usize = 200;
+/// Longest `clientRequestId`.
+pub const ARTIFACT_MAX_CLIENT_REQUEST_ID_LEN: usize = 128;
+/// How long a `clientRequestId` is remembered, in milliseconds.
+pub const ARTIFACT_REQUEST_RETENTION_MS: u64 = 24 * 60 * 60 * 1000;
+/// Most remembered `clientRequestId`s; the least recently used go first.
+pub const ARTIFACT_MAX_REQUEST_ENTRIES: u64 = 10_000;
+
+macro_rules! artifact_id {
+    ($(#[$meta:meta])* $name:ident, $prefix:literal) => {
+        $(#[$meta])*
+        #[derive(
+            Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS, JsonSchema,
+        )]
+        pub struct $name(pub String);
+
+        impl $name {
+            /// The id prefix (`<prefix><32 lowercase hex>`).
+            pub const PREFIX: &'static str = $prefix;
+
+            pub fn new(value: impl Into<String>) -> Self {
+                Self(value.into())
+            }
+
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+
+            /// Whether this is a well-formed id: the prefix and 32 lowercase hex digits.
+            pub fn is_well_formed(&self) -> bool {
+                self.0.strip_prefix($prefix).is_some_and(|hex| {
+                    hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                })
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    };
+}
+
+artifact_id!(
+    /// A durable artifact (`art_<32 hex>`); stable across versions.
+    ArtifactId,
+    "art_"
+);
+artifact_id!(
+    /// One immutable version of an artifact (`artv_<32 hex>`).
+    ArtifactVersionId,
+    "artv_"
+);
+
+crate::open_enum! {
+    /// What an artifact's text is (P1: HTML-first text kinds; `react` comes later).
+    pub enum ArtifactKind => ArtifactKindKnown {
+        Html => "html",
+        Markdown => "markdown",
+        Svg => "svg",
+        Mermaid => "mermaid",
+        ChartJson => "chart_json",
+        Code => "code",
+    }
+}
+
+crate::open_enum! {
+    /// Lifecycle state of an artifact. P1-A writes only `active`; later phases add values.
+    pub enum ArtifactStatus => ArtifactStatusKnown {
+        Active => "active",
+    }
+}
+
+crate::open_enum! {
+    /// How a version was made.
+    pub enum ArtifactChange => ArtifactChangeKnown {
+        Create => "create",
+        Patch => "patch",
+        Replace => "replace",
+    }
+}
+
+crate::open_enum! {
+    /// Stable error codes of the artifact store (and later of the `artifact.*` tools).
+    pub enum ArtifactErrorCode => ArtifactErrorCodeKnown {
+        InvalidRequest => "invalid_request",
+        NotFound => "not_found",
+        VersionConflict => "version_conflict",
+        PatchNotFound => "patch_not_found",
+        PatchAmbiguous => "patch_ambiguous",
+        IdempotencyConflict => "idempotency_conflict",
+        TooLarge => "too_large",
+        ArtifactLimitExceeded => "artifact_limit_exceeded",
+        QuotaExceeded => "quota_exceeded",
+        PinnedVersionLimitExceeded => "pinned_version_limit_exceeded",
+        DiskSpaceLow => "disk_space_low",
+        Busy => "busy",
+        DecodeLimitExceeded => "decode_limit_exceeded",
+        Corrupt => "corrupt",
+        SchemaTooNew => "schema_too_new",
+        Locked => "locked",
+        IoError => "io_error",
+        SqliteError => "sqlite_error",
+    }
+}
+
+/// What an artifact may do when it runs. Every capability is off by default; P1-A never turns
+/// one on (the bridges they gate arrive in later phases).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactCapabilities {
+    #[serde(default)]
+    pub ai: bool,
+    #[serde(default)]
+    pub storage: bool,
+    #[serde(default)]
+    pub offline_snapshot: bool,
+    #[serde(default)]
+    pub share: bool,
+}
+
+/// A durable artifact: identity and metadata. Its text lives in its versions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactRecord {
+    pub artifact_id: ArtifactId,
+    pub title: String,
+    pub kind: ArtifactKind,
+    pub status: ArtifactStatus,
+    /// The owning project, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub project_id: Option<String>,
+    /// The thread that made it; cleared (not deleted) when that thread is deleted for good.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread_id: Option<ThreadId>,
+    pub latest_version: u32,
+    pub latest_version_id: ArtifactVersionId,
+    #[serde(default)]
+    pub capabilities: ArtifactCapabilities,
+    #[ts(type = "number")]
+    pub created_at_ms: u64,
+    #[ts(type = "number")]
+    pub updated_at_ms: u64,
+}
+
+/// One immutable version of an artifact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactVersionRecord {
+    pub artifact_id: ArtifactId,
+    /// 1, 2, 3, ... per artifact.
+    pub version: u32,
+    pub version_id: ArtifactVersionId,
+    /// SHA-256 (lowercase hex) of the raw UTF-8 text.
+    pub content_sha256: String,
+    /// Uncompressed UTF-8 bytes.
+    #[ts(type = "number")]
+    pub raw_bytes: u64,
+    /// Compressed bytes of its blob (shared with other versions holding the same text).
+    #[ts(type = "number")]
+    pub stored_bytes: u64,
+    pub pinned: bool,
+    pub change: ArtifactChange,
+    #[ts(type = "number")]
+    pub created_at_ms: u64,
+}
+
+/// A pointer to an artifact, optionally to one version (none = the latest).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactReference {
+    pub artifact_id: ArtifactId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub version: Option<u32>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_check_their_shape() {
+        assert!(ArtifactId::new(format!("art_{}", "a".repeat(32))).is_well_formed());
+        assert!(!ArtifactId::new(format!("art_{}", "A".repeat(32))).is_well_formed());
+        assert!(!ArtifactId::new(format!("artv_{}", "a".repeat(32))).is_well_formed());
+        assert!(ArtifactVersionId::new(format!("artv_{}", "0".repeat(32))).is_well_formed());
+        assert!(!ArtifactVersionId::new("artv_1").is_well_formed());
+    }
+
+    #[test]
+    fn records_round_trip_in_camel_case_and_keep_unknown_values() {
+        let record = ArtifactRecord {
+            artifact_id: ArtifactId::new(format!("art_{}", "1".repeat(32))),
+            title: "Plan".into(),
+            kind: ArtifactKind::ChartJson,
+            status: ArtifactStatus::Active,
+            project_id: None,
+            thread_id: Some(ThreadId::new("thr_1")),
+            latest_version: 2,
+            latest_version_id: ArtifactVersionId::new(format!("artv_{}", "2".repeat(32))),
+            capabilities: ArtifactCapabilities::default(),
+            created_at_ms: 1,
+            updated_at_ms: 2,
+        };
+        let json = serde_json::to_value(&record).unwrap();
+        assert_eq!(json["kind"], "chart_json");
+        assert_eq!(json["threadId"], "thr_1");
+        assert!(json.get("projectId").is_none());
+        assert_eq!(json["capabilities"]["offlineSnapshot"], false);
+        assert_eq!(
+            serde_json::from_value::<ArtifactRecord>(json).unwrap(),
+            record
+        );
+
+        let kind: ArtifactKind = serde_json::from_str("\"react\"").unwrap();
+        assert_eq!(kind, ArtifactKind::Unknown("react".into()));
+        let code: ArtifactErrorCode = serde_json::from_str("\"version_conflict\"").unwrap();
+        assert_eq!(code, ArtifactErrorCode::VersionConflict);
+        assert_eq!(
+            ArtifactCapabilities::default(),
+            serde_json::from_str("{}").unwrap()
+        );
+    }
+}

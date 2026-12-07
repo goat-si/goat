@@ -1,0 +1,258 @@
+//! `artifacts.sqlite`: hardened opener (the `goat2-host-gateway` `gateway/store.rs` pattern: symlink
+//! refusal, `0o600` files, WAL, value-free errors), forward-only schema migration, WAL maintenance.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use goat2_contracts::ARTIFACT_SCHEMA_VERSION;
+use rusqlite::{Connection, OpenFlags};
+
+use super::{ArtifactStoreError, Code};
+
+/// Post-checkpoint WAL truncation target (not a live-WAL cap; design section 6).
+pub(super) const WAL_TARGET_BYTES: i64 = 64 * 1024 * 1024;
+const BUSY_TIMEOUT_MS: u64 = 5_000;
+const INCREMENTAL_VACUUM_PAGES: u32 = 256;
+
+pub(super) const DB_FILE: &str = "artifacts.sqlite";
+
+pub(super) fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut os = path.as_os_str().to_owned();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+fn io(detail: &'static str) -> ArtifactStoreError {
+    ArtifactStoreError::new(Code::IoError, detail)
+}
+
+pub(super) fn sql(_: rusqlite::Error) -> ArtifactStoreError {
+    ArtifactStoreError::new(Code::SqliteError, "artifact database operation failed")
+}
+
+/// Refuses a symlink or a non-file at `path`; a missing path is fine.
+fn ensure_plain_file_or_missing(path: &Path) -> Result<(), ArtifactStoreError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => Ok(()),
+        Ok(_) => Err(ArtifactStoreError::new(
+            Code::IoError,
+            "artifact database path is a symlink or not a file",
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(io("could not inspect the artifact database path")),
+    }
+}
+
+/// Restricts the database and its sidecars to the owner (Unix).
+pub(super) fn harden_files(path: &Path) -> Result<(), ArtifactStoreError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        for p in [
+            path.to_path_buf(),
+            sidecar(path, "-wal"),
+            sidecar(path, "-shm"),
+        ] {
+            ensure_plain_file_or_missing(&p)?;
+            if p.exists() {
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600))
+                    .map_err(|_| io("could not restrict the artifact database files"))?;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}
+
+/// Opens (creating when `create`) the database without changing anything in it yet: the caller
+/// reads `user_version` first so a database from a newer build is refused untouched.
+pub(super) fn open_raw(path: &Path, create: bool) -> Result<Connection, ArtifactStoreError> {
+    ensure_plain_file_or_missing(path)?;
+    for suffix in ["-wal", "-shm"] {
+        ensure_plain_file_or_missing(&sidecar(path, suffix))?;
+    }
+    #[cfg(unix)]
+    if create && !path.exists() {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+        {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                ensure_plain_file_or_missing(path)?;
+            }
+            Err(_) => return Err(io("could not create the artifact database")),
+        }
+    }
+    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    if create {
+        flags |= OpenFlags::SQLITE_OPEN_CREATE;
+    }
+    let conn = Connection::open_with_flags(path, flags).map_err(sql)?;
+    conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))
+        .map_err(sql)?;
+    Ok(conn)
+}
+
+pub(super) fn user_version(conn: &Connection) -> Result<u32, ArtifactStoreError> {
+    let v: i64 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .map_err(sql)?;
+    u32::try_from(v)
+        .map_err(|_| ArtifactStoreError::new(Code::Corrupt, "bad artifact schema version"))
+}
+
+/// Connection settings for every connection (after the version check).
+pub(super) fn configure(conn: &Connection) -> Result<(), ArtifactStoreError> {
+    conn.pragma_update(None, "journal_mode", "WAL")
+        .map_err(sql)?;
+    conn.pragma_update(None, "journal_size_limit", WAL_TARGET_BYTES)
+        .map_err(sql)?;
+    conn.pragma_update(None, "synchronous", "FULL")
+        .map_err(sql)?;
+    conn.pragma_update(None, "secure_delete", "ON")
+        .map_err(sql)?;
+    conn.pragma_update(None, "foreign_keys", "ON")
+        .map_err(sql)?;
+    Ok(())
+}
+
+const SCHEMA_V1: &str = "
+CREATE TABLE artifacts (
+    artifact_id TEXT PRIMARY KEY NOT NULL,
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    project_id TEXT,
+    thread_id TEXT,
+    latest_version INTEGER NOT NULL,
+    latest_version_id TEXT NOT NULL,
+    capabilities_json TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+) STRICT;
+CREATE INDEX idx_artifacts_thread ON artifacts(thread_id);
+CREATE TABLE artifact_versions (
+    artifact_id TEXT NOT NULL REFERENCES artifacts(artifact_id),
+    version INTEGER NOT NULL,
+    version_id TEXT NOT NULL UNIQUE,
+    blob_sha256 TEXT NOT NULL,
+    raw_bytes INTEGER NOT NULL,
+    stored_bytes INTEGER NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    hold_count INTEGER NOT NULL DEFAULT 0,
+    change TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (artifact_id, version)
+) STRICT;
+CREATE INDEX idx_versions_blob ON artifact_versions(blob_sha256);
+CREATE TABLE blobs (
+    blob_sha256 TEXT PRIMARY KEY NOT NULL,
+    stored_bytes INTEGER NOT NULL,
+    raw_bytes INTEGER NOT NULL,
+    ref_count INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'live',
+    created_at_ms INTEGER NOT NULL
+) STRICT;
+CREATE INDEX idx_blobs_ref_count ON blobs(ref_count);
+CREATE TABLE pending_blob_writes (
+    intent_id TEXT PRIMARY KEY NOT NULL,
+    blob_sha256 TEXT NOT NULL,
+    stored_bytes INTEGER NOT NULL,
+    writes_file INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL
+) STRICT;
+CREATE INDEX idx_pending_blob ON pending_blob_writes(blob_sha256);
+CREATE TABLE request_ledger (
+    host_id TEXT NOT NULL,
+    caller_scope TEXT NOT NULL,
+    op_kind TEXT NOT NULL,
+    client_request_id TEXT NOT NULL,
+    payload_sha256 TEXT NOT NULL,
+    result_json TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    last_used_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (host_id, caller_scope, op_kind, client_request_id)
+) STRICT;
+CREATE INDEX idx_ledger_created ON request_ledger(created_at_ms);
+CREATE INDEX idx_ledger_used ON request_ledger(last_used_at_ms);
+";
+
+/// Forward-only migrations, each in one transaction. Index `i` moves `user_version` from `i` to
+/// `i + 1`.
+const MIGRATIONS: [&str; 1] = [SCHEMA_V1];
+
+/// Brings the schema to [ARTIFACT_SCHEMA_VERSION]. A newer database was already refused.
+pub(super) fn migrate(conn: &mut Connection) -> Result<(), ArtifactStoreError> {
+    let _: [(); MIGRATIONS.len()] = [(); ARTIFACT_SCHEMA_VERSION as usize];
+    let current = user_version(conn)?;
+    for (from, step) in MIGRATIONS.iter().enumerate().skip(current as usize) {
+        let tx = conn.transaction().map_err(sql)?;
+        tx.execute_batch(step).map_err(sql)?;
+        tx.pragma_update(None, "user_version", from as i64 + 1)
+            .map_err(sql)?;
+        tx.commit().map_err(sql)?;
+    }
+    Ok(())
+}
+
+/// New databases use incremental auto-vacuum (must be set before the first table).
+pub(super) fn configure_auto_vacuum(conn: &Connection) -> Result<(), ArtifactStoreError> {
+    let pages: i64 = conn
+        .pragma_query_value(None, "page_count", |r| r.get(0))
+        .map_err(sql)?;
+    if pages == 0 {
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")
+            .map_err(sql)?;
+    }
+    Ok(())
+}
+
+/// What one maintenance pass did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaintenanceReport {
+    /// A reader kept the checkpoint from finishing; the WAL may stay above its target until the
+    /// reader ends and the next pass runs.
+    pub checkpoint_blocked: bool,
+    /// Size of the WAL file after the pass.
+    pub wal_bytes: u64,
+}
+
+/// `incremental_vacuum`, then `wal_checkpoint(PASSIVE)` and, when nothing blocks it, a non-blocking
+/// `wal_checkpoint(TRUNCATE)`.
+pub(super) fn maintain(conn: &Connection, db_path: &Path) -> MaintenanceReport {
+    if let Ok(mut stmt) = conn.prepare(&format!(
+        "PRAGMA incremental_vacuum({INCREMENTAL_VACUUM_PAGES});"
+    )) && let Ok(mut rows) = stmt.query([])
+    {
+        while let Ok(Some(_)) = rows.next() {}
+    }
+    let checkpoint = |mode: &str| -> Option<(i64, i64, i64)> {
+        conn.query_row(&format!("PRAGMA wal_checkpoint({mode});"), [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .ok()
+    };
+    let passive = checkpoint("PASSIVE");
+    let mut blocked = match passive {
+        Some((busy, log, done)) => busy != 0 || done < log,
+        None => true,
+    };
+    if !blocked {
+        let _ = conn.busy_timeout(Duration::ZERO);
+        blocked = !matches!(checkpoint("TRUNCATE"), Some((0, _, _)));
+        let _ = conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS));
+    }
+    let wal_bytes = std::fs::metadata(sidecar(db_path, "-wal")).map_or(0, |m| m.len());
+    MaintenanceReport {
+        checkpoint_blocked: blocked,
+        wal_bytes,
+    }
+}

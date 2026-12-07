@@ -13,6 +13,7 @@ pub(crate) use open_enum::open_enum;
 
 pub mod account;
 pub mod appearance;
+pub mod artifact;
 pub mod attachment_upload;
 pub mod attention;
 pub mod bot;
@@ -99,6 +100,7 @@ pub mod worktrees_directory;
 
 pub use account::*;
 pub use appearance::*;
+pub use artifact::*;
 pub use attachment_upload::{
     AttachmentImageMimeType, AttachmentUploadRequest, AttachmentUploadUrl,
 };
