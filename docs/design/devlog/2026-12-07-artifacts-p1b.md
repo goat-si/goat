@@ -31,7 +31,8 @@ read-only parity across engines and an additive `artifacts/1` socket capability;
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
 | `goat2_artifacts_p1b_mcp` | ART-B | slice 1 store (#4225) | open (2026-12-07) |
-| `goat2_artifacts_p1b_tools` | ART-B | slice 2 tools, framing, promote, parity (stacked on slice 1) | open (2026-12-07) |
+| `goat2_artifacts_p1b_tools` | ART-B | slice 2 tools, framing, parity (#4233, stacked on #4225) | open (2026-12-07) |
+| `goat2_artifacts_p1b_promote` | ART-B | slice 2b promote with a promote request ledger (stacked on #4233) | open (2026-12-07) |
 
 ## Verification Proofs
 - slice 1: `cargo test -p goat2-host-store --lib artifacts` -> 46 passed (5 new) on the slice-1 tree.
