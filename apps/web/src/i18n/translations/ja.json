@@ -7161,6 +7161,8 @@
   "dock.placeholder.chooseOption": "上の選択肢から選んでください",
   "dock.placeholder.typeAnswer": "回答を入力してください",
   "dock.placeholder.ownAnswer": "自分で回答を入力してください。選択した項目を使う場合は空欄のままにしてください",
+  "backgroundWork.title": "バックグラウンド作業",
+  "backgroundWork.started": "{time} に開始",
   "backgroundWork.details": "詳細",
   "backgroundWork.command": "コマンド",
   "backgroundWork.waiting": "待機中",

@@ -7161,6 +7161,8 @@
   "dock.placeholder.chooseOption": "Oben eine Option auswählen",
   "dock.placeholder.typeAnswer": "Antwort eingeben",
   "dock.placeholder.ownAnswer": "Eigene Antwort eingeben oder leer lassen, um die Auswahl zu verwenden",
+  "backgroundWork.title": "Hintergrundarbeit",
+  "backgroundWork.started": "Gestartet {time}",
   "backgroundWork.details": "Details",
   "backgroundWork.command": "Befehl",
   "backgroundWork.waiting": "Wartet",

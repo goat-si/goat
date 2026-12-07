@@ -7161,6 +7161,8 @@
   "dock.placeholder.chooseOption": "위에서 선택지를 고르세요",
   "dock.placeholder.typeAnswer": "답변을 입력하세요",
   "dock.placeholder.ownAnswer": "직접 답변을 입력하세요. 선택한 옵션을 사용하려면 비워 두세요",
+  "backgroundWork.title": "백그라운드 작업",
+  "backgroundWork.started": "{time}에 시작함",
   "backgroundWork.details": "세부 정보",
   "backgroundWork.command": "명령",
   "backgroundWork.waiting": "대기 중",

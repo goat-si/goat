@@ -7161,6 +7161,8 @@
   "dock.placeholder.chooseOption": "请选择上方的选项",
   "dock.placeholder.typeAnswer": "输入回答",
   "dock.placeholder.ownAnswer": "输入自己的回答，或留空以使用所选选项",
+  "backgroundWork.title": "后台工作",
+  "backgroundWork.started": "开始于 {time}",
   "backgroundWork.details": "详情",
   "backgroundWork.command": "命令",
   "backgroundWork.waiting": "等待中",

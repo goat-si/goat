@@ -7161,6 +7161,8 @@
   "dock.placeholder.chooseOption": "Choisissez une option ci-dessus",
   "dock.placeholder.typeAnswer": "Saisissez votre réponse",
   "dock.placeholder.ownAnswer": "Saisissez votre réponse ou laissez ce champ vide pour utiliser l’option sélectionnée",
+  "backgroundWork.title": "Travail en arrière-plan",
+  "backgroundWork.started": "Démarré le {time}",
   "backgroundWork.details": "Détails",
   "backgroundWork.command": "Commande",
   "backgroundWork.waiting": "En attente",

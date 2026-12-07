@@ -7161,6 +7161,8 @@
   "dock.placeholder.chooseOption": "Choose an option above",
   "dock.placeholder.typeAnswer": "Type your answer",
   "dock.placeholder.ownAnswer": "Type your own answer, or leave this blank to use the selected option",
+  "backgroundWork.title": "Background work",
+  "backgroundWork.started": "Started {time}",
   "backgroundWork.details": "Details",
   "backgroundWork.command": "Command",
   "backgroundWork.waiting": "Waiting",
