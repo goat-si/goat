@@ -1401,15 +1401,23 @@ func (d *Daemon) AccountLoginCompleteDevice(ctx context.Context, provider, login
 		ExpiresAt:       expiresAt,
 		Account:         d.AccountStatus(),
 	}
+	return d.completeDeviceOnce(ctx, st.DeviceCode, res, time.Duration(st.ExpiresIn)*time.Second, func() (AccountLoginResult, bool, error) {
+		return d.redeemDeviceCode(ctx, res, st, prov, loginURL)
+	})
+}
+
+// redeemDeviceCode polls st's device code until the sign-in finishes, then registers and binds the account.
+// redeemed reports that the service handed the token out, so the code cannot be polled again.
+func (d *Daemon) redeemDeviceCode(ctx context.Context, res AccountLoginResult, st login.Start, prov, loginURL string) (_ AccountLoginResult, redeemed bool, _ error) {
 	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(st.ExpiresIn)*time.Second)
 	defer cancel()
 	cl := login.New(loginURL)
 	tok, err := cl.Wait(waitCtx, d.id, st)
 	if err != nil {
-		return res, err
+		return res, false, err
 	}
 	if d.isAccountDeleting() {
-		return res, login.ErrAccountDeleting
+		return res, true, login.ErrAccountDeleting
 	}
 	identities := slices.Clone(tok.Account.Identities)
 	if len(identities) == 0 && tok.Account.Sub != "" {
@@ -1436,7 +1444,7 @@ func (d *Daemon) AccountLoginCompleteDevice(ctx context.Context, provider, login
 		reg, err := cl.RegisterWithResult(ctx, d.id, tok.Assertion, meshID)
 		if err != nil {
 			if !errors.Is(err, login.ErrAssertionUsed) {
-				return res, err
+				return res, true, err
 			}
 			// Assertion already registered this node: fetch the post-register relayAllowed:true JWT via PoP refresh.
 			if ref, rerr := cl.RefreshEntitlement(ctx, d.id, localState.AccountID, d.now()); rerr == nil && ref != nil && strings.TrimSpace(ref.Entitlement) != "" {
@@ -1459,7 +1467,7 @@ func (d *Daemon) AccountLoginCompleteDevice(ctx context.Context, provider, login
 			Provider:  prov,
 		}
 		if _, err := d.bindAccountAndApply(ctx, bindAcct, localState); err != nil {
-			return res, err
+			return res, true, err
 		}
 	} else {
 		d.SetLocalAccountState(localState)
@@ -1467,7 +1475,7 @@ func (d *Daemon) AccountLoginCompleteDevice(ctx context.Context, provider, login
 	d.pokeEntitlementRefresh()
 	res.Account = d.AccountStatus()
 	res.EarlyAccess = res.Account.EarlyAccess
-	return res, nil
+	return res, true, nil
 }
 
 func (d *Daemon) accountLogin(ctx context.Context, provider, loginURL string, wait bool) (AccountLoginResult, error) {
@@ -1590,6 +1598,8 @@ func (d *Daemon) accountLogout(ctx context.Context, requested bool) (_ AccountLo
 	acctErr := d.persistLocalAccountState(nil)
 	entErr := d.persistEntitlementToken(nil)
 	d.acctSave.Unlock()
+	// A late completion of a code redeemed before this sign-out must not report that sign-in again.
+	d.loginFlights.forget()
 	persistErr := errors.Join(acctErr, entErr)
 	if len(pushDevices) > 0 && d.opt.OnPushRevoke != nil {
 		if accountID == "" {
