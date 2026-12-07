@@ -71,6 +71,18 @@ Baseline `origin/goat2` 356f01d5f9 (2026-12-07). Inferred from reading code at t
 - goat2-host bot_runtime: 5 timing tests failed once while other builds loaded the machine and passed
   on the next full run.
 
+## PR 1 landed
+- #4199 squash 3e56b85162 (exact branch diff, 43 files). CI on the head: Fast Rust, Fast TS, Windows
+  check, Repo Hygiene, PR Fast Gate pass.
+
+## PR 2 (wp2): remote launch/send/task.create
+- \`remote_dispatch.attachments/1\`: \`AgentAttachmentPrepare\` (owner authorizes the exact operation, answers
+  done from its own dedupe record, or a grant bound to peer/caller/op/key/manifest), \`AgentAttachmentOffer\` /
+  \`AgentAttachmentChunk\` over the existing Receiver (thread uploads for a send, drafts for a launch, keys
+  \`agent-<scope>.<index>.<n>\`), \`grant\` + \`attachments\` on \`SendThread\` / \`LaunchThread\` (omitted when empty),
+  checked at consume (\`attachment_not_granted\`). Senders refuse an older peer with \`remote_outdated\` before
+  any frame.
+
 ## Open
-- PR 1: final suites on the PR head, Windows cross-check (ci:windows), landing.
+- PR 2 review and landing; PR 3 origin.report; PR 4 artifact transfer.
 - wp2-wp4 as planned.

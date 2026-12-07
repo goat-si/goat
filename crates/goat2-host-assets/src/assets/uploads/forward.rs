@@ -136,6 +136,19 @@ impl AttachmentUploads {
         out
     }
 
+    /// The key (clientRequestId) the upload `attachment_id` of `thread_id` was made under (the
+    /// draft area's id for a draft): the receiver of an agent's files checks a granted upload by it.
+    pub fn upload_key(&self, thread_id: &ThreadId, attachment_id: &str) -> Option<String> {
+        let lock = self.thread_lock(thread_id);
+        let _guard = lock.lock().expect("upload record");
+        let dir = self.thread_dir(thread_id)?;
+        let record = Self::read_record(&dir).ok()?;
+        record
+            .uploads
+            .get(attachment_id)
+            .map(|u| u.client_request_id.clone())
+    }
+
     /// Now on this service's clock, in Unix milliseconds (upload URLs expire on it).
     pub fn now_ms(&self) -> u64 {
         self.now()

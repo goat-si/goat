@@ -1,0 +1,204 @@
+//! Lane AT PR 2 (docs/design/agent-attachments.md "Remote target"): an agent's files reach a thread
+//! on another machine over Pen 2, stored in that thread's blobs with the bytes the sender hashed; a
+//! peer without the capability is refused before anything is sent.
+
+use super::*;
+use serde_json::json;
+
+const LOG: &[u8] = b"remote build failed at step 3\n";
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nremote-screenshot-bytes";
+
+fn sha(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// A file in the calling thread's own `artifacts/` folder on its machine.
+fn artifact(host_dir: &std::path::Path, thread: &ThreadId, name: &str, bytes: &[u8]) -> String {
+    let dir = host_dir
+        .join("threads")
+        .join(thread.as_str())
+        .join("artifacts");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+fn inputs(host: &Host, thread: &ThreadId) -> Vec<goat2_contracts::InputAccepted> {
+    host.store()
+        .read_after(thread, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|l| match l.event {
+            LogEvent::InputAccepted(i) => Some(i),
+            _ => None,
+        })
+        .collect()
+}
+
+fn stored(
+    dir: &std::path::Path,
+    thread: &ThreadId,
+    a: &goat2_contracts::ChatAttachment,
+) -> Vec<u8> {
+    let blob = a.blob.as_ref().expect("bound blob");
+    std::fs::read(dir.join("threads").join(thread.as_str()).join(&blob.path)).unwrap()
+}
+
+#[tokio::test]
+async fn files_reach_a_thread_on_another_machine_with_the_bytes_the_sender_hashed() {
+    let peer_a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let peer_b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let dialer_a = LoopbackMeshDialer::new("peer-a", "peer-a");
+    dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
+    peer_a.host.set_peer_dialer(dialer_a);
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
+    dialer_b.register("peer-a", "peer-a", peer_a.streams.clone());
+    peer_b.host.set_peer_dialer(dialer_b);
+    let (coord, caller) = create_active_thread(
+        &peer_a.host,
+        &peer_a.fake,
+        "coord-files",
+        "Coordinator",
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let log = artifact(peer_a._dir.path(), &coord, "build.log", LOG);
+    let shot = artifact(peer_a._dir.path(), &coord, "shot.png", PNG);
+
+    // A2: thread.launch on peer-b with a file and no message.
+    let launch: ThreadLaunchArgs = serde_json::from_value(json!({
+        "title": "Look at the log",
+        "host": "peer-b",
+        "cwd": "/tmp",
+        "scratch": true,
+        "clientRequestId": "remote-files-1",
+        "attachments": [log],
+    }))
+    .unwrap();
+    let launched = unwrap_ok(peer_a.host.thread_launch(&caller, launch.clone()).await);
+    let remote = ThreadId::new(launched["threadId"].as_str().unwrap());
+    let first = inputs(&peer_b.host, &remote);
+    assert_eq!(first.len(), 1, "an attachment-only launch starts its run");
+    assert_eq!(first[0].attachments.len(), 1);
+    let a = &first[0].attachments[0];
+    assert_eq!(
+        (a.name.as_str(), a.mime_type.as_str()),
+        ("build.log", "text/plain")
+    );
+    assert_eq!(sha(&stored(peer_b._dir.path(), &remote, a)), sha(LOG));
+
+    // A keyed retry: the peer answers that the launch happened; nothing moves, no second thread.
+    let cards = peer_b.host.store().cards().len();
+    let retry = unwrap_ok(peer_a.host.thread_launch(&caller, launch).await);
+    assert_eq!(retry["threadId"], json!(remote));
+    assert_eq!(peer_b.host.store().cards().len(), cards);
+    assert_eq!(inputs(&peer_b.host, &remote).len(), 1);
+
+    // thread.send to that thread with an image.
+    let send: ThreadSendArgs = serde_json::from_value(json!({
+        "threadId": remote,
+        "host": "peer-b",
+        "text": "and the screenshot",
+        "clientRequestId": "remote-files-send-1",
+        "attachments": [shot],
+    }))
+    .unwrap();
+    let sent = unwrap_ok(peer_a.host.thread_send(&caller, send).await);
+    assert_eq!(sent["host"], json!("peer-b"));
+    let all = inputs(&peer_b.host, &remote);
+    let with_image = all
+        .iter()
+        .find(|i| i.attachments.iter().any(|a| a.name == "shot.png"))
+        .expect("the image arrived");
+    let image = &with_image.attachments[0];
+    assert_eq!(image.kind, goat2_contracts::ChatAttachmentType::Image);
+    assert_eq!(sha(&stored(peer_b._dir.path(), &remote, image)), sha(PNG));
+
+    peer_a.host.shutdown().await;
+    peer_b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_older_peer_is_refused_before_anything_is_sent() {
+    use futures_util::{SinkExt, StreamExt};
+    use goat2_contracts::{HostFrame, MeshHello};
+    use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_SEND_MODE};
+    use tokio_tungstenite::tungstenite::Message;
+    struct OlderPeer(Arc<std::sync::atomic::AtomicUsize>);
+    #[async_trait]
+    impl PeerDialer for OlderPeer {
+        async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+            let (client, server) = tokio::io::duplex(1 << 16);
+            let frames = self.0.clone();
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                // Dispatches and applies a send mode, but takes no agent attachments.
+                let hello = HostFrame::MeshHello {
+                    hello: MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: vec![
+                            MESH_CAP_REMOTE_DISPATCH.into(),
+                            MESH_CAP_REMOTE_SEND_MODE.into(),
+                        ],
+                        host_version: "test".into(),
+                    },
+                    machine: serde_json::from_value(
+                        serde_json::json!({"nodeId":"peer-b", "name":"peer-b"}),
+                    )
+                    .unwrap(),
+                };
+                ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                    .await
+                    .unwrap();
+                while let Some(Ok(message)) = ws.next().await {
+                    if matches!(message, Message::Text(_)) {
+                        frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            });
+            Ok(OpenedPeerStream {
+                stream: peer_io(Vec::new(), client),
+                peer_node_id: "peer-b".into(),
+                peer_name: "peer-b".into(),
+                expect_device: Some("peer-b".into()),
+            })
+        }
+    }
+    let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    a.host.set_peer_dialer(Arc::new(OlderPeer(frames.clone())));
+    let (coord, caller) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "coord-older",
+        "Coordinator",
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let log = artifact(a._dir.path(), &coord, "build.log", LOG);
+    let send: ThreadSendArgs = serde_json::from_value(json!({
+        "threadId": "thr_remote",
+        "host": "peer-b",
+        "text": "see attached",
+        "clientRequestId": "older-1",
+        "attachments": [log],
+    }))
+    .unwrap();
+    let refused = a.host.thread_send(&caller, send).await;
+    let SurfaceResult::Error { error } = &refused else {
+        panic!("{refused:?}")
+    };
+    assert_eq!(error.reason, "remote_outdated", "{refused:?}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        frames.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "nothing was sent to the older peer"
+    );
+    a.host.shutdown().await;
+}
