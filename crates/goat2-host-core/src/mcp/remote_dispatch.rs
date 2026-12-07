@@ -7724,10 +7724,8 @@ async fn handle_peer_rpc_body(
                 &peer.node_id,
             ))
             .await;
-            if !include_review_hunks {
-                if let Ok(value) = &mut reply {
-                    strip_peer_review_hunks(value);
-                }
+            if !include_review_hunks && let Ok(value) = &mut reply {
+                strip_peer_review_hunks(value);
             }
             return match serde_json::to_value(reply) {
                 Ok(value) => PeerRpcResponse::ok(req_id, value),
