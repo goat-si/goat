@@ -29,6 +29,7 @@ use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use goat2_engine_api::spawn_guard::ProcessTree;
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 
 use crate::stderr::StderrTail;
@@ -406,6 +407,7 @@ impl GroupKiller {
 pub struct ChildProcess {
     pid: u32,
     child: Child,
+    tree: ProcessTree,
     stdin: Option<ChildStdin>,
     stdout: Option<ChildStdout>,
     /// The child's stderr when the caller reads it ([Self::spawn_with_caller_stderr]).
@@ -519,7 +521,7 @@ impl ChildProcess {
         );
         #[cfg(unix)]
         command.process_group(0);
-        let mut child = spawn_retrying_text_busy(&mut command)?;
+        let (mut child, tree) = ProcessTree::spawn(&mut command, spawn_retrying_text_busy)?;
         let pid = child
             .id()
             .ok_or_else(|| io::Error::other("child exited before its pid was read"))?;
@@ -570,6 +572,7 @@ impl ChildProcess {
         Ok(Self {
             pid,
             child,
+            tree,
             stdin,
             stdout,
             stderr: caller_stderr,
@@ -642,7 +645,7 @@ impl ChildProcess {
                 }
                 #[cfg(not(unix))]
                 if std::mem::take(&mut state.kill_requested) {
-                    let _ = self.child.start_kill();
+                    self.tree.kill(&mut self.child);
                 }
             }
             #[cfg(unix)]
@@ -754,7 +757,7 @@ impl ChildProcess {
     pub fn kill_group(&mut self) {
         self.stdin.take();
         self.signal_group(Signal::Kill);
-        let _ = self.child.start_kill();
+        self.tree.kill(&mut self.child);
     }
 
     /// Same as [Self::kill_group].
@@ -842,7 +845,7 @@ impl ChildProcess {
         {
             drop(state);
             let _ = signal;
-            let _ = self.child.start_kill();
+            self.tree.kill(&mut self.child);
         }
     }
 }

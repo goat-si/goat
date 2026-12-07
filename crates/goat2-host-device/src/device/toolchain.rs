@@ -437,7 +437,17 @@ async fn run_installer_command(
         .env("FORCE_COLOR", "0")
         .env("NO_COLOR", "1")
         .kill_on_drop(true);
-    let fut = goat2_engine_api::spawn_guard::tokio_output(&mut cmd);
+    // On Windows the job in `_tree` holds npm and every lifecycle script it starts; it is dropped
+    // with this future (done or timed out), which ends them all (WA-3).
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let spawned = goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut cmd, |cmd| {
+        goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+    });
+    let fut = async move {
+        let (child, _tree) = spawned?;
+        child.wait_with_output().await
+    };
     match tokio::time::timeout(INSTALL_TIMEOUT, fut).await {
         Ok(Ok(out)) => Ok(out),
         Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => {

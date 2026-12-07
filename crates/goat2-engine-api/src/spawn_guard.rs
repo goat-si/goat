@@ -183,6 +183,48 @@ impl std::ops::DerefMut for OwnedChild {
         &mut self.child
     }
 }
+
+/// The process tree of a provider child that keeps its own `tokio::process::Child` (Unix callers
+/// end it with a process group; there this holds nothing). On Windows a kill-on-close job holds the
+/// child and everything it starts, so a Stop, timeout or drop ends npm lifecycle scripts, MCP
+/// servers and other descendants, not only the direct child (docs/design/windows-landmine-audit.md
+/// WA-3, fuck-powershell kill-hits-one-pid-or-the-whole-tree).
+#[derive(Debug, Default)]
+pub struct ProcessTree {
+    #[cfg(windows)]
+    job: Option<std::os::windows::io::OwnedHandle>,
+}
+
+impl ProcessTree {
+    /// Spawn `command` through `spawn` (under the caller's spawn lock) with its whole tree owned.
+    /// Windows: the child starts suspended, joins the job, then resumes, so nothing it starts
+    /// escapes; `kill_on_drop` makes a failure here end the child too.
+    pub fn spawn(
+        command: &mut tokio::process::Command,
+        spawn: impl FnOnce(&mut tokio::process::Command) -> std::io::Result<tokio::process::Child>,
+    ) -> std::io::Result<(tokio::process::Child, Self)> {
+        command.kill_on_drop(true);
+        #[cfg(windows)]
+        command.no_console_window_with(windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
+        let child = spawn(command)?;
+        #[cfg(windows)]
+        let job = Some(crate::windows_job::own_before_resume(&child)?);
+        Ok((
+            child,
+            Self {
+                #[cfg(windows)]
+                job,
+            },
+        ))
+    }
+
+    /// Kill `child` now and, on Windows, every process in its job (closing the job's last handle).
+    pub fn kill(&mut self, child: &mut tokio::process::Child) {
+        #[cfg(windows)]
+        self.job.take();
+        let _ = child.start_kill();
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::{create_locked, spawn_locked, tokio_output, tokio_status};
