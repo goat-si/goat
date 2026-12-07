@@ -68,6 +68,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::SubscribeFleetUsage { .. } => "SubscribeFleetUsage",
         crate::api::Command::SubscribePhones { .. } => "SubscribePhones",
         crate::api::Command::SubscribeStorageCleanup { .. } => "SubscribeStorageCleanup",
+        crate::api::Command::SubscribeArtifacts { .. } => "SubscribeArtifacts",
         crate::api::Command::RunStorageCleanup { .. } => "RunStorageCleanup",
         crate::api::Command::RespondWorktreeCleanupPreview { .. } => {
             "RespondWorktreeCleanupPreview"

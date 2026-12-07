@@ -740,6 +740,11 @@ export const client_frame__archive_thread = {
   "type": "archive_thread"
 } satisfies ClientFrame;
 
+export const client_frame__artb_subscribe_artifacts = {
+  "subId": "artifacts",
+  "type": "subscribe_artifacts"
+} satisfies ClientFrame;
+
 export const client_frame__browse_directory = {
   "clientRequestId": "c",
   "cwd": "/Users/demo/Developer/web",
@@ -4541,6 +4546,30 @@ export const host_frame__appearance_updated = {
     "themeMode": "dark"
   },
   "type": "appearance_updated"
+} satisfies HostFrame;
+
+export const host_frame__artb_artifact_updated = {
+  "artifact": {
+    "artifactId": "art_0123456789abcdef0123456789abcdef",
+    "capabilities": {
+      "ai": false,
+      "offlineSnapshot": false,
+      "share": false,
+      "storage": false
+    },
+    "createdAtMs": 1765065600000,
+    "kind": "html",
+    "latestVersion": 2,
+    "latestVersionId": "artv_0123456789abcdef0123456789abcdef",
+    "origin": "imported",
+    "status": "active",
+    "threadId": "thr_1",
+    "title": "Release status",
+    "updatedAtMs": 1765065660000
+  },
+  "deleted": true,
+  "subId": "artifacts",
+  "type": "artifact_updated"
 } satisfies HostFrame;
 
 export const host_frame__attention = {

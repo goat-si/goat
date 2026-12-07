@@ -39,6 +39,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   browser_tab_owner: true,
   browser_tab_owners_caught_up: true,
   appearance_updated: true,
+  artifact_updated: true,
   attention: true,
   bot_changed: true,
   bot_proposal_changed: true,
