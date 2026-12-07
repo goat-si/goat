@@ -1375,6 +1375,7 @@ pub fn build_human_update_frames(
 
         for (idx, (name, server)) in servers.into_iter().enumerate() {
             frames.push(ClientFrame::UpsertMcpServer {
+                machine: None,
                 req_id: format!("{req_id_prefix}-mcp-upsert-{idx}"),
                 client_request_id: format!("{client_request_id_prefix}-mcp-upsert-{idx}"),
                 name,

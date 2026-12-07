@@ -33,6 +33,7 @@
   "settings.skillsMcp.dialog.headersLabel": "Cabeçalhos",
   "settings.skillsMcp.dialog.keyAria": "Chave {index}",
   "settings.skillsMcp.dialog.nameLabel": "Nome",
+  "settings.skillsMcp.dialog.remoteSavesOnNote": "Salvo em {host}: comando, argumentos, URL e valores secretos vão uma vez para {host} e ficam guardados só lá. Aqui os segredos aparecem apenas como definidos.",
   "settings.skillsMcp.dialog.remoteSecretsNote": "Comando, argumentos, URL e valores secretos ficam em {host}; altere-os no GOAT em {host}. Aqui você pode ligar ou desligar este servidor e remover chaves salvas.",
   "settings.skillsMcp.dialog.secretPlaceholder": "Valor secreto",
   "settings.skillsMcp.dialog.transportHttp": "HTTP",

@@ -44,7 +44,7 @@ const flush = async () => { for (let i = 0; i < 20; i += 1) await Promise.resolv
 type Answer = (frame: ClientFrame & { reqId: string }) => HostFrame | null;
 
 /** A home host that forwards Skills & MCP (or not) to Mac B and answers each command with `answer`. */
-function makeHost(remoteSkillsMcp: boolean, answer: Answer) {
+function makeHost(remoteSkillsMcp: boolean, answer: Answer, remoteMcpEdit = false) {
   const frameCbs = new Set<(frame: HostFrame) => void>();
   const stateCbs = new Set<(state: ConnectionState) => void>();
   const sent: ClientFrame[] = [];
@@ -66,6 +66,7 @@ function makeHost(remoteSkillsMcp: boolean, answer: Answer) {
           // Hosts since the composer's remote thread skills; Skills & MCP for a machine came later.
           remoteSkills: true,
           ...(remoteSkillsMcp ? { remoteSkillsMcp: true } : {}),
+          ...(remoteMcpEdit ? { remoteMcpEdit: true } : {}),
         } as unknown as HostFrame));
         return;
       }
@@ -221,5 +222,78 @@ describe("Settings > Skills & MCP on another machine", () => {
     expect(buttons).not.toContain("Add key");
     const value = document.body.querySelector<HTMLInputElement>('input[type="password"]');
     expect(value?.disabled).toBe(true);
+  });
+
+  it("with remoteMcpEdit, adds and edits a whole server on Mac B from this window and keeps no secret here", async () => {
+    const TYPED = "typed-at-home-secret-778899";
+    const { client, transport, sent } = makeHost(true, (frame) => {
+      if (frame.type === "rescan_global_skills") return ok(frame.reqId, { globalSkills: B_SKILLS });
+      if (frame.type === "upsert_mcp_server") {
+        const f = frame as unknown as { name: string; server: { transport: string; command?: string; args?: string[]; url?: string } };
+        // Mac B answers with the saved server as another machine sees it: secrets only as set.
+        const mcpServer = f.server.transport === "stdio"
+          ? { transport: "stdio", enabled: true, command: f.server.command, args: f.server.args ?? [], env: { FILES_TOKEN: { hasValue: true, source: "stored" } } }
+          : { transport: "http", enabled: true, url: f.server.url, headers: { Authorization: { hasValue: true, source: "stored" } } };
+        return ok(frame.reqId, { mcpServer });
+      }
+      return null;
+    }, true);
+    const container = await mount(client, transport, createElement(SkillsMcpSettingsScreen));
+    const button = (label: string) =>
+      Array.from(document.body.querySelectorAll("button")).find((b) => b.textContent?.trim() === label);
+    const type = async (el: HTMLInputElement | HTMLTextAreaElement | null, value: string) => {
+      expect(el).not.toBeNull();
+      expect(el!.disabled).toBe(false);
+      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value);
+        el!.dispatchEvent(new Event("input", { bubbles: true }));
+        await flush();
+      });
+    };
+
+    await act(async () => { button("Add server")!.click(); await flush(); });
+    expect(document.body.querySelector("[data-mcp-saves-on]")?.textContent).toContain("Saved on Mac B");
+    expect(document.body.querySelector("[data-mcp-secrets-stay-on]")).toBeNull();
+    await type(document.body.querySelector<HTMLInputElement>("#mcp-name"), "files");
+    await type(document.body.querySelector<HTMLInputElement>("#mcp-command"), "/usr/local/bin/files-mcp");
+    await type(document.body.querySelector<HTMLTextAreaElement>("#mcp-args"), "--root" + String.fromCharCode(10) + "/srv");
+    await act(async () => { button("Add key")!.click(); await flush(); });
+    await type(document.body.querySelector<HTMLInputElement>('input[aria-label="Key 1"]'), "FILES_TOKEN");
+    await type(document.body.querySelector<HTMLInputElement>('input[type="password"]'), TYPED);
+    await act(async () => { button("Save")!.click(); await flush(); });
+    await act(async () => { await flush(); });
+
+    const upserts = sent.filter((f) => f.type === "upsert_mcp_server") as Array<Record<string, unknown>>;
+    expect(upserts).toHaveLength(1);
+    expect(upserts[0]).toMatchObject({
+      name: "files",
+      machine: MAC_B,
+      server: { transport: "stdio", command: "/usr/local/bin/files-mcp", args: ["--root", "/srv"], env: { FILES_TOKEN: { kind: "value", value: TYPED } } },
+    });
+    // The dialog closed; the page shows the saved server with its key as set, and the typed value is nowhere here.
+    expect(document.body.querySelector("[data-mcp-saves-on]")).toBeNull();
+    expect(container.textContent).toContain("files");
+    expect(container.innerHTML).not.toContain(TYPED);
+    expect(document.body.innerHTML).not.toContain(TYPED);
+    expect(JSON.stringify(window.localStorage)).not.toContain(TYPED);
+
+    // Editing Mac B's linear server: URL and value fields are open, a stored secret is kept as is.
+    const editButton = Array.from(container.querySelector('[aria-label="Enable linear"]')!.parentElement!.querySelectorAll("button"))
+      .find((b) => b.textContent?.trim() === "Edit");
+    expect(editButton).toBeTruthy();
+    await act(async () => { editButton!.click(); await flush(); });
+    expect(document.body.textContent).toContain("Edit linear");
+    await type(document.body.querySelector<HTMLInputElement>("#mcp-url"), "https://mcp.linear.app/v2/sse");
+    // The stored header stays as it is unless a new value is typed (its name is fixed while it is kept).
+    expect(document.body.querySelector<HTMLInputElement>('input[aria-label="Key 1"]')?.disabled).toBe(true);
+    await act(async () => { button("Save")!.click(); await flush(); });
+    await act(async () => { await flush(); });
+    const second = sent.filter((f) => f.type === "upsert_mcp_server").at(-1) as Record<string, unknown>;
+    expect(second).toMatchObject({
+      name: "linear",
+      machine: MAC_B,
+      server: { transport: "http", url: "https://mcp.linear.app/v2/sse", headers: { Authorization: { kind: "keep" } } },
+    });
   });
 });

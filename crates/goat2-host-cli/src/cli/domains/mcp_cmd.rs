@@ -303,6 +303,7 @@ async fn execute_add_stdio(
 
     let req_id = client.next_id("mcp-upsert");
     let frame = ClientFrame::UpsertMcpServer {
+        machine: None,
         req_id: req_id.clone(),
         client_request_id: client.next_id("req"),
         name: name.to_owned(),
@@ -405,6 +406,7 @@ async fn execute_add_http(
 
     let req_id = client.next_id("mcp-upsert");
     let frame = ClientFrame::UpsertMcpServer {
+        machine: None,
         req_id: req_id.clone(),
         client_request_id: client.next_id("req"),
         name: name.to_owned(),
@@ -493,6 +495,7 @@ async fn execute_toggle(data_dir: &Path, name: &str, enabled: bool) -> CliOutcom
 
     let req_id = client.next_id("mcp-toggle");
     let frame = ClientFrame::UpsertMcpServer {
+        machine: None,
         req_id: req_id.clone(),
         client_request_id: client.next_id("req"),
         name: name.to_owned(),

@@ -370,7 +370,13 @@ providerOrder?: Array<string>,
 /**
  * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
  */
-machine?: MachineRef, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput, } | { "type": "patch_mcp_server", reqId: string, clientRequestId: string, name: string,
+machine?: MachineRef, } | { "type": "upsert_mcp_server", reqId: string, clientRequestId: string, name: string, server: McpServerInput,
+/**
+ * Add or change this MCP server on another Pen-linked machine (only sent when
+ * `host_status.remoteMcpEdit` is true): that machine stores it; the secret values travel
+ * once, are written only into that machine's secret store and are never echoed back.
+ */
+machine?: MachineRef, } | { "type": "patch_mcp_server", reqId: string, clientRequestId: string, name: string,
 /**
  * New `enabled` value. Absent leaves it as it is; null is invalid.
  */

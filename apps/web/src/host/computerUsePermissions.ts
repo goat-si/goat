@@ -111,6 +111,7 @@ export type HostCapabilityField =
   | "keybindings"
   | "storageMeasure"
   | "remoteSkillsMcp"
+  | "remoteMcpEdit"
   | "botModelPolicy"
   | "botTools"
   | "botWorkLedger"
@@ -140,6 +141,7 @@ const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   keybindings: null,
   storageMeasure: null,
   remoteSkillsMcp: null,
+  remoteMcpEdit: null,
   botModelPolicy: null,
   botTools: null,
   botWorkLedger: null,
@@ -255,6 +257,8 @@ export class HostCapabilityFeed {
       storageMeasure: value === null ? (errored ? false : null) : value.storageMeasure === true,
       // R2 remote parity S2: Settings > Skills & MCP for another machine (an older host acts on itself).
       remoteSkillsMcp: value === null ? (errored ? false : null) : value.remoteSkillsMcp === true,
+      // Adding and changing whole MCP servers there (command, arguments, URL, secret values) came later.
+      remoteMcpEdit: value === null ? (errored ? false : null) : value.remoteMcpEdit === true,
       // S5c-C1b: read without the generated field so this builds before and after it lands.
       botModelPolicy: value === null ? null : hostStatusBotModelPolicy(value),
       // goat2_p7_host_events S1: BotProfile.tools and update_bot.tools (GOAT2_BOT_TOOLS on the host).

@@ -1707,6 +1707,8 @@ pub(crate) struct PeerRpcClient {
     supports_ui_remote_provider_flows: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP].
     supports_ui_remote_skills_mcp: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MCP_EDIT].
+    supports_ui_remote_mcp_edit: bool,
     supports_ui_mark_read: bool,
     supports_ui_attachments: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_THREAD_COMMANDS].
@@ -2076,6 +2078,11 @@ async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP),
+        supports_ui_remote_mcp_edit: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MCP_EDIT),
         supports_ui_mark_read,
         supports_ui_attachments,
         supports_ui_thread_commands,
@@ -7079,7 +7086,9 @@ async fn handle_peer_rpc_ui_settings(
         );
     }
     let reply = Box::pin(crate::ws::remote_settings::execute_peer_settings_frame(
-        host, frame,
+        host,
+        frame,
+        &peer.node_id,
     ))
     .await;
     match serde_json::to_value(reply) {
@@ -9711,6 +9720,8 @@ pub(crate) async fn ui_remote_settings(
     let mutating = crate::ws::remote_settings::is_mutating_settings_frame(&frame);
     let surface = if goat2_host_peer::remote_settings::is_provider_setup_frame(&frame) {
         RemoteMachineSurface::ProviderSetup
+    } else if goat2_host_peer::remote_settings::is_mcp_edit_frame(&frame) {
+        RemoteMachineSurface::McpEdit
     } else if goat2_host_peer::remote_settings::is_skills_mcp_frame(&frame) {
         RemoteMachineSurface::SkillsMcp
     } else {
@@ -9944,6 +9955,8 @@ enum RemoteMachineSurface {
     ProviderSetup,
     /// Settings > Skills & MCP (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP]).
     SkillsMcp,
+    /// Add or change an MCP server (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MCP_EDIT]).
+    McpEdit,
     ProviderFlows,
 }
 
@@ -9953,6 +9966,9 @@ impl RemoteMachineSurface {
             Self::Settings | Self::ProviderSetup | Self::SkillsMcp => {
                 format!("{label} runs an older GOAT 2; update it to change its settings")
             }
+            Self::McpEdit => format!(
+                "{label} runs an older GOAT 2; update it to add or change its MCP servers from this machine"
+            ),
             Self::ProviderFlows => format!(
                 "{label} runs an older GOAT 2; update it to install or sign in to providers there from this machine"
             ),
@@ -9967,6 +9983,11 @@ impl RemoteMachineSurface {
             }
             Self::SkillsMcp => {
                 client.supports_ui_remote_settings && client.supports_ui_remote_skills_mcp
+            }
+            Self::McpEdit => {
+                client.supports_ui_remote_settings
+                    && client.supports_ui_remote_skills_mcp
+                    && client.supports_ui_remote_mcp_edit
             }
             Self::ProviderFlows => client.supports_ui_remote_provider_flows,
         }

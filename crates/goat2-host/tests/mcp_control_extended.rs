@@ -755,6 +755,7 @@ async fn mcp_server_list_and_status_security_canary_never_leaks_secrets() {
     // credential canaries (Postgres URI, -H header arg, KEY=value arg, URL path token & query).
     env.host
         .command(ClientFrame::UpsertMcpServer {
+            machine: None,
             req_id: "mcp-1".into(),
             client_request_id: "upsert-stdio".into(),
             name: "alpha-stdio".into(),
@@ -785,6 +786,7 @@ async fn mcp_server_list_and_status_security_canary_never_leaks_secrets() {
 
     env.host
         .command(ClientFrame::UpsertMcpServer {
+            machine: None,
             req_id: "mcp-2".into(),
             client_request_id: "upsert-http".into(),
             name: "beta-http".into(),
@@ -804,6 +806,7 @@ async fn mcp_server_list_and_status_security_canary_never_leaks_secrets() {
 
     env.host
         .command(ClientFrame::UpsertMcpServer {
+            machine: None,
             req_id: "mcp-3".into(),
             client_request_id: "upsert-disabled".into(),
             name: "gamma-disabled".into(),
@@ -937,6 +940,7 @@ async fn secret_list_security_canary_returns_metadata_only() {
     // Seed an external MCP server secret.
     env.host
         .command(ClientFrame::UpsertMcpServer {
+            machine: None,
             req_id: "sec-1".into(),
             client_request_id: "sec-upsert-mcp".into(),
             name: "vault-mcp".into(),

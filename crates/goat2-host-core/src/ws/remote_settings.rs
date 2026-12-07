@@ -10,10 +10,11 @@
 use std::cmp::Reverse;
 
 use goat2_contracts::{
-    ClientFrame, CommandError, GoatBotAlerts, HostSettings, McpSecretSlot, McpServerConfig,
-    ProviderAuthInteraction, ProviderCodeMode, ProviderInstanceId, ProviderOptionDescriptor,
-    ProviderOptionSelectionValue, ServerProviderEntry, ServerProviderSkill,
-    ServerProviderSlashCommand, SnoozePreset, SnoozePresetDay, WorktreeCleanup, WorktreeKeepWhen,
+    ClientFrame, CommandError, GoatBotAlerts, HostSettings, McpSecretInput, McpSecretSlot,
+    McpServerConfig, McpServerInput, ProviderAuthInteraction, ProviderCodeMode, ProviderInstanceId,
+    ProviderOptionDescriptor, ProviderOptionSelectionValue, ServerProviderEntry,
+    ServerProviderSkill, ServerProviderSlashCommand, SnoozePreset, SnoozePresetDay,
+    WorktreeCleanup, WorktreeKeepWhen,
 };
 use serde_json::{Value, json};
 
@@ -436,9 +437,11 @@ impl<'a> PeerSecretFilter<'a> {
 }
 
 /// Executes one authenticated peer `UiSettings` frame locally on this host.
+/// `peer_node_id` is the Pen-proved sender; it scopes the request keys of the MCP and skills writes.
 pub(crate) async fn execute_peer_settings_frame(
     host: &Host,
     mut frame: Box<ClientFrame>,
+    peer_node_id: &str,
 ) -> Result<Value, CommandError> {
     if settings_machine(&frame).is_some() {
         return Err(command_error(
@@ -452,8 +455,43 @@ pub(crate) async fn execute_peer_settings_frame(
             "unsupported remote settings frame",
         ));
     }
+    // MCP server and global skill writes keep their request key per sending machine (as provider
+    // steps do): another machine, or this machine's own window, never replays or collides with them.
+    if let ClientFrame::UpsertMcpServer {
+        client_request_id, ..
+    }
+    | ClientFrame::PatchMcpServer {
+        client_request_id, ..
+    }
+    | ClientFrame::RemoveMcpServer {
+        client_request_id, ..
+    }
+    | ClientFrame::RemoveGlobalSkill {
+        client_request_id, ..
+    } = &mut *frame
+    {
+        if client_request_id.trim().is_empty() {
+            return Err(command_error(
+                Reason::InvalidRequest,
+                "clientRequestId is required",
+            ));
+        }
+        let salt = peer_key_salt(&host.inner.opts.data_dir).map_err(|e| *e)?;
+        *client_request_id =
+            peer_scoped_provider_request_id(&salt, peer_node_id, client_request_id);
+    }
 
     let filter = PeerSecretFilter::new(host);
+    if let ClientFrame::UpsertMcpServer { name, server, .. } = &mut *frame {
+        let stored = host
+            .inner
+            .settings
+            .get()
+            .mcp_servers
+            .get(name.as_str())
+            .cloned();
+        restore_peer_hidden_mcp_values(&filter, stored.as_ref(), server)?;
+    }
     let result: Result<Value, CommandError> = async {
         match *frame {
             ClientFrame::SubscribeSettings { .. } => {
@@ -559,6 +597,21 @@ pub(crate) async fn execute_peer_settings_frame(
             own @ (ClientFrame::RemoveGlobalSkill { .. }
             | ClientFrame::PatchMcpServer { .. }
             | ClientFrame::RemoveMcpServer { .. }) => run_filtered(host, &filter, own).await,
+            // Add or change an MCP server (MESH_CAP_UI_REMOTE_MCP_EDIT): the person's command,
+            // arguments, URL and secret values go into this machine's own store; the answer shows the
+            // saved server as another machine sees it (secrets only as set or not set, strings redacted).
+            own @ ClientFrame::UpsertMcpServer { .. } => {
+                let mut value = Box::pin(WsHost::command(host, own)).await?;
+                value.mcp_server = value
+                    .mcp_server
+                    .take()
+                    .map(|cfg| filter.sanitize_mcp_config(cfg));
+                let mut value_json = serde_json::to_value(value)
+                    .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+                crate::control::redact_host_value(host, &mut value_json);
+                filter.redact_value_strings(&mut value_json);
+                Ok(value_json)
+            }
             _ => Err(command_error(
                 Reason::InvalidRequest,
                 "unsupported remote settings frame",
@@ -728,6 +781,84 @@ pub(crate) async fn execute_peer_provider_flow_frame(
     }
     .await;
     result.map_err(|err| filter.redact_error(err))
+}
+
+/// Another machine saw this server through [PeerSecretFilter]: a command, argument or URL that held
+/// a secret arrives as its redacted form, and a key named like a secret was never shown. Saving
+/// what that machine saw would overwrite the real values, so an unchanged redacted field takes this
+/// machine's stored value back, a hidden key is kept, and a field that still carries a redaction
+/// mark after an edit is refused (the person retypes it whole).
+fn restore_peer_hidden_mcp_values(
+    filter: &PeerSecretFilter<'_>,
+    stored: Option<&McpServerConfig>,
+    server: &mut McpServerInput,
+) -> Result<(), CommandError> {
+    let restore = |incoming: &mut String, stored: Option<&String>| {
+        if let Some(stored) = stored {
+            let shown = filter.redact_str(stored);
+            if shown != *stored && *incoming == shown {
+                incoming.clone_from(stored);
+            }
+        }
+    };
+    let keep_hidden =
+        |slots: &mut std::collections::BTreeMap<String, McpSecretInput>,
+         stored: &std::collections::BTreeMap<String, McpSecretSlot>| {
+            for key in stored.keys() {
+                if !filter.is_identifier_safe(key) && !slots.contains_key(key) {
+                    slots.insert(key.clone(), McpSecretInput::Keep);
+                }
+            }
+        };
+    match (server, stored) {
+        (
+            McpServerInput::Stdio {
+                command, args, env, ..
+            },
+            Some(McpServerConfig::Stdio {
+                command: stored_command,
+                args: stored_args,
+                env: stored_env,
+                ..
+            }),
+        ) => {
+            restore(command, Some(stored_command));
+            for (i, arg) in args.iter_mut().enumerate() {
+                restore(arg, stored_args.get(i));
+            }
+            keep_hidden(env, stored_env);
+            refuse_redaction_marks(std::iter::once(&*command).chain(args.iter()))
+        }
+        (
+            McpServerInput::Http { url, headers, .. },
+            Some(McpServerConfig::Http {
+                url: stored_url,
+                headers: stored_headers,
+                ..
+            }),
+        ) => {
+            restore(url, Some(stored_url));
+            keep_hidden(headers, stored_headers);
+            refuse_redaction_marks(std::iter::once(&*url))
+        }
+        (McpServerInput::Stdio { command, args, .. }, _) => {
+            refuse_redaction_marks(std::iter::once(&*command).chain(args.iter()))
+        }
+        (McpServerInput::Http { url, .. }, _) => refuse_redaction_marks(std::iter::once(&*url)),
+    }
+}
+
+fn refuse_redaction_marks<'s>(
+    mut fields: impl Iterator<Item = &'s String>,
+) -> Result<(), CommandError> {
+    let mark = crate::secrets::redact::replacement();
+    if fields.any(|f| f.contains(mark) || f.contains("[REDACTED]")) {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "Part of this command, argument or URL is hidden from other machines; type it again in full",
+        ));
+    }
+    Ok(())
 }
 
 /// Runs a frame as this host's own command and passes every string of the reply through the

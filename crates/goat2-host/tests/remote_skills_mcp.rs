@@ -17,6 +17,26 @@ use serde_json::{Value, json};
 mod remote_settings_support;
 use remote_settings_support::*;
 
+const HOME_TYPED_ENV: &str = "homeTypedEnvSecret-5544332211";
+const HOME_TYPED_HEADER: &str = "Bearer homeTypedHeader-9988776655";
+
+/// True when any file under `dir` holds `needle` (settings, secret stores, logs, the event store).
+fn tree_contains(dir: &std::path::Path, needle: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => tree_contains(&path, needle),
+            Ok(t) if t.is_file() => std::fs::read(&path)
+                .map(|bytes| bytes.windows(needle.len()).any(|w| w == needle.as_bytes()))
+                .unwrap_or(false),
+            _ => false,
+        }
+    })
+}
+
 fn settings_of(host: &goat2_host::core::Host) -> HostSettings {
     WsHost::watch_settings(host).unwrap().borrow().clone()
 }
@@ -64,6 +84,7 @@ async fn host_status_advertises_remote_skills_mcp() {
     .await;
     // Clients send Skills & MCP for another machine only to a host that says it forwards them.
     assert_eq!(frame["remoteSkillsMcp"], true, "{frame}");
+    assert_eq!(frame["remoteMcpEdit"], true, "{frame}");
     mesh.close().await;
 }
 
@@ -116,7 +137,7 @@ async fn remote_global_skills_list_and_remove_on_the_target_only() {
 }
 
 #[tokio::test]
-async fn remote_mcp_servers_turn_on_off_and_drop_keys_on_the_target_and_text_stays_home() {
+async fn remote_mcp_servers_are_added_changed_and_toggled_on_the_target_only() {
     let mesh = Mesh::new().await;
     // A server with a stored header secret, made on the target itself.
     WsHost::command(
@@ -133,31 +154,75 @@ async fn remote_mcp_servers_turn_on_off_and_drop_keys_on_the_target_and_text_sta
     .unwrap();
     let mut ws = mesh.connect().await;
 
-    // A whole server (command, arguments, URL, secret values: any can hold a credential) is added
-    // on its own machine: refused, and it runs on neither machine.
-    for (req, frame) in [
-        (
-            "add-1",
-            json!({"type": "upsert_mcp_server", "clientRequestId": "add-k1", "name": "files",
-            "server": {"transport": "stdio", "command": "/usr/local/bin/files-mcp", "args": ["credential-value"]},
+    // A whole server, typed in the home window, is added and changed on the target: the command,
+    // arguments, URL and secret values go there once and are stored only there.
+    let added = command(
+        &mut ws,
+        "add-1",
+        json!({"type": "upsert_mcp_server", "clientRequestId": "add-k1", "name": "files",
+            "server": {"transport": "stdio", "command": "/usr/local/bin/files-mcp", "args": ["--root", "/srv"],
+                "env": {"FILES_TOKEN": {"kind": "value", "value": HOME_TYPED_ENV}}},
             "machine": remote_machine()}),
-        ),
-        (
-            "val-1",
-            json!({"type": "upsert_mcp_server", "clientRequestId": "val-k1", "name": "linear",
+    )
+    .await;
+    assert_eq!(added["ok"], true, "{added}");
+    assert_eq!(
+        added["value"]["mcpServer"]["env"]["FILES_TOKEN"]["hasValue"], true,
+        "{added}"
+    );
+    let changed = command(
+        &mut ws,
+        "val-1",
+        json!({"type": "upsert_mcp_server", "clientRequestId": "val-k1", "name": "linear",
             "server": {"transport": "http", "url": "https://mcp.linear.app/sse",
-                "headers": {"Authorization": {"kind": "value", "value": "Bearer home-typed-9876"}}},
+                "headers": {"Authorization": {"kind": "value", "value": HOME_TYPED_HEADER}}},
             "machine": remote_machine()}),
-        ),
-    ] {
-        let refused = command(&mut ws, req, frame).await;
-        assert_eq!(refused["ok"], false, "{refused}");
-        assert_eq!(refused["error"]["reason"], "local_only", "{refused}");
+    )
+    .await;
+    assert_eq!(changed["ok"], true, "{changed}");
+    for reply in [&added, &changed] {
+        let text = reply.to_string();
+        assert!(
+            !text.contains(HOME_TYPED_ENV) && !text.contains(HOME_TYPED_HEADER),
+            "echoed: {text}"
+        );
+        assert!(!text.contains("target-secret-1234"), "echoed: {text}");
     }
+    match settings_of(&mesh.b.host).mcp_servers.get("files") {
+        Some(McpServerConfig::Stdio {
+            command, args, env, ..
+        }) => {
+            assert_eq!(command, "/usr/local/bin/files-mcp");
+            assert_eq!(args, &vec!["--root".to_owned(), "/srv".to_owned()]);
+            assert!(env["FILES_TOKEN"].has_value, "stored on the target");
+        }
+        other => panic!("files: {other:?}"),
+    }
+    assert!(
+        tree_contains(mesh.b.data_dir(), HOME_TYPED_ENV),
+        "the target keeps the typed value"
+    );
+    assert!(
+        tree_contains(mesh.b.data_dir(), HOME_TYPED_HEADER),
+        "the target keeps the typed value"
+    );
     assert!(
         settings_of(&mesh.a.host).mcp_servers.is_empty(),
         "home unchanged"
     );
+    for secret in [HOME_TYPED_ENV, HOME_TYPED_HEADER, "target-secret-1234"] {
+        assert!(
+            !tree_contains(mesh.a.data_dir(), secret),
+            "home store or logs hold a secret"
+        );
+    }
+    let removed_files = command(
+        &mut ws,
+        "rm-files",
+        json!({"type": "remove_mcp_server", "clientRequestId": "rm-files-k", "name": "files", "machine": remote_machine()}),
+    )
+    .await;
+    assert_eq!(removed_files["ok"], true, "{removed_files}");
     assert_eq!(
         settings_of(&mesh.b.host)
             .mcp_servers
@@ -248,6 +313,11 @@ async fn remote_skills_mcp_denies_worker_voter_and_phone_peers() {
                 json!({"type": "patch_mcp_server", "clientRequestId": format!("a-{label}"), "name": "x",
                 "enabled": false, "machine": remote_machine()}),
             ),
+            (
+                "upsert",
+                json!({"type": "upsert_mcp_server", "clientRequestId": format!("u-{label}"), "name": "x",
+                "server": {"transport": "stdio", "command": "/bin/other"}, "machine": remote_machine()}),
+            ),
         ] {
             let res = command(&mut ws, &format!("{kind}-{label}"), frame).await;
             assert_eq!(res["ok"], false, "{label} {kind} must be denied: {res}");
@@ -266,6 +336,8 @@ async fn remote_skills_mcp_denies_worker_voter_and_phone_peers() {
         json!({"type": "remove_mcp_server", "reqId": "r", "clientRequestId": "c", "name": "x", "machine": remote_machine()}),
         json!({"type": "patch_mcp_server", "reqId": "r", "clientRequestId": "c", "name": "x",
             "enabled": true, "machine": remote_machine()}),
+        json!({"type": "upsert_mcp_server", "reqId": "r", "clientRequestId": "c", "name": "x",
+            "server": {"transport": "stdio", "command": "/bin/x"}, "machine": remote_machine()}),
     ] {
         let frame: ClientFrame = serde_json::from_value(raw).unwrap();
         assert_eq!(phone_frame_policy(&frame), PhoneFramePolicy::LocalUiOnly);
@@ -306,6 +378,13 @@ async fn skills_mcp_on_peer_without_capability_is_remote_outdated() {
             "old-mcp",
             json!({"type": "remove_mcp_server", "clientRequestId": "k3", "name": "x", "machine": remote_machine()}),
         ),
+        (
+            "old-add",
+            json!({"type": "upsert_mcp_server", "clientRequestId": "k4", "name": "x",
+                "server": {"transport": "stdio", "command": "/bin/x",
+                    "env": {"K": {"kind": "value", "value": HOME_TYPED_ENV}}},
+                "machine": remote_machine()}),
+        ),
     ] {
         let res = command(&mut ws, req, frame).await;
         assert_eq!(res["ok"], false, "{res}");
@@ -314,6 +393,10 @@ async fn skills_mcp_on_peer_without_capability_is_remote_outdated() {
     assert!(
         a.data_dir().join("skills/home-skill").exists(),
         "nothing runs on the home machine"
+    );
+    assert!(
+        !tree_contains(a.data_dir(), HOME_TYPED_ENV),
+        "a refused server is kept nowhere at home"
     );
     a.host.shutdown().await;
     server.abort();

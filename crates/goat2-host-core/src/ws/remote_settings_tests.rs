@@ -103,6 +103,7 @@ async fn raw_peer_settings_redacts_mcp_servers_long_short_and_approval_secrets()
     WsHost::command(
         &host,
         ClientFrame::UpsertMcpServer {
+            machine: None,
             req_id: "m1".into(),
             client_request_id: "m1".into(),
             name: "stdio-srv".into(),
@@ -128,6 +129,7 @@ async fn raw_peer_settings_redacts_mcp_servers_long_short_and_approval_secrets()
     WsHost::command(
         &host,
         ClientFrame::UpsertMcpServer {
+            machine: None,
             req_id: "m2".into(),
             client_request_id: "m2".into(),
             name: "http-srv".into(),
@@ -143,6 +145,7 @@ async fn raw_peer_settings_redacts_mcp_servers_long_short_and_approval_secrets()
     WsHost::command(
         &host,
         ClientFrame::UpsertMcpServer {
+            machine: None,
             req_id: "m3".into(),
             client_request_id: "m3".into(),
             name: SHORT_SECRET.into(),
@@ -163,6 +166,7 @@ async fn raw_peer_settings_redacts_mcp_servers_long_short_and_approval_secrets()
             sub_id: "raw-peer".into(),
             machine: None,
         }),
+        "node-a",
     )
     .await
     .unwrap();
@@ -623,6 +627,7 @@ async fn peer_mcp_patch_keeps_hidden_keys_sends_no_text_and_replays_by_request_k
         value: value.into(),
     };
     let upsert = |key: &str, env: BTreeMap<String, McpSecretInput>| ClientFrame::UpsertMcpServer {
+        machine: None,
         req_id: key.into(),
         client_request_id: key.into(),
         name: "db".into(),
@@ -655,7 +660,7 @@ async fn peer_mcp_patch_keeps_hidden_keys_sends_no_text_and_replays_by_request_k
         machine: None,
     };
 
-    let reply = execute_peer_settings_frame(&host, Box::new(patch("p1")))
+    let reply = execute_peer_settings_frame(&host, Box::new(patch("p1")), "node-a")
         .await
         .unwrap();
     assert!(!reply.to_string().contains(LONG_SECRET), "{reply}");
@@ -695,7 +700,7 @@ async fn peer_mcp_patch_keeps_hidden_keys_sends_no_text_and_replays_by_request_k
     )
     .await
     .unwrap();
-    execute_peer_settings_frame(&host, Box::new(patch("p1")))
+    execute_peer_settings_frame(&host, Box::new(patch("p1")), "node-a")
         .await
         .unwrap();
     let McpServerConfig::Stdio { enabled, env, .. } =
@@ -720,9 +725,148 @@ async fn peer_mcp_patch_keeps_hidden_keys_sends_no_text_and_replays_by_request_k
             remove_keys: vec![],
             machine: None,
         }),
+        "node-a",
     )
     .await
     .unwrap_err();
     assert_eq!(missing.reason, "mcp_server_not_found", "{missing:?}");
     assert!(!host.inner.settings.get().mcp_servers.contains_key("fresh"));
+}
+
+#[tokio::test]
+async fn peer_mcp_upsert_keeps_what_the_sender_saw_redacted_and_echoes_no_secret() {
+    let (host, _codex, _dir) = open_test_host().await;
+    const LONG_SECRET: &str = "targetOnlyLongSecret887766";
+    const TYPED_SECRET: &str = "typedAtHomeSecret44556677";
+    WsHost::command(
+        &host,
+        ClientFrame::SetProviderInstance {
+            req_id: "s1".into(),
+            client_request_id: "s1".into(),
+            machine: None,
+            instance_id: ProviderInstanceId::new("codex-sec"),
+            driver: "codex".into(),
+            acp_agent_id: None,
+            enabled: true,
+            display_name: Some("Sec".into()),
+            config: Default::default(),
+            environment: vec![ProviderEnvironmentPatch {
+                name: "LONG_KEY".into(),
+                value: Some(LONG_SECRET.into()),
+                sensitive: Some(true),
+            }],
+        },
+    )
+    .await
+    .unwrap();
+    WsHost::command(
+        &host,
+        ClientFrame::UpsertMcpServer {
+            machine: None,
+            req_id: "m1".into(),
+            client_request_id: "m1".into(),
+            name: "db".into(),
+            server: McpServerInput::Stdio {
+                enabled: true,
+                command: format!("/opt/{LONG_SECRET}/bin"),
+                args: vec!["--ro".into(), format!("--key={LONG_SECRET}")],
+                env: BTreeMap::from([(
+                    LONG_SECRET.to_owned(),
+                    McpSecretInput::Value {
+                        value: "hidden-value-1".into(),
+                    },
+                )]),
+            },
+        },
+    )
+    .await
+    .unwrap();
+
+    // What another machine sees of it, as its settings feed shows it.
+    let seen = execute_peer_settings_frame(
+        &host,
+        Box::new(ClientFrame::SubscribeSettings {
+            sub_id: "s".into(),
+            machine: None,
+        }),
+        "node-a",
+    )
+    .await
+    .unwrap();
+    let seen_cfg: McpServerConfig =
+        serde_json::from_value(seen["settings"]["mcpServers"]["db"].clone()).unwrap();
+    let McpServerConfig::Stdio {
+        command: seen_command,
+        args: seen_args,
+        env: seen_env,
+        ..
+    } = seen_cfg
+    else {
+        panic!("stdio")
+    };
+    assert!(!seen_command.contains(LONG_SECRET));
+    assert!(seen_env.is_empty(), "the secret-named key is never shown");
+
+    // The person adds a key there and saves the rest as they saw it.
+    let upsert = |key: &str, args: Vec<String>| ClientFrame::UpsertMcpServer {
+        machine: None,
+        req_id: key.into(),
+        client_request_id: key.into(),
+        name: "db".into(),
+        server: McpServerInput::Stdio {
+            enabled: true,
+            command: seen_command.clone(),
+            args,
+            env: BTreeMap::from([(
+                "API_TOKEN".to_owned(),
+                McpSecretInput::Value {
+                    value: TYPED_SECRET.into(),
+                },
+            )]),
+        },
+    };
+    let reply =
+        execute_peer_settings_frame(&host, Box::new(upsert("u1", seen_args.clone())), "node-a")
+            .await
+            .unwrap();
+    let reply_text = reply.to_string();
+    assert!(!reply_text.contains(TYPED_SECRET), "{reply_text}");
+    assert!(!reply_text.contains(LONG_SECRET), "{reply_text}");
+    assert_eq!(
+        reply["mcpServer"]["env"]["API_TOKEN"]["hasValue"], true,
+        "{reply}"
+    );
+    let McpServerConfig::Stdio {
+        command, args, env, ..
+    } = host.inner.settings.get().mcp_servers["db"].clone()
+    else {
+        panic!("stdio")
+    };
+    assert_eq!(
+        command,
+        format!("/opt/{LONG_SECRET}/bin"),
+        "redacted command restored"
+    );
+    assert_eq!(
+        args,
+        vec!["--ro".to_owned(), format!("--key={LONG_SECRET}")]
+    );
+    assert!(env.contains_key(LONG_SECRET), "hidden key kept: {env:?}");
+    assert!(
+        env["API_TOKEN"].has_value,
+        "the typed secret is stored here"
+    );
+
+    // An edit that keeps a redaction mark would store the mark itself: refused, nothing changes.
+    let mut edited = seen_args.clone();
+    edited[1].push_str("-extra");
+    let refused = execute_peer_settings_frame(&host, Box::new(upsert("u2", edited)), "node-a")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.reason, "invalid_request", "{refused:?}");
+    let McpServerConfig::Stdio { args, .. } = host.inner.settings.get().mcp_servers["db"].clone()
+    else {
+        panic!("stdio")
+    };
+    assert_eq!(args[1], format!("--key={LONG_SECRET}"));
 }
