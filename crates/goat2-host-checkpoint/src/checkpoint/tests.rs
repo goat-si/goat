@@ -3329,6 +3329,7 @@ mod deleted_thread {
 
     fn created(cwd: &str) -> c::ThreadCreated {
         c::ThreadCreated {
+            capability_ceiling: None,
             kind: c::ThreadKind::User,
             title: "t".into(),
             project_id: None,

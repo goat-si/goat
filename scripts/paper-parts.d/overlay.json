@@ -15,19 +15,19 @@
   "part": "Frame",
   "find": "'#FFFFFF'",
   "nth": 2,
-  "replace": "'var(--surface-shell)'"
+  "replace": "'var(--surface-sidebar)'"
  },
  {
   "part": "Frame",
   "find": "'#E2E2E2'",
   "nth": 0,
-  "replace": "'var(--well-rim)'"
+  "replace": "'var(--shell-rim)'"
  },
  {
   "part": "Frame",
   "find": "'#E2E2E2'",
   "nth": 1,
-  "replace": "'var(--well-rim)'"
+  "replace": "'var(--shell-rim)'"
  },
  {
   "part": "Main",
@@ -405,7 +405,7 @@
   "part": "Sidebar",
   "find": "'#F7F7F7'",
   "nth": 0,
-  "replace": "'var(--surface-shell)'"
+  "replace": "'var(--surface-sidebar)'"
  },
  {
   "part": "SidebarSearch",

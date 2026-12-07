@@ -632,6 +632,7 @@ fn needs_human(id: &RequestId, grant: Grant, path: &str) -> SurfaceResult {
     SurfaceResult::NeedsHuman {
         handoff: Handoff {
             handoff_id: id.to_string(),
+            approval: None,
             kind: "approval".to_owned(),
             title: format!(
                 "This needs a person's {} approval. GOAT asked them on the needs-you card; call again once they answer.",

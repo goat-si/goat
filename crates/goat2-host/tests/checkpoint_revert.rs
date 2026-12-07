@@ -64,6 +64,7 @@ async fn setup_harness(with_git: bool, auto_finish: bool) -> Harness {
         .create(
             &thread,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "revert test".into(),
                 project_id: None,
@@ -455,6 +456,7 @@ async fn revert_checkpoint_refuses_when_another_busy_thread_shares_folder() {
         .create(
             &other_id,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "Other active thread".into(),
                 project_id: None,

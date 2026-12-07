@@ -468,6 +468,16 @@ impl GlobalSkills {
         ctx: &TurnSkillContext<'_>,
         listed: impl Fn(&str) -> bool,
     ) -> String {
+        self.read_for_turn_with_policy(names, ctx, listed, true)
+    }
+
+    fn read_for_turn_with_policy(
+        &self,
+        names: &[String],
+        ctx: &TurnSkillContext<'_>,
+        listed: impl Fn(&str) -> bool,
+        personal_skills: bool,
+    ) -> String {
         let disabled_global: HashSet<&str> = ctx
             .disabled_global_skills
             .iter()
@@ -535,6 +545,20 @@ impl GlobalSkills {
                 break;
             }
             if !seen.insert(raw.clone()) {
+                continue;
+            }
+
+            if !personal_skills {
+                if let Some(skill) = builtin::parse_built_in_skill(raw)
+                    && builtin::is_named_built_in_skill(skill)
+                    && !disabled_builtin.contains(builtin::built_in_skill_str(skill))
+                    && let Some(body) = builtin::named_built_in_skill_body(skill, &listed)
+                {
+                    resolved.push(ResolvedSource::BuiltIn {
+                        name: raw.clone(),
+                        body,
+                    });
+                }
                 continue;
             }
 
@@ -734,6 +758,17 @@ impl GlobalSkills {
         }
 
         self.read_for_turn_with_roots(&names, ctx, listed)
+    }
+
+    /// Resolve only named built-in skills, without reading any personal skill directories.
+    pub fn turn_builtin_skill_prefix(
+        &self,
+        text: &str,
+        ctx: &TurnSkillContext<'_>,
+        listed: impl Fn(&str) -> bool,
+    ) -> String {
+        let names = mentioned_skill_names(text);
+        self.read_for_turn_with_policy(&names, ctx, listed, false)
     }
 }
 
@@ -2037,6 +2072,17 @@ mod tests {
         assert!(prompt.contains("HOST_GLOBAL_TEAM_RULES"));
         assert!(prompt.contains("<goat_skill name=\"goat-discipline\">"));
         assert!(prompt.contains("<goat_skill name=\"goat-docs\">"));
+        let builtins = skills.turn_builtin_skill_prefix(
+            "$cxc-loop $ws-only $codex-skill $goat:team-rules $goat-discipline $goat-docs",
+            &ctx,
+            |_| false,
+        );
+        assert!(!builtins.contains("USER_GLOBAL_CXC_LOOP"));
+        assert!(!builtins.contains("WORKSPACE_ONLY_BODY"));
+        assert!(!builtins.contains("CODEX_GLOBAL_BODY"));
+        assert!(!builtins.contains("HOST_GLOBAL_TEAM_RULES"));
+        assert!(builtins.contains("<goat_skill name=\"goat-discipline\">"));
+        assert!(builtins.contains("<goat_skill name=\"goat-docs\">"));
         // Unlisted docs.search must not be claimed.
         assert!(!prompt.contains("Call `docs.search`"));
         // Unknown or env-var tokens must not trigger bogus errors or notices.

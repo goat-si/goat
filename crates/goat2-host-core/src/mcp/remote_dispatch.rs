@@ -50,12 +50,13 @@ use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::util::{new_id, now_rfc3339};
 use crate::ws::peer::{
     MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_INTERACTION,
-    MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_REMOTE_ORGANIZE, MESH_CAP_REMOTE_RESEND,
-    MESH_CAP_REMOTE_SEND_MODE, MESH_CAP_REMOTE_STOP, MESH_CAP_UI_ATTACHMENTS,
-    MESH_CAP_UI_DELETE_ARCHIVE, MESH_CAP_UI_LIST_REFS, MESH_CAP_UI_MARK_READ,
-    MESH_CAP_UI_NEW_THREAD_OPTIONS, MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_SETTINGS,
-    MESH_CAP_UI_START_INTERACTION, MESH_CAP_UI_START_THREAD, MESH_CAP_UI_THREAD_CONTROL,
-    PEER_RPC_PATH, Peer, PeerAccess, PeerCapability, PeerIo,
+    MESH_CAP_REMOTE_DISPATCH_LINEAGE, MESH_CAP_REMOTE_DISPATCH_SESSION_CAPS,
+    MESH_CAP_REMOTE_ORGANIZE, MESH_CAP_REMOTE_RESEND, MESH_CAP_REMOTE_SEND_MODE,
+    MESH_CAP_REMOTE_STOP, MESH_CAP_UI_ATTACHMENTS, MESH_CAP_UI_DELETE_ARCHIVE,
+    MESH_CAP_UI_LIST_REFS, MESH_CAP_UI_MARK_READ, MESH_CAP_UI_NEW_THREAD_OPTIONS,
+    MESH_CAP_UI_REMOTE_PANELS, MESH_CAP_UI_REMOTE_SETTINGS, MESH_CAP_UI_START_INTERACTION,
+    MESH_CAP_UI_START_THREAD, MESH_CAP_UI_THREAD_CONTROL, PEER_RPC_PATH, Peer, PeerAccess,
+    PeerCapability, PeerIo,
 };
 use goat2_contracts::BotWorkKindKnown;
 
@@ -396,6 +397,12 @@ struct PersistedState {
     /// Device id -> last launch time, in Unix seconds. Independent of UI connections.
     #[serde(default)]
     remote_card_holds: HashMap<String, i64>,
+    /// Watched thread id -> its held run end and last self-reported run ([completion_gate]).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    completion_gates: HashMap<String, CompletionGate>,
+    /// Correlation id -> the thread that waits on that launch's or dispatch's result.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    awaited_results: HashMap<String, AwaitedResult>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1352,6 +1359,9 @@ impl RemoteDispatchService {
         file.write_all(&bytes)?;
         file.sync_all()?;
         std::fs::rename(&tmp, path)?;
+        // Windows cannot open a folder as a file (ERROR_ACCESS_DENIED), and NTFS journals the rename
+        // (docs/design/windows-landmine-audit.md WA-1).
+        #[cfg(unix)]
         std::fs::File::open(parent)?.sync_all()?;
         Ok(())
     }
@@ -1380,6 +1390,7 @@ pub(crate) struct PeerRpcClient {
     peer_machine: MachineRef,
     peer_name: String,
     supports_lineage: bool,
+    supports_session_caps: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BOT_WORK_KIND].
     supports_bot_work_kind: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE].
@@ -1661,6 +1672,11 @@ async fn open_and_handshake_peer_rpc(
         peer_machine: hello.machine,
         peer_name,
         supports_lineage,
+        supports_session_caps: hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == MESH_CAP_REMOTE_DISPATCH_SESSION_CAPS),
         supports_bot_work_kind: hello
             .hello
             .capabilities
@@ -2492,6 +2508,28 @@ fn resolve_outside_client_model_selection(
 // ------------------------------------------------------------------ MCP Handlers (Caller / Local)
 
 /// `thread.launch` MCP handler (local + remote Pen 2 dispatch).
+fn requires_remote_session_capabilities(
+    host: &Host,
+    caller: Option<&ThreadCard>,
+    requested: Option<goat2_contracts::bot::BotSessionCapabilities>,
+) -> bool {
+    use goat2_contracts::bot::BotSessionCapabilities as Caps;
+    requested.is_some_and(|caps| caps != Caps::PERSONAL_CAPABILITIES)
+        || caller.is_some_and(|card| {
+            card.kind != ThreadKind::User
+                || card.parent.is_some()
+                || card.launched_by.is_some()
+                || card.side_chat_of.is_some()
+                || card.forked_from.is_some()
+                || !matches!(
+                    crate::core::actor::resolve_owning_bot_status(host, card),
+                    crate::core::actor::OwningBotResolution::NotABot
+                )
+                || crate::bot::capabilities::effective_thread_capabilities(host, &card.id)
+                    != Caps::PERSONAL_CAPABILITIES
+        })
+}
+
 pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs) -> SurfaceResult {
     if args.interaction_mode == Some(goat2_contracts::LaunchInteractionMode::Plan)
         && !host.inner.opts.plan_mode_enabled
@@ -2599,6 +2637,8 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         Ok(h) => h,
         Err(e) => return e,
     };
+    let requires_session_caps =
+        requires_remote_session_capabilities(host, caller_card.as_ref(), args.capabilities);
     let notify_on_completion = if outside_client.is_some() {
         false
     } else {
@@ -2667,6 +2707,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             args.client_request_id,
             bot_work_kind,
             None,
+            requires_session_caps,
         )
         .await;
     }
@@ -2813,7 +2854,8 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             })
     });
     let workspace_root = std::path::PathBuf::from(&cwd);
-    let card = match create_thread_with_workspace(
+    let capability_fence = host.inner.memory.send_fence_read().await;
+    let card = match crate::core::commands::create_thread_with_workspace_and_capabilities(
         host,
         None,
         NewThread {
@@ -2835,6 +2877,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         },
         args.workspace_strategy
             .map(|s| (workspace_root.as_path(), s)),
+        args.capabilities,
     ) {
         Ok(card) => card,
         Err(e) => {
@@ -2846,6 +2889,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             );
         }
     };
+    drop(capability_fence);
 
     // Bind local launcher relationship BEFORE starting the initial message so completion/reports
     // can never race ahead of the binding. Outside clients have no calling thread to notify.
@@ -2872,6 +2916,14 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 },
             );
             host.inner.remote_dispatch.persist_locked(&guard.persisted);
+        }
+        if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
+            host.inner.remote_dispatch.await_result(
+                host,
+                &correlation_id,
+                &caller.thread_id,
+                Some(&card.id),
+            );
         }
         if host
             .inner
@@ -3024,6 +3076,8 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
                 false,
             );
         };
+        let requires_session_caps =
+            requires_remote_session_capabilities(host, Some(&caller_card), args.capabilities);
         if let Some(mode) = &args.runtime_mode
             && crate::bot::routing::exceeds(&caller_card.engine.runtime_mode, mode)
         {
@@ -3209,6 +3263,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
             args.client_request_id,
             bot_work_kind,
             lane,
+            requires_session_caps,
         )
         .await;
     }
@@ -3221,6 +3276,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
     });
     let role = args.role;
     let input = ThreadStartMcpInput {
+        capabilities: args.capabilities,
         interaction_mode: args.interaction_mode,
         task: args.task,
         title: args.title,
@@ -3426,6 +3482,7 @@ async fn launch_on_remote_peer(
     client_request_id: Option<String>,
     bot_work_kind: Option<goat2_contracts::BotWorkKind>,
     mut lane: Option<crate::bot::work_ledger::RemoteLaneHold>,
+    requires_session_caps: bool,
 ) -> SurfaceResult {
     // Check caller run liveness and IMMEDIATELY drop fence_lock before any network I/O (P0-1).
     if let Err(e) = verify_caller_active(host, caller).await {
@@ -3468,6 +3525,15 @@ async fn launch_on_remote_peer(
         Ok(c) => c,
         Err(err) => return err,
     };
+    if requires_session_caps && !client.supports_session_caps {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "capability_denied",
+            "The peer cannot enforce a restricted session capability surface.",
+            false,
+        );
+    }
     if matches!(
         interaction_mode,
         goat2_contracts::ProviderInteractionMode::Plan
@@ -3598,6 +3664,11 @@ async fn launch_on_remote_peer(
         );
         host.inner.remote_dispatch.persist_locked(&guard.persisted);
     }
+    if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
+        host.inner
+            .remote_dispatch
+            .await_result(host, &correlation_id, &caller.thread_id, None);
+    }
 
     // Only send `callerThreadTitle` and `launchedBy` when the peer explicitly advertises
     // `remote_dispatch.lineage/1`: older `remote_dispatch/1` peers decode `PeerRpcBody` with
@@ -3678,10 +3749,14 @@ async fn launch_on_remote_peer(
     let (resp, peer_node_id, peer_name) = match send_peer_rpc(client, body).await {
         Ok(ok) => ok,
         Err(err) => {
-            // The provisional ledger remains on uncertain outcomes.
+            // The provisional ledger remains on uncertain outcomes. The caller saw an error, so it
+            // does not wait on this result: its own completion wake is not held for it.
             host.inner
                 .remote_dispatch
                 .record_card_hold_for_node(host, &peer_node_id);
+            host.inner
+                .remote_dispatch
+                .settle_awaited(host, &correlation_id);
             return err;
         }
     };
@@ -3699,6 +3774,10 @@ async fn launch_on_remote_peer(
             .unwrap_or_else(|p| p.into_inner());
         guard.persisted.dispatched.remove(&correlation_id);
         host.inner.remote_dispatch.persist_locked(&guard.persisted);
+        drop(guard);
+        host.inner
+            .remote_dispatch
+            .settle_awaited(host, &correlation_id);
         return resp.into_surface();
     }
 
@@ -3760,6 +3839,11 @@ async fn launch_on_remote_peer(
             },
         );
         host.inner.remote_dispatch.persist_locked(&guard.persisted);
+    }
+    if final_correlation_id != correlation_id {
+        host.inner
+            .remote_dispatch
+            .rename_awaited(&correlation_id, &final_correlation_id);
     }
     // Lane goat2_p7_host_events S1b (review R2 P1): the launcher's bot narrowed its tools while
     // this launch was in flight, so the stop it sent could not name the remote thread yet.
@@ -5128,7 +5212,7 @@ async fn handle_remote_list(
         process_generation: 0,
         kind: ThreadKind::Bot,
     };
-    host.thread_list(&caller, args).await
+    host.thread_list_peer_authorized(&caller, args).await
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -5447,6 +5531,11 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
         if !resp.ok {
             return resp.into_surface();
         }
+        if is_terminal_report(args.status) {
+            host.inner
+                .remote_dispatch
+                .record_terminal_report(&caller.thread_id, &caller.run_id);
+        }
         if let Some(key) = args.client_request_id {
             let mut guard = host
                 .inner
@@ -5569,6 +5658,14 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
             if let Err(r) = ask(host, &binding.launcher_thread_id, |tx| Msg::Wake(wake, tx)).await {
                 return SurfaceResult::err(ErrorCode::Internal, "internal", r.message, true);
             }
+        }
+        if is_terminal_report(args.status) {
+            host.inner
+                .remote_dispatch
+                .record_terminal_report(&caller.thread_id, &caller.run_id);
+            host.inner
+                .remote_dispatch
+                .settle_awaited(host, &binding.correlation_id);
         }
         if let Some(key) = args.client_request_id {
             let mut guard = host
@@ -6068,6 +6165,16 @@ fn boxed_ui_thread_control<'a>(
     from_phone: bool,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PeerRpcResponse> + Send + 'a>> {
     Box::pin(async move {
+        if matches!(&frame, goat2_contracts::ClientFrame::ResolveRequest { request_id, .. } if crate::bot::escalation::is_request(request_id))
+        {
+            return PeerRpcResponse::err(
+                req_id,
+                ErrorCode::PermissionDenied,
+                "human_required",
+                "This approval must be resolved in the local app.",
+                false,
+            );
+        }
         if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) {
             return PeerRpcResponse::err(
                 req_id,
@@ -6172,6 +6279,7 @@ fn boxed_ui_thread_control<'a>(
             goat2_contracts::ClientFrame::ForkThread {
                 req_id: fork_req,
                 client_request_id,
+                capabilities,
                 thread_id,
                 parent,
                 run_id,
@@ -6181,6 +6289,7 @@ fn boxed_ui_thread_control<'a>(
             } => goat2_contracts::ClientFrame::ForkThread {
                 req_id: fork_req,
                 client_request_id: format!("{}:ui-fork:{client_request_id}", peer.node_id),
+                capabilities,
                 thread_id,
                 parent,
                 run_id,
@@ -8965,21 +9074,30 @@ async fn execute_remote_launch(
         RemoteWorkKind::Launch => LaunchLineageVia::ThreadLaunch,
         RemoteWorkKind::Task => LaunchLineageVia::DelegateTask,
     };
-    let launched_by = ProjectText::parse(caller_thread_id.as_str())
-        .ok()
-        .map(|thread_id| LaunchLineage {
-            // SECURITY: Always bind kind, thread_id, via, and environment_id/label to the
-            // RPC work_kind and Pen-authenticated peer identity; accept only title and run_id
-            // from payload metadata.
-            kind: LaunchLineageKind::Launch,
-            thread_id,
-            environment_id: Some(origin_peer_env_id),
-            environment_label: (!origin_peer_name.is_empty()).then(|| origin_peer_name.clone()),
-            thread_title: origin_thread_title.clone(),
-            via: Some(derived_via),
-            work_kind: None,
-            run_id: incoming_launched_by.as_ref().and_then(|l| l.run_id.clone()),
-        });
+    let origin_thread = match ProjectText::parse(caller_thread_id.as_str()) {
+        Ok(id) if id.as_str() == caller_thread_id.as_str() => id,
+        _ => {
+            return SurfaceResult::err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "Remote caller thread id is invalid.",
+                false,
+            );
+        }
+    };
+    let launched_by = Some(LaunchLineage {
+        // SECURITY: Always bind kind, thread_id, via, and environment_id/label to the
+        // RPC work_kind and Pen-authenticated peer identity; accept only title and run_id
+        // from payload metadata.
+        kind: LaunchLineageKind::Launch,
+        thread_id: origin_thread,
+        environment_id: Some(origin_peer_env_id),
+        environment_label: (!origin_peer_name.is_empty()).then(|| origin_peer_name.clone()),
+        thread_title: origin_thread_title.clone(),
+        via: Some(derived_via),
+        work_kind: None,
+        run_id: incoming_launched_by.as_ref().and_then(|l| l.run_id.clone()),
+    });
 
     let workspace_root = std::path::PathBuf::from(&resolved_cwd);
     // Right before the thread exists: the sender's Pool brain fence, as this machine confirmed
@@ -10080,6 +10198,20 @@ async fn handle_remote_cancel(
             return SurfaceResult::err(e.code, e.reason, e.message, e.retryable);
         }
     };
+    if stopped_by == Some(goat2_contracts::StoppedBy::CapabilitiesChanged)
+        && let Err(r) = ask(host, &card.id, |tx| {
+            Msg::StopForCapabilityChange(
+                reason
+                    .clone()
+                    .unwrap_or_else(|| "Stopped: bot capabilities changed".into()),
+                tx,
+            )
+        })
+        .await
+    {
+        let e = crate::api::command_error(r.code, r.message);
+        return SurfaceResult::err(e.code, e.reason, e.message, e.retryable);
+    }
     // Its own work on this machine goes too: the threads it started or launched here, and theirs
     // (GOAT 1 asks for stopCascade, ChannelRemoteWorkers.ts:2673-2686).
     let descendants = descendants_here(host, &card.id);
@@ -10090,6 +10222,20 @@ async fn handle_remote_cancel(
             reply: tx,
         })
         .await;
+        if stopped_by == Some(goat2_contracts::StoppedBy::CapabilitiesChanged)
+            && let Err(r) = ask(host, child, |tx| {
+                Msg::StopForCapabilityChange(
+                    reason
+                        .clone()
+                        .unwrap_or_else(|| "Stopped: bot capabilities changed".into()),
+                    tx,
+                )
+            })
+            .await
+        {
+            let e = crate::api::command_error(r.code, r.message);
+            return SurfaceResult::err(e.code, e.reason, e.message, e.retryable);
+        }
     }
     SurfaceResult::ok(json!({
         "threadId": card.id,
@@ -10332,6 +10478,11 @@ async fn handle_deliver_origin_report(
                 _ => None,
             })
         {
+            if is_terminal_report(status) {
+                host.inner
+                    .remote_dispatch
+                    .settle_awaited(host, &correlation_id);
+            }
             return SurfaceResult::ok(json!({
                 "delivered": true,
                 "deduplicated": true,
@@ -10373,16 +10524,31 @@ async fn handle_deliver_origin_report(
         return refused;
     }
     match ask(host, &dispatched.origin_thread_id, |tx| Msg::Wake(wake, tx)).await {
-        Ok(InputAck { input_id, .. }) => SurfaceResult::ok(json!({
-            "delivered": true,
-            "inputId": input_id,
-            "originThreadId": dispatched.origin_thread_id,
-        })),
+        Ok(InputAck { input_id, .. }) => {
+            // Settled once its wake is in the origin's log, so the origin never looks idle between.
+            if is_terminal_report(status) {
+                host.inner
+                    .remote_dispatch
+                    .settle_awaited(host, &correlation_id);
+            }
+            SurfaceResult::ok(json!({
+                "delivered": true,
+                "inputId": input_id,
+                "originThreadId": dispatched.origin_thread_id,
+            }))
+        }
         Err(r) => SurfaceResult::err(ErrorCode::Internal, "internal", r.message, true),
     }
 }
 
 // ------------------------------------------------------------------ Completion watchers
+
+#[path = "completion_gate.rs"]
+mod completion_gate;
+use completion_gate::{
+    AwaitedResult, CompletionGate, RunEndDecision, due_held_completion, gate_run_end,
+    is_terminal_report, recheck_after,
+};
 
 fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding) {
     let thread_id = binding.thread_id.clone();
@@ -10406,7 +10572,9 @@ fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding) {
     let handle = tokio::spawn(async move {
         let mut last_seq = initial_seq;
         let mut seen_runs: HashSet<RunId> = HashSet::new();
-        let mut catch_up = initial_seq < now_seq;
+        // The first pass always reads from the saved position: it replays what a restart missed
+        // and releases a run end held before it once the thread has gone idle.
+        let mut catch_up = true;
         loop {
             let lines = if catch_up {
                 catch_up = false;
@@ -10418,25 +10586,33 @@ fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding) {
                     _ => Vec::new(),
                 }
             } else {
-                match rx.recv().await {
-                    Ok(ThreadLive::Line(line)) => vec![Arc::unwrap_or_clone(line)],
-                    Ok(_) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                let wait = recheck_after(&watched_host, &watched_tid);
+                match tokio::time::timeout(wait, rx.recv()).await {
+                    // No line for a while: check a held run end below.
+                    Err(_) => Vec::new(),
+                    Ok(Ok(ThreadLive::Line(line))) => vec![Arc::unwrap_or_clone(line)],
+                    Ok(Ok(_)) => continue,
+                    Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
                         catch_up = true;
                         continue;
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => break,
                 }
             };
             for line in lines {
-                if line.seq > last_seq {
-                    last_seq = line.seq;
+                if line.seq <= last_seq {
+                    continue;
                 }
+                last_seq = line.seq;
                 let handled = match &line.event {
                     LogEvent::RunFinished(finished)
                         if seen_runs.insert(finished.run_id.clone()) =>
                     {
-                        deliver_remote_run_completion(&watched_host, &binding, finished).await;
+                        if gate_run_end(&watched_host, &watched_tid, finished, line.seq).await
+                            == RunEndDecision::Deliver
+                        {
+                            deliver_remote_run_completion(&watched_host, &binding, finished).await;
+                        }
                         true
                     }
                     LogEvent::RequestOpened(request) => {
@@ -10488,6 +10664,13 @@ fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding) {
                         .remote_dispatch
                         .record_completion_handled(&watched_tid, line.seq);
                 }
+            }
+            if let Some(held) = due_held_completion(&watched_host, &watched_tid, last_seq) {
+                deliver_remote_run_completion(&watched_host, &binding, &held).await;
+                watched_host
+                    .inner
+                    .remote_dispatch
+                    .set_held_completion(&watched_tid, None);
             }
         }
     })
@@ -10716,7 +10899,8 @@ fn spawn_local_completion_watcher(
     let handle = tokio::spawn(async move {
         let mut last_seq = initial_seq;
         let mut seen_runs: HashSet<RunId> = HashSet::new();
-        let mut catch_up = initial_seq < now_seq;
+        // As for a remote origin: the first pass reads from the saved position.
+        let mut catch_up = true;
         // Once a wake was not taken, the saved position stays before it for the rest of this
         // process: later run ends are still delivered, and the next start replays from there
         // (wakes the launcher already has are skipped by their key).
@@ -10732,14 +10916,17 @@ fn spawn_local_completion_watcher(
                     _ => Vec::new(),
                 }
             } else {
-                match rx.recv().await {
-                    Ok(ThreadLive::Line(line)) => vec![Arc::unwrap_or_clone(line)],
-                    Ok(_) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                let wait = recheck_after(&watched_host, &watched);
+                match tokio::time::timeout(wait, rx.recv()).await {
+                    // No line for a while: check a held run end below.
+                    Err(_) => Vec::new(),
+                    Ok(Ok(ThreadLive::Line(line))) => vec![Arc::unwrap_or_clone(line)],
+                    Ok(Ok(_)) => continue,
+                    Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
                         catch_up = true;
                         continue;
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => break,
                 }
             };
             for line in lines {
@@ -10747,25 +10934,59 @@ fn spawn_local_completion_watcher(
                     continue;
                 }
                 last_seq = line.seq;
-                if let LogEvent::RunFinished(finished) = &line.event
-                    && seen_runs.insert(finished.run_id.clone())
-                {
-                    let delivered = deliver_local_run_completion(
-                        &watched_host,
-                        &watched,
-                        &launcher_thread_id,
-                        &correlation_id,
-                        finished,
-                    )
-                    .await;
-                    position_held |= !delivered;
-                    if !position_held {
-                        watched_host
-                            .inner
-                            .remote_dispatch
-                            .record_completion_handled(&watched, line.seq);
+                let delivered = match &line.event {
+                    LogEvent::RunFinished(finished)
+                        if seen_runs.insert(finished.run_id.clone()) =>
+                    {
+                        match gate_run_end(&watched_host, &watched, finished, line.seq).await {
+                            RunEndDecision::Deliver => {
+                                deliver_local_run_completion(
+                                    &watched_host,
+                                    &watched,
+                                    &launcher_thread_id,
+                                    &correlation_id,
+                                    finished,
+                                )
+                                .await
+                            }
+                            RunEndDecision::Hold | RunEndDecision::Settled => true,
+                        }
                     }
+                    // A question wakes the launcher at once, as it wakes a remote origin.
+                    LogEvent::RequestOpened(request) => {
+                        deliver_local_question(
+                            &watched_host,
+                            &watched,
+                            &launcher_thread_id,
+                            &correlation_id,
+                            request,
+                        )
+                        .await
+                    }
+                    _ => continue,
+                };
+                position_held |= !delivered;
+                if !position_held {
+                    watched_host
+                        .inner
+                        .remote_dispatch
+                        .record_completion_handled(&watched, line.seq);
                 }
+            }
+            if let Some(held) = due_held_completion(&watched_host, &watched, last_seq)
+                && deliver_local_run_completion(
+                    &watched_host,
+                    &watched,
+                    &launcher_thread_id,
+                    &correlation_id,
+                    &held,
+                )
+                .await
+            {
+                watched_host
+                    .inner
+                    .remote_dispatch
+                    .set_held_completion(&watched, None);
             }
         }
     })
@@ -10793,6 +11014,10 @@ async fn deliver_local_run_completion(
         .was_local_run_wait_delivered(host, thread_id, &finished.run_id)
         .await
     {
+        // The launcher has this launch's result through its wait.
+        host.inner
+            .remote_dispatch
+            .settle_awaited(host, correlation_id);
         return true;
     }
     let status = match finished.outcome {
@@ -10800,10 +11025,76 @@ async fn deliver_local_run_completion(
         _ => OriginReportStatus::Failed,
     };
     let summary = completion_summary(host, thread_id, finished).await;
+    let client_request_id = format!("local-complete:{correlation_id}:{}", finished.run_id);
+    let settled = deliver_local_wake(
+        host,
+        thread_id,
+        launcher_thread_id,
+        correlation_id,
+        status,
+        &summary,
+        client_request_id,
+    )
+    .await;
+    if settled {
+        // The launcher has this launch's result: its own run end no longer waits on it.
+        host.inner
+            .remote_dispatch
+            .settle_awaited(host, correlation_id);
+    }
+    settled
+}
+
+/// Wakes the launcher with a question the launched thread opened, while it is still open.
+async fn deliver_local_question(
+    host: &Host,
+    thread_id: &ThreadId,
+    launcher_thread_id: &ThreadId,
+    correlation_id: &str,
+    request: &goat2_contracts::RequestOpened,
+) -> bool {
+    let open = host.inner.store.fold(thread_id).is_some_and(|fold| {
+        fold.open_requests
+            .iter()
+            .any(|open| open.request_id == request.request_id)
+    });
+    if !open {
+        return true;
+    }
+    let summary = format!(
+        "Request {} needs input: {}",
+        request.request_id, request.summary
+    );
+    let client_request_id = format!(
+        "local-question:{correlation_id}:{:x}",
+        Sha256::digest(request.request_id.as_str())
+    );
+    deliver_local_wake(
+        host,
+        thread_id,
+        launcher_thread_id,
+        correlation_id,
+        OriginReportStatus::NeedsInput,
+        &summary,
+        client_request_id,
+    )
+    .await
+}
+
+/// Appends one GOAT-observed wake to the launcher. True when settled: woken now or before, or
+/// the launcher is gone; false when the launcher did not take it.
+async fn deliver_local_wake(
+    host: &Host,
+    thread_id: &ThreadId,
+    launcher_thread_id: &ThreadId,
+    correlation_id: &str,
+    status: OriginReportStatus,
+    summary: &str,
+    client_request_id: String,
+) -> bool {
     let local_label = crate::api::WsHost::this_machine(host)
         .map(|m| m.name)
         .unwrap_or_else(|| "local".to_owned());
-    let client_request_id = format!("local-complete:{correlation_id}:{}", finished.run_id);
     // A restart resumes delivery from the last handled seq; a wake the launcher already took
     // before the process stopped is not appended twice.
     let store = host.inner.store.clone();
@@ -10826,7 +11117,7 @@ async fn deliver_local_run_completion(
         thread_id.as_str(),
         None,
         status,
-        &summary,
+        summary,
         OriginReportSource::Runtime,
     );
     let wake = NewInput {
@@ -10857,7 +11148,7 @@ async fn deliver_local_run_completion(
                 launcher = %launcher_thread_id,
                 gone,
                 reason = %refusal.message,
-                "launcher did not take the run-end wake"
+                "launcher did not take the GOAT-observed wake"
             );
             gone
         }
@@ -11046,6 +11337,25 @@ mod unit_tests {
         assert_eq!(kept[0].1.attempts, 1);
         reopened.cancel_done("corr-1");
         assert!(reopened.pending_cancels().is_empty());
+    }
+
+    /// UI receipts persist and reopen on every platform. Windows refuses to open a folder for sync
+    /// (ERROR_ACCESS_DENIED), which failed every UI receipt write there after the rename had already
+    /// landed (docs/design/windows-landmine-audit.md WA-1).
+    #[test]
+    fn ui_receipts_persist_and_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = RemoteDispatchService::open(Some(dir.path()), None);
+        svc.persist_ui_locked(&PersistedState::default()).unwrap();
+        assert!(
+            dir.path()
+                .join("remote-dispatch")
+                .join("state.json")
+                .is_file()
+        );
+        let reopened = RemoteDispatchService::open(Some(dir.path()), None);
+        assert!(!reopened.ui_receipt_store_unreadable);
+        assert!(!reopened.persist_blocked);
     }
 
     #[test]

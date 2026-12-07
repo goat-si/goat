@@ -53,7 +53,6 @@ export const OS_SIDE_EFFECT_ALLOWLIST: Readonly<Record<string, { readonly maxMat
   "crates/goat2-host-kit/src/net.rs": { maxMatches: 3, rules: "OS-LISTEN", reason: "bound-only port guards (never listen) beside the 127.0.0.1 listener; Windows probe socket is dropped before the loopback listen" },
   "crates/goat2-host-service/src/service/launchd.rs": { maxMatches: 2, rules: "OS-BACKGROUND", reason: "writes the host LaunchAgent only from the explicit service install command" },
   "crates/goat2-host/src/pen_supervisor.rs": { maxMatches: 1, rules: "OS-BACKGROUND", reason: "reads whether the Pen LaunchAgent exists; writes nothing" },
-  "crates/goat2-mesh/src/pen/discovery.rs": { maxMatches: 3, rules: "OS-LISTEN, OS-LOCALNET", reason: "OPEN (docs/backlog/P1.md 'Pen direct listener and LAN discovery raise firewall prompts'): UDP 0.0.0.0:5353 + multicast join, only inside a Pen session after the person joined a mesh" },
   "crates/goat2-screen-cell/src/notes.js": { maxMatches: 2, rules: "OS-LAUNCH", reason: "app-name table for computer-use notes, not a call" },
   "pen/internal/cli/browser_darwin.go": { maxMatches: 1, rules: "OS-LAUNCH", reason: "goat2-pen dashboard, a command the person typed" },
   "pen/internal/cli/browser_other.go": { maxMatches: 1, rules: "OS-LAUNCH", reason: "goat2-pen dashboard, a command the person typed" },
@@ -63,8 +62,8 @@ export const OS_SIDE_EFFECT_ALLOWLIST: Readonly<Record<string, { readonly maxMat
   "pen/internal/cli/service.go": { maxMatches: 1, rules: "OS-BACKGROUND", reason: "OPEN (docs/backlog/P3.md 'goat2-pen up/login install a background service by default'): ordinary up/login write the LaunchAgent / user unit unless --no-service; the host-supervised daemon never runs this path" },
   "pen/internal/daemon/control.go": { maxMatches: 1, rules: "OS-LISTEN", reason: "Unix-domain control socket, not a network listener" },
   "pen/internal/daemon/dashboard.go": { maxMatches: 1, rules: "OS-LISTEN", reason: "dashboard listens on 127.0.0.1" },
-  "pen/internal/daemon/direct.go": { maxMatches: 1, rules: "OS-LISTEN", reason: "OPEN (docs/backlog/P1.md 'Pen direct listener and LAN discovery raise firewall prompts'): GOAT2_PEN_DIRECT unset listens on every interface at :47021/:47022" },
-  "pen/internal/mdns/discovery.go": { maxMatches: 1, rules: "OS-LOCALNET", reason: "OPEN (same P1 item): Pen's own mDNS multicast socket starts with the daemon" },
+  "pen/internal/daemon/direct.go": { maxMatches: 1, rules: "OS-LISTEN", reason: "person-enabled (docs/design/pen-lan-off.md): the direct listener runs only while Settings › Machines › Connections on this network or an Add a machine lease asks; never beyond loopback on Windows" },
+  "pen/internal/mdns/discovery.go": { maxMatches: 1, rules: "OS-LOCALNET", reason: "person-enabled (pen-lan-off): Pen's one mDNS implementation runs only with the direct listener; never on Windows" },
   "pen/internal/mdns/wire.go": { maxMatches: 2, rules: "OS-LOCALNET", reason: "mDNS group address constants used by discovery.go" },
   "pen/internal/netsim/netsim.go": { maxMatches: 1, rules: "OS-LISTEN", reason: "network simulator for Pen tests, not linked into goat2-pen" },
 };

@@ -16,6 +16,7 @@ import { installForgePort } from "../forge/forgePort";
 import { createTestForgePort, PR_OPEN } from "../forge/forgeUi.fixtures";
 import { V1GitActionsControl } from "../forge/V1GitActionsControl";
 import { V1Boundary } from "../../V1Boundary";
+import { GOAT2_ENVIRONMENT_LABEL } from "../environment";
 import { setGoat2Navigator } from "../../npm/tanstack-react-router";
 
 const fixture = thread_card__example as unknown as ThreadCard;
@@ -194,7 +195,7 @@ it.each(["nonrepo", "disabled", "retry"])("keeps resolved Workspace in %s state"
   const popup = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"]')!;
   const version = () => popup().querySelector<HTMLElement>('[aria-label="Version Control"]')!;
   await expect.poll(() => popup().querySelector('[data-thread-panel-run-context]')).not.toBeNull();
-  await expect.poll(() => popup().querySelector('[aria-label="Run context: This Mac, Local"]')).not.toBeNull();
+  await expect.poll(() => popup().querySelector(`[aria-label="Run context: ${GOAT2_ENVIRONMENT_LABEL}, Local"]`)).not.toBeNull();
   await expect.poll(() => version()?.textContent).toContain(mode === "nonrepo" ? "Initialize Git" : mode === "disabled" ? "Version control unavailable" : "Git read refused");
   // Outside a repository the only git control is GOAT 1's Initialize Git row (v1 GitActionsControl.tsx:928-941); a linked
   // PR still shows (v1 ThreadDetailsPanel.tsx:226-231 @ 916b5ccc1b2).

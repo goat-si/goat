@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"runtime"
 	"sync"
 	"sync/atomic"
 
@@ -32,10 +33,34 @@ type directState struct {
 	stopping bool
 	// op serializes startup, opens, closes and the run's end.
 	op sync.Mutex
-	// addrsQueued coalesces the addrs checks toggles ask for into one pending check.
+	// addrsQueued is set while the addrs worker runs; addrsDirty asks it for another pass (kickAddrsLocked).
 	addrsQueued atomic.Bool
+	addrsDirty  atomic.Bool
 	// startupHook, when set, runs inside startup with op held (tests).
 	startupHook func()
+}
+
+// goos is runtime.GOOS; tests set it to check the Windows rule.
+var goos = runtime.GOOS
+
+// errRelayOnly answers a direct.set lan on Windows (owner decision 2026-12-07, docs/design/pen-lan-off.md rule 3).
+const errRelayOnly = "connections on this network are off on Windows; this machine uses its relays"
+
+// relayOnly reports an address this node must not listen on: on Windows every address beyond loopback, so Windows
+// Defender Firewall never asks (rule 3). Loopback stays allowed (tests, forwards).
+func relayOnly(addr string) bool {
+	if goos != "windows" {
+		return false
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return true
+	}
+	if host == "localhost" {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return ip == nil || !ip.IsLoopback()
 }
 
 // DirectAddr is the address the direct listener serves on, or "" when none runs.
@@ -73,6 +98,10 @@ func (d *Daemon) startDirect(ctx context.Context) {
 		hook()
 	}
 	if d.opt.DirectListen == "" {
+		return
+	}
+	if relayOnly(d.opt.DirectListen) {
+		d.opt.Logf("direct: not listening on %s: %s", d.opt.DirectListen, errRelayOnly)
 		return
 	}
 	d.openDirectLocked(ctx, d.opt.DirectListen, d.opt.DirectPrivatePeersOnly)
@@ -186,6 +215,11 @@ func (d *Daemon) setDirect(lan bool) (DirectSetResult, error) {
 	d.direct.controlled = true
 	d.direct.mu.Unlock()
 	switch {
+	case lan && !running && relayOnly(addr):
+		d.stopMDNS()
+		d.direct.mu.Lock()
+		d.direct.failed = errRelayOnly
+		d.direct.mu.Unlock()
 	case lan && !running:
 		if d.openDirectLocked(ctx, addr, privateOnly) {
 			d.startMDNSOnce(ctx)
@@ -199,18 +233,36 @@ func (d *Daemon) setDirect(lan bool) (DirectSetResult, error) {
 	}
 	// Withdraw or republish the signed addresses now, not on the periodic pass (one pending check at a time), and
 	// tell snapshot watchers. Spawned under op, so never after endDirect.
-	if d.direct.addrsQueued.CompareAndSwap(false, true) {
-		d.spawn(func() {
-			d.direct.addrsQueued.Store(false)
-			d.checkAddrs(ctx)
-		})
-	}
+	d.kickAddrsLocked(ctx)
 	d.direct.op.Unlock()
 	d.mu.Lock()
 	d.publishSnapshotLocked()
 	d.mu.Unlock()
 	state, failure := d.directReport()
 	return DirectSetResult{Direct: state, DirectError: failure}, nil
+}
+
+// kickAddrsLocked asks for an addrs check: one worker runs at a time and runs again while kicks keep coming, so slow
+// pushes never pile up goroutines (slice 1 review r2 P2). d.direct.op is held, so it never spawns after endDirect.
+func (d *Daemon) kickAddrsLocked(ctx context.Context) {
+	d.direct.addrsDirty.Store(true)
+	if !d.direct.addrsQueued.CompareAndSwap(false, true) {
+		return
+	}
+	d.spawn(func() {
+		for {
+			d.direct.addrsDirty.Store(false)
+			d.checkAddrs(ctx)
+			if d.direct.addrsDirty.Load() {
+				continue
+			}
+			d.direct.addrsQueued.Store(false)
+			// A kick between the check and the reset found the worker still queued: take it over or leave it.
+			if !d.direct.addrsDirty.Load() || !d.direct.addrsQueued.CompareAndSwap(false, true) {
+				return
+			}
+		}
+	})
 }
 
 // directControlled reports whether direct.set has taken over mDNS for this run.

@@ -19,7 +19,7 @@ same_layer_deps = ["goat2-phone"]
 # In-process fake device hub, fake agent-device daemon and FakeDeviceHost (src/device/test_support.rs) for
 # goat2-host tests.
 test-support = []
-# Opt-in pure-Rust physical iOS driver backed by goat2-phone (lidge-jun/agent-iphone).
+# Opt-in pure-Rust physical iOS driver backed by goat2-phone (standalone agent-iphone sidecar).
 # Runtime activation also requires GOAT2_NATIVE_RUST_IOS=1 so default behavior stays unchanged.
 native-rust-ios = ["dep:goat2-phone"]
 

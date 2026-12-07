@@ -22,7 +22,11 @@ import { Dialog, DialogPopup, DialogTitle } from "~/components/ui/dialog";
 import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
 import { observeResize } from "~/lib/observeResize";
 import { useWebT } from "../../../../i18n/index.ts";
-import { buildLiveVisualShellHtml } from "./liveVisualShell";
+import {
+  buildLiveVisualShellHtml,
+  buildLiveVisualShellUrl,
+  canLoadLiveVisualShellRoute,
+} from "./liveVisualShell";
 import type { LiveVisualFixRequest, LiveVisualFollowUpRequest } from "./LiveVisualFrame";
 
 const FAST_CHART_SIGNAL_HINT_RE = /\bchart\b|chart(?:\.umd)?(?:\.min)?\.js|chart\.js|goatviz/i;
@@ -71,14 +75,23 @@ export function LiveVisualFullscreenDialog(props: LiveVisualFullscreenDialogProp
   const [errorDismissed, setErrorDismissed] = useState(false);
 
   const initialThemeRef = useRef(theme);
+  const useShellRoute = canLoadLiveVisualShellRoute();
   const shellKey = compact ? "1" : "0";
-  const shellRef = useRef<{ key: string; html: string } | null>(null);
+  const shellRef = useRef<{ key: string; url: string | null; html: string | null } | null>(null);
   if (shellRef.current === null || shellRef.current.key !== shellKey) {
-    shellRef.current = {
-      key: shellKey,
-      html: buildLiveVisualShellHtml(initialThemeRef.current, { compact }),
-    };
+    shellRef.current = useShellRoute
+      ? {
+          key: shellKey,
+          url: buildLiveVisualShellUrl(initialThemeRef.current, { compact }),
+          html: null,
+        }
+      : {
+          key: shellKey,
+          url: null,
+          html: buildLiveVisualShellHtml(initialThemeRef.current, { compact }),
+        };
   }
+  const shellUrl = shellRef.current.url;
   const shellHtml = shellRef.current.html;
 
   const frameRef = useRef<HTMLIFrameElement>(null);
@@ -184,7 +197,7 @@ export function LiveVisualFullscreenDialog(props: LiveVisualFullscreenDialogProp
 
   // oxlint-disable-next-line goat/react-effect-budget -- Syncs live theme updates into fullscreen dialog MessagePort.
   useEffect(() => {
-    portRef.current?.postMessage(goatVizThemeMessage(theme));
+    portRef.current?.postMessage(goatVizThemeMessage(theme, { fullscreen: true }));
   }, [theme]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Resets fullscreen iframe bridge counter and closes previous MessagePort on id/density change or unmount.
@@ -253,7 +266,7 @@ export function LiveVisualFullscreenDialog(props: LiveVisualFullscreenDialogProp
                 <iframe
                   key={`${props.id}:${compact ? "compact" : "default"}`}
                   ref={frameRef}
-                  srcDoc={shellHtml}
+                  {...(shellUrl !== null ? { src: shellUrl } : { srcDoc: shellHtml ?? undefined })}
                   title={props.htmlRender.title}
                   // Strictly opaque origin: never grant allow-same-origin.
                   sandbox="allow-scripts allow-forms"
@@ -289,7 +302,7 @@ export function LiveVisualFullscreenDialog(props: LiveVisualFullscreenDialogProp
                     } catch {
                       frame.contentWindow?.postMessage({ type: GOAT_VIZ_HANDSHAKE_TYPE }, "*");
                     }
-                    channel.port1.postMessage(goatVizThemeMessage(theme));
+                    channel.port1.postMessage(goatVizThemeMessage(theme, { fullscreen: true }));
                     flushPatch();
                   }}
                 />

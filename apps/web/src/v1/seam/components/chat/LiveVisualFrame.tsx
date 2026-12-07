@@ -26,6 +26,8 @@ import {
 } from "@goat/shared/htmlRender";
 import {
   buildLiveVisualShellHtml,
+  buildLiveVisualShellUrl,
+  canLoadLiveVisualShellRoute,
   goatVizVisibilityMessage,
   stepLiveVisualHeight,
 } from "./liveVisualShell";
@@ -168,16 +170,27 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
   const theme = useHtmlRenderTheme();
   const isDraggingFiles = useWindowFileDragActive();
 
-  // 1-time opaque-origin srcdoc shell per density: MUST NEVER change across streaming chunks.
+  // 1-time opaque-origin shell per density: MUST NEVER change across streaming chunks.
+  // Uses `/live-visual-shell.html` over HTTP/custom-scheme so Chromium/Electron gives the sandboxed
+  // iframe its own zero-egress CSP instead of inheriting the parent's `script-src 'self'`.
   const initialThemeRef = useRef(theme);
+  const useShellRoute = canLoadLiveVisualShellRoute();
   const shellKey = compact ? "1" : "0";
-  const shellRef = useRef<{ key: string; html: string } | null>(null);
+  const shellRef = useRef<{ key: string; url: string | null; html: string | null } | null>(null);
   if (shellRef.current === null || shellRef.current.key !== shellKey) {
-    shellRef.current = {
-      key: shellKey,
-      html: buildLiveVisualShellHtml(initialThemeRef.current, { compact }),
-    };
+    shellRef.current = useShellRoute
+      ? {
+          key: shellKey,
+          url: buildLiveVisualShellUrl(initialThemeRef.current, { compact }),
+          html: null,
+        }
+      : {
+          key: shellKey,
+          url: null,
+          html: buildLiveVisualShellHtml(initialThemeRef.current, { compact }),
+        };
   }
+  const shellUrl = shellRef.current.url;
   const shellHtml = shellRef.current.html;
   const [containerEl, setContainerEl] = useState<HTMLDivElement | null>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
@@ -228,8 +241,13 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
   });
 
   // Register with shared Viewport LRU (MAX_ACTIVE_WEB_WIDGETS = 4). Streaming widgets stay pinned.
+  // Wait for `containerEl` when IntersectionObserver is present so we never register a transient
+  // null-element slot that immediately unregisters and desyncs `isActive` on mount.
   // oxlint-disable-next-line goat/react-effect-budget -- Subscribes DOM node to shared IntersectionObserver LRU pool and visibility pause/resume.
   useEffect(() => {
+    if (containerEl === null && typeof IntersectionObserver !== "undefined") {
+      return;
+    }
     const unsubscribe = lru.register({
       id: props.id,
       element: containerEl,
@@ -241,6 +259,7 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
         postVisibility(nextInViewport);
       },
     });
+    setIsActive(lru.isActive(props.id));
     const onDocVisibility = () => {
       postVisibility(inViewportRef.current);
     };
@@ -578,6 +597,8 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
       ? { contain: "layout style paint" as const, maxWidth: `${HTML_RENDER_WIDE_WIDTH}px` }
       : { contain: "layout style paint" as const };
 
+  const explicitTitle = props.title?.trim() ?? "";
+
   return (
     <div
       ref={setContainerEl}
@@ -590,39 +611,15 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
       style={containerStyle}
     >
       {isActive ? (
-        <div
-          className="relative w-full overflow-hidden rounded-[var(--radius)]"
-          style={{ height }}
-        >
-          {!ready ? (
-            <div
-              data-visual-skeleton="true"
-              className="absolute inset-0 flex items-center justify-center rounded-[var(--radius)] border border-border bg-muted/40 text-xs text-muted-foreground"
-            >
-              {t("chat.visualRenderingTitle", { title: displayTitle })}
-            </div>
-          ) : null}
-          <iframe
-            key={`${props.id}:${compact ? "compact" : "default"}`}
-            ref={frameRef}
-            srcDoc={shellHtml}
-            title={displayTitle}
-            // Opaque-origin sandbox: strictly NO allow-same-origin.
-            sandbox="allow-scripts allow-forms"
-            referrerPolicy="no-referrer"
-            scrolling="no"
-            onLoad={handleFrameLoad}
-            className={cn(
-              "block size-full border-0 bg-transparent",
-              ready ? "opacity-100" : "opacity-0",
-            )}
-            style={{
-              colorScheme: theme.appearance,
-              pointerEvents: isDraggingFiles ? "none" : "auto",
-            }}
-          />
-          <div className="absolute end-2 top-2 flex items-center gap-1">
-            <div className="flex gap-1 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/live-visual:opacity-100 pointer-coarse:opacity-100">
+        <>
+          <header
+            data-visual-toolbar="true"
+            className="mb-1 flex min-h-6 items-center justify-between gap-2"
+          >
+            <span className="min-w-0 truncate text-xs font-medium text-muted-foreground">
+              {explicitTitle}
+            </span>
+            <div className="flex shrink-0 items-center gap-1 opacity-70 transition-opacity duration-90 hover:opacity-100 focus-within:opacity-100 group-hover/live-visual:opacity-100 pointer-coarse:opacity-100">
               <Tooltip>
                 <TooltipTrigger
                   render={
@@ -630,8 +627,8 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
                       type="button"
                       aria-label={t("chat.visualFullScreen")}
                       size="icon-xs"
-                      variant="outline"
-                      className="bg-card/95"
+                      variant="ghost"
+                      className="text-muted-foreground hover:text-foreground"
                       onClick={() => setExpanded(true)}
                     />
                   }
@@ -641,8 +638,40 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
                 <TooltipPopup side="left">{t("chat.visualFullScreen")}</TooltipPopup>
               </Tooltip>
             </div>
+          </header>
+          <div
+            className="relative w-full overflow-hidden rounded-[var(--radius)]"
+            style={{ height }}
+          >
+            {!ready ? (
+              <div
+                data-visual-skeleton="true"
+                className="absolute inset-0 flex items-center justify-center rounded-[var(--radius)] border border-border bg-muted/40 text-xs text-muted-foreground"
+              >
+                {t("chat.visualRenderingTitle", { title: displayTitle })}
+              </div>
+            ) : null}
+            <iframe
+              key={`${props.id}:${compact ? "compact" : "default"}`}
+              ref={frameRef}
+              {...(shellUrl !== null ? { src: shellUrl } : { srcDoc: shellHtml ?? undefined })}
+              title={displayTitle}
+              // Opaque-origin sandbox: strictly NO allow-same-origin.
+              sandbox="allow-scripts allow-forms"
+              referrerPolicy="no-referrer"
+              scrolling="no"
+              onLoad={handleFrameLoad}
+              className={cn(
+                "block size-full border-0 bg-transparent",
+                ready ? "opacity-100" : "opacity-0",
+              )}
+              style={{
+                colorScheme: theme.appearance,
+                pointerEvents: isDraggingFiles ? "none" : "auto",
+              }}
+            />
           </div>
-        </div>
+        </>
       ) : (
         <button
           type="button"

@@ -14,7 +14,7 @@ import (
 
 // Features is the status op's feature list: a subject on invite, invite.cancel, a mintId with an absolute expiresAt,
 // and invite.status with kept terminal entries and invite.ack.
-// direct.set/1 is op direct.set and the status/snapshot fields direct and directError (contract "Direct listener", v1.12).
+// direct.set/1 is op direct.set and the status/snapshot fields direct and lanAdvice (contract "Direct listener", v1.12).
 var Features = []string{"invite.subject/1", "invite.cancel/1", "invite.mint/1", "invite.status/1", "direct.set/1"}
 
 // boundInviteRequest is an invite op that names its subject (contract "Bound invites").

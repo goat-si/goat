@@ -5,7 +5,7 @@ import type {
 } from "../protocol.ts";
 import type { PullRequestListResult } from "@goat2/contracts-rs";
 import type { ProviderRuntime } from "./runtime.ts";
-import type { DiffKey, ContentsKey } from "../pr-reads.ts";
+import type { DiffKey, ContentsKey, CheckLogKey } from "../pr-reads.ts";
 import type { PullRequestActivity as Timeline, PullRequestDiffResult, PullRequestDiffFileContentsResult } from "@goat2/contracts-rs";
 import type { CheckoutInfo } from "../checkout-info.ts";
 
@@ -25,6 +25,7 @@ export interface ProviderStatusRequest {
 export interface ProviderAdapter {
   getCheckoutInfo?(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<CheckoutInfo>;
   writePullRequest?(method: import("../pr-writes.ts").WriteMethod, key: PullRequestKey, input: Record<string, unknown>, credential: CredentialSnapshot, signal: AbortSignal): Promise<unknown>;
+  getPullRequestCheckLog?(key: CheckLogKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<{ log: string | null; detail: string | null }>;
   getPullRequestTimeline?(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<Timeline>;
   getPullRequestDiff?(key: DiffKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestDiffResult>;
   getPullRequestDiffFileContents?(key: ContentsKey, credential: CredentialSnapshot, signal: AbortSignal): Promise<PullRequestDiffFileContentsResult>;

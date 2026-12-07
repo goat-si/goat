@@ -17,19 +17,24 @@ import type {
 import type { DecisionItem as HostDecisionItem, MachineRef, UserInputQuestion } from "@goat2/contracts-rs";
 import { threadKey } from "../../../../host/threadIdentity.ts";
 import {
+  DECISION_QUESTION_ID,
   dockRequests,
   HANDOFF_QUESTION_ID,
   RESEND_QUESTION_ID,
   SECRET_QUESTION_ID,
   SIGNIN_QUESTION_ID,
 } from "../dock/requests.ts";
+import { webT } from "../../../../i18n/index.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { Goat2InboxSource, Goat2InboxThread } from "./source.ts";
 
 /** A waiting thread's requests as the inbox lists them: the dock's list without usage limits, which show in the bot's
  * needs-you strip only (structure/71 §1). The feed's count and v1's inbox rows (seam state/decisionInbox.ts) both use it. */
-export function inboxDockRequests(thread: Goat2InboxThread) {
-  return dockRequests(thread.open.filter((r) => r.kind !== "usage_limit"), thread.items);
+export function inboxDockRequests(
+  thread: Goat2InboxThread,
+  settings: { readonly decisionFreeText?: boolean } = {},
+) {
+  return dockRequests(thread.open.filter((r) => r.kind !== "usage_limit"), thread.items, settings);
 }
 
 type FeedItem = DecisionFeed["items"][number];
@@ -256,8 +261,14 @@ interface HostInboxIndex {
   readonly coveredThreads: ReadonlySet<string>;
   readonly byThread: ReadonlyMap<string, ReadonlyArray<HostDecisionItem>>;
   readonly machineByThread: ReadonlyMap<string, MachineRef>;
+  readonly byDecisionId: ReadonlyMap<string, HostDecisionItem>;
+  readonly byPendingKey: ReadonlyMap<string, HostDecisionItem>;
 }
 const hostIndexes = new WeakMap<Goat2InboxSource, HostInboxIndex | null>();
+
+function pendingHostKey(threadId: string, requestId: string): string {
+  return `${threadId}\0${requestId}`;
+}
 
 function getHostInboxIndex(source: Goat2InboxSource): HostInboxIndex | null {
   if (hostIndexes.has(source)) return hostIndexes.get(source) ?? null;
@@ -268,6 +279,8 @@ function getHostInboxIndex(source: Goat2InboxSource): HostInboxIndex | null {
   const coveredThreads = new Set<string>();
   const byThread = new Map<string, HostDecisionItem[]>();
   const machineByThread = new Map<string, MachineRef>();
+  const byDecisionId = new Map<string, HostDecisionItem>();
+  const byPendingKey = new Map<string, HostDecisionItem>();
   for (const item of source.inbox.items) {
     if (!isOpenHostInboxItem(item)) continue;
     const key = scopedInboxThreadKey(item);
@@ -279,8 +292,10 @@ function getHostInboxIndex(source: Goat2InboxSource): HostInboxIndex | null {
     if (item.machine !== undefined && !machineByThread.has(key)) {
       machineByThread.set(key, item.machine);
     }
+    byDecisionId.set(item.id, item);
+    byPendingKey.set(pendingHostKey(key, hostRequestIdOf(item)), item);
   }
-  const index: HostInboxIndex = { coveredThreads, byThread, machineByThread };
+  const index: HostInboxIndex = { coveredThreads, byThread, machineByThread, byDecisionId, byPendingKey };
   hostIndexes.set(source, index);
   return index;
 }
@@ -293,6 +308,20 @@ export function inboxHasHostThread(source: Goat2InboxSource, threadId: string): 
 /** Machine metadata carried on host SubscribeInbox items for a remote thread (fallback when card is absent). */
 export function hostInboxMachineForThread(source: Goat2InboxSource, threadId: string): MachineRef | undefined {
   return getHostInboxIndex(source)?.machineByThread.get(threadId);
+}
+
+/** Canonical host SubscribeInbox item for a durable decision id. */
+export function hostInboxItemForDecision(source: Goat2InboxSource, decisionId: string): HostDecisionItem | undefined {
+  return getHostInboxIndex(source)?.byDecisionId.get(decisionId);
+}
+
+/** Canonical host SubscribeInbox item for a scoped thread + requestId pair. */
+export function hostInboxItemForPending(
+  source: Goat2InboxSource,
+  threadId: string,
+  requestId: string,
+): HostDecisionItem | undefined {
+  return getHostInboxIndex(source)?.byPendingKey.get(pendingHostKey(threadId, requestId));
 }
 
 const SYNTHETIC_KIND_QUESTION_ID: Readonly<Record<string, string>> = {
@@ -326,13 +355,53 @@ function hostItemToPendingRequest(
       },
     };
   }
+  if (item.kind === "decision") {
+    const decisionOptions = Array.isArray(item.options)
+      ? item.options.flatMap((option) => {
+          const id = trimNonEmpty(option.id);
+          const label = trimNonEmpty(option.label);
+          if (id === undefined || label === undefined) return [];
+          const consequence = typeof option.consequence === "string" ? option.consequence : "";
+          return [
+            {
+              label,
+              value: id,
+              description:
+                item.recommended === id
+                  ? webT("dock.decision.recommended", { consequence })
+                  : consequence,
+            },
+          ];
+        })
+      : [];
+    const prompt = context && context !== title ? `${title}\n\n${context}` : title;
+    return {
+      kind: "user_input",
+      request: {
+        requestId,
+        createdAt: item.createdAt,
+        questions: [
+          {
+            id: DECISION_QUESTION_ID,
+            header: webT("dock.decision.header"),
+            question: prompt,
+            options: decisionOptions,
+            multiSelect: false,
+            allowCustomAnswer: true,
+          },
+        ],
+        responseCapability: "live",
+        dismissible: true,
+      },
+    };
+  }
   const syntheticQuestionId = item.kind !== undefined ? SYNTHETIC_KIND_QUESTION_ID[item.kind] : undefined;
   const questions: ThreadUserInputQuestion[] =
     syntheticQuestionId !== undefined
-      ? [{ id: syntheticQuestionId, header: title, question: title, options: [], multiSelect: false }]
+      ? [{ id: syntheticQuestionId, header: title, question: context ? `${title}\n\n${context}` : title, options: [], multiSelect: false }]
       : Array.isArray(item.pending?.questions) && item.pending.questions.length > 0
         ? item.pending.questions.map((question, index) => sanitizeHostQuestion(question, index))
-        : [{ id: "question-1", header: title, question: title, options: [], multiSelect: false }];
+        : [{ id: "question-1", header: title, question: context ? `${title}\n\n${context}` : title, options: [], multiSelect: false }];
   return {
     kind: "user_input",
     request: {

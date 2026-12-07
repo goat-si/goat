@@ -47,6 +47,13 @@ pub struct Snapshot {
     pub revoked: Vec<SnapshotRevoked>,
     /// Empty from a node older than v1.3, which sends none.
     pub relays: Vec<SnapshotRelay>,
+    /// The direct listener (v1.12): "off", "failed" or its address; None from an older node.
+    pub direct: Option<String>,
+    /// Why the listener failed, when direct is "failed" (v1.12).
+    pub direct_error: Option<String>,
+    /// The node's advice for connections on this network (v1.12): "off" or "lan"; None while undecided or from an
+    /// older node (docs/design/pen-lan-off.md rule 5).
+    pub lan_advice: Option<String>,
 }
 
 /// Why a watch ended (snapshot.ts:20, `PenWatchStale`).
@@ -131,6 +138,13 @@ pub fn parse_snapshot(line: &str) -> Option<Snapshot> {
             });
         }
     }
+    let text = |key: &str| match o.get(key) {
+        None => Some(None),
+        Some(v) => v.as_str().map(|s| Some(s.to_owned())),
+    };
+    let direct = text("direct")?;
+    let direct_error = text("directError")?;
+    let lan_advice = text("lanAdvice")?;
     Some(Snapshot {
         generation,
         mesh,
@@ -138,6 +152,9 @@ pub fn parse_snapshot(line: &str) -> Option<Snapshot> {
         members,
         revoked,
         relays,
+        direct,
+        direct_error,
+        lan_advice,
     })
 }
 

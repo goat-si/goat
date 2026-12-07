@@ -61,14 +61,29 @@
 }
 
 /* Snappy pure CSS hover (MOTION-HOVER-01): 0ms enter / 90ms ease-out leave across rows and buttons. */
-[data-v1] :is(button, [role="button"], [data-sidebar-row]) {
+[data-v1] :is(button, [role="button"], [data-sidebar-row]):not([data-composer-primary-action]) {
   transition-property: background-color, color, border-color, opacity, box-shadow;
   transition-duration: 90ms;
   transition-timing-function: ease-out;
 }
-[data-v1] :is(button, [role="button"], [data-sidebar-row]):hover,
-[data-v1] :is(button, [role="button"], [data-sidebar-row]):active {
+[data-v1] :is(button, [role="button"], [data-sidebar-row]):not([data-composer-primary-action]):hover,
+[data-v1] :is(button, [role="button"], [data-sidebar-row]):not([data-composer-primary-action]):active {
   transition-duration: 0ms;
+}
+
+/* Composer primary action (Send / Stop): locked 28x28 circular footprint with calm carbon transitions. */
+[data-v1] button[data-composer-primary-action] {
+  transition:
+    background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 150ms ease,
+    transform 120ms ease;
+}
+[data-v1] button[data-composer-primary-action]:hover:not(:disabled):not([aria-disabled="true"]) {
+  opacity: 0.9;
+}
+[data-v1] button[data-composer-primary-action]:active:not(:disabled):not([aria-disabled="true"]) {
+  transform: scale(0.96);
 }
 
 /* Unified 55ms resize handles inside [data-v1] boundaries (RightPanelResizeHandle, ThreadTerminalDrawer). */
@@ -833,6 +848,14 @@
 @media (prefers-reduced-motion: reduce) {
   [data-v1] [data-composer-trigger-menu="true"] {
     animation: none;
+  }
+
+  [data-v1] button[data-composer-primary-action] {
+    transition: none;
+  }
+
+  [data-v1] button[data-composer-primary-action]:active {
+    transform: none;
   }
 
   [data-v1] :is(

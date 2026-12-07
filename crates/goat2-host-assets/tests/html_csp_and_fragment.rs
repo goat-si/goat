@@ -8,7 +8,7 @@ use goat2_host_testkit as _;
 use goat2_host_assets::assets::{HTML_CSP, response_headers};
 use goat2_host_assets::html_render::{
     BOOTSTRAP, CHART_RUNTIME_JS, Source, bootstrap_shell, needs_chart_runtime, prepare, render,
-    strip_external_chart_scripts,
+    rewrite_muted_text_color, strip_external_chart_scripts,
 };
 
 const WIDGET_MAX_BYTES: usize = goat2_contracts::limits::WIDGET_STREAM_MAX_BYTES;
@@ -375,4 +375,66 @@ fn offline_chart_runtime_respects_size_ratchet_and_security_invariants() {
         !CHART_RUNTIME_JS.to_ascii_lowercase().contains("</script"),
         "goat_viz_chart_runtime.min.js must not contain literal </script tag breakout"
     );
+}
+
+#[test]
+fn html_render_bootstrap_has_full_goat_kit_css_and_wcag_muted_contrast_guards() {
+    for required in [
+        "@layer goat-host,goat-reset,goat-kit;",
+        "@layer goat-kit{",
+        "container-type:inline-size",
+        ".stat-grid",
+        ".stat-card",
+        ".stat-delta",
+        ".bar-list",
+        ".bar-row",
+        ".bar-track",
+        ".bar-fill",
+        ".split-2",
+        ".split-3",
+        ".diff-grid",
+        ".stepper",
+        ".step-dot",
+        ".callout",
+        ".badge,.pill",
+        "details.accordion",
+        ".segmented",
+        r#"[role="tablist"]"#,
+        ".density-compact",
+        ".viz-editorial",
+        ".viz-console",
+        "word-break:keep-all",
+        "fixMutedTextCss",
+        "sanitizeMutedColorsInScope",
+        "contrastRatio",
+    ] {
+        assert!(
+            BOOTSTRAP.contains(required),
+            "html_bootstrap.html missing goat-kit / contrast guard token `{required}`"
+        );
+    }
+
+    // Static rewrite fixes mistaken foreground `color: var(--muted)` while preserving surfaces
+    let input = concat!(
+        r#"<style>.sub{color:var(--muted);background-color:var(--muted);border-color:var(--muted)}.ok{color:var(--muted-foreground)}.nested{color:var(--muted, rgb(120, 120, 120))}</style>"#,
+        r#"<p style="color: var(--muted); background: var(--muted)">Label</p>"#,
+    );
+    let rewritten = rewrite_muted_text_color(input);
+    assert!(rewritten.contains(
+        ".sub{color:var(--muted-foreground);background-color:var(--muted);border-color:var(--muted)}"
+    ));
+    assert!(rewritten.contains(".ok{color:var(--muted-foreground)}"));
+    assert!(rewritten.contains(".nested{color:var(--muted-foreground)}"));
+    assert!(
+        rewritten.contains(r#"style="color:var(--muted-foreground); background: var(--muted)""#)
+    );
+
+    let prepared = prepare(input, None).expect("prepare should succeed");
+    assert!(prepared.contains("color:var(--muted-foreground);background-color:var(--muted)"));
+    assert!(
+        prepared.contains(r#"style="color:var(--muted-foreground); background: var(--muted)""#)
+    );
+
+    let unclosed = format!("color: var(--muted, {}!", "a".repeat(200));
+    assert_eq!(rewrite_muted_text_color(&unclosed), unclosed);
 }

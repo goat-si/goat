@@ -53,6 +53,8 @@ export type AgentSurfaceMeta = typeof AgentSurfaceMeta.Type;
 /** The wire form of HandoffSummary; human instructions never reach the agent. */
 export const AgentSurfaceHandoff = Schema.Struct({
   handoffId: Schema.String,
+  requestId: Schema.optionalKey(Schema.String),
+  approvalDigest: Schema.optionalKey(Schema.String),
   kind: Schema.String,
   title: Schema.String,
   state: Schema.String,

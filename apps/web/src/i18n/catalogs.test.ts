@@ -19,6 +19,7 @@ import { SettingsNav } from "../settings/SettingsNav.tsx";
 import { PlannedSettingsPage } from "../settings/PlannedSettingsPage.tsx";
 import { deriveStatusBanners, StatusBanners } from "../threads/StatusBanners.tsx";
 import { SharedTitlebarControls } from "../shell/TopBar.tsx";
+import { MACHINE_FORMS } from "./machine.ts";
 
 const SRC_ROOT = path.resolve(__dirname, "..");
 
@@ -31,9 +32,12 @@ const FORBIDDEN_KO_TRANSLATIONESE = [
   "진행하시겠습니까",
 ];
 
+// A language's grammatical form of the machine word ({machineObj}, {thisMachine}, ...) stands for English's {machineNoun}.
 function extractPlaceholders(value: string): string[] {
-  const matches = [...value.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1] ?? "");
-  return matches.sort();
+  const names = [...value.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1] ?? "");
+  const others = names.filter((name) => !(MACHINE_FORMS as readonly string[]).includes(name));
+  if (others.length < names.length) others.push("machineNoun");
+  return others.sort();
 }
 
 function walkSourceFiles(dir: string): string[] {

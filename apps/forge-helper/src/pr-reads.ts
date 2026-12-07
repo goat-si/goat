@@ -25,16 +25,19 @@ export const isTimeline = (v: unknown): v is PullRequestActivity => object(v, ["
 const revision = (v: unknown): boolean => object(v, ["baseSha", "headSha"]) && id(v.baseSha) && id(v.headSha);
 export const isDiff = (v: unknown): v is PullRequestDiffResult => object(v, ["patch", "truncated", "nextCursor", "omittedFileStats", "revision", "withheldFilesReadable"]) && str(v.patch) && bool(v.truncated) && nullable(v.nextCursor, id) && optional(v, "revision", revision) && optional(v, "withheldFilesReadable", bool) && optional(v, "omittedFileStats", (x) => array(x, (y) => object(y, ["path", "additions", "deletions"]) && id(y.path) && typeof y.additions === "number" && Number.isFinite(y.additions) && typeof y.deletions === "number" && Number.isFinite(y.deletions)));
 export const isContents = (v: unknown): v is PullRequestDiffFileContentsResult => object(v, ["oldContents", "newContents"]) && str(v.oldContents) && str(v.newContents);
+export interface CheckLogKey extends PullRequestKey { checkUrl: string }
+export const isCheckLog = (v: unknown): v is { log: string | null; detail: string | null } => object(v, ["log", "detail"]) && nullable(v.log, str) && nullable(v.detail, str);
 export interface DiffKey extends PullRequestKey { cursor?: string; commit?: string; path?: string; revision?: { baseSha: string; headSha: string } }
 export interface ContentsKey extends PullRequestKey { commit?: string; changeType: "change" | "rename-pure" | "rename-changed" | "new" | "deleted"; oldPath: string; newPath: string }
-export function parseRead(value: unknown, method: "pr.timeline" | "pr.diff" | "pr.diff_file_contents") {
-  const extra = method === "pr.diff" ? ["cursor", "commit", "path", "revision"] : method === "pr.diff_file_contents" ? ["commit", "changeType", "oldPath", "newPath"] : [];
+export function parseRead(value: unknown, method: "pr.timeline" | "pr.diff" | "pr.diff_file_contents" | "pr.check_log") {
+  const extra = method === "pr.check_log" ? ["checkUrl"] : method === "pr.diff" ? ["cursor", "commit", "path", "revision"] : method === "pr.diff_file_contents" ? ["commit", "changeType", "oldPath", "newPath"] : [];
   if (!object(value, ["cwd", "host", "repository", "number", "credential", "pauses", ...extra])) throw new ForgeError("bad_request");
   const base: RecordValue = {};
   for (const k of ["cwd", "host", "repository", "number", "credential", "pauses"]) if (Object.hasOwn(value, k)) base[k] = value[k];
   const parsed = parsePullRequestRequest(base);
   if (!optional(value, "cursor", id) || !optional(value, "commit", id) || !optional(value, "path", (x) => str(x) && x.length >= 1 && x.length <= 4096) || !optional(value, "revision", revision)) throw new ForgeError("bad_request");
   if (method === "pr.diff_file_contents" && (!["change", "rename-pure", "rename-changed", "new", "deleted"].includes(value.changeType as string) || !id(value.oldPath) || !id(value.newPath))) throw new ForgeError("bad_request");
+  if (method === "pr.check_log" && (!str(value.checkUrl) || value.checkUrl.length > 4096)) throw new ForgeError("bad_request");
   const options: RecordValue = {};
   for (const k of extra) if (Object.hasOwn(value, k)) options[k] = value[k];
   if (method === "pr.diff") {

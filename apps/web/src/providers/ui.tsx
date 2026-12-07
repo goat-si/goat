@@ -175,10 +175,10 @@ export function Section({ title, children, last, label }: { title: string; child
 
 export function Row({ label, children, actions }: { label: string; children: ReactNode; actions?: ReactNode }) {
   return (
-    <div style={{ alignItems: "center", display: "flex", gap: 12 }}>
-      <div style={{ ...text(13, MUTED), flexShrink: 0, width: 120 }}>{label}</div>
-      <div style={{ flex: "1 1 0%", minWidth: 0, ...text(13) }}>{children}</div>
-      {actions ? <div style={{ display: "flex", gap: 8 }}>{actions}</div> : null}
+    <div data-settings-field="" style={{ alignItems: "center", display: "flex", gap: 12 }}>
+      <div data-settings-field-label="" style={{ ...text(13, MUTED), flexShrink: 0, width: 120 }}>{label}</div>
+      <div data-settings-field-value="" style={{ flex: "1 1 0%", minWidth: 0, overflowWrap: "anywhere", ...text(13) }}>{children}</div>
+      {actions ? <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>{actions}</div> : null}
     </div>
   );
 }

@@ -12,6 +12,7 @@ import {
   LIVE_VISUAL_READY_MIN_HEIGHT_PX,
   WIDGET_STREAM_MAX_BYTES,
   htmlRenderTheme,
+  htmlRenderThemeFragment,
   type HtmlRenderTheme,
   type WidgetDisplayMode,
 } from "@goat/shared/htmlRender";
@@ -27,6 +28,8 @@ const GOAT_OPEN_IMAGE_METHOD = "goat/notifications/open-image";
 const THEME_FRAGMENT_KEY = "goat-theme";
 
 export const GOAT_VIZ_VISIBILITY_TYPE = "goat/visibility";
+export const LIVE_VISUAL_SHELL_PATH = "/live-visual-shell.html";
+export const LIVE_VISUAL_SHELL_CSP = `${GOAT_VIZ_CSP}; frame-ancestors 'self'; sandbox allow-scripts allow-forms`;
 
 export interface GoatVizVisibilityMessage {
   readonly type: typeof GOAT_VIZ_VISIBILITY_TYPE;
@@ -135,17 +138,32 @@ export function extractCompleteCssPrefix(cssText: string): string {
 }
 
 /**
+ * Rewrites mistaken text foreground `color: var(--muted)` declarations (which paint background surface
+ * color onto text, making secondary text invisible in both light & dark themes) to `var(--muted-foreground)`
+ * while preserving legitimate surface properties (`background`, `background-color`, `border-color`).
+ */
+export function rewriteMutedTextColorCss(cssText: string): string {
+  if (!cssText) return "";
+  return cssText.replace(
+    /(^|[{;\s])color\s*:\s*var\(\s*--muted\s*(?:,[^()]*(?:\([^()]*\)[^()]*)*)?\)/gi,
+    "$1color:var(--muted-foreground)",
+  );
+}
+
+/**
  * Strips `@charset`, `@import`, and remote/script `url(...)` references from author `<style>` text
- * (preserving local `#id` SVG fragment refs and `data:image/*`), and wraps in `@layer goat-user { ... }`
- * so author styles override `@layer goat-reset`/`@layer goat-kit` while `@layer goat-host !important` always wins.
+ * (preserving local `#id` SVG fragment refs and `data:image/*`), rewrites mistaken `color: var(--muted)`
+ * foregrounds to `var(--muted-foreground)`, and wraps in `@layer goat-user { ... }` so author styles
+ * override `@layer goat-reset`/`@layer goat-kit` while `@layer goat-host !important` always wins.
  */
 export function sanitizeInlineStyleText(cssText: string): string {
   if (!cssText) return "";
-  const out = cssText
-    .replace(/@charset\b[^;]*(?:;|$)/gi, "")
-    .replace(/@import\b[^;]*(?:;|$)/gi, "")
-    .replace(/url\s*\(\s*(['"]?)\s*(?:(?:https?:)?\/\/|javascript:|vbscript:)[^)]*\1\s*\)/gi, "none")
-    .trim();
+  const out = rewriteMutedTextColorCss(
+    cssText
+      .replace(/@charset\b[^;]*(?:;|$)/gi, "")
+      .replace(/@import\b[^;]*(?:;|$)/gi, "")
+      .replace(/url\s*\(\s*(['"]?)\s*(?:(?:https?:)?\/\/|javascript:|vbscript:)[^)]*\1\s*\)/gi, "none"),
+  ).trim();
   return out ? `@layer goat-user{${out}}` : "";
 }
 
@@ -358,8 +376,8 @@ const GOAT_LIVE_VISUAL_BOOTSTRAP_SCRIPT = [
   'function aGetNS(el,ns,l){return mGetAttrNS?RApply(mGetAttrNS,el,[ns,l]):el.getAttributeNS(ns,l);}function aSetNS(el,ns,n,v){return mSetAttrNS?RApply(mSetAttrNS,el,[ns,n,v]):el.setAttributeNS(ns,n,v);}function aHasNS(el,ns,l){return mHasAttrNS?RApply(mHasAttrNS,el,[ns,l]):el.hasAttributeNS(ns,l);}function aRemNS(el,ns,l){return mRemAttrNS?RApply(mRemAttrNS,el,[ns,l]):el.removeAttributeNS(ns,l);}',
   'function nAppend(p,c){return mAppend?RApply(mAppend,p,[c]):p.appendChild(c);}function nReplace(p,n,o){return mReplace?RApply(mReplace,p,[n,o]):p.replaceChild(n,o);}function nRemove(p,c){return mRemove?RApply(mRemove,p,[c]):p.removeChild(c);}',
   'function nullObj(src){var out=ObjCreate(null);for(var k in src){if(RApply(HasOwn,src,[k])&&src[k]!==undefined)out[k]=src[k];}return out;}',
-  `var styleEl=document.getElementById("goat-theme"),vizRoot=document.getElementById("goat-viz-root"),codeMap=${JSON.stringify(EVENT_CODE_SHORTCUT_KEYS)};`,
-  "function getVizRoot(){if(!vizRoot)vizRoot=document.getElementById('goat-viz-root');return vizRoot||document.body;}",
+  `var styleEl=document.getElementById("goat-theme"),vizRoot=document.getElementById("goat-viz-root"),isCompactSearch=/[?&]compact=1(?:&|$)/.test(location.search||""),codeMap=${JSON.stringify(EVENT_CODE_SHORTCUT_KEYS)};`,
+  "function getVizRoot(){if(!vizRoot)vizRoot=document.getElementById('goat-viz-root');if(vizRoot&&isCompactSearch&&!aHas(vizRoot,'data-density'))aSet(vizRoot,'data-density','compact');return vizRoot||document.body;}",
   "var hostPort=null,readySent=false,lastSeq=-1,finalReported=false,lastReportedH=0,reportTimes=[],uniqueHeights=new Set(),frozenUntil=0,lastVpH=window.innerHeight||0,vhLoopCount=0,measureRaf=0,shortcuts=[],blockedShortcuts=[],linkSeq=0,userPinnedTabs=ObjCreate(null),defaultTabs=ObjCreate(null);",
   'var nativeRaf=typeof window.requestAnimationFrame==="function"?window.requestAnimationFrame.bind(window):null,nativeCaf=typeof window.cancelAnimationFrame==="function"?window.cancelAnimationFrame.bind(window):null,nativeSetInterval=typeof window.setInterval==="function"?window.setInterval.bind(window):null;',
   'var hostVis=true,docVis=document.visibilityState!=="hidden",vizPaused=false,rafSeq=1,pausedRafs=[],liveRafs=ObjCreate(null);',
@@ -370,14 +388,18 @@ const GOAT_LIVE_VISUAL_BOOTSTRAP_SCRIPT = [
   'if(nativeSetInterval){window.setInterval=function(fn,ms){if(typeof fn!=="function"){return RApply(nativeSetInterval,window,arguments);}var args=Array.prototype.slice.call(arguments,2);return nativeSetInterval(function(){if(vizPaused)return;fn.apply(window,args);},ms);};}',
   'if(document.addEventListener){document.addEventListener("visibilitychange",function(){docVis=document.visibilityState!=="hidden";syncVizPause();});}',
   'function sendHost(raw){var m=nullObj(raw);if(hostPort&&mpPost){try{RApply(mpPost,hostPort,[m]);return;}catch(_e){}}if(rnBridge&&rnPost){try{RApply(rnPost,rnBridge,[RApply(JsonStr,null,[m])]);return;}catch(_e){}}if(window.parent&&window.parent!==window){try{window.parent.postMessage(m,"*");}catch(_e){}}}',
-  'function applyTheme(t){if(!t||typeof t!=="object")return;var mode=t.mode==="light"||t.appearance==="light"?"light":"dark",vars=t.tokens||t.variables||(t.styles&&t.styles.variables),hc=t.highContrast===true,rm=t.reducedMotion===true,fs=typeof t.fontScale==="number"&&isFinite(t.fontScale)?Math.min(1.35,Math.max(0.85,t.fontScale)):1,docEl=document.documentElement;if(docEl){docEl.classList.toggle("dark",mode==="dark");docEl.classList.toggle("light",mode==="light");aSet(docEl,"data-theme",mode);if(hc)aSet(docEl,"data-high-contrast","true");else aRem(docEl,"data-high-contrast");if(rm)aSet(docEl,"data-reduced-motion","true");else aRem(docEl,"data-reduced-motion");}if(styleEl&&vars&&typeof vars==="object"){var css=":root{color-scheme:"+mode+";--goat-font-scale:"+fs+";";for(var k in vars){if(RApply(HasOwn,vars,[k])&&/^--[a-z0-9-]+$/.test(k))css+=k+":"+String(vars[k]).replace(/[;{}<>]/g,"")+";";}styleEl.textContent=css+"}";}try{window.dispatchEvent(new CustomEvent("themechange",{detail:{mode:mode,highContrast:hc,reducedMotion:rm,fontScale:fs,tokens:vars||{}}}));}catch(_e){}}',
+  'function parseCssRgb(c){if(typeof c!=="string")return null;var s=c.trim();if(s.charAt(0)==="#"){var h=s.slice(1);if(h.length===3)h=h[0]+h[0]+h[1]+h[1]+h[2]+h[2];if(/^[0-9a-f]{6}$/i.test(h))return [parseInt(h.slice(0,2),16),parseInt(h.slice(2,4),16),parseInt(h.slice(4,6),16)];return null;}var m=/^rgba?\\(\\s*([0-9.]+)\\s*[,\\s]\\s*([0-9.]+)\\s*[,\\s]\\s*([0-9.]+)/i.exec(s);return m?[Number(m[1]),Number(m[2]),Number(m[3])]:null;}',
+  'function relLum(rgb){var out=0,w=[0.2126,0.7152,0.0722];for(var i=0;i<3;i++){var n=Math.max(0,Math.min(255,rgb[i]))/255;out+=w[i]*(n<=0.03928?n/12.92:Math.pow((n+0.055)/1.055,2.4));}return out;}',
+  'function contrastRatio(a,b){var la=relLum(a),lb=relLum(b);return (Math.max(la,lb)+0.05)/(Math.min(la,lb)+0.05);}',
+  'function applyTheme(t){if(!t||typeof t!=="object")return;var mode=t.mode==="light"||t.appearance==="light"?"light":"dark",rawVars=t.tokens||t.variables||(t.styles&&t.styles.variables),hc=t.highContrast===true,rm=t.reducedMotion===true,fs=typeof t.fontScale==="number"&&isFinite(t.fontScale)?Math.min(1.35,Math.max(0.85,t.fontScale)):1,docEl=document.documentElement;if(docEl){docEl.classList.toggle("dark",mode==="dark");docEl.classList.toggle("light",mode==="light");aSet(docEl,"data-theme",mode);if(hc)aSet(docEl,"data-high-contrast","true");else aRem(docEl,"data-high-contrast");if(rm)aSet(docEl,"data-reduced-motion","true");else aRem(docEl,"data-reduced-motion");}if(typeof t.fullscreen==="boolean"&&document.body){document.body.classList.toggle("goat-fullscreen",t.fullscreen);}var vars=rawVars&&typeof rawVars==="object"?nullObj(rawVars):null;if(vars){var bgRgb=parseCssRgb(vars["--card"])||parseCssRgb(vars["--background"])||(mode==="light"?[255,255,255]:[24,24,24]);var mfRgb=parseCssRgb(vars["--muted-foreground"]);if(!vars["--muted-foreground"]||(mfRgb&&contrastRatio(mfRgb,bgRgb)<4.5)){vars["--muted-foreground"]=mode==="light"?"#525258":"#b4b4bc";}if(!vars["--card-foreground"]){vars["--card-foreground"]=vars["--foreground"]||(mode==="light"?"#0d0d0d":"#ececec");}}if(styleEl&&vars){var css=":root{color-scheme:"+mode+";--goat-font-scale:"+fs+";";for(var k in vars){if(RApply(HasOwn,vars,[k])&&/^--[a-z0-9-]+$/.test(k))css+=k+":"+String(vars[k]).replace(/[;{}<>]/g,"")+";";}styleEl.textContent=css+"}";}try{window.dispatchEvent(new CustomEvent("themechange",{detail:{mode:mode,highContrast:hc,reducedMotion:rm,fontScale:fs,tokens:vars||{}}}));}catch(_e){}}',
   `try{var hm=/[#&]${THEME_FRAGMENT_KEY}=([^&]*)/.exec(location.hash||"");if(hm){applyTheme(JSON.parse(decodeURIComponent(hm[1])));if(history&&history.replaceState)history.replaceState(history.state,"",location.pathname+location.search);}}catch(_e){}`,
   'function extractCompleteCssPrefix(css){if(typeof css!=="string"||!css)return "";var d=0,q="",c=false,end=0;for(var i=0;i<css.length;i++){var ch=css.charAt(i);if(c){if(ch==="*"&&css.charAt(i+1)==="/"){c=false;i++;}continue;}if(q){if(ch==="\\\\"){i++;continue;}if(ch===q)q="";continue;}if(ch==="/"&&css.charAt(i+1)==="*"){c=true;i++;continue;}if(ch==="\'"||ch==="\\""){q=ch;continue;}if(ch==="{"){d++;}else if(ch==="}"){if(d>0){d--;if(d===0)end=i+1;}}else if(ch===";"&&d===0){end=i+1;}}return end>0?css.slice(0,end):"";}',
   'function trimUnclosed(html,fin){if(fin||!html)return html||"";var out=html,low=out.toLowerCase();var scIdx=low.lastIndexOf("<script");if(scIdx!==-1&&low.indexOf("</script",scIdx)===-1){out=out.slice(0,scIdx);low=out.toLowerCase();}var stIdx=low.lastIndexOf("<style");if(stIdx!==-1&&low.indexOf("</style",stIdx)===-1){var gtSt=out.indexOf(">",stIdx);if(gtSt===-1){out=out.slice(0,stIdx);}else{var okCss=extractCompleteCssPrefix(out.slice(gtSt+1));out=okCss?out.slice(0,stIdx)+"<style>"+okCss+"</style>":out.slice(0,stIdx);}low=out.toLowerCase();}var cmIdx=out.lastIndexOf("<!--");if(cmIdx!==-1&&out.indexOf("-->",cmIdx+4)===-1)out=out.slice(0,cmIdx);var lt=out.lastIndexOf("<"),gt=out.lastIndexOf(">");if(lt>gt)out=out.slice(0,lt);return out;}',
   'function isUnsafeUrl(name,val){var clean=val.replace(/[\\u0000-\\u0020]+/g,"").toLowerCase();if(!/^(?:javascript|vbscript|data):/i.test(clean))return false;if((name==="src"||name==="xlink:href")&&/^data:image\\/(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon);/i.test(clean))return false;return true;}',
   'function isDeclarativeTab(el){return Boolean(el&&(aHas(el,"data-tab-target")||(aGet(el,"role")==="tab"&&aHas(el,"aria-controls"))));}',
-  'function sanitizeStyleText(css){if(typeof css!=="string"||!css)return "";var out=css.replace(/@charset\\b[^;]*(?:;|$)/gi,"").replace(/@import\\b[^;]*(?:;|$)/gi,"").replace(/url\\s*\\(\\s*([\'"]?)\\s*(?:(?:https?:)?\\/\\/|javascript:|vbscript:)[^)]*\\1\\s*\\)/gi,"none").trim();return out?"@layer goat-user{"+out+"}":"";}',
-  'function stripPartialAttrs(el,fin){if(!el||gNodeType(el)!==1)return;var attrs=gAttrs(el);if(attrs){for(var i=attrs.length-1;i>=0;i--){var a=attrs[i],n=gAttrName(a).toLowerCase(),ns=gAttrNs(a),loc=gAttrLocal(a),v=gAttrVal(a)||"";var stripEvent=!fin&&n.indexOf("on")===0;if(stripEvent||n==="srcdoc"||((n==="href"||n==="src"||n==="action"||n==="formaction"||n==="xlink:href")&&isUnsafeUrl(n,v))){if(ns)aRemNS(el,ns,loc);else aRem(el,gAttrName(a));}}}if(!fin){var tag=String(gTagName(el)||"").toUpperCase();if(tag==="BUTTON"||tag==="INPUT"||tag==="SELECT"||tag==="TEXTAREA"){if(!isDeclarativeTab(el)&&!aHas(el,"disabled")){aSet(el,"disabled","");aSet(el,"data-goat-stream-disabled","1");}}else if(tag==="A"){aSet(el,"aria-disabled","true");aSet(el,"data-goat-stream-disabled","1");}if(aHas(el,"contenteditable")){aSet(el,"data-goat-stream-ce",aGet(el,"contenteditable")||"");aSet(el,"contenteditable","false");}}var kids=gChildNodes(el);for(var j=0;j<kids.length;j++){if(gNodeType(kids[j])===1)stripPartialAttrs(kids[j],fin);}}',
+  'function fixMutedTextCss(css){return css.replace(/(^|[{;\\s])color\\s*:\\s*var\\(\\s*--muted\\s*(?:,[^()]*(?:\\([^()]*\\)[^()]*)*)?\\)/gi,"$1color:var(--muted-foreground)");}',
+  'function sanitizeStyleText(css){if(typeof css!=="string"||!css)return "";var out=fixMutedTextCss(css.replace(/@charset\\b[^;]*(?:;|$)/gi,"").replace(/@import\\b[^;]*(?:;|$)/gi,"").replace(/url\\s*\\(\\s*([\'"]?)\\s*(?:(?:https?:)?\\/\\/|javascript:|vbscript:)[^)]*\\1\\s*\\)/gi,"none")).trim();return out?"@layer goat-user{"+out+"}":"";}',
+  'function stripPartialAttrs(el,fin){if(!el||gNodeType(el)!==1)return;var tagUp=String(gTagName(el)||"").toUpperCase();var attrs=gAttrs(el);if(attrs){for(var i=attrs.length-1;i>=0;i--){var a=attrs[i],n=gAttrName(a).toLowerCase(),ns=gAttrNs(a),loc=gAttrLocal(a),v=gAttrVal(a)||"";var stripEvent=!fin&&n.indexOf("on")===0;if(stripEvent||n==="srcdoc"||((n==="href"||n==="src"||n==="action"||n==="formaction"||n==="xlink:href")&&isUnsafeUrl(n,v))){if(ns)aRemNS(el,ns,loc);else aRem(el,gAttrName(a));}else if(n==="style"&&/var\\(\\s*--muted\\b/i.test(v)){var fixedStyle=fixMutedTextCss(v);if(fixedStyle!==v)aSet(el,gAttrName(a),fixedStyle);}else if(n==="fill"&&(tagUp==="TEXT"||tagUp==="TSPAN")&&/^\\s*var\\(\\s*--muted\\s*(?:,[^)]*)?\\)\\s*$/i.test(v)){aSet(el,gAttrName(a),"var(--muted-foreground)");}}}if(!fin){var tag=tagUp;if(tag==="BUTTON"||tag==="INPUT"||tag==="SELECT"||tag==="TEXTAREA"){if(!isDeclarativeTab(el)&&!aHas(el,"disabled")){aSet(el,"disabled","");aSet(el,"data-goat-stream-disabled","1");}}else if(tag==="A"){aSet(el,"aria-disabled","true");aSet(el,"data-goat-stream-disabled","1");}if(aHas(el,"contenteditable")){aSet(el,"data-goat-stream-ce",aGet(el,"contenteditable")||"");aSet(el,"contenteditable","false");}}var kids=gChildNodes(el);for(var j=0;j<kids.length;j++){if(gNodeType(kids[j])===1)stripPartialAttrs(kids[j],fin);}}',
   'function unlockControls(root){if(!root||!root.querySelectorAll)return;var dis=root.querySelectorAll("[data-goat-stream-disabled]");for(var i=0;i<dis.length;i++){var n=dis[i];aRem(n,"data-goat-stream-disabled");if(String(gTagName(n)||"").toUpperCase()==="A")aRem(n,"aria-disabled");else aRem(n,"disabled");}var ces=root.querySelectorAll("[data-goat-stream-ce]");for(var k=0;k<ces.length;k++){var c=ces[k],o=aGet(c,"data-goat-stream-ce");aRem(c,"data-goat-stream-ce");if(o!==null)aSet(c,"contenteditable",o);}}',
   'function syncNode(cur,next,fin){var nt=gNodeType(cur);if(nt!==gNodeType(next))return false;if(nt===3||nt===8){var nv=gNodeVal(next);if(gNodeVal(cur)!==nv)cur.nodeValue=nv;return true;}if(nt!==1||gTagName(cur)!==gTagName(next)||gNsUri(cur)!==gNsUri(next))return false;var cAttrs=gAttrs(cur),nAttrs=gAttrs(next);for(var i=cAttrs.length-1;i>=0;i--){var ca=cAttrs[i],cn=gAttrName(ca),cns=gAttrNs(ca),cloc=gAttrLocal(ca);if(cn==="data-goat-stream-enter")continue;if(cns?!aHasNS(next,cns,cloc):!aHas(next,cn)){if(cns)aRemNS(cur,cns,cloc);else aRem(cur,cn);}}for(var j=0;j<nAttrs.length;j++){var na=nAttrs[j],nn=gAttrName(na),nns=gAttrNs(na),nloc=gAttrLocal(na),nval=gAttrVal(na);if(nns){if(aGetNS(cur,nns,nloc)!==nval)aSetNS(cur,nns,nn,nval);}else{if(aGet(cur,nn)!==nval)aSet(cur,nn,nval);}}syncChildren(cur,next,fin);return true;}',
   'function syncChildren(target,source,fin){var src=Array.prototype.slice.call(gChildNodes(source)),tKids=gChildNodes(target);for(var i=0;i<src.length;i++){var next=src[i],cur=tKids[i];if(!cur){if(!fin&&gNodeType(next)===1&&aGet(document.documentElement,"data-reduced-motion")!=="true"){var nt=String(gTagName(next)||"").toUpperCase();if(nt!=="STYLE"&&nt!=="SCRIPT"&&nt!=="TEMPLATE"){aSet(next,"data-goat-stream-enter","1");next.addEventListener("animationend",function(){aRem(this,"data-goat-stream-enter");},{once:true});}}nAppend(target,next);}else if(!syncNode(cur,next,fin)){nReplace(target,next,cur);}}if(fin){while(gChildNodes(target).length>src.length)nRemove(target,gLastChild(target));}}',
@@ -414,6 +436,30 @@ export const GOAT_LIVE_VISUAL_BOOTSTRAP_HTML = `<style id="goat-theme">${DEFAULT
 
 export interface LiveVisualShellOptions {
   readonly compact?: boolean | undefined;
+}
+
+/**
+ * True when the current document origin can serve `/live-visual-shell.html` over a dedicated
+ * HTTP/custom-scheme route so the sandboxed iframe gets its own CSP (never inheriting parent
+ * `script-src 'self'` which blocks inline scripts inside `about:srcdoc` in Chromium/Electron).
+ */
+export function canLoadLiveVisualShellRoute(): boolean {
+  if (typeof window === "undefined") return false;
+  const protocol = window.location?.protocol ?? "";
+  return protocol !== "" && protocol !== "about:" && protocol !== "file:" && protocol !== "data:";
+}
+
+/**
+ * Builds the 1-time URL for the static live visual shell (`/live-visual-shell.html`) carrying
+ * initial theme tokens in the URL fragment (`#goat-theme=...`) to avoid light/dark flash.
+ */
+export function buildLiveVisualShellUrl(
+  initialTheme?: HtmlRenderTheme,
+  options?: LiveVisualShellOptions,
+): string {
+  const query = options?.compact === true ? "?compact=1" : "";
+  const hash = initialTheme ? htmlRenderThemeFragment(initialTheme) : "";
+  return `${LIVE_VISUAL_SHELL_PATH}${query}${hash}`;
 }
 
 /**

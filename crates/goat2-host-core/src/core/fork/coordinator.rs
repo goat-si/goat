@@ -66,15 +66,26 @@ async fn repair_parent(
     Ok(())
 }
 
-pub(crate) async fn fork_thread(
-    host: &Host,
-    request_id: String,
-    source_id: ThreadId,
-    parent: Option<ThreadId>,
-    run_id: Option<RunId>,
-    title: Option<String>,
-    worktree: Option<ForkWorktreeOptions>,
-) -> Result<ThreadId, Refused> {
+pub(crate) struct ForkRequest {
+    pub request_id: String,
+    pub source_id: ThreadId,
+    pub parent: Option<ThreadId>,
+    pub run_id: Option<RunId>,
+    pub title: Option<String>,
+    pub worktree: Option<ForkWorktreeOptions>,
+    pub requested: Option<goat2_contracts::bot::BotSessionCapabilities>,
+}
+
+pub(crate) async fn fork_thread(host: &Host, request: ForkRequest) -> Result<ThreadId, Refused> {
+    let ForkRequest {
+        request_id,
+        source_id,
+        parent,
+        run_id,
+        title,
+        worktree,
+        requested,
+    } = request;
     let target_id = ThreadId::new(format!("thr_fork_{}", &hash(request_id.as_bytes())[..24]));
     let mut arguments = serde_json::json!({
         "domain": "fork_thread",
@@ -85,6 +96,9 @@ pub(crate) async fn fork_thread(
     });
     if let Some(parent) = &parent {
         arguments["parent"] = serde_json::json!(parent);
+    }
+    if let Some(requested) = requested {
+        arguments["capabilities"] = serde_json::json!(requested);
     }
     // The initial key-store open may block. Windows and other hosts without durable private
     // storage refuse the command; a memory-only digest cannot reconcile after restart.
@@ -418,7 +432,19 @@ pub(crate) async fn fork_thread(
     } else {
         card.workspace.clone()
     };
+    let capability_fence = host.inner.memory.send_fence_read().await;
+    let mut capability_ceiling =
+        crate::bot::capabilities::effective_thread_capabilities(host, &card.id);
+    if let Some((parent, _, _)) = &child {
+        capability_ceiling = capability_ceiling.intersect(
+            crate::bot::capabilities::effective_thread_capabilities(host, &parent.thread_id),
+        );
+    }
+    if let Some(requested) = requested {
+        capability_ceiling = capability_ceiling.intersect(requested);
+    }
     let thread_created = ThreadCreated {
+        capability_ceiling: Some(capability_ceiling),
         kind: if child.is_some() {
             ThreadKind::Worker
         } else {
@@ -474,6 +500,7 @@ pub(crate) async fn fork_thread(
         };
         command_error(reason, format!("cannot create fork: {err}"))
     })?;
+    drop(capability_fence);
     if let Some(strategy) = fork_workspace {
         let launch = crate::worktree::wiring::load_launch(&host.inner.opts.data_dir, &target_id)
             .map_err(|e| {

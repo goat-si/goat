@@ -15,7 +15,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use goat2_contracts::{MAX_TAILNET_PEERS, TailnetPeer, TailnetPeerList, TailscaleState};
+use goat2_contracts::{MAX_TAILNET_PEERS, TailnetOs, TailnetPeer, TailnetPeerList, TailscaleState};
 use goat2_fleet::naming::{TailnetDevice, TailscaleRead};
 use goat2_mesh::pen::PenChannel;
 use serde_json::{Value, json};
@@ -164,6 +164,15 @@ pub async fn list(
         .unwrap_or_default();
     let port = direct_port(goat2_host_peer::pen::pen_node(data_dir).channel);
     let found = candidates(&read.peers, &members);
+    // Each address's operating system, so code join can tell a computer that may answer once its person opens Add a
+    // machine from a Windows one that never takes a code join (docs/design/pen-lan-off.md rule 4).
+    let os_of = |ip: &IpAddr| {
+        read.peers
+            .iter()
+            .find(|d| d.ips.contains(ip))
+            .filter(|d| !d.os.is_empty())
+            .map(|d| TailnetOs::from_tailscale(&d.os))
+    };
     let answers = futures_util::future::join_all(
         found
             .iter()
@@ -174,6 +183,7 @@ pub async fn list(
         .into_iter()
         .zip(answers)
         .map(|((name, ip), goat)| TailnetPeer {
+            os: os_of(&ip),
             name,
             address: ip.to_string(),
             goat,

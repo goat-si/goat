@@ -44,7 +44,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { applyServerSettingsPatch } from "@goat/shared/serverSettings";
 import { officialAcpRegistryIconUrlForAgentId } from "@goat/contracts";
 
-import { cleanupReadyAtom, cleanupReportAtom, currentCleanupPort, writeStorageCleanupSettings } from "../goat2/worktreeCleanup";
+import { cleanupConfirmingAtom, cleanupReadyAtom, cleanupReportAtom, respondToCleanupPreview, writeStorageCleanupSettings } from "../goat2/worktreeCleanup";
 import { currentWorkspaceRestorePort, restoreWorkspace, workspaceStatusAtom } from "../goat2/workspaceRestore";
 import type { ThreadWorkspaceRestoreInput, ThreadWorkspaceRestoreResult, ThreadWorkspaceStatusInput } from "@goat/contracts";
 import type { AtomCommand, AtomCommandResult, EnvironmentAtomCommand } from "@goat/client-runtime/state/runtime";
@@ -539,7 +539,7 @@ const respondCleanup: EnvironmentAtomCommand<Target<{ previewId: string; respons
   run: async (_registry, { environmentId, input }) => {
     try {
       if (environmentId !== GOAT2_ENVIRONMENT_ID) throw new Error("Unknown environment " + environmentId);
-      await currentCleanupPort().respond(input);
+      await respondToCleanupPreview(input);
       return AsyncResult.success(null);
     } catch (error) {
       return AsyncResult.failure(Cause.fail(error instanceof Error ? error : new Error(String(error))));
@@ -567,6 +567,8 @@ export const serverEnvironment = {
   },
   storageCleanupReport: (_target: Target<object>) => cleanupReportAtom,
   respondWorktreeCleanupPreview: respondCleanup,
+  /** GOAT 2: true while this preview's "Clean up now" runs (the host answers when the run is done). */
+  worktreeCleanupConfirming: (target: Target<{ previewId: string }>) => cleanupConfirmingAtom(target.input.previewId),
   targetedHandoff: (_read: unknown) => NO_TARGETED_HANDOFF,
   answerDecision: answerDecisionCommand,
   consumeResetCredit: consumeResetCreditCommand,

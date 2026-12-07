@@ -86,7 +86,7 @@ pub fn runs_as_node(
         Some(in_child_dir(path))
     } else {
         effective("PATH").and_then(|dirs| {
-            std::env::split_paths(&dirs)
+            crate::path_env::split_paths(&dirs)
                 .map(|dir| in_child_dir(&dir))
                 .flat_map(|dir| {
                     let plain = dir.join(path);

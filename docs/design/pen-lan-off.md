@@ -1,8 +1,8 @@
 # Pen LAN connections off by default (plan)
 
-Status: plan, revised after terra plan reviews r1 and r2 (lane R, branch `goat2_pen_lan_off`, 2026-12-07). Plan review
-r2 still found two P1s in the migration; the review cap is two rounds, so this revision answers them in the text and the
-implementation review (its own two rounds) checks them in code. Follows
+Status: slice 1 landed (#4142), slice 2a landed (#4155), slice 2b (switch live, Pen default off, Settings switch, Add a
+machine lease, code-join discovery) on branch `goat2_pen_lan_s2b`. Plan reviewed by terra (two plan rounds), each slice
+reviewed in code (two rounds each). Follows
 [os-side-effects.md](os-side-effects.md) OS-LISTEN / OS-LOCALNET and the P1 backlog item "Pen direct listener and LAN
 discovery raise firewall prompts".
 
@@ -81,19 +81,33 @@ Every machine checked on 2026-12-07 had `goat2-pen` on `*:47021` and UDP `*:5353
 
 ### Slice 2: host, contracts, web, docs; the default flips
 
+Slice 2 lands in two pieces behind a switch (docs/lanes/PART1.md "Split features ship behind a switch"): **2a** (Pen's
+Windows relay only, the advice, the host's setting, migration and reconcile code, the host mDNS removal,
+docs) ships with the host switch off (`HOST_DRIVES_SWITCH = false`): the host passes Pen `GOAT2_PEN_DIRECT` as it inherited
+it (unset keeps Pen's default listener, an operator's `off` or address stays; slice 2a review r1 P1), so nothing changes
+for people on macOS and Linux; Windows becomes relay only, as decided. **2b** (Settings › Machines switch,
+Add a machine lease, code-join discovery, the web tests) turns the switch on and flips Pen's own default (unset means
+off), so a Pen started outside the host never changes before the person can turn the switch back on.
+
 - Pen: the migration advice `lanAdvice` (rule 5) with the relay latch set only for a still-configured slot under
   `relaysMu` and cleared or ignored while a deletion hold is on, decided and published under one lock; tests for an
-  up/down pulse, up then hold before the decision, and a removed slot's late callback (slice 1 review r2).
-- Pen: the default flips (`GOAT2_PEN_DIRECT` unset means `off`) and the Windows rule (no non-loopback listener, no mDNS).
+  up/down pulse, up then hold before the decision, an up under a hold that lifts, and a removed slot's late callback
+  (slice 1 review r2, slice 2a review r1). Whether something reaches the node is read before `relaysMu` is taken.
+- Pen (2a): the Windows rule (no non-loopback listener, no mDNS; a configured loopback address still listens, without
+  mDNS). Pen (2b): the default flips (`GOAT2_PEN_DIRECT` unset means `off`).
 - The addrs check that `direct.set` asks for runs on one worker with a pending flag held through `checkAddrs` (slice 1
   review r2 P2).
 
 - Contracts: `HostSettings.lan_connections: Option<bool>` (`crates/goat2-contracts/src/settings.rs`; absent = not
-  migrated yet) and its patch field (`subscribe.rs`), plus `host_status.lanConnections { enabled, reason }` where reason
-  is `relayless_fleet` when migration kept it on.
-- Host: the Pen supervisor passes `GOAT2_PEN_DIRECT=off|lan` (channel-correct name, `pen/internal/state/names.go:80`)
-  from the setting at spawn (`crates/goat2-host/src/pen_supervisor.rs:362`) and sends `direct.set` when the setting
-  changes or the Add a machine dialog opens and closes (B), so no restart is needed. Windows always `off`.
+  migrated yet) and its patch field (`subscribe.rs`), plus `host_status.lanConnections { enabled, reason, relayOnly,
+  direct, directError }`. `reason` is `relayless` while the setting is on and Pen's advice for the current run is
+  `lan` (no usable relay, something reaches the node directly). It is derived from that advice at each read, never
+  stored, so it survives restarts and stays true when the person turns the switch on later (slice 2a review r1).
+- Host (live with 2b): the Pen supervisor passes `GOAT2_PEN_DIRECT` (channel-correct name,
+  `pen/internal/state/names.go:80`), read again at every spawn so a restarted child follows the current setting and
+  leases: `off` when the switch wants it off, an inherited value while undecided (else `lan`), `lan` or an inherited
+  custom address when on. It sends `direct.set` when the setting changes or the Add a machine dialog opens and closes
+  (B), so no restart is needed. Windows always `off`.
 - Migration: while `lan_connections` is absent the supervisor starts Pen as today and waits for Pen's migration decision
   in the snapshot (rule 5); it then stores the setting and applies it with `direct.set`. No decision yet means nothing
   changes. The snapshot parser keeps "field absent" (older Pen: no decision) apart from an empty value
@@ -109,10 +123,12 @@ Every machine checked on 2026-12-07 had `goat2-pen` on `*:47021` and UDP `*:5353
   the last lease ends the host applies the persisted setting again. Windows: no lease (rule 3).
 - Host mDNS removal: drop `spawn_lan_discovery` and its loop (`crates/goat2-host/src/pen_service.rs:258-490`, call at
   `:607`) and the now-unused `UdpMdnsTransport` / sweep code in `crates/goat2-mesh/src/pen/discovery.rs` (keep what other
-  code still uses; zero built-but-unwired code). Its only effect today is a `pen_links` refresh hook; Pen's snapshot
+  code still uses; zero built-but-unwired code). Its only effect was a `pen_links` refresh hook; Pen's snapshot
   watch already syncs links (`crates/goat2-host/src/pen_service.rs:895-900`); review r1 found `LanPeerDiscovery::peers` /
-  `subscribe` read only by tests. Slice 2 adds tests that an address-only change and a reconnect in the snapshot still
-  update links with the host sweep gone.
+  `subscribe` read only by tests. Addresses are Pen's alone: the host's links name members by node id and Pen's dialer
+  picks the route from signed `addrs` records and its own mDNS, so an address-only change never reaches the host and
+  needs no host test (the snapshot carries no addresses, slice 2a review r1); a member or relay change still wakes the
+  links through the snapshot watch.
 - Web: Settings > Machines gets a "Connections on this network" switch with one line of explanation, the migration
   reason when migration kept it on, and on Windows a fixed "Relay only on Windows" line. The Add a machine dialog takes
   and renews the lease (B).
@@ -129,6 +145,33 @@ Every machine checked on 2026-12-07 had `goat2-pen` on `*:47021` and UDP `*:5353
   updated, the P1 backlog item removed, backlog entry for relay-based code join (C).
 - Also in slice 2: the research section of `os-side-effects.md` (Aside, 2026-12-07). (The review-r2 ratchet P2 on Go raw
   strings landed with #4134.)
+
+### Slice 2b as built
+
+- Pen: `GOAT2_PEN_DIRECT` unset runs no listener. A Pen started outside GOAT's host (a service unit, a hand-run `up`)
+  starts without it; the host's switch still opens it live with `direct.set`, and `GOAT2_PEN_DIRECT=lan` keeps it for a
+  Pen without a host. Starting an account deletion clears the relay latch under `relaysMu` (slice 2a review r2), and
+  once decided `lanAdvice` follows the node (a relay up now or within the window means `off`), so the reason Settings
+  shows never outlives its cause (slice 2a review r2).
+- Host: `HOST_DRIVES_SWITCH = true`. New UI-only command `lan_lease {leaseId, release}` (refused on Windows and by the
+  phone router) answers `lanConnections`; `host_status.lanConnections` adds `setting` and `leased`, and host_status
+  wakes on every switch change (lease, Pen's report, advice, an expired lease).
+- `tailnet_peers_list` peers carry `os` (`macos` / `linux` / `windows` / `other`, from Tailscale's "OS").
+- Reviews r1 and r2 of 2b: a fresh install (no Pen node in its folder when the host starts) has nothing to migrate, so
+  the host stores the setting off before its first Pen starts and it never listens before the person turns it on; the
+  stored value keeps a later restart from looking like a migration. An existing node stays undecided and starts as
+  before (an inherited value, else `lan`) until Pen's advice decides, so a relayless fleet or a phone paired directly
+  keeps working through the migration. mDNS runs only with the listener from startup on (a node started off is
+  never sent `direct.set`, since nothing differs). host_status compares the LAN status with the rest, so a lease or
+  listener change alone sends. The dialog sends lease calls one at a time, so an end never overtakes a pending take.
+  Pen's relay window counts from when a relay stopped being usable. The code-join gate keeps its list while it rescans.
+- Web: Settings › Machines › On this computer › "Connections on this network" (`LanConnectionsRow`): the switch shows the
+  setting and saves it with `update_settings`; notes for the relayless reason, an open Add a machine lease, a failed
+  listener and Windows relay only. The Add a machine dialog takes a lease when it opens, renews it every minute and ends
+  it when it closes. The code-join gate lists answering GOAT machines as before plus macOS/Linux computers under "Not
+  reachable yet" (open Add a machine there, then Scan again) and Windows ones with the sign-in hint; phones and unknown
+  devices never bring it up. Copy in all nine locales.
+
 
 ## Verification
 

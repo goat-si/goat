@@ -249,6 +249,13 @@ GOAT supports both top-level threads and delegated child tasks with structured l
 - MCP clients can also read `goat://threads/<threadId>/replies` (`resources/read`: the latest run end with its answer, whether a run is going, an open request) and subscribe to it with `subscriptions/listen` (MCP 2026-07-28) to get `notifications/resources/updated` when a run starts or ends or a request opens or is answered (and once when the listen starts), for threads on this machine. An outside MCP client that sends with `thread.send` and goes away reads the replies it missed later with `thread.replies_inbox` (by cursor, kept for an hour).
 - `thread.report_result` / `origin.report`: Report structured completion or progress back to the caller.
 
+## Completion Wakes
+
+- A thread you launched (`thread.launch`, remote `task.create`) wakes you once when its work is done, with its last answer marked "(observed by GOAT)". A turn that ends while that thread still has a run going or queued, a running child, an active goal, or a launch or remote task of its own that has not reported back sends nothing; the wake is sent once it goes idle, for its newest run.
+- A run that sent `origin.report` with `completed` or `failed` sends no second wake when it ends: report your final result that way. A later run (a new message to that thread) wakes you again.
+- A failed, interrupted or unknown run end, a question (`needs_input`) and a failed workspace preparation wake you at once, running children or not.
+- `notifyOnCompletion: false` or `reportDelivery: "none"` turns these wakes off, failures included.
+
 ## Reading and Messaging Other Threads
 
 - `thread.read`, `thread.status`, and `thread.send` reach any thread, not only your children or launches: on this machine, or on another machine with `host`.

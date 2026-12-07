@@ -6,6 +6,7 @@ fn decode(operation: &PrReadParams, value: Value) -> Result<ForgeRead, ForgeErro
     match operation {
         PrReadParams::CheckoutInfo => serde_json::from_value(value).map(ForgeRead::CheckoutInfo),
         PrReadParams::Timeline => serde_json::from_value(value).map(ForgeRead::Timeline),
+        PrReadParams::CheckLog { .. } => serde_json::from_value(value).map(ForgeRead::CheckLog),
         PrReadParams::Diff { .. } => serde_json::from_value(value).map(ForgeRead::Diff),
         PrReadParams::Contents { .. } => {
             serde_json::from_value(value).map(ForgeRead::DiffFileContents)
@@ -27,6 +28,10 @@ fn input_for(
     let method = match params {
         PrReadParams::CheckoutInfo => "pr.checkout_info",
         PrReadParams::Timeline => "pr.timeline",
+        PrReadParams::CheckLog { check_url } => {
+            input["checkUrl"] = json!(check_url);
+            "pr.check_log"
+        }
         PrReadParams::Diff {
             cursor,
             commit,
@@ -303,5 +308,100 @@ mod tests {
             .unwrap()
         ));
         assert!(matches!(read.await.unwrap(), ForgeRead::Diff(_)));
+    }
+    #[tokio::test]
+    async fn scoped_check_log_sends_bound_frames_and_validates_reply() {
+        use crate::forge::credentials::CredentialMetadata;
+        let (writer, mut receiver) = mpsc::channel(QUEUE_CAPACITY + 1);
+        let (status, _) = watch::channel(Status::Ready);
+        let (stop, _) = watch::channel(false);
+        let generation = Arc::new(Generation {
+            owner: Weak::new(),
+            pending: Mutex::new(PendingState {
+                calls: HashMap::new(),
+                late: HashMap::new(),
+            }),
+            writer,
+            frame_slots: Arc::new(Semaphore::new(QUEUE_CAPACITY)),
+            frame_bytes: Arc::new(Semaphore::new(QUEUE_BYTES)),
+            shutdown_slot: Arc::new(Semaphore::new(1)),
+            shutdown_bytes: Arc::new(Semaphore::new(SHUTDOWN_BYTES)),
+            status,
+            stop,
+            reader_done: watch::channel(false).0,
+            retired: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
+            timeout: Duration::from_secs(10),
+        });
+        let backend = HelperBackend::new(HelperConfig {
+            program: "unused".into(),
+            args: vec![],
+            initialize: json!({}),
+            timeout: Duration::from_secs(10),
+            initialization_timeout: None,
+            run_as_node: false,
+        });
+        *backend.inner.machine.lock().unwrap() = Machine::Ready(generation.clone());
+        let snapshot = CredentialSnapshot::external(
+            CredentialMetadata {
+                provider: "github".into(),
+                origin: "https://github.com".into(),
+                account: Some("fixture".into()),
+                secret_kind: None,
+            },
+            SecretValue::new("fixture-secret"),
+        )
+        .unwrap();
+        let request = PullRequestRef {
+            cwd: "/repo".into(),
+            host: "github.com".into(),
+            repository: "owner/repo".into(),
+            number: std::num::NonZeroU32::new(7).unwrap(),
+        };
+        let context = ExecutionContext {
+            execution: "local".into(),
+            operation: ForgeOperation::PullRequestCheckLog,
+        };
+        let params = PrReadParams::CheckLog {
+            check_url: "https://github.com/owner/repo/actions/runs/1/job/2".into(),
+        };
+        let fence = DispatchFence {
+            snapshot: snapshot.clone(),
+            state: Arc::new(Mutex::new(crate::forge::State::default())),
+            invalidated: Arc::new(AtomicBool::new(false)),
+        };
+        let mut read = backend
+            .dispatch_pr_read(
+                &request,
+                &params,
+                &context,
+                snapshot.identity(),
+                snapshot.value(),
+                fence,
+            )
+            .unwrap();
+        assert!(poll!(read.as_mut()).is_pending());
+        let frame = receiver.recv().await.unwrap();
+        let input: Value = serde_json::from_slice(&frame.bytes).unwrap();
+        assert_eq!(input["method"], "pr.check_log");
+        assert_eq!(
+            input["params"]["checkUrl"],
+            "https://github.com/owner/repo/actions/runs/1/job/2"
+        );
+        assert_eq!(input["params"]["host"], "github.com");
+        generation
+            .pending
+            .lock()
+            .unwrap()
+            .calls
+            .get_mut(&frame.id)
+            .unwrap()
+            .dispatched = true;
+        assert!(receive_frame(
+            &generation,
+            &serde_json::to_vec(&json!({"id":frame.id,"result":{"log":"tail","detail":null}}))
+                .unwrap()
+        ));
+        assert!(matches!(read.await.unwrap(), ForgeRead::CheckLog(_)));
     }
 }

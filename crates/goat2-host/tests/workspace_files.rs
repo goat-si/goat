@@ -74,6 +74,7 @@ async fn thread_media_asset_urls_enforce_ownership_through_ws_and_http() {
         .create(
             &id,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "media".into(),
                 project_id: None,
@@ -695,6 +696,7 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
             .create(
                 &goat2_contracts::ThreadId::new(id),
                 goat2_contracts::ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::Bot,
                     title: "bot-wt".into(),
                     project_id: None,
@@ -731,6 +733,7 @@ async fn worktree_thread_authorizes_saves_only_in_its_worktree_not_main_checkout
         .create(
             &goat2_contracts::ThreadId::new("thr-root"),
             goat2_contracts::ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "root".into(),
                 project_id: None,

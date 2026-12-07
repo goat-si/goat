@@ -34,6 +34,7 @@ export function hostAddMachinePort(client: HostClient): AddMachinePort {
     listHosts: () => client.sshHostsList(),
     connect: (input) => client.sshConnect(input),
     forget: (alias) => client.sshForget(alias),
+    lease: (leaseId, release) => client.lanLease(leaseId, release),
   };
 }
 

@@ -43,7 +43,7 @@ pub mod space;
 pub mod storage;
 pub mod symlinks;
 pub mod thread_cwd;
-pub mod verbatim;
+pub use goat2_engine_api::verbatim;
 
 // The tests drive real git, sh and Unix permissions.
 #[cfg(all(test, unix))]

@@ -197,6 +197,7 @@ impl McpHost for Fake {
             Err(SurfaceResult::NeedsHuman {
                 handoff: api::Handoff {
                     handoff_id: "control-approval-1".into(),
+                    approval: None,
                     kind: "approval".into(),
                     title: format!("Approve {path}"),
                     state: "open".into(),
@@ -423,6 +424,7 @@ impl McpHost for Fake {
         self.authorize_thread_fork(
             caller,
             &api::ThreadForkArgs {
+                capabilities: None,
                 thread_id: None,
                 source_point: api::MergeBackSourcePoint::LatestStable,
                 title: None,
@@ -700,6 +702,7 @@ impl McpHost for Fake {
             return SurfaceResult::NeedsHuman {
                 handoff: api::Handoff {
                     handoff_id: "handoff-1".into(),
+                    approval: None,
                     kind: "approval".into(),
                     title: "Approve".into(),
                     state: "open".into(),
@@ -929,6 +932,7 @@ impl McpHost for Fake {
         self.authorize_thread_fork(
             caller,
             &api::ThreadForkArgs {
+                capabilities: None,
                 thread_id: None,
                 source_point: api::MergeBackSourcePoint::LatestStable,
                 title: None,
@@ -1045,6 +1049,7 @@ impl McpHost for Fake {
         SurfaceResult::NeedsHuman {
             handoff: api::Handoff {
                 handoff_id: format!("sec_{}", a.client_request_id.as_deref().unwrap_or("1")),
+                approval: None,
                 kind: "secret".into(),
                 title,
                 state: "open".into(),
@@ -2538,7 +2543,12 @@ fn registry_schema_fields_match_structs() {
     }
     for e in registry() {
         match e["path"].as_str().unwrap() {
-            "thread.fork" => fields::<api::ThreadForkArgs>(e),
+            "thread.fork" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"]["capabilities"] =
+                    json!(goat2_contracts::BotSessionCapabilities::PERSONAL_CAPABILITIES);
+                fields::<api::ThreadForkArgs>(&full);
+            }
             "thread.merge_back" => fields::<api::ThreadMergeBackArgs>(e),
             "thread.organize" => {
                 let mut args = e["examples"][0]["args"].clone();
@@ -2555,6 +2565,10 @@ fn registry_schema_fields_match_structs() {
                 args.insert("isolation".into(), json!("worktree"));
                 args.insert("botWorkKind".into(), json!("coding"));
                 args.insert(
+                    "capabilities".into(),
+                    json!(goat2_contracts::BotSessionCapabilities::PERSONAL_CAPABILITIES),
+                );
+                args.insert(
                     "machine".into(),
                     json!({"nodeId": "peer-a", "name": "Peer A"}),
                 );
@@ -2566,12 +2580,16 @@ fn registry_schema_fields_match_structs() {
                 let mut full = e.clone();
                 full["examples"][0]["args"]["interactionMode"] = json!("plan");
                 full["examples"][0]["args"]["botWorkKind"] = json!("coding");
+                full["examples"][0]["args"]["capabilities"] =
+                    json!(goat2_contracts::BotSessionCapabilities::PERSONAL_CAPABILITIES);
                 fields::<api::ThreadLaunchArgs>(&full);
             }
             "task.create" => {
                 let mut full = e.clone();
                 full["examples"][0]["args"]["interactionMode"] = json!("plan");
                 full["examples"][0]["args"]["botWorkKind"] = json!("general");
+                full["examples"][0]["args"]["capabilities"] =
+                    json!(goat2_contracts::BotSessionCapabilities::PERSONAL_CAPABILITIES);
                 fields::<api::TaskCreateArgs>(&full);
             }
             "thread.status" => fields::<api::ThreadStatusArgs>(e),

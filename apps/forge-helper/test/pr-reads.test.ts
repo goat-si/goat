@@ -87,3 +87,21 @@ test("large multi-file diff pages continue at a file boundary", async () => {
   assert.equal((changedPage?.error as { code: string }).code, "transport");
   await server.close();
 });
+
+test("check log wire validates results, input, credentials and frame size", async () => {
+  const replies: Array<Record<string, unknown>> = [];
+  let log: unknown = "tail";
+  const driver = { getPullRequest: async () => { throw Error("unexpected"); }, getPullRequestCheckLog: async () => ({ log, detail: null }) } as ForgeDriver;
+  const server = createServer({ makeDriver: () => driver, write: (line, done) => { replies.push(JSON.parse(line)); done(); }, diagnostic: () => {}, exit: () => {} });
+  const send = async (id: number, method: string, params: unknown) => { server.handleLine(JSON.stringify({ id, method, params })); await tick(); return replies.find((r) => r.id === id); };
+  await send(1, "initialize", { protocol: 1, driver: "fake" });
+  const request = { ...key, checkUrl: "https://example.test/org/repo/actions/runs/1/job/2" };
+  assert.deepEqual((await send(2, "pr.check_log", request))?.result, { log: "tail", detail: null });
+  assert.equal(((await send(3, "pr.check_log", { ...request, checkUrl: 7 }))?.error as { code: string }).code, "bad_request");
+  const credential = { provider: "github", origin: "https://example.test", account: null, sourceFingerprint: "fixture", value: "fixture-secret" };
+  log = credential.value;
+  assert.equal(((await send(4, "pr.check_log", { ...request, credential }))?.error as { code: string }).code, "transport");
+  log = "x".repeat(1_048_576);
+  assert.equal(((await send(5, "pr.check_log", request))?.error as { code: string }).code, "payload_too_large");
+  await server.close();
+});

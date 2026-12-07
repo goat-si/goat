@@ -21,6 +21,7 @@ import { Planned, plannedProps } from "../planned/Planned.tsx";
 import { useAddMachine } from "../fleet/useAddMachine.tsx";
 import { DevicesSection } from "./DevicesSection.tsx";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../i18n/index.ts";
+import { SettingsBackToList, SettingsListDetail } from "./SettingsListDetail.tsx";
 import {
   FAINT,
   INK,
@@ -524,6 +525,7 @@ function MachineList(props: {
   return (
     <nav
       aria-label={webT("settings.machines.navAria")}
+      data-settings-ld-list=""
       style={{
         backgroundColor: "var(--goat2-canvas, #FFFFFF)",
         borderRight: "1px solid var(--goat2-border, #ECECEC)",
@@ -707,6 +709,8 @@ export interface MachinesSettingsMainProps {
   readonly onSetHome?: ((machine: FleetMachine) => void) | undefined;
   readonly onStepDown?: (() => void) | undefined;
   readonly onOpenFleetControlCenter?: (() => void) | undefined;
+  /** Narrow pages drill down (SettingsListDetail): back from a machine or subpage to the full-width list. */
+  readonly onShowList?: (() => void) | undefined;
 }
 
 /** Settings › Machines main area: machine list, Home & Relay subpages, and picked-machine detail. */
@@ -719,6 +723,7 @@ export function MachinesSettingsMain({
   onSetHome,
   onStepDown,
   onOpenFleetControlCenter,
+  onShowList,
 }: MachinesSettingsMainProps) {
   const webT = useWebT();
   const feed = useFleetFeed();
@@ -758,6 +763,7 @@ export function MachinesSettingsMain({
       data-settings-page="machines"
       style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", minHeight: 0, minWidth: 0 }}
     >
+      <SettingsListDetail open={machineId !== null || activeSubpage !== null}>
       <MachineList
         snapshot={feed.snapshot}
         live={live}
@@ -765,7 +771,8 @@ export function MachinesSettingsMain({
         selected={activeSubpage === null ? (pickedAlert?.machine.nodeId ?? picked?.status.machine.nodeId ?? null) : null}
         onSelect={handleSelectMachine}
       />
-      <div style={{ flex: "1 1 0%", minWidth: 0, overflowY: "auto", paddingBottom: 32, paddingInline: 36, paddingTop: 28 }}>
+      <div data-settings-ld-detail="" data-settings-ld-pad="" style={{ flex: "1 1 0%", minWidth: 0, overflowY: "auto", paddingBottom: 32, paddingInline: 36, paddingTop: 28 }}>
+        {onShowList ? <SettingsBackToList list={webT("settings.machines.navAria")} onBack={onShowList} /> : null}
         {onOpenFleetControlCenter ? (
           <div
             style={{
@@ -825,6 +832,7 @@ export function MachinesSettingsMain({
           />
         )}
       </div>
+      </SettingsListDetail>
     </div>
   );
 }

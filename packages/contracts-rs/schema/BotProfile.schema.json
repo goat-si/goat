@@ -55,6 +55,38 @@
       ],
       "type": "string"
     },
+    "BotSessionCapabilities": {
+      "description": "Personal resources available within a bot session.",
+      "properties": {
+        "chats": {
+          "type": "boolean"
+        },
+        "contextAwareness": {
+          "type": "boolean"
+        },
+        "history": {
+          "type": "boolean"
+        },
+        "personalMemory": {
+          "type": "boolean"
+        },
+        "personalSkills": {
+          "type": "boolean"
+        },
+        "personalVaults": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "personalMemory",
+        "history",
+        "contextAwareness",
+        "personalSkills",
+        "personalVaults",
+        "chats"
+      ],
+      "type": "object"
+    },
     "BotToolAllowlist": {
       "anyOf": [
         {
@@ -89,6 +121,17 @@
       "description": "The `\"all\"` of a [BotToolAllowlist].",
       "enum": [
         "all"
+      ],
+      "type": "string"
+    },
+    "BotTrustOrigin": {
+      "description": "Provenance determines the ceiling for access to personal resources.",
+      "enum": [
+        "local_owner",
+        "organization",
+        "installed_template",
+        "shared_external",
+        "unknown"
       ],
       "type": "string"
     },
@@ -214,6 +257,16 @@
     "botId": {
       "$ref": "#/$defs/BotId"
     },
+    "capabilities": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BotSessionCapabilities"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "defaultModelSelection": {
       "$ref": "#/$defs/ModelSelection",
       "description": "v1 `defaultModelSelection`."
@@ -256,6 +309,9 @@
         }
       ],
       "description": "v1 `BotProfile.tools` (`botProfile.ts:46`): the MCP servers and skills this bot may use.\nAbsent means all. GOAT 2 cannot apply a narrower list to an engine yet, so as in v1\n(`channelBotTools.ts:16-22`) a bot whose list is narrower than all does not run: its\nrunning work ends with `run.finished` `stoppedBy: \"tools_changed\"` and later starts are\nrefused until its tools are all again."
+    },
+    "trustOrigin": {
+      "$ref": "#/$defs/BotTrustOrigin"
     }
   },
   "required": [

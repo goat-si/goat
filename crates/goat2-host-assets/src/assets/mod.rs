@@ -2302,6 +2302,7 @@ mod tests {
             .create(
                 &thread_id,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: "stream".into(),
                     project_id: None,
@@ -2718,6 +2719,7 @@ mod tests {
             .create(
                 &thread_id,
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: "s3".into(),
                     project_id: None,
@@ -2858,6 +2860,7 @@ mod tests {
                 goat2_contracts::ThreadCreated {
                     kind: goat2_contracts::ThreadKind::User,
                     title: "blob perms".into(),
+                    capability_ceiling: None,
                     project_id: None,
                     bot_id: None,
                     parent: None,

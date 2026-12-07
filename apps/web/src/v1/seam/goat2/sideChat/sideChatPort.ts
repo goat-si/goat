@@ -577,7 +577,7 @@ const NEW_SIDE_CHAT = parseKeybindingShortcut("mod+alt+s")!;
  * (shift+Esc).
  */
 export function sideChatKey(event: KeyboardEvent): "toggle" | "close" | "new" | "focus-main" | null {
-  if (event.isComposing || event.keyCode === 229) return null;
+  if (!event.metaKey && !event.ctrlKey && (event.isComposing || event.keyCode === 229)) return null;
   if (event.target instanceof Element && event.target.closest("[data-keybinding-capture]") !== null) return null;
   if (hasBlockingShortcutOverlay()) return null;
   if (event.key === "Escape" && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) return "focus-main";

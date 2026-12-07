@@ -164,6 +164,7 @@ async fn start_worker(t: &T, me: &Caller, task: &str) -> ThreadId {
         .thread_start(
             me,
             goat2_host::api::ThreadStartMcpInput {
+                capabilities: None,
                 interaction_mode: None,
                 task: task.into(),
                 ..goat2_host::api::thread_start_input("")
@@ -197,6 +198,7 @@ fn decision_args(summary: &str) -> goat2_host::api::RequestAskArgs {
 /// A user thread's creation, written straight to the store (no run, no engine).
 fn quiet_thread(title: &str) -> goat2_contracts::ThreadCreated {
     goat2_contracts::ThreadCreated {
+        capability_ceiling: None,
         kind: goat2_contracts::ThreadKind::User,
         title: title.into(),
         project_id: None,
@@ -977,6 +979,7 @@ async fn inbox_cost_with_2000_cards_and_50_open_requests() {
     {
         let (store, _) = LaneAStore::open(&path).unwrap();
         let created = |n: usize| ThreadCreated {
+            capability_ceiling: None,
             kind: ThreadKind::User,
             title: format!("thread {n}"),
             project_id: None,

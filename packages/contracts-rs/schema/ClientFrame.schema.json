@@ -162,6 +162,38 @@
       "description": "A bot. Each bot owns one `bot` thread.",
       "type": "string"
     },
+    "BotSessionCapabilities": {
+      "description": "Personal resources available within a bot session.",
+      "properties": {
+        "chats": {
+          "type": "boolean"
+        },
+        "contextAwareness": {
+          "type": "boolean"
+        },
+        "history": {
+          "type": "boolean"
+        },
+        "personalMemory": {
+          "type": "boolean"
+        },
+        "personalSkills": {
+          "type": "boolean"
+        },
+        "personalVaults": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "personalMemory",
+        "history",
+        "contextAwareness",
+        "personalSkills",
+        "personalVaults",
+        "chats"
+      ],
+      "type": "object"
+    },
     "BotToolAllowlist": {
       "anyOf": [
         {
@@ -2188,20 +2220,29 @@
       "type": "string"
     },
     "PullRequestAction": {
-      "enum": [
-        "merge",
-        "ready",
-        "draft",
-        "close",
-        "reopen",
-        "delete-branch",
-        "update-branch",
-        "enable-auto-merge",
-        "disable-auto-merge",
-        "revert",
-        "approve-workflows"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "merge",
+            "ready",
+            "draft",
+            "close",
+            "reopen",
+            "delete-branch",
+            "update-branch",
+            "enable-auto-merge",
+            "disable-auto-merge",
+            "revert",
+            "approve-workflows"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "rerun-failed-checks",
+          "description": "Re-run the failed jobs of the failed check runs on the pull request's head (GitHub Actions).",
+          "type": "string"
+        }
+      ]
     },
     "PullRequestActionWireInput": {
       "additionalProperties": false,
@@ -5868,6 +5909,10 @@
           "description": "Sets [crate::HostSettings::keep_awake_while_agents_work] (C5-35). Absent leaves it; null is\ninvalid. A person's setting: this frame is the only way to change it.",
           "type": "boolean"
         },
+        "lanConnections": {
+          "description": "Sets [crate::HostSettings::lan_connections] (docs/design/pen-lan-off.md). Absent leaves it; null is\ninvalid. A person's setting: this frame is the only way to change it.",
+          "type": "boolean"
+        },
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef",
           "description": "Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true)."
@@ -6325,6 +6370,17 @@
         },
         "botId": {
           "$ref": "#/$defs/BotId"
+        },
+        "capabilities": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotSessionCapabilities"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Replaces this bot's session capability selection when present."
         },
         "clientRequestId": {
           "maxLength": 256,
@@ -9747,6 +9803,10 @@
       "additionalProperties": false,
       "description": "Fork an existing thread. An absent runId selects the latest stable boundary. The\ncommand_result returns the target in CommandValue.threadId. clientRequestId makes retries\nidempotent; changed arguments with the same key yield idempotency_conflict. Refusals include\nnot_available, not_allowed and unknown_outcome.\nWhen parent is set, the fork is created as that thread's child with the same admission as\nthread.start children. This can also refuse with thread_not_found, child_budget or\nnot_allowed (including the worker/depth limit). Reusing clientRequestId with a different,\nadded or removed parent yields idempotency_conflict. Absent parent creates a top-level fork.\nA missing source also yields thread_not_found, including for a top-level fork.\nAfter the 30-second native fork deadline, unknown_outcome means the engine may still create\na native thread late. No GOAT thread exists in that case; a same-key retry forks natively\nagain, leaving the earlier engine-side thread orphaned.",
       "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/BotSessionCapabilities",
+          "description": "Optional ceiling captured on the new fork."
+        },
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
@@ -13049,6 +13109,43 @@
     },
     {
       "additionalProperties": false,
+      "description": "Keep connections on this network open while an Add a machine dialog is open (docs/design/pen-lan-off.md rule 4\nB), so a new machine can join with a code: the dialog takes lease `leaseId` when it opens and renews it every\nminute, and ends it with `release` when it closes; a lease not renewed ends after 10 minutes. Refused on Windows\n(relay only) and on a host without `host_status.lanConnections`. The answer carries `lanConnections`. Never\nreplayed. Local UI socket only.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "leaseId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "type": "string"
+        },
+        "release": {
+          "type": "boolean"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "lan_lease",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "leaseId",
+        "release"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Accept or decline a machine waiting in `host_status.codeJoins` (the Home's dock, J4). Accepting admits it\nonce its own person confirmed the code too. Local UI socket only.",
       "properties": {
         "accept": {
@@ -13908,6 +14005,51 @@
         "clientRequestId",
         "cwd",
         "pullRequest"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "checkUrl": {
+          "type": "string"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/PullRequestRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pull_request_check_log",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "pullRequest",
+        "checkUrl"
       ],
       "type": "object"
     },

@@ -20,6 +20,11 @@ function mount() {
 }
 function feed(syncEnabled: boolean) { act(() => state.callback?.({ state: "ready", status: { syncEnabled }, message: null })); }
 
+it("explains the default access mode and where to change it", () => {
+  const { el } = mount();
+  expect(el.textContent).toContain("New threads start with Full access. Change it using the access control in the composer.");
+});
+
 it("shows the actual state, saves explicit changes and allows skipping", async () => {
   const { el, next } = mount(); feed(false);
   const control = el.querySelector<HTMLInputElement>('input[type="checkbox"]')!;

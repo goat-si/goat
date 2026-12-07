@@ -22,6 +22,7 @@ sha2 = "0.10"
 socket2 = { version = "0.6", features = ["all"] }
 
 [dev-dependencies]
+tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(windows)'.dependencies]

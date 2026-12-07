@@ -8,8 +8,10 @@ pub mod asks;
 pub mod async_promise;
 pub mod attention;
 pub mod brief;
+pub mod capabilities;
 pub mod commands;
 pub mod decisions;
+pub mod escalation;
 pub mod expiry;
 pub mod fast_tier;
 pub mod guards;
@@ -432,6 +434,48 @@ pub(crate) fn apply_brief(
         }
         ThreadKind::User | ThreadKind::Unknown(_) => None,
     }
+}
+
+/// Keep the bot's configured identity and standard rules without importing personal context.
+pub(crate) fn apply_restricted_brief(
+    host: &Host,
+    card: &ThreadCard,
+    engine_ref: &EngineRef,
+    inputs: &mut [EngineInput],
+) -> Option<PendingBrief> {
+    if !matches!(card.kind, ThreadKind::Bot | ThreadKind::Worker) {
+        return None;
+    }
+    let bot = crate::core::actor::resolve_owning_bot(host, card)?;
+    let first = inputs.first_mut()?;
+    if card.kind == ThreadKind::Worker {
+        let (prefix, task_range) = brief::restricted_worker_prefix(&bot, &first.text, &card.id);
+        first.authored_range = first
+            .authored_range
+            .take()
+            .map(|range| range.start + task_range.start..range.end + task_range.start);
+        first.text = prefix;
+        return Some(PendingBrief {
+            bot,
+            record: None,
+            worker: Some((card.id.clone(), engine_ref.clone())),
+            notes: None,
+        });
+    }
+    let parts = brief::Parts {
+        identity: brief::identity_section(&bot),
+        standing: brief::SESSION_RULES.join("\n"),
+        message: first.text.clone(),
+        ..Default::default()
+    };
+    let (formatted, range) = brief::frozen_prefix_with_message_range(&parts);
+    apply_bot_message_mapping(first, formatted, range);
+    Some(PendingBrief {
+        bot,
+        record: None,
+        worker: None,
+        notes: None,
+    })
 }
 
 fn apply_bot_message_mapping(

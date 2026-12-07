@@ -336,6 +336,7 @@ mod tests {
             .create(
                 &ThreadId::new("thread"),
                 ThreadCreated {
+                    capability_ceiling: None,
                     kind: ThreadKind::User,
                     title: card.title,
                     project_id: None,

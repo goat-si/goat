@@ -20,6 +20,14 @@ impl PenChannel {
         }
     }
 
+    /// The variable that sets the direct listener (CONTRACT "Direct listener": "lan", "off" or an address).
+    pub fn direct_env(self) -> &'static str {
+        match self {
+            PenChannel::Release => "GOAT2_PEN_DIRECT",
+            PenChannel::Dev => "GOAT2_DEV_PEN_DIRECT",
+        }
+    }
+
     /// What the folder's `channel` file holds (state.go channelName).
     fn record(self) -> &'static str {
         match self {

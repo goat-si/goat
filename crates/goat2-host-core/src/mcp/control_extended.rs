@@ -157,6 +157,23 @@ pub(crate) async fn handle_host(
     path: &str,
     args: Value,
 ) -> Option<SurfaceResult> {
+    let caps = crate::bot::capabilities::effective_thread_capabilities(host, &caller.thread_id);
+    if path == "secret.list" && !caps.personal_vaults {
+        return Some(SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "capability_denied",
+            "This thread cannot access personal vaults.",
+            false,
+        ));
+    }
+    if path == "skill.set_enabled" && !caps.personal_skills {
+        return Some(SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "capability_denied",
+            "This thread cannot change personal skills.",
+            false,
+        ));
+    }
     match path {
         "environment.settings_schema" => Some(handle_settings_schema(args)),
         "bot.list" => Some(handle_bot_list(host, args)),
@@ -606,6 +623,7 @@ async fn handle_bot_update(host: &Host, caller: &Caller, args: Value) -> Surface
         default_model_selection: args.default_model_selection,
         instructions: args.instructions,
         exclude_shared_memory: None,
+        capabilities: None,
         approved_fallbacks: None,
     };
 
@@ -937,6 +955,17 @@ async fn handle_skill_list(host: &Host, caller: &Caller, args: Value) -> Surface
         Err(err) => return invalid_params(err.to_string()),
     };
     let scope = args.scope.as_deref().unwrap_or("all");
+    if matches!(scope, "all" | "global")
+        && !crate::bot::capabilities::effective_thread_capabilities(host, &caller.thread_id)
+            .personal_skills
+    {
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "capability_denied",
+            "This thread cannot list personal skills; built-in skills remain available with scope built_in.",
+            false,
+        );
+    }
     if !matches!(scope, "all" | "global" | "built_in") {
         return invalid_params("scope must be 'all', 'global', or 'built_in'");
     }

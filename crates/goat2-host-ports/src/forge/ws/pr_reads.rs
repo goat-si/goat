@@ -3,6 +3,7 @@ use super::*;
 
 pub enum PrRead {
     Timeline(goat2_contracts::PullRequestRef),
+    CheckLog(goat2_contracts::PullRequestRef, String),
     Diff(goat2_contracts::PullRequestDiffArgs),
     Contents(goat2_contracts::PullRequestDiffFileContentsArgs),
     LinkedThreads(goat2_contracts::PullRequestRef),
@@ -11,6 +12,21 @@ pub enum PrRead {
 #[allow(clippy::result_large_err)]
 pub fn take(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFrame> {
     let (req_id, key, cwd, thread_id, read) = match frame {
+        ClientFrame::PullRequestCheckLog {
+            req_id,
+            client_request_id,
+            cwd,
+            pull_request,
+            check_url,
+            thread_id,
+            ..
+        } => (
+            req_id,
+            client_request_id,
+            cwd,
+            thread_id,
+            PrRead::CheckLog(pull_request, check_url),
+        ),
         ClientFrame::PullRequestTimeline {
             req_id,
             client_request_id,
@@ -112,6 +128,14 @@ pub async fn execute(
     validate_cwd_and_thread(host, cwd.clone(), thread_id.as_ref()).await?;
     let mut result = CommandValue::default();
     match read {
+        PrRead::CheckLog(reference, check_url) => {
+            result.pull_request_check_log = Some(Box::new(
+                forge
+                    .pull_request_check_log(cwd, reference, check_url)
+                    .await
+                    .map_err(map_forge_error)?,
+            ));
+        }
         PrRead::Timeline(reference) => {
             result.pull_request_timeline = Some(Box::new(
                 forge

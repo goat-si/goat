@@ -112,6 +112,7 @@ async fn a_too_large_resume_of_a_completed_child_changes_neither_log() {
             .thread_start(
                 &me,
                 ThreadStartMcpInput {
+                    capabilities: None,
                     task: "first child run".into(),
                     ..thread_start_input("")
                 },

@@ -32,7 +32,7 @@ function unixOnlyCfg(predicate: string): boolean {
   return false;
 }
 
-function maskUnixRustItems(text: string, code: string): string {
+export function maskUnixRustItems(text: string, code: string): string {
   const out = code.split("");
   const attrs = /#(!?)\s*\[\s*cfg\s*\(([^\]]*)\)\s*\]/gu;
   for (const m of text.matchAll(attrs)) {

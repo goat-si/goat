@@ -128,6 +128,7 @@ fn create_parent(store: &LaneAStore, parent: &ThreadId) {
         .create(
             parent,
             ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: card.title,
                 project_id: None,

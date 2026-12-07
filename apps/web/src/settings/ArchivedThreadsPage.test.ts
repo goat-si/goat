@@ -24,4 +24,10 @@ describe("archivedGroups", () => {
       ["folder:/one/app", "app", ["a"]],
     ]);
   });
+
+  it("labels a Windows host's folder by its last segment", () => {
+    const cwd = "C:\\Users\\super\\Developer\\app";
+    const groups = archivedGroups({ w: card("w", "2026-11-30T01:00:00Z", { cwd }) }, new Map());
+    expect(groups.map((g) => [g.key, g.label])).toEqual([["folder:" + cwd, "app"]]);
+  });
 });

@@ -794,7 +794,7 @@ describe("Fix 3: Composer Stop disabled guard, persistence across switches, and 
       makeLine(1, "2026-12-01T10:04:00Z", { type: "run.started", runId: "run-a1", inputIds: [], generation: 1, engineRef: null }),
     ]);
 
-    const stopBtnA = host.querySelector<HTMLElement>('div[role="button"][aria-label="Stop"]');
+    const stopBtnA = host.querySelector<HTMLElement>('[data-composer-primary-action][aria-label="Stop"]');
     expect(stopBtnA).not.toBeNull();
     act(() => {
       stopBtnA?.click();
@@ -802,7 +802,7 @@ describe("Fix 3: Composer Stop disabled guard, persistence across switches, and 
     });
     expect(transport.sent.filter((f) => f.type === "stop_thread")).toHaveLength(1);
 
-    const stoppingBtnA = host.querySelector<HTMLElement>('div[role="button"][aria-label="Stopping…"]');
+    const stoppingBtnA = host.querySelector<HTMLElement>('[data-composer-primary-action][aria-label="Stopping…"]');
     expect(stoppingBtnA).not.toBeNull();
     expect(stoppingBtnA?.getAttribute("aria-disabled")).toBe("true");
     expect(host.querySelector('[data-composer-banner-surface="attached"]')?.textContent).toContain("Stopping");
@@ -812,11 +812,11 @@ describe("Fix 3: Composer Stop disabled guard, persistence across switches, and 
     seedThreadView(transport, cardB.id, [
       makeLine(1, "2026-12-01T10:04:30Z", { type: "run.started", runId: "run-b1", inputIds: [], generation: 1, engineRef: null }),
     ]);
-    expect(host.querySelector('div[role="button"][aria-label="Stop"]')).not.toBeNull();
+    expect(host.querySelector('[data-composer-primary-action][aria-label="Stop"]')).not.toBeNull();
 
     // Switch back to Thread A within 10s while same run-a1 is still active -> Stopping state persisted!
     rerender(createElement(ThreadColumn, { card: cardA, cards, onStarted: vi.fn() }));
-    expect(host.querySelector('div[role="button"][aria-label="Stopping…"]')?.getAttribute("aria-disabled")).toBe("true");
+    expect(host.querySelector('[data-composer-primary-action][aria-label="Stopping…"]')?.getAttribute("aria-disabled")).toBe("true");
     expect(host.querySelector('[data-composer-banner-surface="attached"]')?.textContent).toContain("Stopping");
 
     // Advance 10s while still on Thread A & same run -> transitions to unresponsive
@@ -824,7 +824,7 @@ describe("Fix 3: Composer Stop disabled guard, persistence across switches, and 
       vi.advanceTimersByTime(10_000);
     });
     expect(host.querySelector('[data-composer-banner-surface="attached"]')?.textContent).toContain("Agent not responding to Stop");
-    expect(host.querySelector('div[role="button"][aria-label="Stop"]')).not.toBeNull();
+    expect(host.querySelector('[data-composer-primary-action][aria-label="Stop"]')).not.toBeNull();
 
     // New run starts on Thread A -> stale pendingStop clears
     const nextRunCardA: ThreadCard = { ...cardA, activeRunId: "run-a2", activeRunStartedAt: "2026-12-01T10:06:00.000Z" };

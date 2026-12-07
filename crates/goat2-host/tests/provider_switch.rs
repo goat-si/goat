@@ -367,6 +367,7 @@ async fn a_native_fork_without_input_switches() {
         .create(
             &id,
             goat2_contracts::ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "fork".into(),
                 project_id: None,

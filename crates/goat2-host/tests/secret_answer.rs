@@ -1100,6 +1100,7 @@ async fn p1_1_ended_runtime_run_rejects_answer_even_while_fold_active_run_remain
         .create(
             &thread_id,
             goat2_contracts::ThreadCreated {
+                capability_ceiling: None,
                 kind: ThreadKind::User,
                 title: "P1-1".into(),
                 project_id: None,

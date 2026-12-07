@@ -46,7 +46,7 @@ pub const MAX_TITLE_LENGTH: usize = 200;
 /// Longest path argument (GOAT 2 cap; v1 had none).
 pub const MAX_PATH_LENGTH: usize = 4096;
 
-pub use scan::{needs_chart_runtime, strip_external_chart_scripts};
+pub use scan::{needs_chart_runtime, rewrite_muted_text_color, strip_external_chart_scripts};
 
 /// Canonical GOAT 2 Visualize bootstrap markup (tokens, mobile-first UI kit, incremental DOM
 /// patcher, hardened MessageChannel/RN bridge, vh-loop clamp, and oscillation breaker).
@@ -173,6 +173,8 @@ pub fn page_title(title: &str) -> String {
 /// inlined). Viewport-height units are handled at runtime by `tracksViewportHeight` rather than
 /// hard-failing the turn.
 pub fn prepare(html: &str, internal: Option<&Path>) -> Result<String, HtmlRenderError> {
+    let normalized = scan::rewrite_muted_text_color(html);
+    let html = normalized.as_str();
     let bootstrapped = if scan::needs_chart_runtime(html) {
         let cleaned = scan::strip_external_chart_scripts(html);
         let mut head_injection =

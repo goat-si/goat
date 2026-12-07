@@ -93,6 +93,7 @@ async fn fork_subscription_includes_source_through_boundary() {
     let source = ThreadId::new("history-source");
     let child = ThreadId::new("history-child");
     let created = ThreadCreated {
+        capability_ceiling: None,
         kind: ThreadKind::User,
         title: "source".into(),
         project_id: None,
@@ -262,6 +263,7 @@ async fn inherited_and_child_page_share_the_encoded_budget() {
     let source = ThreadId::new("budget-source");
     let child = ThreadId::new("budget-child");
     let created = ThreadCreated {
+        capability_ceiling: None,
         kind: ThreadKind::User,
         title: "source".into(),
         project_id: None,

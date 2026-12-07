@@ -26,6 +26,7 @@ fn created(title: &str) -> ThreadCreated {
     }))
     .unwrap();
     ThreadCreated {
+        capability_ceiling: None,
         kind: ThreadKind::User,
         title: title.into(),
         project_id: None,

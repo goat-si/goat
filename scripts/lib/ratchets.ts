@@ -6,6 +6,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import ts from "typescript";
 import { windowsSpawnFindings } from "./ratchet-windows-spawns.ts";
+import { windowsReadonlySyncFindings, windowsSplitPathsFindings } from "./ratchet-windows-sync.ts";
 
 import {
   CODE_FILE_PATTERN, DECLARATION_FILE_PATTERN, MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
@@ -37,6 +38,8 @@ export const RATCHET_IDS = [
   "production-pre-exec",
   "unlocked-spawns-and-pipes",
   "windows-visible-child",
+  "windows-readonly-sync",
+  "windows-split-paths",
   "os-side-effect-apis",
 ] as const;
 
@@ -93,6 +96,10 @@ export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
   "unlocked-spawns-and-pipes":
     "Child spawns, pipes and socketpairs in production Rust outside goat2_engine_api::spawn_guard beyond SPAWN_GUARD_ALLOWLIST (macOS CLOEXEC leak)",
   "windows-visible-child": "Production child process creation without Windows console hiding",
+  "windows-readonly-sync":
+    "Production Rust syncing a read-only File::open handle (a folder) outside cfg(unix): ERROR_ACCESS_DENIED on Windows (docs/design/windows-landmine-audit.md WA-1)",
+  "windows-split-paths":
+    "Production Rust calling std::env::split_paths instead of goat2_engine_api::path_env::split_paths: an unmatched quote hides the rest of PATH on Windows (docs/design/windows-landmine-audit.md WA-7)",
   "os-side-effect-apis":
     "OS prompt, window, focus, sound, sleep, background-item and non-loopback listen APIs beyond OS_SIDE_EFFECT_ALLOWLIST (docs/design/os-side-effects.md)",
 };
@@ -616,6 +623,8 @@ export function measureRepoRatchets(
     "production-pre-exec": [],
     "unlocked-spawns-and-pipes": [],
     "windows-visible-child": [],
+    "windows-readonly-sync": [],
+    "windows-split-paths": [],
     "os-side-effect-apis": [],
   };
 
@@ -626,6 +635,7 @@ export function measureRepoRatchets(
       ...analyzePlaceholderSource(file, text),
     ];
     findings.push(...windowsSpawnFindings(file, text));
+    if (file.endsWith(".rs")) findings.push(...windowsReadonlySyncFindings(file, text), ...windowsSplitPathsFindings(file, text));
     for (const finding of [...findings, ...analyzeOsSideEffects(file, text)]) {
       byRatchet[finding.ratchet].push(finding);
     }
