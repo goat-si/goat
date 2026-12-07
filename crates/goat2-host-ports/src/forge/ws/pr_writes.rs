@@ -63,6 +63,23 @@ pub fn take_read(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFra
             "pull_request_label_candidates",
             serde_json::to_value(input).expect("serializable input"),
         ),
+        ClientFrame::PullRequestBaseCandidates {
+            req_id,
+            client_request_id,
+            cwd,
+            thread_id,
+            pull_request,
+            input,
+            ..
+        } => (
+            req_id,
+            client_request_id,
+            cwd,
+            thread_id,
+            pull_request,
+            "pull_request_base_candidates",
+            serde_json::to_value(input).expect("serializable input"),
+        ),
         ClientFrame::PullRequestCapabilities {
             req_id,
             client_request_id,
@@ -365,6 +382,11 @@ pub async fn execute(
                 .pull_request_label_candidates(cwd, pull_request, input)
                 .await
         }
+        "pull_request_base_candidates" => {
+            forge
+                .pull_request_base_candidates(cwd, pull_request, input)
+                .await
+        }
         "pull_request_assignee_candidates" => {
             forge
                 .pull_request_assignee_candidates(cwd, pull_request, input)
@@ -413,6 +435,14 @@ pub async fn execute(
                 Some(Box::new(serde_json::from_value(result).map_err(|_| {
                     command_error(Reason::Internal, "Invalid label candidates response")
                 })?))
+        }
+        "pull_request_base_candidates" => {
+            value.pull_request_base_candidates = Some(
+                serde_json::from_value(result.get("candidates").cloned().ok_or_else(|| {
+                    command_error(Reason::Internal, "Invalid base candidates response")
+                })?)
+                .map_err(|_| command_error(Reason::Internal, "Invalid base candidates response"))?,
+            );
         }
         "pull_request_assignee_candidates" => {
             value.pull_request_assignee_candidates =

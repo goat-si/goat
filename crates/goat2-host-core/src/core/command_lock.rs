@@ -188,6 +188,7 @@ pub(crate) fn command_label(frame: &crate::api::Command) -> &'static str {
             "PullRequestReviewerCandidates"
         }
         crate::api::Command::PullRequestLabelCandidates { .. } => "PullRequestLabelCandidates",
+        crate::api::Command::PullRequestBaseCandidates { .. } => "PullRequestBaseCandidates",
         crate::api::Command::PullRequestAssigneeCandidates { .. } => {
             "PullRequestAssigneeCandidates"
         }

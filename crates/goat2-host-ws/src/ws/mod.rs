@@ -2045,6 +2045,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 | ClientFrame::PullRequestCapabilities { .. }
                                 | ClientFrame::PullRequestReviewerCandidates { .. }
                                 | ClientFrame::PullRequestLabelCandidates { .. }
+                                | ClientFrame::PullRequestBaseCandidates { .. }
                                 | ClientFrame::PullRequestAssigneeCandidates { .. }
                                 | ClientFrame::PullRequestCheckLog { .. }
                                 | ClientFrame::PullRequestWorkflowRuns { .. }
@@ -2074,6 +2075,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     | ClientFrame::PullRequestCapabilities { .. }
                                     | ClientFrame::PullRequestReviewerCandidates { .. }
                                     | ClientFrame::PullRequestLabelCandidates { .. }
+                                    | ClientFrame::PullRequestBaseCandidates { .. }
                                     | ClientFrame::PullRequestAssigneeCandidates { .. }
                                     | ClientFrame::PullRequestCheckLog { .. }
                                     | ClientFrame::PullRequestWorkflowRuns { .. }
@@ -4030,6 +4032,7 @@ async fn host_status(
                                 "pull_request_assignee_candidates",
                                 "pull_request_set_assignees",
                                 "pull_request_label_candidates",
+                                "pull_request_base_candidates",
                                 "pull_request_set_labels",
                                 "pull_request_check_log",
                                 "pull_request_workflow_runs",

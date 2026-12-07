@@ -359,7 +359,18 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
           verifyUrl(key, result.url);
           return { summary: toSummary(key, result, new Date().toISOString()) };
         }
-        case "pr.update": if (!pr.updateChangeRequest) throw new ForgeError("unavailable"); await invoke(pr.updateChangeRequest(args as Parameters<NonNullable<typeof pr.updateChangeRequest>>[0])); break;
+        case "pr.update": {
+          if (typeof input.baseRefName === "string") {
+            const parts = key.repository.split("/");
+            if (parts.length !== 2 || parts.some((part) => !part || part === "." || part === "..")) throw new WritePreconditionError();
+            const result = await invoke(instance.rest.rest({ host: key.host, operation: "changePullRequestBase", method: "PATCH", path: `repos/${parts.map(encodeURIComponent).join("/")}/pulls/${key.number}`, body: { base: input.baseRefName } }));
+            try {
+              const returned: unknown = JSON.parse(result.body);
+              if (result.truncated || result.invalidUtf8 || !returned || typeof returned !== "object" || (returned as { number?: unknown }).number !== key.number || (returned as { base?: { ref?: unknown } }).base?.ref !== input.baseRefName) throw new Error("invalid response");
+            } catch { throw new ForgeError("result_unknown"); }
+          } else { if (!pr.updateChangeRequest) throw new ForgeError("unavailable"); await invoke(pr.updateChangeRequest(args as Parameters<NonNullable<typeof pr.updateChangeRequest>>[0])); }
+          break;
+        }
         case "pr.comment": await invoke(pr.comment(args as Parameters<typeof pr.comment>[0])); break;
         case "pr.update_comment": {
           if (input.kind === "delete-issue-comment" || input.kind === "delete-review-comment") {
@@ -397,6 +408,14 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         }
         case "pr.reviewer_candidates": return await invoke(pr.listReviewerCandidates(args as Parameters<typeof pr.listReviewerCandidates>[0]));
         case "pr.request_reviewers": await invoke(pr.setReviewerRequest(args as Parameters<typeof pr.setReviewerRequest>[0])); break;
+        case "pr.base_candidates": {
+          const parts = key.repository.split("/");
+          if (parts.length !== 2 || parts.some((part) => !part || part === "." || part === "..")) throw new ForgeError("bad_request");
+          const reply = await read(instance.rest.rest({ host: key.host, operation: "pullRequestBaseBranches", path: `repos/${parts.map(encodeURIComponent).join("/")}/branches?per_page=100` }), key, credential, signal);
+          let rows: unknown; try { rows = JSON.parse(reply.body); } catch { throw new ForgeError("transport"); }
+          if (reply.truncated || reply.invalidUtf8 || !Array.isArray(rows) || rows.length > 100 || !rows.every((row) => row && typeof row.name === "string" && row.name.trim() === row.name && row.name.length > 0 && row.name.length <= 255 && !/[\x00-\x20\x7f]/u.test(row.name))) throw new ForgeError("transport");
+          return { candidates: rows.map((row) => row.name as string), truncated: rows.length === 100 };
+        }
         case "pr.label_candidates": if (!pr.listLabelCandidates) throw new ForgeError("unavailable"); return await invoke(pr.listLabelCandidates(args as Parameters<NonNullable<typeof pr.listLabelCandidates>>[0]));
         case "pr.set_labels": if (!pr.setLabels) throw new ForgeError("unavailable"); await invoke(pr.setLabels(args as Parameters<NonNullable<typeof pr.setLabels>>[0])); break;
       }

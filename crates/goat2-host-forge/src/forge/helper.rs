@@ -659,6 +659,7 @@ impl ScopedForgeBackend for HelperBackend {
                 | "pr.reviewer_candidates"
                 | "pr.request_reviewers"
                 | "pr.label_candidates"
+                | "pr.base_candidates"
                 | "pr.set_labels"
                 | "pr.assignee_candidates"
                 | "pr.set_assignees"

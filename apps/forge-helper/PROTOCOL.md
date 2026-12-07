@@ -84,6 +84,7 @@ GitHub detail may include `closingIssues`: a bounded list (at most ten) and its 
 | `pr.run_action`, `pr.update`, `pr.comment`, `pr.update_comment` | PR identity, credential and the v1 input fields; `cancel-workflow-run` also requires `headSha` and positive `runId` | `{}` or `{summary}` for an action; an indeterminate cancellation returns `result_unknown` |
 | `pr.submit_review`, `pr.reply_thread`, `pr.set_thread_resolution`, `pr.set_reaction`, `pr.set_file_viewed` | PR identity, credential and the v1 input fields | `{}`; viewed writes accept `{path, viewed}` and require that the path occurs in the bounded PR file read |
 | `pr.reviewer_candidates`, `pr.label_candidates` | PR identity, credential and optional reviewer query | candidate list |
+| `pr.base_candidates` | GitHub PR identity and credential | `{candidates: string[], truncated: boolean}`; at most 100 base repository branch names |
 | `pr.request_reviewers`, `pr.set_labels` | PR identity, credential and the v1 input fields | `{}` |
 | `pr.assignee_candidates` | PR identity, credential, optional `query` | `{candidates: [{id, login, name, avatarUrl, isAssigned}], truncated}` |
 | `pr.set_assignees` | PR identity, credential, `{assignees: string[], assigned: boolean}` | `{}` |

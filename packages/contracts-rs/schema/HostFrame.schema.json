@@ -2829,6 +2829,12 @@
         "pullRequestAssigneeCandidates": {
           "$ref": "#/$defs/PullRequestAssigneeCandidateList"
         },
+        "pullRequestBaseCandidates": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "pullRequestCapabilities": {
           "$ref": "#/$defs/PullRequestPermissionsResult"
         },
