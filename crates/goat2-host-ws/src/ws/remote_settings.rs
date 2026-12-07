@@ -202,6 +202,11 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::PatchMcpServer { .. }
             | ClientFrame::RemoveMcpServer { .. }
             | ClientFrame::UpsertMcpServer { .. }
+            | ClientFrame::ForgeProviders {
+                thread_id: None,
+                ..
+            }
+            | ClientFrame::ForgeGithubApp { .. }
     ) || is_provider_flow_frame(frame)
 }
 
@@ -399,6 +404,8 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::RemoveGlobalSkill { req_id, .. }
                 | ClientFrame::PatchMcpServer { req_id, .. }
                 | ClientFrame::UpsertMcpServer { req_id, .. }
+                | ClientFrame::ForgeProviders { req_id, .. }
+                | ClientFrame::ForgeGithubApp { req_id, .. }
                 | ClientFrame::RemoveMcpServer { req_id, .. } => req_id.clone(),
                 _ => return Some(other),
             };

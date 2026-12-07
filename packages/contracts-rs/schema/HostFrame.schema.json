@@ -27904,6 +27904,10 @@
           "description": "This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`\nwithout `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to\nthe named Pen peer. Clients send those frames with `machine` only\nwhen this is true: an older host drops the unknown `machine` and would act on itself.\nOmitted when false.",
           "type": "boolean"
         },
+        "remoteSourceControl": {
+          "description": "This host also routes machine-targeted Source Control frames (`forge_providers` without\n`threadId` or `cwd`, `forge_github_app`) to the named Pen peer (Settings > Source Control for\nanother machine: its git and forge CLIs and its GitHub App sign-in). Clients send\n`machine` on them only when this is true. Omitted when false.",
+          "type": "boolean"
+        },
         "remoteStorage": {
           "description": "This host also routes machine-targeted `subscribe_storage_cleanup` and\n`run_storage_cleanup` to the named Pen peer (Settings > Storage for another machine).\nClients send those frames with `machine` only when this is true: an older host drops\nthe unknown `machine` and would clean itself. Omitted when false.",
           "type": "boolean"

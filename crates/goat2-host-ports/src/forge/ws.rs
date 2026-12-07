@@ -629,11 +629,14 @@ pub fn take_read_frame(frame: ClientFrame) -> Result<TakenRead, ClientFrame> {
                 cwd: cwd.map(|c| PathBuf::from(c.as_str())),
             },
         }),
+        // `machine` naming another machine is routed there before this (ws remote_settings); one
+        // naming this machine runs here.
         ClientFrame::ForgeGithubApp {
             req_id,
             client_request_id,
             action,
             host,
+            ..
         } => Ok(TakenRead {
             req_id,
             key: client_request_id,

@@ -202,6 +202,13 @@ remoteProviderFlows?: boolean,
  */
 remoteStorage?: boolean,
 /**
+ * This host also routes machine-targeted Source Control frames (`forge_providers` without
+ * `threadId` or `cwd`, `forge_github_app`) to the named Pen peer (Settings > Source Control for
+ * another machine: its git and forge CLIs and its GitHub App sign-in). Clients send
+ * `machine` on them only when this is true. Omitted when false.
+ */
+remoteSourceControl?: boolean,
+/**
  * This host also routes machine-targeted Skills & MCP frames (`rescan_global_skills`
  * without `threadId`, `remove_global_skill`, `patch_mcp_server`, `remove_mcp_server`) to
  * the named Pen peer. Clients send those frames with `machine` only
