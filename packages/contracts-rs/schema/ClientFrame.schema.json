@@ -3080,6 +3080,60 @@
       },
       "type": "object"
     },
+    "PullRequestWatchPolicy": {
+      "additionalProperties": false,
+      "description": "Per-event watch policy. Defaults preserve the existing watch behavior.",
+      "properties": {
+        "allowedBotLogins": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "botRemarks": {
+          "$ref": "#/$defs/PullRequestWatchWakeMode",
+          "default": "ignore"
+        },
+        "checksFailed": {
+          "$ref": "#/$defs/PullRequestWatchWakeMode",
+          "default": "react"
+        },
+        "checksPassed": {
+          "$ref": "#/$defs/PullRequestWatchWakeMode",
+          "default": "react"
+        },
+        "conflictMaxIdleDays": {
+          "default": 3,
+          "format": "uint8",
+          "maximum": 90,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "conflicts": {
+          "$ref": "#/$defs/PullRequestWatchWakeMode",
+          "default": "react"
+        },
+        "humanRemarks": {
+          "$ref": "#/$defs/PullRequestWatchWakeMode",
+          "default": "react"
+        }
+      },
+      "type": "object"
+    },
+    "PullRequestWatchWakeMode": {
+      "description": "What a watched pull request event does to its thread (v1 settings.ts:907-948).",
+      "enum": [
+        "react",
+        "keep_as_context",
+        "ignore"
+      ],
+      "type": "string"
+    },
     "RemoteCardCursor": {
       "additionalProperties": false,
       "description": "Where the client stands in one remote machine's cards (R-D). Opaque to the client: the host numbers each\nmachine's cards in its own projection, so `cardSeq` keeps rising when that machine's store changes epoch\n(the host sends that as card_changed / card_removed), and `epoch` changes only when the host's\nprojection of the machine starts over (a host restart), which makes an older cursor unservable. So\nafter a host restart every `includeRemote` subscription gets one machine-scoped `cards_reset` per machine\non its next resubscribe (unless the host keeps its projection on disk): expected, not an error.",
@@ -6280,6 +6334,10 @@
           },
           "maxItems": 128,
           "type": "array"
+        },
+        "pullRequestWatchPolicy": {
+          "$ref": "#/$defs/PullRequestWatchPolicy",
+          "description": "Replace the pull request watch policy; absent leaves it unchanged."
         },
         "reqId": {
           "maxLength": 256,

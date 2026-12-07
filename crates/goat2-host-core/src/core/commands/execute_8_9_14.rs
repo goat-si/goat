@@ -173,6 +173,7 @@ pub(super) async fn execute_9(
             source_control_writing_style,
             github_account_choices,
             github_account_choice_patch,
+            pull_request_watch_policy,
             source_control_custom_instructions,
             follow_change_request_templates,
             thread_title_instructions,
@@ -294,6 +295,9 @@ pub(super) async fn execute_9(
                     }
                     if let Some(selection) = text_generation_model_selection {
                         s.text_generation_model_selection = selection;
+                    }
+                    if let Some(policy) = pull_request_watch_policy {
+                        s.pull_request_watch_policy = policy;
                     }
                     if let Some(style) = source_control_writing_style {
                         s.source_control_writing_style = style;

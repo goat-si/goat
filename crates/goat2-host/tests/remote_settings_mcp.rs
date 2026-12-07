@@ -491,6 +491,7 @@ async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate
         .command(ClientFrame::UpdateSettings {
             github_account_choices: None,
             github_account_choice_patch: None,
+            pull_request_watch_policy: None,
             req_id: "seed-b".into(),
             client_request_id: "seed-b".into(),
             provider_order: None,
@@ -1233,6 +1234,7 @@ async fn mcp_remote_redacts_remote_only_secrets_in_metadata_and_settings() {
         .command(ClientFrame::UpdateSettings {
             github_account_choices: None,
             github_account_choice_patch: None,
+            pull_request_watch_policy: None,
             req_id: "set-title-b".into(),
             client_request_id: "set-title-b".into(),
             provider_order: None,

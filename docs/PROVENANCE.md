@@ -422,6 +422,7 @@ V1's description budget is 400 characters (`packages/contracts/src/agentSurface/
 | GOAT 2 path | GOAT 1 source | Adaptation |
 |---|---|---|
 | `crates/goat2-host-core/src/core/pr_watch.rs` | `apps/server/src/orchestration-v2/pullRequestWatch.ts:134-145,305-330,525-528` at `98ff572b9c2c2a4b1d2f8aeb7a7536cae7132c84` | Rust rebase transition and default idle suppression. |
+| `crates/goat2-contracts/src/settings.rs`, `crates/goat2-host-core/src/core/pr_watch.rs`, `apps/web/src/settings/PullRequestWatchPolicyCard.tsx` | `packages/contracts/src/settings.ts:907-948`, `apps/server/src/orchestration-v2/pullRequestWatch.ts:87-99,278-315` at `98ff572b9c2c2a4b1d2f8aeb7a7536cae7132c84` | Adapt watch event modes, bot allowlist and conflict idle limits to host settings, persistent watch cursors and Settings UI. |
 
 Behaviour ported from goat-si/goat `origin/dev` 916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4, re-written in Rust (no code copied;
 the v1 sources are TypeScript/Effect). New logic only where a GOAT 2 decision differs (PRD Part 1, `docs/lanes/PART1.md`).

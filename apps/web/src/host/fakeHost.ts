@@ -248,6 +248,8 @@ export function defaultFakeHostSettings(overrides?: Partial<HostSettings>): Host
     textGenerationModelSelection: { instanceId: "codex", model: "gpt-6-luna", options: [{ id: "reasoningEffort", value: "low" }] },
     sourceControlWritingStyle: "repo_conventions",
     githubAccountChoices: {},
+    pullRequestWatchPolicySupported: true,
+    pullRequestWatchPolicy: { checksFailed: "react", checksPassed: "react", humanRemarks: "react", botRemarks: "ignore", allowedBotLogins: [], conflicts: "react", conflictMaxIdleDays: 3 },
     sourceControlCustomInstructions: "",
     followChangeRequestTemplates: true,
     threadTitleInstructions: "",
@@ -3125,6 +3127,7 @@ export class FakeHost implements Transport {
         if (frame.textGenerationModelSelection !== undefined) this.settings = { ...this.settings, textGenerationModelSelection: frame.textGenerationModelSelection };
         if (frame.sourceControlWritingStyle !== undefined) this.settings = { ...this.settings, sourceControlWritingStyle: frame.sourceControlWritingStyle };
         if (frame.githubAccountChoices !== undefined) this.settings = { ...this.settings, githubAccountChoices: frame.githubAccountChoices };
+        if (frame.pullRequestWatchPolicy !== undefined) this.settings = { ...this.settings, pullRequestWatchPolicy: frame.pullRequestWatchPolicy };
         if (frame.githubAccountChoicePatch !== undefined) {
           const choices = { ...this.settings.githubAccountChoices };
           for (const [host, login] of Object.entries(frame.githubAccountChoicePatch)) {

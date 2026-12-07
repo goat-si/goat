@@ -34,7 +34,6 @@ import {
 } from "./settingsScope.tsx";
 import { registerSettingsScopeToast } from "./settingsScopeToast.ts";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
-
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 const MAC_A: MachineRef = { nodeId: "node-mac-a", name: "Mac A" };
@@ -71,7 +70,6 @@ class MultiMachineSettingsTransport implements Transport {
   private localSubId: string | null = null;
   private remoteSubId: string | null = null;
   pendingReplies = 0;
-
   protected scheduleReply(fn: () => void): void {
     this.pendingReplies += 1;
     queueMicrotask(() => {
@@ -82,7 +80,6 @@ class MultiMachineSettingsTransport implements Transport {
       }
     });
   }
-
   constructor(opts: {
     localSettings?: Partial<HostSettings>;
     remoteSettingsData?: Partial<HostSettings>;
@@ -94,7 +91,6 @@ class MultiMachineSettingsTransport implements Transport {
     this.remoteSettingsCap = opts.remoteSettingsCap ?? true;
     this.failRemoteWriteMessage = opts.failRemoteWriteMessage ?? null;
   }
-
   send(frame: ClientFrame): void {
     this.sent.push(frame);
     if (frame.type === "subscribe_host_status") {
@@ -235,7 +231,6 @@ class MultiMachineSettingsTransport implements Transport {
       );
     }
   }
-
   onFrame(cb: (frame: HostFrame) => void): () => void {
     this.frameListeners.add(cb);
     return () => {
@@ -255,7 +250,6 @@ class MultiMachineSettingsTransport implements Transport {
     for (const cb of [...this.frameListeners]) cb(frame);
   }
 }
-
 const cleanups: Array<() => void> = [];
 let originalMatchMedia: typeof window.matchMedia;
 let originalResizeObserver: typeof globalThis.ResizeObserver;
@@ -299,7 +293,6 @@ afterEach(() => {
   vi.restoreAllMocks();
   document.body.innerHTML = "";
 });
-
 async function waitForUi<T>(fn: () => T, timeout = 5000): Promise<T> {
   return vi.waitFor(
     async () => {
@@ -311,7 +304,6 @@ async function waitForUi<T>(fn: () => T, timeout = 5000): Promise<T> {
     { timeout, interval: 10 },
   );
 }
-
 async function waitForSettledTransport(
   transport: MultiMachineSettingsTransport,
   requiredTypes: ReadonlyArray<ClientFrame["type"]>,
@@ -361,7 +353,6 @@ function mountScopedPage(opts: {
       </V1I18n>
     );
   }
-
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -391,7 +382,6 @@ describe("Settings machine scope across all host-backed pages", () => {
       await waitForSettledTransport(transport, ["subscribe_host_status", "subscribe_fleet"]);
       expect(container.querySelector("[data-settings-scope-sentence]"), pathname).toBeNull();
     }
-
     const older = mountScopedPage({
       pathname: "/settings/general",
       transportOpts: { remoteSettingsCap: false },
@@ -406,7 +396,6 @@ describe("Settings machine scope across all host-backed pages", () => {
     registerSettingsScopeToast((type, title, description) => {
       toasts.push({ type, title, ...(description ? { description } : {}) });
     });
-
     const { container, transport } = mountScopedPage({
       pathname: "/settings/general",
       transportOpts: {
@@ -420,7 +409,6 @@ describe("Settings machine scope across all host-backed pages", () => {
         </V1Boundary>
       ),
     });
-
     // Default with 2 machines is "All environments".
     const keepAwakeSwitch = await waitForUi(() => {
       const sentence = container.querySelector("[data-settings-scope-sentence]");
@@ -433,12 +421,10 @@ describe("Settings machine scope across all host-backed pages", () => {
       expect(sw?.hasAttribute("data-disabled")).toBe(false);
       return sw;
     });
-
     // Toggle "Keep awake while agents work" under "All environments": fans out to Mac A + Mac B and fires GOAT 1 partial failure toast.
     act(() => {
       keepAwakeSwitch?.click();
     });
-
     await waitForUi(() => {
       const fanOutFrames = transport.sent.filter((f) => f.type === "update_settings");
       expect(fanOutFrames).toHaveLength(2);
@@ -451,7 +437,6 @@ describe("Settings machine scope across all host-backed pages", () => {
       expect(toasts.at(-1)?.description).toContain("Could not save on Mac B: Mac B is offline");
       expect(toasts.at(-1)?.description).toContain("Saved on Mac A.");
     });
-
     // Switch scope to Mac B only: reads Mac B's value (false) without touching Mac A.
     const trigger = container.querySelector<HTMLButtonElement>("[data-settings-scope-trigger]");
     act(() => {
@@ -467,7 +452,6 @@ describe("Settings machine scope across all host-backed pages", () => {
     act(() => {
       macBOption?.click();
     });
-
     await waitForUi(() => {
       expect(container.querySelector("[data-settings-scope-sentence]")?.textContent).toContain(
         "Applying settings on",
@@ -480,6 +464,38 @@ describe("Settings machine scope across all host-backed pages", () => {
     });
   });
 
+  it("disables watch policy writes to an older remote host", async () => {
+    const { container, transport } = mountScopedPage({
+      pathname: "/settings/source-control", initialScopeMachine: MAC_B.nodeId,
+      transportOpts: { remoteSettingsData: {} }, children: <SourceControlSettingsMain />,
+    });
+    const select = await waitForUi(() => {
+      const el = container.querySelector<HTMLSelectElement>('select[aria-label="Failed checks"]');
+      expect(el).not.toBeNull();
+      expect(el?.disabled).toBe(true);
+      expect(container.querySelector('[data-watch-policy]')?.textContent).toContain("Update this host");
+      return el;
+    });
+    act(() => { if (select) { select.value = "ignore"; select.dispatchEvent(new Event("change", { bubbles: true })); } });
+    expect(transport.sent.filter((f) => f.type === "update_settings")).toHaveLength(0);
+  });
+
+  it("enables watch policy writes only for a supporting target", async () => {
+    const { container, transport } = mountScopedPage({
+      pathname: "/settings/source-control", initialScopeMachine: MAC_B.nodeId,
+      transportOpts: { remoteSettingsData: { pullRequestWatchPolicySupported: true } }, children: <SourceControlSettingsMain />,
+    });
+    const select = await waitForUi(() => {
+      const el = container.querySelector<HTMLSelectElement>('select[aria-label="Failed checks"]');
+      expect(el?.disabled).toBe(false);
+      return el;
+    });
+    act(() => { if (select) { select.value = "ignore"; select.dispatchEvent(new Event("change", { bubbles: true })); } });
+    await waitForUi(() => expect(transport.sent.filter((f) => f.type === "update_settings")).toEqual([
+      expect.objectContaining({ machine: MAC_B, pullRequestWatchPolicy: expect.objectContaining({ checksFailed: "ignore" }) }),
+    ]));
+  });
+
   it("Source Control: switching to Mac B hides local forge discovery and toggles worktree default on Mac B only", async () => {
     const { container, transport } = mountScopedPage({
       pathname: "/settings/source-control",
@@ -490,7 +506,6 @@ describe("Settings machine scope across all host-backed pages", () => {
       },
       children: <SourceControlSettingsMain />,
     });
-
     const toggle = await waitForUi(() => {
       expect(container.querySelector("[data-forge-providers-remote-only]")).not.toBeNull();
       const sw = container.querySelector<HTMLButtonElement>('button[role="switch"]');
@@ -500,7 +515,6 @@ describe("Settings machine scope across all host-backed pages", () => {
     act(() => {
       toggle?.click();
     });
-
     await waitForUi(() => {
       const writes = transport.sent.filter((f) => f.type === "update_settings");
       expect(writes).toHaveLength(1);
@@ -522,7 +536,6 @@ describe("Settings machine scope across all host-backed pages", () => {
       },
       children: <ComputerUseSettingsMain />,
     });
-
     const masterSwitch = await waitForUi(() => {
       expect(container.querySelector("[data-cua-remote-only]")).not.toBeNull();
       expect(container.querySelector("[data-cua-helper-card]")).toBeNull();
@@ -535,7 +548,6 @@ describe("Settings machine scope across all host-backed pages", () => {
     act(() => {
       masterSwitch?.click();
     });
-
     await waitForUi(() => {
       expect(
         transport.sent.some(
@@ -566,7 +578,6 @@ describe("Settings machine scope across all host-backed pages", () => {
         </V1Boundary>
       ),
     });
-
     const mergeSwitch = await waitForUi(() => {
       // Mac B's free space and cleanup (its own feed; this host predates remoteStorage, so it says why).
       expect(container.querySelector("[data-disk-usage-remote]")).not.toBeNull();
@@ -580,7 +591,6 @@ describe("Settings machine scope across all host-backed pages", () => {
     act(() => {
       mergeSwitch?.click();
     });
-
     await waitForUi(() => {
       expect(
         transport.sent.some(
@@ -607,7 +617,6 @@ describe("Settings machine scope across all host-backed pages", () => {
         </V1Boundary>
       ),
     });
-
     // SkillsMcpSettingsScreen is React.lazy in @v1/surfaces; wait for lazy mount + remote scope + live Mac B settings.
     const themeSwitch = await waitForUi(() => {
       expect(container.querySelector("[data-mcp-remote-only]")).not.toBeNull();
@@ -619,7 +628,6 @@ describe("Settings machine scope across all host-backed pages", () => {
     act(() => {
       themeSwitch?.click();
     });
-
     await waitForUi(() => {
       expect(
         transport.sent.some(
@@ -646,7 +654,6 @@ describe("Settings machine scope across all host-backed pages", () => {
         expect(memory.container.querySelector("[data-memory-remote-settings]")?.textContent).toContain("대화에서 메모리 사용");
         expect(memory.container.querySelector("[data-memory-remote-only]")?.textContent).toContain("위 설정은 Mac B에 적용돼요.");
       });
-
       const sourceControl = mountScopedPage({
         pathname: "/settings/source-control",
         initialScopeMachine: MAC_B.nodeId,
@@ -673,7 +680,6 @@ describe("Settings machine scope across all host-backed pages", () => {
       },
       children: <MemorySettingsMain />,
     });
-
     const memSwitch = await waitForUi(() => {
       expect(container.querySelector("[data-memory-remote-settings]")).not.toBeNull();
       expect(container.querySelector("[data-memory-remote-only]")).not.toBeNull();
@@ -686,7 +692,6 @@ describe("Settings machine scope across all host-backed pages", () => {
     act(() => {
       memSwitch?.click();
     });
-
     await waitForUi(() => {
       expect(
         transport.sent.some(
@@ -717,7 +722,6 @@ describe("Settings machine scope across all host-backed pages", () => {
         state: "online" as const,
       },
     ];
-
     // 1. Remote-only single-machine fleet with Mac B selected: targets Mac B (NOT local) and keeps visible true.
     const singleRemote = resolveSettingsMachineScope({
       pathname: "/settings/general",
@@ -751,7 +755,6 @@ describe("Settings machine scope across all host-backed pages", () => {
       machine: MAC_B,
       newWorktreesStartFromOrigin: false,
     });
-
     // 2. Pending capability or fleet load with explicit remote selection: resolves to loading and fails closed (0 commands sent).
     sentCommands.length = 0;
     const pendingCap = resolveSettingsMachineScope({
@@ -776,7 +779,6 @@ describe("Settings machine scope across all host-backed pages", () => {
     );
     expect(pendingOutcome.ok).toBe(false);
     expect(sentCommands).toHaveLength(0);
-
     // 3. Older host (remoteSettingsSupported === false) with explicit remote selection: resolves to unavailable and fails closed.
     const olderHost = resolveSettingsMachineScope({
       pathname: "/settings/general",
@@ -837,7 +839,6 @@ describe("Settings machine scope across all host-backed pages", () => {
         super.send(frame);
       }
     }
-
     const transport = new DeferredUpdateTransport({
       localSettings: { keepAwakeWhileAgentsWork: true },
       remoteSettingsData: { keepAwakeWhileAgentsWork: false },

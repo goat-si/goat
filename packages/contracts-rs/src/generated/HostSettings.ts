@@ -5,6 +5,7 @@ import type { GoatBotAlerts } from "./GoatBotAlerts.ts";
 import type { McpServerConfig } from "./McpServerConfig.ts";
 import type { MemoryEpisodicRetention } from "./MemoryEpisodicRetention.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
+import type { PullRequestWatchPolicy } from "./PullRequestWatchPolicy.ts";
 import type { SnoozePreset } from "./SnoozePreset.ts";
 import type { SourceControlWritingStyle } from "./SourceControlWritingStyle.ts";
 import type { StorageCleanupSettings } from "./StorageCleanupSettings.ts";
@@ -216,4 +217,12 @@ cliProxyEndpoint?: string,
  * only the local UI's `update_settings` changes it. `update_settings` takes at most
  * [MAX_PROVIDER_ORDER] distinct instance ids ([provider_order::clean]).
  */
-providerOrder?: Array<string>, };
+providerOrder?: Array<string>,
+/**
+ * Policy for watched pull request events.
+ */
+pullRequestWatchPolicy?: PullRequestWatchPolicy,
+/**
+ * This settings feed's host accepts pullRequestWatchPolicy updates; never inferred for old peers.
+ */
+pullRequestWatchPolicySupported?: boolean, };

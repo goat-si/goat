@@ -162,6 +162,8 @@ fn record(
                 continue;
             }
             let id = pending.delivery().to_owned();
+            w.retained_context
+                .retain(|event| !pending.context_ids.contains(&event.id));
             w.cursor = pending.cursor;
             if !w.delivered_wakes.contains(&id) {
                 w.delivered_wakes.push(id);

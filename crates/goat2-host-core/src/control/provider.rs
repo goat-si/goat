@@ -327,6 +327,7 @@ fn default_selection_update_frame(
         source_control_writing_style: None,
         github_account_choices: None,
         github_account_choice_patch: None,
+        pull_request_watch_policy: None,
         source_control_custom_instructions: None,
         follow_change_request_templates: None,
         thread_title_instructions: None,

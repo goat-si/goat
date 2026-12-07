@@ -647,6 +647,7 @@ async fn cleanup_then_status_and_restore_from_snapshot() {
             disabled_built_in_skills: None,
             github_account_choices: None,
             github_account_choice_patch: None,
+            pull_request_watch_policy: None,
             storage_cleanup: Some(StorageCleanupSettingsPatch {
                 worktree_cleanup_preview: Some(false),
                 worktree_keep_recent: Some(None),
@@ -926,6 +927,7 @@ async fn snapshot_conflict_and_passing_retry_and_fresh_mode_idempotency() {
             disabled_built_in_skills: None,
             github_account_choices: None,
             github_account_choice_patch: None,
+            pull_request_watch_policy: None,
             storage_cleanup: Some(StorageCleanupSettingsPatch {
                 worktree_cleanup_preview: Some(false),
                 worktree_keep_recent: Some(None),

@@ -1806,6 +1806,15 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "Vec<String>", length(max = 128))]
         provider_order: Option<Vec<String>>,
+        /// Replace the pull request watch policy; absent leaves it unchanged.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::PullRequestWatchPolicy")]
+        pull_request_watch_policy: Option<crate::PullRequestWatchPolicy>,
         /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
         #[serde(
             default,

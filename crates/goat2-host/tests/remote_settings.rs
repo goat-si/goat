@@ -72,6 +72,14 @@ async fn remote_settings_subscription_and_update_only_change_target_machine() {
         "{remote_initial}"
     );
     assert_eq!(remote_initial["settings"]["computerUseEnabled"], true);
+    assert_eq!(
+        remote_initial["settings"]["pullRequestWatchPolicySupported"],
+        true
+    );
+    assert_eq!(
+        local_initial["settings"]["pullRequestWatchPolicySupported"],
+        true
+    );
 
     // Update settings on remote machine B only.
     send_json(
@@ -82,6 +90,7 @@ async fn remote_settings_subscription_and_update_only_change_target_machine() {
             "clientRequestId": "upd-key-1",
             "computerUseEnabled": false,
             "newWorktreesStartFromOrigin": false,
+            "pullRequestWatchPolicy": {"checksFailed":"keep_as_context","botRemarks":"react","allowedBotLogins":["ci-bot"],"conflictMaxIdleDays":7},
             "machine": remote_machine()
         }),
     )
@@ -118,6 +127,17 @@ async fn remote_settings_subscription_and_update_only_change_target_machine() {
     assert!(local_settings.new_worktrees_start_from_origin);
     assert!(!remote_settings.computer_use_enabled);
     assert!(!remote_settings.new_worktrees_start_from_origin);
+    assert_eq!(
+        remote_settings.pull_request_watch_policy.allowed_bot_logins,
+        vec!["ci-bot"]
+    );
+    assert_eq!(
+        remote_settings
+            .pull_request_watch_policy
+            .conflict_max_idle_days,
+        Some(7)
+    );
+    assert_eq!(local_settings.pull_request_watch_policy, Default::default());
 
     // Idempotent retry with the same clientRequestId succeeds cleanly.
     send_json(
@@ -128,6 +148,7 @@ async fn remote_settings_subscription_and_update_only_change_target_machine() {
             "clientRequestId": "upd-key-1",
             "computerUseEnabled": false,
             "newWorktreesStartFromOrigin": false,
+            "pullRequestWatchPolicy": {"checksFailed":"keep_as_context","botRemarks":"react","allowedBotLogins":["ci-bot"],"conflictMaxIdleDays":7},
             "machine": remote_machine()
         }),
     )
@@ -1058,6 +1079,7 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
         .command(ClientFrame::UpdateSettings {
             github_account_choices: None,
             github_account_choice_patch: None,
+            pull_request_watch_policy: None,
             req_id: "local-b-after-downgrade".into(),
             client_request_id: "local-b-after-downgrade".into(),
             provider_order: None,
@@ -1662,6 +1684,26 @@ async fn provider_setup_on_peer_without_capability_is_remote_outdated() {
         a.fake.install_updates().is_none(),
         "nothing runs on the home machine"
     );
+    a.host.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn watch_policy_write_to_old_settings_peer_fails_closed() {
+    let a = open_test_host("device-a", "Mac A").await;
+    a.host.set_peer_dialer(Arc::new(DropAfterReceiveDialer));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws?token=ui-token", listener.local_addr().unwrap());
+    let app = router(Arc::new(a.host.clone()));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut ws = tokio_tungstenite::connect_async(&url).await.unwrap().0;
+    send_json(&mut ws, json!({"type":"update_settings", "reqId":"policy-old", "clientRequestId":"policy-old-key", "pullRequestWatchPolicy":{"botRemarks":"react"}, "machine":remote_machine()})).await;
+    let res = read_until(&mut ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "policy-old"
+    })
+    .await;
+    assert_eq!(res["ok"], false, "{res}");
+    assert_eq!(res["error"]["reason"], "remote_outdated", "{res}");
     a.host.shutdown().await;
     server.abort();
 }

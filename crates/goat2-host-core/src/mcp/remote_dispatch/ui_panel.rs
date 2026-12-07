@@ -263,7 +263,9 @@ pub(crate) async fn ui_remote_settings(
         return Box::pin(ui_remote_provider_flow(host, machine, frame)).await;
     }
     let mutating = crate::ws::remote_settings::is_mutating_settings_frame(&frame);
-    let surface = if goat2_host_peer::remote_settings::is_storage_frame(&frame) {
+    let surface = if goat2_host_peer::remote_settings::is_watch_policy_frame(&frame) {
+        RemoteMachineSurface::WatchPolicy
+    } else if goat2_host_peer::remote_settings::is_storage_frame(&frame) {
         RemoteMachineSurface::Storage
     } else if goat2_host_peer::remote_settings::is_provider_setup_frame(&frame) {
         RemoteMachineSurface::ProviderSetup
@@ -506,6 +508,7 @@ pub(super) enum RemoteMachineSurface {
     SkillsMcp,
     /// Add or change an MCP server (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MCP_EDIT]).
     McpEdit,
+    WatchPolicy,
     /// Settings > Source Control (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SOURCE_CONTROL]).
     SourceControl,
     ProviderFlows,
@@ -516,7 +519,11 @@ pub(super) enum RemoteMachineSurface {
 impl RemoteMachineSurface {
     pub(super) fn outdated_message(self, label: &str) -> String {
         match self {
-            Self::Settings | Self::ProviderSetup | Self::SkillsMcp | Self::Storage => {
+            Self::Settings
+            | Self::ProviderSetup
+            | Self::SkillsMcp
+            | Self::Storage
+            | Self::WatchPolicy => {
                 format!("{label} runs an older GOAT 2; update it to change its settings")
             }
             Self::SourceControl => format!(
@@ -547,6 +554,9 @@ impl RemoteMachineSurface {
                 client.supports_ui_remote_settings
                     && client.supports_ui_remote_skills_mcp
                     && client.supports_ui_remote_mcp_edit
+            }
+            Self::WatchPolicy => {
+                client.supports_ui_remote_settings && client.supports_ui_watch_policy
             }
             Self::ProviderFlows => client.supports_ui_remote_provider_flows,
             Self::Storage => {

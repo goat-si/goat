@@ -199,6 +199,17 @@ pub fn is_mcp_edit_frame(frame: &ClientFrame) -> bool {
     matches!(frame, ClientFrame::UpsertMcpServer { .. })
 }
 
+/// Watch-policy writes require an explicit peer capability; older peers ignore the field.
+pub fn is_watch_policy_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::UpdateSettings {
+            pull_request_watch_policy: Some(_),
+            ..
+        }
+    )
+}
+
 /// True for the Settings > Source Control frames that only a peer advertising
 /// [crate::peer::MESH_CAP_UI_REMOTE_SOURCE_CONTROL] accepts (older peers decode the allowlist closed).
 pub fn is_source_control_frame(frame: &ClientFrame) -> bool {

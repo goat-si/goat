@@ -86,6 +86,7 @@ import type { PullRequestSubmitReviewWireInput } from "./PullRequestSubmitReview
 import type { PullRequestThreadReplyWireInput } from "./PullRequestThreadReplyWireInput.ts";
 import type { PullRequestThreadResolutionWireInput } from "./PullRequestThreadResolutionWireInput.ts";
 import type { PullRequestUpdateWireInput } from "./PullRequestUpdateWireInput.ts";
+import type { PullRequestWatchPolicy } from "./PullRequestWatchPolicy.ts";
 import type { ReplyModelOverride } from "./ReplyModelOverride.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RequestOutcomeKnown } from "./RequestOutcomeKnown.ts";
@@ -381,6 +382,10 @@ disabledBuiltInSkills?: Array<string>,
  * only way to change it.
  */
 providerOrder?: Array<string>,
+/**
+ * Replace the pull request watch policy; absent leaves it unchanged.
+ */
+pullRequestWatchPolicy?: PullRequestWatchPolicy,
 /**
  * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
  */
