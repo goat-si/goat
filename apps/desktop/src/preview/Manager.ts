@@ -94,13 +94,23 @@ export const createPreviewManager = (
   const egress: AgentEgressOptions = { dnsCheck: true, failClosedOnDnsError: true, ...options?.egress };
   let currentMainWindow: Electron.BrowserWindow | undefined;
   const store = createTabStore(port);
-  const control = createControlSessions({ port, store });
+  // One answer to "must this guest keep running while hidden": an agent owns the tab or is driving it right now, or
+  // its page shows a dialog. Such a guest is never throttled, frozen or closed for idleness (the closures run after
+  // automation, input and tabs exist).
+  const mustStayAwake = (tabId: string): boolean =>
+    automation.isAgentTab(tabId) || input.isAgentInjectingInput(tabId) || tabs.hasOpenDialog(tabId);
+  const control = createControlSessions({ port, store, mustStayAwake });
   let recording: Recording | undefined;
   const input = createGuestInput({
     port,
     store,
     onRecordingInput: (tabId, wc, raw) => recording?.handleGuestInput(tabId, wc, raw),
     resolvePopup: (tabId) => tabs.getPopup(tabId),
+    wakeForAgentInput: async (_tabId, wc) => {
+      try { if (typeof wc.setBackgroundThrottling === "function") wc.setBackgroundThrottling(false); } catch { /* destroyed guest */ }
+      // Throws when the page stays frozen: the input then fails instead of being reported as sent.
+      await control.wake(wc);
+    },
   });
   const screencast = createScreencast({
     port,
@@ -114,6 +124,7 @@ export const createPreviewManager = (
     requireWebContents: (tabId) => tabs.requireWebContents(tabId),
     isClosing: (tabId) => tabs.isClosing(tabId),
     resolvePopup: (tabId) => tabs.getPopup(tabId),
+    mustStayAwake,
   });
   const oopifRouter = createOopifRouter();
   const tabs = createTabLife({
@@ -127,6 +138,7 @@ export const createPreviewManager = (
       onUnregister: (popupTabId) => oopifRouter.clearTab(popupTabId),
     }),
     isAgentTab: (tabId) => automation.isAgentTab(tabId),
+    mustStayAwake,
     authorizedLoopbackOrigin: (tabId) => automation.authorizedLoopbackOrigin(tabId),
     isExplicitAgentLoopbackNav: (tabId, url) => automation.isExplicitAgentLoopbackNav(tabId, url),
     egress,

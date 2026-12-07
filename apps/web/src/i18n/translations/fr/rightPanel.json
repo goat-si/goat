@@ -39,6 +39,7 @@
   "rightPanel.shortcutsUnavailable": "Cette connexion ne permet pas de modifier les raccourcis clavier.",
   "rightPanel.startThreadScriptHelp": "Envoyez un message pour démarrer ce fil, puis exécutez les scripts du projet dans son terminal.",
   "rightPanel.startThreadToRun": "Démarrez un fil pour exécuter « {name} »",
+  "rightPanel.tabSleeping": "En veille pour économiser la mémoire",
   "rightPanel.tabs": "Onglets du panneau",
   "rightPanel.terminalNumber": "Terminal {number}",
   "rightPanel.terminalProjectOnly": "Les terminaux sont disponibles uniquement depuis un fil de projet.",

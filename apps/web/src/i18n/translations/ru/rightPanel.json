@@ -39,6 +39,7 @@
   "rightPanel.shortcutsUnavailable": "Через это подключение нельзя менять сочетания клавиш.",
   "rightPanel.startThreadScriptHelp": "Отправьте сообщение, чтобы начать тред, затем запустите скрипты проекта в его терминале.",
   "rightPanel.startThreadToRun": "Запустите тред, чтобы выполнить «{name}»",
+  "rightPanel.tabSleeping": "Спит для экономии памяти",
   "rightPanel.tabs": "Вкладки панели",
   "rightPanel.terminalNumber": "Терминал {number}",
   "rightPanel.terminalProjectOnly": "Терминал доступен только в треде проекта.",

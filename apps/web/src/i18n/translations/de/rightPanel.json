@@ -39,6 +39,7 @@
   "rightPanel.shortcutsUnavailable": "Diese Verbindung kann Tastenkürzel nicht ändern.",
   "rightPanel.startThreadScriptHelp": "Sende eine Nachricht, um den Thread zu starten, und führe Projektskripte im Terminal aus.",
   "rightPanel.startThreadToRun": "Starte einen Thread, um „{name}“ auszuführen",
+  "rightPanel.tabSleeping": "Ruht, um Speicher zu sparen",
   "rightPanel.tabs": "Panel-Tabs",
   "rightPanel.terminalNumber": "Terminal {number}",
   "rightPanel.terminalProjectOnly": "Terminalansichten sind nur in Projekt-Threads verfügbar.",

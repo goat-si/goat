@@ -1,4 +1,5 @@
-export const DEFAULT_BROWSER_WARM_SOFT_CAP = 8;
+/** Warm guests kept in total: always-kept tabs (protected, agent, unknown, new) take slots first, idle tabs fill the rest. */
+export const DEFAULT_BROWSER_WARM_SOFT_CAP = 6;
 export const DEFAULT_BROWSER_IDLE_TTL_MS = 240_000;
 export const BROWSER_REQUEST_GRACE_MS = 60_000;
 

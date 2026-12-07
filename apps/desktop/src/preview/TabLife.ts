@@ -115,6 +115,7 @@ export const createTabLife = (deps: {
   readonly popupRegistry?: ManagedPopupRegistry;
   readonly createManagedPopupHost?: PreviewPopupLifecycleOptions["createManagedHost"];
   readonly isAgentTab?: (tabId: string) => boolean;
+  /** A tab that must keep running while hidden (agent-owned or agent-driven, or showing a dialog): unthrottled, never idle-closed. */ readonly mustStayAwake?: (tabId: string) => boolean;
   readonly authorizedLoopbackOrigin?: (tabId: string) => string | null;
   readonly isExplicitAgentLoopbackNav?: (tabId: string, url: string) => boolean;
   readonly egress?: Pick<AgentEgressOptions, "lookup" | "failClosedOnDnsError">;
@@ -140,6 +141,7 @@ export const createTabLife = (deps: {
     return wc !== undefined && typeof wc.isFocused === "function" && !wc.isFocused();
   };
   const isAgentOwnedTab = (tabId: string): boolean => deps.isAgentTab?.(tabId) === true || store.get().get(tabId)?.controller === "agent";
+  const mustStayAwake = (tabId: string): boolean => isAgentOwnedTab(tabId) || deps.mustStayAwake?.(tabId) === true;
   const allowedLoopbackOriginFor = (tabId: string, wc: Electron.WebContents): string | null =>
     deps.authorizedLoopbackOrigin ? deps.authorizedLoopbackOrigin(tabId) : canonicalLoopbackOrigin(wc.isDestroyed() ? "" : wc.getURL());
   const egressRegistry = createWebContentsEgressRegistry({
@@ -567,7 +569,7 @@ export const createTabLife = (deps: {
       const wc = port.fromId(guest);
       if (disposing || !tab || tab.webContentsId !== guest || !wc || wc.isDestroyed() || closingTabIds.has(tabId) ||
         tab.controller !== "none" || tab.audible || tab.downloading === true || tab.pictureInPicture || tab.capturing ||
-        tab.unresponsive !== false || tab.navStatus.kind === "Loading" || wc.isLoadingMainFrame() || wc.isCurrentlyAudible()) return null;
+        tab.unresponsive !== false || tab.navStatus.kind === "Loading" || wc.isLoadingMainFrame() || wc.isCurrentlyAudible() || mustStayAwake(tabId)) return null;
       const id = `${++reservationSequence}`;
       let settle!: () => void;
       const settled = new Promise<void>((resolve) => { settle = resolve; });
@@ -610,8 +612,8 @@ export const createTabLife = (deps: {
       const wc = r && port.fromId(r.guest);
       if (!r || !r.active || r.cancelPending || port.now() >= r.expires || !tab || tab.webContentsId !== r.guest ||
         !wc || wc.isDestroyed() || wc.isCurrentlyAudible() || wc.isLoadingMainFrame() || tab.audible || tab.downloading === true ||
-        tab.controller !== "none" || tab.pictureInPicture || tab.capturing || tab.unresponsive !== false || tab.navStatus.kind === "Loading") return false;
-      await closeTabUnlocked(tabId);
+        tab.controller !== "none" || tab.pictureInPicture || tab.capturing || tab.unresponsive !== false || tab.navStatus.kind === "Loading" || mustStayAwake(tabId)) return false;
+      await closeTabUnlocked(tabId); // removes the tab from the store before its first await: nothing slips in after the checks
       clearReservation(tabId);
       return true;
     });
@@ -655,6 +657,8 @@ export const createTabLife = (deps: {
     }
     const currentAttachment = attached.get(webContentsId);
     await deps.screencast.keepFrameCaptureWebContentsUnthrottled(tabId, wc);
+    // prepareWebview throttles every guest; a tab that must stay awake (an agent's tab) runs unthrottled when hidden.
+    if (mustStayAwake(tabId)) try { wc.setBackgroundThrottling?.(false); } catch { /* destroyed guest */ }
     if (tab.webContentsId === webContentsId && currentAttachment?.webContents === wc) {
       assertTabZoom(tabId);
       return;

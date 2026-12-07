@@ -366,6 +366,8 @@ export function RightPanelTab(
     pending: boolean;
     title: string;
     audio: TabAudioState;
+    /** A browser tab whose page sleeps to save memory; it wakes when shown. */
+    sleeping?: boolean | undefined;
     canToggleAudio: boolean;
     audioRuntimeTabId: string | null;
     previewUrl: string | null;
@@ -408,7 +410,9 @@ export function RightPanelTab(
         className={cn(
           "relative flex shrink-0 items-center justify-center",
           narrow ? "size-4" : "size-5",
+          props.sleeping && "opacity-50",
         )}
+        data-sleeping={props.sleeping ? "" : undefined}
       >
         <SurfaceIcon
           surface={surface}
@@ -465,7 +469,14 @@ export function RightPanelTab(
                 title={title}
               />
             ) : (
-              (props.tooltip ?? title)
+              props.sleeping ? (
+                <div className="flex flex-col gap-0.5">
+                  <span>{props.tooltip ?? title}</span>
+                  <span className="text-muted-foreground">{t("rightPanel.tabSleeping")}</span>
+                </div>
+              ) : (
+                (props.tooltip ?? title)
+              )
             )}
           </TooltipPopup>
         </Tooltip>
@@ -506,7 +517,7 @@ export function RightPanelTab(
         id={props.tabId}
         aria-label={title}
         aria-selected={props.active}
-        aria-description={[props.unread ? t("rightPanel.newAnswer") : null, audio === "muted" ? t("rightPanel.audioMuted") : audio === "audible" ? t("rightPanel.audioPlaying") : null].filter(Boolean).join(", ") || undefined}
+        aria-description={[props.unread ? t("rightPanel.newAnswer") : null, audio === "muted" ? t("rightPanel.audioMuted") : audio === "audible" ? t("rightPanel.audioPlaying") : null, props.sleeping ? t("rightPanel.tabSleeping") : null].filter(Boolean).join(", ") || undefined}
         aria-controls={props.active ? props.panelId : undefined}
         tabIndex={props.active ? 0 : -1}
         data-active-tab={props.active}

@@ -135,7 +135,7 @@ export type Screencast = ReturnType<typeof createScreencast>;
 export const createScreencast = (deps: {
   readonly port: PreviewPort;
   readonly store: TabStore;
-  readonly control: Pick<ControlSessions, "get">;
+  readonly control: Pick<ControlSessions, "get"> & Partial<Pick<ControlSessions, "wake">>;
   readonly artifacts: PreviewArtifactPort | undefined;
   /** The window whose page hosts the guests. */
   readonly mainWindow: () => Electron.BrowserWindow | undefined;
@@ -145,6 +145,8 @@ export const createScreencast = (deps: {
   readonly resolvePopup?: (
     tabId: string,
   ) => { readonly webContents: Electron.WebContents; readonly hidden: boolean } | undefined;
+  /** A tab that must keep running while hidden: ending a capture leaves its guest unthrottled. */
+  readonly mustStayAwake?: (tabId: string) => boolean;
 }) => {
   const { port, store } = deps;
   const throttling =
@@ -219,6 +221,7 @@ export const createScreencast = (deps: {
     tabId: string,
     webContentsIds: ReadonlySet<number>,
   ): void => {
+    if (deps.mustStayAwake?.(tabId) === true) return;
     const popupWc = deps.resolvePopup?.(tabId)?.webContents;
     for (const webContentsId of webContentsIds) {
       const wc =
@@ -293,7 +296,7 @@ export const createScreencast = (deps: {
   };
 
   const startFrameCapture = (tabId: string, consumer: FrameCaptureConsumer): Promise<void> =>
-    sessionsLock.run(() => {
+    sessionsLock.run(async () => {
       if (!frameCaptureWindowOpen) throw new PreviewMainWindowClosedError({ tabId });
       if (deps.isClosing(tabId)) throw new PreviewTabNotFoundError({ tabId });
       const tab = store.get().get(tabId);
@@ -326,6 +329,19 @@ export const createScreencast = (deps: {
         copy.set(tabId, { consumers: new Set([consumer]), unthrottledWebContentsIds: new Set([wc.id]) });
       });
       publishCapturing(tabId, true);
+      // A guest frozen while hidden paints no frames; capturing now keeps it from being frozen again. A guest that
+      // stays frozen fails the start and gives its hold back.
+      try {
+        await deps.control.wake?.(wc);
+      } catch (error) {
+        withSessions((copy) => {
+          copy.delete(tabId);
+        });
+        publishCapturing(tabId, false);
+        restoreFrameCaptureWebContentsBackgroundThrottling(tabId, new Set([wc.id]));
+        if (sessions.size === 0) releaseMainWindowUnthrottle();
+        throw error;
+      }
     });
 
   /** v1 startRecording :3061-3066: the session remembers the recording's input options. */

@@ -39,6 +39,7 @@
   "rightPanel.shortcutsUnavailable": "이 연결에서는 키보드 단축키를 변경할 수 없습니다.",
   "rightPanel.startThreadScriptHelp": "메시지를 보내 스레드를 시작한 다음 터미널에서 프로젝트 스크립트를 실행해 주세요.",
   "rightPanel.startThreadToRun": "\"{name}\"을(를) 실행하려면 스레드를 시작해 주세요",
+  "rightPanel.tabSleeping": "메모리 절약을 위해 잠자는 중",
   "rightPanel.tabs": "패널 탭",
   "rightPanel.terminalNumber": "터미널 {number}",
   "rightPanel.terminalProjectOnly": "터미널은 프로젝트 스레드에서만 사용할 수 있어요.",
