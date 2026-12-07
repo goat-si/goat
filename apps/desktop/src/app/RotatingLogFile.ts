@@ -15,9 +15,12 @@
 //   startup therefore never receives a line (review logcap6-1);
 // - Node on Windows has no O_NOFOLLOW (nor O_NONBLOCK): OR-ing the undefined flag adds nothing, so
 //   the open would follow a symlink (corpus node-windows-no-nofollow-flag). Without the flag the
-//   name is lstat'ed before the open (a link is never opened, so O_CREAT cannot make its target),
-//   and after it the name must still be a non-link with the same file id as the open fd. A link
-//   swapped in and back out between those checks is not excluded: best effort, not atomic;
+//   name is lstat'ed before the open: a link or non-file is never opened; a missing name is created
+//   only with O_EXCL (which fails on any existing name, a dangling link included) and an existing
+//   file is opened without O_CREAT, so a link swapped in between cannot make a file elsewhere. After
+//   the open the name must still be a non-link with the open fd's device and file id, so a line never
+//   goes to a file reached through a link swapped in between. On a file system without stable file
+//   ids this last check proves less: best effort, not an atomic no-follow open;
 // - a write larger than maxBytes keeps only its newest bytes.
 // Nothing here throws into the app: a failed write, rotation or prune is skipped.
 import {
@@ -81,9 +84,11 @@ function appendIfSafe(path: string, data: Uint8Array, maxBytes: number, flags: L
     before = lstatSync(path, { bigint: true, throwIfNoEntry: false });
     if (before !== undefined && !before.isFile()) return { kind: "unsafe" };
   }
+  // With no-follow: create when missing. Without: create only a name that was missing, exclusively.
+  const create = !checkName ? constants.O_CREAT : before === undefined ? constants.O_CREAT | constants.O_EXCL : 0;
   const fd = openSync(
     path,
-    constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (flags.noFollow ?? 0) | (flags.nonBlock ?? 0),
+    constants.O_WRONLY | constants.O_APPEND | create | (flags.noFollow ?? 0) | (flags.nonBlock ?? 0),
     0o600,
   );
   try {
