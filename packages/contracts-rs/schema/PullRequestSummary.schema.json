@@ -94,8 +94,10 @@
       "description": "A bounded pull request list label.",
       "properties": {
         "color": {
-          "pattern": "^[0-9a-fA-F]{6}$",
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "name": {
           "maxLength": 512,
@@ -104,8 +106,7 @@
         }
       },
       "required": [
-        "name",
-        "color"
+        "name"
       ],
       "type": "object"
     }

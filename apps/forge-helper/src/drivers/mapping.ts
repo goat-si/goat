@@ -53,8 +53,8 @@ export function toSummary(
   const labels = "labels" in value && Array.isArray(value.labels)
     ? value.labels.slice(0, 20).flatMap((label: { name: string; color?: string | null }) =>
       label.name.trim() && Buffer.byteLength(label.name, "utf8") <= 512 && !/\p{Cc}/u.test(label.name) &&
-      typeof label.color === "string" && /^[a-f\d]{6}$/i.test(label.color)
-        ? [{ name: label.name.trim(), color: label.color }] : [])
+      (label.color == null || (typeof label.color === "string" && /^[a-f\d]{6}$/i.test(label.color)))
+        ? [{ name: label.name.trim(), color: label.color ?? null }] : [])
     : undefined;
   return {
     host: key.host,

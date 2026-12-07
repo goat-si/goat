@@ -3,4 +3,4 @@
 /**
  * A bounded pull request list label.
  */
-export type PullRequestSummaryLabel = { name: string, color: string, };
+export type PullRequestSummaryLabel = { name: string, color: string | null, };

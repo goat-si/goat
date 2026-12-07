@@ -25,3 +25,6 @@ Baseline `999b1986ac63c8ab3b6ae7eeade42b67607bc2db`. The helper summary mapper o
 ## Open gaps
 The feature is not yet complete. Schema regeneration remains, as do author/draft filtering and its cross-version capability.
 NOT RUN: failing-first host and browser assertions; remaining gates.
+
+## Label review follow-up
+Azure list labels may have no color. The fake Azure list regression failed with an empty list before the fix and passed with a null color afterwards; helper and host validation preserve null while still rejecting malformed colors. `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated` passed 6 tests before the integration merge.

@@ -1881,12 +1881,13 @@ pub(super) fn validate_summary(
                                         && name.len() <= 512
                                         && !name.chars().any(char::is_control)
                                 })
-                            && label
-                                .get("color")
-                                .and_then(Value::as_str)
-                                .is_some_and(|color| {
-                                    color.len() == 6 && color.bytes().all(|b| b.is_ascii_hexdigit())
-                                })
+                            && label.get("color").is_some_and(|color| {
+                                color.is_null()
+                                    || color.as_str().is_some_and(|color| {
+                                        color.len() == 6
+                                            && color.bytes().all(|b| b.is_ascii_hexdigit())
+                                    })
+                            })
                     })
                 })
         });
@@ -2007,6 +2008,8 @@ mod tests {
                 .name,
             "bug"
         );
+        value["labels"] = json!([{ "name": "release", "color": null }]);
+        assert!(validate_summary(value.clone(), &request).is_ok());
         value["labels"] = json!([{ "name": "bug", "color": "bad" }]);
         assert!(validate_summary(value.clone(), &request).is_err());
         value["labels"] = json!(vec![json!({"name":"bug","color":"ff0000"}); 21]);

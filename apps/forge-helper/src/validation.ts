@@ -52,7 +52,7 @@ export function isSummary(value: unknown): value is PullRequestSummary {
     optional(value, "rebaseRequired", boolean) && optional(value, "labels", (labels) =>
       Array.isArray(labels) && labels.length <= 20 && labels.every((label) => isObject(label) &&
         hasOnlyKeys(label, ["name", "color"]) && metadata(label.name) &&
-        typeof label.color === "string" && /^[a-f\d]{6}$/i.test(label.color)));
+        (label.color === null || (typeof label.color === "string" && /^[a-f\d]{6}$/i.test(label.color)))));
 }
 
 export function isDetail(value: unknown): value is PullRequestDetail {

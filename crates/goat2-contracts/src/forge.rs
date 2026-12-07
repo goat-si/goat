@@ -138,8 +138,7 @@ pub struct PullRequestActor {
 pub struct PullRequestSummaryLabel {
     #[schemars(length(min = 1, max = 512))]
     pub name: String,
-    #[schemars(regex(pattern = "^[0-9a-fA-F]{6}$"))]
-    pub color: String,
+    pub color: Option<String>,
 }
 
 /// One pull request as the chip, tab header and list show it: v1 `ThreadPullRequestKey` + url +
