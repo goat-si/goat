@@ -4816,6 +4816,32 @@
       ],
       "type": "object"
     },
+    "DispatchWorkflow": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/WorkflowDispatchInput"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "inputs"
+      ],
+      "type": "object"
+    },
     "EngineConfig": {
       "description": "Engine settings for a thread, with v1 `OrchestrationV2AppThread` field names.",
       "properties": {
@@ -16975,6 +17001,12 @@
         },
         "truncated": {
           "type": "boolean"
+        },
+        "workflows": {
+          "items": {
+            "$ref": "#/$defs/DispatchWorkflow"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -26075,6 +26107,49 @@
         "lastActivityAt"
       ],
       "type": "object"
+    },
+    "WorkflowDispatchInput": {
+      "additionalProperties": false,
+      "properties": {
+        "defaultValue": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "type": {
+          "$ref": "#/$defs/WorkflowDispatchInputKind"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "type",
+        "required"
+      ],
+      "type": "object"
+    },
+    "WorkflowDispatchInputKind": {
+      "enum": [
+        "string",
+        "boolean",
+        "choice",
+        "number",
+        "environment"
+      ],
+      "type": "string"
     },
     "WorkflowJob": {
       "additionalProperties": false,

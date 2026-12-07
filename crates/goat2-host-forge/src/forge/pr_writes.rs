@@ -723,6 +723,8 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
             "runId",
             "reviewId",
             "message",
+            "workflowId",
+            "workflowInputs",
         ],
         "pr.update" => &["title", "body", "maintainerCanModify", "baseRefName"],
         "pr.comment" => &["body"],
@@ -771,6 +773,37 @@ fn validate_input(method: &str, input: &Value) -> Result<(), ForgeHostError> {
     let ok = match method {
         "pr.run_action" => {
             let v = parse!(goat2_contracts::PullRequestActionInput);
+            if v.action == goat2_contracts::PullRequestAction::DispatchWorkflow {
+                let valid_inputs = v.workflow_inputs.as_ref().is_some_and(|inputs| {
+                    inputs.len() <= 10
+                        && inputs.iter().all(|(key, value)| {
+                            !key.is_empty()
+                                && key.len() <= 100
+                                && key.bytes().enumerate().all(|(index, ch)| {
+                                    ch.is_ascii_alphabetic()
+                                        || ch == b'_'
+                                        || (index > 0 && (ch.is_ascii_digit() || ch == b'-'))
+                                })
+                                && value.encode_utf16().count() <= 1024
+                                && !value.chars().any(char::is_control)
+                        })
+                });
+                return if v.head_sha.as_deref().is_some_and(nonempty)
+                    && v.workflow_id
+                        .is_some_and(|id| id > 0 && id <= 9_007_199_254_740_991)
+                    && valid_inputs
+                    && object.keys().all(|key| {
+                        ["action", "headSha", "workflowId", "workflowInputs"]
+                            .contains(&key.as_str())
+                    }) {
+                    Ok(())
+                } else {
+                    Err(invalid())
+                };
+            }
+            if v.workflow_id.is_some() || v.workflow_inputs.is_some() {
+                return Err(invalid());
+            }
             v.head_sha.as_deref().is_none_or(nonempty)
                 && v.expected_stack_heads
                     .as_ref()
@@ -908,6 +941,7 @@ fn authorize(
                         | "rerun-all-checks"
                         | "enqueue-merge-queue"
                         | "dequeue-merge-queue"
+                        | "dispatch-workflow"
                 ) || input.contains_key("stackNumber"))
             {
                 return Err(deny());
@@ -938,6 +972,20 @@ fn authorize(
                     return Err(invalid());
                 }
             } else if input.contains_key("runId") {
+                return Err(invalid());
+            }
+            if action == "dispatch-workflow" {
+                if !input.contains_key("headSha")
+                    || !input.contains_key("workflowId")
+                    || !input.contains_key("workflowInputs")
+                    || input.keys().any(|key| {
+                        !["action", "headSha", "workflowId", "workflowInputs"]
+                            .contains(&key.as_str())
+                    })
+                {
+                    return Err(invalid());
+                }
+            } else if input.contains_key("workflowId") || input.contains_key("workflowInputs") {
                 return Err(invalid());
             }
             if !includes(&caps.actions, action) || !includes(&viewer.actions, action) {

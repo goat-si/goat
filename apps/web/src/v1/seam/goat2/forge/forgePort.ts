@@ -165,7 +165,7 @@ export interface ForgePort extends PrActionsPort {
   supportsPullRequestWorkflowRuns?(): boolean;
   getPullRequestViewedFiles?(input: ForgePullRequestGetInput): Promise<{ files: ReadonlyArray<{ path: string; state: "viewed" | "unviewed" | "dismissed" }>; truncated: boolean }>;
   getPullRequestCheckLog?(input: ForgePullRequestGetInput & { checkUrl: string }): Promise<{ log: string | null; detail: string | null }>;
-  getPullRequestWorkflowRuns?(input: ForgePullRequestGetInput & { runId?: number }): Promise<import("@goat2/contracts-rs").PullRequestWorkflowRuns>;
+  getPullRequestWorkflowRuns?(input: ForgePullRequestGetInput & { runId?: number; includeWorkflows?: boolean }): Promise<import("@goat2/contracts-rs").PullRequestWorkflowRuns>;
   getPullRequestTimeline?(input: ForgePullRequestGetInput): Promise<PullRequestActivity>;
   supportsPullRequestLabels?(): boolean;
   supportsPullRequestListFilters?(): boolean;

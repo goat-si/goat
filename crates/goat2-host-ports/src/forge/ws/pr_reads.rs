@@ -5,7 +5,7 @@ pub enum PrRead {
     Timeline(goat2_contracts::PullRequestRef),
     ViewedFiles(goat2_contracts::PullRequestRef),
     CheckLog(goat2_contracts::PullRequestRef, String),
-    WorkflowRuns(goat2_contracts::PullRequestRef, Option<u64>),
+    WorkflowRuns(goat2_contracts::PullRequestRef, Option<u64>, bool),
     Diff(goat2_contracts::PullRequestDiffArgs),
     Contents(goat2_contracts::PullRequestDiffFileContentsArgs),
     LinkedThreads(goat2_contracts::PullRequestRef),
@@ -20,6 +20,7 @@ pub fn take(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFrame> {
             cwd,
             pull_request,
             run_id,
+            include_workflows,
             thread_id,
             ..
         } => (
@@ -27,7 +28,7 @@ pub fn take(frame: ClientFrame, args: Value) -> Result<TakenRead, ClientFrame> {
             client_request_id,
             cwd,
             thread_id,
-            PrRead::WorkflowRuns(pull_request, run_id),
+            PrRead::WorkflowRuns(pull_request, run_id, include_workflows.unwrap_or(false)),
         ),
         ClientFrame::PullRequestCheckLog {
             req_id,
@@ -159,10 +160,10 @@ pub async fn execute(
     validate_cwd_and_thread(host, cwd.clone(), thread_id.as_ref()).await?;
     let mut result = CommandValue::default();
     match read {
-        PrRead::WorkflowRuns(reference, run_id) => {
+        PrRead::WorkflowRuns(reference, run_id, include_workflows) => {
             result.pull_request_workflow_runs = Some(Box::new(
                 forge
-                    .pull_request_workflow_runs(cwd, reference, run_id)
+                    .pull_request_workflow_runs(cwd, reference, run_id, include_workflows)
                     .await
                     .map_err(map_forge_error)?,
             ));

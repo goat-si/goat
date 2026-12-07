@@ -77,3 +77,46 @@ it.each(["pull_request", "pull_request_target"])("allows cancellation for %s", a
   await page.getByRole("button", { name: "Confirm cancellation" }).click();
   expect(cancel).toHaveBeenCalledWith(10);
 });
+
+it("renders typed dispatch inputs and confirms before starting the workflow", async () => {
+  const load = async () => ({ runs: [], jobs: [], truncated: false, workflows: [{ id: 42, name: "Deploy", inputs: [{ name: "target", description: "Destination", type: "choice", required: true, options: ["staging", "production"] }, { name: "dry_run", description: "Dry run", type: "boolean", required: false, defaultValue: "false" }] }] });
+  const dispatch = vi.fn(async () => true);
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  root.render(<WorkflowRuns load={load} dispatch={dispatch} />);
+  await page.getByText("Workflow runs", { exact: true }).click();
+  await page.getByRole("button", { name: "Run workflow" }).click();
+  await page.getByLabelText("Workflow").selectOptions("42");
+  await page.getByLabelText("Destination").selectOptions("production");
+  await page.getByRole("button", { name: "Run workflow" }).click();
+  expect(dispatch).not.toHaveBeenCalled();
+  await page.getByRole("button", { name: "Confirm workflow run" }).click();
+  expect(dispatch).toHaveBeenCalledWith(42, { target: "production", dry_run: "false" });
+});
+
+it("submits string, numeric and environment inputs", async () => {
+  const load = async () => ({ runs: [], jobs: [], truncated: false, workflows: [{ id: 43, name: "Release", inputs: [{ name: "note", description: "Note", type: "string", required: true }, { name: "count", description: "Count", type: "number", required: true }, { name: "environment", description: "Environment", type: "environment", required: true }] }] });
+  const dispatch = vi.fn(async () => true);
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  root.render(<WorkflowRuns load={load} dispatch={dispatch} />);
+  await page.getByText("Workflow runs", { exact: true }).click();
+  await page.getByRole("button", { name: "Run workflow" }).click();
+  await page.getByLabelText("Workflow").selectOptions("43");
+  await page.getByLabelText("Note").fill("Release notes");
+  await page.getByLabelText("Count").fill("3");
+  await page.getByLabelText("Environment").fill("production");
+  await page.getByRole("button", { name: "Run workflow" }).click();
+  await page.getByRole("button", { name: "Confirm workflow run" }).click();
+  expect(dispatch).toHaveBeenCalledWith(43, { note: "Release notes", count: "3", environment: "production" });
+});
+
+it("explains when some workflow definitions were omitted", async () => {
+  const load = async () => ({ runs: [], jobs: [], truncated: false });
+  const loadWorkflows = async () => ({ workflows: [{ id: 44, name: "Valid", inputs: [] }], truncated: true });
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+  root.render(<WorkflowRuns load={load} loadWorkflows={loadWorkflows} dispatch={async () => true} />);
+  await page.getByText("Workflow runs", { exact: true }).click();
+  await page.getByRole("button", { name: "Run workflow" }).click();
+  await expect.element(page.getByText("Some workflows were omitted.")).toBeVisible();
+  await page.getByLabelText("Workflow").selectOptions("44");
+  await expect.element(page.getByRole("button", { name: "Run workflow" })).toBeEnabled();
+});

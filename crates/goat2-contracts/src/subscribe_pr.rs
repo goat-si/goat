@@ -11,6 +11,7 @@ pub(super) fn closed_pr_workflow_runs<'de, D: serde::Deserializer<'de>>(
         crate::ProjectText,
         crate::PullRequestRef,
         Option<u64>,
+        Option<bool>,
         Option<ThreadId>,
         Option<crate::MachineRef>,
     ),
@@ -28,12 +29,15 @@ pub(super) fn closed_pr_workflow_runs<'de, D: serde::Deserializer<'de>>(
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         run_id: Option<u64>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        include_workflows: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
         thread_id: Option<ThreadId>,
         #[serde(default, deserialize_with = "closed_optional_machine_ref")]
         machine: Option<crate::MachineRef>,
     }
     let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
     if !valid_pr_ref(&r.pull_request)
+        || (r.include_workflows == Some(true) && r.run_id.is_some())
         || r.run_id
             .is_some_and(|id| id == 0 || id > 9_007_199_254_740_991)
     {
@@ -45,6 +49,7 @@ pub(super) fn closed_pr_workflow_runs<'de, D: serde::Deserializer<'de>>(
         r.cwd,
         r.pull_request,
         r.run_id,
+        r.include_workflows,
         r.thread_id,
         r.machine,
     ))

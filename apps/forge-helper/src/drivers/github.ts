@@ -27,6 +27,7 @@ import type { ProviderAdapter } from "./types.ts";
 import { prReaders } from "./pr-reads.ts";
 import { actionJobId, fetchLogLocation, readCheckLog } from "./github-check-log.ts";
 import { readWorkflowJobs, readWorkflowRuns } from "./github-workflow-runs.ts";
+import { dispatchWorkflow, listDispatchWorkflows } from "./github-workflow-dispatch.ts";
 import { cancelWorkflowRun } from "./github-cancel-run.ts";
 import { failedCheckRunIds, rerunFailedChecks } from "./github-rerun.ts";
 import { listAssigneeCandidates, makeAssigneeGraphql, readAssigneePermission, readAssignees, setAssignees } from "./github-assignees.ts";
@@ -176,6 +177,14 @@ function fixedFailure(error: { readonly reason?: string; readonly retryAt?: numb
   }
 }
 
+function workflowRestFailure(error: { readonly reason?: string; readonly retryAt?: number }): ForgeError {
+  const tag = (error as { readonly _tag?: string })._tag;
+  if (tag === "GitHubApiNotFoundError") return new ForgeError("not_found");
+  if (tag === "GitHubApiRateLimitError" || tag === "SourceControlRateLimitPausedError") return new ForgeError("rate_limited", error.retryAt);
+  if (tag === "GitHubApiAuthenticationError" || tag === "GitHubNotSignedInError") return new ForgeError("unavailable");
+  return fixedFailure(error);
+}
+
 /** The host can persist these value-free, credential-scoped observations in the recovery packet. */
 export interface GitHubAdapter extends ProviderAdapter {
   pauseUpdates(snapshot: CredentialSnapshot, signal: AbortSignal): Promise<ReadonlyArray<Pause>>;
@@ -302,10 +311,10 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         // v1's gitHubViewerPermissions grants ready/draft exactly when viewerAccess.canUpdate.
         // Re-running or cancelling jobs needs write access, the same grant as approving workflow runs.
         const actions = viewerPermissions.actions.includes("approve-workflows")
-          ? [...viewerPermissions.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const, "enqueue-merge-queue" as const, "dequeue-merge-queue" as const] : viewerPermissions.actions;
+          ? [...viewerPermissions.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const, "enqueue-merge-queue" as const, "dequeue-merge-queue" as const, ...(detail.headRepositoryNameWithOwner?.toLowerCase() === key.repository.toLowerCase() ? ["dispatch-workflow" as const] : [])] : viewerPermissions.actions;
         // The provider reads at most 100 labels; refuse enqueue if more labels may be hidden.
         const allowedActions = detail.labelsComplete === true && await pullRequestHoldReason(detail) === null ? actions : actions.filter((action) => action !== "enqueue-merge-queue");
-        return { capabilities: { ...pr.capabilities, assignees: true, milestone: true, deleteComment: true, workflowRuns: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const, "enqueue-merge-queue" as const, "dequeue-merge-queue" as const] },
+        return { capabilities: { ...pr.capabilities, assignees: true, milestone: true, deleteComment: true, workflowRuns: true, actions: [...pr.capabilities.actions, "rerun-failed-checks" as const, "cancel-workflow-run" as const, "dismiss-review" as const, "rerun-all-checks" as const, "enqueue-merge-queue" as const, "dequeue-merge-queue" as const, "dispatch-workflow" as const] },
           viewerPermissions: { ...failClosedPermissions({ ...viewerPermissions,
           editChangeRequest: viewerPermissions.actions.includes("ready"),
           maintainerEdits: detail.viewerPermissions.maintainerEdits === true }), assignees: canAssign === true, milestone: canMilestone === true, actions: allowedActions }, ...capabilityMetadata(detail, identity) };
@@ -380,6 +389,14 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
             if (typeof headSha !== "string" || detail.headSha !== headSha || typeof runId !== "number" || !detail.headBranch || !detail.headRepositoryNameWithOwner) throw new WritePreconditionError();
             const cancelled = await invoke(cancelWorkflowRun(instance.rest.rest, { host: key.host, repository: key.repository, headSha, runId, target: { number: key.number, headBranch: detail.headBranch, headRepository: detail.headRepositoryNameWithOwner } }));
             if (!cancelled) throw new WritePreconditionError();
+            return {};
+          }
+          if (input.action === "dispatch-workflow") {
+            const detail = await read(pr.getChangeRequest(key), key, credential, signal);
+            verifyUrl(key, detail.url);
+            if (typeof input.headSha !== "string" || detail.headSha !== input.headSha || typeof input.workflowId !== "number" || !input.workflowInputs || typeof input.workflowInputs !== "object" || !detail.headBranch || !detail.headRepositoryNameWithOwner) throw new WritePreconditionError();
+            const done = await dispatchWorkflow({ host: key.host, repository: key.repository, headSha: input.headSha, headBranch: detail.headBranch, headRepository: detail.headRepositoryNameWithOwner, workflowId: input.workflowId, inputs: input.workflowInputs as Record<string, unknown>, rest: (method, path, body) => read(instance.rest.rest({ host: key.host, operation: "dispatchWorkflow", method, path, ...(body === undefined ? {} : { body }), maxResponseBytes: 262144 }), key, credential, signal, workflowRestFailure, true) });
+            if (!done) throw new WritePreconditionError();
             return {};
           }
           if ((args as { action?: unknown }).action === "rerun-failed-checks") return rerunChecks(args as { headSha?: unknown });
@@ -473,6 +490,11 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
       if (!detail.headSha || !/^[0-9a-f]{40,64}$/iu.test(detail.headSha)) throw new ForgeError("transport");
       const input = { repository: key.repository, host: key.host, headSha: detail.headSha,
         rest: (path: string) => conditionalRead(key, credential, signal, path, "readWorkflowRuns") };
+      if (key.includeWorkflows) {
+        if (detail.headRepositoryNameWithOwner?.toLowerCase() !== key.repository.toLowerCase()) return { runs: [], jobs: [], workflows: [], truncated: false };
+        const listing = await listDispatchWorkflows({ repository: key.repository, headSha: detail.headSha, rest: (method, path) => read(instance.rest.rest({ host: key.host, operation: "listDispatchWorkflows", method, path, maxResponseBytes: 262144 }), key, credential, signal, workflowRestFailure, true) });
+        return { runs: [], jobs: [], ...listing };
+      }
       return key.runId === undefined ? { ...await readWorkflowRuns(input), jobs: [] } : { runs: [], ...await readWorkflowJobs({ ...input, runId: key.runId }) };
     },
     async getPullRequestCheckLog(key, credential, signal) {

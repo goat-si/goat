@@ -7281,6 +7281,14 @@ pub enum ClientFrame {
             deserialize_with = "crate::serde_util::present_nonnull"
         )]
         #[ts(optional)]
+        #[schemars(with = "bool")]
+        include_workflows: Option<bool>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
         #[schemars(with = "ThreadId")]
         thread_id: Option<ThreadId>,
         #[serde(
@@ -14065,11 +14073,61 @@ pub struct WorkflowJob {
     pub completed_at: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkflowDispatchInputKind {
+    String,
+    Boolean,
+    Choice,
+    Number,
+    Environment,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkflowDispatchInput {
+    pub name: String,
+    pub description: String,
+    #[serde(rename = "type")]
+    pub kind: WorkflowDispatchInputKind,
+    pub required: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub default_value: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "Vec<String>")]
+    #[ts(optional)]
+    pub options: Option<Vec<String>>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
+pub struct DispatchWorkflow {
+    #[ts(type = "number")]
+    pub id: u64,
+    pub name: String,
+    pub inputs: Vec<WorkflowDispatchInput>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(deny_unknown_fields)]
 pub struct PullRequestWorkflowRuns {
     pub runs: Vec<WorkflowRun>,
     pub jobs: Vec<WorkflowJob>,
     pub truncated: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "Vec<DispatchWorkflow>")]
+    #[ts(optional)]
+    pub workflows: Option<Vec<DispatchWorkflow>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
