@@ -9,6 +9,7 @@ import { access, readdir, realpath, stat } from "node:fs/promises";
 import * as nodePath from "node:path";
 import { stripInspectOptions } from "../inspectorGuard.ts";
 import { stripPasskeyBridgeEnv } from "../passkeys/passkeyBridgeEnv.ts";
+import { readEnvInsensitive } from "./shellPath.ts";
 
 export type EditorLaunchStyle = "direct-path" | "goto" | "line-column";
 
@@ -306,8 +307,8 @@ export function resolveWindowsCmdShimLaunch(
       throw new Error("Cannot invoke Windows command shim with unsafe characters in arguments.");
     }
   }
-  const windowsRoot = env.SYSTEMROOT || env.windir || String.raw`C:\Windows`;
-  const comspec = env.ComSpec || env.COMSPEC || `${windowsRoot}\\System32\\cmd.exe`;
+  const windowsRoot = readEnvInsensitive(env, "SYSTEMROOT", "WINDIR") || String.raw`C:\Windows`;
+  const comspec = readEnvInsensitive(env, "COMSPEC") || `${windowsRoot}\\System32\\cmd.exe`;
   const quotedLine = tokens.map((token) => `"${token}"`).join(" ");
   return {
     command: comspec,
@@ -406,13 +407,11 @@ export function isVersionedBundle(entry: string, name: string): boolean {
 }
 
 function readEnvPath(env: NodeJS.ProcessEnv): string {
-  return env.PATH ?? env.Path ?? env.path ?? "";
+  return readEnvInsensitive(env, "PATH", "Path", "path") ?? "";
 }
 
 function resolveWindowsPathExtensions(env: NodeJS.ProcessEnv): readonly string[] {
-  const rawValue =
-    env.PATHEXT ??
-    Object.entries(env).find(([key, value]) => key.toUpperCase() === "PATHEXT" && value !== undefined)?.[1];
+  const rawValue = readEnvInsensitive(env, "PATHEXT");
   const fallback = [".COM", ".EXE", ".BAT", ".CMD"];
   if (!rawValue) return fallback;
   const parsed: string[] = [];
@@ -860,7 +859,9 @@ export function createExternalLauncher(deps: ExternalLauncherDeps = {}): Desktop
       if (WINDOWS_CMD_UNSAFE_PATTERN.test(expanded)) {
         throw new Error("file-manager cannot open a path containing unsafe characters");
       }
-      await spawnDetached({ command: "explorer.exe", args: [`/select,${expanded}`], env: launchEnv });
+      // Explorer reads `/` as a switch; convert drive path separators to `\`.
+      const explorerTarget = expanded.replaceAll("/", "\\");
+      await spawnDetached({ command: "explorer.exe", args: [`/select,${explorerTarget}`], env: launchEnv });
       return;
     }
     await spawnDetached({ command: "xdg-open", args: [pathApi.dirname(expanded)], env: launchEnv });
@@ -923,7 +924,8 @@ export function createExternalLauncher(deps: ExternalLauncherDeps = {}): Desktop
       }
       const launchEnv = sanitizeExternalLaunchEnv(env);
       const command = platform === "darwin" ? "open" : platform === "win32" ? "explorer.exe" : "xdg-open";
-      await spawnDetached({ command, args: [target], env: launchEnv });
+      const openTarget = platform === "win32" ? target.replaceAll("/", "\\") : target;
+      await spawnDetached({ command, args: [openTarget], env: launchEnv });
       return;
     }
 

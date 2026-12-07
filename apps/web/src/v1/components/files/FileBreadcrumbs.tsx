@@ -24,6 +24,7 @@ import {
   breadcrumbPathOf,
   type FileBreadcrumb,
   fileBreadcrumbChildren,
+  fileBreadcrumbLabel,
   fileBreadcrumbParent,
   fileBreadcrumbs,
   isListableHostFolder,
@@ -42,10 +43,6 @@ interface FileBreadcrumbsProps {
   /** Deepest visible path, including descendants retained after navigating up. */
   readonly trail: string;
   readonly workspaceMutationId: string | null;
-}
-
-function pathLabel(path: string, projectName: string): string {
-  return path.slice(path.lastIndexOf("/") + 1) || projectName;
 }
 
 function BreadcrumbLabel(props: {
@@ -118,7 +115,7 @@ function BreadcrumbMenuContent(props: {
         <>
           <MenuItem closeOnClick={false} onClick={() => props.onDirectoryChange(parentPath)}>
             <ArrowLeftIcon />
-            <span className="truncate">Back to {pathLabel(parentPath, props.projectName)}</span>
+            <span className="truncate">Back to {fileBreadcrumbLabel(parentPath, props.projectName)}</span>
           </MenuItem>
           <MenuSeparator />
         </>
