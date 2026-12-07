@@ -665,8 +665,9 @@ jobs:
         run: |
           set -euo pipefail
           llvm_bin=""
-          for d in /usr/lib/llvm-*/bin; do [ -x "$d/llvm-ar" ] && [ -x "$d/lld-link" ] && [ -x "$d/llvm-readobj" ] && llvm_bin="$d"; done
-          [ -n "$llvm_bin" ] || { echo "::error::no /usr/lib/llvm-*/bin with llvm-ar, lld-link and llvm-readobj on this runner"; exit 1; }
+          # cargo-xwin links with rust-lld (lld-link flavor) from the Rust toolchain when no lld-link is on PATH.
+          for d in /usr/lib/llvm-*/bin; do [ -x "$d/llvm-ar" ] && [ -x "$d/llvm-readobj" ] && llvm_bin="$d"; done
+          [ -n "$llvm_bin" ] || { echo "::error::no /usr/lib/llvm-*/bin with llvm-ar and llvm-readobj on this runner"; exit 1; }
           echo "$llvm_bin" >> "$GITHUB_PATH"
           tools_dir="$RUNNER_TEMP/xbuild-tools"
           rm -rf "$tools_dir"
