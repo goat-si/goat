@@ -308,7 +308,12 @@ export function demoForgePullRequests(nowIso: string): DemoForgePullRequestsScen
       ],
       commentCount: 1,
       commentsTruncated: false,
-      reviewThreads: [],
+      reviewThreads: [
+        {
+          id: "demo-t-7704-1", path: "apps/web/src/v1/seam/goat2/forge/PullsScreen.browser.test.tsx", line: 42, side: "right", isResolved: false, isOutdated: false,
+          comments: [{ id: "demo-tc-7704-1", author: AUTHOR_MIRA, body: "The snapshot now reads the description first:\n\n```suggestion\n  expect(summary.firstChild).toHaveTextContent(\"Description\");\n```", createdAt: minusMinutes(nowMs, 30), url: `https://${host}/${repository}/pull/7704#discussion_r301` }],
+        },
+      ],
       commits: [
         { oid: "3a71c5f9e2b4d6a8c0e1f2a3b4c5d6e7f8a9b0c1", messageHeadline: "feat(pulls): density toggle, avatars, and keyboard triage", committedDate: minusMinutes(nowMs, 180) },
       ],
