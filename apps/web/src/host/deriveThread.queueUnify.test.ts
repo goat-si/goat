@@ -47,6 +47,27 @@ describe("deriveThread queue = shared fold", () => {
     expect(resent.queued.map((q) => q.inputId)).toEqual(["a"]);
   });
 
+  it("shows a run's resend request reopened after an earlier one was answered as a new ask", () => {
+    const view = emptyThread("t-reopen", "s1");
+    view.lines = [
+      line(1, { type: "input.accepted", inputId: "a", from: { kind: "user" }, mode: "followup", text: "task", clientRequestId: "c-a" }),
+      line(2, { type: "run.started", runId: "r1", inputIds: ["a"], generation: 1, engineRef: null }),
+      line(3, { type: "run.accepted", runId: "r1", engineTurnRef: { driver: "codex", id: "t1" } }),
+      line(4, { type: "input.accepted", inputId: "s1", from: { kind: "user" }, mode: "steer", text: "s1", clientRequestId: "c-s1" }),
+      line(5, { type: "input.steering", inputId: "s1", runId: "r1" }),
+      line(6, { type: "input.delivered", inputId: "s1", runId: "r1", as: "steer", outcome: "unknown" }),
+      line(7, { type: "request.resolved", requestId: "resend:r1", outcome: "dropped" }),
+      line(8, { type: "input.accepted", inputId: "s2", from: { kind: "user" }, mode: "steer", text: "s2", clientRequestId: "c-s2" }),
+      line(9, { type: "input.steering", inputId: "s2", runId: "r1" }),
+      line(10, { type: "run.finished", runId: "r1", outcome: "completed" }),
+    ];
+    const derived = deriveThread(view);
+    const asks = derived.entries.filter((e) => e.kind === "ask");
+    expect(asks.map((a) => [a.key, a.answer === null])).toEqual([["ask-resend:r1", false], ["ask-resend:r1-2", true]]);
+    expect(derived.openRequests.map((r) => r.requestId)).toEqual(["resend:r1"]);
+    expect(derived.queued).toEqual([]);
+  });
+
   it("shows the shared fold's queue rows, starts and active run over 5,000 seeded traces", () => {
     const problems: string[] = [];
     for (const seed of seedRange(5000)) {

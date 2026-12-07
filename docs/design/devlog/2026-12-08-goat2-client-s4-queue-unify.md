@@ -81,6 +81,34 @@ admitted start behind a run, and the Stop-held check, now on the unified start r
   `user_message` item is drawn by it, and a steer-mode row taken into a running run draws as a steer on both
   surfaces (Web `steering` "accepted", phone `steerHandoff`).
 - `QueueTracker` keeps a `startingInputIds` view because the phone projection reads it for `queueHeld`.
+- One queue-only wiring change in `packages/v1/client-runtime/src/goat2/threadProjection.ts` (outside the lane's listed
+  files, needed for Terra C1 P1 below): after each line the projection adds the fold's own open resend requests to its
+  request list, and a later `request.opened` for one keeps the fold's first time. Nothing else in that file changed.
+
+## Code review (C)
+
+Terra (gpt-6.1-terra xhigh) C round 1 at `72cd42cc2`: CHANGES. Dispositions (fixed in the next commit):
+
+1. P1 the phone held a steer (or an unknown run's inputs) behind a resend request that fold.rs opens without a
+   `request.opened` line, and showed no resend/drop prompt (the Web showed one). Pre-existing on the phone; fixed by the
+   wiring above (`foldResendRequests`). Tests in `threadProjectionQueue.unify.test.ts`: prompt shown, resend returns the
+   message to the queue, drop removes it, host wording keeps the first time; both fail without the fix.
+2. P1 the oracle built into a `target/` under the scratch folder: fixed. `oracle/run.sh` keeps only the manifest and
+   source in scratch and builds into this worktree's own `target/`; the earlier scratch build folder was deleted.
+3. P2 RFC 3339 check used `Date.parse`: replaced by a port of `serde_util::is_rfc3339` (leap second accepted, Feb 30,
+   lower-case `t`/`z`, hour 24 rejected); the resend summary is clamped like `clamp_chars` (200 scalar values). 17
+   fixed oracle traces cover these against fold.rs (`fixedDigests`).
+4. P2 Web: a host `request.opened` after the fold's own resend request kept the generic ask text and replaced the time:
+   now the host wording replaces the text and the first time stays (test in `deriveThread.queueUnify.test.ts`).
+
+Terra C round 2 (final) at `fab44172a`: CHANGES. Fixed forward (no further review round, per the two-round rule):
+
+1. P1 the phone skipped a fold resend request whose id it already held as answered, so a run's `resend:<runId>`
+   reopened after an earlier one (an unknown steer answered mid-run, then a steer still sending at the run's end) hid
+   the held steer with no prompt. The projection now replaces a settled entry when the fold holds the id open again.
+2. P2 Web kept one ask per request id forever: a reopened id now adds a new ask (`ask-<id>-2`, ...).
+
+Both have a regression test of that exact sequence (resend and drop outcomes on the phone); each fails without its fix.
 
 ## Active Branches/SHAs
 

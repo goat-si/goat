@@ -67,6 +67,30 @@ describe("phone queue = shared fold", () => {
     expect(explicit?.createdAt).toEqual(first?.createdAt);
   });
 
+  it("offers resend/drop again when the fold reopens a run's resend request after an earlier one was answered", () => {
+    const reopened = [
+      line(1, { type: "input.accepted", inputId: "in-a", from: { kind: "user" }, mode: "followup", text: "task", clientRequestId: "c-a" }),
+      line(2, { type: "run.started", runId: "run-1", inputIds: ["in-a"], generation: 1, engineRef: null }),
+      line(3, { type: "run.accepted", runId: "run-1", engineTurnRef: { driver: "codex", id: "turn-1" } }),
+      line(4, { type: "input.accepted", inputId: "in-s1", from: { kind: "user" }, mode: "steer", text: "first steer", clientRequestId: "c-s1" }),
+      line(5, { type: "input.steering", inputId: "in-s1", runId: "run-1" }),
+      line(6, { type: "input.delivered", inputId: "in-s1", runId: "run-1", as: "steer", outcome: "unknown" }),
+      line(7, { type: "request.resolved", requestId: "resend:run-1", outcome: "dropped" }),
+      line(8, { type: "input.accepted", inputId: "in-s2", from: { kind: "user" }, mode: "steer", text: "second steer", clientRequestId: "c-s2" }),
+      line(9, { type: "input.steering", inputId: "in-s2", runId: "run-1" }),
+      line(10, { type: "run.finished", runId: "run-1", outcome: "completed" }),
+    ];
+    const held = project(reopened);
+    expect(held.runtimeRequests.find((r) => r.id === "resend:run-1")).toMatchObject({ status: "pending" });
+    expect(held.turnItems.some((i) => i.type === "user_message" && i.messageId === "in-s2")).toBe(false);
+    const resent = project([...reopened, line(11, { type: "request.resolved", requestId: "resend:run-1", outcome: "resend" })]);
+    expect(resent.runtimeRequests.find((r) => r.id === "resend:run-1")?.status).not.toBe("pending");
+    expect(resent.runs.filter((r) => r.status === "queued").map((r) => r.id)).toEqual(["in-s2"]);
+    const dropped = project([...reopened, line(11, { type: "request.resolved", requestId: "resend:run-1", outcome: "dropped" })]);
+    expect(dropped.runtimeRequests.find((r) => r.id === "resend:run-1")?.status).not.toBe("pending");
+    expect(dropped.runs.filter((r) => r.status === "queued")).toEqual([]);
+  });
+
   it("projects the shared fold's queue rows and reorder payload over 5,000 seeded traces", () => {
     const problems: string[] = [];
     for (const seed of seedRange(5000)) {

@@ -1330,7 +1330,8 @@ export function projectGoat2Thread(
     // The queue fold's own resend request (fold.rs ensure_resend: an unknown run or delivery, steers still sending when
     // a run ends) has no request.opened line; it is the resend/drop prompt for the inputs it holds.
     for (const opened of foldResendRequests(queueTracker)) {
-      if (requests.has(opened.requestId)) continue;
+      // Open here and settled in the list: the fold opened the id again (a run's resend:<runId> after an earlier one).
+      if (requests.get(opened.requestId)?.status === "pending") continue;
       requests.set(opened.requestId, { opened, createdAt: parseDate(opened.openedAt) ?? at, status: "pending", resolvedAt: null });
       foldOpenedRequests.add(opened.requestId);
     }

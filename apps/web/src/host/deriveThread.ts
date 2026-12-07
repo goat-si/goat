@@ -134,9 +134,15 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
   // Engine request IDs are provider-local; RequestOpened links the item by run and item ID.
   const requestItemsByRun = new Map<string, Map<string, TurnItem>>();
   const asks = new Map<string, TranscriptAsk>();
+  // A request id opened again after it was answered (a run's resend:<runId> reopened) is a new ask with its own key.
+  const askRounds = new Map<string, number>();
   const ask = (r: RequestOpened, at: string) => {
-    if (asks.has(r.requestId)) return;
-    const a: TranscriptAsk = { kind: "ask", key: `ask-${r.requestId}`, requestId: r.requestId, summary: r.summary.split("\n")[0] ?? "", at, answer: null };
+    const existing = asks.get(r.requestId);
+    if (existing && existing.answer === null) return;
+    const round = existing ? (askRounds.get(r.requestId) ?? 1) + 1 : 1;
+    askRounds.set(r.requestId, round);
+    const key = round === 1 ? `ask-${r.requestId}` : `ask-${r.requestId}-${round}`;
+    const a: TranscriptAsk = { kind: "ask", key, requestId: r.requestId, summary: r.summary.split("\n")[0] ?? "", at, answer: null };
     asks.set(r.requestId, a);
     out.entries.push(a);
   };
