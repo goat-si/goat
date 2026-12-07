@@ -138,7 +138,7 @@ import {
 import { useThreadComposerState } from "./composer/useThreadComposerState.ts";
 import { useComposerTriggers } from "./composer/useComposerTriggers.ts";
 import { V1BotFaceForCards as BotFaceForCards, BotFaceDrawing } from "./face/BotFaceV1.tsx";
-import { InboxScreen, useInboxSummary } from "./inbox/InboxScreen.tsx";
+import { InboxDetail, InboxScreen, InboxSidebar, useInboxSummary } from "./inbox/InboxScreen.tsx";
 import { setGoat2InboxSource as setInboxSource, installGoat2InboxPort as installInboxPort } from "./inbox/source.ts";
 import { V1SideChatCloseConfirm as SideChatCloseConfirm, V1SideChatSurface as SideChatSurface, V1SideChatToggle as SideChatToggle } from "./sideChat/V1SideChatSurface.tsx";
 import * as SideChat from "./sideChat/sideChatPort.ts";
@@ -241,6 +241,9 @@ export const useV1ProviderCommands: typeof Api.useV1ProviderCommands = (entry, c
 export const V1BotFace: typeof Api.V1BotFace = BotFaceForCards;
 export const V1BotFaceAt: typeof Api.V1BotFaceAt = BotFaceDrawing;
 export const V1InboxScreen: typeof Api.V1InboxScreen = InboxScreen;
+export const V1InboxSidebar: typeof Api.V1InboxSidebar = InboxSidebar;
+export const V1InboxDetail: typeof Api.V1InboxDetail = InboxDetail;
+export type { InboxFilter as V1InboxFilter } from "./inbox/InboxScreen.tsx";
 export const V1BotMarkdown: typeof Api.V1BotMarkdown = BotMarkdown;
 export const useV1InboxSummary: typeof Api.useV1InboxSummary = useInboxSummary;
 export const setGoat2InboxSource: typeof Api.setGoat2InboxSource = setInboxSource;

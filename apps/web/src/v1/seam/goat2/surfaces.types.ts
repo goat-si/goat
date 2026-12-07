@@ -1415,8 +1415,32 @@ export declare const V1BotMarkdown: ComponentType<{
   readonly threadId?: string | null | undefined;
   readonly cwd?: string | null | undefined;
 }>;
-/** The inbox list; an item opens its thread (where the dock answers it, structure/70). */
-export declare const V1InboxScreen: ComponentType<{ readonly onOpenThread: (threadId: string) => void }>;
+/** Master-detail inbox screen (standalone split: sidebar + interactive detail well). */
+export type V1InboxFilter = "all" | "decisions" | "approvals" | "questions";
+export declare const V1InboxScreen: ComponentType<{
+  readonly onOpenThread: (threadId: string) => void;
+  readonly onOpenComputerUseSettings?: () => void;
+}>;
+export declare const V1InboxSidebar: ComponentType<{
+  readonly selectedKey: string | null;
+  readonly onSelectKey: (key: string) => void;
+  readonly query: string;
+  readonly onQueryChange: (query: string) => void;
+  readonly filter: V1InboxFilter;
+  readonly onFilterChange: (filter: V1InboxFilter) => void;
+  readonly skipOrder?: ReadonlyArray<string>;
+}>;
+export declare const V1InboxDetail: ComponentType<{
+  readonly selectedKey: string | null;
+  readonly onSelectKey: (key: string | null) => void;
+  readonly query: string;
+  readonly filter: V1InboxFilter;
+  readonly onClearFilters?: () => void;
+  readonly skipOrder?: ReadonlyArray<string>;
+  readonly onSkipItem?: (id: string) => void;
+  readonly onOpenThread: (threadId: string) => void;
+  readonly onOpenComputerUseSettings?: () => void;
+}>;
 export declare function useV1InboxSummary(): { readonly count: number; readonly total: number };
 /** What the inbox reads from the host (seam goat2/inbox/source.ts); the workspace's InboxBridge publishes it. */
 export declare function setGoat2InboxSource(source: {
@@ -1441,6 +1465,7 @@ export declare function setGoat2InboxSource(source: {
 export type V1InboxResolve = { readonly threadId: string; readonly requestId: string } & (
   | { readonly outcome: string }
   | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]> }
+  | { readonly outcome: "answered"; readonly text: string }
   | { readonly outcome: "decided"; readonly optionId: string }
 );
 /** Installs how the inbox's answers reach the host (resolve_request); returns the uninstall. */
