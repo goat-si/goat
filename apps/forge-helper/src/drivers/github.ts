@@ -21,7 +21,8 @@ import { toDetail, toSummary } from "./mapping.ts";
 import { safeHttpUrl } from "../safeHttpUrl.ts";
 import { excludeSeenAtBoundary, listCursorAt } from "../list-cursor.ts";
 import { requestCredential } from "./runtime.ts";
-import { failClosedPermissions, pullRequestHoldReason, WritePreconditionError, PartialRerunUnknown } from "../pr-writes.ts";
+import { failClosedPermissions, pullRequestHoldReason, WritePreconditionError, PartialRerunUnknown, isMutationMethod } from "../pr-writes.ts";
+import { ConditionalRestCache } from "./github-conditional-cache.ts";
 import type { ProviderAdapter } from "./types.ts";
 import { prReaders } from "./pr-reads.ts";
 import { actionJobId, fetchLogLocation, readCheckLog } from "./github-check-log.ts";
@@ -204,6 +205,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
     search: makeSearchClient,
   }), services));
   const pr = instance.pullRequests;
+  const conditionalCache = new ConditionalRestCache();
   if (!pr || !pr.getChangeRequestSummary) throw new ForgeError("unavailable");
   const summary = pr.getChangeRequestSummary;
 
@@ -248,6 +250,11 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
   }
 
   const reads = prReaders(pr, read);
+  const conditionalRead = (key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal, path: string, operation: string, mapFailure = fixedFailure) => {
+    const pinned = bind(credential, key.host);
+    return conditionalCache.read({ ...key, host: pinned.host, fingerprint: pinned.credentialFingerprint, account: credential.account, path },
+      (etag) => read(instance.rest.rest({ host: key.host, operation, path, ...(etag === undefined ? {} : { ifNoneMatch: etag }) }), key, credential, signal, mapFailure, true));
+  };
   async function mergeQueueState(key: PullRequestKey, credential: CredentialSnapshot, signal: AbortSignal) {
     const [owner, name, ...extra] = key.repository.split("/");
     if (!owner || !name || extra.length) throw new WritePreconditionError();
@@ -276,6 +283,10 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
   }
   return {
     async writePullRequest(method, key, input, credential, signal) {
+      const mutating = isMutationMethod(method);
+      const cacheKey = { ...key, host: normalizeDestination(key.host) ?? key.host };
+      if (mutating) { conditionalCache.invalidate(cacheKey); instance.raw.invalidateRestReads(cacheKey); }
+      try {
       const args = { ...key, ...input };
       if (method === "pr.capabilities") {
         const [[{ viewerPermissions, detail, identity }, canAssign], canMilestone] = await withOptionalAssigneeRead(() => withOptionalAssigneeRead(async () => {
@@ -451,13 +462,14 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
         case "pr.set_labels": if (!pr.setLabels) throw new ForgeError("unavailable"); await invoke(pr.setLabels(args as Parameters<NonNullable<typeof pr.setLabels>>[0])); break;
       }
       return {};
+      } finally { if (mutating) { conditionalCache.invalidate(cacheKey); instance.raw.invalidateRestReads(cacheKey); } }
     },
     async getPullRequestWorkflowRuns(key, credential, signal) {
       const detail = await read(pr.getChangeRequest(key), key, credential, signal);
       verifyUrl(key, detail.url);
       if (!detail.headSha || !/^[0-9a-f]{40,64}$/iu.test(detail.headSha)) throw new ForgeError("transport");
       const input = { repository: key.repository, host: key.host, headSha: detail.headSha,
-        rest: (path: string) => read(instance.rest.rest({ host: key.host, operation: "readWorkflowRuns", method: "GET", path }), key, credential, signal, fixedFailure, true) };
+        rest: (path: string) => conditionalRead(key, credential, signal, path, "readWorkflowRuns") };
       return key.runId === undefined ? { ...await readWorkflowRuns(input), jobs: [] } : { runs: [], ...await readWorkflowJobs({ ...input, runId: key.runId }) };
     },
     async getPullRequestCheckLog(key, credential, signal) {
@@ -667,7 +679,7 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime, _generation?: 
       const prefix = `repos/${repository.map(encodeURIComponent).join("/")}/commits/${encodeURIComponent(detail.headSha)}/check-runs`;
       const checkRuns: Array<PullRequestActivity["checkRuns"][number]> = [];
       for (let page = 1; page <= 100; page++) {
-        const response = await read(instance.rest.rest({ host: key.host, operation: "pullRequestWatchCheckRuns", path: `${prefix}?per_page=100&page=${page}` }), key, credential, signal,
+        const response = await conditionalRead(key, credential, signal, `${prefix}?per_page=100&page=${page}`, "pullRequestWatchCheckRuns",
           (error) => {
             const tag = (error as { readonly _tag?: string })._tag;
             if (tag === "GitHubApiRateLimitError" || tag === "SourceControlRateLimitPausedError") return new ForgeError("rate_limited", error.retryAt);

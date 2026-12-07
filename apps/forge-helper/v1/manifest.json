@@ -1126,9 +1126,9 @@
       "path": "packages/source-control-github/src/server/GitHubPullRequestApi.ts",
       "upstream": "packages/source-control-github/src/server/GitHubPullRequestApi.ts",
       "upstreamSha256": "5144d5ceda548cc689e7c0f8259091be879e926ed8ed42266fcde3a132f86070",
-      "sha256": "2b28ddaef184af868f426fe66907c955ed37f44f1f517b30e02019fe0720c6c8",
+      "sha256": "0d02dc7ad9d40c714f1261e4c1db599da592da32a4af4459f33e540afcfab206",
       "kind": "adapted",
-      "adaptation": "Split the ETag conditional into two yield statements so TypeScript can infer each Effect under the installed v1 dependency versions; cache behavior is unchanged. Use a fresh status identity and keep pinned reads on their own cancellable request lease instead of a shared batch. Adds a separate bounded closing-issues read so unsupported Enterprise schemas leave core details available."
+      "adaptation": "Split the ETag conditional into two yield statements so TypeScript can infer each Effect under the installed v1 dependency versions; cache behavior is unchanged. Use a fresh status identity and keep pinned reads on their own cancellable request lease instead of a shared batch. Adds a separate bounded closing-issues read so unsupported Enterprise schemas leave core details available. Bound and scope conditional REST bodies by credential and PR, refuse redirects, and expose write invalidation; preserve quota policy. Retry invalidated 304s once without a validator and release active flight tracking on cancellation."
     },
     {
       "path": "packages/source-control-github/src/server/GitHubPullRequestCursor.test.ts",
