@@ -398,6 +398,43 @@ pub fn unknown_name_search(name: &str, detail: &str, args: &Value) -> Value {
 mod tests {
     use super::*;
 
+    /// R1-L2: project.read/create/update output schemas stay typed contracts after the Antigravity
+    /// 8 KiB compaction: every `Project` field, its required set, and a type on every field.
+    #[test]
+    fn project_output_schemas_keep_every_typed_project_field() {
+        let generated = goat2_contracts::codegen::schema_value::<goat2_contracts::Project>();
+        let keys = |v: &Value| -> std::collections::BTreeSet<String> {
+            v["properties"]
+                .as_object()
+                .expect("properties")
+                .keys()
+                .cloned()
+                .collect()
+        };
+        let fields = keys(&generated);
+        for path in ["project.read", "project.create", "project.update"] {
+            let out = &entry(path).expect("project entry")["outputSchema"];
+            let mut have = keys(out);
+            if path == "project.create" {
+                assert!(
+                    have.remove("commitError"),
+                    "project.create lost commitError"
+                );
+            }
+            assert_eq!(have, fields, "{path} outputSchema fields");
+            assert_eq!(out["required"], generated["required"], "{path} required");
+            assert_eq!(out["type"], "object", "{path}");
+            for (name, schema) in out["properties"].as_object().expect("properties") {
+                assert!(
+                    ["type", "anyOf", "$ref"]
+                        .iter()
+                        .any(|key| schema.get(*key).is_some()),
+                    "{path}.{name} has no type"
+                );
+            }
+        }
+    }
+
     #[test]
     fn computer_use_catalog_allows_foreground_and_never_recommends_excluded_apps() {
         let req = entry("computer_use.request").expect("computer_use.request in catalog");

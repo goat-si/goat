@@ -4,6 +4,7 @@ import { analyzeRustSource, analyzePlaceholderSource } from './ratchets.ts';
 import { SPAWN_GUARD_ALLOWLIST } from './spawn-guard-allowlist.ts';
 import { windowsSpawnFindings } from './ratchet-windows-spawns.ts';
 import { windowsReadonlySyncFindings, windowsSplitPathsFindings } from './ratchet-windows-sync.ts';
+import { productionPart, promptBudgetFindings, rustItem, rustStringLiteralBytes } from './ratchets-prompt-budget.ts';
 
 test('Windows split_paths ratchet sends PATH splits through path_env', () => {
   const check = (file: string, source: string) => windowsSplitPathsFindings(file, source).map(x => x.line);
@@ -153,4 +154,67 @@ test('spawns, pipes and socketpairs count outside one direct spawn_locked/create
     assert.deepEqual(sites(listed, spawns(maxMatches)), []);
     assert.deepEqual(sites(listed, spawns(maxMatches + 1)), [maxMatches + 1]);
   }
+});
+
+test('prompt-budget counts production Rust string literals, skill cores, signature paths and listed MCP tools', () => {
+  const rust = [
+    'const A: &str = "abc"; // "comment"',
+    '/* "block" */ const B: &str = r#"x"y"#;',
+    "fn f<'a>(c: char) -> bool { c == '\"' || c == '\\'' || c == 'q' }",
+    'const C: &[u8] = b"no";',
+    'let s = "esc\\"aped";',
+    'const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[',
+    '    CatalogGroup { label: "Index", paths: &["thread.read"] },',
+    '];',
+    '#[cfg(test)]',
+    'mod tests { const T: &str = "test text does not count"; }',
+  ].join('\n');
+  assert.equal(productionPart(rust).includes('test text'), false);
+  assert.equal(productionPart(rust).includes('thread.read'), false);
+  // abc (3) + x"y (3) + no (2) + esc\"aped (9)
+  assert.equal(rustStringLiteralBytes(productionPart(rust)), 17);
+  const skills = [
+    'pub const SCREEN_CODE_SKILL_CORE: &str = "<screen_code>\\n\\',
+    'abc</screen_code>";',
+    'pub const CODE_MODE_SKILL_CORE: &str = "cm";',
+    'pub fn browser_skill_core(_l: impl Fn(&str) -> bool) -> String {',
+    '    "br".to_owned()',
+    '}',
+    'pub fn computer_use_skill_core(p: P) -> String {',
+    '    format!("cu {x}")',
+    '}',
+    'pub const OTHER: &str = "not resident";',
+  ].join('\n') + '\n';
+  const mcp = 'const CORE_SIGNATURE_PATHS: &[&str] = &[\n    "thread.read",\n    "task.create",\n];\nconst OTHER: &str = "x";\n';
+  const screenSchema = { type: 'object', properties: { code: { type: 'string' } } };
+  const registry = JSON.stringify([
+    { path: 'surface.describe', name: 'goat_describe', listing: 'core', description: 'd', inputSchema: { type: 'object' } },
+    { path: 'screen.run', name: 'goat_screen_run', listing: 'screen', description: 's' },
+    { path: 'thread.read', name: 'goat_thread_read', description: 'not listed' },
+  ]);
+  const sources = {
+    instructions: rust,
+    registry,
+    skills,
+    mcp,
+    contractSchemas: {
+      'packages/contracts-rs/schema/ScreenRunRequest.schema.json': JSON.stringify(screenSchema),
+      'packages/contracts-rs/schema/CodeRunRequest.schema.json': '{}',
+    },
+  };
+  assert.equal(rustItem(skills, 'browser_skill_core').includes('"br"'), true);
+  const findings = promptBudgetFindings(sources);
+  assert.ok(findings.every(f => f.ratchet === 'prompt-budget'));
+  assert.deepEqual(findings.map(f => f.weight), [
+    17,
+    '<screen_code>\\n\\\nabc</screen_code>'.length, 2, 2, 6,
+    'thread.readtask.create'.length,
+    JSON.stringify({ name: 'goat_describe', description: 'd', inputSchema: { type: 'object' } }).length,
+    JSON.stringify({ name: 'goat_screen_run', description: 's', inputSchema: screenSchema }).length,
+  ]);
+  // A renamed skill core, a missing signature list or an unsourced generated schema fails loudly.
+  assert.throws(() => promptBudgetFindings({ ...sources, skills: 'pub const CODE_MODE_SKILL_CORE: &str = "x";\n' }), /SCREEN_CODE_SKILL_CORE not found/);
+  assert.throws(() => promptBudgetFindings({ ...sources, mcp: '' }), /CORE_SIGNATURE_PATHS not found/);
+  const unsourced = JSON.stringify([{ path: 'other.run', name: 'goat_other', listing: 'core', description: 'o' }]);
+  assert.throws(() => promptBudgetFindings({ ...sources, registry: unsourced }), /has no input schema/);
 });

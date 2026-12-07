@@ -1644,7 +1644,9 @@ async fn meta_discovery_and_direct_calls() {
             .and_then(Value::as_str)
             .is_some_and(|s| s.starts_with("(project.create "))
     );
-    assert!(full["value"]["entry"].to_string().len() > 10000);
+    // R1-L2: project.create's outputSchema points at project.read's full Project schema, so the
+    // complete entry stays under Antigravity's 8 KiB cap.
+    assert!(full["value"]["entry"].to_string().len() < 7_500);
     let search = call(
         &url,
         "good",
@@ -4900,8 +4902,8 @@ async fn antigravity_grant_applies_tighter_mcp_result_cap_over_http() {
     assert_eq!(agy_default["status"], "ok");
     assert!(agy_default.get("truncated").is_none());
 
-    // With includeOutputSchema:true, project.create full schema is ~10.6 KiB: fits under default 32 KiB,
-    // truncated under 8 KiB Antigravity cap.
+    // With includeOutputSchema:true every project.* entry also fits Antigravity's 8 KiB cap (R1-L2;
+    // it was ~10.6 KiB for project.create and truncated).
     let default_res = call(
         &url,
         "good",
@@ -4920,14 +4922,22 @@ async fn antigravity_grant_applies_tighter_mcp_result_cap_over_http() {
     )
     .await;
     assert_eq!(agy_res["status"], "ok");
-    assert_eq!(agy_res["truncated"], true);
-    assert_eq!(
-        agy_res["maxBytes"].as_u64().unwrap(),
-        super::ANTIGRAVITY_MCP_RESULT_MAX_BYTES as u64
-    );
-    assert!(
-        agy_res["originalBytes"].as_u64().unwrap() > super::ANTIGRAVITY_MCP_RESULT_MAX_BYTES as u64
-    );
+    assert!(agy_res.get("truncated").is_none(), "{agy_res}");
+    assert!(agy_res["value"]["entry"]["outputSchema"].is_object());
+    for path in ["project.list", "project.read", "project.update"] {
+        let res = call(
+            &url,
+            "antigravity",
+            "goat_describe",
+            json!({"path": path, "detail": "full", "includeOutputSchema": true}),
+        )
+        .await;
+        assert_eq!(res["status"], "ok", "{path}");
+        assert!(
+            res.get("truncated").is_none(),
+            "{path} truncated for Antigravity"
+        );
+    }
 }
 
 #[tokio::test]

@@ -14,6 +14,7 @@ import {
   normalizeRepoPath, scriptKindFor,
 } from "./ratchet-source.ts";
 import { analyzeOsSideEffects, isOsSideEffectSource } from "./os-side-effects.ts";
+import { measurePromptBudget } from "./ratchets-prompt-budget.ts";
 export { MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
   isBudgetedFile, isTestCode, isWebCode, normalizeRepoPath } from "./ratchet-source.ts";
 
@@ -42,6 +43,7 @@ export const RATCHET_IDS = [
   "windows-readonly-sync",
   "windows-split-paths",
   "os-side-effect-apis",
+  "prompt-budget",
 ] as const;
 
 export type RatchetId = (typeof RATCHET_IDS)[number];
@@ -104,6 +106,8 @@ export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
     "Production Rust calling std::env::split_paths instead of goat2_engine_api::path_env::split_paths: an unmatched quote hides the rest of PATH on Windows (docs/design/windows-landmine-audit.md WA-7)",
   "os-side-effect-apis":
     "OS prompt, window, focus, sound, sleep, background-item and non-loopback listen APIs beyond OS_SIDE_EFFECT_ALLOWLIST (docs/design/os-side-effects.md)",
+  "prompt-budget":
+    "Bytes of resident agent prompt text and tool listing: instructions.rs string literals, resident skill cores, goat_call Common paths list and the MCP tools listed to every engine with their contract schemas (scripts/lib/ratchets-prompt-budget.ts)",
 };
 
 const EFFECT_HOOKS = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
@@ -629,6 +633,7 @@ export function measureRepoRatchets(
     "windows-readonly-sync": [],
     "windows-split-paths": [],
     "os-side-effect-apis": [],
+    "prompt-budget": [],
   };
 
   for (const file of files) {
@@ -645,6 +650,7 @@ export function measureRepoRatchets(
   }
   byRatchet["raw-engine-cwd-reads"].push(...measureRawEngineCwdReads(repoRoot));
   byRatchet["goat2-host-src-lines"].push(...measureHostFacadeLines(repoRoot));
+  byRatchet["prompt-budget"].push(...measurePromptBudget(repoRoot));
   const layers = measureCrateLayers(repoRoot);
   byRatchet["crates-without-layer"].push(...layers.missing);
   byRatchet["crate-layer-violations"].push(...layers.violations);
