@@ -1486,7 +1486,7 @@ jobs:
             check_args="$(printf '%s\n' "$out" | sed -n 's/^check_args=//p')"
             if [ -n "$check_args" ]; then read -r -a args <<< "$check_args"; fi
           fi
-          cargo xwin check --locked --target x86_64-pc-windows-msvc --all-targets "${args[@]}"
+          cargo xwin check --keep-going --locked --target x86_64-pc-windows-msvc --all-targets "${args[@]}"
 
   # Deadlock-free aggregate PR status check (runs only on pull_request; skipped on push and lane=full).
   # Activated jobs must succeed; inactive jobs may be skipped.
