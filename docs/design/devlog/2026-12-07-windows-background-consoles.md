@@ -49,4 +49,11 @@ Baseline for the symptom comparison is `48779df28a`. The implementation starts a
   passed with `windows-visible-child` at 0/0. The Windows run used the installed
   Python runtime and Node 22's experimental type-stripping option.
 
+Terra reviewed `4b9632b866` against the integration branch and cleared the
+conditional older-Windows P1 for this interim delivery. The full scratch workload
+on that code again counted zero new visible windows. The Windows service tests
+passed 135 with one ignored, and the focused Node tests passed 33. Fast TypeScript
+CI identified an incomplete ratchet fixture and two unchecked-index type errors
+in the scanner. The follow-up completes the fixture and guards both lookups.
+
 NOT RUN: older Windows desktop observation, full CI, release or live installation.

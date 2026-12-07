@@ -36,7 +36,7 @@ function maskUnixRustItems(text: string, code: string): string {
   const out = code.split("");
   const attrs = /#(!?)\s*\[\s*cfg\s*\(([^\]]*)\)\s*\]/gu;
   for (const m of text.matchAll(attrs)) {
-    if (!unixOnlyCfg(m[2]) || code.slice((m.index ?? 0), (m.index ?? 0) + 1) !== "#") continue;
+    if (!m[2] || !unixOnlyCfg(m[2]) || code[m.index] !== "#") continue;
     if (m[1]) return code.replace(/[^\n]/gu, " ");
     const after = (m.index ?? 0) + m[0].length;
     const next = /^(?:\s|#\s*\[[^\]]*\])*/u.exec(code.slice(after));
@@ -165,7 +165,7 @@ export function windowsSpawnFindings(file: string, text: string): RatchetFinding
           declared.add(n.name.text);
           if (ts.isVariableDeclarationList(n.parent) && (n.parent.flags & ts.NodeFlags.Const) !== 0) options.set(n.name.text, init);
         }
-        if (ts.isCallExpression(init) && ts.isIdentifier(init.expression) && init.expression.text === "require" && init.arguments.length === 1 && ts.isStringLiteral(init.arguments[0]) && /^(?:node:)?child_process$/u.test(init.arguments[0].text)) {
+        if (ts.isCallExpression(init) && ts.isIdentifier(init.expression) && init.expression.text === "require" && init.arguments.length === 1 && init.arguments[0] && ts.isStringLiteral(init.arguments[0]) && /^(?:node:)?child_process$/u.test(init.arguments[0].text)) {
           if (ts.isIdentifier(n.name)) namespaces.add(n.name.text);
           else if (ts.isObjectBindingPattern(n.name)) for (const e of n.name.elements) if (ts.isIdentifier(e.name) && methods.test((e.propertyName ?? e.name).getText(source))) names.set(e.name.text, (e.propertyName ?? e.name).getText(source));
         }
