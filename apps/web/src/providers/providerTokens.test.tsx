@@ -203,7 +203,8 @@ describe("W7-3c Slice 5: providers raw hex -> same-hex :root CSS tokens", () => 
       await Promise.resolve();
     });
 
-    const statusSpan = refreshBtn?.querySelector<HTMLSpanElement>("span") ?? null;
+    // The status is text beside the button (Label in Name), not inside it.
+    const statusSpan = container.querySelector<HTMLSpanElement>("[data-providers-check-status]");
     expect(statusSpan?.textContent).toBe("Check failed");
     expect(statusSpan?.style.color).toBe("var(--goat2-danger, #D83A3A)");
   });

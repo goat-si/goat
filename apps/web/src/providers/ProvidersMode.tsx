@@ -192,12 +192,16 @@ function ProvidersSidebar({
     <nav aria-label={tr("providers.sidebar.title")} data-providers-sidebar="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", borderRight: "1px solid var(--goat2-border, #ECECEC)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, gap: 2, paddingBottom: 8, paddingInline: 8, paddingTop: 10, width: 280, minHeight: 0 }}>
       <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between", paddingBottom: 8, paddingInline: 8, paddingTop: 4 }}>
         <div style={text(13, INK, 600)}>{tr("providers.sidebar.title")}</div>
-        <button type="button" aria-label={tr("providers.sidebar.checkAll")} title={act.error ? localizeHostError(act.error) : tr("providers.sidebar.checkAll")} disabled={act.busy !== null}
-          onClick={() => void act.run("refresh", () => call("server.refreshProviders", {}))}
-          style={{ all: "unset", alignItems: "center", display: "flex", gap: 6, cursor: "pointer" }}>
-          <span style={text(11, act.error ? "var(--goat2-danger, #D83A3A)" : FAINT)}>{act.busy ? tr("providers.action.checking") : act.error ? tr("providers.sidebar.checkFailed") : checkedAt ? tr("providers.sidebar.checkedAgo", { ago: ago(checkedAt, now) }) : ""}</span>
-          <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke={FAINT} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
-        </button>
+        {/* The check status is text beside the button, so the button's name ("Check all providers again") is all a
+            person sees on it (WCAG 2.5.3 Label in Name); the icon button keeps a 24px target (2.5.8). */}
+        <div style={{ alignItems: "center", display: "flex", gap: 2 }}>
+          <span data-providers-check-status="" style={text(11, act.error ? "var(--goat2-danger, #D83A3A)" : FAINT)}>{act.busy ? tr("providers.action.checking") : act.error ? tr("providers.sidebar.checkFailed") : checkedAt ? tr("providers.sidebar.checkedAgo", { ago: ago(checkedAt, now) }) : ""}</span>
+          <button type="button" aria-label={tr("providers.sidebar.checkAll")} title={act.error ? localizeHostError(act.error) : tr("providers.sidebar.checkAll")} disabled={act.busy !== null}
+            onClick={() => void act.run("refresh", () => call("server.refreshProviders", {}))}
+            style={{ all: "unset", alignItems: "center", borderRadius: 6, cursor: "pointer", display: "flex", height: 24, justifyContent: "center", width: 24 }}>
+            <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke={FAINT} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          </button>
+        </div>
       </div>
       <label style={{ alignItems: "center", backgroundColor: "var(--goat2-input-bg, #EDEDED)", borderRadius: 8, display: "flex", flexShrink: 0, gap: 8, height: 32, marginBottom: 8, paddingInline: 10 }}>
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="2" /><path d="m20 20-3.5-3.5" stroke={FAINT} strokeWidth="2" strokeLinecap="round" /></svg>

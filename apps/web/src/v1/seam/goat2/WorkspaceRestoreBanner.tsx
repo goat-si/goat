@@ -155,7 +155,9 @@ function Goat2ThreadWorkspaceBanner({
         : t("details.recreate");
   return (
     <div className="flex flex-wrap items-center gap-2 p-2">
-      <div className="min-w-0 flex-1">
+      {/* A real basis: in a narrow column the actions wrap below instead of squeezing the explanation to a few
+          characters per line. */}
+      <div className="min-w-0 shrink grow basis-64">
         <div>{title}</div>
         <div>{body}</div>
         {error && (
