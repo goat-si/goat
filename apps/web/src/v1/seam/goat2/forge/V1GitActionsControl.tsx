@@ -458,7 +458,7 @@ function LocalGitActionsControl({
           ...(input.filePaths ? { filePaths: [...input.filePaths] } : {}),
           ...(input.prDraft ? { prDraft: true } : {}),
           ...(input.prTitle?.trim() ? { prTitle: input.prTitle.trim() } : {}),
-          ...(input.prBody?.trim() ? { prBody: input.prBody.trim() } : {}),
+          ...(input.prBody !== undefined ? { prBody: input.prBody } : {}),
           ...(input.prBaseBranch && !isRemoteScope && port.supportsPrBaseSelection?.() ? { prBaseBranch: input.prBaseBranch } : {}),
           ...(input.prTemplatePath && !isRemoteScope && port.supportsPrTemplates?.() ? { prTemplatePath: input.prTemplatePath } : {}),
         },
@@ -527,9 +527,9 @@ function LocalGitActionsControl({
       const message = commitMessage;
       const title = prTitle;
       const base = prBaseBranch;
-      const template = prTemplate;
+      const template = !scopeMachine && port.supportsPrTemplates?.() ? prTemplate : null;
       const body = prBody;
-      const sendBody = body.trim() && (!template || !gitTextGeneration || prBodyEdited || title.trim());
+      const sendBody = prBodyEdited || Boolean(body.trim() && (!template || !gitTextGeneration || title.trim()));
       const action = dialogCommitAction;
       resetDialogState();
       void executeGitAction({
@@ -555,8 +555,8 @@ function LocalGitActionsControl({
       const title = prTitle;
       const body = prBody;
       const base = prBaseBranch;
-      const template = prTemplate;
-      const sendBody = body.trim() && (!template || !gitTextGeneration || prBodyEdited || title.trim());
+      const template = !scopeMachine && port.supportsPrTemplates?.() ? prTemplate : null;
+      const sendBody = prBodyEdited || Boolean(body.trim() && (!template || !gitTextGeneration || title.trim()));
       resetDialogState();
       void executeGitAction({
         action: "create_pr",

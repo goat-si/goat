@@ -1373,6 +1373,7 @@ export const client_frame__git_run_action = {
   "featureBranch": false,
   "prBaseBranch": "main",
   "prDraft": false,
+  "prTemplatePath": ".github/PULL_REQUEST_TEMPLATE/bug.md",
   "prTitle": "Add forge wiring",
   "reqId": "r",
   "threadId": "t1",
@@ -1383,6 +1384,7 @@ export const client_frame__git_status = {
   "clientRequestId": "c",
   "cwd": "/work/repo",
   "includePr": true,
+  "prTemplatesBase": "main",
   "reqId": "r",
   "threadId": "t1",
   "type": "git_status"

@@ -7347,6 +7347,18 @@
             }
           ]
         },
+        "prTemplates": {
+          "description": "On-demand GitHub PR templates as `[path, body]` pairs from the requested base tree.",
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        },
         "publishPending": {
           "$ref": "#/$defs/PendingRepositoryPublish"
         },

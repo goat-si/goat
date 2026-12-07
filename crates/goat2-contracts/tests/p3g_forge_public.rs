@@ -46,7 +46,9 @@ fn forge_and_git_client_frames_are_closed_and_never_echo_rejected_inputs() {
         json!({"type":"git_pull","reqId":"pull","clientRequestId":"pull-key","cwd":"/work/repo","threadId":"t1"}),
         json!({"type":"git_status","reqId":"r1","clientRequestId":"c1","cwd":"/work/repo"}),
         json!({"type":"git_status","reqId":"r2","clientRequestId":"c2","cwd":"/work/repo","threadId":"t1","includePr":true}),
+        json!({"type":"git_status","reqId":"templates","clientRequestId":"templates","cwd":"/work/repo","prTemplatesBase":"main"}),
         json!({"type":"git_run_action","reqId":"r3","clientRequestId":"c3","cwd":"/work/repo","action":"commit_push_pr","commitMessage":"feat: test","threadId":"t1"}),
+        json!({"type":"git_run_action","reqId":"r3b","clientRequestId":"c3b","cwd":"/work/repo","action":"create_pr","prTemplatePath":".github/PULL_REQUEST_TEMPLATE/bug.md"}),
         json!({"type":"forge_providers","reqId":"r4","clientRequestId":"c4"}),
         json!({"type":"pull_request_get","reqId":"r5","clientRequestId":"c5","cwd":"/work/repo","pullRequest":{"host":"github.com","repository":"owner/repo","number":42},"includeDetail":true}),
         json!({"type":"thread_pull_request","reqId":"r6","clientRequestId":"c6","threadId":"t1","refresh":false}),
@@ -69,6 +71,7 @@ fn forge_and_git_client_frames_are_closed_and_never_echo_rejected_inputs() {
     for bad in [
         json!({"type":"git_run_action","reqId":"r","clientRequestId":"c","cwd":"/w","action":"commit","commitMessage":"   "}),
         json!({"type":"git_run_action","reqId":"r","clientRequestId":"c","cwd":"/w","action":"commit","filePaths":[]}),
+        json!({"type":"git_run_action","reqId":"r","clientRequestId":"c","cwd":"/w","action":"create_pr","prTemplatePath":"../../secret"}),
         json!({"type":"pull_request_get","reqId":"r","clientRequestId":"c","cwd":"/w","pullRequest":{"host":"github.com","repository":"noslash","number":1}}),
         json!({"type":"pull_request_get","reqId":"r","clientRequestId":"c","cwd":"/w","pullRequest":{"host":"github.com","repository":"owner/repo","number":0}}),
         json!({"type":"subscribe_pull_request","subId":"s","cwd":"/w","pullRequest":{"host":"user@github.com","repository":"owner/repo","number":1}}),

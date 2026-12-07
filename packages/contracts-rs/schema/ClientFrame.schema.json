@@ -9299,6 +9299,11 @@
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef"
         },
+        "prTemplatesBase": {
+          "description": "Request PR templates from this base branch; an empty string selects the default base.",
+          "maxLength": 256,
+          "type": "string"
+        },
         "refreshUpstream": {
           "description": "When true, run an isolated non-interactive upstream fetch before reading local status\nso `behindCount` reflects recent remote pushes (default false).",
           "type": "boolean"
@@ -9420,6 +9425,12 @@
         },
         "prDraft": {
           "type": "boolean"
+        },
+        "prTemplatePath": {
+          "description": "Committed GitHub template path selected from the PR base tree.",
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
         },
         "prTitle": {
           "maxLength": 512,

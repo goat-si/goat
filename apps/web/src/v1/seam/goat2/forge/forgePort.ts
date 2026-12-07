@@ -80,7 +80,7 @@ export const PR_MERGED_DETAIL_CACHE_TTL_MS = 10 * 60_000;
 export const PR_CHECKS_CACHE_TTL_MS = 15_000;
 
 export type ForgeGitStatusInput = Omit<CommandBody<"git_status">, "type">;
-export type ForgeGitActionInput = Omit<CommandBody<"git_run_action">, "type"> & { readonly prTemplatePath?: string };
+export type ForgeGitActionInput = Omit<CommandBody<"git_run_action">, "type">;
 export type ForgeThreadPrInput = Omit<CommandBody<"thread_pull_request">, "type">;
 export type ForgePullRequestGetInput = Omit<CommandBody<"pull_request_get">, "type">;
 
@@ -577,6 +577,15 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
     supportsGitPull: () => gitPullSupported,
     supportsPrBaseSelection: () => prWriteMethods.has("git_create_pr_base"),
     supportsPrTemplates: () => prWriteMethods.has("git_create_pr_templates"),
+    async getPrTemplates(input) {
+      if (!enabled || !prWriteMethods.has("git_create_pr_templates")) throw unavailableError();
+      const request = { cwd: input.cwd, ...(input.threadId ? { threadId: input.threadId } : {}), prTemplatesBase: input.baseBranch ?? "" };
+      const result = await client.gitStatus(request);
+      if (!result.ok) throw new Error(result.error?.message ?? webT("forge.templatesUnavailable"));
+      const status = result.value?.gitStatus;
+      if (!status?.prTemplates) throw new Error(webT("forge.templatesUnavailable"));
+      return status.prTemplates.map(([path, body]) => ({ path, body }));
+    },
     async pullGit(input) {
       if (!enabled || !gitPullSupported) throw unavailableError();
       const { machineNodeId } = resolveScopeMachineNodeId(client, input);

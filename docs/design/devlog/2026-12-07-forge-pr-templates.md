@@ -3,19 +3,28 @@
 ## Goal
 Offer committed PR templates from the selected base tree when creating a pull request.
 
-## Work in progress
-The branch factors GitHub template discovery into a bounded list of committed regular blobs,
-preserving automatic template selection. The create dialog has a capability-gated picker, and
-passes the selected path for generated content or the seeded body for manual content. The host
-endpoint, wire capability and actual generated-content integration remain to be implemented;
-the picker is exercised with a mock port and is not yet available against a live host. The choices
-test has not yet been run failing-first.
+## Implementation
+GitHub template discovery lists bounded committed regular blobs from the resolved base tree.
+An explicit `git_status.prTemplatesBase` read returns the choices only when requested; the host
+advertises `git_create_pr_templates`. The create dialog passes a selected path for generated
+content and seeds the editable manual body. The host validates the path against the base tree
+before mutation. Explicitly clearing the body keeps it empty. The choices test has not been run
+failing-first.
 
 ## Verification
 `pnpm exec vitest run --project browser src/v1/seam/goat2/forge/PrTemplatePicker.browser.test.tsx`
-passed three tests with a mock forge port. The first run failed because the test used the wrong
+passed five tests with a mock forge port. The first run failed because the test used the wrong
 accessible label; it did not establish a failing-first product regression.
 `pnpm --filter @goat2/web typecheck` passed for the picker worktree.
 
-NOT RUN: Cargo tests and checks; the machine's load exceeded the lane's limit of 16 during the
-work. NOT RUN: helper, host handler, live-host tests, screenshot, ratchets and clippy.
+`cargo test -p goat2-host-forge pr_template` passed five tests; `cargo test -p goat2-host-forge
+selected_pr_template` passed three tests before the additional explicit-empty-body case was added.
+`GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated` passed six tests.
+The focused `forgePort.test.ts` capability and transport case passed. `cargo check -p goat2-host
+--tests` passed before the final test-only additions. A temporary Playwright spec passed and
+captured `gh32-pr-template.png` on the Vite demo with an in-memory forge fixture.
+`cargo test -p goat2-host --test forge_wiring git_status_reads_pr_templates_only_on_request`
+passed one real WebSocket and Git repository test.
+
+NOT RUN: full touched-crate suites, ratchets and clippy. The helper
+test is not applicable because this slice reads local Git and does not change the forge helper.

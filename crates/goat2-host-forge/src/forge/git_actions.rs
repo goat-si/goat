@@ -179,6 +179,7 @@ pub struct StackedActionInput {
     pub pr_title: Option<String>,
     pub pr_body: Option<String>,
     pub pr_base_branch: Option<String>,
+    pub pr_template_path: Option<String>,
     pub pr_draft: bool,
 }
 
@@ -327,6 +328,7 @@ fn non_repo_status() -> GitStatusResult {
         ahead_of_default_count: 0,
         has_working_tree_changes: false,
         working_tree: GitWorkingTreeStatus::default(),
+        pr_templates: None,
         branch_changes: None,
         pr: None,
     }
@@ -590,6 +592,60 @@ pub(crate) async fn list_remotes(git: &Git, cwd: &Path) -> Result<Vec<String>, G
 async fn resolve_primary_remote(git: &Git, cwd: &Path) -> Result<Option<String>, GitActionError> {
     let remotes = list_remotes(git, cwd).await?;
     Ok(crate::worktree::default_branch::resolve_primary_remote(&remotes).map(str::to_owned))
+}
+
+/// Read bounded GitHub templates from the same base tree used by PR creation.
+pub async fn read_pr_template_choices(
+    git: &Git,
+    cwd: &Path,
+    requested_base: Option<&str>,
+) -> Result<Vec<[String; 2]>, GitActionError> {
+    let root = ensure_repo_root(git, cwd).await?;
+    let base = match requested_base {
+        Some(base) => base.to_owned(),
+        None => resolve_default_branch(git, &root)
+            .await
+            .unwrap_or_else(|| "main".to_owned()),
+    };
+    validate_ref_name(&base, "base branch")?;
+    let remote = resolve_primary_remote(git, &root).await?;
+    let remote_ref = remote.map(|remote| format!("refs/remotes/{remote}/{base}"));
+    let base_ref = if let Some(reference) = remote_ref {
+        let output = git
+            .run(
+                "git_actions.template_base_ref",
+                &root,
+                &["show-ref", "--verify", "--quiet", &reference],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    env: non_interactive_env(),
+                    timeout: Some(QUICK_TIMEOUT),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(map_git_error)?;
+        if output.success() {
+            reference
+        } else if requested_base.is_none() {
+            base
+        } else {
+            return Err(GitActionError::Precondition(
+                "The selected base branch does not exist on the remote.".into(),
+            ));
+        }
+    } else if requested_base.is_none() {
+        base
+    } else {
+        return Err(GitActionError::Precondition(
+            "Cannot verify the base branch without a git remote.".into(),
+        ));
+    };
+    Ok(text_context::list_pr_templates(git, &root, &base_ref)
+        .await?
+        .into_iter()
+        .map(|(path, body)| [path, body])
+        .collect())
 }
 
 /// Maximum number of tracked paths and total argument bytes passed as literal pathspecs to
@@ -1093,6 +1149,33 @@ pub async fn run_stacked_action_with_text_options(
             .await
             .map_err(GitActionFailure::pre_mutation)?;
         Some((base_branch, remote))
+    } else {
+        None
+    };
+
+    let selected_pr_template = if let Some(path) = input.pr_template_path.as_deref() {
+        if !wants_pr {
+            return Err(GitActionFailure::pre_mutation(
+                GitActionError::InvalidRequest(
+                    "A pull request template can only be selected for a create action.".into(),
+                ),
+            ));
+        }
+        let choices = read_pr_template_choices(git, &repo_root, input.pr_base_branch.as_deref())
+            .await
+            .map_err(GitActionFailure::pre_mutation)?;
+        Some(
+            choices
+                .into_iter()
+                .find(|[name, _]| name == path)
+                .map(|[_, body]| body)
+                .ok_or_else(|| {
+                    GitActionFailure::pre_mutation(GitActionError::InvalidRequest(
+                        "The selected pull request template is not available in the base branch."
+                            .into(),
+                    ))
+                })?,
+        )
     } else {
         None
     };
@@ -1686,7 +1769,9 @@ pub async fn run_stacked_action_with_text_options(
                         ));
                     }
                 };
-                let template = if options.follow_templates {
+                let template = if selected_pr_template.is_some() {
+                    selected_pr_template.clone()
+                } else if options.follow_templates {
                     text_context::read_provider_template(
                         git,
                         &repo_root,
@@ -1764,7 +1849,7 @@ pub async fn run_stacked_action_with_text_options(
             };
             let body = generated_pr
                 .map(|(_, body)| body)
-                .unwrap_or_else(|| input.pr_body.unwrap_or_default());
+                .unwrap_or_else(|| input.pr_body.or(selected_pr_template).unwrap_or_default());
             mutated = true;
             progress::emit(GitActionProgressEvent::PhaseStarted {
                 phase: GitActionProgressPhase::Pr,

@@ -37,7 +37,12 @@ it("loads choices for the base and returns the selected committed body", async (
   expect(load).toHaveBeenCalledWith({ cwd: "/repo", threadId: "t1", baseBranch: "release" });
 });
 
-it.each([true, false])("seeds the %s generation mode create action", async (generation) => {
+it.each([
+  { generation: true, edit: null },
+  { generation: false, edit: null },
+  { generation: true, edit: "Edited body" },
+  { generation: true, edit: "" },
+])("seeds the create action (generation=$generation, edit=$edit)", async ({ generation, edit }) => {
   const sent: ForgeGitActionInput[] = [];
   const base = createTestForgePort({ enabled: true, onGitAction: (action) => sent.push(action) });
   installForgePort({ ...base, supportsPrTemplates: () => true, getPrTemplates: async () => [
@@ -56,9 +61,10 @@ it.each([true, false])("seeds the %s generation mode create action", async (gene
   await expect.element(page.getByRole("option", { name: ".github/PULL_REQUEST_TEMPLATE/bug.md" })).toBeInTheDocument();
   await page.getByRole("combobox", { name: "Pull request template" }).selectOptions(".github/PULL_REQUEST_TEMPLATE/bug.md");
   await expect.element(page.getByRole("textbox", { name: "Pull request description" })).toHaveValue("## Bug details");
+  if (edit !== null) await page.getByRole("textbox", { name: "Pull request description" }).fill(edit);
   if (!generation) await page.getByRole("textbox", { name: "Pull request title" }).fill("Fix the bug");
   await page.getByRole("button", { name: "Create PR", exact: true }).click();
   await expect.poll(() => sent.length).toBe(1);
   expect(sent[0]?.prTemplatePath).toBe(".github/PULL_REQUEST_TEMPLATE/bug.md");
-  expect(sent[0]?.prBody).toBe(generation ? undefined : "## Bug details");
+  expect(sent[0]?.prBody).toBe(edit !== null ? edit : generation ? undefined : "## Bug details");
 });
