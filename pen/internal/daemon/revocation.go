@@ -614,6 +614,9 @@ func (d *Daemon) kickLiveSessionsByNodeID(nodeID string) int {
 		if l.sec != nil {
 			l.sec.Close(wire.CodeNotAdmitted)
 		}
+		if l.abort != nil {
+			l.abort()
+		}
 	}
 	return len(doomed)
 }

@@ -1398,6 +1398,26 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
+    /// `artifact.pull`: one file of a thread on a linked machine into this thread's `artifacts/`.
+    async fn artifact_pull(&self, caller: &Caller, args: ArtifactPullArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "artifact.pull is not supported here",
+            false,
+        )
+    }
+    /// `artifact.push`: one file of this thread into a thread's `artifacts/` on a linked machine.
+    async fn artifact_push(&self, caller: &Caller, args: ArtifactPushArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "artifact.push is not supported here",
+            false,
+        )
+    }
     /// Pre-key authorization for destructive control-plane writes (`settings.write`):
     /// allowed directly inside `full-access` (except `machine.trust`, which always requires
     /// explicit person approval for the exact `penNodeId:deviceId` target); otherwise raises an

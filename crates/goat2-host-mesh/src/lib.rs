@@ -32,6 +32,7 @@ pub(crate) mod pen_service {
 
 pub mod caller_authority;
 pub mod control_plane;
+pub mod pen_dial;
 pub mod pen_links;
 pub mod phones;
 pub mod remote_links;

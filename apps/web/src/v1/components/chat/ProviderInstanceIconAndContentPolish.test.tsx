@@ -15,7 +15,7 @@ import {
 import {
   GOAT_CONNECT_CLI_COMING_SOON_MESSAGE,
   GOAT_CONNECT_COMING_SOON,
-} from "@goat/shared/goatConnect";
+} from "../../packages/shared/src/goatConnect";
 import { DIFF_SURFACE_THEME_UNSAFE_CSS, resolveDiffThemeName } from "../../lib/diffRendering";
 import { READABLE_LIGHT_THEME_NAME } from "../../lib/readableSyntaxTheme";
 import { ProjectIconBadge } from "../../../settings/projects/ProjectIconBadge";

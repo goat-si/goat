@@ -719,6 +719,7 @@ The state folder (default `~/.goat2/pen`, Dev `~/.goat2-dev/pen`; `GOAT2_PEN_HOM
 | `watch` | | view lines (below) |
 | `watch.snapshot` | | snapshot lines (section "Snapshot watch") |
 | `service.register` | `name`, `port`, `key` | section "Registration" |
+| `service.dial` | `nodeId`, `noisePub`, `name` | section "Service dial" (v1.13): one answer line, then the connection is the stream |
 | `traffic.report` | `node`, `relay`, `in`, `out` | section "Traffic counters" |
 | `invite.cancel`, `invite.status`, `invite.ack`, bound `invite` | | section "Bound invites" |
 | `join.code`, `join.code.watch`, `join.code.answer` | | section "Code join" (v1.10) |
@@ -750,7 +751,7 @@ A push result is `taken`, `offline`, `refused`, `not taken: the relay is busy (4
 
 A node counts, for the last 24 hours, the stream bytes it carried with each member over each path, in 15-minute buckets (96 of them), in memory only. Only DATA payload bytes count (no framing, CREDIT or FIN, nothing of the layers below). At most 512 (member, path) pairs are held; a new pair past that, while all of them still hold bytes, is refused.
 
-Sessions the node accepts for `tcp` and named `service` are counted by the node itself. Sessions that `goat2-pen pipe` and `goat2-pen forward` open report their bytes over the control socket every 2 minutes and once at the end, each report bounded by 1 s:
+Sessions the node accepts for `tcp` and named `service`, and the streams it opens for `service.dial`, are counted by the node itself. Sessions that `goat2-pen pipe` and `goat2-pen forward` open report their bytes over the control socket every 2 minutes and once at the end, each report bounded by 1 s:
 
 `{"op":"traffic.report","node":<nodeId>,"relay":<path>,"in":<bytes>,"out":<bytes>}`
 
@@ -911,6 +912,30 @@ Since v1.9 the ready line is followed, in the same write, by exactly one path li
 
 A session never changes path: a pipe that reconnects is a new pipe with its own path line. A reader takes only the line right after the ready line, ignores a path line with another version or another first word, and treats a missing one (a pipe older than 1.9) as an unknown path, never as `direct`. Nothing else is promised about stderr after the path line.
 
+### Service dial (v1.13)
+
+A program on the machine can open a service stream to a member through the running node instead of starting a `goat2-pen pipe` for it. It connects to `control.sock` (after checking the folder's `channel`) and sends:
+
+`{"op":"service.dial","nodeId":<nodeId>,"noisePub":<noisePub>,"name":<service>}`
+
+The member is taken exactly as the exact pipe takes it: it must be in the node's view with exactly that nodeId and exactly that `noisePub` text. The node opens the kind `0x01` service session the exact pipe opens (the same direct candidates and relays, racing them, with the node's entitlement) and answers exactly one line:
+
+- `{"t":"ready","nodeId","noisePub","path"}`: the far end proved it holds that Noise key (what the ready line states); `path` is the path line the exact pipe would write, without its LF (section "Exact dial and the ready line"). The connection is now the stream.
+- `{"t":"refused","error"}`: no member with that nodeId and key, or it was revoked during the dial, or this node is no longer a member.
+- `{"t":"failed","error"}`: the dial was made and failed.
+- `{"t":"busy","error"}`: 512 service streams are already open; nothing was dialed.
+- `{"error"}` with no `t`: a malformed request, refused before anything was dialed. A node older than 1.13 answers `{"error":"unknown op \"service.dial\""}`.
+
+A client sends nothing more until the answer; a connection that ends before the answer cancels the dial (the node keeps up to 64 KiB of bytes sent early as the stream's first bytes and still notices the end; more than that ends the dial without an answer). After a ready answer the two directions differ:
+
+- **Node to program**: the member's bytes, raw. The member's FIN half-closes the socket's write side (the program reads EOF).
+- **Program to node**: frames of a 4-byte big-endian length followed by that many stream bytes (at most 1 MiB per frame). A zero-length frame is the program's FIN. After it the program keeps the socket open and sends nothing more; it closes the socket once it has read to EOF.
+- A socket that ends anywhere else (before the FIN frame, inside a frame, or after the FIN frame while the stream still runs), or a byte after the FIN frame, aborts the session: the program dropped the stream, and the node closes the session as a pipe whose process is killed would. The stream ends cleanly when both FINs were sent; any error closes the session and the socket.
+
+The node counts the stream's bytes itself, under the path it won (as for sessions it accepts; a relay it does not list counts as `""`). It closes the stream with 4401 when the member is revoked or this node is no longer a member, and ends every stream when it stops; each of these also closes the socket, so a program that stopped reading cannot hold a stream open. A service stream holds none of the 512 control connections (section "Local control socket"): it gives its connection's place back once its op is known and holds one of 512 service stream places instead, with no 5 s bound on its writes. `status` lists `"service.dial/1"` in `features`.
+
+GOAT's host tries `service.dial` first and runs the exact pipe, unchanged, whenever the node opened nothing: no socket, a socket that ends before any byte of an answer, an unknown op, a plain `{"error"}`, `busy`, on Windows, when `GOAT2_PEN_UDS_DIAL=0` (the host's kill switch) and when `GOAT2_PEN_RELAYS` (Dev `GOAT2_DEV_PEN_RELAYS`), which only the pipe reads, is set. `refused`, `failed`, an answer for another member, a malformed or cut-off answer and its 25 s deadline end the open without a pipe. `goat2-pen pipe` stays as it is for ssh and every other caller.
+
 ## Direct listener
 
 A node also accepts client sockets directly, without a relay (Options `DirectListen`). Its listener serves the client path of a relay for this node only, so a dialer reaches it exactly as it reaches a relay where the node is online: each WebSocket is one session, carrying Noise messages as binary messages. The Noise handshake authenticates; the listener admits sockets, never members.
@@ -1010,6 +1035,7 @@ The code marks what each protocol version added in its comments, vectors and mes
 | v1.9 | The exact pipe's path line after its ready line (section "Exact dial and the ready line"): `direct` with the address class, or `relay` with the relay's URL (no userinfo, query or fragment). An older pipe writes only the ready line, and its reader shows the path as unknown. |
 | v1.10 | Code join: `GET /v1/node` on the direct listener, the `join-code` stream and the ops `join.code`, `join.code.watch` and `join.code.answer` (section "Code join"). A node older than 1.10 answers 404 to `/v1/node`, refuses the stream with 4401 and the ops as unknown. |
 | v1.12 | The direct listener's switch: `GOAT2_PEN_DIRECT` values `lan` and `on`, op `direct.set`, `direct` and `lanAdvice` in `status` and snapshots, feature `direct.set/1` (section "Direct listener", switch). A node older than 1.12 refuses the op as unknown and reports neither field. |
+| v1.13 | Service dial: op `service.dial` opens a service stream through the node on its control connection, with framed program bytes, feature `service.dial/1` (section "Service dial"). A node older than 1.13 refuses the op as unknown and the program runs the exact pipe. |
 | v1.11 | Relay refresh: the `addrs` answer may carry the node's allowlisted relays, and a phone races them first on its next dial (section "Direct listener", relay refresh). A phone older than 1.11 ignores the member; a node older than 1.11 omits it and the phone keeps its pairing QR's relays. |
 
 Not tied to a version number in the code: the shared epoch (record body version 2, sync announcement `"2.0"`, close code 4509), version 2 invite tokens with several relays, bound invites (advertised by the `features` list of `status`), and the feature-gated `/v2/tunnel/<nodeId>` multiplexed client endpoint.

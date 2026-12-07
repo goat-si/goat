@@ -153,6 +153,12 @@ GOAT connects bound peer machines across a private overlay mesh or direct HTTPS/
 - Only files inside the calling thread's workspace or worktree, its thread folder (`blobs/`, `artifacts/`) and its scratch folder (`GOAT_SCRATCH`) are sent. Links are never followed, secret-like files (`.env`, keys, credential stores, `.git`) are refused, and the caps are 10 MB per image and 50 MB per file. Copy a file into the workspace or scratch folder first, and archive a folder (`tar`, `zip`) before sending it.
 - One refused path refuses the whole call and nothing is sent. A retry with the same `clientRequestId` sends nothing again.
 - Attachments to a thread on another machine need GOAT 2 there to take them; an older machine answers `remote_outdated` before anything is sent.
+
+## Moving Artifacts Between Machines
+
+- `artifact.pull {host, threadId, path, clientRequestId}` copies one file (up to 1 GiB) of a thread on a linked machine into this thread's `artifacts/` folder and answers its local `path`, `sizeBytes` and `sha256`. The other machine serves only files inside that thread's workspace or worktree, its thread folder and its scratch folder, for a thread this thread launched there (or any thread on a full peer).
+- `artifact.push {host, threadId, path, clientRequestId}` copies one file of this thread into the `artifacts/` folder of a thread on a linked machine that this thread may write, and answers the remote `path` and `sha256`. Nothing is posted to that thread; send it the path with `thread.send`.
+- Both check SHA-256, refuse folders (archive them first), links and secret-like files, and keep 10 GiB free on the receiving volume. A pull that stopped resumes when called again; a file that changed while it was copied answers `artifact_changed`. A name already taken by other bytes gets a `-N` suffix; the same bytes answer the file already there. An older machine answers `remote_outdated` before anything is sent.
 "#,
     },
     BundledDoc {
